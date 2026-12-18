@@ -446,6 +446,28 @@ describe('controller registry', () => {
     parse.mockRestore();
   });
 
+  it('returns copies of cached controllers so callers cannot corrupt the snapshot', async () => {
+    const { registry } = createRegistry();
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    const opened = await registry.openSession(CONTROLLER_ID, SESSION);
+    const first = await registry.listControllers();
+    const [firstController] = first;
+
+    firstController?.sessions.splice(0);
+    first.length = 0;
+    const second = await registry.listControllers();
+
+    expect(second).toHaveLength(1);
+    expect(second[0]?.sessions).toStrictEqual([
+      expect.objectContaining({ sessionHandle: opened.sessionHandle }),
+    ]);
+    await expect(registry.lookupSession(opened.sessionHandle)).resolves.toStrictEqual({
+      controllerId: CONTROLLER_ID,
+      kind: 'owned',
+    });
+  });
+
   it('reads a warm snapshot before a synchronous invalidation without touching storage', async () => {
     const counted = countRegistryStorage(createMemoryStorage());
     const registry = createLocalAgentControllerRegistry({

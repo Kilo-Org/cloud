@@ -140,6 +140,14 @@ const replaceSessions = (
   ...(entry.hubId === undefined ? {} : { hubId: entry.hubId }),
 });
 
+/** A cached snapshot is the base for later mutations, so callers get their own copy. */
+const copySession = (session: LocalAgentSession): LocalAgentSession => ({ ...session });
+
+const copyController = (controller: LocalAgentController): LocalAgentController => ({
+  ...controller,
+  sessions: controller.sessions.map(copySession),
+});
+
 type RegistrySnapshot = {
   readonly controllersById: Map<string, LocalAgentController>;
   readonly expiresAt: number;
@@ -379,7 +387,7 @@ export const createLocalAgentControllerRegistry = ({
     listControllers: async () => {
       const snapshot = await readSnapshot();
 
-      return snapshot.state.controllers;
+      return snapshot.state.controllers.map(copyController);
     },
 
     lookupSession: async sessionHandle => {

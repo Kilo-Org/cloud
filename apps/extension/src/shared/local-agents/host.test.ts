@@ -1559,6 +1559,138 @@ describe('controller registration races', () => {
     host.stop();
   });
 
+  it('does not leave another connection mapped to a controller removed by controller.disconnected', async () => {
+    const harness = createHarness();
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    harness.storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+      endpoints: [
+        { hubId: HUB_ID, key: KEY, ws: WS },
+        { hubId: NEXT_HUB_ID, key: NEW_KEY, ws: NEW_WS },
+      ],
+    });
+    const host = startHost(harness);
+    await host.ready;
+
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(2);
+    });
+    const [first, second] = harness.sockets;
+
+    if (first === undefined || second === undefined) {
+      throw new Error('expected two loopback sockets');
+    }
+
+    await completeHandshake(first, KEY);
+    await completeHandshake(second, NEW_KEY);
+
+    const blocked = blockRegistryWrite(harness.storage);
+    second.handlers.onText(
+      JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.connected' })
+    );
+    await blocked.started.promise;
+
+    first.handlers.onText(
+      JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.disconnected' })
+    );
+    await flushTasks();
+
+    blocked.release.resolve();
+    await flushTasks();
+    await flushTasks();
+
+    openFrom(second, CONTROLLER_ID, 2);
+    await vi.waitFor(() => {
+      expect(rpcWith(second.sent, 'id', 2)).toBeDefined();
+    });
+    expect(sessionHandleOf(messageOf(rpcWith(second.sent, 'id', 2)))).toBeTypeOf('string');
+    host.stop();
+  });
+
+  it('lets an in-flight registration on another connection keep the controller when the owner drops', async () => {
+    const harness = createHarness();
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    harness.storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+      endpoints: [
+        { hubId: HUB_ID, key: KEY, ws: WS },
+        { hubId: NEXT_HUB_ID, key: NEW_KEY, ws: NEW_WS },
+      ],
+    });
+    const host = startHost(harness);
+    await host.ready;
+
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(2);
+    });
+    const [first, second] = harness.sockets;
+
+    if (first === undefined || second === undefined) {
+      throw new Error('expected two loopback sockets');
+    }
+
+    await completeHandshake(first, KEY);
+    await completeHandshake(second, NEW_KEY);
+    const sessionHandle = sessionHandleOf(
+      await openSession(first, { cliVersion: '1', cwd: '/tmp', title: 't' })
+    );
+
+    // Hold the registry write so the second connection's takeover is still pending when the owner drops.
+    const blocked = blockRegistryWrite(harness.storage, state =>
+      state.controllers.some(controller => controller.controllerId === OTHER_CONTROLLER_ID)
+    );
+    second.handlers.onText(
+      JSON.stringify({ controllerId: OTHER_CONTROLLER_ID, type: 'controller.connected' })
+    );
+    await blocked.started.promise;
+    second.handlers.onText(
+      JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.connected' })
+    );
+    await flushTasks();
+    first.handlers.onClose();
+    await flushTasks();
+    blocked.release.resolve();
+    await flushTasks();
+    await flushTasks();
+
+    expect(harness.bridge.endSessions).not.toHaveBeenCalled();
+    const controllers = await loadLocalAgentControllers(harness.storage);
+    expect(controllers).toStrictEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          controllerId: CONTROLLER_ID,
+          sessions: [expect.objectContaining({ sessionHandle })],
+        }),
+      ])
+    );
+    openFrom(second, CONTROLLER_ID, 2);
+    await vi.waitFor(() => {
+      expect(rpcWith(second.sent, 'id', 2)).toBeDefined();
+    });
+    expect(sessionHandleOf(messageOf(rpcWith(second.sent, 'id', 2)))).toBeTypeOf('string');
+    host.stop();
+  });
+
+  it('does not persist a controller whose registration is in flight when the host stops', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    const blocked = blockRegistryWrite(harness.storage);
+    const host = startHost(harness);
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+
+    await completeHandshake(socket);
+    socket.handlers.onText(
+      JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.connected' })
+    );
+    await blocked.started.promise;
+
+    host.stop();
+    blocked.release.resolve();
+    await flushTasks();
+    await flushTasks();
+
+    await expect(loadLocalAgentControllers(harness.storage)).resolves.toStrictEqual([]);
+  });
+
   it('does not resurrect a controller mapping when registration races controller.disconnected', async () => {
     const harness = createHarness();
     seedEnabledWithEndpoint(harness.storage);

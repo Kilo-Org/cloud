@@ -384,6 +384,19 @@ export const startLocalAgentsHost = (
     pendingControllerRegistrations.clear();
   };
 
+  const hasPendingRegistrationOnOtherConnection = (
+    controllerId: string,
+    connection: LocalAgentConnection
+  ): boolean => {
+    for (const [other, pending] of pendingControllerRegistrations) {
+      if (other !== connection && pending.get(controllerId)?.stale === false) {
+        return true;
+      }
+    }
+
+    return false;
+  };
+
   /** A controller the user disconnected stays out of the registry; its `session.open` answers `user_stopped`. */
   const ensureController = async (
     connection: LocalAgentConnection,
@@ -478,8 +491,17 @@ export const startLocalAgentsHost = (
     }
 
     if (envelope.type === 'controller.disconnected') {
+      const owner = controllerConnections.get(envelope.controllerId);
+
+      // A stale disconnect from a former owner must not drop the controller another connection took over.
+      if (owner !== undefined && owner !== connection) {
+        removePendingRegistration(connection, envelope.controllerId);
+
+        return;
+      }
+
       controllerConnections.delete(envelope.controllerId);
-      removePendingRegistration(connection, envelope.controllerId);
+      removePendingForController(envelope.controllerId);
       runTask(async () => {
         await registry.removeController(envelope.controllerId);
       });
@@ -516,8 +538,21 @@ export const startLocalAgentsHost = (
       }
     }
 
+    const removals = [...controllerIds].filter(controllerId => {
+      // Another connection has a registration in flight: let it take the controller over instead of removing its row.
+      if (hasPendingRegistrationOnOtherConnection(controllerId, connection)) {
+        if (controllerConnections.get(controllerId) === connection) {
+          controllerConnections.delete(controllerId);
+        }
+
+        return false;
+      }
+
+      return true;
+    });
+
     await Promise.all(
-      [...controllerIds].map(async controllerId => {
+      removals.map(async controllerId => {
         controllerConnections.delete(controllerId);
         const removed = await registry.removeController(controllerId);
 
@@ -994,16 +1029,18 @@ export const startLocalAgentsHost = (
     ready: ready.promise,
     stop: () => {
       stopped = true;
-      removeAllPendingRegistrations();
       registry.invalidate();
 
       for (const remove of cleanup) {
         remove();
       }
 
+      // Closing first lets each connection's teardown queue removals behind its in-flight registrations.
       for (const connection of connections.values()) {
         closeConnection(connection);
       }
+
+      removeAllPendingRegistrations();
     },
   };
 };

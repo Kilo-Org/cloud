@@ -274,9 +274,9 @@ describe('environment secret pin partial indexes migration', () => {
     const journal = JSON.parse(
       fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
     ) as { entries: { idx: number; tag: string }[] };
+    expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
     const latest = journal.entries.at(-1);
     if (!latest) throw new Error('journal is empty');
-    expect(latest.tag).toBe(MIGRATION_TAG);
 
     const snapshotPath = path.join(
       migrationsDir,

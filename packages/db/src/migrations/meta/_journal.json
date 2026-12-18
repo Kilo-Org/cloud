@@ -3620,6 +3620,13 @@
       "when": 1797620000003,
       "tag": "0516_environment_secret_pins_partial_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 517,
+      "version": "7",
+      "when": 1797620000004,
+      "tag": "0517_kilocode_users_blocked_reason_index",
+      "breakpoints": true
     }
   ]
 }

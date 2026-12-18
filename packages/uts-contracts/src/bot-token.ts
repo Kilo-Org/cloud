@@ -12,8 +12,10 @@ import { UtsAudienceSchema, UtsScopeSchema, type UtsAccessTokenClaims } from './
  * account. It replaces the retired Web bot-token mint and its shared mint secret.
  *
  * Request: `POST <issuer>/internal/bot-tokens` with `Authorization: Bearer <STS token>` for
- * audience `uts` and the one STS scope `uts:bot-token.mint`, and a JSON body that names the bot
- * account, one audience and one scope of that audience. The mint Worker's `BOT_TOKEN_POLICIES`
+ * audience `uts` and the one STS scope `uts:bot-token.mint`. Gateway CI bot workloads send
+ * `CiBotTokenRequestSchema`, a JSON body that names only one audience and one scope of that
+ * audience (omitting `account`); other workloads send `BotTokenRequestSchema`, which also names
+ * the bot account. The mint Worker's `BOT_TOKEN_POLICIES`
  * says which bot accounts each calling workload may mint for, in which organization, which scopes
  * and how long; a workload without a policy is refused.
  *
@@ -169,6 +171,10 @@ export const BotTokenRequestSchema = z.strictObject({
   scope: UtsScopeSchema,
 });
 export type BotTokenRequest = z.infer<typeof BotTokenRequestSchema>;
+/**
+ * The request body of a Gateway CI bot workload: `audience` and `scope` only, omitting `account`.
+ * Other workloads send `BotTokenRequestSchema` with `account`, `audience`, and `scope`.
+ */
 export const CiBotTokenRequestSchema = BotTokenRequestSchema.omit({ account: true });
 
 /** The success answer. `expires_in` is the token's whole lifetime in seconds. */
@@ -184,7 +190,9 @@ export type BotTokenResponse = z.infer<typeof BotTokenResponseSchema>;
 /**
  * The refusals with a JSON body `{ error, error_description? }`:
  *
- * * 400 `invalid_request`: the body is not a `BotTokenRequest`.
+ * * 400 `invalid_request`: the body does not match the request schema for the caller: Gateway CI
+ *   bot workloads send `CiBotTokenRequestSchema` (audience and scope only, omitting account),
+ *   while other workloads send `BotTokenRequestSchema` (account, audience, and scope).
  * * 400 `invalid_target`: `audience` is not the audience of `scope`.
  * * 400 `invalid_scope`: the caller's policy for the account does not grant the scope.
  * * 401 `invalid_token`: no STS token, or not a valid one for audience `uts`.
@@ -195,8 +203,10 @@ export type BotTokenResponse = z.infer<typeof BotTokenResponseSchema>;
  *   of the policy's organization in a role the scope allows (`membership_denied`); the reason is
  *   the `error_description`.
  * * 404 `not_found`: the environment configures no policy, so the mint is off.
+ * * 429 `slow_down` with `{ error: 'slow_down', limit: 'caller' }` and `Retry-After`: the calling
+ *   workload exceeded its per-workload rate limit; retry after the indicated delay.
  * * 503 `temporarily_unavailable` with `Retry-After`: the STS key set, the identity store or the
- *   signer did not answer; the only refusal worth a retry.
+ *   signer did not answer; retry after the indicated delay.
  * * 500 `server_error`.
  */
 export const BOT_TOKEN_DENIALS = [

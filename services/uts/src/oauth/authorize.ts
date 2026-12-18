@@ -4,6 +4,7 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
+  OIDC_PROMPT_VALUES,
   UtsOAuthProviderSchema,
   type OAuthErrorCode,
   type UtsAcr,
@@ -140,13 +141,14 @@ const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
 const MAX_NONCE_LENGTH = 512;
 
 /**
- * How long a sealed re-authentication cookie for `prompt=login`, `max_age=0` or an `acr_values`
- * step-up stays usable.
+ * How long a sealed re-authentication cookie for `prompt=login`, `prompt=create`, `max_age=0` or an
+ * `acr_values` step-up stays usable.
  */
 const FRESH_AFTER_WINDOW_SECONDS = 10 * 60;
 const FRESH_AFTER_WINDOW_MS = FRESH_AFTER_WINDOW_SECONDS * 1000;
 const OIDC_REAUTH_COOKIE = '__Host-uts_oidc_reauth';
 const OIDC_REAUTH_PURPOSE = 'uts.oidc.reauth.v1';
+const OIDC_CREATE_REAUTH_PURPOSE = 'uts.oidc.create.v1';
 const OIDC_RETRY_AFTER_SECONDS = 2;
 
 const OidcReauthStampSchema = z.strictObject({
@@ -160,11 +162,12 @@ async function readOidcReauthStamp(
   key: Uint8Array,
   clientId: string,
   codeChallenge: string,
-  nowMs: number
+  nowMs: number,
+  purpose: string = OIDC_REAUTH_PURPOSE
 ): Promise<number | null> {
   const raw = uniqueCookie(request.headers.get('Cookie'), OIDC_REAUTH_COOKIE);
   if (raw === null) return null;
-  const plain = await openContinuation(key, OIDC_REAUTH_PURPOSE, raw);
+  const plain = await openContinuation(key, purpose, raw);
   if (plain === null) return null;
   try {
     const parsed = OidcReauthStampSchema.safeParse(JSON.parse(plain));
@@ -188,11 +191,12 @@ async function oidcReauthSetCookie(
   key: Uint8Array,
   clientId: string,
   codeChallenge: string,
-  freshAfterMs: number
+  freshAfterMs: number,
+  purpose: string = OIDC_REAUTH_PURPOSE
 ): Promise<string> {
   const sealed = await sealContinuation(
     key,
-    OIDC_REAUTH_PURPOSE,
+    purpose,
     JSON.stringify({ clientId, codeChallenge, freshAfterMs })
   );
   return `${OIDC_REAUTH_COOKIE}=${sealed}; Path=/; Max-Age=${FRESH_AFTER_WINDOW_SECONDS}; Secure; HttpOnly; SameSite=Lax`;
@@ -212,8 +216,7 @@ function withSetCookie(response: Response, cookie: string): Response {
   });
 }
 
-/** The OIDC `prompt` words UTS honors (OIDC Core 3.1.2.1); `select_account` is not offered. */
-const OIDC_PROMPTS: ReadonlySet<string> = new Set(['none', 'login', 'consent']);
+const OIDC_PROMPTS: ReadonlySet<string> = new Set(OIDC_PROMPT_VALUES);
 
 /** The OIDC Core 3.1.2.6 errors a `prompt=none` request answers instead of showing a page. */
 type PromptNoneError = 'login_required' | 'consent_required' | 'interaction_required';
@@ -291,10 +294,12 @@ export type PendingAuthorization = {
   ssoConnectionId?: string;
   /**
    * An OpenID Connect request (an OIDC scope): `promptNone` answers with an error instead of any
-   * page (OIDC Core 3.1.2.6), and `freshAfterMs` (from `prompt=login` or `max_age`) needs a
-   * sign-in after that Unix millisecond. `nonce` goes into the ID Token unchanged.
+   * page (OIDC Core 3.1.2.6), and `freshAfterMs` (from `prompt=login`, `prompt=create` or
+   * `max_age`) needs a sign-in after that Unix millisecond. `promptCreate` (Initiating User
+   * Registration via OpenID Connect 1.0) shows the account-creation page instead of the sign-in
+   * page, even over a live session. `nonce` goes into the ID Token unchanged.
    */
-  oidc?: { promptNone: boolean; freshAfterMs?: number; nonce: string | null };
+  oidc?: { promptNone: boolean; promptCreate?: true; freshAfterMs?: number; nonce: string | null };
   /**
    * RFC 9470 step-up (`acr_values` naming only levels above `aal1`): a session below `acr` that
    * signed in at or before the Unix millisecond `afterMs` signs in again, where a passkey reaches
@@ -356,9 +361,9 @@ export type AuthorizeDeps = {
   /** Whether a client that needs device attestation is served here (src/attest/gate.ts). */
   attestation: AttestationService;
   /**
-   * Server-side key that AES-GCM seals the `prompt=login`/`max_age=0`/step-up re-auth cookie and
-   * the pushed authorization requests (src/oauth/pushed-request.ts), each under its own purpose.
-   * Absent where it is not configured.
+   * Server-side key that AES-GCM seals the `prompt=login`/`create`/`max_age=0`/step-up re-auth
+   * cookie and the pushed authorization requests (src/oauth/pushed-request.ts), each under its own
+   * purpose. Absent where it is not configured.
    */
   sealKey?: SealKey;
 };
@@ -1082,13 +1087,18 @@ async function authorize(
     }
     const promptParam = params.one('prompt');
     const prompts = promptParam.status === 'present' ? promptParam.value.split(' ') : [];
+    // Initiating User Registration via OpenID Connect 1.0 section 4: `create` beside another value
+    // can ask for mutually exclusive things, so like `none` it stands alone.
     if (
       promptParam.status === 'repeated' ||
       new Set(prompts).size !== prompts.length ||
       prompts.some(prompt => !OIDC_PROMPTS.has(prompt)) ||
-      (prompts.includes('none') && prompts.length > 1)
+      (prompts.length > 1 && (prompts.includes('none') || prompts.includes('create')))
     ) {
-      return refuse('invalid_request', 'prompt must be none, or any of login and consent once');
+      return refuse(
+        'invalid_request',
+        'prompt must be none or create alone, or any of login and consent once'
+      );
     }
     const maxAgeParam = params.one('max_age');
     const maxAge = maxAgeParam.status === 'present' ? decimalOf(maxAgeParam.value) : null;
@@ -1100,7 +1110,8 @@ async function authorize(
     }
     const nowMs = Date.now();
     const promptNone = prompts.includes('none');
-    const wantsLogin = prompts.includes('login') || maxAge === 0;
+    const promptCreate = prompts.includes('create');
+    const wantsLogin = prompts.includes('login') || promptCreate || maxAge === 0;
     let oidcFreshAfterMs: number | undefined;
     // A pushed request stamps nothing: `/authorize` runs this once it resolves the request.
     if (wantsLogin && pushed === null) {
@@ -1109,7 +1120,8 @@ async function authorize(
         // interaction, and any re-auth cookie is ignored.
         oidcFreshAfterMs = nowMs;
       } else {
-        // OIDC Core 3.1.2.1 `prompt=login` / `max_age=0`: stamp an AES-GCM sealed HttpOnly cookie
+        // OIDC Core 3.1.2.1 `prompt=login` / `max_age=0`, and `prompt=create`, whose account
+        // creation a live session must not skip: stamp an AES-GCM sealed HttpOnly cookie
         // bound to `(clientId, codeChallenge)` when showing the sign-in page, so only a browser
         // that returned from THIS endpoint's own sign-in prompt with a newer `auth_time` passes.
         if (deps.sealKey?.status !== 'on') {
@@ -1119,12 +1131,14 @@ async function authorize(
           );
         }
         const sealKey = deps.sealKey.key;
+        const stampPurpose = promptCreate ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE;
         const stamped = await readOidcReauthStamp(
           effectiveRequest,
           sealKey,
           client.clientId,
           challenge.value,
-          nowMs
+          nowMs,
+          stampPurpose
         );
         if (stamped !== null) {
           oidcFreshAfterMs = stamped;
@@ -1135,7 +1149,8 @@ async function authorize(
             sealKey,
             client.clientId,
             challenge.value,
-            nowMs
+            nowMs,
+            stampPurpose
           );
         }
       }
@@ -1145,6 +1160,7 @@ async function authorize(
     }
     oidc = {
       promptNone,
+      ...(promptCreate ? { promptCreate: true as const } : {}),
       nonce: nonceParam.status === 'present' ? nonceParam.value : null,
       ...(oidcFreshAfterMs === undefined ? {} : { freshAfterMs: oidcFreshAfterMs }),
     };
@@ -1188,12 +1204,15 @@ async function authorize(
         );
       }
       const reauthKey = deps.sealKey.key;
+      const stepUpStampPurpose =
+        oidc?.promptCreate === true ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE;
       const stamped = await readOidcReauthStamp(
         effectiveRequest,
         reauthKey,
         client.clientId,
         challenge.value,
-        nowMs
+        nowMs,
+        stepUpStampPurpose
       );
       if (stamped !== null) {
         stepUp = { acr: requiredAcr, afterMs: stamped };
@@ -1204,7 +1223,8 @@ async function authorize(
           reauthKey,
           client.clientId,
           challenge.value,
-          nowMs
+          nowMs,
+          stepUpStampPurpose
         );
       }
     }

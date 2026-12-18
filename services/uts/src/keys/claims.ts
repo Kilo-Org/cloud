@@ -107,7 +107,8 @@ const ClientAudienceSchema = z
  * service name, so no access-token verifier accepts an ID token and no ID-token claim set passes
  * `SignableClaimsSchema`. `at_hash` is the base64url left half of the access token's SHA-512 digest
  * (the Ed25519 hash, OpenID Connect Token Hash Algorithm Implementer's Guide, table 1): 32 bytes.
- * `email` and `email_verified` come only with the `email` scope, and always together.
+ * `email` and `email_verified` come only with the `email` scope, and always together. `amr` holds
+ * only IANA-registered RFC 8176 values and is absent when no registered value applies.
  */
 export const SignableIdTokenClaimsSchema = z
   .strictObject({
@@ -117,7 +118,9 @@ export const SignableIdTokenClaimsSchema = z
     iat: IdTokenNumericDateSchema,
     exp: IdTokenNumericDateSchema,
     auth_time: IdTokenNumericDateSchema,
-    amr: z.array(z.string().min(1)).min(1).max(8),
+    // Keep DO RPC admission tolerant of legacy UTS method names during deploy/rollback skew;
+    // `idTokenClaims` in `src/token/mint.ts` enforces IANA RFC 8176 values via `rfc8176AmrOf`.
+    amr: z.array(z.string().min(1)).min(1).max(8).optional(),
     acr: UtsAcrSchema.optional(),
     // Matches the `authorization_codes_nonce_check` the nonce was stored under.
     nonce: z

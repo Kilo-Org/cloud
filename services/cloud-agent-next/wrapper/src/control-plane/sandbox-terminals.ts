@@ -64,9 +64,60 @@ type TerminalState = {
   detachedTimer: ReturnType<typeof setTimeout> | null;
   lifetimeTimer: ReturnType<typeof setTimeout>;
   killTimer: ReturnType<typeof setTimeout> | null;
+  signalRetryTimer: ReturnType<typeof setTimeout> | null;
+  /** Whether the shell runs under `setsid -c -w` and owns a separate terminal session. */
+  usesSetsid: boolean;
+  /** The shell's session id once discovered from /proc. */
+  shellSession: number | null;
 };
 
+type ProcStat = { pid: number; ppid: number; pgrp: number; session: number };
+
 const SHELL_EXIT_DRAIN_MS = 250;
+const HAS_PROC = fs.existsSync('/proc');
+
+function readProcStat(pid: number): ProcStat | null {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+  } catch {
+    return null;
+  }
+  const close = raw.lastIndexOf(')');
+  if (close === -1) return null;
+  const fields = raw.slice(close + 2).split(' ');
+  const ppid = Number(fields[1]);
+  const pgrp = Number(fields[2]);
+  const session = Number(fields[3]);
+  if (!Number.isInteger(ppid) || !Number.isInteger(pgrp) || !Number.isInteger(session)) {
+    return null;
+  }
+  return { pid, ppid, pgrp, session };
+}
+
+function procStats(): ProcStat[] {
+  let entries: string[];
+  try {
+    entries = fs.readdirSync('/proc');
+  } catch {
+    return [];
+  }
+  const stats: ProcStat[] = [];
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const stat = readProcStat(Number(entry));
+    if (stat !== null) stats.push(stat);
+  }
+  return stats;
+}
+
+function isSetsidWrapper(pid: number): boolean {
+  try {
+    return fs.readFileSync(`/proc/${pid}/comm`, 'utf8').trim() === 'setsid';
+  } catch {
+    return false;
+  }
+}
 
 function refusal(code: string, message: string, retryable = false): SandboxTerminalResult {
   return { ok: false, code, message, retryable };
@@ -104,10 +155,12 @@ function waitForOpen(socket: WebSocket, timeoutMs: number): Promise<boolean> {
  * controlling terminal, which job control and Ctrl-C need; without it Bash reports no job
  * control. A host without `setsid` (not the sandbox image) runs the shell directly.
  */
-function shellArgv(): string[] {
+function shellArgv(): { argv: string[]; usesSetsid: boolean } {
   const shell = fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
   const setsid = Bun.which('setsid');
-  return setsid === null ? [shell, '-l'] : [setsid, '-c', '-w', shell, '-l'];
+  return setsid === null
+    ? { argv: [shell, '-l'], usesSetsid: false }
+    : { argv: [setsid, '-c', '-w', shell, '-l'], usesSetsid: true };
 }
 
 /**
@@ -171,6 +224,7 @@ export class SandboxTerminals {
     let state: TerminalState | null = null;
     let pty: Bun.Terminal | null = null;
     let child: Subprocess;
+    const shell = shellArgv();
     try {
       fs.mkdirSync(identity.home, { recursive: true, mode: 0o700 });
       // PTY data arrives on a later task, after `state` exists.
@@ -181,7 +235,7 @@ export class SandboxTerminals {
           if (state !== null) this.output(state, data);
         },
       });
-      child = Bun.spawn(shellArgv(), {
+      child = Bun.spawn(shell.argv, {
         terminal: pty,
         cwd: resolved.cwd,
         env,
@@ -210,6 +264,9 @@ export class SandboxTerminals {
       detachedTimer: null,
       lifetimeTimer: setTimeout(() => this.kill(created), this.limits.maxLifetimeMs),
       killTimer: null,
+      signalRetryTimer: null,
+      usesSetsid: shell.usesSetsid,
+      shellSession: null,
     };
     state = created;
     this.terminals.set(created.id, created);
@@ -392,13 +449,23 @@ export class SandboxTerminals {
     } catch {
       exitCode = null;
     }
+    // Escalation and exit cleanup guarantee the whole terminal session is gone before closeAll
+    // resolves, even when the shell spawned jobs in other process groups.
+    if (state.closing) this.killRemaining(state);
     // Let the PTY deliver the shell's last output before the exit message.
     await new Promise(resolve => setTimeout(resolve, SHELL_EXIT_DRAIN_MS));
-    const signal = state.child.signalCode;
-    state.exit = { type: 'exit', exitCode, signal: typeof signal === 'string' ? signal : null };
+    let signal = typeof state.child.signalCode === 'string' ? state.child.signalCode : null;
+    if (state.closing && exitCode !== null) {
+      if (signal === null && exitCode === 129) signal = 'SIGHUP';
+      else if (signal === null && exitCode === 137) signal = 'SIGKILL';
+      if (signal !== null) exitCode = null;
+    }
+    state.exit = { type: 'exit', exitCode, signal };
     clearTimeout(state.lifetimeTimer);
     if (state.killTimer !== null) clearTimeout(state.killTimer);
     state.killTimer = null;
+    if (state.signalRetryTimer !== null) clearTimeout(state.signalRetryTimer);
+    state.signalRetryTimer = null;
     state.pty.close();
     this.options.log?.('sandbox_terminal_exited');
     if (this.terminals.get(state.id) !== state) return;
@@ -423,6 +490,8 @@ export class SandboxTerminals {
     if (state.detachedTimer !== null) clearTimeout(state.detachedTimer);
     state.detachedTimer = null;
     clearTimeout(state.lifetimeTimer);
+    if (state.signalRetryTimer !== null) clearTimeout(state.signalRetryTimer);
+    state.signalRetryTimer = null;
     if (state.connecting !== null) {
       closeQuietly(state.connecting, 1011, 'Terminal closed');
       state.connecting = null;
@@ -433,7 +502,7 @@ export class SandboxTerminals {
     }
   }
 
-  /** SIGHUP to the shell's process group, then SIGKILL after a grace period. */
+  /** SIGHUP to the shell's session, then SIGKILL after a grace period. */
   private kill(state: TerminalState): void {
     if (state.exit !== null || state.closing) return;
     state.closing = true;
@@ -445,11 +514,106 @@ export class SandboxTerminals {
   }
 
   private signal(state: TerminalState, signal: NodeJS.Signals): void {
+    if (state.signalRetryTimer !== null) {
+      clearTimeout(state.signalRetryTimer);
+      state.signalRetryTimer = null;
+    }
+    const session = state.shellSession ?? this.terminalSession(state);
+    if (session !== null) {
+      state.shellSession = session;
+      this.signalSession(session, signal);
+      return;
+    }
+    if (state.usesSetsid && HAS_PROC) {
+      // `setsid` has not created the shell session yet; signalling its group would kill only
+      // the wrapper, so retry briefly instead.
+      if (state.closing && state.exit === null) {
+        state.signalRetryTimer = setTimeout(() => {
+          state.signalRetryTimer = null;
+          if (state.closing && state.exit === null) this.signal(state, signal);
+        }, 10);
+        state.signalRetryTimer.unref?.();
+      }
+      return;
+    }
     try {
       process.kill(-state.child.pid, signal);
     } catch {
       try {
         state.child.kill(signal);
+      } catch {
+        // Already exited.
+      }
+    }
+  }
+
+  /** SIGKILL anything left in the shell session after a wrapper-initiated close. */
+  private killRemaining(state: TerminalState): void {
+    const session = state.shellSession ?? this.terminalSession(state);
+    if (session !== null) {
+      state.shellSession = session;
+      this.signalSession(session, 'SIGKILL');
+      return;
+    }
+    if (state.usesSetsid && HAS_PROC) return;
+    try {
+      process.kill(-state.child.pid, 'SIGKILL');
+    } catch {
+      try {
+        state.child.kill('SIGKILL');
+      } catch {
+        // Already exited.
+      }
+    }
+  }
+
+  private terminalSession(state: TerminalState): number | null {
+    if (!HAS_PROC) return null;
+    const own = readProcStat(process.pid);
+    const child = readProcStat(state.child.pid);
+    if (own === null || child === null) return null;
+    if (
+      child.session === child.pid &&
+      child.session !== own.session &&
+      child.pid !== process.pid &&
+      !isSetsidWrapper(child.pid)
+    ) {
+      return child.session;
+    }
+    if (!state.usesSetsid) return null;
+    for (const stat of procStats()) {
+      if (
+        stat.ppid === child.pid &&
+        stat.session === stat.pid &&
+        stat.session !== own.session &&
+        stat.pid !== process.pid &&
+        !isSetsidWrapper(stat.pid)
+      ) {
+        return stat.session;
+      }
+    }
+    return null;
+  }
+
+  private signalSession(session: number, signal: NodeJS.Signals): void {
+    const own = HAS_PROC ? readProcStat(process.pid) : null;
+    if (
+      session <= 1 ||
+      session === process.pid ||
+      (own !== null && (session === own.session || session === own.pgrp))
+    ) {
+      return;
+    }
+    try {
+      process.kill(-session, signal);
+    } catch {
+      // The process group may already be gone; signal any remaining session members below.
+    }
+    for (const stat of procStats()) {
+      if (stat.session !== session || stat.pid === process.pid || stat.pid <= 1) continue;
+      if (stat.pgrp === session || stat.pgrp === own?.pgrp) continue;
+      try {
+        process.kill(stat.pid, signal);
       } catch {
         // Already exited.
       }

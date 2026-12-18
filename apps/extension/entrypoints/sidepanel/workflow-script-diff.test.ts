@@ -398,6 +398,46 @@ describe('workflow script unified diff', () => {
     ).toStrictEqual({ kind: 'unchanged' });
   });
 
+  it('tracks raw template terminators after a regex statement body', () => {
+    const oldScript = 'if (ok) /`/.test(s);\nconst v = String.raw`a\r\nb`;';
+    const newScript = 'if (ok) /`/.test(s);\nconst v = String.raw`a\nb`;';
+    expect(buildUnifiedScriptDiff(oldScript, newScript)).toStrictEqual({
+      kind: 'hunks',
+      hunks: [
+        {
+          header: '@@ -1,3 +1,3 @@',
+          lines: [
+            { kind: 'context', text: 'if (ok) /`/.test(s);' },
+            { kind: 'context', text: 'const v = String.raw`a' },
+            { kind: 'del', text: 'b`;' },
+            { kind: 'add', text: 'b`;' },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('keeps U+2028 and U+2029 inside string literals as data characters', () => {
+    for (const separator of ['\u2028', '\u2029']) {
+      const oldScript = `const s = "a${separator}b"; const v = String.raw\`x\r\ny\`;`;
+      const newScript = `const s = "a${separator}b"; const v = String.raw\`x\ny\`;`;
+      expect(buildUnifiedScriptDiff(oldScript, newScript)).toStrictEqual({
+        kind: 'hunks',
+        hunks: [
+          {
+            header: '@@ -1,3 +1,3 @@',
+            lines: [
+              { kind: 'context', text: 'const s = "a' },
+              { kind: 'context', text: 'b"; const v = String.raw`x' },
+              { kind: 'del', text: 'y`;' },
+              { kind: 'add', text: 'y`;' },
+            ],
+          },
+        ],
+      });
+    }
+  });
+
   it('surfaces terminator changes after an escaped backtick inside a raw template value', () => {
     expect(buildUnifiedScriptDiff('const v = `a\\`\r\nb`;', 'const v = `a\\`\nb`;')).toStrictEqual({
       kind: 'hunks',

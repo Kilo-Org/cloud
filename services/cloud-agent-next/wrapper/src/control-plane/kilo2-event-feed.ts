@@ -34,21 +34,80 @@ export async function* readKilo2Sse(
 ): AsyncGenerator<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
-  let buffer = '';
+  const parts: string[] = [];
+  let frameLength = 0;
+  let pendingCr = false;
+  let pendingNewline = false;
   try {
     while (!signal.aborted) {
       const next = await reader.read();
       if (next.done) return;
-      buffer = (buffer + decoder.decode(next.value, { stream: true })).replaceAll('\r\n', '\n');
-      let boundary: number;
-      while ((boundary = buffer.indexOf('\n\n')) !== -1) {
-        const frame = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        if (frame.length > MAX_FRAME_CHARS)
-          throw new Error('Kilo v2 event exceeded its bounded window');
-        yield frame;
+      const decoded = decoder.decode(next.value, { stream: true });
+      if (decoded.length === 0) continue;
+
+      // Normalize CRLF per chunk, carrying a split `\r` across chunk boundaries.
+      let text = decoded;
+      let normalized = '';
+      if (pendingCr) {
+        if (text[0] === '\n') {
+          normalized = '\n';
+          text = text.slice(1);
+        } else {
+          normalized = '\r';
+        }
+        pendingCr = false;
       }
-      if (buffer.length > MAX_FRAME_CHARS)
+      const rest = text.replaceAll('\r\n', '\n');
+      if (rest.endsWith('\r')) {
+        pendingCr = true;
+        normalized += rest.slice(0, -1);
+      } else {
+        normalized += rest;
+      }
+
+      let start = 0;
+      if (pendingNewline && normalized.length > 0) {
+        if (normalized[0] === '\n') {
+          if (frameLength > MAX_FRAME_CHARS)
+            throw new Error('Kilo v2 event exceeded its bounded window');
+          yield parts.length === 0 ? '' : parts.join('');
+          parts.length = 0;
+          frameLength = 0;
+          start = 1;
+        } else {
+          parts.push('\n');
+          frameLength += 1;
+        }
+        pendingNewline = false;
+      }
+
+      while (start < normalized.length) {
+        const boundary = normalized.indexOf('\n\n', start);
+        if (boundary === -1) {
+          let segment = normalized.slice(start);
+          if (segment.endsWith('\n')) {
+            pendingNewline = true;
+            segment = segment.slice(0, -1);
+          }
+          if (segment.length > 0) {
+            parts.push(segment);
+            frameLength += segment.length;
+          }
+          break;
+        }
+        const segment = normalized.slice(start, boundary);
+        if (segment.length > 0) {
+          parts.push(segment);
+          frameLength += segment.length;
+        }
+        if (frameLength > MAX_FRAME_CHARS)
+          throw new Error('Kilo v2 event exceeded its bounded window');
+        yield parts.length === 0 ? '' : parts.join('');
+        parts.length = 0;
+        frameLength = 0;
+        start = boundary + 2;
+      }
+      if (frameLength + (pendingNewline ? 1 : 0) > MAX_FRAME_CHARS)
         throw new Error('Kilo v2 event exceeded its bounded window');
     }
   } finally {

@@ -53,6 +53,13 @@ const BINARY_SAMPLE_BYTES = 8192;
 const SUMMARY_BYTES = MAX_WORKTREE_CHANGES_BYTES - 1024;
 const CAPTURE_FAILED = 'Worktree capture failed';
 const DEFAULT_BASE_REF = 'refs/remotes/origin/HEAD';
+const REUSABLE_DISPLAY_OMISSIONS = new Set<FileOmissionReason>([
+  'binary',
+  'unsupported',
+  'invalid_utf8',
+  'too_large',
+  'line_limit',
+]);
 const RAW_HEADER =
   /^:([0-7]{6}) ([0-7]{6}) (?:[0-9a-f]{40}|[0-9a-f]{64}) (?:[0-9a-f]{40}|[0-9a-f]{64}) ([AMDTU])$/;
 
@@ -594,29 +601,38 @@ async function collectWorktree(
         !summary.truncated &&
         files.every(
           record =>
+            (record.diff.status === 'available' ||
+              REUSABLE_DISPLAY_OMISSIONS.has(record.diff.reason)) &&
             !(
-              (record.diff.status === 'omitted' && record.diff.reason === 'budget_exhausted') ||
-              (record.content.status === 'unavailable' &&
-                record.content.reason === 'budget_exhausted')
+              record.content.status === 'unavailable' &&
+              record.content.reason === 'budget_exhausted'
             )
-        ) &&
-        recoverySummary.files.every(file => {
+        );
+      let reuseDisplayRecords: WorktreeFileRecord[] | undefined;
+      if (canReuseDisplayDiffs) {
+        reuseDisplayRecords = [];
+        for (const file of recoverySummary.files) {
           const display = displayByPath.get(file.path);
-          return display?.file.status === file.status && display.record !== undefined;
-        });
-      const recoveryRecords = canReuseDisplayDiffs
-        ? recoverySummary.files.map(file => displayByPath.get(file.path)!.record)
-        : await collectSnapshotFiles({
-            root,
-            temporaryDirectory,
-            summary: recoverySummary,
-            modes,
-            capturedUntracked: new Map(capturedUntracked),
-            failedFiles,
-            runGit: snapshotGit,
-            remainingTime: remainingFileTime,
-            captureContent: false,
-          });
+          if (display?.file.status !== file.status || display.record === undefined) {
+            reuseDisplayRecords = undefined;
+            break;
+          }
+          reuseDisplayRecords.push(display.record);
+        }
+      }
+      const recoveryRecords =
+        reuseDisplayRecords ??
+        (await collectSnapshotFiles({
+          root,
+          temporaryDirectory,
+          summary: recoverySummary,
+          modes,
+          capturedUntracked: new Map(capturedUntracked),
+          failedFiles,
+          runGit: snapshotGit,
+          remainingTime: remainingFileTime,
+          captureContent: false,
+        }));
       const recoveryFiles: WorktreeRecovery['files'] = recoverySummary.files.map(file => ({
         path: file.path,
         status: file.status,

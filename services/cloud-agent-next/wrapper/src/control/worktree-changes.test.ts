@@ -414,6 +414,32 @@ describe('scoped worktree capture', () => {
     ]);
   });
 
+  it('does not reuse display records whose diff failed inconsistently', async () => {
+    await writeFile(join(directory, 'same.txt'), 'working\n');
+    let hashCalls = 0;
+    const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('hash-object')) {
+        hashCalls += 1;
+        if (hashCalls === 1) {
+          const stdout = `${'0'.repeat(40)}\n`;
+          return { stdout, stderr: '', exitCode: 0, stdoutBytes: Buffer.from(stdout) };
+        }
+      }
+      return runGit(args, options);
+    };
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(snapshot.files[0]?.diff).toEqual({ status: 'omitted', reason: 'inconsistent' });
+    expect(hashCalls).toBe(2);
+    expect(snapshot.recovery?.files).toEqual([
+      {
+        path: 'same.txt',
+        status: 'modified',
+        patch: expect.stringContaining('-base\n+working\n'),
+      },
+    ]);
+  });
+
   it('skips committed and combined diffs when the base branch is ahead of HEAD', async () => {
     git('checkout', '-q', '-b', 'ahead');
     await commit('ahead\n');

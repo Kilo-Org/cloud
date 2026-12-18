@@ -52,6 +52,7 @@ import { previewUpstreamHost, previewUpstreamUrl } from './upstream.js';
 import { fetchPreviewUpstream } from './upstreams.js';
 import { resolveWorkspacePreviewTarget } from './workspace-target.js';
 import {
+  invalidateUtsPreviewSessionCache,
   issueUtsPreviewSession,
   inspectUtsPreviewEntry,
   verifyUtsPreviewSession,
@@ -152,8 +153,6 @@ type CredentialOutcome =
   | { status: 'forbidden' }
   | { status: 'unavailable' };
 
-type UtsVerifyAnswer = Awaited<ReturnType<typeof verifyUtsPreviewSession>>;
-
 type CachedProxyLookup = {
   outcome: { status: 'ok'; target: ResolvedPreviewTarget };
   targetId: string;
@@ -176,7 +175,6 @@ type PreviewLookupState = {
   cache: Map<string, CachedProxyLookup>;
   accessInflight: Map<string, AccessInflightEntry>;
   credentialInflight: Map<string, Promise<CredentialOutcome>>;
-  utsInflight: Map<string, Promise<UtsVerifyAnswer>>;
   epoch: number;
 };
 
@@ -208,7 +206,6 @@ function previewLookupState(deps: PreviewRouteDeps): PreviewLookupState {
       cache: new Map(),
       accessInflight: new Map(),
       credentialInflight: new Map(),
-      utsInflight: new Map(),
       epoch: 0,
     };
     previewLookupStates.set(deps, state);
@@ -221,6 +218,7 @@ function previewLookupState(deps: PreviewRouteDeps): PreviewLookupState {
  * already-in-flight lookup from writing stale data back into the cache.
  */
 export function invalidatePreviewProxyLookup(targetId?: string, deps?: PreviewRouteDeps): void {
+  invalidateUtsPreviewSessionCache(targetId);
   if (deps === undefined) {
     if (targetId === undefined) {
       previewLookupGlobalEpoch += 1;
@@ -444,35 +442,6 @@ function revalidatePreviewCredentialCoalesced(
   created
     .finally(() => {
       if (state.credentialInflight.get(key) === created) state.credentialInflight.delete(key);
-    })
-    .catch(() => {});
-  return created;
-}
-
-function verifyUtsPreviewSessionCoalesced(
-  env: Env,
-  credential: string,
-  host: string,
-  match: PreviewHostMatch,
-  deps: PreviewRouteDeps,
-  ctx?: SecretsExecutionContext
-): Promise<UtsVerifyAnswer> {
-  const state = previewLookupState(deps);
-  const key = JSON.stringify({
-    credential,
-    host,
-    targetId: previewTargetId(match),
-    port: match.port,
-    hostSuffix: env.PREVIEW_HOST_SUFFIX,
-    environment: env.ENVIRONMENT,
-  });
-  const existing = state.utsInflight.get(key);
-  if (existing !== undefined) return existing;
-  const created = verifyUtsPreviewSession(env, credential, host, match, ctx);
-  state.utsInflight.set(key, created);
-  created
-    .finally(() => {
-      if (state.utsInflight.get(key) === created) state.utsInflight.delete(key);
     })
     .catch(() => {});
   return created;
@@ -967,14 +936,9 @@ async function handleProxy(
     if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT)) {
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     }
-    const result = await verifyUtsPreviewSessionCoalesced(
-      env,
-      credential,
-      url.host,
-      match,
-      deps,
-      ctx
-    );
+    const result = await verifyUtsPreviewSession(env, credential, url.host, match, ctx, {
+      bypassCache: websocket,
+    });
     if (result.status === 'unavailable') return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
     if (result.status !== 'ok') return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     claims = result.value;

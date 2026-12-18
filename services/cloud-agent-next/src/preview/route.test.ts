@@ -1629,7 +1629,7 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     }
   });
 
-  it('coalesces concurrent UTS session verifications without caching them', async () => {
+  it('coalesces concurrent UTS session verifications and reuses cached results', async () => {
     const { deps } = fixture();
     const gate = deferred<void>();
     const verify = vi
@@ -1666,7 +1666,26 @@ describe('preview proxy lookup parallelization and coalescing', () => {
 
       const sequential = await handlePreviewRequest(request(), selected, deps);
       expect(sequential.status).toBe(200);
+      expect(verify).toHaveBeenCalledTimes(1);
+
+      const websocket = await handlePreviewRequest(
+        new Request(`https://${HOST}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_HOST_COOKIE_NAME}=kilo_pvs_${'a'.repeat(43)}`,
+            Origin: `https://${HOST}`,
+            Upgrade: 'websocket',
+          },
+        }),
+        selected,
+        deps
+      );
+      expect(websocket.status).toBe(200);
       expect(verify).toHaveBeenCalledTimes(2);
+
+      invalidatePreviewProxyLookup(SESSION_ID, deps);
+      const refreshed = await handlePreviewRequest(request(), selected, deps);
+      expect(refreshed.status).toBe(200);
+      expect(verify).toHaveBeenCalledTimes(3);
     } finally {
       verify.mockRestore();
     }

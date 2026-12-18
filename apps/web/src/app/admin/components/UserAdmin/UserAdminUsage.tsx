@@ -229,20 +229,27 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
     feature: false,
   });
   const [showRawData, setShowRawData] = useState(false);
-  const [page, setPage] = useState(1);
+  const [cursorStack, setCursorStack] = useState<string[]>([]);
   const [columns, setColumns] = useState(() => createMicrodollarUsageColumns());
   const [showColumnDropdown, setShowColumnDropdown] = useState(false);
 
+  const page = cursorStack.length + 1;
+  const cursor = cursorStack[cursorStack.length - 1];
   const dimensions = OTHER_DIMENSIONS.filter(key => selected[key]);
   const groupBy = [timeGrouping, ...dimensions].join(',');
   const { data, error, isLoading } = useQuery<ApiResponse>({
     queryKey: showRawData
-      ? ['admin-user-usage', id, 'raw', timeWindow, page]
+      ? ['admin-user-usage', id, 'raw', timeWindow, page, cursor]
       : ['admin-user-usage', id, 'grouped', timeWindow, groupBy],
     queryFn: async ({ signal }): Promise<ApiResponse> => {
       const params = new URLSearchParams({ userId: id, since: timeWindow });
+      if (showRawData) {
+        params.set('page', String(page));
+        params.set('limit', '40');
+        if (cursor) params.set('cursor', cursor);
+      }
       const endpoint = showRawData
-        ? `/admin/api/users/heuristic-analysis/raw?${params}&page=${page}&limit=40`
+        ? `/admin/api/users/heuristic-analysis/raw?${params}`
         : `/admin/api/users/heuristic-analysis/grouped?${params}&groupBy=${groupBy}`;
 
       const response = await adminFetch(endpoint, { signal });
@@ -323,7 +330,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
         value={timeWindow}
         onChange={e => {
           setTimeWindow(e.target.value as TimeWindow);
-          setPage(1);
+          setCursorStack([]);
         }}
         className="rounded border px-2 py-1 text-sm"
       >
@@ -346,7 +353,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
           size="sm"
           onClick={() => {
             setShowRawData(!showRawData);
-            setPage(1); // Reset pagination when switching views
+            setCursorStack([]); // Reset pagination when switching views
           }}
         >
           {showRawData ? 'Show Grouped Data' : 'Show Raw Data (disable grouping)'}
@@ -449,16 +456,22 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => setPage(p => Math.max(1, p - 1))}
-                    disabled={paginatedData.pagination.page <= 1}
+                    onClick={() => setCursorStack(stack => stack.slice(0, -1))}
+                    disabled={paginatedData.pagination.page <= 1 || cursorStack.length === 0}
                   >
                     Previous
                   </Button>
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => setPage(p => p + 1)}
-                    disabled={!paginatedData.pagination.hasMore}
+                    onClick={() => {
+                      const nextCursor = paginatedData.pagination.nextCursor;
+                      if (!nextCursor) return;
+                      setCursorStack(stack => [...stack, nextCursor]);
+                    }}
+                    disabled={
+                      !paginatedData.pagination.hasMore || !paginatedData.pagination.nextCursor
+                    }
                   >
                     Next
                   </Button>

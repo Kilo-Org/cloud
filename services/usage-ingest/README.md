@@ -1389,7 +1389,8 @@ described below.
 Only LLM usage on `POST /usage` is hedged. `/enkrypt-usage` and `/exa-usage` are
 unchanged. Authentication, body reads and schema and size checks run first, as before.
 
-The hedge is always on at 100% with a 1000 ms delay.
+Every LLM `POST /usage` hedges: if the main send has not settled within 1000 ms, a copy
+goes to the hedge queue.
 
 - The main send to `USAGE_INGEST_QUEUE` logs its start and uses the same settlement
   observation as the single-queue path. If it settles within the delay, the publisher
@@ -1422,13 +1423,12 @@ so the hedge consumer dead-letters into the global DLQ, which queue preparation 
 at maximum [retention](#retention). Dead-letter alerting must cover
 `usage-ingest-processing-dlq` as well as the EU DLQ.
 
-The hedge consumer stays attached whatever the mode, with batch 1, timeout 0, 20 retries,
-retry delay 60 and `max_concurrency` 25. The
+The hedge consumer stays attached, with batch 1, timeout 0, 20 retries, retry delay 60 and
+`max_concurrency` 25. The
 consumer handler is queue-agnostic and logs `batch.queue`. So:
 
-- Turning the hedge off stops new hedge sends; copies already in the hedge queue keep
+- Stopping hedge sends requires a code change; copies already in the hedge queue keep
   draining.
-- Turning it on needs nothing else.
 - Capacity: the hedge consumer adds up to 25 invocations × one message = 25 writer
   calls, so the shared plus hedge subtotal is 475 instead of 450 while hedged copies are
   being consumed. With the dedicated tagged consumer, the full configured ceiling is 525;
@@ -1447,7 +1447,7 @@ Historical: this experiment moved the global hedge consumers to
 `max_batch_size: 1`: production `usage-ingest-processing` from 6. It did not change the main
 EU batch of 6. The dedicated tagged consumers also use batch 1, set
 separately. All caps, fill timeouts,
-retry settings, source parallelism, hedge selection/delay, logs and traces stay fixed.
+retry settings, source parallelism, the 1000 ms hedge delay, logs and traces stay fixed.
 
 Cloudflare [checks autoscaling after a whole batch finishes](https://developers.cloudflare.com/queues/configuration/consumer-concurrency/).
 Shorter batches may allow faster scaling decisions; this is a hypothesis, not a
@@ -1461,8 +1461,8 @@ It does not force a warm Worker or provide minimum concurrency.
 For a separately authorized rollout, first retain a baseline and then verify the
 executing deployment and actual consumer settings. Compare
 matched traffic, stall windows and mature completion cutoffs before/after: LLM
-completion-age tails (including fast requests that never hedge; at percent 100 there
-is no simultaneous control arm, see [Measuring](#measuring)), global handler-entry age, native consumer concurrency, backlog/lag,
+completion-age tails (including fast requests that never hedge; there is no simultaneous
+control arm, see [Measuring](#measuring)), global handler-entry age, native consumer concurrency, backlog/lag,
 writer rejections, retries, duplicates and extra invocations/cost. Keep sampling
 and coverage limits explicit; acceptance winners are not persistence winners.
 Treat sustained global hedge queue depth or oldest-message age growth under
@@ -1486,8 +1486,10 @@ consumer, so this is not a gate for later changes.
 
 Removal is a forward PR, not a revert:
 
-1. Wait until the hedge queue is empty.
-2. A new PR removes the hedge consumer, binding and handler. Its legacy-shaped config
+1. Deploy a code change that stops starting hedge sends. Current code always hedges, so
+   draining without this step leaves new copies arriving.
+2. Wait until the hedge queue is empty.
+3. A new PR removes the hedge consumer, binding and handler. Its legacy-shaped config
    makes queue preparation detach the global consumer, as it did before this change.
 
 A plain revert of this change restores the unconditional detach step and could leave
@@ -1533,24 +1535,17 @@ be logged after the hedge copy is already recorded. In the December 3 matched re
 only 6 of 173 global-recorded, EU-duplicate pairs had both a main acceptance and a
 hedge summary in the padded window.
 
-Production now runs at percent 100, so every LLM usage ID ending in a hex digit is
-eligible and there is no simultaneous non-eligible control arm. An eligible event
-sends a hedge only when its main send has not settled within the delay. The historical
-treatment/control split — at percent 50, last hex digits `0`–`7` of `usage_id` were
-the treatment and `8`–`f` the control inside the same stalls — no longer describes an
-active arm; those earlier digit-based comparisons are history after activation. The
-primary measurement is a before/after comparison of:
+There is no simultaneous non-hedged control arm: every LLM publication whose main send
+has not settled within 1000 ms starts a hedge. The primary measurement is a before/after
+comparison of:
 
 - `usage_record_completion`: age and the over-5 s share of recorded completions,
   especially in stall hours.
 - `usage_publisher_attempt`: `duration_ms` of publisher attempts, and the share of
   5 s or more.
 
-Expanding 50→100 can roughly double eligible hedge attempts at equal workload; it
-does not double all publications, because a fast EU send still never hedges and
-off-mode or non-hex-digit events are unchanged. Duplicate completions can rise by
-roughly the newly eligible share. The hedge consumer cap of 25 is unchanged and does
-not by itself guarantee the extra traffic is harmless to speed or load. In
+The hedge consumer cap of 25 is unchanged and does
+not by itself guarantee the traffic is harmless to speed or load. In
 Cloudflare Workers Logs or Axiom, `usage_ingest_hedge` winner counts show which
 queue accepted first. `winner: "hedge"` can also follow a main send that had already
 failed, so read `main_outcome` and the send durations before treating it as a hedge

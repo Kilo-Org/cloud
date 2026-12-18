@@ -4,10 +4,10 @@ import {
   processOrganizationExpirationsBatch,
   fetchExpiringTransactionsForOrganization,
 } from './creditExpiration';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
 async function createTestOrg(
@@ -798,5 +798,114 @@ describe('processOrganizationExpirationsBatch', () => {
       total_microdollars_acquired: 10_000_000,
       next_credit_expiration_at: expect.any(String),
     });
+  });
+
+  it('bumps updated_at when expiring organization credits', async () => {
+    const org = await insertOrganization({
+      total_microdollars_acquired: 10_000_000,
+      microdollars_used: 0,
+      microdollars_balance: 10_000_000,
+      next_credit_expiration_at: '2024-01-10T00:00:00Z',
+    });
+    await db.insert(creditTransactionsTable).values({
+      kilo_user_id: ownerId,
+      organization_id: org.id,
+      amount_microdollars: 10_000_000,
+      is_free: true,
+      expiry_date: '2024-01-10T00:00:00Z',
+      expiration_baseline_microdollars_used: 0,
+      original_baseline_microdollars_used: 0,
+    });
+    const oldUpdatedAt = new Date('2020-01-01T00:00:00.000Z');
+    await db.execute(sql`
+      UPDATE organizations
+      SET updated_at = ${oldUpdatedAt.toISOString()}::timestamptz
+      WHERE id = ${org.id}::uuid
+    `);
+
+    await processOrganizationExpirationsBatch([org], new Date('2024-01-15T00:00:00Z'));
+
+    const updated = await db.query.organizations.findFirst({
+      where: eq(organizations.id, org.id),
+    });
+    expect(new Date(updated!.updated_at).getTime()).toBeGreaterThan(oldUpdatedAt.getTime());
+  });
+
+  it('locks affected organizations in id order before the batch update', async () => {
+    const first = await insertOrganization({
+      total_microdollars_acquired: 10_000_000,
+      microdollars_used: 0,
+      microdollars_balance: 10_000_000,
+      next_credit_expiration_at: '2024-01-10T00:00:00Z',
+    });
+    const second = await insertOrganization({
+      total_microdollars_acquired: 10_000_000,
+      microdollars_used: 0,
+      microdollars_balance: 10_000_000,
+      next_credit_expiration_at: '2024-01-10T00:00:00Z',
+    });
+    await db.insert(creditTransactionsTable).values(
+      [first, second].map(org => ({
+        kilo_user_id: ownerId,
+        organization_id: org.id,
+        amount_microdollars: 10_000_000,
+        is_free: true,
+        expiry_date: '2024-01-10T00:00:00Z',
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+      }))
+    );
+    const lower = first.id < second.id ? first : second;
+    const higher = lower === first ? second : first;
+    const blocker = await pool.connect();
+    let blockerInTransaction = false;
+    let batchPromise: Promise<unknown> | undefined;
+    try {
+      await blocker.query('BEGIN');
+      blockerInTransaction = true;
+      await blocker.query('SELECT id FROM organizations WHERE id = $1 FOR NO KEY UPDATE', [
+        lower.id,
+      ]);
+      const { rows } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      // Submit the higher id first: an UPDATE driven by recordset order would lock it first.
+      batchPromise = processOrganizationExpirationsBatch(
+        [higher, lower],
+        new Date('2024-01-15T00:00:00Z')
+      );
+      let batchBlocked = false;
+      const waitDeadline = Date.now() + 10_000;
+      while (!batchBlocked && Date.now() < waitDeadline) {
+        const { rows: blocked } = await pool.query<{ blocked: boolean }>(
+          `SELECT EXISTS (
+            SELECT 1 FROM pg_stat_activity
+            WHERE $1::int = ANY(pg_blocking_pids(pid))
+              AND wait_event_type = 'Lock'
+          ) AS blocked`,
+          [rows[0].pid]
+        );
+        batchBlocked = blocked[0]?.blocked ?? false;
+        if (!batchBlocked) await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      if (!batchBlocked) throw new Error('batch did not wait for the held lock');
+      // While waiting on the lower id, the batch must not already hold the higher id.
+      const check = await db.transaction(async tx => {
+        const result = await tx.execute<{ id: string }>(sql`
+          SELECT id FROM organizations
+          WHERE id = ${higher.id}::uuid
+          FOR NO KEY UPDATE NOWAIT
+        `);
+        return result.rows.length;
+      });
+      expect(check).toBe(1);
+      await blocker.query('COMMIT');
+      blockerInTransaction = false;
+      await batchPromise;
+    } finally {
+      if (blockerInTransaction) {
+        await blocker.query('ROLLBACK').catch(() => undefined);
+      }
+      blocker.release();
+      await batchPromise?.catch(() => undefined);
+    }
   });
 });

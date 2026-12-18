@@ -326,6 +326,7 @@ describe('organization funds router', () => {
       expect(
         twoDueChildren.result.children.find(child => child.id === childB.id)?.balanceMicrodollars
       ).toBe(0);
+      expect(oneDueChild.queryCount).toBeGreaterThan(0);
       expect(twoDueChildren.queryCount).toBe(oneDueChild.queryCount);
     });
   });
@@ -450,6 +451,20 @@ describe('organization funds router', () => {
       expect(balanceOf(await getOrg(parentOrg.id))).toBe(5_000_000);
     });
 
+    it('rejects an uppercase recipient UUID as a bad request instead of a missing owner error', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+
+      await expect(
+        caller.organizations.funds.distribute({
+          organizationId: parentOrg.id,
+          allocations: [
+            { childOrganizationId: childA.id.toUpperCase(), amountMicrodollars: 1_000_000 },
+          ],
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(balanceOf(await getOrg(parentOrg.id))).toBe(5_000_000);
+    });
+
     it('rejects a foreign recipient while another transaction holds its row lock', async () => {
       const caller = await createCallerForUser(ownerUser.id);
 
@@ -550,6 +565,7 @@ describe('organization funds router', () => {
       );
 
       expect(twoAllocations.result.childCount).toBe(2);
+      expect(oneAllocation.queryCount).toBeGreaterThan(0);
       expect(twoAllocations.queryCount).toBe(oneAllocation.queryCount);
     });
   });

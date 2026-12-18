@@ -59,7 +59,8 @@ const expirationLotColumns = {
 };
 
 function ownerKey(owner: CreditOwner) {
-  return `${owner.type}:${owner.id}`;
+  const id = owner.type === 'organization' ? owner.id.toLowerCase() : owner.id;
+  return `${owner.type}:${id}`;
 }
 
 export async function lockCreditOwners(
@@ -70,7 +71,7 @@ export async function lockCreditOwners(
   const uniqueOwners = [...new Map(owners.map(owner => [ownerKey(owner), owner])).values()];
   const organizationIds = uniqueOwners
     .filter(owner => owner.type === 'organization')
-    .map(owner => owner.id)
+    .map(owner => owner.id.toLowerCase())
     .sort();
   const userIds = uniqueOwners
     .filter(owner => owner.type === 'user')
@@ -133,7 +134,7 @@ export async function lockCreditOwners(
       )
   );
 
-  const organizationLots =
+  const expiringOrganizationLots =
     organizationIds.length === 0
       ? []
       : await tx
@@ -146,10 +147,38 @@ export async function lockCreditOwners(
             and(
               inArray(credit_transactions.organization_id, organizationIds),
               gt(credit_transactions.amount_microdollars, 0),
+              isNotNull(credit_transactions.expiry_date),
               openLot
             )
           );
-  const userLots =
+  const dueOrganizationIds = [
+    ...new Set(
+      expiringOrganizationLots
+        .filter(lot => lot.expiry_date !== null && new Date(lot.expiry_date) <= now)
+        .map(lot => lot.organization_id)
+        .filter((id): id is string => id !== null)
+    ),
+  ];
+  const organizationLots = [
+    ...expiringOrganizationLots,
+    ...(dueOrganizationIds.length === 0
+      ? []
+      : await tx
+          .select({
+            ...expirationLotColumns,
+            organization_id: credit_transactions.organization_id,
+          })
+          .from(credit_transactions)
+          .where(
+            and(
+              inArray(credit_transactions.organization_id, dueOrganizationIds),
+              gt(credit_transactions.amount_microdollars, 0),
+              isNull(credit_transactions.expiry_date),
+              openLot
+            )
+          )),
+  ];
+  const expiringUserLots =
     userIds.length === 0
       ? []
       : await tx
@@ -163,9 +192,37 @@ export async function lockCreditOwners(
               inArray(credit_transactions.kilo_user_id, userIds),
               isNull(credit_transactions.organization_id),
               gt(credit_transactions.amount_microdollars, 0),
+              isNotNull(credit_transactions.expiry_date),
               openLot
             )
           );
+  const dueUserIds = [
+    ...new Set(
+      expiringUserLots
+        .filter(lot => lot.expiry_date !== null && new Date(lot.expiry_date) <= now)
+        .map(lot => lot.kilo_user_id)
+    ),
+  ];
+  const userLots = [
+    ...expiringUserLots,
+    ...(dueUserIds.length === 0
+      ? []
+      : await tx
+          .select({
+            ...expirationLotColumns,
+            kilo_user_id: credit_transactions.kilo_user_id,
+          })
+          .from(credit_transactions)
+          .where(
+            and(
+              inArray(credit_transactions.kilo_user_id, dueUserIds),
+              isNull(credit_transactions.organization_id),
+              gt(credit_transactions.amount_microdollars, 0),
+              isNull(credit_transactions.expiry_date),
+              openLot
+            )
+          )),
+  ];
 
   const lotsByOwner = new Map<string, ExpiringTransaction[]>();
   for (const lot of organizationLots) {
@@ -226,7 +283,7 @@ export async function lockCreditOwners(
     for (const transaction of result.newTransactions) {
       expirationRows.push({
         ...transaction,
-        ...(owner.type === 'organization' ? { organization_id: owner.id } : {}),
+        ...(owner.type === 'organization' ? { organization_id: entity.id } : {}),
       });
     }
     for (const [id, baseline] of result.newBaselines) {
@@ -235,14 +292,14 @@ export async function lockCreditOwners(
     if (result.newTransactions.length > 0 || entity.next_credit_expiration_at !== nextExpiration) {
       if (owner.type === 'organization') {
         organizationUpdates.push({
-          id: owner.id,
+          id: entity.id,
           total_microdollars_acquired: state.total_microdollars_acquired,
           next_credit_expiration_at: nextExpiration,
           adjustment,
         });
       } else {
         userUpdates.push({
-          id: owner.id,
+          id: entity.id,
           total_microdollars_acquired: state.total_microdollars_acquired,
           next_credit_expiration_at: nextExpiration,
         });
@@ -270,7 +327,8 @@ export async function lockCreditOwners(
       SET
         total_microdollars_acquired = update_values.total_microdollars_acquired,
         microdollars_balance = organization.microdollars_balance + update_values.adjustment,
-        next_credit_expiration_at = update_values.next_credit_expiration_at
+        next_credit_expiration_at = update_values.next_credit_expiration_at,
+        updated_at = now()
       FROM jsonb_to_recordset(${JSON.stringify(organizationUpdates)}::jsonb) AS update_values(
         id uuid,
         total_microdollars_acquired bigint,
@@ -285,7 +343,8 @@ export async function lockCreditOwners(
       UPDATE ${kilocode_users} AS user_account
       SET
         total_microdollars_acquired = update_values.total_microdollars_acquired,
-        next_credit_expiration_at = update_values.next_credit_expiration_at
+        next_credit_expiration_at = update_values.next_credit_expiration_at,
+        updated_at = now()
       FROM jsonb_to_recordset(${JSON.stringify(userUpdates)}::jsonb) AS update_values(
         id text,
         total_microdollars_acquired bigint,
@@ -969,7 +1028,7 @@ export async function transferCreditLotsBatch(
 ): Promise<void> {
   if (params.transfers.length === 0) return;
   for (const transfer of params.transfers) {
-    if (params.from.type === transfer.to.type && params.from.id === transfer.to.id)
+    if (ownerKey(params.from) === ownerKey(transfer.to))
       throw new Error('Cannot transfer credits to the same owner');
   }
   const owners = [params.from, ...params.transfers.map(transfer => transfer.to)];
@@ -1123,7 +1182,7 @@ export async function transferCreditLotsBatch(
   }
   const organizationDeltas = [...deltas.values()]
     .filter(entry => entry.owner.type === 'organization')
-    .map(entry => ({ id: entry.owner.id, delta: entry.delta }));
+    .map(entry => ({ id: entry.owner.id.toLowerCase(), delta: entry.delta }));
   const userDeltas = [...deltas.values()]
     .filter(entry => entry.owner.type === 'user')
     .map(entry => ({ id: entry.owner.id, delta: entry.delta }));
@@ -1132,7 +1191,8 @@ export async function transferCreditLotsBatch(
       UPDATE ${organizations} AS organization
       SET
         total_microdollars_acquired = organization.total_microdollars_acquired + update_values.delta,
-        microdollars_balance = organization.microdollars_balance + update_values.delta
+        microdollars_balance = organization.microdollars_balance + update_values.delta,
+        updated_at = now()
       FROM jsonb_to_recordset(${JSON.stringify(organizationDeltas)}::jsonb) AS update_values(
         id uuid,
         delta bigint
@@ -1143,7 +1203,9 @@ export async function transferCreditLotsBatch(
   if (userDeltas.length > 0) {
     await tx.execute(sql`
       UPDATE ${kilocode_users} AS user_account
-      SET total_microdollars_acquired = user_account.total_microdollars_acquired + update_values.delta
+      SET
+        total_microdollars_acquired = user_account.total_microdollars_acquired + update_values.delta,
+        updated_at = now()
       FROM jsonb_to_recordset(${JSON.stringify(userDeltas)}::jsonb) AS update_values(
         id text,
         delta bigint
@@ -1193,7 +1255,7 @@ async function refreshExpirationPointers(tx: DrizzleTransaction, owners: CreditO
   const uniqueOwners = [...new Map(owners.map(owner => [ownerKey(owner), owner])).values()];
   const organizationIds = uniqueOwners
     .filter(owner => owner.type === 'organization')
-    .map(owner => owner.id);
+    .map(owner => owner.id.toLowerCase());
   const userIds = uniqueOwners.filter(owner => owner.type === 'user').map(owner => owner.id);
   const closures = alias(credit_transactions, 'adjustment_pointer_closures');
   const openPointerLot = notExists(
@@ -1221,7 +1283,7 @@ async function refreshExpirationPointers(tx: DrizzleTransaction, owners: CreditO
     for (const row of rows) {
       if (!row.id) continue;
       nextOrganizations.set(
-        row.id,
+        row.id.toLowerCase(),
         row.next === null ? null : row.next instanceof Date ? row.next.toISOString() : row.next
       );
     }
@@ -1231,7 +1293,9 @@ async function refreshExpirationPointers(tx: DrizzleTransaction, owners: CreditO
     }));
     await tx.execute(sql`
       UPDATE ${organizations} AS organization
-      SET next_credit_expiration_at = update_values.next_credit_expiration_at
+      SET
+        next_credit_expiration_at = update_values.next_credit_expiration_at,
+        updated_at = now()
       FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS update_values(
         id uuid,
         next_credit_expiration_at timestamptz
@@ -1267,7 +1331,9 @@ async function refreshExpirationPointers(tx: DrizzleTransaction, owners: CreditO
     }));
     await tx.execute(sql`
       UPDATE ${kilocode_users} AS user_account
-      SET next_credit_expiration_at = update_values.next_credit_expiration_at
+      SET
+        next_credit_expiration_at = update_values.next_credit_expiration_at,
+        updated_at = now()
       FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS update_values(
         id text,
         next_credit_expiration_at timestamptz

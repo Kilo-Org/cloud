@@ -47,7 +47,7 @@ describe('useGatewayModels hook', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    focusManager.setFocused(undefined);
+    focusManager.setFocused();
     onlineManager.setOnline(true);
   });
 

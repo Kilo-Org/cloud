@@ -466,10 +466,10 @@ describe('GET /api/openrouter/models', () => {
 
   test('returns 304 for a matching If-None-Match and keeps the public headers', async () => {
     const initial = await handleModelsRequest(request());
-    const etag = initial.headers.get('ETag');
+    const etag = initial.headers.get('ETag') ?? '';
     expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
 
-    for (const ifNoneMatch of [etag as string, `W/${etag}`, `"other", ${etag}`, '*']) {
+    for (const ifNoneMatch of [etag, `W/${etag}`, `"other", ${etag}`, '*']) {
       const response = await handleModelsRequest(request({ 'If-None-Match': ifNoneMatch }));
 
       expect(response.status).toBe(304);

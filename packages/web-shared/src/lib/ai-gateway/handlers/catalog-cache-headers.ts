@@ -79,26 +79,32 @@ export function catalogJsonResponse<T = unknown>(
 ): NextResponse<T> {
   const { cacheScope, status = 200 } = options;
   const payload = JSON.stringify(body);
-  const etag = catalogEtag(payload);
   const headers = new Headers(CATALOG_CACHE_HEADERS[cacheScope]);
   if (options.headers) {
     for (const [name, value] of Object.entries(options.headers)) {
       headers.set(name, value);
     }
   }
-  headers.set('Content-Type', 'application/json');
-  headers.set('Content-Length', String(new TextEncoder().encode(payload).byteLength));
-  headers.set('ETag', etag);
+  headers.set('Content-Length', String(Buffer.byteLength(payload)));
 
   const allowNotModified =
     options.allowNotModified ?? (cacheScope !== 'perCaller' && status === 200);
-  if (allowNotModified && ifNoneMatchMatches(request?.headers.get('if-none-match') ?? null, etag)) {
-    return new NextResponse(null, { status: 304, headers }) as NextResponse<T>;
+  const etag = cacheScope === 'perCaller' && !allowNotModified ? undefined : catalogEtag(payload);
+  if (etag !== undefined) headers.set('ETag', etag);
+
+  if (
+    etag !== undefined &&
+    allowNotModified &&
+    ifNoneMatchMatches(request?.headers.get('if-none-match') ?? null, etag)
+  ) {
+    headers.delete('Content-Type');
+    return new NextResponse<T>(null, { status: 304, headers });
   }
+  headers.set('Content-Type', 'application/json');
   if (request?.method === 'HEAD') {
-    return new NextResponse(null, { status, headers }) as NextResponse<T>;
+    return new NextResponse<T>(null, { status, headers });
   }
-  return new NextResponse(payload, { status, headers }) as NextResponse<T>;
+  return new NextResponse<T>(payload, { status, headers });
 }
 
 /** Returns a bodyless response for HEAD while preserving status and headers. */

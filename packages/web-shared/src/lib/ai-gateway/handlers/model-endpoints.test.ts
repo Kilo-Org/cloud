@@ -420,7 +420,7 @@ describe('GET /api/openrouter/models/[provider]/[model]/endpoints', () => {
     const params = { params: Promise.resolve({ provider: 'openai', model: 'gpt-6.2-astra' }) };
 
     const get = await handleModelEndpointsRequest(request(model.id), params);
-    const etag = get.headers.get('ETag');
+    const etag = get.headers.get('ETag') ?? '';
     expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
     expect(get.headers.get('Cache-Control')).toBe(
       'public, max-age=0, s-maxage=60, stale-while-revalidate=60'

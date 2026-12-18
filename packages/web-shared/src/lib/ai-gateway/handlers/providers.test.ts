@@ -79,7 +79,7 @@ describe('handleProvidersRequest', () => {
 
   test('returns 304 for a matching If-None-Match', async () => {
     const initial = await handleProvidersRequest(request());
-    const etag = initial.headers.get('ETag');
+    const etag = initial.headers.get('ETag') ?? '';
     expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
 
     const response = await handleProvidersRequest(request({ 'If-None-Match': `W/${etag}` }));

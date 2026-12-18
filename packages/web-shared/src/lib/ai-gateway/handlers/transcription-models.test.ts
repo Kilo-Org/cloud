@@ -71,12 +71,10 @@ describe('GET /api/gateway/transcription-models', () => {
 
   test('returns 304 for a matching If-None-Match', async () => {
     const initial = await handleTranscriptionModelsRequest(request());
-    const etag = initial.headers.get('ETag');
+    const etag = initial.headers.get('ETag') ?? '';
     expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
 
-    const response = await handleTranscriptionModelsRequest(
-      request({ 'If-None-Match': etag as string })
-    );
+    const response = await handleTranscriptionModelsRequest(request({ 'If-None-Match': etag }));
 
     expect(response.status).toBe(304);
     expect(await response.text()).toBe('');

@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import type { NextResponse } from 'next/server';
 import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
 import { getGatewayCatalogAuth, resolveGatewayBearer } from './gateway-bearer';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';

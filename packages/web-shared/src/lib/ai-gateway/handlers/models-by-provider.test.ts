@@ -131,7 +131,7 @@ describe('handleModelsByProviderRequest', () => {
     mockGetUserFromAuth.mockRejectedValue(new Error('unauthenticated'));
     const { handleModelsByProviderRequest } = await loadHandler();
     const initial = await handleModelsByProviderRequest(request());
-    const etag = initial.headers.get('ETag');
+    const etag = initial.headers.get('ETag') ?? '';
     expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
 
     const response = await handleModelsByProviderRequest(request({ 'If-None-Match': `W/${etag}` }));

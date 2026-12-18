@@ -107,7 +107,9 @@ export async function authorizeBotCatalog(request: Request, route: CatalogRoute)
   const bot = catalogBotAttempt(authorization);
   if (bot === null) return { kind: 'unchanged' } as const;
   const watch = bot === BOUNCER_WATCH_BOT;
-  if (request.method !== 'GET') return refuse(401, 'invalid_token');
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return refuse(401, 'invalid_token');
+  }
   if (watch && route.kind !== 'organization') return refuse(403, 'insufficient_scope');
   const requestedOrganization = request.headers.get(ORGANIZATION_ID_HEADER);
   if (

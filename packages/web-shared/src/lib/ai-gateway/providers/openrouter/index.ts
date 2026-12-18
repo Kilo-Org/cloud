@@ -469,18 +469,24 @@ const ENHANCED_CATALOG_TIME_BUCKET_MS = 60_000;
 const objectIds = new WeakMap<object, number>();
 let nextObjectId = 1;
 
+function objectIdOf(object: object): number {
+  let id = objectIds.get(object);
+  if (id === undefined) {
+    id = nextObjectId++;
+    objectIds.set(object, id);
+  }
+  return id;
+}
+
 function identityOf(value: unknown): number | string {
   if (value === null) return 'null';
-  if (typeof value === 'object' || typeof value === 'function') {
-    const object = value as object;
-    let id = objectIds.get(object);
-    if (id === undefined) {
-      id = nextObjectId++;
-      objectIds.set(object, id);
-    }
-    return id;
+  if (typeof value === 'object' || typeof value === 'function') return objectIdOf(value);
+  if (typeof value === 'symbol') return value.toString();
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+    return String(value);
   }
-  return String(value);
+  return 'undefined';
 }
 
 function countryDenyListBucket(
@@ -754,7 +760,7 @@ export async function getEnhancedOpenRouterModels({
     const promise = enhancedModelList(rawResponse.data, countryCode, fromDb, inputs);
     modelsPromise = promise;
     enhancedCatalogCache.set(key, promise);
-    promise.catch(() => {
+    void promise.catch(() => {
       if (enhancedCatalogCache.get(key) === promise) enhancedCatalogCache.delete(key);
     });
   }

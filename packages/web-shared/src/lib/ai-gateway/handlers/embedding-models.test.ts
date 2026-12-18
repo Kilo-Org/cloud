@@ -105,7 +105,7 @@ describe('GET /api/v1/embedding-models', () => {
 
   test('returns 304 for a matching If-None-Match', async () => {
     const initial = await handleEmbeddingModelsRequest(request());
-    const etag = initial.headers.get('ETag');
+    const etag = initial.headers.get('ETag') ?? '';
     expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
 
     const response = await handleEmbeddingModelsRequest(

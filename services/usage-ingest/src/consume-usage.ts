@@ -20,6 +20,7 @@ import { createWriterCredentials, type WriterCredential } from './writer-auth';
 
 const INVOCATION_BUDGET_MS = 840_000;
 const MIN_LAUNCH_REMAINING_MS = 180_000;
+const PROCESSING_SLOTS = 2;
 
 const LLM_WRITER_PATH = '/api/internal/usage/record';
 
@@ -83,7 +84,6 @@ async function processQueue(
   const lastLaunchAtMs = startedAtMs + INVOCATION_BUDGET_MS - MIN_LAUNCH_REMAINING_MS;
   const diagnostics = diagnosticFields(entryAtMs, batch);
   const batchId = crypto.randomUUID();
-  const parallelism = env.USAGE_INGEST_PARALLELISM === '2' ? 2 : 1;
   let nextIndex = 0;
   let writerOverloaded = false;
   const unexpectedErrors: unknown[] = [];
@@ -127,7 +127,7 @@ async function processQueue(
   }
   // Only the fixed number of slots runs concurrently, even for a larger delivered batch.
   await Promise.allSettled(
-    Array.from({ length: Math.min(parallelism, batch.messages.length) }, () => runSlot())
+    Array.from({ length: Math.min(PROCESSING_SLOTS, batch.messages.length) }, () => runSlot())
   );
   // Explicit ACKs/retries survive rejection; wait for every slot before failing the invocation.
   if (writerOverloaded)

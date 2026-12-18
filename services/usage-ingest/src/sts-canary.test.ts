@@ -280,23 +280,6 @@ function events(info: MockInstance, error: MockInstance) {
 }
 
 describe('scheduled STS canary', () => {
-  it('does nothing unless STS_CANARY_ENABLED is exactly true', async () => {
-    const calls = stubFetch();
-    const sts = binding(issue);
-    await runStsCanary(
-      CONTROLLER,
-      {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS: sts,
-        STS_CANARY_ENABLED: 'false',
-        WEB_STS_CANARY_URL: WEB_URL,
-      },
-      context()
-    );
-    expect(sts.mintTokens).not.toHaveBeenCalled();
-    expect(calls).toEqual([]);
-  });
-
   it.each([
     ['another environment’s origin', 'https://staging-app.kilo.ai/api/internal/sts-canary'],
     ['an unrelated origin', 'https://elsewhere.test/api/internal/sts-canary'],
@@ -312,7 +295,6 @@ describe('scheduled STS canary', () => {
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS: sts,
-        STS_CANARY_ENABLED: 'true',
         STS_URL,
         STS_ENVIRONMENT: 'production',
         WEB_STS_CANARY_URL: url,
@@ -339,7 +321,6 @@ describe('scheduled STS canary', () => {
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS: sts,
-        STS_CANARY_ENABLED: 'true',
         STS_URL: 'http://localhost:8825',
         STS_ENVIRONMENT: 'development',
         WEB_STS_CANARY_URL: loopbackWeb,
@@ -358,7 +339,6 @@ describe('scheduled STS canary', () => {
     const env: StsCanaryEnv = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: sts,
-      STS_CANARY_ENABLED: 'true',
       STS_URL,
       STS_ENVIRONMENT: 'production',
       WEB_STS_CANARY_URL: WEB_URL,
@@ -406,7 +386,6 @@ describe('scheduled STS canary', () => {
     const env = (sts: MintBinding): StsCanaryEnv => ({
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: sts,
-      STS_CANARY_ENABLED: 'true',
       STS_URL,
       STS_ENVIRONMENT: 'production',
       WEB_STS_CANARY_URL: WEB_URL,
@@ -493,7 +472,6 @@ describe('scheduled STS canary', () => {
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS: binding(issue),
-        STS_CANARY_ENABLED: 'true',
         STS_URL,
         STS_ENVIRONMENT: 'production',
         WEB_STS_CANARY_URL: WEB_URL,

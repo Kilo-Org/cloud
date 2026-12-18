@@ -23,7 +23,6 @@ import {
  * retry fixes. A provider whose vars are set while STS gives no usable bundle is `unavailable`: it
  * is not offered, and its routes answer 503, which a retry can fix. A provider with none of its
  * vars set stays `off` whatever the bundle's state.
- * Apple additionally stays `off` unless `SIGNIN_APPLE_ENABLED` is exactly `true`.
  *
  * Vars (plain): `SIGNIN_<PROVIDER>_CLIENT_ID`, `SIGNIN_APPLE_TEAM_ID`, `SIGNIN_APPLE_KEY_ID`,
  * `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}`, `SIGNIN_WORKOS_CLIENT_ID`,
@@ -60,7 +59,6 @@ const CLIENT_SECRET_VARS = {
 } as const satisfies Partial<Record<UtsOAuthProvider, UtsSecretName>>;
 
 const OTHER_VAR_NAMES = [
-  'SIGNIN_APPLE_ENABLED',
   'SIGNIN_APPLE_TEAM_ID',
   'SIGNIN_APPLE_KEY_ID',
   'SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE',
@@ -450,7 +448,7 @@ export function readSignInConfig(input: SignInInput, config: UtsConfig): SignInC
     openai: provider('openai'),
     anthropic: provider('anthropic'),
     anaconda: provider('anaconda'),
-    apple: input.vars.SIGNIN_APPLE_ENABLED === 'true' ? provider('apple') : { status: 'off' },
+    apple: provider('apple'),
     github: provider('github'),
     gitlab: provider('gitlab'),
     discord: provider('discord'),

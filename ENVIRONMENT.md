@@ -1178,7 +1178,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `SIGNIN_ANTHROPIC_ASSERTION_SUBJECT` | `worker:uts` | — | `kilo-production` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANTHROPIC_ASSERTION_SUBJECT`. |
 | `SIGNIN_ANTHROPIC_CLIENT_ID` | `worker:uts` | — | `clid_01BXo7qdGuYMJ9nmxaJLSj7c` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANTHROPIC_CLIENT_ID`. |
 | `SIGNIN_APPLE_CLIENT_ID` | `worker:uts` | — | `ai.kilo.web` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_APPLE_CLIENT_ID`. |
-| `SIGNIN_APPLE_ENABLED` | `worker:uts` | — | `true` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_APPLE_ENABLED`. |
 | `SIGNIN_APPLE_KEY_ID` | `worker:uts` | — | `H8XABLNQ68` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_APPLE_KEY_ID`. |
 | `SIGNIN_APPLE_TEAM_ID` | `worker:uts` | — | `X96D76J65Z` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_APPLE_TEAM_ID`. |
 | `SIGNIN_DISCORD_CLIENT_ID` | `worker:uts` | — | `1576007028156006440` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_DISCORD_CLIENT_ID`. |
@@ -1209,7 +1208,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `STRIPE_TEAMS_MONTHLY_PRICE_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `price_1TGcWBJ7A6SsvrfSCp5UHOOG` | Production non-secret Vercel config for STRIPE_TEAMS_MONTHLY_PRICE_ID. |
 | `STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `prod_TPwq581Bd634jF` | Production non-secret Vercel config for STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID. |
 | `STRIPE_TOP_UP_PRICE_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `price_1RnCCOJ7A6SsvrfSd4kZhb2j` | Production non-secret Vercel config for STRIPE_TOP_UP_PRICE_ID. |
-| `STS_CANARY_ENABLED` | `worker:usage-ingest` | — | `true` | Cloudflare Worker Wrangler non-secret variable `STS_CANARY_ENABLED`. |
 | `STS_ENVIRONMENT` | `worker:ai-attribution`, `worker:auto-routing`, `worker:auto-routing-benchmark`, `worker:cloud-agent-next`, `worker:code-review-infra`, `worker:event-service`, `worker:git-token-service`, `worker:kilo-chat`, `worker:kiloclaw`, `worker:model-eval-ingest`, `worker:notifications`, `worker:o11y`, `worker:security-auto-analysis`, `worker:security-sync`, `worker:session-ingest`, `worker:session-sync`, `worker:sts`, `worker:usage-ingest`, `worker:user-data-export`, `worker:webhook-agent-ingest` | — | `production` | Cloudflare Worker Wrangler non-secret variable `STS_ENVIRONMENT`. |
 | `STS_ENVIRONMENT_GROUP_2` | `worker:cloud-agent-next-dev` (`STS_ENVIRONMENT`), `worker:o11y-local` (`STS_ENVIRONMENT`), `worker:sts-local` (`STS_ENVIRONMENT`) | — | `development` | Cloudflare Worker Wrangler non-secret variable `STS_ENVIRONMENT`. |
 | `STS_ISSUER` | `worker:cloud-agent-next-dev`, `worker:o11y-local`, `worker:sts-local` | — | `http://localhost:8825` | Cloudflare Worker Wrangler non-secret variable `STS_ISSUER`. |
@@ -1236,10 +1234,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `TOOL_CGROUP_SERVER_CPU_WEIGHT` | `worker:cloud-agent-next` | — | `75` | Cloudflare Worker Wrangler non-secret variable `TOOL_CGROUP_SERVER_CPU_WEIGHT`. |
 | `TRPC_TIMING_LOGGING` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `1` | Production non-secret Vercel config for TRPC_TIMING_LOGGING. |
 | `UPSTASH_REDIS_REST_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://vocal-donkey-63721.upstash.io` | Production Upstash Redis REST endpoint. |
-| `USAGE_INGEST_HEDGE_DELAY_MS` | `worker:usage-ingest` | — | `1000` | Cloudflare Worker Wrangler non-secret variable `USAGE_INGEST_HEDGE_DELAY_MS`. |
-| `USAGE_INGEST_HEDGE_MODE` | `worker:usage-ingest` | — | `on` | Cloudflare Worker Wrangler non-secret variable `USAGE_INGEST_HEDGE_MODE`. |
-| `USAGE_INGEST_HEDGE_PERCENT` | `worker:usage-ingest` | — | `100` | Cloudflare Worker Wrangler non-secret variable `USAGE_INGEST_HEDGE_PERCENT`. |
-| `USAGE_INGEST_PARALLELISM` | `worker:usage-ingest` | — | `2` | Cloudflare Worker Wrangler non-secret variable `USAGE_INGEST_PARALLELISM`. |
 | `USAGE_INGEST_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://usage-ingest.engineering-e11.workers.dev/usage` | Production non-secret Vercel config for USAGE_INGEST_URL. |
 | `USAGE_RECORD_COMPLETION_SAMPLE_RATE` | `vercel:kilocode-ai-gateway` | — | `1` | Production non-secret Vercel config for USAGE_RECORD_COMPLETION_SAMPLE_RATE. |
 | `USAGE_WRITER_URL` | `worker:usage-ingest` | — | `https://app.kilo.ai/api/internal/usage/record` | Cloudflare Worker Wrangler non-secret variable `USAGE_WRITER_URL`. |

@@ -736,7 +736,6 @@ const EVERY_PROVIDER: FlatSettings = {
   SIGNIN_DISCORD_CLIENT_SECRET: 'discord-secret',
   SIGNIN_LINKEDIN_CLIENT_ID: 'linkedin-client',
   SIGNIN_LINKEDIN_CLIENT_SECRET: 'linkedin-secret',
-  SIGNIN_APPLE_ENABLED: 'true',
   SIGNIN_APPLE_CLIENT_ID: 'apple-client',
   SIGNIN_APPLE_TEAM_ID: 'TEAM',
   SIGNIN_APPLE_KEY_ID: 'KEY',

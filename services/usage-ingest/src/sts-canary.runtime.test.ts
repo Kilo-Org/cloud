@@ -99,7 +99,6 @@ beforeAll(async () => {
       compatibility_date: service.compatibility_date,
       compatibility_flags: service.compatibility_flags,
       vars: {
-        STS_CANARY_ENABLED: 'true',
         STS_URL: base,
         // A loopback stand-in issuer is accepted whatever the environment.
         STS_ENVIRONMENT: 'development',

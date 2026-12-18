@@ -76,8 +76,7 @@ See [EU preparation and cutover](eu-queues.md).
 ## Processing
 
 Production writes to `https://app.kilo.ai/api/internal/usage/record` over direct HTTP with
-`USAGE_INGEST_PARALLELISM=2`: at most two concurrent writes per invocation. Absent
-or unrecognized parallelism uses one slot; there is no receipt fallback.
+two processing slots: at most two concurrent writes per invocation. There is no receipt fallback.
 Every slot settles before the invocation returns or rejects. Only the successful
 message is ACKed; an unavailable/invalid message retries individually. Successful
 ACKs survive peer failure. Concurrent invocations are bounded by the queue cap.
@@ -153,7 +152,6 @@ completion sampling policy below for field definitions.
 
 | Processing configuration | Value |
 |---|---|
-| `USAGE_INGEST_PARALLELISM` | `2` for two processing slots; all other or absent values use one |
 | `USAGE_WRITER_URL` | Full Frankfurt writer URL ending in `/api/internal/usage/record` |
 | `USAGE_WRITER_PROTECTION_BYPASS` | Optional Vercel automation bypass secret |
 
@@ -619,22 +617,11 @@ EU cutover. They are history for these active queues, not a step for changing th
 consumer settings. Queue switches and consumer removal keep their own procedures in
 [EU preparation and cutover](eu-queues.md) and [Removal](#removal).
 
-`USAGE_INGEST_PARALLELISM` is the simple serial/parallel experiment control. Only the main EU
-consumer can use a second slot; the batch-1 hedge and tagged consumers already process one
-message per invocation:
-
-| Setting | Main EU processing per invocation | Main EU writer calls at cap 225 | Combined with hedge and tagged |
-|---|---|---:|---:|
-| `2` (committed) | Up to two messages concurrently | `450` | `525` |
-| `1` (or absent/unrecognized) | One message at a time | `225` | `300` |
-
-Set the Worker variable to `1` in the deployment configuration to compare
-serial processing. This **does not restore batch size 1**: each delivered main EU
-batch can still contain several messages, now processed serially. Batch size and invocation
-cap are separate Wrangler deployment settings. Changes to either the Worker
-variable or the batch/cap configuration require a Worker redeploy to apply;
-this is not a live per-request switch. No additional experiment framework or
-request-controlled switch is introduced.
+The main EU consumer processes up to two messages concurrently per invocation; the batch-1
+hedge and tagged consumers process one message per invocation. With batch 6 and cap 225, the
+main EU consumer's writer-call ceiling is 450, and 525 combined with the hedge and tagged
+consumers. The two processing slots are fixed in source: batch size and invocation cap remain
+separate Wrangler deployment settings, and changing them requires a Worker redeploy.
 
 With timeout zero, actual batches may still contain one message. A full production
 batch shares two writer slots among six messages; later messages can wait inside the
@@ -650,8 +637,8 @@ not detach either of them to restore it. For the main EU lane, keep parallelism 
 production cap 225. Do not reconnect a legacy consumer to the
 main EU queue or split its cap.
 
-For a full configuration rollback of the main EU lane, restore absent parallelism
-(or `1`), batch 1, timeout 0 and the pre-trial cap 200 on that main EU queue only.
+For a full configuration rollback of the main EU lane, restore batch 1, timeout 0 and the
+pre-trial cap 200 on that main EU queue only; the two processing slots are fixed in source.
 The hedge and tagged consumers stay attached with their own settings; see
 [Removal](#removal) and [Rollback](#rollback). Preserve the current writer route,
 retry delay/budget and per-message dispositions.
@@ -790,13 +777,11 @@ deployments; no usage publish or consume code, queue or credential takes part in
 
 One run (`scheduled`, cron `*/5 * * * *`):
 
-1. Skipped entirely unless `STS_CANARY_ENABLED` is exactly `"true"` (on in production; set any
-   other value to stop it).
-2. Gets a `web:sts.canary` token from `@kilocode/service-token-client` over the `STS` service
+1. Gets a `web:sts.canary` token from `@kilocode/service-token-client` over the `STS` service
    binding (`SecretsBroker`, `props.caller: "usage-ingest"`, service `sts`). The token lives
    300 s and renews at 240 s, so a warm isolate mints at most about once
    per run.
-3. Posts to `WEB_STS_CANARY_URL` with `Authorization: Bearer <token>` and `x-sts-canary-run:
+2. Posts to `WEB_STS_CANARY_URL` with `Authorization: Bearer <token>` and `x-sts-canary-run:
    <run id>`; it adds `x-vercel-protection-bypass` whenever the optional
    `USAGE_WRITER_PROTECTION_BYPASS` secret is set (production must leave it unset). The web
    route verifies the token (`web:sts.canary`),
@@ -822,7 +807,7 @@ One run (`scheduled`, cron `*/5 * * * *`):
    30 s mint attempt (both tries after an identity refusal end within it), then four 10 s calls
    here with the 30 s denied mint running alongside them, then a 2 s write of the held tokens
    (their read runs alongside the mint), 79.5 s, and its `maxDuration` is 90 s.
-4. Writes one `scheduled_job.completed` line (job `usage_ingest.sts_canary`): `outcome`
+3. Writes one `scheduled_job.completed` line (job `usage_ingest.sts_canary`): `outcome`
    `succeeded` only when every check passed, with `mint_result`, `web_status`, and
    `<check>_result`/`_status` for `outbound`, `negative_wrong_audience`, `negative_forged`,
    `negative_expired` and `negative_sts_denied` (result only: the route sees no HTTP status of
@@ -842,11 +827,10 @@ or the two disagree: `STS_ENVIRONMENT` must be the environment `STS_ISSUERS` nam
 and outside production an issuer outside `STS_ISSUERS` is accepted on a loopback host (the local
 run and the runtime test's stand-in). Each
 outcome logs `sts_canary_verify_accepted` or `sts_canary_verify_refused` (status, error, reason,
-the run id), never the token. The route works whether or not the flag is on.
+the run id), never the token.
 
 | Var | Production |
 |---|---|
-| `STS_CANARY_ENABLED` | `"true"` |
 | `STS_URL` | `https://sts.kilo-sts.dev` |
 | `STS_ENVIRONMENT` | `"production"` |
 | `WEB_STS_CANARY_URL` | `https://app.kilo.ai/api/internal/sts-canary` |
@@ -1160,7 +1144,7 @@ Consumer settings: batch `1`, timeout `0`, cap `50`, retries
 These are configured ceilings, not measured database capacity:
 
 - Batch 1 means one tagged write per invocation, so an overload failure covers exactly one
-  message, and `USAGE_INGEST_PARALLELISM` has no effect.
+  message and the two processing slots apply only to the main consumer.
 - The cap bounds this consumer's concurrent tagged writer calls at 50, across Enkrypt and Exa
   fallback together. It is not a fleet-wide tagged limit: while
   legacy tagged messages drain, the shared
@@ -1405,23 +1389,11 @@ described below.
 Only LLM usage on `POST /usage` is hedged. `/enkrypt-usage` and `/exa-usage` are
 unchanged. Authentication, body reads and schema and size checks run first, as before.
 
-| Variable | Values | Default |
-|---|---|---|
-| `USAGE_INGEST_HEDGE_MODE` | `on` enables the hedge; any other value, or none, is `off` | `off` |
-| `USAGE_INGEST_HEDGE_DELAY_MS` | Whole milliseconds, clamped to 250–10000 | `1000` when missing or not a whole number |
-| `USAGE_INGEST_HEDGE_PERCENT` | Whole number 0–100; only read when the mode is `on` | `100` when missing or invalid |
+The hedge is always on at 100% with a 1000 ms delay.
 
-Production config sets `on`, delay 1000 and percent 100.
-
-- `off`, or an event that is not eligible: the single-queue path and its logs, unchanged.
-- An event is eligible when the value (0–15) of the last hex digit of its usage ID is
-  below `round(percent × 16 / 100)`: 50 selects last digits `0`–`7`, 100 selects all
-  and 0 selects none. A last character that is not a hex digit is never eligible.
-  Gateway usage IDs are random UUIDs, so the split is even.
-- `on` and eligible: the main send to `USAGE_INGEST_QUEUE` logs its start and uses
-  the same settlement observation as the single-queue path. If it settles within
-  the delay, the publisher responds with 202 on acceptance or 503 on failure
-  without starting a hedge.
+- The main send to `USAGE_INGEST_QUEUE` logs its start and uses the same settlement
+  observation as the single-queue path. If it settles within the delay, the publisher
+  responds with 202 on acceptance or 503 on failure without starting a hedge.
 - When the delay elapses first, exactly one `USAGE_INGEST_HEDGE_QUEUE.send` starts with
   the same message and options. The first acceptance from either queue returns 202. A
   failure on one side keeps waiting for the other; 503 only when both fail. The side
@@ -1500,24 +1472,13 @@ No new telemetry is needed. Roll back in a future small PR by restoring only the
 production global batch 1→6, leaving
 EU and the hedge protocol/settings intact; verify readback and recovery afterward.
 
-### Flipping the toggle
-
-Change the variable in `wrangler.jsonc` in a small PR and redeploy the Worker through
-the normal workflow. `wrangler deploy` replaces dashboard-edited variables, so a
-dashboard change does not last. The first production trial set
-`USAGE_INGEST_HEDGE_MODE` to `on` and kept `USAGE_INGEST_HEDGE_PERCENT` at `50`;
-production has since expanded to percent 100. Rolling production back to the
-earlier bounded 50% is a separate follow-up PR that restores
-`USAGE_INGEST_HEDGE_PERCENT` to `50` and redeploys the Worker; it is not an
-automatic or live action.
-
 ### Merge prerequisite
 
 Historical: before the hedge change merged, the old production queue
 `usage-ingest-processing` had to be confirmed empty; it was reported empty and
 unused, and that change did not read it back. Merging attached a consumer to it
 through the normal deployment workflow, so the merge was not infrastructure-inert
-even with the toggle off. It also created any missing global queue and raised the
+even when no traffic was hedged yet. It also created any missing global queue and raised the
 global DLQ's retention. The queue is now the active hedge target with its own
 consumer, so this is not a gate for later changes.
 
@@ -1525,9 +1486,8 @@ consumer, so this is not a gate for later changes.
 
 Removal is a forward PR, not a revert:
 
-1. Set `USAGE_INGEST_HEDGE_MODE` to `off` and deploy.
-2. Wait until the hedge queue is empty.
-3. A new PR removes the hedge consumer, binding and variables. Its legacy-shaped config
+1. Wait until the hedge queue is empty.
+2. A new PR removes the hedge consumer, binding and handler. Its legacy-shaped config
    makes queue preparation detach the global consumer, as it did before this change.
 
 A plain revert of this change restores the unconditional detach step and could leave

@@ -129,10 +129,9 @@ normal Worker deployment; account admin UI access is not required. See
 
 ## Stall hedge removal
 
-Remove the hedge with a forward PR, not a revert: set `USAGE_INGEST_HEDGE_MODE` to
-`off` and deploy, wait until the hedge queue is empty, then remove the hedge consumer,
-binding and variables in a new PR; preparation then detaches the global consumer as
-the legacy shape does. A plain revert, or deploying a source revision from before the
+Remove the hedge with a forward PR, not a revert: wait until the hedge queue is empty,
+then remove the hedge consumer and binding in a new PR; preparation then detaches the
+global consumer as the legacy shape does. A plain revert, or deploying a source revision from before the
 hedge, restores the unconditional detach and could leave hedge copies unprocessed,
 some of which may be the only accepted copy of an event. The same happens when the
 removal PR deploys before the hedge queue has drained: preparation does not check the

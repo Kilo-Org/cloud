@@ -4,7 +4,7 @@ import {
   CODE_REVIEW_BENIGN_TERMINAL_REASONS,
   CODE_REVIEW_TERMINAL_REASONS,
 } from '@kilocode/db/schema-types';
-import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { readDb, type db } from '@kilocode/web-shared/lib/drizzle';
 import {
   NON_TERMINAL_CODE_REVIEW_STATUSES,
   STALE_QUEUED_CODE_REVIEW_MINUTES,

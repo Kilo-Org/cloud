@@ -314,7 +314,7 @@ export async function withStableWorktreeFile<T>(
   state: WorktreeFileState,
   remainingTime: () => number,
   read: (handle: FileHandle) => Promise<T>,
-  options?: { preVerified?: boolean; afterParentPinned?: () => void | Promise<void> }
+  options?: { afterParentPinned?: () => void | Promise<void> }
 ): Promise<T> {
   const before = state.stat;
   if (!before?.isFile()) throw new WorktreeFileCaptureError('unsupported');
@@ -348,37 +348,31 @@ export async function withStableWorktreeFile<T>(
     remainingTime();
     return result;
   } finally {
-    if (handle) await handle.close();
     if (leafFd !== null) closePinnedDescriptor(leafFd);
     closePinnedDescriptor(parentFd);
+    if (handle) await handle.close();
   }
 }
 
 export async function readWorktreeFile(
   state: WorktreeFileState,
   maxBytes: number,
-  remainingTime: () => number,
-  options?: { preVerified?: boolean }
+  remainingTime: () => number
 ): Promise<Buffer> {
   const before = state.stat;
   if (!before?.isFile()) throw new WorktreeFileCaptureError('unsupported');
   if (before.size > maxBytes) throw new WorktreeFileCaptureError('too_large');
-  return withStableWorktreeFile(
-    state,
-    remainingTime,
-    async handle => {
-      const bytes = Buffer.alloc(before.size);
-      let offset = 0;
-      while (offset < bytes.length) {
-        remainingTime();
-        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
-        if (bytesRead === 0) throw new WorktreeFileCaptureError('inconsistent');
-        offset += bytesRead;
-      }
-      return bytes;
-    },
-    options
-  );
+  return withStableWorktreeFile(state, remainingTime, async handle => {
+    const bytes = Buffer.alloc(before.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      remainingTime();
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (bytesRead === 0) throw new WorktreeFileCaptureError('inconsistent');
+      offset += bytesRead;
+    }
+    return bytes;
+  });
 }
 
 export function decodeWorktreeUtf8(bytes: Uint8Array): string {

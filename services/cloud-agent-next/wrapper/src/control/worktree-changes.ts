@@ -215,42 +215,37 @@ async function readUntracked(
       deleted: false,
     };
     let capturedBytes: Buffer | undefined;
-    await withStableWorktreeFile(
-      state,
-      checkDeadline,
-      async handle => {
-        const before = leafStat;
-        const sampleBytes = Math.min(before.size, BINARY_SAMPLE_BYTES);
-        const complete =
-          before.size <= MAX_UNTRACKED_FILE_BYTES &&
-          before.size <= budget.remaining - reservedSampleBytes;
-        const bytes = Buffer.alloc(complete ? before.size : sampleBytes);
+    await withStableWorktreeFile(state, checkDeadline, async handle => {
+      const before = leafStat;
+      const sampleBytes = Math.min(before.size, BINARY_SAMPLE_BYTES);
+      const complete =
+        before.size <= MAX_UNTRACKED_FILE_BYTES &&
+        before.size <= budget.remaining - reservedSampleBytes;
+      const bytes = Buffer.alloc(complete ? before.size : sampleBytes);
 
-        async function readUntil(start: number, end: number): Promise<void> {
-          let offset = start;
-          while (offset < end) {
-            checkDeadline();
-            if (end - offset > budget.remaining) throw new Error(CAPTURE_FAILED);
-            const { bytesRead } = await handle.read(bytes, offset, end - offset, offset);
-            if (bytesRead === 0) throw new Error(CAPTURE_FAILED);
-            budget.remaining -= bytesRead;
-            offset += bytesRead;
-          }
+      async function readUntil(start: number, end: number): Promise<void> {
+        let offset = start;
+        while (offset < end) {
+          checkDeadline();
+          if (end - offset > budget.remaining) throw new Error(CAPTURE_FAILED);
+          const { bytesRead } = await handle.read(bytes, offset, end - offset, offset);
+          if (bytesRead === 0) throw new Error(CAPTURE_FAILED);
+          budget.remaining -= bytesRead;
+          offset += bytesRead;
         }
+      }
 
-        await readUntil(0, sampleBytes);
-        file.binary = isBinary(bytes.subarray(0, sampleBytes));
-        if (!file.binary && complete) {
-          await readUntil(sampleBytes, bytes.length);
-          file.additions = lineCount(bytes);
-          file.countsComplete = true;
-        }
-        if (complete && !file.binary && bytes.length <= MAX_WORKTREE_FILE_BYTES) {
-          capturedBytes = bytes;
-        }
-      },
-      { preVerified: true }
-    );
+      await readUntil(0, sampleBytes);
+      file.binary = isBinary(bytes.subarray(0, sampleBytes));
+      if (!file.binary && complete) {
+        await readUntil(sampleBytes, bytes.length);
+        file.additions = lineCount(bytes);
+        file.countsComplete = true;
+      }
+      if (complete && !file.binary && bytes.length <= MAX_WORKTREE_FILE_BYTES) {
+        capturedBytes = bytes;
+      }
+    });
     if (captured && capturedBytes) captured.set(path, { bytes: capturedBytes, state });
     checkDeadline();
     return file;
@@ -917,9 +912,7 @@ async function collectSnapshotFiles({
         const bytes = deleted
           ? await readBlob(beforeRef, file.path, MAX_WORKTREE_FILE_BYTES)
           : (cached?.bytes ??
-            (await readWorktreeFile(state, MAX_WORKTREE_FILE_BYTES, remainingTime, {
-              preVerified: true,
-            })));
+            (await readWorktreeFile(state, MAX_WORKTREE_FILE_BYTES, remainingTime)));
         input.bytes = bytes;
         if (isBinary(bytes)) throw new WorktreeFileCaptureError('binary');
         decodeWorktreeUtf8(bytes);
@@ -1034,8 +1027,7 @@ async function collectSnapshotFiles({
           bytes = await readWorktreeFile(
             input.state,
             MAX_WORKTREE_CONTENT_BYTES - 1,
-            remainingTime,
-            { preVerified: true }
+            remainingTime
           );
           stateVerified = true;
         }

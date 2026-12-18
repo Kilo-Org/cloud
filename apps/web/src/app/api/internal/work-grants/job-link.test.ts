@@ -747,10 +747,7 @@ it('rejects cross-owner agent configs for personal findings and reviews', async 
     expect(await activeReview(reviewLink)).toBe(false);
   } finally {
     await db.update(agent_configs).set({ owned_by_user_id: personalUserId }).where(configRow);
-    await db
-      .update(agent_configs)
-      .set({ owned_by_user_id: personalUserId })
-      .where(reviewConfigRow);
+    await db.update(agent_configs).set({ owned_by_user_id: personalUserId }).where(reviewConfigRow);
   }
   expect(await activeFinding(findingLink)).toBe(true);
   expect(await activeReview(reviewLink)).toBe(true);

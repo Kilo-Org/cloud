@@ -66,10 +66,6 @@ SQL
         echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;'
       fi
       printf '\\i /migrations/%s.sql\n' "$tag"
-      if [[ "$tag" == *_uts_guided_subject_write_fence ]]; then
-        echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated, service_role;'
-        echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM anon, authenticated, service_role;'
-      fi
       if [[ "$tag" == "$upgrade_tag" ]]; then
         echo 'DO $$ BEGIN PERFORM pg_temp.assert_browser_acl_upgrade(false); END $$;'
         echo 'DROP TABLE public.browser_acl_upgrade_control;'

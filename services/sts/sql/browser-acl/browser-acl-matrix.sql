@@ -21,13 +21,42 @@ BEGIN
   FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
   LEFT JOIN pg_temp.browser_protected_relations p ON (p.schema_name, p.relation_name) = (n.nspname, c.relname)
-  WHERE starts_with(c.relname::text, 'web_browser_')
+  WHERE (starts_with(c.relname::text, 'web_browser_')
+      OR starts_with(c.relname::text, 'web_session_'))
     AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
     AND p.relation_name IS NULL
   ORDER BY n.nspname, c.relname
   LIMIT 1;
   IF FOUND THEN
     RAISE EXCEPTION 'unclassified browser relation %', unclassified;
+  END IF;
+
+  SELECT pg_catalog.format('%I.%I', n.nspname, c.relname) INTO unclassified
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE (n.nspname, c.relname) IN (
+      ('public', 'web_session_signout_attempts'),
+      ('public', 'web_session_revoked_sessions'),
+      ('public', 'play_integrity_decode_budget')
+    )
+    AND NOT c.relrowsecurity
+  ORDER BY n.nspname, c.relname
+  LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'protected relation % does not have row level security enabled', unclassified;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.pg_options_to_table(c.reloptions) AS option_row(option_name, option_value)
+    WHERE n.nspname = 'public'
+      AND c.relname = 'microdollar_usage_view'
+      AND option_row.option_name = 'security_invoker'
+      AND option_row.option_value::boolean
+  ) THEN
+    RAISE EXCEPTION 'view public.microdollar_usage_view does not set security_invoker = true';
   END IF;
 
   SELECT array_agg(pg_catalog.format('%I.%I', schema_name, relation_name)::regclass ORDER BY schema_name, relation_name)

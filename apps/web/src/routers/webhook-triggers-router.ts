@@ -1464,13 +1464,35 @@ export const webhookTriggersRouter = createTRPCRouter({
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
-      await assertTriggerOwnership(ctx.user.id, input.triggerId, input.organizationId);
-      return getWebhookRequestLogs(
-        input.organizationId ? undefined : ctx.user.id,
-        input.organizationId,
+      const dbTrigger = await assertTriggerOwnership(
+        ctx.user.id,
         input.triggerId,
-        input.requestId
+        input.organizationId
       );
+      let executionUserId: string | null = null;
+      if (input.organizationId) {
+        executionUserId = await getOrganizationTriggerExecutionUserId(
+          input.organizationId,
+          input.triggerId,
+          dbTrigger.id
+        );
+        assertCanRunAsExecutionUser(executionUserId, ctx.user.id);
+      }
+      const scopeUserId = input.organizationId ? undefined : ctx.user.id;
+      return executionUserId
+        ? getWebhookRequestLogs(
+            scopeUserId,
+            input.organizationId,
+            input.triggerId,
+            input.requestId,
+            { executionUserId }
+          )
+        : getWebhookRequestLogs(
+            scopeUserId,
+            input.organizationId,
+            input.triggerId,
+            input.requestId
+          );
     }),
 
   listRequests: baseProcedure

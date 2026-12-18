@@ -419,7 +419,7 @@ function CoverageNote({ coverage }: { coverage: UsageCoverage | null }) {
   const end = formatUtcDateTime(coverage.endDate);
   return (
     <p className="text-muted-foreground text-xs">
-      Usage history covers {start} to {end} UTC. Later usage is still being processed.
+      Usage history covers {start} to {end} UTC. More recent usage may not appear yet.
     </p>
   );
 }

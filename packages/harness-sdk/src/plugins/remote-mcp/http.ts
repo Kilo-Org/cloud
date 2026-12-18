@@ -1,4 +1,5 @@
 import type { RemoteMcpServer } from './server.js';
+import type { RemoteMcpUrlPolicy } from './url.js';
 
 /**
  * The runtime seam of the remote MCP plugin: the deadline, the request, and the
@@ -42,6 +43,7 @@ interface RemoteMcpRequest {
   readonly headers?: unknown;
   readonly body?: unknown;
   readonly signal?: RemoteMcpAbort | null;
+  readonly redirect?: 'error' | 'follow' | 'manual';
 }
 
 declare const AbortController: new () => RemoteMcpAbortController;
@@ -123,23 +125,65 @@ const makeDeadline = (timeoutMs: number, caller: RemoteMcpAbort | undefined): De
   };
 };
 
+/** Whether a response is an HTTP redirect this client refuses to follow. */
+const isRedirect = (response: Response): boolean =>
+  response.type === 'opaqueredirect' ||
+  response.status === 301 ||
+  response.status === 302 ||
+  response.status === 303 ||
+  response.status === 307 ||
+  response.status === 308;
+
+/** Whether a runtime's fetch refused a redirect because of `redirect: 'error'`. */
+const isRedirectError = (error: unknown): boolean => {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  if (/redirect/iu.test(error.message)) {
+    return true;
+  }
+  const nested = 'cause' in error ? error.cause : undefined;
+  return nested instanceof Error && /redirect/iu.test(nested.message);
+};
+
 /**
- * The `fetch` the transport is given: the caller's, under the deadline.
+ * The `fetch` the transport is given: the caller's, under the deadline and the
+ * URL policy.
  *
  * The library's own signal is joined to the deadline, which is the signal the
  * request carries. That signal is how `close()` stops a stream that is still
  * open, and `fetch` resolves when the headers arrive, before the body is read.
  * So the link stays until the operation ends (`stop`), not until the request
  * resolves: removing it earlier would leave the server sending into nothing.
+ *
+ * The URL is checked before the caller's `fetch` sees it, redirects are
+ * refused outright, and a 3xx reply that a caller's own `fetch` returned anyway
+ * is refused too, so a malicious server cannot pivot through a redirect.
  */
 const bounded =
-  (host: RemoteMcpFetchHost, deadline: Deadline): RemoteMcpFetch =>
+  (host: RemoteMcpFetchHost, deadline: Deadline, policy: RemoteMcpUrlPolicy): RemoteMcpFetch =>
   async (url, init) => {
+    policy.validate(url);
     const upstream = init?.signal;
     if (upstream !== undefined && upstream !== null) {
       deadline.link(upstream);
     }
-    return host.fetch(url, { ...init, signal: deadline.signal });
+    const response = await host
+      .fetch(url, {
+        ...init,
+        redirect: 'error',
+        signal: deadline.signal,
+      })
+      .catch((error: unknown): Response => {
+        if (isRedirectError(error)) {
+          return policy.rejectRedirect();
+        }
+        throw error;
+      });
+    if (isRedirect(response)) {
+      return policy.rejectRedirect();
+    }
+    return response;
   };
 
 /**

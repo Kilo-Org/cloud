@@ -2,6 +2,7 @@ import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.
 import { Effect } from 'effect';
 import type { Deadline } from './http.js';
 import { RemoteMcpError, type RemoteMcpServer } from './server.js';
+import type { RemoteMcpUrlPolicy } from './url.js';
 
 /** Where a bearer server's token comes from: asked once per operation. */
 type RemoteMcpToken = () => Effect.Effect<string, RemoteMcpError>;
@@ -69,6 +70,28 @@ interface RemoteMcpOAuthOption {
 }
 
 /**
+ * The provider the library sees: every method forwards to the caller's
+ * provider, except `redirectToAuthorization`, which checks the authorization
+ * URL against this operation's policy before the caller can open a browser.
+ */
+const guardedProvider = (
+  provider: OAuthClientProvider,
+  policy: RemoteMcpUrlPolicy
+): OAuthClientProvider =>
+  new Proxy(provider, {
+    get(target, property): unknown {
+      if (property === 'redirectToAuthorization') {
+        return async (url: URL): Promise<void> => {
+          policy.validate(url);
+          await target.redirectToAuthorization(url);
+        };
+      }
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+
+/**
  * The provider an `oauth` server is opened with. One without a provider is a
  * caller's mistake, reported as one rather than sent as an anonymous request.
  */
@@ -92,4 +115,4 @@ const authProviderFor = (
 };
 
 export type { RemoteMcpOAuthOption, RemoteMcpToken };
-export { authProviderFor, credentialFor, ended };
+export { authProviderFor, credentialFor, ended, guardedProvider };

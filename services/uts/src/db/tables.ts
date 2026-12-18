@@ -1676,6 +1676,9 @@ export const deviceCodes = uts.table(
     index('device_codes_approved_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'approved'::uts.device_code_status)`),
+    index('device_codes_account_approved_idx')
+      .using('btree', table.accountId, table.approvedAt.desc().nullsFirst())
+      .where(sql`(approved_at IS NOT NULL)`),
     index('device_codes_expires_idx').using('btree', table.expiresAt),
     index('device_codes_pending_writer_idx')
       .using('btree', table.anonymousWriter)

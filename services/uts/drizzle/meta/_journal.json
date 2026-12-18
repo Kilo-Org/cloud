@@ -862,6 +862,13 @@
       "when": 1797598221484,
       "tag": "0122_factory_workflow_binding",
       "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1797598300000,
+      "tag": "0123_device_codes_account_approved_idx",
+      "breakpoints": true
     }
   ]
 }

@@ -803,3 +803,58 @@ describe('error event persistence round-trip', () => {
     ]);
   });
 });
+
+describe('discriminated event schema dispatch', () => {
+  it('dispatches on the event type without probing sibling branches', () => {
+    let typeReads = 0;
+    const event = {
+      detail: 'Insufficient credits',
+      id: 'ev-error-1',
+      title: "You're out of credits.",
+      get type() {
+        typeReads++;
+        return 'error';
+      },
+    };
+
+    const result = conversationEventsSchema.safeParse([event]);
+
+    expect(result.success).toBe(true);
+    // Discriminated dispatch reads the key to select a branch, then the selected schema reads it once.
+    expect(typeReads).toBeLessThanOrEqual(2);
+  });
+
+  it('rejects unknown event types', () => {
+    const result = conversationEventsSchema.safeParse([{ id: 'ev-unknown', type: 'unknown' }]);
+
+    expect(result.success).toBe(false);
+  });
+});
+
+describe('single-pass store hydration parse', () => {
+  it('does not re-run conversationEventsSchema.safeParse on validated store events', () => {
+    const event = createUserMessage('hello');
+    const persisted = toPersistedConversationStore({
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [event],
+          id: 'conversation-1',
+          title: 'Hydration chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    });
+    const safeParse = vi.spyOn(conversationEventsSchema, 'safeParse');
+
+    try {
+      const reloaded = normalizeStoredConversationStore(persisted);
+
+      expect(reloaded?.conversations[0]?.events).toHaveLength(1);
+      expect(safeParse).not.toHaveBeenCalled();
+    } finally {
+      safeParse.mockRestore();
+    }
+  });
+});

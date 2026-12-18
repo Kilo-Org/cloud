@@ -1,4 +1,4 @@
-import { drizzle } from 'drizzle-orm/node-postgres';
+import { drizzle, type NodePgClient, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { Logger } from 'drizzle-orm/logger';
 import pg, { types } from 'pg';
 import * as schema from './schema';
@@ -182,6 +182,40 @@ export type GetWorkerDbOptions = Omit<
  */
 const workerConnectionTimeoutMillis = 15_000;
 
+type WorkerDatabase = NodePgDatabase<typeof schema> & { $client: pg.Pool };
+type WorkerTransaction = Parameters<Parameters<WorkerDatabase['transaction']>[0]>[0];
+type WorkerTransactionCallback = Parameters<WorkerDatabase['transaction']>[0];
+type WorkerTransactionConfig = Parameters<WorkerDatabase['transaction']>[1];
+
+function defineLazyQuery(target: object, createQuery: () => object): void {
+  let relationalQueries: object | undefined;
+  Object.defineProperty(target, 'query', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      relationalQueries ??= createQuery();
+      return relationalQueries;
+    },
+  });
+}
+
+function defineLazyTransactionQuery(tx: WorkerTransaction): void {
+  // Drizzle constructs relational query builders from the session's client. Build them against
+  // the transaction's checked-out connection so tx.query stays inside the transaction instead of
+  // routing through the pool's max: 1 connection.
+  defineLazyQuery(tx, () => {
+    const { session } = tx as unknown as { session: { client: NodePgClient } };
+    return drizzle(session.client, { schema }).query;
+  });
+
+  const transaction = tx.transaction.bind(tx);
+  tx.transaction = ((callback: WorkerTransactionCallback) =>
+    transaction(async nested => {
+      defineLazyTransactionQuery(nested);
+      return callback(nested);
+    })) as WorkerTransaction['transaction'];
+}
+
 /**
  * Convenience wrapper for Cloudflare Workers using Hyperdrive. Pass
  * env.HYPERDRIVE.connectionString directly. Return a fresh wrapper per call so request/DO-bound
@@ -198,7 +232,18 @@ export function getWorkerDb(connectionString: string, options: GetWorkerDbOption
   });
   pool.on('connect', boundTransactionStarts);
   reportConnectionErrors(pool);
-  return drizzle(pool, { schema });
+
+  const db = drizzle(pool) as unknown as WorkerDatabase;
+  defineLazyQuery(db, () => drizzle(pool, { schema }).query);
+
+  const transaction = db.transaction.bind(db);
+  db.transaction = ((callback: WorkerTransactionCallback, config?: WorkerTransactionConfig) =>
+    transaction(async tx => {
+      defineLazyTransactionQuery(tx);
+      return callback(tx);
+    }, config)) as WorkerDatabase['transaction'];
+
+  return db;
 }
 
 export type WorkerDb = ReturnType<typeof getWorkerDb>;

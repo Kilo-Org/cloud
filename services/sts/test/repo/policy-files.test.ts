@@ -289,7 +289,9 @@ describe('policy files', () => {
     expect(secretsOf('kwf-fixer-launcher')).toEqual([
       'KWF_EVGENY_REVIEW_SECRET',
       'KWF_SLACK_ALERT_WEBHOOK_URL',
+      'KWF_SLACK_FEED_WEBHOOK_URL',
     ]);
+
     expect(secretsOf('kwf-scanner')).toEqual(scannerOnly);
     for (const workload of ['kwf-fixer', 'ci-kwf-infra-drift']) {
       expect(secretsOf(workload)).toEqual(slackOnly);

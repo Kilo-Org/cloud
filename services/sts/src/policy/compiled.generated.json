@@ -3023,7 +3023,8 @@
     },
     "secrets": [
       "KWF_EVGENY_REVIEW_SECRET",
-      "KWF_SLACK_ALERT_WEBHOOK_URL"
+      "KWF_SLACK_ALERT_WEBHOOK_URL",
+      "KWF_SLACK_FEED_WEBHOOK_URL"
     ],
     "scopes": [
       "internal-read-proxy:posthog.read"

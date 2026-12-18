@@ -55,6 +55,7 @@ const MAX_ATTACHMENT_DOWNLOAD_BYTES = MAX_ATTACHMENT_BYTES + 1;
 const ATTACHMENT_DOWNLOAD_TIMEOUT_MS = 120_000;
 const ATTACHMENT_DOWNLOAD_DEADLINE_MS = 130_000;
 const MAX_ATTACHMENT_DOWNLOAD_ATTEMPTS = 3;
+const ATTACHMENT_DOWNLOAD_CONCURRENCY = 4;
 // Backoff before attempt N (attempt 1 is the initial try): attempt 2 waits
 // 250ms and attempt 3 waits 750ms.
 const ATTACHMENT_RETRY_BACKOFF_MS = [250, 750];
@@ -1141,11 +1142,20 @@ export async function materializeMessageAttachments(
   if (!message.attachments?.length) return message;
   const fetchImpl = deps.fetch ?? fetch;
 
-  const parts: WrapperPromptPart[] = [];
-  for (const attachment of message.attachments) {
-    deps.signal?.throwIfAborted();
-    parts.push(await materializeAttachment(attachment, fetchImpl, deps.signal));
-  }
+  const attachments = message.attachments;
+  const parts: WrapperPromptPart[] = new Array(attachments.length);
+  let nextIndex = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      deps.signal?.throwIfAborted();
+      const index = nextIndex++;
+      if (index >= attachments.length) return;
+      parts[index] = await materializeAttachment(attachments[index], fetchImpl, deps.signal);
+    }
+  };
+  const workerCount = Math.min(ATTACHMENT_DOWNLOAD_CONCURRENCY, attachments.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  deps.signal?.throwIfAborted();
 
   return {
     ...message,

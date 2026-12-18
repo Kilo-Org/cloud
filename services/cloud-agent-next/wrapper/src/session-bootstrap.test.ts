@@ -3570,6 +3570,169 @@ describe('prepareWrapperBootstrapWorkspace', () => {
     ]);
     expect(await fsp.readFile(localPath, 'utf8')).toBe('zip-payload');
   });
+
+  it('downloads attachments with bounded concurrency and preserves input order', async () => {
+    const attachmentCount = 7;
+    const attachments = Array.from({ length: attachmentCount }, (_, index) => ({
+      filename: `file-${index}.txt`,
+      mime: 'text/plain',
+      signedUrl: `https://r2.example.com/file-${index}.txt`,
+      localPath: path.join(tmpDir, `file-${index}.txt`),
+    }));
+    const prompt: WrapperPromptRequest = {
+      message: {
+        id: 'msg_concurrency',
+        prompt: 'Read all',
+        attachments,
+      },
+      session: {
+        ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+        workerAuthToken: 'token',
+        wrapperRunId: 'wr_test',
+        wrapperGeneration: 1,
+        wrapperConnectionId: 'conn_test',
+      },
+    };
+
+    const gates = new Map<string, (response: Response) => void>();
+    const started: string[] = [];
+    const startWaiters: Array<{ count: number; resolve: () => void }> = [];
+    const waitForStarts = (count: number): Promise<void> => {
+      if (started.length >= count) return Promise.resolve();
+      return new Promise<void>(resolve => startWaiters.push({ count, resolve }));
+    };
+    let active = 0;
+    let maxActive = 0;
+
+    const resultPromise = materializePromptAttachments(prompt, {
+      fetch: asFetch(async input => {
+        const url = typeof input === 'string' ? input : (input as Request).url;
+        started.push(url);
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        for (let i = startWaiters.length - 1; i >= 0; i--) {
+          if (started.length >= startWaiters[i].count) {
+            const waiter = startWaiters[i];
+            startWaiters.splice(i, 1);
+            waiter.resolve();
+          }
+        }
+        const gate = new Promise<Response>(resolve => {
+          gates.set(url, resolve);
+        });
+        try {
+          return await gate;
+        } finally {
+          active -= 1;
+        }
+      }),
+    });
+
+    await waitForStarts(4);
+    expect(started).toHaveLength(4);
+    expect(maxActive).toBe(4);
+
+    // Finish the fourth download first; its worker must claim the next
+    // pending attachment while the other three remain in flight.
+    gates.get(attachments[3].signedUrl)!(new Response('body-3', { status: 200 }));
+    await waitForStarts(5);
+    expect(started).toHaveLength(5);
+
+    gates.get(attachments[4].signedUrl)!(new Response('body-4', { status: 200 }));
+    await waitForStarts(6);
+    gates.get(attachments[5].signedUrl)!(new Response('body-5', { status: 200 }));
+    await waitForStarts(7);
+
+    // Release the remaining downloads in reverse order to prove completion
+    // order does not affect the returned part order.
+    for (const index of [6, 2, 1, 0]) {
+      gates.get(attachments[index].signedUrl)!(new Response(`body-${index}`, { status: 200 }));
+    }
+
+    const result = await resultPromise;
+
+    expect(maxActive).toBe(4);
+    expect(result.message.parts).toEqual([
+      { type: 'text', text: 'Read all' },
+      ...attachments.map((attachment, index) => ({
+        type: 'file' as const,
+        mime: attachment.mime,
+        url: `file://${attachment.localPath}`,
+        filename: attachment.filename,
+      })),
+    ]);
+    for (const [index, attachment] of attachments.entries()) {
+      expect(await fsp.readFile(attachment.localPath, 'utf8')).toBe(`body-${index}`);
+    }
+  });
+
+  it('aborts in-flight attachment downloads and stops claiming more on cancellation', async () => {
+    const attachments = Array.from({ length: 6 }, (_, index) => ({
+      filename: `abort-${index}.txt`,
+      mime: 'text/plain',
+      signedUrl: `https://r2.example.com/abort-${index}.txt`,
+      localPath: path.join(tmpDir, `abort-${index}.txt`),
+    }));
+    const prompt: WrapperPromptRequest = {
+      message: {
+        id: 'msg_concurrency_abort',
+        prompt: 'Read all',
+        attachments,
+      },
+      session: {
+        ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+        workerAuthToken: 'token',
+        wrapperRunId: 'wr_test',
+        wrapperGeneration: 1,
+        wrapperConnectionId: 'conn_test',
+      },
+    };
+
+    const controller = new AbortController();
+    const abortReason = new Error('caller cancelled');
+    const started: string[] = [];
+    const signals: AbortSignal[] = [];
+    let resolveFourStarted!: () => void;
+    const fourStarted = new Promise<void>(resolve => {
+      resolveFourStarted = resolve;
+    });
+
+    const resultPromise = materializePromptAttachments(prompt, {
+      fetch: asFetch(async (input, init) => {
+        started.push(typeof input === 'string' ? input : (input as Request).url);
+        const signal = init?.signal;
+        if (signal) signals.push(signal);
+        if (started.length === 4) resolveFourStarted();
+        return await new Promise<Response>((_resolve, reject) => {
+          const onAbort = (): void => reject(signal?.reason ?? new Error('aborted'));
+          if (signal?.aborted) {
+            onAbort();
+          } else {
+            signal?.addEventListener('abort', onAbort, { once: true });
+          }
+        });
+      }),
+      signal: controller.signal,
+    });
+
+    await fourStarted;
+    controller.abort(abortReason);
+
+    let caught: unknown;
+    try {
+      await resultPromise;
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBe(abortReason);
+    expect(started).toHaveLength(4);
+    expect(signals).toHaveLength(4);
+    expect(signals.every(signal => signal.aborted)).toBe(true);
+    for (const attachment of attachments) {
+      expect(fs.existsSync(attachment.localPath)).toBe(false);
+    }
+  });
 });
 
 describe('runtime credential proxy ready request validation', () => {

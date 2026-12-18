@@ -676,6 +676,15 @@ describe('parseLocalConfigArchive', () => {
     expect(issues[0]?.message).toContain('...');
   });
 
+  test('keeps the duplicate property name when an ancestor key ends with dots', () => {
+    const preview = parseFiles({
+      'kilo.json': '{"section...":{"dup":1,"dup":2}}',
+    });
+    const issue = preview.issues.find(candidate => candidate.code === 'duplicate-definition');
+    expect(issue?.message).toContain('"section....dup"');
+    expect(issue?.path).toBe('kilo.json#section....dup');
+  });
+
   test('detects duplicate __proto__ keys without mutating prototypes', () => {
     const preview = parseFiles({
       'kilo.json':

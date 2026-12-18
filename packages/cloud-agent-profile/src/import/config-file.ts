@@ -77,7 +77,8 @@ function formatDuplicatePath(prefix: string, name: string): string {
       ? name
       : `${name.slice(0, DUPLICATE_PATH_ECHO_LENGTH - 3)}...`;
   }
-  if (prefix.endsWith('...')) return prefix;
+  // A genuinely truncated ancestor is already DUPLICATE_PATH_ECHO_LENGTH long, so
+  // the length checks below reproduce it instead of special-casing a `...` suffix.
   if (prefix.length + 1 + name.length <= DUPLICATE_PATH_ECHO_LENGTH) {
     return `${prefix}.${name}`;
   }

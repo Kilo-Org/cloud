@@ -39,7 +39,7 @@ export function persistConversationEvent(input: {
   let liveProperties = publicEventProperties(event);
   let properties: Record<string, unknown> = liveProperties;
   let type = event.type;
-  const stored = (id: number): StoredEvent => ({
+  const stored = (id: number, cursor?: number): StoredEvent => ({
     id,
     execution_id: '',
     session_id: sessionId,
@@ -48,7 +48,7 @@ export function persistConversationEvent(input: {
     timestamp,
     // An unpersisted delta has no row revision; borrowing the current cursor would make
     // clients treat later deltas for the same part as duplicates.
-    ...(id === 0 ? {} : { mutation_cursor: queries.getUpdateCursor() }),
+    ...(id === 0 ? {} : { mutation_cursor: cursor ?? queries.getUpdateCursor() }),
   });
   if (type === 'conversation.source') {
     const source = kilo2ConversationSourceSchema.safeParse(properties.source);
@@ -92,15 +92,32 @@ export function persistConversationEvent(input: {
     if (!text.success) return null;
     const delta = native.type.endsWith('.delta');
     const messageEntityId = `message/${text.data.assistantMessageID}`;
-    if (!delta) input.partText.flush();
-    const buffered =
-      (delta ? input.partText.get(messageEntityId, 'message') : undefined) ??
-      bufferFromRow(queries, messageEntityId, sessionId, timestamp);
+    const bufferedEntry = input.partText.get(messageEntityId, 'message');
+    if (!delta) {
+      if (bufferedEntry !== undefined) {
+        if (bufferedEntry.properties.sessionID !== parsed.data.sessionID) {
+          input.partText.flush();
+          return stored(0);
+        }
+        // Write this row once from the buffered state instead of flushing it
+        // and reading the just-written payload back.
+        input.partText.delete(messageEntityId);
+        input.partText.flush();
+      } else input.partText.flush();
+    }
+    const buffered = bufferedEntry ?? bufferFromRow(queries, messageEntityId, sessionId, timestamp);
     if (buffered === undefined || buffered.properties.sessionID !== parsed.data.sessionID)
       return stored(0);
     const content = [...(buffered.properties.message.content ?? [])];
-    const indices = content.flatMap((part, index) => (part.type === kind ? [index] : []));
-    const index = indices[text.data.ordinal];
+    let index: number | undefined;
+    for (let partIndex = 0, seen = 0; partIndex < content.length; partIndex++) {
+      if (content[partIndex]?.type !== kind) continue;
+      if (seen === text.data.ordinal) {
+        index = partIndex;
+        break;
+      }
+      seen++;
+    }
     const existing = index === undefined ? undefined : content[index];
     const part = {
       ...existing,
@@ -115,10 +132,10 @@ export function persistConversationEvent(input: {
     };
     if (delta) {
       // Take the cursor before the buffer change: a failed write must not keep the text.
-      queries.advanceCursor();
+      const cursor = queries.advanceCursor();
       input.partText.set(messageEntityId, { ...buffered, properties: next, timestamp });
       input.onBuffered?.();
-      return stored(buffered.rowId);
+      return stored(buffered.rowId, cursor);
     }
     entityId = messageEntityId;
     type = 'conversation.message.updated';

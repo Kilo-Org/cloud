@@ -36,6 +36,7 @@ const deltaSchema = z.object({
   delta: z.string(),
 });
 const sessionSchema = z.object({ id: z.string().min(1) }).passthrough();
+const createdSchema = z.object({ time: z.object({ created: z.number().finite() }) });
 const persistedNames = new Set([
   'session.error',
   'session.idle',
@@ -85,7 +86,7 @@ export function persistSessionEvent(input: {
   let timestamp =
     input.event.timestamp === undefined ? Date.now() : Date.parse(input.event.timestamp);
   if (!Number.isFinite(timestamp)) timestamp = Date.now();
-  const stored = (id: number): StoredEvent => ({
+  const stored = (id: number, cursor?: number): StoredEvent => ({
     id,
     execution_id: '',
     session_id: input.sessionId,
@@ -96,7 +97,7 @@ export function persistSessionEvent(input: {
       properties: liveProperties,
     }),
     timestamp,
-    ...(id === 0 ? {} : { mutation_cursor: queries.getUpdateCursor() }),
+    ...(id === 0 ? {} : { mutation_cursor: cursor ?? queries.getUpdateCursor() }),
   });
   // A payload this store cannot key is still a valid live event; deliver it unpersisted.
   const liveOnly = () => stored(0);
@@ -105,9 +106,8 @@ export function persistSessionEvent(input: {
     const parsed = infoSchema.safeParse(properties.info);
     if (!parsed.success) return liveOnly();
     entityId = `message/${parsed.data.id}`;
-    const previous = queries.findByEntityId(entityId);
-    const createdSchema = z.object({ time: z.object({ created: z.number().finite() }) });
     const created = createdSchema.safeParse(parsed.data);
+    const previous = created.success ? null : queries.findByEntityId(entityId);
     if (!created.success && previous !== null) {
       const prior = createdSchema.safeParse(
         readNativeEventPayload(previous.payload)?.properties.info
@@ -166,14 +166,14 @@ export function persistSessionEvent(input: {
     if (buffered !== undefined) {
       if (buffered.part.sessionID !== parsed.data.sessionID) return null;
       // Take the cursor before the in-memory append: a failed write must not keep the text.
-      queries.advanceCursor();
+      const cursor = queries.advanceCursor();
       input.partText.set(entityId, {
         ...buffered,
         text: buffered.text + parsed.data.delta,
         timestamp,
       });
       input.onBuffered?.();
-      return stored(buffered.rowId);
+      return stored(buffered.rowId, cursor);
     }
     // No stored part to extend: store this text now so the delta has a row.
     type = 'message.part.updated';

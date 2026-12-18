@@ -210,13 +210,19 @@ export function createAwsEnvironmentBuildServices(
     return awsBuildEgressContext(deps.env, local.context, local.available);
   }
   /** Checks local state and current PostgreSQL authority; false refuses and denies the build. */
-  async function confirmAdmissionAuthority(buildId: string): Promise<boolean> {
+  async function confirmAdmissionAuthority(
+    buildId: string,
+    options: { freshAuthority?: boolean } = {}
+  ): Promise<boolean> {
     const local = contexts.local(buildId);
     if (!local.available) {
       if (local.refusal) await refuseBuild(buildId, local.refusal);
       return false;
     }
-    const verdict: AwsBuildAuthority = await contexts.authority(local.context);
+    const verdict: AwsBuildAuthority = await contexts.authority(
+      local.context,
+      options.freshAuthority ? { fresh: true } : {}
+    );
     if (!verdict.ok) {
       await refuseBuild(buildId, verdict.reason);
       return false;
@@ -263,7 +269,7 @@ export function createAwsEnvironmentBuildServices(
       now: contexts.now,
       resolve: input => resolveBuildScmCredential({ ...input, env: deps.env, now: contexts.now() }),
       persist: grant => scm.persist(scmTarget(contexts.pinned(buildId)), grant),
-      revalidate: () => confirmAdmissionAuthority(buildId),
+      revalidate: () => confirmAdmissionAuthority(buildId, { freshAuthority: true }),
       resolveEc2Configuration: source => byocConfiguration.resolve(source),
     });
     if (admissions.size >= 32) {

@@ -114,11 +114,20 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
       );
     });
   }
-  /** Current PostgreSQL build authority, coalesced across concurrent callers of one build state. */
-  function authority(initial: Context): Promise<AwsBuildAuthority> {
+  /**
+   * Current PostgreSQL build authority, coalesced across concurrent callers of one build state.
+   * `fresh` bypasses an in-flight check so serialized revalidation cannot reuse a lookup that
+   * started before the caller entered the serialized section.
+   */
+  function authority(
+    initial: Context,
+    options: { fresh?: boolean } = {}
+  ): Promise<AwsBuildAuthority> {
     const key = authorityKey(initial);
-    const existing = authorityChecks.get(key);
-    if (existing) return authorityWithTimeout(existing, key, existing);
+    if (!options.fresh) {
+      const existing = authorityChecks.get(key);
+      if (existing) return authorityWithTimeout(existing, key, existing);
+    }
     const started = Promise.resolve().then(async (): Promise<AwsBuildAuthority> => {
       try {
         // Start both queries together, but let a decisive reference refusal answer without

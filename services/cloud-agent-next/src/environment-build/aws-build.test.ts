@@ -404,6 +404,58 @@ describe('AWS build admission authority', () => {
     expect(setProviderState).not.toHaveBeenCalled();
   });
 
+  it('revalidates with a fresh authority check instead of joining an older in-flight check', async () => {
+    const scm = await activeBuildGrant();
+    let releaseResolve = () => {};
+    resolveBuildScmCredential.mockImplementationOnce(
+      input =>
+        new Promise(resolve => {
+          releaseResolve = () =>
+            resolve({ grant: input.grant, credential: input.grant.scm!.capability!.credential });
+        })
+    );
+    let releaseStale = () => {};
+    const staleGate = new Promise<void>(resolve => {
+      releaseStale = resolve;
+    });
+    let checks = 0;
+    const reference = vi.fn(async () => input.reference as unknown as EnvironmentReference);
+    const actorAccess = vi.fn(async (): Promise<EnvironmentActorAccess> => {
+      checks += 1;
+      if (checks === 1) return 'manage';
+      if (checks === 2) {
+        await staleGate;
+        return 'manage';
+      }
+      return 'none';
+    });
+    const refuse = vi.fn(async () => {});
+    const setProviderState = vi.fn();
+    const services = activeServices({ reference, actorAccess, refuse, scm, setProviderState });
+
+    const admission = services.admitScm(buildId, activeProof, managedRequest(scm));
+    await vi.waitFor(() => expect(resolveBuildScmCredential).toHaveBeenCalledOnce());
+
+    // A concurrent request starts an authority check that is still in flight, then the actor is
+    // revoked. Releasing the renewal lets the serialized revalidation run against that stale check.
+    const stale = services.admitScm(buildId, activeProof, publicDownload);
+    await vi.waitFor(() => expect(actorAccess).toHaveBeenCalledTimes(2));
+    releaseResolve();
+
+    await expect(admission).resolves.toEqual({
+      ok: false,
+      status: 403,
+      code: 'allocation_unavailable',
+    });
+    expect(reference).toHaveBeenCalledTimes(3);
+    expect(actorAccess).toHaveBeenCalledTimes(3);
+    expect(refuse).toHaveBeenCalledExactlyOnceWith(buildId, 'actor_unauthorized');
+    expect(setProviderState).not.toHaveBeenCalled();
+
+    releaseStale();
+    await expect(stale).resolves.toMatchObject({ ok: true });
+  });
+
   it('caches decrypted BYOC configuration within TTL and invalidates failures and explicit clears', async () => {
     let now = 1_000_000;
     const reference = vi.fn(async () => input.reference as unknown as EnvironmentReference);

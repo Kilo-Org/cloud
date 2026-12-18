@@ -1,0 +1,331 @@
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { expect, it, onTestFinished } from 'vitest';
+import migrations from './drizzle/migrations.js';
+import { createSessionEventQueries } from './event-queries.js';
+import { readSessionMessagesPage, type SessionMessagesPage } from './history.js';
+import { events } from './sqlite-schema.js';
+
+type V1MessagesPage = Extract<SessionMessagesPage, { source: { version: 'v1' } }>;
+
+const sessionId = 'workspace_history_test';
+const kiloSessionId = 'ses_202401010000aaaaaaaaaaaaaa';
+const rootKiloSessionId = 'ses_202401010001bbbbbbbbbbbbbb';
+
+type RecordedQuery = { query: string; params: SQLInputValue[] };
+
+async function fixture() {
+  const sqlite = new DatabaseSync(':memory:');
+  onTestFinished(() => sqlite.close());
+  const recorded: RecordedQuery[] = [];
+  const storage = {
+    sql: {
+      exec(query: string, ...params: SQLInputValue[]) {
+        recorded.push({ query, params });
+        const statement = sqlite.prepare(query);
+        const columns = statement.columns();
+        const rows = statement.all(...params);
+        return {
+          toArray: () => rows,
+          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
+          [Symbol.iterator]: () => rows[Symbol.iterator](),
+        };
+      },
+    },
+    transactionSync<T>(action: () => T): T {
+      sqlite.exec('BEGIN');
+      try {
+        const result = action();
+        sqlite.exec('COMMIT');
+        return result;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  } as unknown as DurableObjectStorage;
+  const db = drizzle(storage);
+  await migrate(db, migrations);
+  sqlite.exec('INSERT INTO cost_backfill_state (id, cursor, complete) VALUES (1, 0, 1)');
+  const queries = createSessionEventQueries(db, storage);
+  const insertMessage = (input: {
+    id: string;
+    created: number;
+    role?: 'user' | 'assistant';
+    mutationCursor: number;
+  }) => {
+    const { id, created, role = 'assistant', mutationCursor } = input;
+    db.insert(events)
+      .values({
+        execution_id: '',
+        session_id: sessionId,
+        stream_event_type: 'kilocode',
+        payload: JSON.stringify({
+          type: 'message.updated',
+          event: 'message.updated',
+          properties: {
+            info: {
+              id,
+              sessionID: kiloSessionId,
+              role,
+              time: { created, completed: created + 1 },
+            },
+          },
+        }),
+        timestamp: created,
+        entity_id: `message/${id}`,
+        mutation_cursor: mutationCursor,
+      })
+      .run();
+  };
+  const insertPart = (input: {
+    messageId: string;
+    partId: string;
+    created: number;
+    mutationCursor: number;
+  }) => {
+    const { messageId, partId, created, mutationCursor } = input;
+    db.insert(events)
+      .values({
+        execution_id: '',
+        session_id: sessionId,
+        stream_event_type: 'kilocode',
+        payload: JSON.stringify({
+          type: 'message.part.updated',
+          event: 'message.part.updated',
+          properties: {
+            part: {
+              id: partId,
+              sessionID: kiloSessionId,
+              messageID: messageId,
+              type: 'text',
+              text: partId,
+            },
+          },
+        }),
+        timestamp: created,
+        entity_id: `part/${messageId}/${partId}`,
+        mutation_cursor: mutationCursor,
+      })
+      .run();
+  };
+  const insertRemoval = (input: {
+    event: 'message.removed' | 'message.part.removed';
+    messageId: string;
+    partId?: string;
+    mutationCursor: number;
+    sessionId?: string;
+    payloadSessionId?: string;
+    entityId?: string | null;
+  }) => {
+    const {
+      event,
+      messageId,
+      partId,
+      mutationCursor,
+      sessionId: removalSessionId = sessionId,
+      payloadSessionId = kiloSessionId,
+      entityId = null,
+    } = input;
+    db.insert(events)
+      .values({
+        execution_id: '',
+        session_id: removalSessionId,
+        stream_event_type: 'kilocode',
+        payload: JSON.stringify({
+          event,
+          properties: {
+            sessionID: payloadSessionId,
+            messageID: messageId,
+            ...(partId === undefined ? {} : { partID: partId }),
+          },
+        }),
+        timestamp: mutationCursor,
+        entity_id: entityId,
+        mutation_cursor: mutationCursor,
+      })
+      .run();
+  };
+  const insertMalformed = (payload: string) => {
+    db.insert(events)
+      .values({
+        execution_id: '',
+        session_id: sessionId,
+        stream_event_type: 'kilocode',
+        payload,
+        timestamp: 0,
+        entity_id: null,
+        mutation_cursor: 0,
+      })
+      .run();
+  };
+  const readPage = (input: { limit?: number; cursor?: string }) => {
+    recorded.length = 0;
+    const page = readSessionMessagesPage({
+      db,
+      storage,
+      queries,
+      sessionId,
+      rootKiloSessionId,
+      kiloSessionId,
+      metadata: null,
+      ...input,
+    });
+    if (page.source.version !== 'v1') throw new Error('expected v1 history page');
+    return page as V1MessagesPage;
+  };
+  return {
+    sqlite,
+    queries,
+    insertMessage,
+    insertPart,
+    insertRemoval,
+    insertMalformed,
+    readPage,
+    recorded,
+  };
+}
+
+function assertIndexedPlans(recorded: RecordedQuery[], sqlite: DatabaseSync) {
+  const selects = recorded.filter(({ query }) => /^\s*select\b/i.test(query));
+  expect(selects.length).toBeGreaterThan(0);
+  for (const { query, params } of selects) {
+    const details = sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${query}`)
+      .all(...params)
+      .map(row => String((row as { detail: unknown }).detail));
+    expect(details.join('\n')).not.toMatch(/CORRELATED SCALAR SUBQUERY/i);
+    expect(details.join('\n')).not.toMatch(/\bSCAN\s+events\b/i);
+    expect(details.join('\n')).not.toMatch(/idx_events_type/i);
+  }
+  const removal = recorded.find(
+    ({ query }) => query.includes("'message.part.removed'") && query.includes('json_valid')
+  );
+  expect(removal).toBeDefined();
+  const removalPlan = sqlite
+    .prepare(`EXPLAIN QUERY PLAN ${removal!.query}`)
+    .all(...removal!.params)
+    .map(row => String((row as { detail: unknown }).detail))
+    .join('\n');
+  expect(removalPlan).toContain('idx_events_kilocode_removals');
+}
+
+it('filters legacy message removals by mutation cursor and pages past them', async () => {
+  const { insertMessage, insertRemoval, readPage, recorded, sqlite } = await fixture();
+  insertMessage({ id: 'msg_a', created: 1, mutationCursor: 10 });
+  insertMessage({ id: 'msg_b', created: 2, mutationCursor: 20 });
+  insertMessage({ id: 'msg_c', created: 3, mutationCursor: 5 });
+  insertMessage({ id: 'msg_d', created: 4, mutationCursor: 1 });
+  insertMessage({ id: 'msg_e', created: 5, mutationCursor: 2 });
+  insertRemoval({ event: 'message.removed', messageId: 'msg_a', mutationCursor: 11 });
+  insertRemoval({ event: 'message.removed', messageId: 'msg_b', mutationCursor: 20 });
+  insertRemoval({ event: 'message.removed', messageId: 'msg_c', mutationCursor: 6 });
+
+  const first = readPage({ limit: 1 });
+  expect(first.messages.map(item => item.info.id)).toEqual(['msg_e']);
+  expect(first.nextCursor).not.toBeNull();
+  assertIndexedPlans(recorded, sqlite);
+
+  const second = readPage({ limit: 1, cursor: first.nextCursor! });
+  expect(second.messages.map(item => item.info.id)).toEqual(['msg_d']);
+  expect(second.nextCursor).not.toBeNull();
+
+  const third = readPage({ limit: 1, cursor: second.nextCursor! });
+  expect(third.messages.map(item => item.info.id)).toEqual(['msg_b']);
+  expect(third.nextCursor).toBeNull();
+
+  const all = readPage({ limit: 10 });
+  expect(all.messages.map(item => item.info.id)).toEqual(['msg_b', 'msg_d', 'msg_e']);
+  expect(all.nextCursor).toBeNull();
+});
+
+it('excludes legacy-removed parts across batched reads', async () => {
+  const { insertMessage, insertPart, insertRemoval, readPage, recorded, sqlite } = await fixture();
+  insertMessage({ id: 'msg_parts', created: 1, mutationCursor: 10 });
+  for (let index = 0; index < 65; index++) {
+    const partId = `prt_${String(index).padStart(3, '0')}`;
+    insertPart({ messageId: 'msg_parts', partId, created: 2, mutationCursor: 5 });
+  }
+  insertRemoval({
+    event: 'message.part.removed',
+    messageId: 'msg_parts',
+    partId: 'prt_001',
+    mutationCursor: 6,
+  });
+  insertRemoval({
+    event: 'message.part.removed',
+    messageId: 'msg_parts',
+    partId: 'prt_063',
+    mutationCursor: 6,
+  });
+  // An older removal leaves a newer part visible.
+  insertRemoval({
+    event: 'message.part.removed',
+    messageId: 'msg_parts',
+    partId: 'prt_002',
+    mutationCursor: 5,
+  });
+
+  const page = readPage({ limit: 10 });
+  expect(page.messages).toHaveLength(1);
+  const ids = page.messages[0]!.parts.map(part => part.id);
+  expect(ids).toHaveLength(63);
+  expect(ids).toEqual(
+    Array.from({ length: 65 }, (_, index) => `prt_${String(index).padStart(3, '0')}`).filter(
+      id => id !== 'prt_001' && id !== 'prt_063'
+    )
+  );
+  expect(ids).not.toContain('prt_001');
+  expect(ids).not.toContain('prt_063');
+  assertIndexedPlans(recorded, sqlite);
+});
+
+it('advances past a batch whose parts are all removed', async () => {
+  const { insertMessage, insertPart, insertRemoval, readPage } = await fixture();
+  insertMessage({ id: 'msg_removed_parts', created: 1, mutationCursor: 10 });
+  for (let index = 0; index < 65; index++) {
+    const partId = `prt_${String(index).padStart(3, '0')}`;
+    insertPart({ messageId: 'msg_removed_parts', partId, created: 2, mutationCursor: 5 });
+    if (index < 64) {
+      insertRemoval({
+        event: 'message.part.removed',
+        messageId: 'msg_removed_parts',
+        partId,
+        mutationCursor: 6,
+      });
+    }
+  }
+  const page = readPage({ limit: 10 });
+  expect(page.messages).toHaveLength(1);
+  expect(page.messages[0]!.parts.map(part => part.id)).toEqual(['prt_064']);
+});
+
+it('ignores malformed payloads, entity tombstones, and other-session removals', async () => {
+  const { insertMessage, insertRemoval, insertMalformed, readPage } = await fixture();
+  insertMalformed('{');
+  insertMessage({ id: 'msg_keep', created: 2, mutationCursor: 5 });
+  insertMessage({ id: 'msg_gone', created: 3, mutationCursor: 4 });
+  insertRemoval({
+    event: 'message.removed',
+    messageId: 'msg_keep',
+    mutationCursor: 10,
+    entityId: 'removal/msg_keep',
+  });
+  insertRemoval({
+    event: 'message.removed',
+    messageId: 'msg_keep',
+    mutationCursor: 10,
+    sessionId: 'workspace_other',
+  });
+  insertRemoval({
+    event: 'message.removed',
+    messageId: 'msg_keep',
+    mutationCursor: 10,
+    payloadSessionId: 'ses_other',
+  });
+  insertRemoval({ event: 'message.removed', messageId: 'msg_gone', mutationCursor: 5 });
+
+  const page = readPage({ limit: 10 });
+  expect(page.messages.map(item => item.info.id)).toEqual(['msg_keep']);
+});

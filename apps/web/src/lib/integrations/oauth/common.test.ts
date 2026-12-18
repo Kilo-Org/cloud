@@ -200,7 +200,7 @@ describe('resolveOAuthCallbackActor', () => {
     });
   });
 
-  test('leaves legacy pepper-only app-shell actors without browser SSO provenance', async () => {
+  test('maps legacy pepper-only app-shell actors to an empty browserSso context so SSO orgs fail closed', async () => {
     const user = shellUser(USER_ID);
     mockFindUserById.mockResolvedValue(user);
 
@@ -212,7 +212,7 @@ describe('resolveOAuthCallbackActor', () => {
 
     expect(actor).toMatchObject({ status: 'app_shell', user: { id: USER_ID } });
     expect(actor).not.toHaveProperty('browserSso');
-    expect(oauthCallbackActorSsoContext(actor)).toEqual({});
+    expect(oauthCallbackActorSsoContext(actor)).toEqual({ browserSso: {} });
   });
 
   test('refuses a flow started before the web-session pepper rotated', async () => {
@@ -338,11 +338,14 @@ describe('assertOAuthOrganizationSso', () => {
     expect(organizationAccessDenialErrorCode(unavailable)).toBeNull();
   });
 
-  test('buildBrowserSsoContext skips legacy sessions and enforces UTS-backed ones', () => {
-    expect(buildBrowserSsoContext(undefined)).toEqual({});
+  test('buildBrowserSsoContext enforces live SSO policy for legacy and UTS-backed sessions', () => {
+    expect(buildBrowserSsoContext(undefined)).toEqual({ browserSso: {} });
     expect(buildBrowserSsoContext({})).toEqual({ browserSso: {} });
     expect(buildBrowserSsoContext({ workosOrganizationId: 'org_workos_1' })).toEqual({
       browserSso: { workosOrganizationId: 'org_workos_1' },
+    });
+    expect(oauthCallbackActorSsoContext({ status: 'unauthenticated' })).toEqual({
+      browserSso: {},
     });
   });
 });

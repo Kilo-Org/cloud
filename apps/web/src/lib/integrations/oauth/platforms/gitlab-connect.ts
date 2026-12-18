@@ -55,7 +55,7 @@ type GitLabOAuthConnectOptions = {
   /** Set when the app shell started the flow; see `VerifiedOAuthState.appShell`. */
   appShell?: boolean;
   /** Verified interactive SSO context of the caller. */
-  ssoContext?: InteractiveOrganizationSsoContext;
+  ssoContext: InteractiveOrganizationSsoContext;
 };
 
 type GitLabConnectCaller = {
@@ -64,8 +64,8 @@ type GitLabConnectCaller = {
   credential?: SignedOrganizationScopeCredential;
   /** The app shell supplies its own session, and every redirect stays on its page. */
   shellSession?: AppShellSession;
-  /** Verified interactive SSO context; legacy app-shell sessions omit browserSso. */
-  ssoContext?: InteractiveOrganizationSsoContext;
+  /** Verified interactive SSO context of the caller. */
+  ssoContext: InteractiveOrganizationSsoContext;
 };
 
 /**
@@ -350,7 +350,7 @@ async function buildGitLabConnectOAuthUrl(
 async function resolveGitLabOAuthOwner(
   user: AuthenticatedOAuthUser,
   organizationId: string | null,
-  ssoContext: InteractiveOrganizationSsoContext | undefined
+  ssoContext: InteractiveOrganizationSsoContext
 ): Promise<Owner> {
   if (!organizationId) {
     return { type: 'user', id: user.id };
@@ -362,6 +362,6 @@ async function resolveGitLabOAuthOwner(
   // independent of the current row state. Binding a credential is
   // membership-only: a staff or support grant never stands in.
   await ensureMemberOrganizationAccess(user, organizationId, ORGANIZATION_BILLING_ROLES);
-  await assertOAuthOrganizationSso(ssoContext ?? {}, organizationId);
+  await assertOAuthOrganizationSso(ssoContext, organizationId);
   return { type: 'org', id: organizationId };
 }

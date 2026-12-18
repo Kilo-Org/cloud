@@ -6,7 +6,11 @@ import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getDoltHubOAuthUrl } from '@/lib/integrations/dolthub-service';
-import { handlePlatformOAuthConnect } from '@/lib/integrations/oauth/routes';
+import { OrganizationSsoRequiredError } from '@/lib/integrations/oauth/common';
+import {
+  handlePlatformOAuthConnect,
+  handlePlatformOAuthConnectForAppShell,
+} from '@/lib/integrations/oauth/routes';
 
 const mockAssertOrganizationSso = jest.fn(
   async (_context: unknown, _organizationId: unknown) => undefined
@@ -215,5 +219,28 @@ describe('DoltHub OAuth connect route owner authorization', () => {
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
     expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  test('enforces live organization SSO policy for legacy pepper-only app-shell sessions', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    await expect(
+      handlePlatformOAuthConnectForAppShell(
+        connectRequest(`?organizationId=${ORGANIZATION_ID}`),
+        'dolthub',
+        {
+          user: { id: USER_ID } as never,
+          session: { userId: USER_ID, webSessionBinding: null, utsSessionId: null },
+        }
+      )
+    ).rejects.toBeInstanceOf(OrganizationSsoRequiredError);
+
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      { browserSso: {} },
+      ORGANIZATION_ID.toLowerCase()
+    );
+    expect(mockedGetDoltHubOAuthUrl).not.toHaveBeenCalled();
   });
 });

@@ -95,11 +95,11 @@ type AuthenticatedOAuthUser = User;
 export type ResolveConnectOwnerOptions = {
   organizationRoles?: readonly OrganizationRole[];
   requireActiveOrganizationSubscription?: boolean;
-  /** Verified interactive SSO provenance of the caller; enforces org SSO when present. */
-  ssoContext?: InteractiveOrganizationSsoContext;
+  /** Verified interactive SSO provenance of the caller; required so org SSO is always enforced. */
+  ssoContext: InteractiveOrganizationSsoContext;
 };
 
-export type HandleStatefulOAuthConnectOptions = ResolveConnectOwnerOptions & {
+export type HandleStatefulOAuthConnectOptions = Omit<ResolveConnectOwnerOptions, 'ssoContext'> & {
   platform: StandardOAuthPlatform;
   source: string;
   buildOAuthUrl: (state: string) => string;
@@ -108,6 +108,8 @@ export type HandleStatefulOAuthConnectOptions = ResolveConnectOwnerOptions & {
 export type StartStatefulOAuthConnectOptions = HandleStatefulOAuthConnectOptions & {
   /** The caller the flow is minted for; the shell supplies its own session. */
   user: AuthenticatedOAuthUser;
+  /** Verified interactive SSO provenance of the caller; required so org SSO is always enforced. */
+  ssoContext: InteractiveOrganizationSsoContext;
   /** Present only when the attempt was started with a validated shell session. */
   shellSession?: AppShellSession;
 };
@@ -264,7 +266,7 @@ export function redirectToSignInForOAuthConnect(
 export async function resolveOAuthConnectOwner(
   request: NextRequest,
   user: AuthenticatedOAuthUser,
-  options: ResolveConnectOwnerOptions = {}
+  options: ResolveConnectOwnerOptions
 ): Promise<{ owner: Owner; organizationId: string | null }> {
   const organizationId = request.nextUrl.searchParams.get('organizationId');
 
@@ -276,9 +278,7 @@ export async function resolveOAuthConnectOwner(
   }
 
   await ensureMemberOrganizationAccess(user, organizationId, options.organizationRoles);
-  if (options.ssoContext !== undefined) {
-    await assertOAuthOrganizationSso(options.ssoContext, organizationId);
-  }
+  await assertOAuthOrganizationSso(options.ssoContext, organizationId);
 
   if (options.requireActiveOrganizationSubscription) {
     await requireActiveSubscriptionOrTrial(organizationId);
@@ -336,7 +336,7 @@ export async function startStatefulOAuthConnect(
   const { owner } = await resolveOAuthConnectOwner(request, user, {
     organizationRoles,
     requireActiveOrganizationSubscription,
-    ...(ssoContext === undefined ? {} : { ssoContext }),
+    ssoContext,
   });
   const returnToParam = request.nextUrl.searchParams.get('returnTo');
   const returnTo = shellSession
@@ -502,15 +502,15 @@ export type OAuthCallbackActor =
   | { status: 'unauthenticated' };
 
 /**
- * Builds an interactive SSO context from verified browser SSO provenance. An
- * undefined provenance (legacy app-shell sessions) omits `browserSso`, which
- * keeps those flows backward-compatible; UTS-backed app-shell sessions pass
- * an object (possibly empty) so the live organization policy is enforced.
+ * Builds an interactive SSO context from verified browser SSO provenance.
+ * Legacy pepper-only app-shell sessions (`undefined`) map to `{ browserSso: {} }`
+ * so SSO-required organizations fail closed while non-SSO organizations stay
+ * admitted.
  */
 export function buildBrowserSsoContext(
   browserSso: InteractiveOrganizationSsoContext['browserSso']
 ): InteractiveOrganizationSsoContext {
-  return browserSso === undefined ? {} : { browserSso };
+  return { browserSso: browserSso ?? {} };
 }
 
 /** The interactive SSO context for an authenticated OAuth callback actor. */
@@ -519,7 +519,7 @@ export function oauthCallbackActorSsoContext(
 ): InteractiveOrganizationSsoContext {
   if (actor.status === 'web_session') return buildInteractiveOrganizationSsoContext(actor.auth);
   if (actor.status === 'app_shell') return buildBrowserSsoContext(actor.browserSso);
-  return {};
+  return { browserSso: {} };
 }
 
 /**

@@ -8,10 +8,12 @@ const originalFsPromises = await import('node:fs/promises');
 const originalReadFile = originalFsPromises.readFile;
 let readPaths: string[] = [];
 let countReads = false;
+let readFileOverride: ((...args: unknown[]) => unknown) | undefined;
 const fsPromisesModule = () => ({
   ...originalFsPromises,
   readFile: ((...args: unknown[]) => {
     if (countReads) readPaths.push(String(args[0]));
+    if (readFileOverride) return readFileOverride(...args);
     return Reflect.apply(originalReadFile, originalFsPromises, args);
   }) as typeof originalReadFile,
 });
@@ -81,6 +83,7 @@ function tempDirectory(): string {
 afterEach(() => {
   countReads = false;
   readPaths = [];
+  readFileOverride = undefined;
   for (const directory of directories.splice(0))
     rmSync(directory, { recursive: true, force: true });
 });
@@ -175,7 +178,7 @@ describe('readWorkloadStatsAsync', () => {
     });
   });
 
-  it('propagates aborted reads instead of treating them as missing files', async () => {
+  it('rejects reads when the signal is already aborted', async () => {
     const directory = tempDirectory();
     writeFullStats(directory);
     const controller = new AbortController();
@@ -188,6 +191,58 @@ describe('readWorkloadStatsAsync', () => {
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe('sweep cancelled');
+  });
+
+  it('propagates an abort that occurs while a read is in flight', async () => {
+    const directory = tempDirectory();
+    writeFullStats(directory);
+    const controller = new AbortController();
+    let markReadStarted!: () => void;
+    const readStarted = new Promise<void>(resolve => {
+      markReadStarted = resolve;
+    });
+    readFileOverride = (...args: unknown[]) => {
+      const options = args[1] as { signal?: AbortSignal } | undefined;
+      markReadStarted();
+      return new Promise((_resolve, reject) => {
+        const signal = options?.signal;
+        if (!signal) {
+          reject(new Error('expected an abort signal'));
+          return;
+        }
+        const abort = (): void => {
+          reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+        };
+        if (signal.aborted) abort();
+        else signal.addEventListener('abort', abort, { once: true });
+      });
+    };
+
+    const pending = readWorkloadStatsAsync(directory, {
+      files: ['memory.current'],
+      signal: controller.signal,
+    });
+    await readStarted;
+    controller.abort(new Error('sweep cancelled in flight'));
+
+    const error = await pending.catch(caught => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe('sweep cancelled in flight');
+  });
+
+  it('propagates AbortError rejections instead of treating them as missing files', async () => {
+    const directory = tempDirectory();
+    writeFullStats(directory);
+    const abortError = new Error('read aborted');
+    abortError.name = 'AbortError';
+    readFileOverride = () => Promise.reject(abortError);
+
+    const error = await readWorkloadStatsAsync(directory, {
+      files: ['memory.current'],
+      signal: new AbortController().signal,
+    }).catch(caught => caught);
+
+    expect(error).toBe(abortError);
   });
 
   it('clears base fields for explicitly requested files that cannot be read', async () => {

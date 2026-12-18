@@ -904,94 +904,106 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
     sweeping = true;
     const deadline = createDeadline(Date.now() + OBSERVATION_TIMEOUT_MS);
     observations.add(deadline);
+    let serverPids: number[] = [];
+    let toolPids: number[] = [];
+    let migrated = 0;
     try {
       const root = [...children].find(live)?.process.pid;
       if (root === undefined) return;
       const scopeId = path.basename(group.directory);
       const groupReference = group.reference;
-      const snapshot = await snapshotCgroup(group, deadline);
-      const table = await readProcessEntries(
-        '/proc',
-        snapshot.pids.filter(pid => pid !== root)
-      );
-      const confirmed = await snapshotCgroup(group, deadline);
-      const confirmedInPlace = new Set<number>();
-      for (const [directory, pids] of snapshot.membership) {
-        const current = confirmed.membership.get(directory);
-        if (!current) continue;
-        for (const pid of pids) {
-          if (current.has(pid)) confirmedInPlace.add(pid);
+      try {
+        const snapshot = await snapshotCgroup(group, deadline);
+        const table = await readProcessEntries(
+          '/proc',
+          snapshot.pids.filter(pid => pid !== root)
+        );
+        const confirmed = await snapshotCgroup(group, deadline);
+        const confirmedInPlace = new Set<number>();
+        for (const [directory, pids] of snapshot.membership) {
+          const current = confirmed.membership.get(directory);
+          if (!current) continue;
+          for (const pid of pids) {
+            if (current.has(pid)) confirmedInPlace.add(pid);
+          }
         }
-      }
-      const reconciled = confirmedWorkloadMembers({
-        pids: snapshot.pids,
-        confirmedPids: confirmedInPlace,
-        table,
-        rootPid: root,
-      });
-      const { serverPids, toolPids } = classifyWorkloadMembers(
-        reconciled.pids,
-        reconciled.table,
-        root
-      );
-      const membersFor = (name: string): Set<number> =>
-        confirmed.membership.get(path.normalize(path.join(groupReference, name))) ??
-        new Set<number>();
-      const migrateInto = async (
-        pids: number[],
-        members: Set<number>,
-        procs: number,
-        reference: string,
-        oomScoreAdj: string
-      ): Promise<number> =>
-        migrateWorkloadProcesses({
-          pids,
-          table: reconciled.table,
-          members,
-          procRoot: '/proc',
-          write: pid => writeSync(procs, String(pid), 0, 'utf8'),
-          readMembers: async () =>
-            parsePids(await readText(path.join(reference, 'cgroup.procs'), deadline)),
-          oomScoreAdj,
-          check: () => deadline.check(),
-          onProtectionFailure: () => {
-            workloadReporter?.emit(scopeId, {
-              phase: 'failed',
-              workloadPhase: 'protection',
-              workloadFailure: 'oom_score_write_failed',
-            });
-          },
-          onMigrationFailure: (_pid, outcome) => {
-            workloadReporter?.emit(scopeId, {
-              phase: 'failed',
-              workloadPhase: 'migration',
-              workloadFailure: outcome,
-            });
-          },
+        const reconciled = confirmedWorkloadMembers({
+          pids: snapshot.pids,
+          confirmedPids: confirmedInPlace,
+          table,
+          rootPid: root,
         });
-      const serverMembers = membersFor(WORKLOAD_SERVER_NAME);
-      const toolsMembers = membersFor(WORKLOAD_TOOLS_NAME);
-      const migrated =
-        (await migrateInto(
-          serverPids,
-          serverMembers,
-          managed.serverProcs,
-          managed.serverReference,
-          KILO_OOM_SCORE_ADJ
-        )) +
-        (await migrateInto(
-          toolPids,
-          toolsMembers,
-          managed.toolsProcs,
-          managed.toolsReference,
-          TOOL_OOM_SCORE_ADJ
+        ({ serverPids, toolPids } = classifyWorkloadMembers(
+          reconciled.pids,
+          reconciled.table,
+          root
         ));
-      if (migrated > 0) {
+        const membersFor = (name: string): Set<number> =>
+          confirmed.membership.get(path.normalize(path.join(groupReference, name))) ??
+          new Set<number>();
+        const migrateInto = async (
+          pids: number[],
+          members: Set<number>,
+          procs: number,
+          reference: string,
+          oomScoreAdj: string
+        ): Promise<number> =>
+          migrateWorkloadProcesses({
+            pids,
+            table: reconciled.table,
+            members,
+            procRoot: '/proc',
+            write: pid => writeSync(procs, String(pid), 0, 'utf8'),
+            readMembers: async () =>
+              parsePids(await readText(path.join(reference, 'cgroup.procs'), deadline)),
+            oomScoreAdj,
+            check: () => deadline.check(),
+            onProtectionFailure: () => {
+              workloadReporter?.emit(scopeId, {
+                phase: 'failed',
+                workloadPhase: 'protection',
+                workloadFailure: 'oom_score_write_failed',
+              });
+            },
+            onMigrationFailure: (_pid, outcome) => {
+              workloadReporter?.emit(scopeId, {
+                phase: 'failed',
+                workloadPhase: 'migration',
+                workloadFailure: outcome,
+              });
+            },
+          });
+        const serverMembers = membersFor(WORKLOAD_SERVER_NAME);
+        const toolsMembers = membersFor(WORKLOAD_TOOLS_NAME);
+        migrated =
+          (await migrateInto(
+            serverPids,
+            serverMembers,
+            managed.serverProcs,
+            managed.serverReference,
+            KILO_OOM_SCORE_ADJ
+          )) +
+          (await migrateInto(
+            toolPids,
+            toolsMembers,
+            managed.toolsProcs,
+            managed.toolsReference,
+            TOOL_OOM_SCORE_ADJ
+          ));
+        if (migrated > 0) {
+          workloadReporter?.emit(scopeId, {
+            phase: 'completed',
+            workloadPhase: 'migration',
+            migratedCount: migrated,
+          });
+        }
+      } catch {
         workloadReporter?.emit(scopeId, {
-          phase: 'completed',
+          phase: 'failed',
           workloadPhase: 'migration',
-          migratedCount: migrated,
+          workloadFailure: 'unavailable',
         });
+        return;
       }
       const sweepStats = await deadline.wait(signal =>
         readManagedSweepStats({
@@ -1084,11 +1096,8 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
         },
       });
     } catch {
-      workloadReporter?.emit(path.basename(group.directory), {
-        phase: 'failed',
-        workloadPhase: 'migration',
-        workloadFailure: 'unavailable',
-      });
+      // Stats are best-effort observation after migration completed, so a
+      // deadline expiry or stop() cancellation is not a migration failure.
     } finally {
       sweeping = false;
       observations.delete(deadline);

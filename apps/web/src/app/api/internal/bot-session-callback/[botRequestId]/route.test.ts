@@ -1,5 +1,7 @@
 import { createHmac } from 'crypto';
 import { NextRequest } from 'next/server';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { LEGACY_BOT_CALLBACK_TOKEN_CUTOFF_MS } from '@/lib/bot/callback-token';
 
@@ -21,6 +23,7 @@ function legacyBotCallbackToken(botRequestId: string, secret = BOT_CALLBACK_SECR
 const afterCallbacks: Array<() => Promise<void> | void> = [];
 const mockMarkTerminal = jest.fn<Promise<boolean>, [unknown]>(async () => true);
 const mockUpdateValues: Array<Record<string, unknown>> = [];
+const mockUpdateWhereConditions: unknown[] = [];
 const mockBotInitialize = jest.fn();
 const mockGetPlatformIntegration = jest.fn();
 const mockStartProcessingIndicator = jest.fn();
@@ -61,7 +64,12 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
     update: () => ({
       set: (values: Record<string, unknown>) => {
         mockUpdateValues.push(values);
-        return { where: () => ({ returning: async () => [{ id: 'request-1' }] }) };
+        return {
+          where: (condition: unknown) => {
+            mockUpdateWhereConditions.push(condition);
+            return { returning: async () => [{ id: 'request-1' }] };
+          },
+        };
       },
     }),
   },
@@ -130,6 +138,7 @@ import { MAX_ITERATIONS } from '@/lib/bot/constants';
 beforeEach(() => {
   afterCallbacks.length = 0;
   mockUpdateValues.length = 0;
+  mockUpdateWhereConditions.length = 0;
   mockMarkTerminal.mockClear();
   mockMarkTerminal.mockImplementation(async () => true);
   jest.mocked(getBotRequestCloudAgentSession).mockResolvedValue({
@@ -410,6 +419,17 @@ describe('completed callback continuation', () => {
     expect(mockPost).toHaveBeenCalledWith({
       markdown: expect.not.stringMatching(/blocked|disabled/i),
     });
+  });
+
+  test('scopes revoked-access failure to the callback session for legacy callbacks', async () => {
+    jest.mocked(canKiloUserAccessPlatformIntegration).mockResolvedValueOnce(false);
+
+    await deliver({ lastAssistantMessageText: 'genuine final summary' });
+
+    expect(runBotAgent).not.toHaveBeenCalled();
+    const condition = mockUpdateWhereConditions.at(-1) as SQL | undefined;
+    expect(condition).toBeDefined();
+    expect(new PgDialect().sqlToQuery(condition as SQL).params).toContain('session-1');
   });
 
   test('preserves the genuine final response path', async () => {

@@ -665,6 +665,7 @@ ${cloudAgentResultsForPrompt}`;
       'Your Kilo account can no longer continue this request. Mention Kilo again to reconnect your account.';
     const updated = await failBotRequest({
       botRequestId,
+      expectedCloudAgentSessionId,
       errorMessage,
       responseTimeMs: Date.now() - startedAt,
     });

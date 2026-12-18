@@ -204,7 +204,7 @@ describe('admin.utsRecovery.clear', () => {
     );
   });
 
-  it.each(['credential-removal', 'credential-reset', 'email'] as const)(
+  it.each(['credential-removal', 'credential-reset', 'email', 'workos-relink'] as const)(
     'refuses while a live %s event is queued, so cleanup cannot race it',
     async kind => {
       await withEnforcedAdminNetwork(() =>

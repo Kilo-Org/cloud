@@ -2370,7 +2370,7 @@ describe('User', () => {
       ).resolves.toEqual([]);
     });
 
-    const workosSignIn = (email: string) =>
+    const workosSignIn = (email: string, connectionId = 'conn_workos_claim') =>
       createOrUpdateUser(
         {
           google_user_email: email,
@@ -2378,7 +2378,8 @@ describe('User', () => {
           google_user_image_url: '',
           hosted_domain: 'example.com',
           provider: 'workos',
-          provider_account_id: `workos-${randomUUID()}`,
+          provider_account_id: `workos-${email}`,
+          connection_id: connectionId,
         },
         undefined,
         true
@@ -2448,14 +2449,35 @@ describe('User', () => {
           .where(eq(uts_web_authority_outbox.subject, user.id))
           .orderBy(uts_web_authority_outbox.source_version);
         // UTS revokes everything it issued (refresh grants, device codes, OAuth grants, bot keys,
-        // CI trust policies) before the browser-session end that gates the next snapshot.
-        expect(events.slice(0, 2)).toEqual([
-          { kind: 'revoke', body: expect.objectContaining({ reason: 'account_reset' }) },
+        // CI trust policies) before the browser-session end and the relink that replaces the
+        // account's method set in one effect.
+        expect(events).toEqual([
+          {
+            kind: 'revoke',
+            body: expect.objectContaining({
+              actor: 'system:workos-relink',
+              reason: 'account_reset',
+            }),
+          },
           {
             kind: 'end-browser-sessions',
-            body: expect.objectContaining({ reason: 'workos_relink' }),
+            body: {
+              actor: 'system:workos-relink',
+              reason: 'workos_relink',
+            },
+          },
+          {
+            kind: 'workos-relink',
+            body: {
+              actor: 'system:workos-relink',
+              provider_subject: `workos-${user.google_user_email}`,
+              verified_email: user.google_user_email,
+              workos_connection_id: 'conn_workos_claim',
+              delete_passkeys: true,
+            },
           },
         ]);
+        expect(events.map(event => event.kind)).not.toContain('credential-removal');
         expect(events.map(event => event.kind)).not.toContain('revoke-api-credentials');
       } finally {
         flags.restore();
@@ -2499,16 +2521,125 @@ describe('User', () => {
         avatar_url: '',
         hosted_domain: null,
       });
-      const sessionId = await liveDeviceSession(user.id);
-
-      const result = await workosSignIn(user.google_user_email);
-
-      expect(result.success).toBe(true);
-      const updated = await db.query.kilocode_users.findFirst({
-        where: eq(kilocode_users.id, user.id),
+      await db.insert(passkey_credentials).values({
+        kilo_user_id: user.id,
+        credential_id: `credential-${randomUUID()}`,
+        public_key: 'public-key',
       });
-      expect(updated?.api_token_pepper).toBe('api-pepper-before-proven-upgrade');
-      expect(await deviceSessionRevokedAt(sessionId)).toBeNull();
+      const sessionId = await liveDeviceSession(user.id);
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      try {
+        const result = await workosSignIn(user.google_user_email, 'conn_proven');
+
+        expect(result.success).toBe(true);
+        const updated = await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+        });
+        expect(updated?.api_token_pepper).toBe('api-pepper-before-proven-upgrade');
+        expect(await deviceSessionRevokedAt(sessionId)).toBeNull();
+        await expect(
+          db.query.passkey_credentials.findMany({
+            where: eq(passkey_credentials.kilo_user_id, user.id),
+          })
+        ).resolves.toHaveLength(1);
+        const events = await db
+          .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id))
+          .orderBy(uts_web_authority_outbox.source_version);
+        expect(events).toEqual([
+          {
+            kind: 'end-browser-sessions',
+            body: { actor: 'system:workos-relink', reason: 'workos_relink' },
+          },
+          {
+            kind: 'workos-relink',
+            body: {
+              actor: 'system:workos-relink',
+              provider_subject: `workos-${user.google_user_email}`,
+              verified_email: user.google_user_email,
+              workos_connection_id: 'conn_proven',
+              delete_passkeys: false,
+            },
+          },
+        ]);
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('relinks a SCIM directory takeover with no proven connection, so UTS quarantines it', async () => {
+      const email = `workos-scim-${randomUUID()}@example.com`;
+      const user = await insertTestUser({ google_user_email: email });
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'github',
+        provider_account_id: `github-${user.id}`,
+        email,
+        avatar_url: '',
+        hosted_domain: '@@github@@',
+      });
+      const externalId = `directory_user_${randomUUID()}`;
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      try {
+        // The SCIM directory-sync call: no interactive SSO, so no connection, and no end user.
+        const result = await createOrUpdateUser(
+          {
+            google_user_email: email,
+            google_user_name: 'Directory Member',
+            google_user_image_url: '',
+            hosted_domain: null,
+            provider: 'workos',
+            provider_account_id: externalId,
+          },
+          undefined,
+          true,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { skipSignupAdmission: true }
+        );
+
+        expect(result.success).toBe(true);
+        const events = await db
+          .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id))
+          .orderBy(uts_web_authority_outbox.source_version);
+        expect(events).toContainEqual({
+          kind: 'workos-relink',
+          body: {
+            actor: 'system:workos-relink',
+            provider_subject: externalId,
+            verified_email: email,
+            workos_connection_id: null,
+            delete_passkeys: true,
+          },
+        });
+        expect(events.map(event => event.kind)).not.toContain('credential-removal');
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
     });
 
     it('replaces a stale WorkOS profile ID for an existing user', async () => {
@@ -11231,7 +11362,7 @@ describe('User', () => {
             organization_id: 'org_1',
             connection_id: 'conn_1',
           },
-          { retireRemovedMethods: true }
+          { workosConnectionId: 'conn_1' }
         )
       );
 
@@ -11299,7 +11430,7 @@ describe('User', () => {
             organization_id: 'org_1',
             connection_id: 'conn_1',
           },
-          { retireRemovedMethods: true }
+          { workosConnectionId: 'conn_1' }
         )
       );
 

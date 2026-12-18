@@ -812,10 +812,7 @@ async function reconcileWorkosSignIn(
               hosted_domain: input.domain,
               display_name: null,
             },
-            // The full mirror snapshot delivers right after this commit, so UTS retires the
-            // replaced methods after it adds the replacement instead of quarantining the account
-            // for a standalone removal that lands first.
-            { proof, retireRemovedMethods: false }
+            { proof, workosConnectionId: proof.workosConnectionId ?? null }
           );
       if (alreadyLinked) {
         await persistUtsSignInProof(

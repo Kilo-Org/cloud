@@ -16,6 +16,7 @@ import {
   revokeInternalReadProxyForSubjects,
   webAuthorityEnabled,
   withWebAuthorityWriter,
+  workosRelinkAuthorityEvent,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   requiresWebAuthorityHold,
@@ -796,11 +797,12 @@ export type WorkosSettlementOptions = {
   /** Stored on the method row this settlement writes. */
   proof?: UtsAuthMethodProof;
   /**
-   * Retires the replaced methods as standalone authority effects. A caller that delivers the full
-   * mirror snapshot next leaves retirement to that snapshot, so UTS adds the replacement before it
-   * removes anything and never quarantines the account for a missing method.
+   * The WorkOS connection the sign-in authenticated through: the UTS resolve route takes it from
+   * the provider proof, an interactive SSO callback from the connection it verified. Null when no
+   * connection was proven (a SCIM directory takeover); UTS then cannot keep the WorkOS method and
+   * quarantines the account.
    */
-  retireRemovedMethods: boolean;
+  workosConnectionId: string | null;
 };
 
 /**
@@ -818,7 +820,7 @@ export async function settleWorkosMethod(
   tx: DrizzleTransaction,
   user: User,
   args: CreateOrUpdateUserArgs,
-  { proof, retireRemovedMethods }: WorkosSettlementOptions
+  { proof, workosConnectionId }: WorkosSettlementOptions
 ): Promise<WorkosSettlement> {
   const removed = await tx
     .delete(user_auth_provider)
@@ -903,8 +905,9 @@ export async function settleWorkosMethod(
       stepUp: 'workos_claim',
       deviceSession: 'workos_claim',
     });
-    // A caller that delivers the full mirror snapshot next lets that snapshot retire the keys.
-    await deleteUserPasskeys(tx, user.id, retireRemovedMethods ? actor : undefined);
+    // The relink carries the passkey removal as `delete_passkeys`, so no standalone removal is
+    // queued ahead of the method the relink keeps.
+    await deleteUserPasskeys(tx, user.id);
   }
   // Delegated credentials prove the removed methods, not the WorkOS claim:
   // a personal ChatGPT connection (the removed OpenAI method's grant) and
@@ -930,10 +933,11 @@ export async function settleWorkosMethod(
         .where(eq(kilocode_users.id, user.id));
     }
   }
-  // The claim's full UTS revocation is queued ahead of the browser-session end: effects drain in
-  // source-version order, and the pending end keeps the next mirror snapshot back until both
-  // settled, so a delayed revocation never ends the sessions the replacement method issues.
-  // Without the authority switch, the revocation still retires the account's read-proxy tokens.
+  // The claim's full UTS revocation and session end are queued ahead of the relink: effects drain
+  // in source-version order, and the pending effects keep the next mirror snapshot back until
+  // both settled, so a delayed revocation never ends the sessions the replacement method issues.
+  // The relink carries the account's whole method set, so no standalone removal is queued.
+  // Without the authority switch, the events still retire the account's read-proxy tokens.
   await enqueueUserAuthority(
     tx,
     updatedUser.id,
@@ -941,14 +945,15 @@ export async function settleWorkosMethod(
       ? [{ kind: 'revoke', body: { actor, reason: 'account_reset' } } as const]
       : []),
     { kind: 'end-browser-sessions', body: { actor, reason: 'workos_relink' } },
-    ...(retireRemovedMethods
-      ? removed
-          .filter(
-            row =>
-              row.provider !== args.provider || row.provider_account_id !== args.provider_account_id
-          )
-          .map(row => providerRemovalEvent(row, actor))
-      : [])
+    workosRelinkAuthorityEvent(
+      {
+        providerSubject: args.provider_account_id,
+        verifiedEmail: user.google_user_email,
+        workosConnectionId,
+        deletePasskeys: claimsUnprovenAccount,
+      },
+      actor
+    )
   );
   return {
     outcome: 'settled',
@@ -1192,7 +1197,9 @@ export async function createOrUpdateUser(
             )
               return { outcome: 'refused' } as const;
           }
-          return settleWorkosMethod(tx, locked, args, { retireRemovedMethods: true });
+          return settleWorkosMethod(tx, locked, args, {
+            workosConnectionId: args.connection_id ?? null,
+          });
         });
         if (settled.outcome === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
         if (settled.outcome === 'refused') return failureResult('BLOCKED');

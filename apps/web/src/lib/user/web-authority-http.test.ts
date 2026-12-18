@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_sso_domains,
@@ -29,7 +29,7 @@ import {
 import { resetAccountToMagicLink } from './account-recovery';
 import { blockUser } from './block';
 import { utsRecoveryState } from './uts-recovery-state';
-import { linkAuthProviderToUser, unlinkAuthProviderFromUser } from './index';
+import { createOrUpdateUser, linkAuthProviderToUser, unlinkAuthProviderFromUser } from './index';
 import { disableUserAccessForDeletion } from './deletion-queue/deletion-access';
 import { unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
 import { deletePasskey } from '@/lib/auth/passkey';
@@ -534,6 +534,148 @@ proof('Web primary to local UTS receiver', () => {
         attempts: 1,
       })
     ).resolves.toEqual({ state: 'done' });
+  });
+
+  it('relinks a Google and passkey account to its WorkOS row in UTS and quarantines an unqualified connection', async () => {
+    const domain = `workos-${randomUUID().slice(0, 8)}.test`;
+    const connection = `conn_${randomUUID().replaceAll('-', '')}`;
+    const fixture = await fetch(new URL('/__dev/authority/organizations', issuer), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify([
+        {
+          id: randomUUID(),
+          enforcement: 'off',
+          workosOrganizationId: `org_${randomUUID()}`,
+          workosConnectionIds: [connection],
+          verifiedDomains: [domain],
+          members: [],
+        },
+      ]),
+      signal: AbortSignal.timeout(4000),
+    });
+    expect(fixture.status).toBe(200);
+
+    const receiverState = (subject: string) =>
+      JSON.parse(
+        receiverPg(
+          subject,
+          `SELECT json_build_object('status', status,
+            'recovery', credential_recovery_required,
+            'methods', (SELECT coalesce(json_agg(json_build_array(provider, provider_subject)), '[]')
+              FROM uts.sign_in_methods WHERE account_id = :'subject'),
+            'passkeys', (SELECT count(*) FROM uts.passkey_credentials WHERE account_id = :'subject'))
+          FROM uts.accounts WHERE id = :'subject';`
+        )
+      );
+
+    const drainSubject = async (subject: string) => {
+      for (let attempt = 0; attempt < 12; attempt++) {
+        const remaining = await db
+          .select({ operation_id: uts_web_authority_outbox.operation_id })
+          .from(uts_web_authority_outbox)
+          .where(
+            and(
+              eq(uts_web_authority_outbox.subject, subject),
+              isNull(uts_web_authority_outbox.dead_reason)
+            )
+          );
+        if (remaining.length === 0) return;
+        await db
+          .update(uts_web_authority_outbox)
+          .set({ due_at: sql`now()` })
+          .where(eq(uts_web_authority_outbox.subject, subject));
+        const receipt = await drain();
+        if (!('claimed' in receipt) || receipt.claimed === 0) return;
+        if (receipt.retry > 0) await sleep(1_000);
+      }
+    };
+
+    const relink = async (targetConnection: string | null) => {
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: `${randomUUID()}@${domain}`,
+      });
+      fixtureIds.push(user.id);
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'email',
+        provider_account_id: user.google_user_email,
+        email: user.google_user_email,
+        avatar_url: '',
+      });
+      await db.insert(passkey_credentials).values({
+        kilo_user_id: user.id,
+        credential_id: randomBytes(32).toString('base64url'),
+        public_key: randomBytes(64).toString('base64url'),
+        sign_count: 0,
+        device_type: 'multiDevice',
+        backed_up: true,
+      });
+      await expect(rawImport(await snapshot(user.id))).resolves.toMatchObject({
+        status: 200,
+        body: { outcome: 'imported', account_id: user.id },
+      });
+      const providerSubject = `workos_${randomUUID()}`;
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: user.google_user_email,
+          google_user_name: 'WorkOS Member',
+          google_user_image_url: '',
+          hosted_domain: domain,
+          provider: 'workos',
+          provider_account_id: providerSubject,
+          connection_id: targetConnection,
+        },
+        undefined,
+        true
+      );
+      expect(result).toMatchObject({ success: true });
+      await drainSubject(user.id);
+      return { user, providerSubject };
+    };
+
+    const linked = await relink(connection);
+    expect(receiverState(linked.user.id)).toEqual({
+      status: 'active',
+      recovery: false,
+      methods: [['workos', linked.providerSubject]],
+      passkeys: 0,
+    });
+    expect(
+      await db
+        .select({ kind: uts_web_authority_outbox.kind })
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, linked.user.id))
+    ).toEqual([]);
+
+    // An unqualified connection, and a SCIM takeover that proved none, both quarantine.
+    for (const unproven of [`conn_${randomUUID().replaceAll('-', '')}`, null]) {
+      const quarantined = await relink(unproven);
+      expect(receiverState(quarantined.user.id)).toEqual({
+        status: 'blocked',
+        recovery: true,
+        methods: [],
+        passkeys: 0,
+      });
+      expect(
+        await db
+          .select({
+            kind: uts_web_authority_outbox.kind,
+            dead_reason: uts_web_authority_outbox.dead_reason,
+            connection: sql<
+              string | null
+            >`${uts_web_authority_outbox.body}->>'workos_connection_id'`,
+          })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, quarantined.user.id))
+      ).toEqual([
+        {
+          kind: 'workos-relink',
+          dead_reason: 'credential_recovery_required',
+          connection: unproven,
+        },
+      ]);
+    }
   });
 
   async function settledDrain(subject: string) {

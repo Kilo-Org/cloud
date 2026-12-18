@@ -42,6 +42,27 @@ async function statOrMissing(path: string): Promise<Stats | undefined> {
   }
 }
 
+function isCanonicalAncestor(ancestor: string, deepest: string): boolean {
+  return ancestor === deepest || ancestor === '/' || deepest.startsWith(`${ancestor}/`);
+}
+
+async function assertCanonicalParents(
+  existing: WorktreeFileState['parents'],
+  reason: FileOmissionReason
+): Promise<void> {
+  if (existing.length === 0) return;
+  const deepest = existing[existing.length - 1].path;
+  const resolved = await realpath(deepest);
+  if (resolved !== deepest) throw new WorktreeFileCaptureError(reason);
+  if (existing.every(parent => isCanonicalAncestor(parent.path, deepest))) return;
+  for (const parent of existing) {
+    if (parent.path === deepest) continue;
+    if ((await realpath(parent.path)) !== parent.path) {
+      throw new WorktreeFileCaptureError(reason);
+    }
+  }
+}
+
 export async function inspectWorktreeFile(
   root: string,
   path: string,
@@ -59,16 +80,22 @@ export async function inspectWorktreeFile(
       parentPaths.push(directory);
     }
   }
+  const existing: WorktreeFileState['parents'] = [];
+  let missing = false;
   for (const parent of parentPaths) {
     const stat = await statOrMissing(parent);
     parents.push({ path: parent, stat });
     if (!stat) {
-      if (!deleted) throw new WorktreeFileCaptureError('inconsistent');
-      return { path: join(root, path), parents, stat: undefined, deleted };
+      missing = true;
+      break;
     }
-    if (!stat.isDirectory() || (await realpath(parent)) !== parent) {
-      throw new WorktreeFileCaptureError('unsupported');
-    }
+    if (!stat.isDirectory()) throw new WorktreeFileCaptureError('unsupported');
+    existing.push({ path: parent, stat });
+  }
+  await assertCanonicalParents(existing, 'unsupported');
+  if (missing) {
+    if (!deleted) throw new WorktreeFileCaptureError('inconsistent');
+    return { path: join(root, path), parents, stat: undefined, deleted };
   }
   const fullPath = join(root, path);
   const stat = deleted ? undefined : await statOrMissing(fullPath);
@@ -78,6 +105,7 @@ export async function inspectWorktreeFile(
 }
 
 export async function verifyWorktreeFile(state: WorktreeFileState): Promise<void> {
+  const existing: WorktreeFileState['parents'] = [];
   for (const parent of state.parents) {
     const current = await statOrMissing(parent.path);
     if (
@@ -87,10 +115,9 @@ export async function verifyWorktreeFile(state: WorktreeFileState): Promise<void
     ) {
       throw new WorktreeFileCaptureError('inconsistent');
     }
-    if (parent.stat && (await realpath(parent.path)) !== parent.path) {
-      throw new WorktreeFileCaptureError('inconsistent');
-    }
+    if (parent.stat) existing.push({ path: parent.path, stat: parent.stat });
   }
+  await assertCanonicalParents(existing, 'inconsistent');
   if (!state.deleted && !sameFile(state.stat, await statOrMissing(state.path))) {
     throw new WorktreeFileCaptureError('inconsistent');
   }
@@ -99,16 +126,29 @@ export async function verifyWorktreeFile(state: WorktreeFileState): Promise<void
 export async function withStableWorktreeFile<T>(
   state: WorktreeFileState,
   remainingTime: () => number,
-  read: (handle: FileHandle) => Promise<T>
+  read: (handle: FileHandle) => Promise<T>,
+  options?: { preVerified?: boolean }
 ): Promise<T> {
   const before = state.stat;
   if (!before?.isFile()) throw new WorktreeFileCaptureError('unsupported');
   remainingTime();
-  await verifyWorktreeFile(state);
-  const handle = await open(
-    state.path,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-  );
+  if (!options?.preVerified) await verifyWorktreeFile(state);
+  let handle: FileHandle;
+  try {
+    handle = await open(
+      state.path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'ELOOP')
+    ) {
+      throw new WorktreeFileCaptureError('inconsistent');
+    }
+    throw error;
+  }
   try {
     if (!sameFile(before, await handle.stat())) throw new WorktreeFileCaptureError('inconsistent');
     const result = await read(handle);
@@ -124,22 +164,28 @@ export async function withStableWorktreeFile<T>(
 export async function readWorktreeFile(
   state: WorktreeFileState,
   maxBytes: number,
-  remainingTime: () => number
+  remainingTime: () => number,
+  options?: { preVerified?: boolean }
 ): Promise<Buffer> {
   const before = state.stat;
   if (!before?.isFile()) throw new WorktreeFileCaptureError('unsupported');
   if (before.size > maxBytes) throw new WorktreeFileCaptureError('too_large');
-  return withStableWorktreeFile(state, remainingTime, async handle => {
-    const bytes = Buffer.alloc(before.size);
-    let offset = 0;
-    while (offset < bytes.length) {
-      remainingTime();
-      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
-      if (bytesRead === 0) throw new WorktreeFileCaptureError('inconsistent');
-      offset += bytesRead;
-    }
-    return bytes;
-  });
+  return withStableWorktreeFile(
+    state,
+    remainingTime,
+    async handle => {
+      const bytes = Buffer.alloc(before.size);
+      let offset = 0;
+      while (offset < bytes.length) {
+        remainingTime();
+        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+        if (bytesRead === 0) throw new WorktreeFileCaptureError('inconsistent');
+        offset += bytesRead;
+      }
+      return bytes;
+    },
+    options
+  );
 }
 
 export function decodeWorktreeUtf8(bytes: Uint8Array): string {

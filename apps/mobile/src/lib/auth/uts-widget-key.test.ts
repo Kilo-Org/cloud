@@ -27,7 +27,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.unstubAllEnvs();
   _resetWidgetUtsSupportForTests();
   native.module = null;
 });
@@ -35,7 +34,6 @@ afterEach(() => {
 describe('widgetUtsSupported', () => {
   it('follows the platform probe instead of waiting for an environment opt-in', async () => {
     probe.mockResolvedValue(true);
-    vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_HOME_WIDGET', 'false');
     await expect(widgetUtsSupported('development')).resolves.toBe(true);
     expect(probe).toHaveBeenCalledExactlyOnceWith('development');
   });

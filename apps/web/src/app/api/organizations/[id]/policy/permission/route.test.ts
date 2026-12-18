@@ -466,7 +466,6 @@ localConsentE2e(
 
       jest.replaceProperty(process, 'env', {
         ...process.env,
-        KILO_API_BEARER_ACCEPT: 'legacy-and-uts-additive',
         UTS_BROWSER_SESSIONS: 'on',
       });
       mockAuthorityTransport.mockReturnValue({

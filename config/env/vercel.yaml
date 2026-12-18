@@ -48,11 +48,6 @@ vars:
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
-  BENCHMARK_CATALOG_BEARER_ACCEPT:
-    description: Production non-secret Vercel configuration variable `BENCHMARK_CATALOG_BEARER_ACCEPT` for kilocode-ai-gateway.
-    production: legacy-and-uts
-    targets:
-      - vercel:kilocode-ai-gateway
   BITBUCKET_CLIENT_ID:
     description: Production non-secret Vercel config for BITBUCKET_CLIENT_ID.
     production: Jc3XkYW8EsEw8wGIu5j8CE3J0HjFN2V5
@@ -488,22 +483,13 @@ vars:
     production: https://kilocode-ai-gateway-secure-proxy.vercel.app
     targets:
       - vercel:kilocode-ai-gateway-secure-proxy
-  KILO_API_BEARER_ACCEPT:
-    description: Production non-secret Vercel config for KILO_API_BEARER_ACCEPT.
-    production: legacy-and-uts-additive
-    targets:
-      - vercel:kilocode-app
   KILO_CHAT_INTERNAL_URL:
     description: Production non-secret Vercel config for KILO_CHAT_INTERNAL_URL.
     production: https://chat.kiloapps.io
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
-  KILO_GATEWAY_BEARER_ACCEPT:
-    description: Production non-secret Vercel config for KILO_GATEWAY_BEARER_ACCEPT.
-    production: legacy-and-uts-additive
-    targets:
-      - vercel:kilocode-ai-gateway
+
   LINEAR_CLIENT_ID:
     description: Production non-secret Vercel config for LINEAR_CLIENT_ID.
     production: 2862ce1d510393e7b853f24d11cc12ec

@@ -301,30 +301,6 @@ vars:
         as: STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID
         only: [dev]
 
-  LOCAL_WEB_BENCHMARK_CATALOG_BEARER_ACCEPT:
-    description: Local benchmark catalog bearer acceptance mode for AI Gateway.
-    dev: legacy-and-uts
-    targets:
-      - target: local:web
-        as: BENCHMARK_CATALOG_BEARER_ACCEPT
-        only: [dev]
-
-  LOCAL_WEB_KILO_GATEWAY_BEARER_ACCEPT:
-    description: Local split inference bearer acceptance mode for AI Gateway.
-    dev: legacy-and-uts-additive
-    targets:
-      - target: local:web
-        as: KILO_GATEWAY_BEARER_ACCEPT
-        only: [dev]
-
-  LOCAL_WEB_KILO_API_BEARER_ACCEPT:
-    description: Local Kilo API bearer acceptance mode for Next.js dev server.
-    dev: legacy-and-uts-additive
-    targets:
-      - target: local:web
-        as: KILO_API_BEARER_ACCEPT
-        only: [dev]
-
   LOCAL_WEB_SANDBOX_V1_ENABLED_IDS:
     description: Local wildcard override enabling /v1 Sandbox API PAT minting for QA.
     dev: '*'

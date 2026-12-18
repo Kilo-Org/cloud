@@ -1967,12 +1967,9 @@ benchmark organization, both scopes, and a 600-second lifetime. Each mint names
 one account, audience and scope; a saved override naming another account or
 organization is refused before a credential or host is touched. The AI Gateway
 must serve that catalog with authenticated UTS feed access and a live bot
-membership: a Vercel production deployment pins both bot catalog routes to
-`legacy-and-uts` in code and ignores any configured
-`BENCHMARK_CATALOG_BEARER_ACCEPT` / `WATCH_CATALOG_BEARER_ACCEPT` value, while
-non-production deployments still read those variables. Confirm both catalog
-reads on a production run; a mint or admission failure does not retry through
-Web.
+membership. Both bot catalog routes always verify UTS tokens in code, with no
+bearer acceptance selector. Confirm both catalog reads on a production run; a
+mint or admission failure does not retry through Web.
 
 The paid case capability authorizes inference. In production, the forward to the Gateway's
 `/api/v1/internal/benchmark/case-inference` carries the scoped
@@ -1996,11 +1993,8 @@ routers that need a local client model decision are not supported in split
 debug runs; the proxy refuses the decision call without contacting the worker.
 
 Split debug needs the four scopes above in the benchmark UTS policy; there are
-no switches to pin. Use `legacy-and-uts-additive` for `KILO_GATEWAY_BEARER_ACCEPT`
-and `KILO_API_BEARER_ACCEPT` so existing multi-audience tokens still work; a
-Vercel production deployment pins the separate `BENCHMARK_CATALOG_BEARER_ACCEPT`
-and `WATCH_CATALOG_BEARER_ACCEPT` selectors to `legacy-and-uts` in code, and
-every other deployment sets them explicitly. Keep the Web mint implemented until
+no bearer acceptance switches to pin: every deployment admits legacy and UTS
+bearers in code. Keep the Web mint implemented until
 the benchmark catalog and split debug runs succeed on UTS
 and Bouncer Watch has verified a fresh UTS mint and used the resulting token
 successfully. Only then retire the Web mint. To roll back to the shared-secret

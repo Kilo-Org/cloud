@@ -844,6 +844,57 @@ describe('Changes refresh remote cache', () => {
     invalidateChangesRemoteRefreshCache(directory);
   });
 
+  it('does not coalesce a post-invalidation fallback refresh with a pre-invalidation fetch', async () => {
+    const directory = '/tmp/kilo-worktree-refresh-cache-fallback-inflight-fence';
+    invalidateChangesRemoteRefreshCache(directory);
+    const firstStarted = Promise.withResolvers<void>();
+    const secondStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    let fetchCalls = 0;
+    const executor = createWorktreeGitExecutor({
+      directory,
+      now: () => 2_750,
+      runGit: async args => {
+        if (args.includes('fetch')) {
+          fetchCalls += 1;
+          if (fetchCalls === 1) {
+            firstStarted.resolve();
+            await releaseFirst.promise;
+            return {
+              stdout: '',
+              stderr: "fatal: couldn't find remote ref missing",
+              exitCode: 1,
+            };
+          }
+          secondStarted.resolve();
+          return ok;
+        }
+        if (args.includes('symbolic-ref')) {
+          return { stdout: 'refs/remotes/origin/main\n', stderr: '', exitCode: 0 };
+        }
+        throw new Error(`unexpected git ${args.join(' ')}`);
+      },
+    });
+
+    const pending = refreshChangesRemotes(executor, { baseRef: 'origin/missing' });
+    await firstStarted.promise;
+    invalidateChangesRemoteRefreshCache(undefined, 'main');
+    const postInvalidation = refreshChangesRemotes(executor, { baseRef: 'origin/missing' });
+    await secondStarted.promise;
+    expect(fetchCalls).toBe(2);
+    releaseFirst.resolve();
+
+    const [firstResult, secondResult] = await Promise.all([pending, postInvalidation]);
+    expect(firstResult.baseRefFallback).toEqual({
+      requested: 'origin/missing',
+      used: 'refs/remotes/origin/main',
+    });
+    expect(secondResult).toEqual({ request: { baseRef: 'origin/missing' } });
+    await refreshChangesRemotes(executor, { baseRef: 'origin/missing' });
+    expect(fetchCalls).toBe(2);
+    invalidateChangesRemoteRefreshCache(directory);
+  });
+
   it('does not let an older signaled refresh overwrite a newer cached result', async () => {
     const directory = '/tmp/kilo-worktree-refresh-cache-generation';
     invalidateChangesRemoteRefreshCache(directory);

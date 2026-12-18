@@ -151,13 +151,7 @@ export function invalidateChangesRemoteRefreshCache(directory?: string, branch?:
     const first = entries[0];
     if (first === undefined) continue;
     if (
-      !changesRemoteEntryMatches(
-        first.directory,
-        first.branch,
-        undefined,
-        targetDirectory,
-        branch
-      )
+      !changesRemoteEntryMatches(first.directory, first.branch, undefined, targetDirectory, branch)
     ) {
       continue;
     }
@@ -1066,7 +1060,15 @@ export async function refreshChangesRemotes(
   } else {
     const coalescable = executor.signal === undefined;
     const existing = coalescable ? changesRemoteInFlight.get(key) : undefined;
-    const inFlight = existing?.find(entry => entry.coalescable && !entry.invalidated);
+    // A branch-scoped invalidation may not know that this in-flight request
+    // will fall back to the invalidated branch, so never coalesce post-invalidation
+    // callers with a fetch that started before the invalidation.
+    const inFlight = existing?.find(
+      entry =>
+        entry.coalescable &&
+        !entry.invalidated &&
+        entry.branchInvalidationEpoch === changesRemoteBranchInvalidationEpoch
+    );
     if (inFlight !== undefined) {
       resolution = await inFlight.resolution;
     } else {

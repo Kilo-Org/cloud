@@ -3,8 +3,11 @@ import {
   computeCreditLotAllocations,
   computeExpiration,
   earliestUnexpiredExpiry,
+  reconcileCreditExpirationsInTransaction,
+  type DrizzleTransaction,
   type ExpiringTransaction,
 } from './credit-expiration';
+import * as schema from './schema';
 
 type Entity = { id: string; microdollars_used: number };
 type LotInit = Partial<ExpiringTransaction> & {
@@ -357,6 +360,124 @@ describe('credit expiration equivalence with pairwise reference', () => {
         refEarliestUnexpiredExpiry(lots, expiredIds)
       );
     }
+  });
+});
+
+function makeReconcileTx(
+  entity: {
+    id: string;
+    microdollars_used: number;
+    total_microdollars_acquired: number;
+    next_credit_expiration_at: string | null;
+  },
+  lots: ExpiringTransaction[],
+  counts: { creditTransactionSelects: number }
+) {
+  type Builder = {
+    from: (table: unknown) => Builder;
+    where: (...args: unknown[]) => Builder;
+    leftJoinLateral: (...args: unknown[]) => Builder;
+    limit: (...args: unknown[]) => Builder;
+    as: (alias: string) => Builder;
+    for: (...args: unknown[]) => Builder;
+    then: (
+      onFulfilled?: (value: unknown) => unknown,
+      onRejected?: (reason: unknown) => unknown
+    ) => Promise<unknown>;
+  };
+  const createBuilder = (resolve: () => unknown): Builder => {
+    const builder: Builder = {
+      from(table) {
+        if (table === schema.credit_transactions) counts.creditTransactionSelects += 1;
+        return builder;
+      },
+      where() {
+        return builder;
+      },
+      leftJoinLateral() {
+        return builder;
+      },
+      limit() {
+        return builder;
+      },
+      as() {
+        return builder;
+      },
+      for() {
+        return builder;
+      },
+      then(onFulfilled, onRejected) {
+        return Promise.resolve(resolve()).then(onFulfilled, onRejected);
+      },
+    };
+    return builder;
+  };
+  return {
+    select: (projection: Record<string, unknown>) => {
+      const isOwnerSelect = 'total_microdollars_acquired' in projection;
+      return createBuilder(() => (isOwnerSelect ? [entity] : lots));
+    },
+    insert: () => ({
+      values: () => Promise.resolve(),
+    }),
+    update: () => ({
+      set: () => ({
+        where: () => Promise.resolve(),
+      }),
+    }),
+    execute: () => Promise.resolve(),
+  } as unknown as DrizzleTransaction;
+}
+
+describe('credit expiration reconciliation query shape', () => {
+  const entity = {
+    id: 'user-1',
+    microdollars_used: 100,
+    total_microdollars_acquired: 100,
+    next_credit_expiration_at: null as string | null,
+  };
+
+  it('loads all open positive lots in one credit_transactions scan when a lot is due', async () => {
+    const counts = { creditTransactionSelects: 0 };
+    const lots = [
+      makeLot({
+        id: 'lot-due',
+        amount_microdollars: 10,
+        expiration_baseline_microdollars_used: 0,
+        expiry_date: '2026-01-01T00:00:00.000Z',
+      }),
+      makeLot({
+        id: 'lot-never',
+        amount_microdollars: 10,
+        expiration_baseline_microdollars_used: 0,
+        expiry_date: null,
+      }),
+    ];
+    const tx = makeReconcileTx(entity, lots, counts);
+    const state = await reconcileCreditExpirationsInTransaction(
+      { type: 'user', id: 'user-1' },
+      tx,
+      NOW
+    );
+    expect(counts.creditTransactionSelects).toBe(1);
+    expect(state.next_credit_expiration_at).toBeNull();
+  });
+
+  it('skips the credit_transactions scan when onlyIfDue sees no due expiration', async () => {
+    const counts = { creditTransactionSelects: 0 };
+    const tx = makeReconcileTx(
+      { ...entity, next_credit_expiration_at: '2026-06-01T00:00:00.000Z' },
+      [],
+      counts
+    );
+    const state = await reconcileCreditExpirationsInTransaction(
+      { type: 'user', id: 'user-1' },
+      tx,
+      NOW,
+      { onlyIfDue: true }
+    );
+    expect(counts.creditTransactionSelects).toBe(0);
+    expect(state.next_credit_expiration_at).toBe('2026-06-01T00:00:00.000Z');
   });
 });
 

@@ -513,7 +513,7 @@ type PostResult =
  * separator therefore still reaches the worker's own path, and a value outside the rule is
  * `unconfigured` and sends nothing. The STS headers are read within
  * the call's own deadline: one signal bounds the token wait (the call's `BouncerTokenWait`,
- * `sts-auth.ts`; outbox deliveries never wait) and the request, so the call never takes longer
+ * `sts-auth.ts`; outbox drainers never wait) and the request, so the call never takes longer
  * than `timeoutMs`. A token goes only to `BOUNCER_STS_ORIGIN`. In `sts`, a missing token fails
  * locally without sending. The body is serialized once, before the first await: every send carries
  * the same bytes, so a caller cannot change a resend or its dedup id. A call that
@@ -757,8 +757,8 @@ type BouncerApiPath =
  * The STS scope Bouncer requires on each route (`ROUTE_SCOPES` in bouncer's `src/api-auth.ts`),
  * and how long a call on it waits for a token it does not hold (`BouncerTokenWait`): the admission
  * calls wait; release waits after the response; the credit and usage event routes
- * belong to the outbox drainers, whose refused rows are retried, so they never wait (the inline
- * best-effort usage event passes its own wait, `reportUsageEvent`).
+ * belong to the outbox drainers, whose refused rows are retried, so they default to no wait (the
+ * inline usage event and immediate declined-charge credit delivery pass their own wait).
  */
 const BOUNCER_ROUTES: Readonly<
   Record<BouncerApiPath, { scope: BouncerScope; wait: BouncerTokenWait }>
@@ -872,9 +872,10 @@ export async function deliverCreditEvent(
  */
 export async function deliverCreditEventWireBody(
   body: Record<string, unknown>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  wait?: BouncerTokenWait
 ): Promise<BouncerDeliveryResult> {
-  return deliverWireBody(CREDIT_EVENT_PATH, body, CREDIT_TIMEOUT_MS, signal);
+  return deliverWireBody(CREDIT_EVENT_PATH, body, CREDIT_TIMEOUT_MS, signal, wait);
 }
 
 /**
@@ -892,9 +893,10 @@ async function deliverWireBody(
   path: BouncerApiPath,
   body: Record<string, unknown>,
   timeoutMs: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  wait?: BouncerTokenWait
 ): Promise<BouncerDeliveryResult> {
-  const result = await postWithResult(path, body, timeoutMs, signal);
+  const result = await postWithResult(path, body, timeoutMs, signal, wait);
   if (result.ok) {
     // Drain the tiny acknowledgement body so the connection is reusable. The 2xx status is
     // authoritative for delivery; a read error is ignored and never causes a redelivery.

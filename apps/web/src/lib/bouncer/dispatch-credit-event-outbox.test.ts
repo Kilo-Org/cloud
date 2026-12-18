@@ -11,6 +11,7 @@ import {
   dispatchQueuedBouncerCreditEvents,
 } from '@/lib/bouncer/dispatch-credit-event-outbox';
 import { deliverCreditEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
+import { BOUNCER_ADMISSION_WAIT } from '@kilocode/web-shared/lib/bouncer/sts-auth';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { bouncer_credit_event_outbox } from '@kilocode/db/schema';
@@ -204,7 +205,11 @@ describe('deliverBouncerCreditEventNow', () => {
 
     await expect(deliverBouncerCreditEventNow('charge:ch_immediate')).resolves.toBe(true);
 
-    expect(mockDeliver).toHaveBeenCalledWith(expect.objectContaining({ type: 'charge.failed' }));
+    expect(mockDeliver).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'charge.failed' }),
+      undefined,
+      BOUNCER_ADMISSION_WAIT
+    );
     expect((await rowFor('charge:ch_immediate'))?.status).toBe('delivered');
   });
 

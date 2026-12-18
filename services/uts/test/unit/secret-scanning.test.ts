@@ -55,7 +55,11 @@ function derInteger(bytes: Uint8Array): number[] {
 /** GitHub's signature form: base64 DER `SEQUENCE { r, s }` of ECDSA P-256 SHA-256. */
 async function githubSign(key: CryptoKey, body: string): Promise<string> {
   const raw = new Uint8Array(
-    await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(body))
+    await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      key,
+      new TextEncoder().encode(body)
+    )
   );
   const content = [...derInteger(raw.subarray(0, 32)), ...derInteger(raw.subarray(32))];
   return btoa(String.fromCharCode(0x30, content.length, ...content));
@@ -126,7 +130,11 @@ describe('the GitHub partner key set', () => {
     const bytes = new TextEncoder().encode(body);
     expect(await verifyGithubSignature(keyPair.publicKey, signature, bytes)).toBe(true);
     expect(
-      await verifyGithubSignature(keyPair.publicKey, signature, new TextEncoder().encode(`${body} `))
+      await verifyGithubSignature(
+        keyPair.publicKey,
+        signature,
+        new TextEncoder().encode(`${body} `)
+      )
     ).toBe(false);
     expect(await verifyGithubSignature(otherPair.publicKey, signature, bytes)).toBe(false);
     expect(await verifyGithubSignature(keyPair.publicKey, 'not base64!', bytes)).toBe(false);
@@ -212,7 +220,12 @@ function alert(token: string, type = 'kilo_personal_access_token'): Alert {
 
 async function signedRequest(
   body: string,
-  options: { url?: string; signer?: CryptoKey; keyId?: string | null; signature?: string | null } = {}
+  options: {
+    url?: string;
+    signer?: CryptoKey;
+    keyId?: string | null;
+    signature?: string | null;
+  } = {}
 ): Promise<Request> {
   const headers = new Headers({ 'Content-Type': 'application/json' });
   const keyId = options.keyId === undefined ? KEY_ID : options.keyId;
@@ -301,9 +314,7 @@ describe('POST /webhooks/github/secret-scanning', () => {
       await signedRequest(JSON.stringify([alert(createBotKeyString())])),
       deps
     );
-    expect(await response.json()).toEqual([
-      expect.objectContaining({ label: 'false_positive' }),
-    ]);
+    expect(await response.json()).toEqual([expect.objectContaining({ label: 'false_positive' })]);
   });
 
   it('labels a bad checksum or foreign value false_positive without any identity-store work', async () => {
@@ -403,9 +414,9 @@ describe('POST /webhooks/github/secret-scanning', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const body = JSON.stringify([alert(createPatString())]);
     const unpublished = harness({ publish: 'unpublished' });
-    expect((await handleGithubSecretScanning(await signedRequest(body), unpublished.deps)).status).toBe(
-      503
-    );
+    expect(
+      (await handleGithubSecretScanning(await signedRequest(body), unpublished.deps)).status
+    ).toBe(503);
     expect(unpublished.background).toEqual([]);
     const failing = harness({
       revoke: async () => {
@@ -425,7 +436,9 @@ describe('POST /webhooks/github/secret-scanning', () => {
 
   it('never writes a raw credential to a log, a store call or the answer', async () => {
     const lines: string[] = [];
-    vi.spyOn(console, 'log').mockImplementation((...args) => lines.push(args.map(String).join(' ')));
+    vi.spyOn(console, 'log').mockImplementation((...args) =>
+      lines.push(args.map(String).join(' '))
+    );
     vi.spyOn(console, 'error').mockImplementation((...args) =>
       lines.push(args.map(String).join(' '))
     );

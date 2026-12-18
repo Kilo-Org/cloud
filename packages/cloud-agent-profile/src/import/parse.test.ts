@@ -1,4 +1,6 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
+import { createScanner, parse, parseTree, visit } from 'jsonc-parser';
+import type * as JsoncParser from 'jsonc-parser';
 import { kiloCommandCreateInputSchema } from '../contracts/kilo-commands';
 import { MAX_SKILL_DESCRIPTION_LENGTH } from '../contracts/skills';
 import { collectImportItems, parseLocalConfigArchive, type ImportPreview } from './index';
@@ -11,6 +13,17 @@ import {
   MAX_IMPORT_INSTRUCTION_GLOB_WILDCARDS,
   MAX_IMPORT_INSTRUCTION_GLOBS,
 } from './limits';
+
+vi.mock('jsonc-parser', async importOriginal => {
+  const actual = await importOriginal<typeof JsoncParser>();
+  return {
+    ...actual,
+    createScanner: vi.fn(actual.createScanner),
+    parse: vi.fn(actual.parse),
+    parseTree: vi.fn(actual.parseTree),
+    visit: vi.fn(actual.visit),
+  };
+});
 
 function parseFiles(files: Record<string, string | Uint8Array>): ImportPreview {
   return parseLocalConfigArchive(buildZip(files));
@@ -629,6 +642,56 @@ describe('parseLocalConfigArchive', () => {
     });
     const issue = preview.issues.find(candidate => candidate.code === 'duplicate-definition');
     expect(issue?.message).toContain('"agent.list.0.prompt"');
+  });
+
+  test('parses JSONC config sections in one visit pass without scanning or building a tree', () => {
+    vi.mocked(createScanner).mockClear();
+    vi.mocked(parse).mockClear();
+    vi.mocked(parseTree).mockClear();
+    vi.mocked(visit).mockClear();
+
+    const preview = parseFiles({
+      'kilo.json': JSON.stringify({ agent: { reviewer: { prompt: 'Review.' } } }),
+    });
+
+    expect(preview.issues).toEqual([]);
+    expect(preview.config.agents.map(agent => agent.slug)).toEqual(['reviewer']);
+    expect(visit).toHaveBeenCalledTimes(1);
+    expect(createScanner).not.toHaveBeenCalled();
+    expect(parse).not.toHaveBeenCalled();
+    expect(parseTree).not.toHaveBeenCalled();
+  });
+
+  test('bounds echoed duplicate paths under long ancestor keys', () => {
+    const ancestor = 'a'.repeat(2000);
+    const repeats = Array.from({ length: 60 }, () => '"dup":1').join(',');
+    const preview = parseFiles({ 'kilo.json': `{"${ancestor}":{${repeats}}}` });
+
+    const issues = preview.issues.filter(issue => issue.code === 'duplicate-definition');
+    expect(issues).toHaveLength(59);
+    for (const issue of issues) {
+      expect(issue.path?.length ?? 0).toBeLessThan(250);
+      expect(issue.message.length).toBeLessThan(400);
+    }
+    expect(issues[0]?.message).toContain('...');
+  });
+
+  test('detects duplicate __proto__ keys without mutating prototypes', () => {
+    const preview = parseFiles({
+      'kilo.json':
+        '{"agent":{"reviewer":{"prompt":"A","__proto__":{"polluted":true},"__proto__":{"polluted":false}}}}',
+    });
+    const issue = preview.issues.find(candidate => candidate.code === 'duplicate-definition');
+    expect(issue?.message).toContain('agent.reviewer.__proto__');
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  test('reports empty, comment-only, and non-object config roots as not JSON objects', () => {
+    for (const content of ['', '// comment\n', '[]', '"text"', '42']) {
+      const preview = parseFiles({ 'kilo.json': content });
+      const issue = preview.issues.find(candidate => candidate.code === 'invalid-config-json');
+      expect(issue?.message).toBe('kilo.json is not a JSON object');
+    }
   });
 
   test('reports malformed config sections instead of silently skipping them', () => {

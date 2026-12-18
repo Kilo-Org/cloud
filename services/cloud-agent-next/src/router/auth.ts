@@ -148,7 +148,7 @@ function managedProcedure(
       return next({ ctx: { ...ctx, validatedSessionAccess } });
     }
     if (ctx.cloudAgentAuthority) {
-      await assertCloudAgentManagementRequest({
+      const validatedSessionAccess = await assertCloudAgentManagementRequest({
         env: ctx.env,
         authority: ctx.cloudAgentAuthority,
         userId: ctx.userId,
@@ -156,7 +156,11 @@ function managedProcedure(
         path,
         rawInput: await getRawInput(),
       });
-    } else if (
+      return next({
+        ctx: validatedSessionAccess === undefined ? ctx : { ...ctx, validatedSessionAccess },
+      });
+    }
+    if (
       // The browser worktree-chat admission is this call's only credential: it was verified for
       // exactly `createWorktreeChat`, so no reusable bearer is required beside it.
       !(
@@ -191,7 +195,7 @@ export const cloudAgentAuthorityProcedure = t.procedure.use(
         message: 'Cloud Agent authority required',
       });
     }
-    await assertCloudAgentManagementRequest({
+    const validatedSessionAccess = await assertCloudAgentManagementRequest({
       env: ctx.env,
       authority: ctx.cloudAgentAuthority,
       userId: ctx.userId,
@@ -199,7 +203,9 @@ export const cloudAgentAuthorityProcedure = t.procedure.use(
       path,
       rawInput: await getRawInput(),
     });
-    return next({ ctx });
+    return next({
+      ctx: validatedSessionAccess === undefined ? ctx : { ...ctx, validatedSessionAccess },
+    });
   }
 );
 

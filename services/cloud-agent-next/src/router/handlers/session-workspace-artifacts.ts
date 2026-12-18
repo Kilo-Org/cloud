@@ -24,7 +24,7 @@ import { getSandboxControlStub } from '../../sandbox-control/stub.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
-import type { Env } from '../../types.js';
+import type { Env, ValidatedSessionAccess } from '../../types.js';
 import {
   readCloudAgentNextAttachmentsR2Credentials,
   type CloudAgentNextSecretsEnv,
@@ -78,13 +78,15 @@ async function resolveWorkspaceArtifactSandbox(
   userId: string,
   cloudAgentSessionId: string,
   expectedOrganizationId?: string | null,
-  budget?: DOReplayBudget
+  budget?: DOReplayBudget,
+  validatedSessionAccess?: ValidatedSessionAccess
 ): Promise<WorkspaceArtifactSandbox> {
   const access = await requireCurrentSessionAccess({
     env,
     kiloUserId: userId,
     cloudAgentSessionId,
     expectedOrganizationId,
+    validatedSessionAccess,
   });
 
   const metadata = budget
@@ -223,7 +225,8 @@ export function createSessionWorkspaceArtifactsHandlers() {
             ctx.userId,
             input.cloudAgentSessionId,
             expectedSessionOrganizationId(ctx),
-            createDOReplayBudget(signal)
+            createDOReplayBudget(signal),
+            ctx.validatedSessionAccess
           );
           if (sandbox.kind === 'unregistered') {
             // The database granted access, so preparation is still registering
@@ -262,7 +265,9 @@ export function createSessionWorkspaceArtifactsHandlers() {
             ctx.env,
             ctx.userId,
             input.cloudAgentSessionId,
-            expectedSessionOrganizationId(ctx)
+            expectedSessionOrganizationId(ctx),
+            undefined,
+            ctx.validatedSessionAccess
           );
           if (sandbox.kind === 'unregistered') {
             // A download follows a successful list, but the session may still be

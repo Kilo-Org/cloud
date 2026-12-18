@@ -32,6 +32,7 @@ export function createSessionWorktreeGitHandlers() {
       kiloUserId: ctx.userId,
       cloudAgentSessionId,
       expectedOrganizationId: expectedSessionOrganizationId(ctx),
+      validatedSessionAccess: ctx.validatedSessionAccess,
     });
     const stub = getSandboxSessionStub(ctx.env, ctx.userId, cloudAgentSessionId);
     let response;

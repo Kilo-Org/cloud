@@ -85,6 +85,31 @@ function nvidiaModel(): OpenRouterModel {
 }
 
 describe('injectVercelModels under OpenRouter providers', () => {
+  test('matches a Vercel free override without treating the standard variant as shared', async () => {
+    const standard = nvidiaModel();
+    const free = nvidiaModel();
+    if (!free.endpoint) throw new Error('Expected a provider endpoint');
+    free.endpoint.variant = 'free';
+    const vercelId = `${MODEL_SLUG}-free`;
+    await injectSnapshotModels(
+      { [vercelId]: { id: vercelId, name: free.name, endpoints: [{ provider_name: 'nvidia' }] } },
+      [
+        {
+          provider: provider('nvidia', 'NVIDIA', {
+            training: false,
+            retainsPrompts: false,
+            canPublish: false,
+          }),
+          models: [standard, free],
+        },
+      ],
+      new Map([[`${MODEL_SLUG}:free`, vercelId]])
+    );
+
+    expect(free.endpoint.openrouter_required).toBeUndefined();
+    expect(standard.endpoint?.openrouter_required).toBe(true);
+  });
+
   test('requires OpenRouter only for the provider without a matching Vercel endpoint', async () => {
     const policy = { training: false, retainsPrompts: false, canPublish: false };
     const data: ProviderModelData = [

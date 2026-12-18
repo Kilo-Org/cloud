@@ -3150,6 +3150,11 @@ export const createBrowserToolSession = ({
     };
 
     const spliced = await spliceScriptingFrames(snapshot.data, depth, {
+      allocateRef: () => {
+        scriptingRefCount += 1;
+
+        return `e${String(scriptingRefCount)}`;
+      },
       frameTree,
       readFrame: async (childFrameId, maxDepth, timeoutMs) => {
         const frame = await runScriptingPageScript({
@@ -3157,7 +3162,7 @@ export const createBrowserToolSession = ({
           script: buildSnapshotPageScript({
             boxes: false,
             depth: maxDepth,
-            refStart: scriptingRefCount,
+            refStart: 0,
             targetSelector: undefined,
           }),
           scriptingApi,
@@ -3185,8 +3190,6 @@ export const createBrowserToolSession = ({
         ) {
           return;
         }
-
-        scriptingRefCount = part.nextRef;
 
         return {
           frames: part.frames,

@@ -310,7 +310,7 @@ describe('remote MCP server connection', () => {
     const oauthServer = baseServer({ auth: { type: 'oauth' } });
     const timeoutSpy = vi
       .spyOn(AbortSignal, 'timeout')
-      .mockImplementation(() => new AbortController().signal);
+      .mockReturnValue(new AbortController().signal);
     mocks.connect.mockResolvedValueOnce();
     mocks.listTools.mockResolvedValueOnce({ tools: [] });
     mocks.close.mockResolvedValueOnce();
@@ -333,7 +333,7 @@ describe('remote MCP server connection', () => {
     const oauthServer = baseServer({ auth: { type: 'oauth' } });
     const timeoutSpy = vi
       .spyOn(AbortSignal, 'timeout')
-      .mockImplementation(() => new AbortController().signal);
+      .mockReturnValue(new AbortController().signal);
     mocks.connect.mockResolvedValueOnce();
     mocks.listTools.mockResolvedValueOnce({ tools: [] });
     mocks.close.mockResolvedValueOnce();

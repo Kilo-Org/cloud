@@ -10,11 +10,6 @@ import {
 } from '@kilocode/uts-contracts';
 import { withIdentityStore } from '../db/client';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
-import {
-  resolveOrgAuthorityOrNull,
-  ssoAuthorityForConnection,
-  type OrgAuthority,
-} from '../sso-authority/ports';
 import { browserSessionConnectionById, sidebarSessionConnection } from '../sso-authority/prefetch';
 import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
@@ -23,6 +18,7 @@ import { sidebarGrant } from './workspace-grant-store';
 import {
   chargeWorkspaceBudget,
   readWorkspaceBrowserAdmission,
+  withWorkspaceGrantPrefetch,
   type WorkspaceGrantDeps,
 } from './worktree-runtime';
 
@@ -101,38 +97,35 @@ export async function handleWorkspaceSidebarGrant(
       input.operation.childSessionId === parent.workspaceSessionId
     )
       return oauthError('invalid_grant', 403);
-    const authority = await resolveOrgAuthorityOrNull(
-      deps.ports,
-      parent.ownerId,
-      parent.organizationId
-    );
-    const row = await withIdentityStore(deps.connectionString, deps.ctx, async store => {
-      const target =
-        source !== undefined
-          ? await store.drizzle(db => browserSessionConnectionById(db, source.id))
-          : await store.drizzle(db => sidebarSessionConnection(db, parent.grantId));
-      const sessionSso: OrgAuthority | null | undefined =
-        target === null
-          ? undefined
-          : target.connection === null
-            ? null
-            : await ssoAuthorityForConnection(deps.ports.sso, target.connection);
-      return sidebarGrant(
-        store,
-        deps.config.environment,
-        input,
-        source,
-        authority,
-        proofKid,
-        proofIssuedAt,
-        sessionSso
+    if (input.action === 'revoke') {
+      await withIdentityStore(deps.connectionString, deps.ctx, store =>
+        sidebarGrant(store, deps.config.environment, input, undefined, null)
       );
-    });
+      return new Response(null, { status: 204 });
+    }
+    const row = await withWorkspaceGrantPrefetch(
+      deps,
+      parent,
+      store =>
+        source !== undefined
+          ? store.drizzle(db => browserSessionConnectionById(db, source.id))
+          : store.drizzle(db => sidebarSessionConnection(db, parent.grantId)),
+      (store, authority, sessionSso) =>
+        sidebarGrant(
+          store,
+          deps.config.environment,
+          input,
+          source,
+          authority,
+          proofKid,
+          proofIssuedAt,
+          sessionSso
+        )
+    );
     if (input.action === 'status')
       return jsonResponse({ allowed: row !== null && 'allowed' in row && row.allowed }, 200, {
         'Cache-Control': 'no-store',
       });
-    if (input.action === 'revoke') return new Response(null, { status: 204 });
     const issuedAt = Math.floor(Date.now() / 1000);
     // Recheck against the time after the identity-store call: a proof may lapse while it runs.
     if (

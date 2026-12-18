@@ -22,14 +22,22 @@ export type InteractiveSessionSso = {
   admittedOrganizationId?: string;
 };
 
+type InteractiveSsoRequestState = {
+  sso: InteractiveSessionSso;
+  /** Lowercased organizations whose live policy this request has already admitted. */
+  admittedOrganizationIds: Set<string>;
+  /** In-flight policy checks keyed by lowercased organization ID. */
+  inFlightChecks: Map<string, Promise<void>>;
+};
+
 /**
  * One request's interactive SSO facts, set by the middleware around the admitted request. A
  * workload, delegated or hosted credential never sets it: its grant is its own admission.
  */
-const interactiveSso = new AsyncLocalStorage<InteractiveSessionSso>();
+const interactiveSso = new AsyncLocalStorage<InteractiveSsoRequestState>();
 
 export function currentInteractiveSessionSso(): InteractiveSessionSso | undefined {
-  return interactiveSso.getStore();
+  return interactiveSso.getStore()?.sso;
 }
 
 /** Runs one admitted request with its interactive SSO facts, or plainly when it carries none. */
@@ -37,7 +45,13 @@ export function withInteractiveSessionSso<T>(
   sso: InteractiveSessionSso | undefined,
   run: () => T
 ): T {
-  return sso === undefined ? run() : interactiveSso.run(sso, run);
+  if (sso === undefined) return run();
+  const state: InteractiveSsoRequestState = {
+    sso,
+    admittedOrganizationIds: new Set(),
+    inFlightChecks: new Map(),
+  };
+  return interactiveSso.run(state, run);
 }
 
 /**
@@ -51,40 +65,59 @@ export async function requireInteractiveSessionSso(
   env: Pick<Env, 'HYPERDRIVE'>,
   organizationId: string | null | undefined
 ): Promise<void> {
-  const sso = currentInteractiveSessionSso();
-  if (sso === undefined || organizationId === null || organizationId === undefined) return;
+  const state = interactiveSso.getStore();
+  if (state === undefined || organizationId === null || organizationId === undefined) return;
+  const { sso } = state;
+  const canonicalOrganizationId = organizationId.toLowerCase();
   if (
     sso.admittedOrganizationId !== undefined &&
-    sso.admittedOrganizationId.toLowerCase() === organizationId.toLowerCase()
+    sso.admittedOrganizationId.toLowerCase() === canonicalOrganizationId
   ) {
     return;
   }
-  let admitted: boolean;
-  try {
-    admitted = await admitsInteractiveOrganizationCredential(
-      getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
-      {
-        organizationId,
-        amr: sso.amr,
-        ...(sso.tokenOrganizationId !== undefined && {
-          tokenOrganizationId: sso.tokenOrganizationId,
-        }),
-        ...(sso.ssoOrganizationId !== undefined && {
-          ssoOrganizationId: sso.ssoOrganizationId,
-        }),
-      }
-    );
-  } catch (error) {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Organization SSO policy is unavailable',
-      cause: error,
-    });
+  if (state.admittedOrganizationIds.has(canonicalOrganizationId)) return;
+  const inFlight = state.inFlightChecks.get(canonicalOrganizationId);
+  if (inFlight !== undefined) {
+    await inFlight;
+    return;
   }
-  if (!admitted) {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'This organization requires SSO sign-in',
-    });
+  const check = (async () => {
+    let admitted: boolean;
+    try {
+      admitted = await admitsInteractiveOrganizationCredential(
+        getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+        {
+          organizationId,
+          amr: sso.amr,
+          ...(sso.tokenOrganizationId !== undefined && {
+            tokenOrganizationId: sso.tokenOrganizationId,
+          }),
+          ...(sso.ssoOrganizationId !== undefined && {
+            ssoOrganizationId: sso.ssoOrganizationId,
+          }),
+        }
+      );
+    } catch (error) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+        cause: error,
+      });
+    }
+    if (!admitted) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    }
+    state.admittedOrganizationIds.add(canonicalOrganizationId);
+  })();
+  state.inFlightChecks.set(canonicalOrganizationId, check);
+  try {
+    await check;
+  } finally {
+    if (state.inFlightChecks.get(canonicalOrganizationId) === check) {
+      state.inFlightChecks.delete(canonicalOrganizationId);
+    }
   }
 }

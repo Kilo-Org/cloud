@@ -98,8 +98,12 @@ export class TunnelState implements TunnelPort {
   ) {}
 
   send(frame: PreviewTunnelFrame): boolean {
+    return this.sendEncoded(encodePreviewTunnelFrame(frame));
+  }
+
+  sendEncoded(frame: Uint8Array): boolean {
     try {
-      this.socket.send(encodePreviewTunnelFrame(frame));
+      this.socket.send(frame);
       return true;
     } catch {
       return false;

@@ -22,11 +22,13 @@ import {
   PREVIEW_TUNNEL_STREAM_WAIT_MS,
   PREVIEW_TUNNEL_WS_ID_BASE,
   PreviewTunnelFrameTooLargeError,
-  decodeWorkerTunnelFrame,
   decodeWrapperTunnelFrame,
   encodePreviewTunnelFrame,
   isPreviewTunnelWebSocketId,
+  isValidPreviewTunnelOpen,
+  isValidPreviewTunnelWebSocketOpen,
   parsePreviewTunnelName,
+  setPreviewTunnelFrameStream,
   type PreviewTunnelFrame,
 } from '../shared/preview-tunnel-protocol.js';
 import {
@@ -58,7 +60,7 @@ import {
   type BrowserSocketAttachment,
 } from './browser-sockets.js';
 import { previewTunnelFailureResponse, type PreviewTunnelFailure } from './failures.js';
-import { HttpTunnelStream } from './http-stream.js';
+import { HttpTunnelStream, RequestBodyPipeline } from './http-stream.js';
 import { StreamSlots, type StreamSlotLimits } from './stream-slots.js';
 import { TunnelDemand, type PreviewTunnelDemandResult, type TunnelWait } from './tunnel-demand.js';
 import { TunnelState, type TunnelStream } from './tunnel-state.js';
@@ -96,6 +98,16 @@ const UNFORWARDED_HEADERS = new Set(['host', 'upgrade', 'connection']);
 type CloseFrame = { code: number; reason: string };
 type OpenTarget = { port: number; path: string; headers: [string, string][] };
 type Opened<S> = { ok: true; stream: S } | { ok: false; failure: PreviewTunnelFailure };
+type OpenFrame = Extract<PreviewTunnelFrame, { type: 'open' | 'ws_open' }>;
+type EncodedOpen =
+  | { ok: true; encoded: Uint8Array<ArrayBuffer> }
+  | { ok: false; failure: PreviewTunnelFailure };
+type OpenStreamPipeline<S> = {
+  attach(stream: S): void;
+  acknowledged(): void;
+  detach(): void;
+  abort(): void;
+};
 type BrowserSocketEntry = {
   stream: number;
   tunnelSeq: number;
@@ -114,16 +126,26 @@ function tunnelRequestHeaders(headers: Headers): [string, string][] {
   return kept;
 }
 
-/** The wrapper closes the tunnel on an open it cannot decode, so the DO checks its own first. */
-function refusedOpen(frame: PreviewTunnelFrame): PreviewTunnelFailure | null {
-  let bytes: Uint8Array;
+/**
+ * Encodes an open frame once and validates its payload directly, keeping the
+ * wrapper's size bound ahead of its structural check.
+ */
+function prepareOpenFrame(frame: OpenFrame): EncodedOpen {
+  let encoded: Uint8Array<ArrayBuffer>;
   try {
-    bytes = encodePreviewTunnelFrame(frame);
+    encoded = encodePreviewTunnelFrame(frame);
   } catch (error) {
-    if (error instanceof PreviewTunnelFrameTooLargeError) return 'request_too_large';
+    if (error instanceof PreviewTunnelFrameTooLargeError) {
+      return { ok: false, failure: 'request_too_large' };
+    }
     throw error;
   }
-  return decodeWorkerTunnelFrame(bytes).ok ? null : 'unsupported_request';
+  const valid =
+    frame.type === 'open'
+      ? isValidPreviewTunnelOpen(frame.open)
+      : isValidPreviewTunnelWebSocketOpen(frame.open);
+  if (!valid) return { ok: false, failure: 'unsupported_request' };
+  return { ok: true, encoded };
 }
 
 function sendQuietly(socket: WebSocket, data: string | Uint8Array): void {
@@ -351,26 +373,27 @@ export class PreviewTunnel extends DurableObject<Env> {
 
   private async proxyHttp(request: Request, target: OpenTarget): Promise<Response> {
     const method = request.method;
-    const openFrame = (stream: number): PreviewTunnelFrame => ({
-      type: 'open',
-      stream,
-      open: { ...target, method },
-    });
-    const refused = refusedOpen(openFrame(1));
-    if (refused !== null) return previewTunnelFailureResponse(refused);
+    const prepared = prepareOpenFrame({ type: 'open', stream: 0, open: { ...target, method } });
+    if (!prepared.ok) return previewTunnelFailureResponse(prepared.failure);
     if (!(await this.httpSlots.acquire())) return previewTunnelFailureResponse('busy');
     let release: (() => void) | null = () => this.httpSlots.release();
     try {
+      const pipeline = new RequestBodyPipeline(request.body);
       const opened = await this.openStream(
         tunnel => new HttpTunnelStream(this.nextHttpStreamId(tunnel), tunnel, method),
-        openFrame
+        prepared.encoded,
+        {
+          attach: stream => pipeline.attach(stream),
+          acknowledged: () => pipeline.acknowledged(),
+          detach: () => pipeline.detach(),
+          abort: () => pipeline.abort(),
+        }
       );
       if (!opened.ok) return previewTunnelFailureResponse(opened.failure);
       const stream = opened.stream;
       stream.adoptSlot(release);
       release = null;
       stream.startHeadBackstop(this.limits.headBackstopMs);
-      void stream.sendRequestBody(request.body);
       const head = await stream.headResult();
       return head.ok ? head.response : previewTunnelFailureResponse(head.failure);
     } finally {
@@ -389,13 +412,12 @@ export class PreviewTunnel extends DurableObject<Env> {
       return new Response('Preview session expired', { status: 401 });
     }
     const protocols = offeredProtocols(request.headers.get('Sec-WebSocket-Protocol'));
-    const openFrame = (stream: number): PreviewTunnelFrame => ({
+    const prepared = prepareOpenFrame({
       type: 'ws_open',
-      stream,
+      stream: 0,
       open: { ...target, protocols },
     });
-    const refused = refusedOpen(openFrame(PREVIEW_TUNNEL_WS_ID_BASE));
-    if (refused !== null) return previewTunnelFailureResponse(refused);
+    if (!prepared.ok) return previewTunnelFailureResponse(prepared.failure);
     if (!(await this.webSocketSlots.acquire())) return previewTunnelFailureResponse('busy');
     let release: (() => void) | null = () => this.webSocketSlots.release();
     let closeAcceptedBrowser: ((code?: number, reason?: string) => void) | undefined;
@@ -418,7 +440,7 @@ export class PreviewTunnel extends DurableObject<Env> {
             return new Response(null, { status: 101, webSocket: pair[0], headers });
           },
         });
-      }, openFrame);
+      }, prepared.encoded);
       if (!opened.ok) return previewTunnelFailureResponse(opened.failure);
       opened.stream.startAcceptBackstop(this.limits.acceptBackstopMs);
       const result = await opened.stream.opened();
@@ -462,27 +484,45 @@ export class PreviewTunnel extends DurableObject<Env> {
    */
   private async openStream<S extends TunnelStream>(
     create: (tunnel: TunnelState) => S,
-    openFrame: (stream: number) => PreviewTunnelFrame
+    encodedOpen: Uint8Array,
+    pipeline?: OpenStreamPipeline<S>
   ): Promise<Opened<S>> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const wait = await this.currentOrDemandedTunnel();
-      if (!wait.ok) return { ok: false, failure: wait.reason };
+      if (!wait.ok) {
+        pipeline?.abort();
+        return { ok: false, failure: wait.reason };
+      }
       const tunnel = wait.tunnel;
       const stream = create(tunnel);
       tunnel.streams.set(stream.id, stream);
+      const frame = encodedOpen.slice();
+      setPreviewTunnelFrameStream(frame, stream.id);
       const heard = tunnel.framesReceived;
-      if (!tunnel.send(openFrame(stream.id))) {
+      if (!tunnel.sendEncoded(frame)) {
         this.dropTunnel(tunnel, { code: 1011, reason: TUNNEL_CLOSED_REASON });
         continue;
       }
+      pipeline?.attach(stream);
       const outcome = await stream.ack.wait(this.limits.ackTimeoutMs);
-      if (outcome === 'acked') return { ok: true, stream };
-      if (outcome === 'failed') return { ok: false, failure: 'unavailable' };
-      if (outcome === 'timeout' && tunnel.framesReceived > heard) return { ok: true, stream };
+      if (outcome === 'acked') {
+        pipeline?.acknowledged();
+        return { ok: true, stream };
+      }
+      if (outcome === 'failed') {
+        pipeline?.abort();
+        return { ok: false, failure: 'unavailable' };
+      }
+      if (outcome === 'timeout' && tunnel.framesReceived > heard) {
+        pipeline?.acknowledged();
+        return { ok: true, stream };
+      }
       if (outcome === 'timeout') {
+        pipeline?.detach();
         this.dropTunnel(tunnel, { code: PREVIEW_TUNNEL_CLOSE.noAck, reason: 'No acknowledgement' });
       }
     }
+    pipeline?.abort();
     return { ok: false, failure: 'unavailable' };
   }
 

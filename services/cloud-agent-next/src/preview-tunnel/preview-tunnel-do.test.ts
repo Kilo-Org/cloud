@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as PreviewTunnelProtocol from '../shared/preview-tunnel-protocol.js';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class {
@@ -11,10 +12,34 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
+const protocolSpies = vi.hoisted(() => ({
+  encodeCalls: [] as Array<{ type: string }>,
+  decodeCalls: 0,
+}));
+
+vi.mock('../shared/preview-tunnel-protocol.js', async importOriginal => {
+  const actual = await importOriginal<typeof PreviewTunnelProtocol>();
+  return {
+    ...actual,
+    encodePreviewTunnelFrame: (frame: PreviewTunnelFrame) => {
+      protocolSpies.encodeCalls.push(frame);
+      return actual.encodePreviewTunnelFrame(frame);
+    },
+    decodeWorkerTunnelFrame: (message: ArrayBuffer | ArrayBufferView) => {
+      protocolSpies.decodeCalls += 1;
+      return actual.decodeWorkerTunnelFrame(message);
+    },
+  };
+});
+
 import type { Env } from '../types.js';
+import { PREVIEW_REQUEST_TOO_LARGE_TEXT } from './failures.js';
 import {
   decodeWorkerTunnelFrame,
+  decodeWrapperTunnelFrame,
   encodePreviewTunnelFrame,
+  PREVIEW_TUNNEL_JSON_MAX_BYTES,
+  type PreviewTunnelFrame,
 } from '../shared/preview-tunnel-protocol.js';
 import { BROWSER_TAG, TUNNEL_TAG } from './browser-sockets.js';
 import { PreviewTunnel } from './preview-tunnel-do.js';
@@ -111,7 +136,30 @@ function binaryFrame(bytes: number[]): { encoded: Uint8Array; message: ArrayBuff
 
 beforeEach(() => {
   vi.stubGlobal('WebSocket', FakeSocket);
+  protocolSpies.encodeCalls.length = 0;
+  protocolSpies.decodeCalls = 0;
 });
+
+async function waitFor(predicate: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  throw new Error('condition was not met');
+}
+
+function previewRequest(body: string | null): Request {
+  const headers = new Headers({
+    'x-kilo-preview-port': '3000',
+    'x-kilo-preview-allocation': 'alloc_test',
+    'content-type': 'text/plain',
+  });
+  return new Request('https://preview.test/api', {
+    method: body === null ? 'GET' : 'POST',
+    ...(body === null ? {} : { body }),
+    headers,
+  });
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -230,5 +278,71 @@ describe('PreviewTunnel relay hot path', () => {
     expect(tunnelClose).not.toHaveBeenCalled();
     expect(tunnel.readyState).toBe(1);
     expect(ctx.getWebSocketsCalls).toBe(1);
+  });
+});
+
+describe('PreviewTunnel open preparation', () => {
+  it('encodes an open once and pipelines HTTP body and end before acknowledgement', async () => {
+    const { instance, tunnel } = setup();
+    const pending = instance.fetch(previewRequest('hello'));
+    await waitFor(() => tunnel.sent.length >= 3);
+
+    const open = tunnel.sent[0] as Uint8Array;
+    expect(open[0]).toBe(1);
+    const stream = new DataView(open.buffer, open.byteOffset).getUint32(1);
+    expect(JSON.parse(new TextDecoder().decode(open.subarray(5)))).toMatchObject({
+      port: 3000,
+      method: 'POST',
+      path: '/api',
+    });
+    expect(tunnel.sent).toHaveLength(3);
+    expect(decodeWrapperTunnelFrame(tunnel.sent[1] as Uint8Array)).toEqual({
+      ok: true,
+      frame: { type: 'data', stream, bytes: new TextEncoder().encode('hello') },
+    });
+    expect(decodeWrapperTunnelFrame(tunnel.sent[2] as Uint8Array)).toEqual({
+      ok: true,
+      frame: { type: 'end', stream },
+    });
+    expect(protocolSpies.encodeCalls.filter(frame => frame.type === 'open')).toHaveLength(1);
+    expect(protocolSpies.decodeCalls).toBe(0);
+
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({ type: 'credit', stream, bytes: 0 }).buffer as ArrayBuffer
+    );
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({
+        type: 'head',
+        stream,
+        head: { status: 200, headers: [] },
+      }).buffer as ArrayBuffer
+    );
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({ type: 'end', stream }).buffer as ArrayBuffer
+    );
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('');
+  });
+
+  it('reports request_too_large before an invalid open payload', async () => {
+    const { instance, tunnel } = setup();
+    const request = new Request('https://preview.test/', {
+      method: 'ABCDEFGHIJKLMNOPQ',
+      headers: {
+        'x-kilo-preview-port': '3000',
+        'x-kilo-preview-allocation': 'alloc_test',
+        'x-large': 'x'.repeat(PREVIEW_TUNNEL_JSON_MAX_BYTES),
+      },
+    });
+
+    const response = await instance.fetch(request);
+
+    expect(response.status).toBe(431);
+    expect(await response.text()).toBe(PREVIEW_REQUEST_TOO_LARGE_TEXT);
+    expect(tunnel.sent).toHaveLength(0);
   });
 });

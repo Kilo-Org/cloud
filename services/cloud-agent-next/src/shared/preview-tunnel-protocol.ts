@@ -125,6 +125,76 @@ const headerListSchema = z.array(z.tuple([z.string(), z.string()]));
 const portSchema = z.number().int().min(PREVIEW_PORT_MIN).max(PREVIEW_PORT_MAX);
 const pathSchema = z.string().min(1).startsWith('/');
 
+const OPEN_KEYS = ['port', 'method', 'path', 'headers'] as const;
+const WS_OPEN_KEYS = ['port', 'path', 'headers', 'protocols'] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function jsonOmits(value: unknown): boolean {
+  return value === undefined || typeof value === 'function' || typeof value === 'symbol';
+}
+
+/** Required keys are present and the only extra keys are the ones JSON would omit. */
+function hasSchemaKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(value, key) || jsonOmits(value[key])) return false;
+  }
+  for (const key of Object.keys(value)) {
+    if (!jsonOmits(value[key]) && !keys.includes(key)) return false;
+  }
+  return true;
+}
+
+function isValidPort(value: unknown): boolean {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= PREVIEW_PORT_MIN &&
+    value <= PREVIEW_PORT_MAX
+  );
+}
+
+function isValidPath(value: unknown): boolean {
+  return typeof value === 'string' && value.length > 0 && value.startsWith('/');
+}
+
+function isValidHeaderList(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  for (let index = 0; index < value.length; index += 1) {
+    const entry: unknown = value[index];
+    if (!Array.isArray(entry) || entry.length !== 2) return false;
+    if (typeof entry[0] !== 'string' || typeof entry[1] !== 'string') return false;
+  }
+  return true;
+}
+
+/** Validates an open payload without the encode/decode round trip of `openSchema`. */
+export function isValidPreviewTunnelOpen(value: unknown): value is PreviewTunnelOpen {
+  if (!isRecord(value) || !hasSchemaKeys(value, OPEN_KEYS)) return false;
+  return (
+    isValidPort(value.port) &&
+    typeof value.method === 'string' &&
+    /^[A-Za-z]{1,16}$/.test(value.method) &&
+    isValidPath(value.path) &&
+    isValidHeaderList(value.headers)
+  );
+}
+
+/** Validates a WebSocket open payload without the encode/decode round trip of `wsOpenSchema`. */
+export function isValidPreviewTunnelWebSocketOpen(
+  value: unknown
+): value is PreviewTunnelWebSocketOpen {
+  if (!isRecord(value) || !hasSchemaKeys(value, WS_OPEN_KEYS)) return false;
+  const protocols = value.protocols;
+  if (!Array.isArray(protocols) || protocols.length > 32) return false;
+  for (let index = 0; index < protocols.length; index += 1) {
+    if (typeof protocols[index] !== 'string') return false;
+  }
+  return isValidPort(value.port) && isValidPath(value.path) && isValidHeaderList(value.headers);
+}
+
 const openSchema = z
   .object({
     port: portSchema,
@@ -218,6 +288,12 @@ function jsonPayload(value: unknown): Uint8Array {
 function boundedBytes(bytes: Uint8Array, max: number): Uint8Array {
   if (bytes.byteLength > max) throw new PreviewTunnelFrameTooLargeError();
   return bytes;
+}
+
+/** Overwrites the stream id in an already encoded frame header. */
+export function setPreviewTunnelFrameStream(frame: Uint8Array, stream: number): void {
+  if (frame.byteLength < HEADER_BYTES) throw new RangeError('Preview tunnel frame is short');
+  new DataView(frame.buffer, frame.byteOffset, HEADER_BYTES).setUint32(1, stream);
 }
 
 /** Encodes one frame; throws `PreviewTunnelFrameTooLargeError` over a bound. */

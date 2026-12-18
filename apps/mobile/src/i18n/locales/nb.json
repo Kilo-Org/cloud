@@ -256,7 +256,8 @@
     "codeSent": "Kode sendt",
     "pleaseEnterEmail": "Skriv inn e-postadressen din.",
     "signInCodeField": "Innloggingskode",
-    "or": "eller"
+    "or": "eller",
+    "subtitle": "Logg inn på arbeidsområdet ditt"
   },
   "pendingLink": {
     "description": "En konto bruker allerede {{email}}. Logg inn med en av metodene for kontoen for å legge til {{provider}}.",

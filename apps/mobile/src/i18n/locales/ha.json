@@ -256,7 +256,8 @@
     "codeSent": "An aika lambar",
     "pleaseEnterEmail": "Shigar da adireshin imel ɗinka.",
     "signInCodeField": "Lambar shiga",
-    "or": "ko"
+    "or": "ko",
+    "subtitle": "Shiga wurin aikinka"
   },
   "pendingLink": {
     "description": "Wani asusu yana amfani da {{email}} tuni. Shiga da ɗaya daga cikin hanyoyinsa domin ƙara {{provider}}.",

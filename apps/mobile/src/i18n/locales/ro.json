@@ -257,7 +257,8 @@
     "codeSent": "Cod trimis",
     "pleaseEnterEmail": "Introdu adresa ta de e-mail.",
     "signInCodeField": "Cod de autentificare",
-    "or": "sau"
+    "or": "sau",
+    "subtitle": "Autentifică-te în spațiul tău de lucru"
   },
   "pendingLink": {
     "description": "Există deja un cont care folosește {{email}}. Autentifică-te cu una dintre metodele lui pentru a adăuga {{provider}}.",

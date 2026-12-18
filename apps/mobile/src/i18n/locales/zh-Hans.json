@@ -255,7 +255,8 @@
     "codeSent": "验证码已发送",
     "signInCodeField": "登录验证码",
     "pleaseEnterEmail": "请输入邮箱地址。",
-    "or": "或"
+    "or": "或",
+    "subtitle": "登录你的工作区"
   },
   "pendingLink": {
     "description": "已有账户在使用 {{email}}。请使用该账户的任一登录方式登录，以添加 {{provider}}。",

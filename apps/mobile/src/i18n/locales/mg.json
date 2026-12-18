@@ -256,7 +256,8 @@
     "codeSent": "Nalefa ny kaody",
     "pleaseEnterEmail": "Ampidiro azafady ny adiresy mailakao.",
     "signInCodeField": "Kaody fidirana",
-    "or": "na"
+    "or": "na",
+    "subtitle": "Midira ao amin'ny toeram-piasanao"
   },
   "pendingLink": {
     "description": "Misy kaonty efa mampiasa {{email}}. Midira amin'ny iray amin'ireo fomba fidirany mba hanampiana {{provider}}.",

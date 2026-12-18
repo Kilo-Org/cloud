@@ -256,7 +256,8 @@
     "codeSent": "Kod gönderildi",
     "signInCodeField": "Oturum açma kodu",
     "pleaseEnterEmail": "Lütfen e-posta adresini gir.",
-    "or": "veya"
+    "or": "veya",
+    "subtitle": "Çalışma alanında oturum aç"
   },
   "pendingLink": {
     "description": "{{email}} adresini zaten bir hesap kullanıyor. {{provider}} eklemek için bu hesabın yöntemlerinden biriyle oturum aç.",

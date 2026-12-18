@@ -256,7 +256,8 @@
     "codeSent": "Code gesendet",
     "signInCodeField": "Anmeldecode",
     "pleaseEnterEmail": "Bitte gib deine E-Mail-Adresse ein.",
-    "or": "oder"
+    "or": "oder",
+    "subtitle": "Melde dich bei deinem Arbeitsbereich an"
   },
   "pendingLink": {
     "description": "Es gibt bereits ein Konto mit {{email}}. Melde dich mit einer seiner Methoden an, um {{provider}} hinzuzufügen.",

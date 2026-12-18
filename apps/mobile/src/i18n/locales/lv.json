@@ -257,7 +257,8 @@
     "codeSent": "Kods nosūtīts",
     "pleaseEnterEmail": "Lūdzu, ievadi savu e-pasta adresi.",
     "signInCodeField": "Pierakstīšanās kods",
-    "or": "vai"
+    "or": "vai",
+    "subtitle": "Pieraksties savā darbvietā"
   },
   "pendingLink": {
     "description": "Konts ar {{email}} jau pastāv. Pieraksties ar kādu no tā metodēm, lai pievienotu {{provider}}.",

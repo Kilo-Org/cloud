@@ -255,7 +255,8 @@
     "codeSent": "A ti fi kóòdù ránṣẹ́",
     "pleaseEnterEmail": "Jọ̀wọ́ tẹ àdírẹ́sì ímeèlì rẹ sí i.",
     "signInCodeField": "Kóòdù ìwọlé",
-    "or": "tàbí"
+    "or": "tàbí",
+    "subtitle": "Wọlé sí ilé iṣẹ́ rẹ"
   },
   "pendingLink": {
     "description": "Àkọọ́lẹ̀ kan ti ń lo {{email}} tẹ́lẹ̀. Wọlé pẹ̀lú ọ̀kan nínú àwọn ọ̀nà rẹ̀ láti ṣàfikún {{provider}}.",

@@ -257,7 +257,8 @@
     "codeSent": "הקוד נשלח",
     "signInCodeField": "קוד כניסה",
     "pleaseEnterEmail": "הזן את כתובת הדוא״ל שלך.",
-    "or": "או"
+    "or": "או",
+    "subtitle": "היכנס לסביבת העבודה שלך"
   },
   "pendingLink": {
     "description": "כבר קיים חשבון שמשתמש בכתובת {{email}}. כדי להוסיף את {{provider}}, יש להיכנס באחת משיטות הכניסה שלו.",

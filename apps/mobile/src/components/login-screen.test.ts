@@ -15,9 +15,11 @@ import { persistLoginDrafts, restoreLoginDrafts } from '@/lib/login-draft';
 import LoginRoute from '@/app/(auth)/login';
 import { LoginScreen } from './login-screen';
 import {
+  COMPACT_LOGIN_VIEWPORT_HEIGHT,
   errorMessage,
   resolveBottomChromePadding,
   resolveFieldActionReserve,
+  resolveLoginScreenLayout,
 } from './login-screen-state';
 
 // ── Hoisted mocks for the mounted globe tests ──────────────────────────────
@@ -42,6 +44,8 @@ const authState = vi.hoisted(() => ({
 // Per-test safe-area insets: the header row reserves the top inset, so the
 // mounted test drives it to a non-zero status bar instead of the zero default.
 const safeInsets = vi.hoisted(() => ({ top: 0, bottom: 0, left: 0, right: 0 }));
+const windowSize = vi.hoisted(() => ({ width: 400, height: 800, fontScale: 1 }));
+const resolvedLanguage = vi.hoisted(() => ({ current: 'en' }));
 
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push }),
@@ -59,7 +63,7 @@ vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
   Pressable: 'Pressable',
   View: 'View',
-  useWindowDimensions: () => ({ width: 400, height: 800, fontScale: 1 }),
+  useWindowDimensions: () => windowSize,
 }));
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => safeInsets,
@@ -77,7 +81,11 @@ vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/image', () => ({ Image: 'Image' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-vi.mock('@/components/ui/icons', () => ({ Globe: 'Globe', ExternalLink: 'ExternalLink' }));
+vi.mock('@/components/ui/icons', () => ({
+  Globe: 'Globe',
+  ChevronDown: 'ChevronDown',
+  ExternalLink: 'ExternalLink',
+}));
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { warning: announcingWarning },
 }));
@@ -92,6 +100,9 @@ vi.mock('@/lib/auth/auth-context', () => ({
   }),
 }));
 vi.mock('@/lib/auth/use-native-auth', () => ({ abortPendingNativeSignIn }));
+vi.mock('@/lib/hooks/use-language-preference', () => ({
+  getResolvedLanguage: () => resolvedLanguage.current,
+}));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: '#111827', mutedForeground: '#6b7280' }),
 }));
@@ -214,23 +225,57 @@ describe('login-screen language globe', () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     authState.token = undefined;
     authState.isLoading = false;
+    windowSize.height = 800;
+    resolvedLanguage.current = 'en';
     push.mockClear();
     setLanguagePickerBridge.mockClear();
   });
 
-  it('renders the globe and names it Language', async () => {
+  it('renders the labeled locale pill with a symmetric chevron and full touch target', async () => {
     const renderer = await mountLoginScreen();
     const globe = findGlobe(renderer.root);
 
     expect(globe.props.accessibilityRole).toBe('button');
     expect(globe.props.accessibilityLabel).toBe('Language');
+    expect(globe.props.accessibilityValue).toEqual({ text: 'English' });
     expect(globe.props.disabled).toBe(false);
     expect(globe.props.accessibilityState).toEqual({ disabled: false });
+    expect(globe.props.className).toContain('min-h-[48px]');
+    expect(globe.props.className).toContain('min-w-[48px]');
+    expect(globe.props.className).toContain('flex-row');
+    expect(globe.props.className).toContain('items-center');
+    expect(globe.props.className).toContain('rounded-full');
+    expect(globe.props.className).toContain('border-border');
+    expect(globe.props.className).toContain('bg-secondary');
+    expect(globe.props.className).toContain('px-3.5');
 
     const icons = renderer.root.findAll(
       node => typeof node.type === 'string' && (node.type as string) === 'Globe'
     );
     expect(icons).toHaveLength(1);
+    const chevrons = renderer.root.findAll(
+      node => typeof node.type === 'string' && (node.type as string) === 'ChevronDown'
+    );
+    expect(chevrons).toHaveLength(1);
+    const pillLabels = globe.findAll(
+      node => typeof node.type === 'string' && (node.type as string) === 'Text'
+    );
+    expect(pillLabels).toHaveLength(1);
+    expect(pillLabels[0]?.props.children).toBe('English');
+
+    renderer.unmount();
+  });
+
+  it('shows the resolved language endonym after a language switch', async () => {
+    resolvedLanguage.current = 'ja';
+    const renderer = await mountLoginScreen();
+    const globe = findGlobe(renderer.root);
+
+    expect(globe.props.accessibilityValue).toEqual({ text: '日本語' });
+    const pillLabels = globe.findAll(
+      node => typeof node.type === 'string' && (node.type as string) === 'Text'
+    );
+    expect(pillLabels[0]?.props.children).toBe('日本語');
 
     renderer.unmount();
   });
@@ -275,6 +320,24 @@ describe('login-screen language globe', () => {
     const renderer = await mountLoginScreen();
     const globe = findGlobe(renderer.root);
 
+    expect(globe.props.disabled).toBe(true);
+    expect(globe.props.accessibilityState).toEqual({ disabled: true });
+
+    renderer.unmount();
+  });
+
+  it('disables the locale pill while the sign-in form is busy', async () => {
+    const renderer = await mountLoginScreen();
+    const idle = findByType(renderer.root, 'IdleAuth')[0];
+    if (!idle) {
+      throw new Error('idle form not found');
+    }
+
+    act(() => {
+      (idle.props.onBusyChange as (busy: boolean) => void)(true);
+    });
+
+    const globe = findGlobe(renderer.root);
     expect(globe.props.disabled).toBe(true);
     expect(globe.props.accessibilityState).toEqual({ disabled: true });
 
@@ -621,6 +684,168 @@ describe('login-screen browser sign-in hints', () => {
     await startFromForm(renderer, 'signin');
 
     expect(signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), undefined);
+    renderer.unmount();
+  });
+});
+
+describe('login-screen responsive layout', () => {
+  it('treats heights at or below the compact threshold as compact', () => {
+    for (const windowHeight of [640, COMPACT_LOGIN_VIEWPORT_HEIGHT]) {
+      const layout = resolveLoginScreenLayout({ windowHeight, topInset: 24 });
+      expect(layout.headerPaddingTop).toBe(28);
+      expect(layout.heroGapClassName).toBe('gap-1');
+      expect(layout.heroLogoClassName).toBe('size-10 shrink-0');
+      expect(layout.scrollContentClassName).toContain('px-4');
+      expect(layout.scrollContentClassName).toContain('gap-3');
+      expect(layout.scrollContentClassName).toContain('pt-1');
+      expect(layout.scrollContentClassName).toContain('pb-4');
+    }
+  });
+
+  it('keeps the base spacing above the compact threshold', () => {
+    const layout = resolveLoginScreenLayout({
+      windowHeight: COMPACT_LOGIN_VIEWPORT_HEIGHT + 1,
+      topInset: 24,
+    });
+    expect(layout.headerPaddingTop).toBe(32);
+    expect(layout.heroGapClassName).toBe('gap-2');
+    expect(layout.heroLogoClassName).toBe('size-12 shrink-0');
+    expect(layout.scrollContentClassName).toContain('px-4');
+    expect(layout.scrollContentClassName).toContain('gap-6');
+    expect(layout.scrollContentClassName).toContain('pt-3');
+    expect(layout.scrollContentClassName).toContain('pb-8');
+  });
+
+  it('renders the hero subtitle and tightens compact layouts without breaking top alignment', async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    authState.token = undefined;
+    authState.isLoading = false;
+    windowSize.height = 800;
+    safeInsets.top = 0;
+    vi.mocked(restoreLoginDrafts).mockResolvedValue({ email: '', ssoRecovery: null });
+    const renderer = await mountLoginScreen();
+
+    const heroTexts = findByType(renderer.root, 'Text').map(node => node.props.children);
+    expect(heroTexts).toContain('Sign in to your workspace');
+    const logoImage = findByType(renderer.root, 'Image')[0];
+    expect(logoImage?.props.transition).toBe(0);
+    expect(logoImage?.props.className).toBe('size-12 shrink-0');
+    expect(logoImage?.parent?.props.className).toContain('gap-2');
+    const scroller = findByType(renderer.root, 'KeyboardAwareScrollView')[0];
+    expect(scroller?.props.contentContainerClassName).toContain('gap-6');
+    expect(scroller?.props.contentContainerClassName).toContain('pt-3');
+    expect(scroller?.props.contentContainerClassName).toContain('pb-8');
+    expect(scroller?.props.contentContainerClassName).not.toMatch(/\bjustify-/);
+    renderer.unmount();
+
+    windowSize.height = 640;
+    safeInsets.top = 24;
+    try {
+      const compact = await mountLoginScreen();
+      const compactGlobe = findGlobe(compact.root);
+      expect(compactGlobe.parent?.props.style).toMatchObject({
+        paddingTop: 24 + 4,
+        paddingEnd: 16,
+      });
+      const compactScroller = findByType(compact.root, 'KeyboardAwareScrollView')[0];
+      expect(compactScroller?.props.contentContainerClassName).toContain('px-4');
+      expect(compactScroller?.props.contentContainerClassName).toContain('gap-3');
+      expect(compactScroller?.props.contentContainerClassName).toContain('pt-1');
+      expect(compactScroller?.props.contentContainerClassName).toContain('pb-4');
+      expect(compactScroller?.props.contentContainerClassName).not.toMatch(/\bjustify-/);
+      const compactLogo = findByType(compact.root, 'Image')[0];
+      expect(compactLogo?.props.className).toBe('size-10 shrink-0');
+      expect(compactLogo?.parent?.props.className).toContain('gap-1');
+      compact.unmount();
+    } finally {
+      windowSize.height = 800;
+      safeInsets.top = 0;
+    }
+  });
+});
+
+describe('login-screen sign-in flow states', () => {
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    authState.token = undefined;
+    authState.isLoading = false;
+    authState.sessionEnded = false;
+    windowSize.height = 800;
+    resolvedLanguage.current = 'en';
+    signInWithUts.mockReset();
+    vi.mocked(restoreLoginDrafts).mockResolvedValue({ email: '', ssoRecovery: null });
+  });
+
+  async function startFromForm(
+    renderer: TestRenderer.ReactTestRenderer,
+    mode?: 'signin' | 'sso',
+    email?: string
+  ) {
+    const idle = findByType(renderer.root, 'IdleAuth')[0];
+    if (!idle) {
+      throw new Error('idle form not found');
+    }
+    const start = idle.props.start as unknown as IdleAuthStart;
+    await act(async () => {
+      await start(mode, email);
+    });
+  }
+
+  it('shows the bootstrap loading surface while browser handoff is starting', async () => {
+    let resolveSignIn: (() => void) | undefined = undefined;
+    signInWithUts.mockReturnValue(
+      new Promise<void>(resolve => {
+        resolveSignIn = resolve;
+      })
+    );
+    const renderer = await mountLoginScreen();
+    const idle = findByType(renderer.root, 'IdleAuth')[0];
+    if (!idle) {
+      throw new Error('idle form not found');
+    }
+
+    act(() => {
+      void (idle.props.start as unknown as IdleAuthStart)('signin');
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(signInWithUts).toHaveBeenCalledTimes(1);
+
+    expect(findByType(renderer.root, 'BootstrapLoadingSurface')).toHaveLength(1);
+    expect(findByType(renderer.root, 'IdleAuth')).toHaveLength(0);
+
+    await act(async () => {
+      resolveSignIn?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(findByType(renderer.root, 'IdleAuth')).toHaveLength(1);
+    renderer.unmount();
+  });
+
+  it('renders a polite danger-tile error banner on failure and clears it on retry', async () => {
+    signInWithUts.mockRejectedValueOnce(new Error('network down'));
+    const renderer = await mountLoginScreen();
+
+    await startFromForm(renderer, 'signin');
+
+    expect(findByType(renderer.root, 'IdleAuth')).toHaveLength(1);
+    const banner = findByType(renderer.root, 'Text').find(
+      node => node.props.accessibilityLiveRegion === 'polite'
+    );
+    expect(banner?.props.children).toBe('Could not complete sign in. Please try again.');
+    expect(banner?.props.className).toContain('text-destructive');
+    expect(banner?.parent?.props.className).toContain('bg-danger-tile-bg');
+    expect(banner?.parent?.props.className).toContain('border-danger-tile-border');
+
+    signInWithUts.mockResolvedValueOnce(undefined);
+    await startFromForm(renderer, 'signin');
+    const retriedBanner = findByType(renderer.root, 'Text').find(
+      node => node.props.accessibilityLiveRegion === 'polite'
+    );
+    expect(retriedBanner).toBeUndefined();
     renderer.unmount();
   });
 });

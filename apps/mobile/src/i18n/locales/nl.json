@@ -256,7 +256,8 @@
     "codeSent": "Code verzonden",
     "signInCodeField": "Aanmeldcode",
     "pleaseEnterEmail": "Voer je e-mailadres in.",
-    "or": "of"
+    "or": "of",
+    "subtitle": "Meld je aan bij je werkruimte"
   },
   "pendingLink": {
     "description": "Er is al een account dat {{email}} gebruikt. Meld je aan met een van de methoden van dat account om {{provider}} toe te voegen.",

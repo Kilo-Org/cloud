@@ -328,6 +328,7 @@
   },
   "login": {
     "welcome": "Welcome",
+    "subtitle": "Sign in to your workspace",
     "logo": "Kilo logo",
     "organizationUsesSso": "Your organization uses single sign-on.",
     "continueWithSso": "Continue with SSO",

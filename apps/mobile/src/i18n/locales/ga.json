@@ -259,7 +259,8 @@
     "codeSent": "Seoladh an cód",
     "pleaseEnterEmail": "Cuir isteach do sheoladh ríomhphoist le do thoil.",
     "signInCodeField": "Cód sínithe isteach",
-    "or": "nó"
+    "or": "nó",
+    "subtitle": "Sínigh isteach chuig do spás oibre"
   },
   "pendingLink": {
     "description": "Tá {{email}} in úsáid ag cuntas cheana. Sínigh isteach le ceann dá mhodhanna chun {{provider}} a chur leis.",

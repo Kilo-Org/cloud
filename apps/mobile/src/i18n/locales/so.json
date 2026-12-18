@@ -256,7 +256,8 @@
     "codeSent": "Koodhka waa la diray",
     "pleaseEnterEmail": "Fadlan geli cinwaankaaga iimaylka.",
     "signInCodeField": "Koodhka soo galista",
-    "or": "ama"
+    "or": "ama",
+    "subtitle": "Ku soo gal goobtaada shaqada"
   },
   "pendingLink": {
     "description": "Akoon ayaa horey u isticmaalaya {{email}}. Ku soo gal mid ka mid ah hababkiisa si aad ugu darto {{provider}}.",

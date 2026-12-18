@@ -255,7 +255,8 @@
     "codeSent": "Ezigala koodu",
     "pleaseEnterEmail": "Biko tinye adreesị ozi-e gị.",
     "signInCodeField": "Koodu nbanye",
-    "or": "ma ọ bụ"
+    "or": "ma ọ bụ",
+    "subtitle": "Banye n'oghere ọrụ gị"
   },
   "pendingLink": {
     "description": "Akaụntụ na-eji {{email}} ugbu a. Jiri otu n'ime ụzọ nbanye ya banye iji tinye {{provider}}.",

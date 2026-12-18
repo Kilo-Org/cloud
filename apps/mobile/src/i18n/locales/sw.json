@@ -256,7 +256,8 @@
     "codeSent": "Msimbo umetumwa",
     "pleaseEnterEmail": "Tafadhali ingiza anwani yako ya barua pepe.",
     "signInCodeField": "Msimbo wa kuingia",
-    "or": "au"
+    "or": "au",
+    "subtitle": "Ingia kwenye nafasi yako ya kazi"
   },
   "pendingLink": {
     "description": "Akaunti tayari inatumia {{email}}. Ingia kwa mojawapo ya njia zake za kuingia ili kuongeza {{provider}}.",

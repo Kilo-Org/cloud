@@ -258,7 +258,8 @@
     "codeSent": "Koda poslana",
     "pleaseEnterEmail": "Vnesi svoj e-poštni naslov.",
     "signInCodeField": "Prijavna koda",
-    "or": "ali"
+    "or": "ali",
+    "subtitle": "Prijavi se v svoj delovni prostor"
   },
   "pendingLink": {
     "description": "Račun z naslovom {{email}} že obstaja. Prijavi se z enim od njegovih načinov, da dodaš {{provider}}.",

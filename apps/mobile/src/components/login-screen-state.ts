@@ -1,7 +1,42 @@
 import { i18n } from '@/i18n';
 import { type DeviceAuthError } from '@/lib/auth/device-auth-state';
 import { type MobileBrowserSignInHint } from '@/lib/auth/uts-login';
+import { SCREEN_BODY_CLASS, SCREEN_GUTTER_CLASS } from '@/lib/layout';
 import { MIN_BOTTOM_CHROME_HEIGHT } from '@/lib/toast-offset';
+import { cn } from '@/lib/utils';
+
+/** The tallest window height that still uses the tightened sign-in layout. */
+export const COMPACT_LOGIN_VIEWPORT_HEIGHT = 680;
+
+type LoginScreenLayout = {
+  headerPaddingTop: number;
+  heroGapClassName: string;
+  heroLogoClassName: string;
+  scrollContentClassName: string;
+};
+
+/**
+ * Compact heights (360x640 and 375x667) tighten the header, hero and scroll
+ * rhythm so the sign-in stack stays above the fold, while keeping the page
+ * gutter, top alignment and bottom chrome clearance intact.
+ */
+export function resolveLoginScreenLayout({
+  windowHeight,
+  topInset,
+}: {
+  windowHeight: number;
+  topInset: number;
+}): LoginScreenLayout {
+  const compact = windowHeight <= COMPACT_LOGIN_VIEWPORT_HEIGHT;
+  return {
+    headerPaddingTop: topInset + (compact ? 4 : 8),
+    heroGapClassName: compact ? 'gap-1' : 'gap-2',
+    heroLogoClassName: compact ? 'size-10 shrink-0' : 'size-12 shrink-0',
+    scrollContentClassName: compact
+      ? cn(SCREEN_GUTTER_CLASS, 'flex-grow items-center gap-3 pt-1 pb-4')
+      : cn(SCREEN_BODY_CLASS, 'flex-grow items-center pb-8'),
+  };
+}
 
 /**
  * Bottom padding that keeps the login content clear of the device's bottom

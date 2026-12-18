@@ -256,7 +256,8 @@
     "codeSent": "Kua tukuna te waehere",
     "pleaseEnterEmail": "Whakaurua tō wāhitau īmēra.",
     "signInCodeField": "Waehere takiuru",
-    "or": "rānei"
+    "or": "rānei",
+    "subtitle": "Takiuru ki tō wāhi mahi"
   },
   "pendingLink": {
     "description": "Kei te whakamahia kē a {{email}} e tētahi pūkete. Takiuru mā tētahi o ōna tikanga hei tāpiri i a {{provider}}.",

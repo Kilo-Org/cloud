@@ -256,7 +256,8 @@
     "codeSent": "Kód elküldve",
     "pleaseEnterEmail": "Add meg az e-mail-címedet.",
     "signInCodeField": "Bejelentkezési kód",
-    "or": "vagy"
+    "or": "vagy",
+    "subtitle": "Jelentkezz be a munkaterületedre"
   },
   "pendingLink": {
     "description": "A(z) {{email}} címet már használja egy fiók. Jelentkezz be annak egyik módszerével a(z) {{provider}} hozzáadásához.",

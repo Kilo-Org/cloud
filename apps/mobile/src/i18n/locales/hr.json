@@ -257,7 +257,8 @@
     "codeSent": "Kôd poslan",
     "pleaseEnterEmail": "Unesi svoju e-adresu.",
     "signInCodeField": "Kôd za prijavu",
-    "or": "ili"
+    "or": "ili",
+    "subtitle": "Prijavi se u svoj radni prostor"
   },
   "pendingLink": {
     "description": "Račun s adresom {{email}} već postoji. Prijavi se jednim od njegovih načina da dodaš {{provider}}.",

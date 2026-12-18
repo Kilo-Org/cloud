@@ -256,7 +256,8 @@
     "codeSent": "Kóði sendur",
     "pleaseEnterEmail": "Sláðu inn netfangið þitt.",
     "signInCodeField": "Innskráningarkóði",
-    "or": "eða"
+    "or": "eða",
+    "subtitle": "Skráðu þig inn á vinnusvæðið þitt"
   },
   "pendingLink": {
     "description": "Reikningur notar nú þegar {{email}}. Skráðu þig inn með einni af aðferðum hans til að bæta {{provider}} við.",

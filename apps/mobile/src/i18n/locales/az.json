@@ -256,7 +256,8 @@
     "codeSent": "Kod göndərildi",
     "pleaseEnterEmail": "E-poçt ünvanını daxil et.",
     "signInCodeField": "Giriş kodu",
-    "or": "və ya"
+    "or": "və ya",
+    "subtitle": "İş sahənə daxil ol"
   },
   "pendingLink": {
     "description": "{{email}} artıq bir hesabda istifadə olunur. {{provider}} əlavə etmək üçün həmin hesabın giriş üsullarından biri ilə daxil ol.",

@@ -1,10 +1,12 @@
 /* eslint-disable max-lines -- the login screen keeps its native sign-in form, browser fallback, and language picker together. */
 import { type Href } from 'expo-router';
-import { Globe } from '@/components/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, View } from 'react-native';
+import { Pressable, useWindowDimensions, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+
+import { LANGUAGE_ENDONYMS } from '@/i18n/languages';
+import { ChevronDown, Globe } from '@/components/ui/icons';
 
 import logo from '@/../assets/images/logo.png';
 import { BootstrapLoadingSurface } from '@/components/bootstrap-loading-surface';
@@ -12,14 +14,14 @@ import { IdleAuth } from '@/components/login/idle-auth';
 import {
   resolveBottomChromePadding,
   resolveFieldActionReserve,
+  resolveLoginScreenLayout,
   ssoSignInHint,
 } from '@/components/login-screen-state';
 import { Image } from '@/components/ui/image';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
+import { TAB_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { cn } from '@/lib/utils';
-import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useAuth } from '@/lib/auth/auth-context';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { announcePendingLinkOutcome } from '@/lib/auth/pending-link';
@@ -30,6 +32,7 @@ import {
 } from '@/lib/auth/pending-link-state';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
+import { getResolvedLanguage } from '@/lib/hooks/use-language-preference';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import {
   persistLoginDrafts,
@@ -49,6 +52,8 @@ export function LoginScreen() {
   const insets = useScreenInsets();
   const sideInsetStyle = useSideInsetStyle();
   const { t } = useTranslation();
+  const { height: windowHeight } = useWindowDimensions();
+  const localeLabel = LANGUAGE_ENDONYMS[getResolvedLanguage()];
   const fontScale = useLiveFontScale();
   const [belowFieldHeight, setBelowFieldHeight] = useState(0);
   const fieldActionReserve = resolveFieldActionReserve({ fontScale, belowFieldHeight });
@@ -166,8 +171,9 @@ export function LoginScreen() {
   }
 
   const bottomPadding = resolveBottomChromePadding({ bottomInset: insets.bottom });
-  const globeDisabled = isLoading || authFormBusy;
-  const headerRowStyle = { paddingTop: insets.top + 8, paddingEnd: 16 } as const;
+  const layout = resolveLoginScreenLayout({ windowHeight, topInset: insets.top });
+  const localeDisabled = isLoading || authFormBusy;
+  const headerRowStyle = { paddingTop: layout.headerPaddingTop, paddingEnd: 16 } as const;
   const restoredDraft = draft !== null && (draft.email !== '' || draft.ssoRecovery !== null);
 
   return (
@@ -182,37 +188,57 @@ export function LoginScreen() {
             setLanguagePickerBridge({ beforeReload: persistLoginDrafts });
             pushOnce('/(auth)/language-picker' as Href);
           }}
-          disabled={globeDisabled}
+          disabled={localeDisabled}
           accessibilityRole="button"
           accessibilityLabel={t('common.language')}
-          accessibilityState={{ disabled: globeDisabled }}
+          accessibilityValue={{ text: localeLabel }}
+          accessibilityState={{ disabled: localeDisabled }}
           className={cn(
-            ICON_TARGET_BOX_CLASS,
-            'rounded-full active:opacity-70 disabled:opacity-50'
+            TAB_TARGET_CLASS,
+            'flex-row items-center justify-center gap-2 rounded-full border border-border bg-secondary px-3.5 active:opacity-70 disabled:opacity-50'
           )}
         >
-          <Globe size={22} color={colors.foreground} />
+          <Globe size={18} color={colors.foreground} />
+          <Text className="text-sm">{localeLabel}</Text>
+          <ChevronDown size={16} color={colors.mutedForeground} />
         </Pressable>
       </View>
       <KeyboardAwareScrollView
         className="flex-1 bg-background"
-        contentContainerClassName={cn(SCREEN_BODY_CLASS, 'flex-grow items-center pb-8')}
+        contentContainerClassName={layout.scrollContentClassName}
         keyboardShouldPersistTaps="handled"
         bottomOffset={fieldActionReserve}
         mode="layout"
       >
-        <View className="w-full max-w-sm flex-row items-center justify-center gap-2">
-          <Image source={logo} className="size-12 shrink-0" accessibilityLabel={t('login.logo')} />
-          <Text variant="h3" className="shrink text-center">
-            {t('login.welcome')}
+        <View className="w-full max-w-sm items-center gap-1">
+          <View
+            className={cn('w-full flex-row items-center justify-center', layout.heroGapClassName)}
+          >
+            <Image
+              source={logo}
+              className={layout.heroLogoClassName}
+              transition={0}
+              accessibilityLabel={t('login.logo')}
+            />
+            <Text variant="h3" className="shrink text-center">
+              {t('login.welcome')}
+            </Text>
+          </View>
+          <Text variant="muted" className="text-center">
+            {t('login.subtitle')}
           </Text>
         </View>
 
         <View className="w-full max-w-sm grow gap-3">
           {phase === 'failed' && (
-            <Text className="text-center text-sm text-destructive" accessibilityLiveRegion="polite">
-              {t('login.couldNotCompleteSignIn')}
-            </Text>
+            <View className="w-full rounded-md border border-danger-tile-border bg-danger-tile-bg px-3 py-2">
+              <Text
+                className="text-center text-sm text-destructive"
+                accessibilityLiveRegion="polite"
+              >
+                {t('login.couldNotCompleteSignIn')}
+              </Text>
+            </View>
           )}
 
           <IdleAuth

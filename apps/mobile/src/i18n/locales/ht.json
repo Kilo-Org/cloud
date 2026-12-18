@@ -256,7 +256,8 @@
     "codeSent": "Kòd voye",
     "pleaseEnterEmail": "Tanpri antre adrès imèl ou.",
     "signInCodeField": "Kòd koneksyon",
-    "or": "oswa"
+    "or": "oswa",
+    "subtitle": "Konekte nan espas travay ou a"
   },
   "pendingLink": {
     "description": "Gen yon kont ki deja itilize {{email}}. Konekte ak youn nan metòd li yo pou ajoute {{provider}}.",

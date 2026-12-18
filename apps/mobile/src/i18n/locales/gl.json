@@ -256,7 +256,8 @@
     "codeSent": "Código enviado",
     "pleaseEnterEmail": "Introduce o teu enderezo de correo.",
     "signInCodeField": "Código de inicio de sesión",
-    "or": "ou"
+    "or": "ou",
+    "subtitle": "Inicia sesión no teu espazo de traballo"
   },
   "pendingLink": {
     "description": "Xa hai unha conta que usa {{email}}. Inicia sesión cun dos seus métodos para engadir {{provider}}.",

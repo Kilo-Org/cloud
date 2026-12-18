@@ -163,7 +163,9 @@ it('counts the subagent’s tokens against the subagent, and hands them over', a
   expect(parent.inputTokens).toBe(23);
   expect(parent.outputTokens).toBe(5);
   /* The subagent's counts are its own, and reach the caller that asked. */
-  expect(reports).toMatchObject([{ said: 'nine', answered: true, usage: { inputTokens: 40, outputTokens: 9 } }]);
+  expect(reports).toMatchObject([
+    { said: 'nine', answered: true, usage: { inputTokens: 40, outputTokens: 9 } },
+  ]);
   expect(reports[0]?.sessionId).not.toBe('');
 });
 
@@ -216,7 +218,9 @@ it('hands over the tokens already spent when a later subagent round fails', asyn
   });
 
   expect(answered([...value])).toMatchObject([{ result: { callId: 'tc_1', failed: true } }]);
-  expect(reports).toMatchObject([{ said: '', answered: false, usage: { inputTokens: 40, outputTokens: 9 } }]);
+  expect(reports).toMatchObject([
+    { said: '', answered: false, usage: { inputTokens: 40, outputTokens: 9 } },
+  ]);
   expect(reports[0]?.sessionId).not.toBe('');
 });
 
@@ -252,7 +256,9 @@ it('hands over the tokens already spent when the subagent is interrupted', async
 
   expect(sub.model.calls).toHaveLength(2);
   expect(reports).toHaveLength(1);
-  expect(reports).toMatchObject([{ said: '', answered: false, usage: { inputTokens: 40, outputTokens: 9 } }]);
+  expect(reports).toMatchObject([
+    { said: '', answered: false, usage: { inputTokens: 40, outputTokens: 9 } },
+  ]);
   expect(reports[0]?.sessionId).not.toBe('');
 });
 

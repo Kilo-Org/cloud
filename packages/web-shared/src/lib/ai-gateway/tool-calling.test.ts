@@ -1638,3 +1638,103 @@ describe('normalizeToolCallIds for generate_content', () => {
     expect(user.parts?.[0].functionResponse?.id).toBe(normalized);
   });
 });
+
+describe('malformed client tool fields', () => {
+  it('skips non-object Responses input items when normalizing tool call ids', () => {
+    const request = {
+      kind: 'responses',
+      body: {
+        model: 'test-model',
+        input: [null, 'not-an-object', { call_id: 'call|1' }],
+      },
+    } as unknown as GatewayRequest;
+
+    expect(() => normalizeToolCallIds(request, id => id.includes('|'))).not.toThrow();
+    if (request.kind !== 'responses') throw new Error('expected a responses request');
+    const item = request.body.input;
+    if (!Array.isArray(item)) throw new Error('expected an input array');
+    expect(item[2]).toEqual({ call_id: expect.stringMatching(/^[0-9a-f]{64}$/) });
+  });
+
+  it('skips non-array tool message content and non-object content parts when sanitizing binary results', () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'test-model',
+        messages: [
+          {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              { id: 'call_1', type: 'function', function: { name: 'read', arguments: '{}' } },
+              { id: 'call_2', type: 'function', function: { name: 'read', arguments: '{}' } },
+              { id: 'call_3', type: 'function', function: { name: 'read', arguments: '{}' } },
+            ],
+          },
+          { role: 'tool', tool_call_id: 'call_1', content: 42 },
+          {
+            role: 'tool',
+            tool_call_id: 'call_2',
+            content: [null, 'not-an-object', { type: 'text', text: 'bad\0text' }],
+          },
+        ],
+      } as unknown as OpenRouterChatCompletionRequest,
+    };
+
+    expect(() => sanitizeBinaryToolResults(request)).not.toThrow();
+    if (request.kind !== 'chat_completions') throw new Error('expected chat completions');
+    const messages = request.body.messages;
+    expect(messages[1]).toMatchObject({ content: 42 });
+    expect(messages[2]).toMatchObject({
+      content: [null, 'not-an-object', { type: 'text', text: expect.stringContaining('binary') }],
+    });
+  });
+
+  it('keeps malformed tool_use blocks when deduplicating messages tool uses', () => {
+    const request = {
+      kind: 'messages',
+      body: {
+        model: 'test-model',
+        messages: [
+          {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 1, name: 'malformed', input: {} },
+              { type: 'tool_use', id: 'tu_1', name: 'read', input: {} },
+              { type: 'tool_use', id: 'tu_1', name: 'read', input: {} },
+            ],
+          },
+        ],
+      },
+    } as unknown as Extract<GatewayRequest, { kind: 'messages' }>;
+
+    expect(() => repairMessagesTools(request.body)).not.toThrow();
+    const assistant = request.body.messages[0];
+    if (!Array.isArray(assistant.content)) throw new Error('expected assistant content array');
+    expect(assistant.content).toEqual([
+      { type: 'tool_use', id: 1, name: 'malformed', input: {} },
+      { type: 'tool_use', id: 'tu_1', name: 'read', input: {} },
+    ]);
+  });
+
+  it('skips malformed tools and non-array tool_calls', () => {
+    const request = createRequest({
+      tools: [
+        null,
+        'not-an-object',
+        { type: 'function' },
+        { type: 'function', function: { name: 'ok', parameters: {} } },
+      ],
+      messages: [{ role: 'assistant', content: null, tool_calls: {} }],
+    } as unknown as Partial<OpenRouterChatCompletionRequest>);
+
+    expect(() => dropToolStrictProperties(request)).not.toThrow();
+    expect(() => repairChatCompletionsTools(request)).not.toThrow();
+    expect(() =>
+      sanitizeBinaryToolResults({ kind: 'chat_completions', body: request })
+    ).not.toThrow();
+    expect(() =>
+      normalizeToolCallIds({ kind: 'chat_completions', body: request }, () => true)
+    ).not.toThrow();
+  });
+});

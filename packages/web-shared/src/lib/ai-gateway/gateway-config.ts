@@ -65,6 +65,7 @@ const storedOrganizationIds = z.array(z.string().transform(id => id.toLowerCase(
 export const OrganizationFeaturesSchema = z.object({
   byok_private_providers: storedOrganizationIds,
   org_permission_policy: storedOrganizationIds,
+  code_review_memory_preview: storedOrganizationIds,
 });
 
 export type OrganizationFeatures = z.infer<typeof OrganizationFeaturesSchema>;
@@ -82,6 +83,11 @@ export const ORGANIZATION_FEATURE_DESCRIPTIONS = {
     label: 'Organization permission policy',
     description:
       'Makes versioned agent and client permission policies available to Enterprise organizations.',
+  },
+  code_review_memory_preview: {
+    label: 'Review memory guidance preview',
+    description:
+      'Lets the organization preview the integrated REVIEW.md guidance diff and warnings before opening a Review Memory pull request.',
   },
 } as const satisfies Record<OrganizationFeature, { label: string; description: string }>;
 
@@ -114,10 +120,12 @@ const organizationIdsInput = organizationIdsListInput(ORGANIZATION_FEATURE_ORGAN
 export const OrganizationFeaturesInputSchema = z.object({
   byok_private_providers: organizationIdsInput,
   org_permission_policy: organizationIdsInput,
+  code_review_memory_preview: organizationIdsInput,
 }) satisfies z.ZodType<OrganizationFeatures, unknown>;
 
 export const OrganizationFeaturesCompatibleInputSchema = OrganizationFeaturesInputSchema.extend({
   org_permission_policy: organizationIdsInput.optional(),
+  code_review_memory_preview: organizationIdsInput.optional(),
 });
 
 /**

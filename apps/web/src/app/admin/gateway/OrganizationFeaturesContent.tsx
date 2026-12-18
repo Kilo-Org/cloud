@@ -26,6 +26,7 @@ function toFeatureValues(features: OrganizationFeatures): FeatureValues {
   return {
     byok_private_providers: features.byok_private_providers.join('\n'),
     org_permission_policy: features.org_permission_policy.join('\n'),
+    code_review_memory_preview: features.code_review_memory_preview.join('\n'),
   };
 }
 
@@ -47,6 +48,7 @@ function OrganizationFeaturesPreview({
   const parsed = OrganizationFeaturesInputSchema.safeParse({
     byok_private_providers: parseOrganizationIds(values.byok_private_providers),
     org_permission_policy: parseOrganizationIds(values.org_permission_policy),
+    code_review_memory_preview: parseOrganizationIds(values.code_review_memory_preview),
   });
   const features = parsed.success ? parsed.data : DEFAULT_ORGANIZATION_FEATURES;
   const hasOrganizations = ORGANIZATION_FEATURES.some(feature => features[feature].length > 0);
@@ -181,6 +183,7 @@ export function OrganizationFeaturesContent() {
     const parsed = OrganizationFeaturesInputSchema.safeParse({
       byok_private_providers: parseOrganizationIds(values.byok_private_providers),
       org_permission_policy: parseOrganizationIds(values.org_permission_policy),
+      code_review_memory_preview: parseOrganizationIds(values.code_review_memory_preview),
     });
     if (!parsed.success) {
       setValidationError(formatZodError(parsed.error));

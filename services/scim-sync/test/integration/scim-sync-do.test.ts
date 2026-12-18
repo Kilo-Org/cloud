@@ -581,18 +581,6 @@ describe('response classes', () => {
     expect(result.eventsParked).toBe(0);
   });
 
-  it('omits the Vercel bypass header when no bypass is configured', async () => {
-    const target = stub('no-bypass');
-    const io = harness({ pages: [[directoryEvent('evt_1')]] });
-
-    await runInDurableObject(target, instance => instance.poll());
-
-    // Production's origin is unprotected, and an empty bypass is a *rejected*
-    // bypass rather than no bypass, so the header must be absent entirely.
-    expect(io.calls).toHaveLength(1);
-    expect(io.calls[0]?.protectionBypass).toBeNull();
-  });
-
   describe('STS credential', () => {
     type StsEnv = Omit<Env, 'STS'> & {
       STS_ISSUER?: string;

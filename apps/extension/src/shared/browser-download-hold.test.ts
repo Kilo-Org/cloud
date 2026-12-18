@@ -845,6 +845,35 @@ describe('a download announced after its own item', () => {
     expect(reports).toEqual(['stopped:q4.pdf']);
   });
 
+  it('is that settled file’s own event when Chrome announces it while the cancel is still in flight', async () => {
+    const downloads = makeDownloads();
+    const { hold, reports } = makeHold(downloads);
+
+    hold.tab(agentTab());
+
+    // The item is decided and its cancel is still pending when Chrome names the very same download.
+    hold.handle({ id: 1, referrer: page, url: 'https://app.example/reports/q4.pdf' }, () => {
+      downloads.order.push('suggest');
+    });
+    hold.announce({
+      guid: 'during-cancel',
+      suggestedFilename: 'q4.pdf',
+      tabId: 7,
+      url: 'https://app.example/reports/q4.pdf',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.drain('session-1').map(one => `${String(one.kept)}:${one.filename}`)).toEqual([
+      'false:q4.pdf',
+    ]);
+
+    await vi.advanceTimersByTimeAsync(TRIPWIRE_MS + 20);
+
+    // The announcement was the in-flight item's own event: no second, "may have been saved" report is owed.
+    expect(hold.drain('session-1')).toEqual([]);
+    expect(reports).toEqual(['stopped:q4.pdf']);
+  });
+
   it('is a new file when the tab settled a different page, even under the same name', async () => {
     const downloads = makeDownloads();
     const { hold, reports } = makeHold(downloads);

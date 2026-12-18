@@ -13,6 +13,11 @@ type FeatureInterestUserListProps = {
   totalCount: number;
   usersQuery?: string;
   countQuery?: string;
+  offset?: number;
+  pageSize?: number;
+  hasMore?: boolean;
+  onPreviousPage?: () => void;
+  onNextPage?: () => void;
 };
 
 export function FeatureInterestUserList({
@@ -21,6 +26,11 @@ export function FeatureInterestUserList({
   totalCount,
   usersQuery,
   countQuery,
+  offset = 0,
+  pageSize,
+  hasMore = false,
+  onPreviousPage,
+  onNextPage,
 }: FeatureInterestUserListProps) {
   const [showQueries, setShowQueries] = useState(false);
 
@@ -135,6 +145,33 @@ export function FeatureInterestUserList({
             </tbody>
           </table>
         </div>
+        {(onPreviousPage || onNextPage) && (
+          <div className="mt-4 flex items-center justify-between">
+            <p className="text-muted-foreground text-sm">
+              {pageSize
+                ? `Showing ${users.length === 0 ? 0 : offset + 1}–${offset + users.length}`
+                : undefined}
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onPreviousPage}
+                disabled={!onPreviousPage || offset <= 0}
+                className="hover:bg-muted rounded-md border border-gray-300 px-3 py-1.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                onClick={onNextPage}
+                disabled={!onNextPage || !hasMore}
+                className="hover:bg-muted rounded-md border border-gray-300 px-3 py-1.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </CardContent>
     </Card>
   );

@@ -13,10 +13,12 @@ export function useFeatureInterestTimeline(weeks = 12) {
   return useQuery(trpc.admin.featureInterest.timeline.queryOptions({ weeks }));
 }
 
+export const FEATURE_INTEREST_DETAIL_PAGE_SIZE = 50;
+
 export function useFeatureInterestDetail(
   slug: string,
   featureName?: string | null,
-  limit = 10000,
+  limit = FEATURE_INTEREST_DETAIL_PAGE_SIZE,
   offset = 0
 ) {
   const trpc = useTRPC();

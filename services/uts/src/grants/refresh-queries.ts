@@ -267,6 +267,7 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       /** The organization the approving browser proved through SSO; null for a legacy family. */
       ssoOrganizationId: thirdPartyGrantFamilies.ssoOrganizationId,
       serviceAccountId: thirdPartyGrantFamilies.serviceAccountId,
+      authorizationDetails: thirdPartyGrantFamilies.authorizationDetails,
       issuedAt: thirdPartyRefreshTokens.issuedAt,
       /**
        * Seconds until a rotated token may rotate again: a family that already rotated waits 30

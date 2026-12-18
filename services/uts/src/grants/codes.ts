@@ -57,7 +57,11 @@ import {
   selectTokenScopes,
 } from './refresh-queries';
 import type { ExchangeCodeInput, ExchangeResult, IssueCodeInput, IssueCodeResult } from './store';
-import { createThirdPartyFamily, createThirdPartyRefresh } from './third-party-family';
+import {
+  createThirdPartyFamily,
+  createThirdPartyRefresh,
+  storedAuthorizationDetails,
+} from './third-party-family';
 
 /**
  * Whether the subject still stands unrevoked as of `issued`: `subjectNotRevoked` is a WHERE-clause
@@ -147,6 +151,8 @@ export async function issueCode(
   }
   const delegatedServiceAccountId =
     client.kind === 'third_party' ? (input.serviceAccountId ?? null) : null;
+  const authorizationDetails =
+    client.kind === 'third_party' ? (input.authorizationDetails ?? null) : null;
   const oidc = scopes.some(isOidcScope);
   // An ID Token names the signed-in person; a Service Account delegation has none to name.
   if (oidc && delegatedServiceAccountId !== null) return { outcome: 'invalid_scope' };
@@ -245,13 +251,14 @@ export async function issueCode(
     code_hash, client_id, client_kind, account_id, browser_session_id, redirect_uri, resources, scopes,
     org_id, code_challenge, dpop_jkt, auth_time, amr, expires_at, consent_id,
     selected_sso_connection, selected_sso_organization, selected_sso_activation, service_account_id,
-    nonce
+    nonce, authorization_details
   ) VALUES (${input.codeHash}, ${client.clientId}, ${clientKind}, ${accountId}, ${browserSessionId},
     ${redirectUri}, ${sql.param(audiences)}::uts.audience[], ${sql.param(scopes)}::text[], ${orgId},
     ${input.codeChallenge}, ${client.kind === 'first_party' ? client.dpopJkt : null}, ${input.authTime},
     ${sql.param(input.amr)}::uts.auth_method[], now() + interval '60 seconds', ${consentId},
     ${proof?.connection ?? null}, ${proof?.organization ?? null}, ${proof?.activation ?? null},
-    ${delegatedServiceAccountId}, ${oidc ? (input.nonce ?? null) : null})`);
+    ${delegatedServiceAccountId}, ${oidc ? (input.nonce ?? null) : null},
+    ${authorizationDetails === null ? null : JSON.stringify(authorizationDetails)}::jsonb)`);
   await writeAuditEvent(tx, {
     environment: input.environment,
     type: 'ai.kilo.uts.authorization_code.issued',
@@ -508,6 +515,7 @@ export async function exchangeCode(
     }
     oidc = { nonce: code.nonce ?? null, email };
   }
+  const details = storedAuthorizationDetails(code.authorizationDetails);
 
   let deadline: string | null;
   /** The SSO organization the interactive sign-in proved; null for any other grant. */
@@ -609,6 +617,7 @@ export async function exchangeCode(
       selectedSsoConnection: hasSelectedSso ? code.selectedSsoConnection : null,
       selectedSsoOrganization: hasSelectedSso ? code.selectedSsoOrganization : null,
       ssoOrganizationId,
+      ...details,
     });
     deadline = activeConsent.refreshToken
       ? await createThirdPartyRefresh(tx, grantId, refreshTokenHash)
@@ -650,5 +659,6 @@ export async function exchangeCode(
     tokenIds,
     scopes: chosen.scopes,
     ...(oidc === null ? {} : { oidc }),
+    ...details,
   };
 }

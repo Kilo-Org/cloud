@@ -306,6 +306,11 @@ describe('POST /par', () => {
     ['an unknown client', { client_id: 'not-a-client' }, 'invalid_client'],
     ['a request_uri', { request_uri: `${UTS_PAR_REQUEST_URI_PREFIX}x` }, 'invalid_request'],
     ['a request object', { request: 'eyJ.e30.' }, 'request_not_supported'],
+    [
+      'authorization details from a first-party client',
+      { authorization_details: '[]' },
+      'invalid_authorization_details',
+    ],
   ])('refuses %s as JSON, never redirecting', async (_name, extra, error) => {
     const grants = ledgerGrants();
     const response = await call(

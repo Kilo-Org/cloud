@@ -1,5 +1,6 @@
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  type UtsAuthorizationDetails,
   type UtsDecisionBinding,
   type UtsEnvironment,
   type UtsOrgRole,
@@ -76,6 +77,8 @@ export type IssueCodeInput = {
    * otherwise (the native sign-in never requests an OIDC scope).
    */
   nonce?: string | null;
+  /** The RFC 9396 `authorization_details` the user approved, stored only for a third-party code. */
+  authorizationDetails?: UtsAuthorizationDetails | null;
 };
 
 /**
@@ -169,6 +172,11 @@ export type Minted = {
    * 3.1.3.3): the code's `nonce`, and the primary email when the scope grants `email`.
    */
   oidc?: { nonce: string | null; email: { address: string; verified: boolean } | null };
+  /**
+   * The RFC 9396 `authorization_details` of a third-party grant authorized with them: the token
+   * response returns them and every token carries them as its `authorization_details` claim.
+   */
+  authorizationDetails?: UtsAuthorizationDetails;
 };
 
 type SelectionFailure = 'invalid_grant' | 'invalid_scope' | 'invalid_target';

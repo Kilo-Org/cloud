@@ -19,6 +19,16 @@ describe('invalidatesWebAccountCopy', () => {
         },
       },
       { kind: 'credential-reset', body: { actor, primary_email: 'user@example.test' } },
+      {
+        kind: 'workos-relink',
+        body: {
+          actor,
+          provider_subject: 'user_01relink',
+          verified_email: 'user@example.test',
+          workos_connection_id: 'conn_01relink',
+          delete_passkeys: false,
+        },
+      },
     ];
     for (const event of events) expect(invalidatesWebAccountCopy(event)).toBe(true);
   });

@@ -25,6 +25,7 @@ import {
   retiredNextAuthSessionCookies,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { expiredDbscCookies } from '@kilocode/web-shared/lib/uts-bff/dbsc';
 import {
   browserReservation,
   browserReservationIsLive,
@@ -121,13 +122,14 @@ export async function POST(request: Request): Promise<Response> {
 
   const secure = setup.appOrigin.startsWith('https://');
   let expiryCookies: readonly string[] = [];
-  // Every `ended` answer confirms this browser signed out, including the one-step legacy sign-out
-  // a `prepare` completes; a `prepared` receipt and every refusal or retry keep the cache.
+  // Every `ended` answer confirms this browser signed out (including one-step legacy sign-out from
+  // `prepare`), expiring any DBSC bound cookie and clearing the HTTP cache; a `prepared` receipt
+  // and every refusal or retry keep the cache.
   const ended = (setCookies: readonly string[] = expiryCookies) => {
     const response = browserSessionResponse({
       status: 200,
       json: { status: 'ended' },
-      setCookies,
+      setCookies: [...setCookies, ...expiredDbscCookies(cookieHeader)],
     });
     response.headers.set('Clear-Site-Data', SIGN_OUT_CLEAR_SITE_DATA);
     return response;

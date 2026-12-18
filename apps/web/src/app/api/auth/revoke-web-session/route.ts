@@ -13,6 +13,7 @@ import {
   retiredNextAuthSessionCookies,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { expiredDbscCookies } from '@kilocode/web-shared/lib/uts-bff/dbsc';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
   endInitialBrowserSession,
@@ -70,10 +71,14 @@ async function readExpectedUserId(
  * caller needs no second, unbound NextAuth sign-out request: between the two requests another tab
  * could sign in, and the second request would then discard that newer session's cookie. The
  * `x-kilo-session-cleared` header tells a current caller no second NextAuth sign-out is needed.
+ * The DBSC bound cookie the request presented expires with them.
  */
 function revokedBrowserSessionResponse(cookieHeader: string | null): NextResponse {
   const response = NextResponse.json(successResult({ revoked: true }));
-  for (const setCookie of retiredNextAuthSessionCookies(cookieHeader)) {
+  for (const setCookie of [
+    ...retiredNextAuthSessionCookies(cookieHeader),
+    ...expiredDbscCookies(cookieHeader),
+  ]) {
     response.headers.append('set-cookie', setCookie);
   }
   response.headers.set('x-kilo-session-cleared', '1');

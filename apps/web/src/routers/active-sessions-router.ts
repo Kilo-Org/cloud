@@ -785,6 +785,26 @@ async function listScopedRoster(
   return parsed.data;
 }
 
+/**
+ * Runs the membership lookup and the matching SSO policy check concurrently.
+ * Both are independent read-only queries; settling with `allSettled` preserves
+ * membership-first error precedence so a non-member never observes another
+ * organization's SSO policy, and neither synchronous throws nor dual
+ * rejections can surface as an unhandled rejection.
+ */
+async function assertMemberOrganizationAccessAndSso(
+  user: { id: string },
+  organizationId: string,
+  checkSso: () => Promise<void>
+): Promise<void> {
+  const [membership, sso] = await Promise.allSettled([
+    (async () => ensureMemberOrganizationAccess(user, organizationId))(),
+    (async () => checkSso())(),
+  ]);
+  if (membership.status === 'rejected') throw membership.reason;
+  if (sso.status === 'rejected') throw sso.reason;
+}
+
 export const activeSessionsRouter = createTRPCRouter({
   /**
    * Mint a web ticket. This is the path forward: minting is not idempotent,
@@ -855,17 +875,20 @@ export const activeSessionsRouter = createTRPCRouter({
             throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
           }
           assertSignedOrganizationTarget(ctx, organizationId);
-          await ensureMemberOrganizationAccess(ctx.user, organizationId);
           if (signedOrganizationId === undefined) {
             // A personal token carries no SSO context: it never reads an
             // organization roster that requires SSO, or whose policy cannot
             // be resolved.
-            const sso = await resolveEffectiveOrganizationSsoPolicy(organizationId);
-            if (sso.status === 'required' || sso.status === 'misconfigured') {
-              throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-            }
+            await assertMemberOrganizationAccessAndSso(ctx.user, organizationId, async () => {
+              const sso = await resolveEffectiveOrganizationSsoPolicy(organizationId);
+              if (sso.status === 'required' || sso.status === 'misconfigured') {
+                throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+              }
+            });
           } else {
-            await assertOrganizationSso(ctx, organizationId);
+            await assertMemberOrganizationAccessAndSso(ctx.user, organizationId, () =>
+              assertOrganizationSso(ctx, organizationId)
+            );
           }
         }
         return listActiveSessions({
@@ -882,8 +905,9 @@ export const activeSessionsRouter = createTRPCRouter({
         const rosterOrganizationId = organizationId ?? null;
         if (rosterOrganizationId !== null) {
           assertSignedOrganizationTarget(ctx, rosterOrganizationId);
-          await ensureMemberOrganizationAccess(ctx.user, rosterOrganizationId);
-          await assertOrganizationSso(ctx, rosterOrganizationId);
+          await assertMemberOrganizationAccessAndSso(ctx.user, rosterOrganizationId, () =>
+            assertOrganizationSso(ctx, rosterOrganizationId)
+          );
         }
         const { sessions } = await listScopedRoster(
           ctx,
@@ -941,8 +965,10 @@ export const activeSessionsRouter = createTRPCRouter({
       // organization-bound credential before any data read.
       assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId !== null) {
-        await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
-        await assertOrganizationSso(ctx, input.organizationId);
+        const organizationId = input.organizationId;
+        await assertMemberOrganizationAccessAndSso(ctx.user, organizationId, () =>
+          assertOrganizationSso(ctx, organizationId)
+        );
       }
       return buildHomeWidgetResponseForUser({
         userId: ctx.user.id,
@@ -1113,10 +1139,12 @@ export const activeSessionsRouter = createTRPCRouter({
   scopedRoster: baseProcedure
     .input(z.object({ organizationId: z.string().uuid().nullable() }))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId !== null) {
-        assertSignedOrganizationTarget(ctx, input.organizationId);
-        await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
-        await assertOrganizationSso(ctx, input.organizationId);
+      const organizationId = input.organizationId;
+      if (organizationId !== null) {
+        assertSignedOrganizationTarget(ctx, organizationId);
+        await assertMemberOrganizationAccessAndSso(ctx.user, organizationId, () =>
+          assertOrganizationSso(ctx, organizationId)
+        );
       }
       const budgetSignal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
       return listScopedRoster(ctx, input.organizationId, budgetSignal);
@@ -1139,10 +1167,12 @@ export const activeSessionsRouter = createTRPCRouter({
           message: 'Scoped roster is unavailable',
         });
       }
-      if (input.organizationId !== null) {
-        assertSignedOrganizationTarget(ctx, input.organizationId);
-        await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
-        await assertOrganizationSso(ctx, input.organizationId);
+      const organizationId = input.organizationId;
+      if (organizationId !== null) {
+        assertSignedOrganizationTarget(ctx, organizationId);
+        await assertMemberOrganizationAccessAndSso(ctx.user, organizationId, () =>
+          assertOrganizationSso(ctx, organizationId)
+        );
       }
       const signal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
       const { token } = await mintSessionIngestBrowserToken(

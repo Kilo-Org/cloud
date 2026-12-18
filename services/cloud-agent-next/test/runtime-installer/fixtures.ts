@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import { packageRuntimeRelease, writeTarEntries } from '../../scripts/publish-runtime.js';
 import {
@@ -37,6 +39,11 @@ fs.writeFileSync('/workspace/app/observed.json', JSON.stringify({ id: ${JSON.str
 console.log('wrapper:${controlId}');
 `;
   const controlEntries = [
+    {
+      path: 'opt/kilo-cloud/kilo-git-credential',
+      mode: 0o755,
+      bytes: await readFile(path.resolve(import.meta.dirname, '../../scripts/kilo-git-credential')),
+    },
     {
       path: 'usr/local/bin/kilocode-control-plane-wrapper.js',
       mode: 0o644,

@@ -1,4 +1,11 @@
+import {
+  clearWorkloadGitAliases,
+  installWorkloadGitAliases,
+  workloadGitEnvironment,
+} from './workload-git.js';
+import type { WorkloadIdentity } from './workload-identity.js';
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { rejects } from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import os from 'node:os';
@@ -39,6 +46,7 @@ type Harness = {
 
 function harness(
   options: {
+    workload?: WorkloadIdentity;
     initialCreditBytes?: number;
     perProcessRingBytes?: number;
     aggregateRingBytes?: number;
@@ -48,7 +56,7 @@ function harness(
   const exits: Array<{ processId: string; exit: SandboxProcessExit }> = [];
   const exec = new SandboxExec({
     workspaceRoot: workspace,
-    workload: {
+    workload: options.workload ?? {
       uid: process.getuid?.() ?? 0,
       gid: process.getgid?.() ?? 0,
       user: 'test-workload',
@@ -135,6 +143,62 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
 }
 
 describe('workload environment', () => {
+  it('runs Git with the pinned helper and only the alias for the requested host', async () => {
+    const workload = {
+      uid: process.getuid?.() ?? 0,
+      gid: process.getgid?.() ?? 0,
+      user: 'workload',
+      home: path.join(root, 'home'),
+    };
+    const test = harness({ workload });
+    const alias = `kcp1.${Buffer.from('sandbox-1').toString('base64url')}.github.${'a'.repeat(64)}`;
+    const entry = { url: 'https://github.com/o/r.git', platform: 'github' as const, token: alias };
+    try {
+      await installWorkloadGitAliases(workload, [entry]);
+      const originalHome = workloadGitEnvironment(workload).SESSION_HOME;
+      const renewed = alias.replace(/a{64}$/, 'b'.repeat(64));
+      await installWorkloadGitAliases(workload, [
+        { ...entry, token: renewed },
+        {
+          url: 'https://gitlab.com/o/r.git',
+          platform: 'gitlab',
+          token: alias.replace('.github.', '.gitlab.'),
+        },
+      ]);
+      // The checkout contains the same helper that the image installs at the pinned path.
+      const helper = path.resolve(import.meta.dir, '../../../scripts/kilo-git-credential');
+      const command = [
+        'test "$GIT_CONFIG_VALUE_1" = /opt/kilo-cloud/kilo-git-credential',
+        'git config --global user.name fixture',
+        'git init -q',
+        'git config --local credential.helper "!f() { echo username=stale; echo password=stale; }; f"',
+        'export GIT_CONFIG_VALUE_1="$1"',
+        'printf "protocol=https\\nhost=github.com\\n\\n" | git credential fill',
+      ].join(' && ');
+      expect(
+        start(test, ['/bin/sh', '-c', command, 'sh', helper], {
+          env: { GIT_CONFIG_VALUE_0: 'wrong', SESSION_HOME: '/wrong' },
+        })
+      ).toMatchObject({ ok: true });
+      await waitFor(() => test.exits.length === 1);
+      expect(test.exits[0]?.exit.exitCode).toBe(0);
+      expect(test.text()).toContain('password=' + renewed);
+      expect(test.text()).not.toContain('.gitlab.');
+      const home = workloadGitEnvironment(workload).SESSION_HOME;
+      expect(home).toBe(originalHome);
+      expect(home).not.toBe(workload.home);
+      await rejects(
+        installWorkloadGitAliases(workload, [{ ...entry, token: 'not-an-alias' }]),
+        /Invalid workload Git alias/
+      );
+      expect(workloadGitEnvironment(workload)).toEqual({});
+      expect(fsSync.existsSync(home)).toBe(false);
+    } finally {
+      await test.exec.abortAll();
+      await clearWorkloadGitAliases(workload);
+    }
+  });
+
   it('strips platform, git credential and git config names', () => {
     const env = workloadEnvironment(
       {

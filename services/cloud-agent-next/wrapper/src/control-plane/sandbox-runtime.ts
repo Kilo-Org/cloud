@@ -9,6 +9,7 @@ import { SandboxPrepareError, type PreparationManager } from './prepare.js';
 import { SandboxExec } from './sandbox-exec.js';
 import { SandboxFiles, pinWorkspaceDirectory } from './sandbox-files.js';
 import { SandboxTerminals, type SandboxTerminalResult } from './sandbox-terminals.js';
+import { clearWorkloadGitAliases } from './workload-git.js';
 import { separatesFromWrapper, type WorkloadIdentity } from './workload-identity.js';
 
 export type SandboxRuntime = {
@@ -483,6 +484,11 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
       files?.abortAll();
       files = null;
       directory = null;
+      if (options.workload) {
+        await clearWorkloadGitAliases(options.workload).catch(() =>
+          options.log?.('workload Git alias cleanup failed')
+        );
+      }
     },
   };
 }

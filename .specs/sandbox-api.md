@@ -160,7 +160,9 @@ environment or profile pass through as given.
    Sandbox DO MUST refuse to send a preparation whose repository credential is
    not an alias it issued. The platform's egress MUST exchange an alias for a
    contained capability at admission time, on every provider through the same
-   admission.
+   admission. Setup and workload Git commands MUST use only repository aliases
+   with the trusted credential helper. The wrapper MUST keep its private home
+   inaccessible to these commands. The alias record MUST stay outside the checkout.
 3. The grant MUST be bound to the sandbox, its current allocation, the
    workspace owner, the exact owning organization, and the machine that
    presents the alias. Admission MUST refuse an alias from another sandbox,
@@ -392,6 +394,10 @@ allocation:
    credentials yet.
 
 ## Changelog
+
+### 2026-12-17 -- Git in workload commands
+
+- Setup and exec can read a separate alias record with the image's Git helper.
 
 ### 2026-12-17 -- Environment builders use aliases
 

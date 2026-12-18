@@ -318,7 +318,12 @@ async function install() {
   const namespace = path.join(C.root, 'releases', releaseId);
   realDirectory(namespace);
   const staging = fs.mkdtempSync(path.join(namespace, '.staging-'));
-  fs.writeFileSync(path.join(staging, 'descriptor.json'), JSON.stringify(C.descriptor), { flag: 'wx' });
+  fs.writeFileSync(path.join(staging, 'descriptor.json'), JSON.stringify(C.descriptor), { flag: 'wx', mode: 0o600 });
+  // Publish only the credential helper to the workload. Keep the extracted
+  // control and CLI trees private, and switch the helper with the active release.
+  const helper = path.basename(C.credentialHelper);
+  fs.copyFileSync(safePath(control, C.credentialHelper.slice(1)), path.join(staging, helper));
+  fs.chmodSync(staging, 0o711);
   fs.symlinkSync(cli, path.join(staging, 'cli'));
   fs.symlinkSync(control, path.join(staging, 'control'));
   const release = path.join(namespace, randomUUID());
@@ -328,13 +333,11 @@ async function install() {
   atomicLink(release, path.join(C.root, 'active'));
   for (const alias of C.aliases) {
     realDirectory(path.dirname(alias));
-    const helper =
-      alias === C.credentialHelperLink
-        ? C.credentialHelper
-        : alias === C.gitSignHelperLink
-          ? C.gitSignHelper
-          : alias;
-    atomicLink(path.join(C.root, 'active', 'control', helper.slice(1)), alias);
+    const target = alias === C.gitSignHelperLink ? C.gitSignHelper : alias;
+    const relative = alias === C.credentialHelper || alias === C.credentialHelperLink
+      ? helper
+      : path.join('control', target.slice(1));
+    atomicLink(path.join(C.root, 'active', relative), alias);
   }
   collect(previous ? [release, previous] : [release]);
   process.stdout.write(safePath(cli, C.descriptor.cliExecutable));

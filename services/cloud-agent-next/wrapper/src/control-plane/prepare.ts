@@ -1,3 +1,8 @@
+import {
+  clearWorkloadGitAliases,
+  installWorkloadGitAliases,
+  workloadGitEnvironment,
+} from './workload-git.js';
 import { spawn } from 'node:child_process';
 import type { HistoryPageRequest } from './history-requests.js';
 import { createWorkspaceHistoryPreloader } from './workspace-history.js';
@@ -2364,6 +2369,20 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         } catch {
           throw sandboxIsolationError();
         }
+        await installWorkloadGitAliases(
+          workload,
+          hostCredentialEntries(
+            routeSpec.git
+              ? {
+                  url: routeSpec.git.url,
+                  token: credentials?.git?.token,
+                  platform: credentials?.git?.platform ?? routeSpec.git.platform,
+                }
+              : undefined,
+            additionalHostCredentials(credentials?.gitCredentials)
+          )
+        );
+        Object.assign(setupEnv, workloadGitEnvironment(workload));
         if (input.retainedAllocationId !== undefined && (await readStamp(input.directory))) {
           // A lost prepare reply can leave a valid stamp on the verified root.
           // Use the strict restore path for that stamp. An unstamped root still
@@ -2433,6 +2452,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         commandFailures: result.commandFailures.length,
       };
     } catch (error) {
+      await clearWorkloadGitAliases(workload).catch(() => log('workload Git alias cleanup failed'));
       signal.throwIfAborted();
       const subtype = error instanceof WrapperBootstrapError ? error.subtype : undefined;
       log(

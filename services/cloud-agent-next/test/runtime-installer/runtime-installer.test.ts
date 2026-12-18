@@ -293,6 +293,40 @@ async function fails(
   await assert.rejects(fs.access(path.join(root, 'workspace/starts-B')));
 }
 
+void test('the workload can run the installed Git helper but cannot read control files', async () => {
+  const root = await setup();
+  await succeeds(root, await fixtureRuntime());
+  const check = spawnSync(
+    'docker',
+    [
+      'run',
+      '--rm',
+      '--platform',
+      'linux/amd64',
+      '--network',
+      'none',
+      '--mount',
+      `type=bind,src=${path.join(root, 'platform')},dst=/fixture,readonly`,
+      '--entrypoint',
+      '/bin/sh',
+      image,
+      '-ec',
+      // Docker Desktop bind mounts can grant the host owner's access to any container UID.
+      'cp -a --no-preserve=ownership /fixture /opt/kilo-cloud && exec setpriv --reuid=10001 --regid=10001 --clear-groups sh -ec "$1"',
+      'sh',
+      [
+        'cd /opt/kilo-cloud',
+        'test ! -w kilo-git-credential',
+        'test ! -r active/descriptor.json',
+        'test ! -r active/control/usr/local/bin/kilocode-control-plane-wrapper.js',
+        './kilo-git-credential store',
+      ].join(' && '),
+    ],
+    { encoding: 'utf8' }
+  );
+  assert.equal(check.status, 0, check.stderr);
+});
+
 void test('optional proxy and CA settings preserve absence and configured values', async () => {
   const runtime = await fixtureRuntime();
   const settings = {

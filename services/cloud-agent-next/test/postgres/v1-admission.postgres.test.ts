@@ -243,13 +243,15 @@ async function clearRows() {
 }
 
 beforeAll(async () => {
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     );
     if (url.hostname !== 'api.github.com' && url.hostname !== 'gitlab.com') {
       throw new Error(`Unexpected outbound request ${url.toString()}`);
     }
+    if (url.hostname === 'api.github.com' && !new Headers(init?.headers).get('user-agent'))
+      return new Response('User-Agent required', { status: 403 });
     branchLookupUrls.push(url.toString());
     return defaultBranchAnswer.status === 200
       ? Response.json({ default_branch: defaultBranchAnswer.branch ?? 'main' })

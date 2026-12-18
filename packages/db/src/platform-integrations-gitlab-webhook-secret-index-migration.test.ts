@@ -94,10 +94,9 @@ describe('platform_integrations gitlab webhook secret index', () => {
     const journal = readJournal();
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry?.idx).toBe(512);
-    const latest = journal.entries.at(-1);
-    expect(latest?.tag).toBe(MIGRATION_TAG);
-    for (const prior of journal.entries.slice(0, -1)) {
-      expect(latest?.when).toBeGreaterThan(prior.when);
+    if (!entry) throw new Error('missing journal entry');
+    for (const prior of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+      expect(entry.when).toBeGreaterThan(prior.when);
     }
 
     const previousSnapshot = JSON.parse(

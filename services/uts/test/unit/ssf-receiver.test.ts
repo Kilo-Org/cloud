@@ -1,0 +1,525 @@
+import { exportJWK, generateKeyPair, type JWTPayload, SignJWT } from 'jose';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { IdentityStoreError } from '../../src/db/client';
+import {
+  clearOidcJwksCache,
+  fetchIssuerJwks,
+  type JwksDocument,
+} from '../../src/oidc-exchange/ssrf-jwks';
+import type { FeedEntry } from '../../src/revocation/entries';
+import { type SsfTransmitter, ssfTransmitters } from '../../src/ssf/config';
+import {
+  handleSsfEvents,
+  ssfConfiguration,
+  type SsfDeps,
+  type SubjectLookup,
+} from '../../src/ssf/receiver';
+import {
+  CAEP_ASSURANCE_LEVEL_CHANGE,
+  CAEP_CREDENTIAL_CHANGE,
+  CAEP_DEVICE_COMPLIANCE_CHANGE,
+  CAEP_SESSION_REVOKED,
+  SSF_VERIFICATION,
+} from '../../src/ssf/set';
+import type { OperationInput, OperationRow } from '../../src/subjects/store';
+
+const ISSUER = 'https://idp.example.com';
+const AUDIENCE = 'https://uts.example.com';
+const NOW = 1_800_000_000;
+
+let signingKey: CryptoKey;
+let strangerKey: CryptoKey;
+let jwks: JwksDocument;
+
+beforeAll(async () => {
+  const pair = await generateKeyPair('ES256', { extractable: true });
+  signingKey = pair.privateKey;
+  strangerKey = (await generateKeyPair('ES256')).privateKey;
+  const jwk = await exportJWK(pair.publicKey);
+  jwks = { keys: [{ kty: 'EC', crv: jwk.crv, x: jwk.x, y: jwk.y, kid: 'k1', alg: 'ES256' }] };
+});
+
+async function signSet(
+  claims: JWTPayload = {},
+  header: { typ?: string; key?: CryptoKey } = {}
+): Promise<string> {
+  return new SignJWT({
+    iss: ISSUER,
+    aud: AUDIENCE,
+    iat: NOW - 10,
+    jti: 'set-1',
+    sub_id: { format: 'iss_sub', iss: ISSUER, sub: 'google-sub-1' },
+    events: { [CAEP_SESSION_REVOKED]: { event_timestamp: NOW - 20 } },
+    ...claims,
+  })
+    .setProtectedHeader({ alg: 'ES256', kid: 'k1', typ: header.typ ?? 'secevent+jwt' })
+    .sign(header.key ?? signingKey);
+}
+
+function post(
+  body: string,
+  contentType = 'application/secevent+jwt',
+  address = '198.51.100.7'
+): Request {
+  return new Request(`${AUDIENCE}/ssf/events`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': contentType,
+      Accept: 'application/json',
+      'CF-Connecting-IP': address,
+    },
+    body,
+  });
+}
+
+function storeError(failure: 'retryable' | 'permanent') {
+  return new IdentityStoreError(failure, {
+    sqlState: failure === 'retryable' ? '40001' : '22023',
+    constraint: undefined,
+    table: undefined,
+    systemCode: undefined,
+  });
+}
+
+function harness(
+  options: {
+    accounts?: string[];
+    publish?: 'published' | 'unpublished';
+    noStore?: true;
+    transmitter?: SsfTransmitter;
+    storeFailure?: 'retryable' | 'permanent';
+  } = {}
+) {
+  const lookups: SubjectLookup[] = [];
+  const asked: SsfTransmitter[] = [];
+  const applied: OperationInput[] = [];
+  const published: FeedEntry[][] = [];
+  const jwksRefreshes: boolean[] = [];
+  const deps: SsfDeps = {
+    environment: 'development',
+    audience: AUDIENCE,
+    transmitters: [options.transmitter ?? { issuer: ISSUER, provider: 'google' }],
+    jwks: async (_issuer, forceRefresh) => {
+      jwksRefreshes.push(forceRefresh);
+      return jwks;
+    },
+    store: options.noStore
+      ? null
+      : {
+          accounts: async (transmitter, lookup) => {
+            asked.push(transmitter);
+            lookups.push(lookup);
+            return options.accounts ?? ['acct-1'];
+          },
+          applyOperations: async inputs => {
+            if (options.storeFailure !== undefined) throw storeError(options.storeFailure);
+            applied.push(...inputs);
+            return inputs.map((input): OperationRow => ({
+              outcome: 'applied',
+              feedEntries: [
+                {
+                  kind: 'session',
+                  id: `${input.operation}:${input.subject}`,
+                  revokedBefore: null,
+                  revokedAt: NOW * 1000,
+                  expiresAt: NOW * 1000 + 60_000,
+                },
+              ],
+            }));
+          },
+          publish: async entries => {
+            published.push([...entries]);
+            return options.publish ?? 'published';
+          },
+        },
+    refusals: new Map(),
+    nowSeconds: () => NOW,
+  };
+  return { deps, lookups, asked, applied, published, jwksRefreshes };
+}
+
+async function errorOf(response: Response) {
+  expect(response.status).toBe(400);
+  return response.json();
+}
+
+describe('SSF push receiver: CAEP events end sessions through the subject operations', () => {
+  it('answers 202 and ends browser and device sessions for session-revoked', async () => {
+    const h = harness();
+    const response = await handleSsfEvents(post(await signSet()), h.deps);
+
+    expect(response.status).toBe(202);
+    expect(await response.text()).toBe('');
+    expect(h.lookups).toEqual([{ kind: 'provider_subject', value: 'google-sub-1' }]);
+    expect(h.applied.map(input => [input.operation, input.subject])).toEqual([
+      ['end-browser-sessions', 'acct-1'],
+      ['end-device-sessions', 'acct-1'],
+    ]);
+    for (const input of h.applied) {
+      expect(input).toMatchObject({ workload: 'ssf', reason: 'ssf_signal', sourceVersion: 0 });
+      expect(input.operationId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      );
+    }
+    expect(h.published.flat().map(entry => entry.id)).toEqual([
+      'end-browser-sessions:acct-1',
+      'end-device-sessions:acct-1',
+    ]);
+  });
+
+  it('replays a retransmitted SET under the same operation ids, and a new jti under new ones', async () => {
+    const h = harness();
+    const token = await signSet();
+    await handleSsfEvents(post(token), h.deps);
+    await handleSsfEvents(post(token), h.deps);
+    await handleSsfEvents(post(await signSet({ jti: 'set-2' })), h.deps);
+
+    const ids = h.applied.map(input => input.operationId);
+    expect(ids.slice(2, 4)).toEqual(ids.slice(0, 2));
+    expect(new Set(ids).size).toBe(4);
+  });
+
+  it('maps email, opaque and complex subjects, and ignores a foreign iss_sub namespace', async () => {
+    const h = harness();
+    const email = await signSet({ sub_id: { format: 'email', email: 'User@Example.COM' } });
+    const opaque = await signSet({ sub_id: { format: 'opaque', id: 'opaque-1' } });
+    const complex = await signSet({
+      sub_id: { format: 'complex', user: { format: 'iss_sub', iss: `${ISSUER}/`, sub: 's-2' } },
+    });
+    for (const token of [email, opaque, complex]) {
+      expect((await handleSsfEvents(post(token), h.deps)).status).toBe(202);
+    }
+    expect(h.lookups).toEqual([
+      { kind: 'email', value: 'user@example.com' },
+      { kind: 'provider_subject', value: 'opaque-1' },
+      { kind: 'provider_subject', value: 's-2' },
+    ]);
+
+    expect(h.asked.every(t => t.provider === 'google' && t.workosConnectionId === undefined)).toBe(
+      true
+    );
+
+    const foreign = harness();
+    const token = await signSet({
+      sub_id: { format: 'iss_sub', iss: 'https://other.example.com', sub: 'google-sub-1' },
+    });
+    expect((await handleSsfEvents(post(token), foreign.deps)).status).toBe(202);
+    expect(foreign.lookups).toEqual([]);
+    expect(foreign.applied).toEqual([]);
+  });
+
+  it('asks the store for the workos transmitter of its own connection only', async () => {
+    const transmitter: SsfTransmitter = {
+      issuer: ISSUER,
+      provider: 'workos',
+      workosConnectionId: 'conn_org_a',
+    };
+    const h = harness({ transmitter });
+    const token = await signSet({ sub_id: { format: 'email', email: 'member@org-a.example' } });
+    expect((await handleSsfEvents(post(token), h.deps)).status).toBe(202);
+    expect(h.asked).toEqual([transmitter]);
+    expect(h.lookups).toEqual([{ kind: 'email', value: 'member@org-a.example' }]);
+  });
+
+  it('acts on credential, assurance and compliance changes only when they lower trust', async () => {
+    const cases: [string, Record<string, unknown>, boolean][] = [
+      [CAEP_CREDENTIAL_CHANGE, { credential_type: 'password', change_type: 'update' }, true],
+      [CAEP_CREDENTIAL_CHANGE, { credential_type: 'fido2-roaming', change_type: 'revoke' }, true],
+      [CAEP_CREDENTIAL_CHANGE, { credential_type: 'password', change_type: 'create' }, false],
+      [
+        CAEP_ASSURANCE_LEVEL_CHANGE,
+        { namespace: 'NIST-AAL', current_level: 'nist-aal1', change_direction: 'decrease' },
+        true,
+      ],
+      [
+        CAEP_ASSURANCE_LEVEL_CHANGE,
+        { namespace: 'NIST-AAL', current_level: 'nist-aal2', change_direction: 'increase' },
+        false,
+      ],
+      [
+        CAEP_DEVICE_COMPLIANCE_CHANGE,
+        { previous_status: 'compliant', current_status: 'not-compliant' },
+        true,
+      ],
+      [
+        CAEP_DEVICE_COMPLIANCE_CHANGE,
+        { previous_status: 'not-compliant', current_status: 'compliant' },
+        false,
+      ],
+    ];
+    for (const [type, payload, ends] of cases) {
+      const h = harness();
+      const response = await handleSsfEvents(
+        post(await signSet({ events: { [type]: payload } })),
+        h.deps
+      );
+      expect(response.status, `${type} ${JSON.stringify(payload)}`).toBe(202);
+      expect(h.applied.length, `${type} ${JSON.stringify(payload)}`).toBe(ends ? 2 : 0);
+    }
+  });
+
+  it('answers 400 for a CAEP event whose payload breaks its schema', async () => {
+    const h = harness();
+    const token = await signSet({
+      events: { [CAEP_CREDENTIAL_CHANGE]: { credential_type: 'password', change_type: 'rotate' } },
+    });
+    expect(await errorOf(await handleSsfEvents(post(token), h.deps))).toMatchObject({
+      err: 'invalid_request',
+    });
+    expect(h.applied).toEqual([]);
+  });
+
+  it('accepts the SSF verification event without touching the identity store', async () => {
+    const h = harness({ noStore: true });
+    const token = await signSet({
+      sub_id: { format: 'opaque', id: 'stream-1' },
+      events: { [SSF_VERIFICATION]: { state: 'VGhpcyBpcyBhbiBleGFtcGxl' } },
+    });
+    expect((await handleSsfEvents(post(token), h.deps)).status).toBe(202);
+  });
+
+  it('accepts and ignores an event type it does not act on', async () => {
+    const h = harness();
+    const token = await signSet({
+      events: { 'https://schemas.openid.net/secevent/caep/event-type/token-claims-change': {} },
+    });
+    expect((await handleSsfEvents(post(token), h.deps)).status).toBe(202);
+    expect(h.applied).toEqual([]);
+  });
+
+  it('answers 503 when the feed does not take the entries, or the store is unbound', async () => {
+    const unpublished = harness({ publish: 'unpublished' });
+    const first = await handleSsfEvents(post(await signSet()), unpublished.deps);
+    expect(first.status).toBe(503);
+    expect(first.headers.get('Retry-After')).toBe('2');
+
+    const unbound = harness({ noStore: true });
+    expect((await handleSsfEvents(post(await signSet()), unbound.deps)).status).toBe(503);
+  });
+
+  it('answers 503 for a retryable store failure and 500 for a permanent one', async () => {
+    const retryable = await handleSsfEvents(
+      post(await signSet()),
+      harness({ storeFailure: 'retryable' }).deps
+    );
+    expect(retryable.status).toBe(503);
+    expect(retryable.headers.get('Retry-After')).toBe('2');
+
+    const permanent = await handleSsfEvents(
+      post(await signSet()),
+      harness({ storeFailure: 'permanent' }).deps
+    );
+    expect(permanent.status).toBe(500);
+    expect(permanent.headers.get('Retry-After')).toBeNull();
+    expect(await permanent.json()).toMatchObject({ err: 'internal_error' });
+  });
+});
+
+describe('SSF push receiver: RFC 8935 errors for invalid SETs', () => {
+  it('refuses an untrusted issuer before any key fetch', async () => {
+    const h = harness();
+    const token = await signSet({ iss: 'https://attacker.example.com' });
+    expect(await errorOf(await handleSsfEvents(post(token), h.deps))).toEqual({
+      err: 'invalid_issuer',
+      description: 'the SET issuer is not a trusted transmitter',
+    });
+    expect(h.jwksRefreshes).toEqual([]);
+  });
+
+  it('refuses a SET signed by another key after one key-set refresh', async () => {
+    const h = harness();
+    const token = await signSet({}, { key: strangerKey });
+    expect(await errorOf(await handleSsfEvents(post(token), h.deps))).toMatchObject({
+      err: 'invalid_key',
+    });
+    expect(h.jwksRefreshes).toEqual([false, true]);
+    expect(h.applied).toEqual([]);
+  });
+
+  it('refuses another audience', async () => {
+    const h = harness();
+    const token = await signSet({ aud: 'https://elsewhere.example.com' });
+    expect(await errorOf(await handleSsfEvents(post(token), h.deps))).toMatchObject({
+      err: 'invalid_audience',
+    });
+  });
+
+  it('refuses a JWT that is not typed as a SET', async () => {
+    const h = harness();
+    const token = await signSet({}, { typ: 'JWT' });
+    expect(await errorOf(await handleSsfEvents(post(token), h.deps))).toMatchObject({
+      err: 'invalid_request',
+    });
+    expect(h.applied).toEqual([]);
+  });
+
+  it('admits the application/secevent+jwt typ spelling', async () => {
+    const h = harness();
+    const token = await signSet({}, { typ: 'application/secevent+jwt' });
+    expect((await handleSsfEvents(post(token), h.deps)).status).toBe(202);
+  });
+
+  it('refuses a SET older than a day, with two events, without jti, or without sub_id', async () => {
+    const tokens = [
+      await signSet({ iat: NOW - 2 * 24 * 60 * 60 }),
+      await signSet({
+        events: {
+          [CAEP_SESSION_REVOKED]: {},
+          [CAEP_CREDENTIAL_CHANGE]: { credential_type: 'password', change_type: 'update' },
+        },
+      }),
+      await signSet({ jti: undefined }),
+      await signSet({ sub_id: undefined }),
+      await signSet({ sub_id: { format: 'phone_number', phone_number: '+12065550100' } }),
+    ];
+    for (const token of tokens) {
+      const h = harness();
+      expect(await errorOf(await handleSsfEvents(post(token), h.deps))).toMatchObject({
+        err: 'invalid_request',
+      });
+      expect(h.applied).toEqual([]);
+    }
+  });
+
+  it('refuses a future-dated iat beyond the clock skew, and admits one within it', async () => {
+    for (const ahead of [60, 300, 24 * 60 * 60]) {
+      const h = harness();
+      const token = await signSet({ iat: NOW + ahead });
+      expect(await errorOf(await handleSsfEvents(post(token), h.deps))).toMatchObject({
+        err: 'invalid_request',
+      });
+      expect(h.applied).toEqual([]);
+    }
+    const h = harness();
+    expect((await handleSsfEvents(post(await signSet({ iat: NOW + 20 })), h.deps)).status).toBe(
+      202
+    );
+  });
+
+  it('answers 429 to a writer after 30 refused SETs a minute, and only to that writer', async () => {
+    const h = harness();
+    const untrusted = await signSet({ iss: 'https://attacker.example.com' });
+    for (let refused = 0; refused < 30; refused += 1) {
+      expect((await handleSsfEvents(post(untrusted), h.deps)).status).toBe(400);
+    }
+    const limited = await handleSsfEvents(post(await signSet()), h.deps);
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(h.applied).toEqual([]);
+
+    const other = await handleSsfEvents(
+      post(await signSet(), 'application/secevent+jwt', '203.0.113.9'),
+      h.deps
+    );
+    expect(other.status).toBe(202);
+  });
+
+  it('never counts accepted SETs against the writer', async () => {
+    const h = harness();
+    const token = await signSet();
+    for (let sent = 0; sent < 40; sent += 1) {
+      expect((await handleSsfEvents(post(token), h.deps)).status).toBe(202);
+    }
+  });
+
+  it('refuses a wrong media type, a body that is no JWT, and a non-POST method', async () => {
+    const h = harness();
+    const token = await signSet();
+    expect(await errorOf(await handleSsfEvents(post(token, 'application/json'), h.deps))).toEqual({
+      err: 'invalid_request',
+      description: 'Content-Type must be application/secevent+jwt',
+    });
+    expect(await errorOf(await handleSsfEvents(post('not-a-jwt'), h.deps))).toMatchObject({
+      err: 'invalid_request',
+    });
+    const get = await handleSsfEvents(new Request(`${AUDIENCE}/ssf/events`), h.deps);
+    expect(get.status).toBe(405);
+    expect(get.headers.get('Allow')).toBe('POST');
+  });
+
+  it('answers 503 when the transmitter key set cannot be fetched', async () => {
+    const h = harness();
+    const response = await handleSsfEvents(post(await signSet()), {
+      ...h.deps,
+      jwks: () => Promise.reject(new Error('OIDC fetch failed with HTTP 500')),
+    });
+    expect(response.status).toBe(503);
+    expect(h.applied).toEqual([]);
+  });
+});
+
+describe('SSF transmitter configuration and discovery', () => {
+  afterEach(() => clearOidcJwksCache());
+
+  it('admits public HTTPS issuers with an external provider, and fails closed otherwise', () => {
+    expect(ssfTransmitters(JSON.stringify([{ issuer: `${ISSUER}/`, provider: 'google' }]))).toEqual(
+      [{ issuer: ISSUER, provider: 'google' }]
+    );
+    expect(
+      ssfTransmitters(
+        JSON.stringify([{ issuer: ISSUER, provider: 'workos', workosConnectionId: 'conn_a' }])
+      )
+    ).toEqual([{ issuer: ISSUER, provider: 'workos', workosConnectionId: 'conn_a' }]);
+    for (const raw of [
+      JSON.stringify([{ issuer: ISSUER, provider: 'workos' }]),
+      JSON.stringify([{ issuer: ISSUER, provider: 'workos', workosConnectionId: '' }]),
+      JSON.stringify([{ issuer: ISSUER, provider: 'google', workosConnectionId: 'conn_a' }]),
+      undefined,
+      '',
+      'not json',
+      JSON.stringify([{ issuer: 'http://idp.example.com', provider: 'google' }]),
+      JSON.stringify([{ issuer: 'https://169.254.169.254', provider: 'google' }]),
+      JSON.stringify([{ issuer: ISSUER, provider: 'email' }]),
+      JSON.stringify([{ issuer: ISSUER, provider: 'okta' }]),
+      JSON.stringify([
+        { issuer: ISSUER, provider: 'google' },
+        { issuer: `${ISSUER}/`, provider: 'workos', workosConnectionId: 'conn_a' },
+      ]),
+    ]) {
+      expect(ssfTransmitters(raw)).toEqual([]);
+    }
+  });
+
+  it('admits two distinct issuers, so only the shared issuer refuses the pair above', () => {
+    expect(
+      ssfTransmitters(
+        JSON.stringify([
+          { issuer: ISSUER, provider: 'google' },
+          { issuer: 'https://sso.example.com', provider: 'workos', workosConnectionId: 'conn_a' },
+        ])
+      )
+    ).toHaveLength(2);
+  });
+
+  it('fetches the key set the ssf-configuration names, inserted before the issuer path', async () => {
+    const urls: string[] = [];
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      urls.push(url);
+      return Response.json(
+        url.includes('/.well-known/ssf-configuration')
+          ? { issuer: `${ISSUER}/tenant`, jwks_uri: `${ISSUER}/tenant/jwks` }
+          : jwks
+      );
+    }) as typeof fetch;
+    const fetched = await fetchIssuerJwks(`${ISSUER}/tenant`, {
+      fetcher,
+      metadata: 'ssf-configuration',
+    });
+    expect(fetched.keys).toHaveLength(1);
+    expect(urls).toEqual([
+      `${ISSUER}/.well-known/ssf-configuration/tenant`,
+      `${ISSUER}/tenant/jwks`,
+    ]);
+  });
+
+  it('publishes the push endpoint and the supported events', () => {
+    expect(ssfConfiguration(AUDIENCE)).toMatchObject({
+      spec_version: '1_0',
+      issuer: AUDIENCE,
+      delivery_methods_supported: ['urn:ietf:rfc:8935'],
+      delivery: { method: 'urn:ietf:rfc:8935', endpoint_url: `${AUDIENCE}/ssf/events` },
+      events_supported: expect.arrayContaining([CAEP_SESSION_REVOKED, SSF_VERIFICATION]),
+    });
+  });
+});

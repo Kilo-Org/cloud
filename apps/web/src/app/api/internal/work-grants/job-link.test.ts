@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it, jest } from '@jest/globals';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   agent_configs,
   cloud_agent_code_review_attempts as attempts,
@@ -13,7 +13,7 @@ import {
   security_analysis_queue,
   security_findings,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type * as JobLink from './job-link';
 
@@ -54,6 +54,69 @@ let userId: string;
 let personalUserId: string;
 let activeFinding: typeof JobLink.activeFinding;
 let activeReview: typeof JobLink.activeReview;
+
+type CapturedQuery = { text: string; params: unknown[] };
+
+function capturePoolQueries() {
+  const queries: CapturedQuery[] = [];
+  const original = pool.query.bind(pool);
+  const spy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+    const [config, values] = args;
+    let text = '';
+    let params: unknown[] = [];
+    if (typeof config === 'string') {
+      text = config;
+      if (Array.isArray(values)) params = values;
+    } else {
+      const queryConfig = config as { text?: string; values?: unknown[] } | undefined;
+      text = queryConfig?.text ?? '';
+      params = Array.isArray(values) ? values : (queryConfig?.values ?? []);
+    }
+    queries.push({ text, params });
+    return (original as unknown as (...a: unknown[]) => unknown)(...args);
+  }) as unknown as typeof pool.query);
+  return { queries, restore: () => spy.mockRestore() };
+}
+
+type PlanNode = {
+  'Node Type': string;
+  'Relation Name'?: string;
+  'Index Name'?: string;
+  'Actual Rows'?: number;
+  'Rows Removed by Filter'?: number;
+  Plans?: PlanNode[];
+};
+
+async function explainQuery(query: CapturedQuery) {
+  const result = await pool.query({
+    text: `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${query.text}`,
+    values: query.params,
+  });
+  const raw = (result.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+  const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  const root = (parsed as [{ Plan: PlanNode }])[0].Plan;
+  const nodes: PlanNode[] = [];
+  const visit = (node: PlanNode) => {
+    nodes.push(node);
+    node.Plans?.forEach(visit);
+  };
+  visit(root);
+  return nodes;
+}
+
+function expectAgentConfigIndexLookup(nodes: PlanNode[], indexName: string) {
+  const agentConfigNodes = nodes.filter(node => node['Relation Name'] === 'agent_configs');
+  const indexScan = agentConfigNodes.find(node => node['Index Name'] === indexName);
+  expect(indexScan).toBeDefined();
+  expect(indexScan?.['Node Type']).toMatch(/^Index (Only )?Scan$/);
+  expect(indexScan?.['Actual Rows']).toBe(1);
+  expect(indexScan?.['Rows Removed by Filter'] ?? 0).toBe(0);
+  expect(
+    agentConfigNodes.some(
+      node => node['Node Type'] === 'Seq Scan' || node['Node Type'] === 'Bitmap Heap Scan'
+    )
+  ).toBe(false);
+}
 
 beforeAll(async () => {
   const user = await insertTestUser();
@@ -563,4 +626,129 @@ it('enforces unblocked personal owners for findings and reviews with runtime adm
   } finally {
     await db.update(kilocode_users).set({ blocked_at: null, blocked_reason: null }).where(userRow);
   }
+});
+
+it('plans unique agent_configs index lookups for findings and reviews', async () => {
+  const runId = randomUUID();
+  await db.execute(sql`
+    INSERT INTO kilocode_users (id, google_user_email, google_user_name, google_user_image_url, stripe_customer_id)
+    SELECT 'bulk-' || ${runId} || '-' || g, 'bulk-' || g || '-' || ${runId} || '@example.test',
+      'bulk', 'https://example.test/avatar.png', 'cus_' || ${runId} || '_' || g
+    FROM generate_series(1, 400) AS g
+  `);
+  await db.execute(sql`
+    INSERT INTO agent_configs (id, owned_by_user_id, agent_type, platform, is_enabled, created_by, config, runtime_state)
+    SELECT gen_random_uuid(), 'bulk-' || ${runId} || '-' || g, t.agent_type, 'github', true, 'bulk',
+      '{}'::jsonb, '{}'::jsonb
+    FROM generate_series(1, 400) AS g
+    CROSS JOIN (VALUES ('security_scan'), ('code_review')) AS t(agent_type)
+  `);
+  await db.execute(sql`
+    WITH created AS (
+      INSERT INTO organizations (id, name)
+      SELECT gen_random_uuid(), 'bulk-org-' || ${runId} || '-' || g
+      FROM generate_series(1, 400) AS g
+      RETURNING id
+    )
+    INSERT INTO agent_configs (id, owned_by_organization_id, agent_type, platform, is_enabled, created_by, config, runtime_state)
+    SELECT gen_random_uuid(), created.id, t.agent_type, 'github', true, 'bulk', '{}'::jsonb, '{}'::jsonb
+    FROM created
+    CROSS JOIN (VALUES ('security_scan'), ('code_review')) AS t(agent_type)
+  `);
+  await db.execute(sql.raw('ANALYZE agent_configs'));
+
+  const orgFindingLink = {
+    grant_id: grantId,
+    org,
+    target: `finding:${findingId}:${createHash('sha256').update(claimToken).digest('hex')}`,
+    scope: 'cloud-agent-next:security-analysis.control',
+  };
+  const personalFindingLink = {
+    grant_id: personalGrantId,
+    org: null,
+    target: `finding:${personalFindingId}:${createHash('sha256').update(personalClaimToken).digest('hex')}`,
+    scope: 'cloud-agent-next:security-analysis.control',
+  };
+  const orgReviewLink = {
+    grant_id: reviewGrantId,
+    org,
+    target: `review-attempt:${reviewAttemptId}`,
+    scope: 'cloud-agent-next:review-session.start',
+  };
+  const personalReviewLink = {
+    grant_id: personalReviewGrantId,
+    org: null,
+    target: `review-attempt:${personalReviewAttemptId}`,
+    scope: 'cloud-agent-next:review-session.start',
+  };
+
+  const cases: { queryText: string; indexName: string; run: () => Promise<boolean> }[] = [
+    {
+      queryText: 'from "security_findings"',
+      indexName: 'UQ_agent_configs_org_agent_platform',
+      run: () => activeFinding(orgFindingLink),
+    },
+    {
+      queryText: 'from "security_findings"',
+      indexName: 'UQ_agent_configs_user_agent_platform',
+      run: () => activeFinding(personalFindingLink),
+    },
+    {
+      queryText: 'from "cloud_agent_code_review_attempts"',
+      indexName: 'UQ_agent_configs_org_agent_platform',
+      run: () => activeReview(orgReviewLink),
+    },
+    {
+      queryText: 'from "cloud_agent_code_review_attempts"',
+      indexName: 'UQ_agent_configs_user_agent_platform',
+      run: () => activeReview(personalReviewLink),
+    },
+  ];
+
+  for (const testCase of cases) {
+    const capture = capturePoolQueries();
+    try {
+      expect(await testCase.run()).toBe(true);
+    } finally {
+      capture.restore();
+    }
+    const lookup = capture.queries.find(query => query.text.includes(testCase.queryText));
+    expect(lookup).toBeDefined();
+    const plan = await explainQuery(lookup!);
+    expectAgentConfigIndexLookup(plan, testCase.indexName);
+  }
+});
+
+it('rejects cross-owner agent configs for personal findings and reviews', async () => {
+  const otherUser = await insertTestUser();
+  const findingLink = {
+    root: personalRoot,
+    grant_id: personalGrantId,
+    org: null,
+    target: `finding:${personalFindingId}:${createHash('sha256').update(personalClaimToken).digest('hex')}`,
+    scope: 'cloud-agent-next:security-analysis.control',
+  };
+  const reviewLink = {
+    root: personalReviewRoot,
+    grant_id: personalReviewGrantId,
+    org: null,
+    target: `review-attempt:${personalReviewAttemptId}`,
+    scope: 'cloud-agent-next:review-session.start',
+  };
+  const configRow = eq(agent_configs.id, personalConfigId);
+  const reviewConfigRow = eq(agent_configs.id, personalReviewConfigId);
+
+  expect(await activeFinding(findingLink)).toBe(true);
+  expect(await activeReview(reviewLink)).toBe(true);
+  try {
+    await db.update(agent_configs).set({ owned_by_user_id: otherUser.id }).where(configRow);
+    expect(await activeFinding(findingLink)).toBe(false);
+    await db.update(agent_configs).set({ owned_by_user_id: otherUser.id }).where(reviewConfigRow);
+    expect(await activeReview(reviewLink)).toBe(false);
+  } finally {
+    await db.update(agent_configs).set({ owned_by_user_id: personalUserId }).where(configRow);
+    await db.update(agent_configs).set({ owned_by_user_id: personalUserId }).where(reviewConfigRow);
+  }
+  expect(await activeFinding(findingLink)).toBe(true);
+  expect(await activeReview(reviewLink)).toBe(true);
 });

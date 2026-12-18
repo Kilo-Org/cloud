@@ -104,12 +104,17 @@ const childListSchema = z
 
 export type WorkspaceChildPage = { sessions: WorkspaceChildEntry[]; nextCursor?: string };
 
-/** `authorizationId` is null exactly when the workspace is unestablished or deleted. */
+/**
+ * `authorizationId` is null exactly when the workspace is unestablished or
+ * deleted. `delegationExpiresAt` is null exactly when there is no stored
+ * authorization, and lets callers bound caches of an active authority.
+ */
 export type WorkspaceAuthorityDescription = {
   state: 'unestablished' | 'deleted' | 'active' | 'expired' | 'revoked';
   authorizationId: string | null;
   worktreeId: string | null;
   organizationId: string | null;
+  delegationExpiresAt: string | null;
 };
 
 type LiveAuthority<T> = { record: WorkspaceAuthorityRecord; value: T };
@@ -370,7 +375,12 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   }
 
   async describe(): Promise<WorkspaceAuthorityDescription> {
-    const absent = { authorizationId: null, worktreeId: null, organizationId: null };
+    const absent = {
+      authorizationId: null,
+      worktreeId: null,
+      organizationId: null,
+      delegationExpiresAt: null,
+    };
     if (await this.isDeleted()) return { state: 'deleted', ...absent };
     const record = await this.record();
     if (record === undefined) {
@@ -383,6 +393,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
         authorizationId: null,
         worktreeId: identity?.worktreeId ?? null,
         organizationId: identity?.organizationId ?? null,
+        delegationExpiresAt: null,
       };
     }
     const unavailable = workspaceAuthorityUnavailableReason(record, Date.now());
@@ -396,6 +407,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       authorizationId: record.authorization.id,
       worktreeId: record.worktreeId,
       organizationId: record.organizationId,
+      delegationExpiresAt: record.authorization.delegationExpiresAt,
     };
   }
 

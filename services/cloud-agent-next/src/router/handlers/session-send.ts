@@ -98,6 +98,7 @@ const sendMessageHandler = protectedProcedure
       const admissionContext = {
         env: ctx.env,
         replayBudget: createDOReplayBudget(signal),
+        executionCtx: ctx.executionCtx,
         userId: ctx.userId,
         botId: ctx.botId,
         authToken: ctx.authToken,

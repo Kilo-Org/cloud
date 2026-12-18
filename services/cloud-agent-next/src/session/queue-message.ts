@@ -40,7 +40,10 @@ import jwt from 'jsonwebtoken';
 import { logRuntimeAuthorizationDiagnostic } from './runtime-authorization-diagnostics.js';
 import { runtimeAuthorizationLifetime } from './runtime-authorization-lifetime.js';
 import { runtimeTokenAudienceMode } from './runtime-authorization-persistence.js';
-import { renewWorkspaceAuthorityForUserSend } from './workspace-authority-renewal.js';
+import {
+  invalidateWorkspaceAuthorityStatus,
+  renewWorkspaceAuthorityForUserSend,
+} from './workspace-authority-renewal.js';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 
 /** Retryable error codes that should map to 503 Service Unavailable. */
@@ -147,30 +150,37 @@ export async function preflightRuntimeAuthorizationRecovery(
   cloudAgentSessionId: string,
   ctx: QueueMessageContext
 ): Promise<void> {
-  const workspaceSessionId = await preflightChatRuntimeAuthorization(cloudAgentSessionId, ctx);
+  const { workspaceSessionId, decodedClaims } = await preflightChatRuntimeAuthorization(
+    cloudAgentSessionId,
+    ctx
+  );
   await renewWorkspaceAuthorityForUserSend({
     env: ctx.env,
     ctx: ctx.executionCtx,
     userId: ctx.userId,
     authToken: ctx.authToken,
+    decodedClaims,
     workspaceSessionId,
   });
 }
 
-/** Returns the chat's workspace when the send may proceed on its authorization. */
+/**
+ * Returns the chat's workspace when the send may proceed on its authorization,
+ * along with the JWT claims decoded here so renewal need not decode again.
+ */
 async function preflightChatRuntimeAuthorization(
   cloudAgentSessionId: string,
   ctx: QueueMessageContext
-): Promise<string | undefined> {
+): Promise<{ workspaceSessionId: string | undefined; decodedClaims: unknown }> {
   const authToken = ctx.authToken;
-  if (!authToken && !ctx.utsWrite) return;
+  if (!authToken && !ctx.utsWrite) return { workspaceSessionId: undefined, decodedClaims: null };
   const claims = authToken ? jwt.decode(authToken) : null;
   const scoped = claims !== null && typeof claims === 'object';
   if (
     !ctx.utsWrite &&
     (!scoped || !('aud' in claims || 'tokenPurpose' in claims || 'credentialExchange' in claims))
   ) {
-    return;
+    return { workspaceSessionId: undefined, decodedClaims: claims };
   }
   const cloudAgentScoped = scoped && 'cloudAgentAuthority' in claims;
   const sessionId = cloudAgentSessionId as SessionId;
@@ -181,7 +191,9 @@ async function preflightChatRuntimeAuthorization(
   ).getRuntimeAuthorizationStatus();
   // `legacy` is a credential-compatibility status for a stored authorization,
   // not the retired `agent_*` session plane.
-  if (state.state === 'legacy' || state.state === 'active') return state.workspaceSessionId;
+  if (state.state === 'legacy' || state.state === 'active') {
+    return { workspaceSessionId: state.workspaceSessionId, decodedClaims: claims };
+  }
   if (state.state === 'revoked') {
     logRuntimeAuthorizationDiagnostic(
       cloudAgentSessionId,
@@ -200,10 +212,12 @@ async function preflightChatRuntimeAuthorization(
     }
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization expired' });
   }
-  if (!state.id) return state.workspaceSessionId;
+  if (!state.id) return { workspaceSessionId: state.workspaceSessionId, decodedClaims: claims };
   const expectedOldId = state.id;
   const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, cloudAgentSessionId);
-  if (!metadata || metadata.identity.userId !== ctx.userId) return state.workspaceSessionId;
+  if (!metadata || metadata.identity.userId !== ctx.userId) {
+    return { workspaceSessionId: state.workspaceSessionId, decodedClaims: claims };
+  }
   const secret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx).catch(
     (error: unknown) => {
       if (secretReadFailure(error)?.retryable) {
@@ -265,7 +279,12 @@ async function preflightChatRuntimeAuthorization(
       message: 'Runtime authorization recovery is waiting for the session runtime to become idle',
     });
   }
-  return state.workspaceSessionId;
+  // Recovering the chat's authorization may let its workspace renew, so a cached
+  // workspace description must not suppress that fresh check.
+  if (state.workspaceSessionId !== undefined) {
+    invalidateWorkspaceAuthorityStatus(ctx.userId, state.workspaceSessionId);
+  }
+  return { workspaceSessionId: state.workspaceSessionId, decodedClaims: claims };
 }
 
 /**

@@ -22,9 +22,13 @@ const mocks = vi.hoisted(() => ({
   diagnostic: vi.fn(),
   markWorkspaceDeleted: vi.fn(),
   getWorkspace: vi.fn(),
+  invalidateWorkspaceAuthority: vi.fn(),
 }));
 vi.mock('../../control-plane/workspace/workspace-stub', () => ({
   getWorkspaceStub: mocks.getWorkspace,
+}));
+vi.mock('../../session/workspace-authority-renewal', () => ({
+  invalidateWorkspaceAuthorityStatus: mocks.invalidateWorkspaceAuthority,
 }));
 vi.mock('../../sandbox-control/diagnostics', () => ({ logControlDiagnostic: mocks.diagnostic }));
 vi.mock('../../sandbox-session/session-stub', () => ({
@@ -199,6 +203,10 @@ describe('deleteWorktree authorization and completion', () => {
       worktreeId.replace('worktree_', 'workspace_')
     );
     expect(mocks.markWorkspaceDeleted).toHaveBeenCalledOnce();
+    expect(mocks.invalidateWorkspaceAuthority).toHaveBeenCalledWith(
+      f.ctx.userId,
+      worktreeId.replace('worktree_', 'workspace_')
+    );
     expect(f.begin.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.markWorkspaceDeleted.mock.invocationCallOrder[0]
     );

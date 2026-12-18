@@ -456,6 +456,7 @@ describe('workspace authority expiry and renewal', () => {
     await expect(workspace.describe()).resolves.toMatchObject({
       state: 'expired',
       authorizationId,
+      delegationExpiresAt: authorization().delegationExpiresAt,
     });
 
     await expect(
@@ -464,6 +465,10 @@ describe('workspace authority expiry and renewal', () => {
         runtimeAuthorizationSeal: await freshSeal(),
       })
     ).resolves.toEqual({ status: 'renewed' });
+    await expect(workspace.describe()).resolves.toMatchObject({
+      state: 'active',
+      delegationExpiresAt: new Date(now.getTime() + 48 * 3600_000 + 1_000).toISOString(),
+    });
     const renewed = await workspace.issueMcpGrant(binding);
     expect(scopeOf(renewed?.token)).toMatchObject({
       authorizationId: '32345678-1234-4234-8234-123456789abc',
@@ -771,6 +776,7 @@ describe('workspace-first establishment', () => {
       authorizationId: null,
       worktreeId,
       organizationId: null,
+      delegationExpiresAt: null,
     });
     await expect(workspace.issueMcpGrant(binding)).resolves.toBeUndefined();
     await expect(workspace.listChildren({ limit: 5 })).rejects.toThrow(

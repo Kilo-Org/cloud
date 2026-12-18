@@ -1,4 +1,4 @@
-/* eslint-disable import/no-namespace, max-lines, vitest/no-conditional-in-test, vitest/prefer-called-once, vitest/prefer-called-times -- module namespace type for mock factory, explicit call counts, and layout stubs */
+/* eslint-disable import/no-namespace, max-lines, vitest/max-expects, vitest/no-conditional-in-test, vitest/prefer-called-once, vitest/prefer-called-times -- module namespace type for mock factory, explicit call counts, layout stubs, and the shared-observer assertions in one layout test */
 // @vitest-environment jsdom
 
 import { createElement } from 'react';
@@ -291,8 +291,7 @@ describe('conversation virtual row measurement', () => {
     );
     expect(rowHeightReads).toBe(readsBeforeResize);
 
-    // Unmounting must release every row from the shared observer even though
-    // there is no explicit per-row disconnect anymore.
+    // Unmount releases every row from the shared observer with no per-row disconnect.
     act(() => {
       view.unmount();
     });

@@ -6,8 +6,8 @@ import type {
   RemoteMcpCachedTool,
   RemoteMcpOAuthState,
   RemoteMcpServer,
-  RemoteMcpStore,
   RemoteMcpStatus,
+  RemoteMcpStore,
 } from './remote-mcp';
 import { normalizeRemoteMcpUrl } from './remote-mcp-url';
 import { createSerialAsyncChain } from './serial-async-chain';
@@ -158,9 +158,9 @@ const utf8ByteLength = (value: string): number => {
     const code = value.codePointAt(index) ?? 0;
     if (code < 0x80) {
       bytes += 1;
-    } else if (code < 0x800) {
+    } else if (code < 0x8_00) {
       bytes += 2;
-    } else if (code < 0x10000) {
+    } else if (code < 0x1_00_00) {
       bytes += 3;
     } else {
       bytes += 4;
@@ -226,22 +226,21 @@ export const boundCachedTools = (
     const entry = tools[index];
     if (entry === undefined) {
       changed = true;
-      continue;
+    } else {
+      const result = boundCachedTool(entry);
+      if (result === undefined) {
+        changed = true;
+      } else if (bytes + result.bytes > maxBytes) {
+        changed = true;
+        break;
+      } else {
+        bytes += result.bytes;
+        if (result.tool !== entry) {
+          changed = true;
+        }
+        bounded.push(result.tool);
+      }
     }
-    const result = boundCachedTool(entry);
-    if (result === undefined) {
-      changed = true;
-      continue;
-    }
-    if (bytes + result.bytes > maxBytes) {
-      changed = true;
-      break;
-    }
-    bytes += result.bytes;
-    if (result.tool !== entry) {
-      changed = true;
-    }
-    bounded.push(result.tool);
   }
   return changed ? bounded : tools;
 };
@@ -319,20 +318,17 @@ const normalizeCachedToolsInput = (
   let bytes = 0;
   const limit = Math.min(entries.length, MAX_CACHED_TOOLS_PER_SERVER);
   for (let index = 0; index < limit; index += 1) {
-    const entry = entries[index];
-    const parsed = cachedToolSchema.safeParse(entry);
-    if (!parsed.success) {
-      continue;
+    const parsed = cachedToolSchema.safeParse(entries[index]);
+    if (parsed.success) {
+      const bounded = boundCachedTool(toRemoteMcpCachedTool(parsed.data));
+      if (bounded !== undefined) {
+        if (bytes + bounded.bytes > maxBytes) {
+          break;
+        }
+        bytes += bounded.bytes;
+        normalized.push(bounded.tool);
+      }
     }
-    const bounded = boundCachedTool(toRemoteMcpCachedTool(parsed.data));
-    if (bounded === undefined) {
-      continue;
-    }
-    if (bytes + bounded.bytes > maxBytes) {
-      break;
-    }
-    bytes += bounded.bytes;
-    normalized.push(bounded.tool);
   }
   return { bytes, tools: markNormalizedToolList(normalized, bytes) };
 };
@@ -530,7 +526,7 @@ export const withoutRemoteMcpServerIf = (
   value: unknown,
   serverId: string,
   shouldRemove: (identity: Omit<RemoteMcpServerIdentity, 'id'>) => boolean
-): unknown => {
+) => {
   if (!isObject(value)) {
     return value;
   }
@@ -538,22 +534,19 @@ export const withoutRemoteMcpServerIf = (
   if (!parsedStore.success) {
     return value;
   }
-  let removed = false;
-  const servers: unknown[] = [];
-  for (const rawServer of parsedStore.data.servers) {
-    if (isObject(rawServer) && rawServer['id'] === serverId) {
-      const parsedServer = legacyServerSchema.safeParse(rawServer);
-      if (parsedServer.success) {
-        const record = toRemoteMcpServerRecord(parsedServer.data);
-        if (record !== undefined && shouldRemove({ auth: record.auth, url: record.url })) {
-          removed = true;
-          continue;
-        }
-      }
+  const matchesRemovedServer = (rawServer: unknown): boolean => {
+    if (!isObject(rawServer) || rawServer['id'] !== serverId) {
+      return false;
     }
-    servers.push(rawServer);
-  }
-  return removed ? { ...value, servers } : value;
+    const parsedServer = legacyServerSchema.safeParse(rawServer);
+    if (!parsedServer.success) {
+      return false;
+    }
+    const record = toRemoteMcpServerRecord(parsedServer.data);
+    return record !== undefined && shouldRemove({ auth: record.auth, url: record.url });
+  };
+  const servers = parsedStore.data.servers.filter(rawServer => !matchesRemovedServer(rawServer));
+  return servers.length === parsedStore.data.servers.length ? value : { ...value, servers };
 };
 
 const toStoredServerStore = (store: RemoteMcpStore): StoredRemoteMcpServerStore => ({

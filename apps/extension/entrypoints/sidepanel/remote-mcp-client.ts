@@ -210,6 +210,7 @@ let poolEpoch = 0;
 let poolAccountGeneration = accountScopeGeneration();
 let useCounter = 0;
 
+// oxlint-disable-next-line anti-slop/no-object-parameters -- WeakMap keys are opaque object references; this gives each fetch/storage instance a stable id.
 const objectId = (value: object): number => {
   const existing = objectIds.get(value);
   if (existing !== undefined) {
@@ -243,13 +244,13 @@ const closeClientSafely = async (client: Client): Promise<void> => {
 const removeSessionEntry = (entry: SessionEntry, close: boolean): void => {
   entry.closed = true;
   clearEntryTimer(entry);
-  const connectAbort = entry.connectAbort;
+  const { connectAbort } = entry;
   entry.connectAbort = undefined;
   connectAbort?.abort();
   if (sessions.get(entry.keyId) === entry) {
     sessions.delete(entry.keyId);
   }
-  const client = entry.client;
+  const { client } = entry;
   entry.client = undefined;
   if (client !== undefined) {
     delete client.onclose;
@@ -272,13 +273,13 @@ const syncAccountScope = (): void => {
   }
   poolAccountGeneration = generation;
   bumpPoolEpoch();
-  for (const entry of [...sessions.values()]) {
+  for (const entry of sessions.values()) {
     removeSessionEntry(entry, true);
   }
 };
 
 const purgeExpiredIdleSessions = (now: number): void => {
-  for (const entry of [...sessions.values()]) {
+  for (const entry of sessions.values()) {
     if (
       entry.inFlight === 0 &&
       entry.client !== undefined &&
@@ -293,7 +294,7 @@ export const invalidateRemoteMcpSession = (serverId: string): void => {
   syncAccountScope();
   serverEpochs.set(serverId, (serverEpochs.get(serverId) ?? 0) + 1);
   invalidateRemoteMcpOAuthStateCache(serverId);
-  for (const entry of [...sessions.values()]) {
+  for (const entry of sessions.values()) {
     if (entry.key.serverId === serverId) {
       removeSessionEntry(entry, true);
     }
@@ -304,7 +305,7 @@ export const clearRemoteMcpSessionPool = (): void => {
   bumpPoolEpoch();
   poolAccountGeneration = accountScopeGeneration();
   invalidateRemoteMcpOAuthStateCache();
-  for (const entry of [...sessions.values()]) {
+  for (const entry of sessions.values()) {
     removeSessionEntry(entry, true);
   }
 };
@@ -393,14 +394,14 @@ const evictIdleSessions = (): void => {
   if (idle.length <= MAX_IDLE_SESSIONS) {
     return;
   }
-  idle.sort((left, right) => left.lastUsedSeq - right.lastUsedSeq);
-  for (const entry of idle.slice(0, idle.length - MAX_IDLE_SESSIONS)) {
+  const oldest = idle.toSorted((left, right) => left.lastUsedSeq - right.lastUsedSeq);
+  for (const entry of oldest.slice(0, idle.length - MAX_IDLE_SESSIONS)) {
     removeSessionEntry(entry, true);
   }
 };
 
 const markEntryIdle = (entry: SessionEntry): void => {
-  const client = entry.client;
+  const { client } = entry;
   if (client === undefined) {
     return;
   }
@@ -447,6 +448,7 @@ const discardSession = (entry: SessionEntry): void => {
   }
 };
 
+// oxlint-disable-next-line anti-slop/no-unknown-returns -- AbortSignal.reason is an arbitrary abort value forwarded to Promise.reject.
 const abortReason = (signal: AbortSignal): unknown =>
   signal.reason === undefined ? new Error('The operation was aborted') : signal.reason;
 
@@ -457,26 +459,34 @@ const awaitWithAbort = <Value>(
   if (signal === undefined) {
     return promise;
   }
+  // eslint-disable-next-line promise/avoid-new -- bridge an abort signal onto an existing promise without leaking listeners
   return new Promise<Value>((resolve, reject) => {
-    if (signal.aborted) {
-      promise.catch(() => {});
-      reject(abortReason(signal));
-      return;
-    }
     const onAbort = (): void => {
+      // eslint-disable-next-line typescript/prefer-promise-reject-errors -- forward the AbortSignal's exact abort reason
       reject(abortReason(signal));
     };
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      value => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      error => {
-        signal.removeEventListener('abort', onAbort);
-        reject(error);
-      }
-    );
+    if (signal.aborted) {
+      // oxlint-disable-next-line promise/prefer-await-to-then -- swallow the abandoned promise's rejection on abort
+      void promise.catch(() => {});
+      // eslint-disable-next-line typescript/prefer-promise-reject-errors -- forward the AbortSignal's exact abort reason
+      reject(abortReason(signal));
+    } else {
+      signal.addEventListener('abort', onAbort, { once: true });
+      // oxlint-disable-next-line promise/prefer-await-to-then -- settle the outer promise from the shared inner promise
+      void promise.then(
+        // oxlint-disable-next-line promise/always-return -- the outer promise settles through resolve/reject, not this callback's return value
+        value => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        // oxlint-disable-next-line promise/prefer-await-to-callbacks -- the rejection handler settles the outer promise from the shared inner promise
+        (error: unknown) => {
+          signal.removeEventListener('abort', onAbort);
+          // eslint-disable-next-line typescript/prefer-promise-reject-errors -- propagate the shared connect failure unchanged
+          reject(error);
+        }
+      );
+    }
   });
 };
 
@@ -569,8 +579,8 @@ const acquireSession = async (
       client: undefined,
       closed: false,
       connectAbort: undefined,
-      discarded: false,
       connectPromise: undefined,
+      discarded: false,
       inFlight: 0,
       key,
       keyId,
@@ -591,7 +601,7 @@ const acquireSession = async (
   if (entry.connectPromise === undefined) {
     startEntryConnect(entry);
   }
-  const connectPromise = entry.connectPromise;
+  const { connectPromise } = entry;
   if (connectPromise === undefined) {
     detachWaiter(entry);
     throw new Error('Remote MCP session failed to start connecting.');
@@ -1004,6 +1014,7 @@ export const callRemoteMcpTool = async ({
   const key = makeSessionKey(server, fetchFn, storageArea);
   let entry: SessionEntry | undefined = undefined;
 
+  // oxlint-disable-next-line anti-slop/no-unknown-returns -- CallToolResultSchema parses the SDK's compatibility-shaped result right below.
   const invoke = (client: Client): Promise<unknown> =>
     client.callTool({ arguments: args, name: route.remoteToolName }, CallToolResultSchema, {
       signal: combined,
@@ -1011,8 +1022,8 @@ export const callRemoteMcpTool = async ({
 
   try {
     let acquired = await acquireSession(key, combined);
-    entry = acquired.entry;
-    let result: unknown;
+    ({ entry } = acquired);
+    let result: unknown = undefined;
     try {
       result = await invoke(acquired.client);
     } catch (error) {
@@ -1022,7 +1033,7 @@ export const callRemoteMcpTool = async ({
       discardSession(acquired.entry);
       entry = undefined;
       acquired = await acquireSession(key, combined);
-      entry = acquired.entry;
+      ({ entry } = acquired);
       result = await invoke(acquired.client);
     }
 

@@ -1,4 +1,4 @@
-/* eslint-disable max-classes-per-file, vitest/no-hooks -- pool reset and mock reset must run before every test */
+/* eslint-disable max-lines, max-classes-per-file, vitest/max-expects, vitest/no-hooks -- shared-connect scenarios cover one pooled-session contract, and pool/mock resets must run before every test */
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteMcpServer } from '../../src/shared/remote-mcp';
@@ -111,6 +111,7 @@ describe('remote MCP tool call', () => {
     const first = callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
     const second = callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
     await vi.waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-once -- explicit call count documents the shared handshake.
       expect(mocks.connect).toHaveBeenCalledTimes(1);
     });
     connectGate.resolve();
@@ -137,6 +138,7 @@ describe('remote MCP tool call', () => {
     });
     const surviving = callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
     await vi.waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-once
       expect(mocks.connect).toHaveBeenCalledTimes(1);
     });
     controller.abort();
@@ -163,6 +165,7 @@ describe('remote MCP tool call', () => {
     ).resolves.toStrictEqual(result);
 
     expect(mocks.connect).toHaveBeenCalledTimes(2);
+    // eslint-disable-next-line vitest/prefer-called-once
     expect(mocks.close).toHaveBeenCalledTimes(1);
   });
 
@@ -189,6 +192,7 @@ describe('remote MCP tool call', () => {
     siblingResult.resolve(result);
     await expect(sibling).resolves.toStrictEqual(result);
     expect(mocks.connect).toHaveBeenCalledTimes(2);
+    // eslint-disable-next-line vitest/prefer-called-once
     expect(mocks.close).toHaveBeenCalledTimes(1);
   });
 
@@ -199,6 +203,7 @@ describe('remote MCP tool call', () => {
 
     await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
     clearRemoteMcpSessionPool();
+    // eslint-disable-next-line vitest/prefer-called-once
     expect(mocks.close).toHaveBeenCalledTimes(1);
     await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
 

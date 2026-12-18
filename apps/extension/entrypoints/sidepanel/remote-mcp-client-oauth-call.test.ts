@@ -264,6 +264,7 @@ describe('remote MCP tool call against an OAuth server', () => {
     ).resolves.toStrictEqual(okResult);
 
     expect(mocks.connect).toHaveBeenCalledTimes(2);
+    // eslint-disable-next-line vitest/prefer-called-once
     expect(mocks.close).toHaveBeenCalledTimes(1);
   });
 

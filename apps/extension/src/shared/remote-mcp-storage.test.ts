@@ -713,7 +713,7 @@ describe('remote MCP storage', () => {
 
   it('caps cached tool bytes per server and across the store', () => {
     const makeTools = () =>
-      Array.from({ length: 32 }, (_, index) => ({
+      Array.from({ length: 32 }, (_unused, index) => ({
         description: 'tool',
         inputSchema: { pad: 'x'.repeat(8 * 1024), type: 'object' },
         name: `tool-${index}`,
@@ -725,7 +725,7 @@ describe('remote MCP storage', () => {
     }): number =>
       JSON.stringify(tool.inputSchema).length + (tool.description ?? '').length + tool.name.length;
     const store = normalizeRemoteMcpStore({
-      servers: Array.from({ length: 6 }, (_, index) => ({
+      servers: Array.from({ length: 6 }, (_unused, index) => ({
         ...savedServer,
         cachedTools: makeTools(),
         id: `server-${index}`,

@@ -1,9 +1,9 @@
 import {
   clearDefaultProfile,
-  listProfiles,
+  listProfileMetadata,
   setDefaultProfile,
+  type ProfileMetadata,
   type ProfileOwnerType,
-  type ProfileSummary,
 } from '@kilocode/cloud-agent-profile';
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { TRPCError } from '@trpc/server';
@@ -53,7 +53,7 @@ export const clearHostedWorkspacePersonalDefaultProfileInput =
 export const clearHostedWorkspacePersonalDefaultProfileOutput =
   setHostedWorkspacePersonalDefaultProfileOutput;
 
-function projectProfile(profile: ProfileSummary, ownerType: ProfileOwnerType) {
+function projectProfile(profile: ProfileMetadata, ownerType: ProfileOwnerType) {
   return {
     id: profile.id,
     name: profile.name,
@@ -85,10 +85,10 @@ export const listHostedWorkspaceProfiles = protectedProcedure
     const effectiveTenant = effectiveHostedTenant(ctx);
     const personal = !effectiveTenant || effectiveTenant.organizationId === null;
     const [personalProfiles, organizationProfiles] = await Promise.all([
-      personal ? listProfiles(db, { type: 'user', id: ctx.userId }) : Promise.resolve([]),
+      personal ? listProfileMetadata(db, { type: 'user', id: ctx.userId }) : Promise.resolve([]),
       organizationId === undefined
         ? Promise.resolve([])
-        : listProfiles(db, { type: 'organization', id: organizationId }),
+        : listProfileMetadata(db, { type: 'organization', id: organizationId }),
     ]);
     const personalDefaultProfileId =
       personalProfiles.find(profile => profile.isDefault)?.id ?? null;

@@ -1,4 +1,4 @@
-import { Octokit } from '@octokit/rest';
+import type { Octokit } from '@octokit/rest';
 import { createAppAuth } from '@octokit/auth-app';
 import { z } from 'zod';
 import { GitHubEgressError, type GitHubEgressFetch } from '@kilocode/github-egress-client';
@@ -65,7 +65,7 @@ export async function fetchGitHubInstallationRequests(
   const credentials = await getGitHubAppCredentials(appType);
   const auth = createAppAuth({ appId: credentials.appId, privateKey: credentials.privateKey });
   const { token } = await auth({ type: 'app' });
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token });
 
   const perPage = 100;
   const context = 'installation request listing';
@@ -267,7 +267,7 @@ export async function deleteGitHubInstallation(
   });
 
   const { token } = await auth({ type: 'app' });
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token });
 
   await octokit.apps.deleteInstallation({
     installation_id: parseInt(installationId),
@@ -293,10 +293,7 @@ export async function verifyAndDeleteGitHubOrganizationInstallation(params: {
   try {
     const auth = createAppAuth({ appId: credentials.appId, privateKey: credentials.privateKey });
     const { token } = await auth({ type: 'app' });
-    const octokit = new Octokit({
-      auth: token,
-      log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
-    });
+    const octokit = createGitHubOctokit({ auth: token });
     const installation = await octokit.apps.getInstallation({
       installation_id: installationId,
       request: { signal: controller.signal },
@@ -846,9 +843,7 @@ export async function exchangeGitHubOAuthCode(
 
   const accessToken = parsedToken.data.access_token;
 
-  const octokit = new Octokit({
-    auth: accessToken,
-  });
+  const octokit = createGitHubOctokit({ auth: accessToken });
 
   const { data: githubUser } = await octokit.rest.users
     .getAuthenticated({ request: { signal: AbortSignal.timeout(10_000) } })
@@ -2316,7 +2311,7 @@ export async function getInstallationSettingsUrl(
   });
 
   const { token } = await auth({ type: 'app' });
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token });
 
   const { data } = await octokit.apps.getInstallation({
     installation_id: parseInt(installationId),

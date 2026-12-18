@@ -6,6 +6,7 @@ const mockReposGet = jest.fn();
 const mockReposListBranches = jest.fn();
 const mockListReposAccessibleToInstallation = jest.fn();
 const mockListInstallationRequests = jest.fn();
+const mockGetInstallation = jest.fn();
 const mockPaginate = jest.fn();
 const mockInstallationAuth = jest.fn();
 const mockOctokitRequest = jest.fn();
@@ -16,6 +17,7 @@ jest.mock('@octokit/rest', () => ({
     apps: {
       listReposAccessibleToInstallation: mockListReposAccessibleToInstallation,
       listInstallationRequestsForAuthenticatedApp: mockListInstallationRequests,
+      getInstallation: mockGetInstallation,
     },
     repos: {
       get: mockReposGet,
@@ -54,6 +56,7 @@ import {
   fetchOpenPullRequestByNumber,
   fetchPullRequestByNumber,
   getCollaboratorPermissionLevel,
+  getInstallationSettingsUrl,
   GitHubCredentialRejectionError,
   GitHubRateLimitError,
   isGitHubCredentialRejection,
@@ -69,7 +72,7 @@ import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 
 function tokenResponse() {
-  return Response.json({ access_token: 'gho_access-token' });
+  return Response.json({ access_token: 'synthetic-access-token' });
 }
 
 function requestBody(fetchMock: jest.SpiedFunction<typeof fetch>): Record<string, unknown> {
@@ -120,7 +123,7 @@ describe('exchangeGitHubOAuthCode', () => {
 
     await expect(
       exchangeGitHubOAuthCode('auth-code', 'standard', 'the-code-verifier')
-    ).resolves.toEqual({ id: '101', login: 'octocat', accessToken: 'gho_access-token' });
+    ).resolves.toEqual({ id: '101', login: 'octocat', accessToken: 'synthetic-access-token' });
 
     expect(fetchMock).toHaveBeenCalledWith(
       'https://github.com/login/oauth/access_token',
@@ -144,7 +147,7 @@ describe('exchangeGitHubOAuthCode', () => {
     await expect(exchangeGitHubOAuthCode('auth-code', 'standard')).resolves.toEqual({
       id: '101',
       login: 'octocat',
-      accessToken: 'gho_access-token',
+      accessToken: 'synthetic-access-token',
     });
 
     const body = requestBody(fetchMock);
@@ -202,6 +205,10 @@ describe('exchangeGitHubOAuthCode', () => {
 
     await exchangeGitHubOAuthCode('auth-code', 'standard');
 
+    expect(Octokit).toHaveBeenCalledWith({
+      auth: 'synthetic-access-token',
+      log: expect.any(Object),
+    });
     expect(mockGetAuthenticated).toHaveBeenCalledWith({
       request: { signal: expect.any(AbortSignal) },
     });
@@ -224,6 +231,30 @@ describe('exchangeGitHubOAuthCode', () => {
     });
     await expect(request).rejects.not.toHaveProperty('cause');
     await expect(request).rejects.not.toHaveProperty('response');
+  });
+});
+
+describe('getInstallationSettingsUrl', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockInstallationAuth.mockResolvedValue({
+      token: 'app-token',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    });
+  });
+
+  it('reads the installation with a silent Octokit client', async () => {
+    mockGetInstallation.mockResolvedValue({
+      data: { account: { login: 'acme', type: 'Organization' } },
+    });
+
+    await expect(getInstallationSettingsUrl('42')).resolves.toBe(
+      'https://github.com/organizations/acme/settings/installations/42'
+    );
+    expect(Octokit).toHaveBeenCalledWith({
+      auth: 'app-token',
+      log: expect.any(Object),
+    });
   });
 });
 
@@ -1250,6 +1281,10 @@ describe('fetchGitHubInstallationRequests', () => {
 
     const requests = await fetchGitHubInstallationRequests();
 
+    expect(Octokit).toHaveBeenCalledWith({
+      auth: 'app-token',
+      log: expect.any(Object),
+    });
     expect(requests).toHaveLength(101);
     expect(requests[0]).toEqual({
       id: '0',

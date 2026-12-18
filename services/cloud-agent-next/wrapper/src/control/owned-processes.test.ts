@@ -1,9 +1,21 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  closeSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   confirmedWorkloadMembers,
+  createOwnedProcessScope,
   isKernelThread,
   migrateWorkloadProcesses,
   PF_KTHREAD,
@@ -216,6 +228,146 @@ describe('confirmed workload members', () => {
     expect(confirmed.pids).toEqual([10, 21]);
     expect([...confirmed.table.keys()]).toEqual([21]);
   });
+});
+
+describe('owned process scope stop', () => {
+  it('fails closed without cgroup containment or a child subreaper', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'owned-processes-scope-'));
+    let descendantPid: number | undefined;
+    try {
+      const moduleUrl = new URL('./owned-processes.ts', import.meta.url).href;
+      const script = join(directory, 'builder.ts');
+      const ancestor = join(directory, 'ancestor.ts');
+      writeFileSync(
+        script,
+        [
+          `import { createOwnedProcessScope } from ${JSON.stringify(moduleUrl)};`,
+          "import { readFileSync } from 'node:fs';",
+          "Object.defineProperty(process, 'getBuiltinModule', { value: () => undefined, configurable: true });",
+          'const scope = createOwnedProcessScope(undefined, { createGroup: () => undefined });',
+          "if (!(await scope.captureSpawnBaseline())) throw new Error('baseline unavailable');",
+          "const child = scope.spawn('sh', ['-c', 'sleep 60 & echo $!; wait'], {});",
+          'const descendant = await new Promise<number>(resolve => {',
+          "  child.stdout.once('data', chunk => resolve(Number(String(chunk).trim())));",
+          '});',
+          'const stopped = await scope.stopSpawned(Date.now() + 3000);',
+          'let alive = false;',
+          'try {',
+          '  const stat = readFileSync(`/proc/${descendant}/stat`, "utf8");',
+          '  const state = stat.slice(stat.lastIndexOf(")") + 2).trim()[0];',
+          '  alive = state !== "Z" && state !== "X" && state !== "x";',
+          '} catch {}',
+          'console.log(`RESULT ${stopped} ALIVE ${alive} PID ${descendant}`);',
+        ].join('\n')
+      );
+      writeFileSync(
+        ancestor,
+        [
+          "import { spawnSync } from 'node:child_process';",
+          `const result = spawnSync(process.execPath, [${JSON.stringify(script)}], { stdio: 'inherit' });`,
+          'process.exit(result.status ?? 1);',
+        ].join('\n')
+      );
+      const result = spawnSync(process.execPath, [ancestor], {
+        encoding: 'utf8',
+        timeout: 10_000,
+      });
+      const match = /RESULT (\w+) ALIVE (\w+) PID (\d+)/.exec(result.stdout ?? '');
+      descendantPid = match === null ? undefined : Number(match[3]);
+      expect(result.status).toBe(0);
+      expect(match?.[1]).toBe('false');
+      expect(match?.[2]).toBe('false');
+    } finally {
+      if (descendantPid !== undefined) {
+        try {
+          process.kill(descendantPid, 'SIGKILL');
+        } catch {
+          // The descendant may already have stopped.
+        }
+      }
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('signals contained cgroup members and requires empty occupancy before stopping', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'owned-processes-cgroup-'));
+    const procsPath = join(directory, 'cgroup.procs');
+    const eventsPath = join(directory, 'cgroup.events');
+    const killPath = join(directory, 'cgroup.kill');
+    writeFileSync(procsPath, '');
+    writeFileSync(eventsPath, 'populated 0\n');
+    writeFileSync(killPath, '');
+    const procs = openSync(procsPath, constants.O_WRONLY);
+    const kill = openSync(killPath, constants.O_WRONLY);
+    const member = spawn('sleep', ['60'], { stdio: 'ignore' });
+    await new Promise<void>((resolve, reject) => {
+      member.once('spawn', () => resolve());
+      member.once('error', reject);
+    });
+    const memberPid = member.pid;
+    if (memberPid === undefined) throw new Error('member unavailable');
+    const originalKill = process.kill.bind(process);
+    const memberSignals: (string | number | undefined)[] = [];
+    let memberKills = 0;
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid === memberPid) {
+        memberSignals.push(signal);
+        if (signal === 'SIGTERM') return true;
+        if (signal === 'SIGKILL') {
+          memberKills += 1;
+          if (memberKills === 1) return true;
+          writeFileSync(eventsPath, 'populated 0\n');
+          writeFileSync(procsPath, '');
+          return originalKill(pid, 'SIGKILL');
+        }
+      }
+      return originalKill(pid, signal as NodeJS.Signals | number | undefined);
+    });
+    let scope: ReturnType<typeof createOwnedProcessScope> | undefined;
+    try {
+      const stats = lstatSync(directory);
+      const group = {
+        directory,
+        reference: directory,
+        dev: stats.dev,
+        ino: stats.ino,
+        descriptors: [procs, kill],
+        procs,
+        procsReference: directory,
+        kill,
+      };
+      scope = createOwnedProcessScope(undefined, { createGroup: () => group });
+      expect(await scope.captureSpawnBaseline()).toBe(true);
+      const child = scope.spawn('true', [], {});
+      await new Promise<void>(resolve => child.once('close', () => resolve()));
+      writeFileSync(procsPath, `${memberPid}\n`);
+      writeFileSync(eventsPath, 'populated 1\n');
+
+      expect(await scope.stopSpawned(Date.now() + 5_000)).toBe(true);
+
+      expect(memberSignals).toEqual(['SIGTERM', 'SIGKILL', 'SIGKILL']);
+      expect(memberKills).toBe(2);
+      expect(readFileSync(killPath, 'utf8')).toBe('1');
+    } finally {
+      killSpy.mockRestore();
+      scope?.releaseAbandoned();
+      try {
+        closeSync(procs);
+      } catch {
+        // The scope may already have closed the descriptor.
+      }
+      try {
+        closeSync(kill);
+      } catch {
+        // The scope may already have closed the descriptor.
+      }
+      if (member.exitCode === null && member.signalCode === null) {
+        member.kill('SIGKILL');
+        await new Promise<void>(resolve => member.once('exit', () => resolve()));
+      }
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }, 15_000);
 });
 
 describe('setup descendants', () => {

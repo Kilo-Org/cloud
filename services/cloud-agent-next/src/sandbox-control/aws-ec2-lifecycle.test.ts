@@ -711,6 +711,49 @@ describe('EC2 retained workspace lifecycle', () => {
     });
   });
 
+  it('reads the retained disk without waiting behind a serialized AWS operation', async () => {
+    let releaseRead: (() => void) | undefined;
+    let signalRead: () => void = () => {};
+    const readStarted = new Promise<void>(resolve => {
+      signalRead = resolve;
+    });
+    let holdReads = false;
+    let reads = 0;
+    const f = fixture(undefined, {
+      serialize: sharedSerializer(),
+      beforeGet: () => {
+        if (!holdReads) return undefined;
+        if (++reads !== 1) return undefined;
+        signalRead();
+        return new Promise<void>(resolve => {
+          releaseRead = resolve;
+        });
+      },
+    });
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    const generation = f.workspace().generation;
+    holdReads = true;
+
+    const blocked = f.controller.stop(firstAllocation);
+    await readStarted;
+    let diskResolved = false;
+    const disk = f.controller.retainedDisk().then(result => {
+      diskResolved = true;
+      return result;
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const resolvedWhileBlocked = diskResolved;
+    releaseRead!();
+    await blocked;
+    await expect(disk).resolves.toEqual({
+      generation,
+      allocationId: firstAllocation,
+      retained: false,
+    });
+    expect(resolvedWhileBlocked).toBe(true);
+  });
+
   it('deletes only detached volumes tagged for the generation being destroyed', async () => {
     const f = fixture();
     const ref = await f.controller.reserve(firstAllocation);

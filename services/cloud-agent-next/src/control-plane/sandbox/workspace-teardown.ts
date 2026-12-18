@@ -24,7 +24,7 @@ import {
   retainedWorkspaceReleaseBlocker,
   type RetainedWorkspaceReleaseBlocker,
 } from './retained-workspace-release.js';
-import { deleteRoute, listRoutes } from './routes.js';
+import { deleteRoute, listRoutes, type RouteRecord } from './routes.js';
 import { abandonSandboxProcesses } from './sandbox-processes.js';
 import {
   clearWorkspaceArtifactsForDeletion,
@@ -48,6 +48,7 @@ import {
   loadWorktreeDeletionJournal,
   persistWorktreeDeletionManifest,
   WorktreeDeletionIncompleteError,
+  worktreeDeletionIsReplay,
   worktreeOwnedRoutes,
   type ControlPlaneWorktreeDeletionInput,
   type WorktreeDeletionPlan,
@@ -59,6 +60,8 @@ const WORKSPACE_INTERACTIVE_KEY = 'workspace_interactive';
 const WORKSPACE_RESET_KEY = 'workspace_reset';
 const WORKSPACE_DELETION_RETRY_AT_KEY = 'workspace_deletion_retry_at';
 const FACTORY_STOP_RECEIPT_BATCH_SIZE = 128;
+/** Bounds re-reads of the retained disk while an allocation change settles. */
+const WORKTREE_DELETION_TARGET_READ_LIMIT = 5;
 /** Bounded retry of an unattended release: 15 s, doubling to 5 minutes. */
 const RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS = 15_000;
 const RETAINED_WORKSPACE_RELEASE_RETRY_MAX_MS = 5 * 60_000;
@@ -103,6 +106,26 @@ const retainedWorkspaceReleaseSchema = z.object({
 const workspaceResetSchema = z.object({ graceMs: z.number().int().nonnegative() });
 type WorkspaceResetMarker = z.infer<typeof workspaceResetSchema>;
 type RetainedWorkspaceRelease = z.infer<typeof retainedWorkspaceReleaseSchema>;
+
+/**
+ * True when the stored record is still the same release attempt this pass read.
+ * `generation` and `allocationId` alone identify the disk, not the release: a
+ * wake can cancel one release and schedule a replacement for the same disk.
+ */
+function isSameRetainedWorkspaceRelease(
+  current: RetainedWorkspaceRelease | undefined,
+  expected: RetainedWorkspaceRelease
+): current is RetainedWorkspaceRelease {
+  return (
+    current !== undefined &&
+    current.generation === expected.generation &&
+    current.allocationId === expected.allocationId &&
+    current.scheduledAt === expected.scheduledAt &&
+    current.dueAt === expected.dueAt &&
+    current.retryAt === expected.retryAt &&
+    current.attempts === expected.attempts
+  );
+}
 
 /**
  * The workspace teardown: the one deletion in flight, when a deletion that has not finished is
@@ -398,14 +421,16 @@ export async function deleteWorktree(
     throw new Error('Worktree deletion location does not match this sandbox');
   }
 
-  // Phase 1 (serial queue): owner admission, route/state reads, journal
-  // decision. No provider call here.
-  const handoff = await platform.enqueue(async () => {
-    await owners.sessions.claimOwner(parsed.kiloUserId);
-    // Prove the stored binding before any snapshot, secret or compute
-    // cleanup. `routes.length === 0` alone cannot show which workspace a
-    // zero-chat sandbox serves.
-    const workspace = readWorkspaceSpec(db);
+  // The checkout directory comes from the request, not the routes, so a
+  // connected shared sandbox with no route for this worktree still cleans up
+  // (legacy `getWorktreeWorkspacePath` parity).
+  const directory = getWorktreeWorkspacePath(
+    parsed.organizationId ?? null,
+    parsed.kiloUserId,
+    parsed.worktreeId
+  );
+
+  const proveWorkspaceBinding = (workspace: WorkspaceSpecRecord | null) => {
     if (workspace !== null && workspace.workspaceId !== parsed.worktreeId) {
       logControlDiagnostic(
         'worktree_deletion_refused',
@@ -419,53 +444,156 @@ export async function deleteWorktree(
       );
       throw new Error('Sandbox workspace binding does not match the deleted worktree');
     }
-    const routes = await listRoutes(db);
-    if (deleteWorkspaceSnapshot(db, parsed.worktreeId, 'workspace_deleted'))
-      owners.status.broadcast(await owners.allocation.read());
-    deleteNetworkSecretSnapshot(db, parsed.worktreeId);
-    owners.snapshots.fence('workspace_deleted');
+  };
+  const allocationIdentity = (state: AllocationState) => ({
+    kind: state.kind,
+    allocationId: state.allocationId,
+  });
+  const targetAndRetained = (
+    workspace: WorkspaceSpecRecord | null,
+    routes: Awaited<ReturnType<typeof listRoutes>>
+  ) => {
     const target =
       workspace?.desiredState === 'deleted' && isSandboxV1Workspace(workspace)
         ? routes
         : worktreeOwnedRoutes(routes, parsed);
-    const state = await owners.allocation.read();
     const exclusive =
       routes.length === target.length &&
       (workspace === null || workspace.workspaceId === parsed.worktreeId);
     const retainedWorkspace = exclusive ? owners.provider.adapter().retainedWorkspace : undefined;
+    return { target, exclusive, retainedWorkspace };
+  };
+  const fenceCreatingLaunch = async (state: AllocationState): Promise<AllocationState> => {
+    if (state.kind !== 'creating') return state;
+    return platform.dispatch({
+      type: 'stop-requested',
+      at: Date.now(),
+      reason: 'sandbox_stopped',
+    });
+  };
+  const revokePreparingRoutes = async (target: readonly RouteRecord[]): Promise<void> => {
+    const preparingSessionIds = target
+      .filter(route => route.state === 'preparing')
+      .map(route => route.sessionId);
+    if (preparingSessionIds.length > 0)
+      await revokeWorktreeRoutes(storage, db, owners, preparingSessionIds);
+  };
+
+  const planDeletion = async (
+    workspace: WorkspaceSpecRecord | null,
+    routes: Awaited<ReturnType<typeof listRoutes>>,
+    retainedGeneration?: string | null,
+    allocation?: AllocationState
+  ) => {
+    const { target, exclusive, retainedWorkspace } = targetAndRetained(workspace, routes);
+    const state = allocation ?? (await owners.allocation.read());
     const plan = await beginWorktreeDeletion({
       request: parsed,
       exclusive,
       storage,
       allocation: state,
       hasConnection: owners.wrapper.bound(state) !== null,
-      ...(retainedWorkspace
-        ? { retainedGeneration: (await retainedWorkspace.target())?.generation ?? null }
-        : {}),
+      ...(retainedWorkspace ? { retainedGeneration: retainedGeneration ?? null } : {}),
     });
     // A create still waiting on preflight may reserve a generation after we
     // read its identity. Fence launch while we still own the allocation queue.
     if (retainedWorkspace && state.kind === 'creating' && plan.action !== 'replay') {
-      await platform.dispatch({
-        type: 'stop-requested',
-        at: Date.now(),
-        reason: 'sandbox_stopped',
-      });
+      await fenceCreatingLaunch(state);
     }
     await platform.reschedule();
-    return {
-      // The checkout directory comes from the request, not the routes, so a
-      // connected shared sandbox with no route for this worktree still cleans
-      // up (legacy `getWorktreeWorkspacePath` parity).
-      directory: getWorktreeWorkspacePath(
-        parsed.organizationId ?? null,
-        parsed.kiloUserId,
-        parsed.worktreeId
-      ),
-      plan,
-      targetSessionIds: target.map(route => route.sessionId),
-    };
+    return { plan, targetSessionIds: target.map(route => route.sessionId) };
+  };
+
+  // Phase 1a (serial queue): owner admission, binding proof, snapshot/secret
+  // fencing, creating-allocation launch fencing, and the retained-generation
+  // decision. The provider target read never runs on the queue.
+  const phase1 = await platform.enqueue(async () => {
+    await owners.sessions.claimOwner(parsed.kiloUserId);
+    // Prove the stored binding before any snapshot, secret or compute
+    // cleanup. `routes.length === 0` alone cannot show which workspace a
+    // zero-chat sandbox serves.
+    const workspace = readWorkspaceSpec(db);
+    proveWorkspaceBinding(workspace);
+    const routes = await listRoutes(db);
+    if (deleteWorkspaceSnapshot(db, parsed.worktreeId, 'workspace_deleted'))
+      owners.status.broadcast(await owners.allocation.read());
+    deleteNetworkSecretSnapshot(db, parsed.worktreeId);
+    owners.snapshots.fence('workspace_deleted');
+    const { target, exclusive, retainedWorkspace } = targetAndRetained(workspace, routes);
+    const previous = retainedWorkspace
+      ? await loadWorktreeDeletionJournal(storage, parsed.worktreeId)
+      : undefined;
+    if (
+      retainedWorkspace &&
+      previous?.retainedGeneration === undefined &&
+      !worktreeDeletionIsReplay(previous, parsed.sessionIds, exclusive)
+    ) {
+      // A preparing route for the deleted worktree would recreate an
+      // allocation as soon as this stop confirms. Revoke it before fencing so
+      // the stop/create cycle cannot continue while the provider read runs.
+      await revokePreparingRoutes(target);
+      // Fence an in-flight create before releasing the queue so it cannot
+      // launch from a reserved generation while the provider read runs.
+      const fenced = await fenceCreatingLaunch(await owners.allocation.read());
+      return { kind: 'read-target' as const, allocation: allocationIdentity(fenced) };
+    }
+    // A pinned generation from an earlier attempt is passed through so a
+    // retry never re-reads the target or drops the journal's generation.
+    const planned = await planDeletion(workspace, routes, previous?.retainedGeneration);
+    return { kind: 'planned' as const, ...planned };
   });
+
+  let handoff: {
+    plan: WorktreeDeletionPlan;
+    targetSessionIds: string[];
+  };
+  let phase = phase1;
+  let targetReads = 0;
+  for (;;) {
+    if (phase.kind === 'planned') {
+      handoff = phase;
+      break;
+    }
+    if (targetReads >= WORKTREE_DELETION_TARGET_READ_LIMIT) {
+      throw new WorktreeDeletionIncompleteError(
+        'Worktree allocation kept changing while reading the retained disk'
+      );
+    }
+    targetReads += 1;
+    // Phase 1b (off-queue): read the retained disk generation without holding
+    // the serial queue, so a sibling lifecycle task still makes progress.
+    const retainedGeneration =
+      (await owners.provider.adapter().retainedWorkspace?.target())?.generation ?? null;
+    const expected = phase.allocation;
+    phase = await platform.enqueue(async () => {
+      // Re-read binding, routes and allocation state: a create may have
+      // changed them or reserved a generation while the provider read ran.
+      const workspace = readWorkspaceSpec(db);
+      proveWorkspaceBinding(workspace);
+      const routes = await listRoutes(db);
+      const { target, retainedWorkspace } = targetAndRetained(workspace, routes);
+      if (retainedWorkspace) {
+        const previous = await loadWorktreeDeletionJournal(storage, parsed.worktreeId);
+        if (previous?.retainedGeneration !== undefined) {
+          const planned = await planDeletion(workspace, routes, previous.retainedGeneration);
+          return { kind: 'planned' as const, ...planned };
+        }
+        const state = await owners.allocation.read();
+        if (state.kind !== expected.kind || state.allocationId !== expected.allocationId) {
+          // The allocation changed while off-queue: the generation we read may
+          // be stale. Revoke any preparing route that would recreate it again,
+          // fence a new create, and re-read the target.
+          await revokePreparingRoutes(target);
+          const fenced = await fenceCreatingLaunch(state);
+          return { kind: 'read-target' as const, allocation: allocationIdentity(fenced) };
+        }
+        const planned = await planDeletion(workspace, routes, retainedGeneration, state);
+        return { kind: 'planned' as const, ...planned };
+      }
+      const planned = await planDeletion(workspace, routes);
+      return { kind: 'planned' as const, ...planned };
+    });
+  }
 
   if (handoff.plan.action === 'replay') {
     if (handoff.plan.exclusive) {
@@ -486,7 +614,7 @@ export async function deleteWorktree(
       db,
       owners,
       parsed.worktreeId,
-      handoff.directory,
+      directory,
       handoff.plan
     );
     // Phase 3 (serial queue): apply the confirmed result.
@@ -828,14 +956,22 @@ export async function reconcileRetainedWorkspaceRelease(
   if (!release || release.retryAt > Date.now()) return;
   const provider = owners.provider.adapter().retainedWorkspace;
   if (!provider) throw new Error('Retained workspace provider is unavailable');
+  const cancel = (current: RetainedWorkspaceRelease, reason: string) => {
+    owners.teardown.forgetRelease();
+    logControlDiagnostic('retained_workspace_release_cancelled', {
+      sandboxId: platform.sandboxId,
+      reason,
+      idleMs: Math.max(0, Date.now() - current.scheduledAt),
+      diskSizeGiB: provider.diskSizeGiB,
+    });
+  };
   const claim = await platform.enqueue(async () => {
     const current = owners.teardown.release();
     // The record must still be the one read outside. A replacement for another
-    // allocation is a different release, not this attempt.
-    if (current?.generation !== release.generation || current.allocationId !== release.allocationId)
-      return 'lost';
+    // allocation, or a fresh release for the same disk, is not this attempt.
+    if (!isSameRetainedWorkspaceRelease(current, release)) return { kind: 'lost' as const };
     // A concurrent pass may have claimed this attempt after the outer read.
-    if (current.retryAt > Date.now()) return 'not_due';
+    if (current.retryAt > Date.now()) return { kind: 'not_due' as const };
     const attempts = (current.attempts ?? 0) + 1;
     // Persist the backoff before any provider read. A throw then leaves a
     // future retryAt, so the alarm never re-arms at the past deadline.
@@ -850,50 +986,63 @@ export async function reconcileRetainedWorkspaceRelease(
         ),
     };
     owners.teardown.putRelease(paced);
-    if (current.startedAt === undefined) {
-      const blocker = await retainedWorkspaceReleaseBlockerFor(db, await owners.allocation.read());
-      if (blocker !== undefined) {
-        owners.teardown.forgetRelease();
-        logControlDiagnostic('retained_workspace_release_cancelled', {
-          sandboxId: platform.sandboxId,
-          reason: blocker,
-          idleMs: Math.max(0, Date.now() - current.scheduledAt),
-          diskSizeGiB: provider.diskSizeGiB,
-        });
-        return 'cancelled';
-      }
-      // A first release needs the disk the provider still holds for a resume
-      // under the allocation that retained it. A newer allocation keeps it,
-      // and a disk already under another teardown is not ours to take.
-      const disk = await provider.target();
-      if (
-        !disk?.retained ||
-        disk.generation !== current.generation ||
-        disk.allocationId !== current.allocationId
-      ) {
-        owners.teardown.forgetRelease();
-        logControlDiagnostic('retained_workspace_release_cancelled', {
-          sandboxId: platform.sandboxId,
-          reason:
-            disk === undefined
-              ? 'disk_gone'
-              : disk.retained
-                ? 'allocation_changed'
-                : 'disk_not_retained',
-          idleMs: Math.max(0, Date.now() - current.scheduledAt),
-          diskSizeGiB: provider.diskSizeGiB,
-        });
-        return 'cancelled';
-      }
+    if (current.startedAt !== undefined) {
+      // A started release does not re-read the target: the provider's teardown
+      // fence decides, so a record can never be cancelled after it committed.
+      const claimed = { ...paced, startedAt: current.startedAt };
+      owners.teardown.putRelease(claimed);
+      return { kind: 'claimed' as const, claimed };
     }
+    const blocker = await retainedWorkspaceReleaseBlockerFor(db, await owners.allocation.read());
+    if (blocker !== undefined) {
+      cancel(current, blocker);
+      return { kind: 'cancelled' as const };
+    }
+    return { kind: 'needs_target' as const, paced };
+  });
+  if (claim.kind === 'lost' || claim.kind === 'not_due' || claim.kind === 'cancelled') return;
+
+  let claimed: RetainedWorkspaceRelease;
+  if (claim.kind === 'claimed') {
     // A started release does not re-read the target: the provider's teardown
     // fence decides, so a record can never be cancelled after it committed.
-    const claimed = { ...paced, startedAt: current.startedAt ?? Date.now() };
-    owners.teardown.putRelease(claimed);
-    return { claimed };
-  });
-  if (claim === 'lost' || claim === 'not_due' || claim === 'cancelled') return;
-  const claimed = claim.claimed;
+    claimed = claim.claimed;
+  } else {
+    const paced = claim.paced;
+    // A first release needs the disk the provider still holds for a resume
+    // under the allocation that retained it. Read it off-queue so the serial
+    // queue keeps serving sibling lifecycle tasks.
+    const disk = await provider.target();
+    const reason = !disk?.retained
+      ? disk === undefined
+        ? 'disk_gone'
+        : 'disk_not_retained'
+      : disk.generation !== paced.generation || disk.allocationId !== paced.allocationId
+        ? 'allocation_changed'
+        : undefined;
+    const committed = await platform.enqueue(async () => {
+      const current = owners.teardown.release();
+      // A wake may have cancelled this release and scheduled a fresh one for
+      // the same disk while the provider read ran. Only the paced record is
+      // ours to start or cancel.
+      if (!isSameRetainedWorkspaceRelease(current, paced)) return { kind: 'lost' as const };
+      if (current.startedAt !== undefined) return { kind: 'lost' as const };
+      if (reason !== undefined) {
+        cancel(current, reason);
+        return { kind: 'cancelled' as const };
+      }
+      const blocker = await retainedWorkspaceReleaseBlockerFor(db, await owners.allocation.read());
+      if (blocker !== undefined) {
+        cancel(current, blocker);
+        return { kind: 'cancelled' as const };
+      }
+      const started = { ...current, startedAt: Date.now() };
+      owners.teardown.putRelease(started);
+      return { kind: 'claimed' as const, claimed: started };
+    });
+    if (committed.kind !== 'claimed') return;
+    claimed = committed.claimed;
+  }
   try {
     const destroyed = await provider.destroy({
       generation: claimed.generation,

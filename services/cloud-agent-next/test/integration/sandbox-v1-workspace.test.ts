@@ -3216,7 +3216,8 @@ describe('sandbox v1 lifecycle and eviction', () => {
       expect(socketAlarm).toBeLessThanOrEqual(now);
 
       await runInDurableObject(stub, async (instance, state) => {
-        // The deletion waits on the provider after its tombstone, holding the serial queue.
+        // The deletion waits on the provider after its tombstone. Its provider
+        // read runs off the serial queue, so hold the queue with another task.
         const entered = Promise.withResolvers<void>();
         const held = Promise.withResolvers<void>();
         const retained = provider.adapter.retainedWorkspace!;
@@ -3231,6 +3232,7 @@ describe('sandbox v1 lifecycle and eviction', () => {
           kiloUserId: USER_ID,
         });
         await entered.promise;
+        const queueHeld = Promise.withResolvers<void>();
         try {
           // The earlier socket alarm stays, and the full pass it now owes is recorded.
           expect(await state.storage.getAlarm()).toBe(socketAlarm);
@@ -3239,15 +3241,23 @@ describe('sandbox v1 lifecycle and eviction', () => {
           // At the retry the alarm takes the full pass, which waits for the queue, instead of
           // only rechecking the socket and returning.
           now = retryAt;
+          const queueEntered = Promise.withResolvers<void>();
+          const queued = instance['platform'].enqueue(async () => {
+            queueEntered.resolve();
+            await queueHeld.promise;
+          });
+          await queueEntered.promise;
           const alarm = instance.alarm();
           const outcome = await Promise.race([
             alarm.then(() => 'returned'),
             new Promise(resolve => setTimeout(() => resolve('waiting'), 500)),
           ]);
           expect(outcome).toBe('waiting');
-          held.resolve();
+          queueHeld.resolve();
+          await queued;
           await alarm;
         } finally {
+          queueHeld.resolve();
           held.resolve();
         }
         await deleted;

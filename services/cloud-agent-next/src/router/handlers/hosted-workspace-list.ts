@@ -15,6 +15,10 @@ import {
   type WorkspacePullRequestSummary,
 } from '../../session/workspace-pull-request.js';
 import { effectiveHostedTenant } from '../../hosted-tenant.js';
+import {
+  filterInteractiveSessionSsoItems,
+  requireInteractiveSessionSso,
+} from '../../interactive-session-sso.js';
 import { sessionIngest } from '../../session-ingest-auth.js';
 
 const hostedWorkspaceSessionSummarySchema = hostedSessionSummarySchema.extend({
@@ -92,12 +96,17 @@ export const listHostedWorkspaces = protectedProcedure
     const page = tenant
       ? await ingest.listTenantCloudAgentWorkspaces(tenant.organizationId, params)
       : await ingest.listCloudAgentWorkspaces(params);
+    const items = await filterInteractiveSessionSsoItems(
+      ctx.env,
+      page.items,
+      workspace => workspace.organizationId
+    );
     const pullRequests = await readWorkspacePullRequestSummaries(ctx.env, {
       userId: ctx.userId,
-      workspaces: page.items,
+      workspaces: items,
     });
     return {
-      items: page.items.map(workspace =>
+      items: items.map(workspace =>
         projectWorkspace(
           workspace,
           ctx.userId,
@@ -115,6 +124,7 @@ export const getHostedWorkspace = protectedProcedure
     // Another tenant's workspace is as absent to a hosted CLI token as a missing one.
     const workspace = await getCloudAgentWorkspace(ctx, { kiloUserId: ctx.userId, ...input });
     if (!workspace) return null;
+    await requireInteractiveSessionSso(ctx.env, workspace.organizationId);
     const pullRequests = await readWorkspacePullRequestSummaries(ctx.env, {
       userId: ctx.userId,
       workspaces: [workspace],

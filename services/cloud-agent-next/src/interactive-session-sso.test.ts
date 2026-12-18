@@ -15,8 +15,12 @@ vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   admitsInteractiveOrganizationCredential: admitsOrganizationCredentialMock,
 }));
 
-const { currentInteractiveSessionSso, requireInteractiveSessionSso, withInteractiveSessionSso } =
-  await import('./interactive-session-sso.js');
+const {
+  currentInteractiveSessionSso,
+  filterInteractiveSessionSsoItems,
+  requireInteractiveSessionSso,
+  withInteractiveSessionSso,
+} = await import('./interactive-session-sso.js');
 
 function createEnv(): Pick<Env, 'HYPERDRIVE'> {
   return {
@@ -140,5 +144,46 @@ describe('interactive session SSO request scope', () => {
     });
 
     expect(admitsOrganizationCredentialMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses any organization other than the strict bound organization', async () => {
+    admitsOrganizationCredentialMock.mockResolvedValue(true);
+    const env = createEnv();
+
+    await withInteractiveSessionSso(
+      { amr: undefined, strictOrganizationId: 'org_bound' },
+      async () => {
+        await expect(requireInteractiveSessionSso(env, 'org_other')).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+        await expect(requireInteractiveSessionSso(env, 'ORG_BOUND')).resolves.toBeUndefined();
+      }
+    );
+
+    expect(admitsOrganizationCredentialMock).toHaveBeenCalledTimes(1);
+    expect(admitsOrganizationCredentialMock).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: 'ORG_BOUND',
+      amr: undefined,
+    });
+  });
+
+  it('filters list items whose organizations the live policy refuses and keeps personal items', async () => {
+    admitsOrganizationCredentialMock.mockImplementation(
+      async (_db: unknown, params: { organizationId: string }) =>
+        params.organizationId !== 'org_blocked'
+    );
+    const env = createEnv();
+    const items = [
+      { id: 'open', organizationId: 'org_open' },
+      { id: 'blocked', organizationId: 'org_blocked' },
+      { id: 'personal', organizationId: null },
+    ];
+
+    const visible = await withInteractiveSessionSso({ amr: undefined }, () =>
+      filterInteractiveSessionSsoItems(env, items, item => item.organizationId)
+    );
+
+    expect(visible).toEqual([items[0], items[2]]);
   });
 });

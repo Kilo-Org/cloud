@@ -183,6 +183,49 @@ describe('validateKiloToken', () => {
     }
   });
 
+  it('preserves token purpose and marks a Web BFF organization-bound human control token', async () => {
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const control = signResourceToken({
+      apiTokenPepper: 'pepper-current',
+      aud: 'cloud-agent-next',
+      tokenPurpose: 'human-api',
+      credentialExchange: false,
+      organizationId,
+    });
+
+    await expect(validateKiloToken(`Bearer ${control}`, validParams)).resolves.toMatchObject({
+      success: true,
+      userId: 'user-1',
+      tokenPurpose: 'human-api',
+      organizationId,
+      webControlOrganizationId: organizationId,
+    });
+
+    const workload = signResourceToken({
+      apiTokenPepper: 'pepper-current',
+      aud: 'cloud-agent-next',
+      tokenPurpose: 'delegated-workload',
+      credentialExchange: false,
+      organizationId,
+    });
+    const verifiedWorkload = await validateKiloToken(`Bearer ${workload}`, validParams);
+    expect(verifiedWorkload).toMatchObject({ success: true, tokenPurpose: 'delegated-workload' });
+    expect(verifiedWorkload).not.toHaveProperty('webControlOrganizationId');
+
+    const deviceControl = signResourceToken({
+      apiTokenPepper: 'pepper-current',
+      aud: 'cloud-agent-next',
+      tokenPurpose: 'human-api',
+      credentialExchange: false,
+      deviceSessionId: crypto.randomUUID(),
+      organizationId,
+    });
+    const verifiedDevice = await validateKiloToken(`Bearer ${deviceControl}`, validParams);
+    expect(verifiedDevice).toMatchObject({ success: true, tokenPurpose: 'human-api' });
+    expect(verifiedDevice).not.toHaveProperty('webControlOrganizationId');
+  });
+
   it('rejects non-target or malformed audiences before constructing a database client', async () => {
     const tokens = [
       signResourceToken({ aud: 'kilo-api' }),

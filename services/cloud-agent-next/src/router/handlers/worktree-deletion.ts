@@ -22,6 +22,7 @@ import { sessionIngest } from '../../session-ingest-auth';
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { getPgDb } from '../../db/pg';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub';
 import { getSandboxControlStub } from '../../sandbox-control/stub';
 import { isControlSession } from '../../session-identity';
@@ -240,6 +241,9 @@ async function deleteWorktreeResourcesForOwner(
       }))
     ) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
+    }
+    if (params.organizationId) {
+      await requireInteractiveSessionSso(env, params.organizationId);
     }
     const beginParams: BeginCloudAgentWorktreeDeletionParams = {
       ...params,

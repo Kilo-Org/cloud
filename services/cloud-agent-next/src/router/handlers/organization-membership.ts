@@ -2,6 +2,7 @@ import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db/client';
 import { organization_memberships } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
+import { requireInteractiveSessionSsoForDb } from '../../interactive-session-sso.js';
 
 export async function assertOrganizationMembership(
   db: WorkerDb,
@@ -25,4 +26,5 @@ export async function assertOrganizationMembership(
       message: 'You do not have access to this organization',
     });
   }
+  await requireInteractiveSessionSsoForDb(db, organizationId);
 }

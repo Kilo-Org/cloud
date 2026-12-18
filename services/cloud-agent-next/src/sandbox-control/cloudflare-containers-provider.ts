@@ -17,6 +17,7 @@ import {
   encodeCloudflareProviderRef,
   type CloudflareProviderRef,
 } from './provider-ref.js';
+import type { OutboundCredentialTarget } from './resolve-outbound-credential.js';
 import { CONTROL_WRAPPER_LOG_PATH } from './container-paths.js';
 import { readControlWrapperLog } from './control-wrapper-log.js';
 import { DEADLINE_MS, leaseAtLeastMs } from './deadlines.js';
@@ -63,6 +64,8 @@ export function createCloudflareContainersProviderAdapter(deps: {
   instance?: ContainerInstanceSize;
   egressAllowlist?: string[];
   egressAudit?: boolean;
+  /** Role recorded on legacy launch records when this adapter renews their lease. */
+  credentialTarget?: OutboundCredentialTarget;
   getContainer: (logicalSandboxId: string) => DurableObjectStub<SandboxContainers>;
   /**
    * Trusted cold-launch inputs. Absent, and a descriptor absent within it, keep
@@ -313,7 +316,9 @@ export function createCloudflareContainersProviderAdapter(deps: {
         logLease('invalid_reference', { requestedLeaseMs: ms });
         return;
       }
-      await deps.getContainer(deps.logicalSandboxId).ensureLeaseAtLeast(ref, ms);
+      await deps
+        .getContainer(deps.logicalSandboxId)
+        .ensureLeaseAtLeast(ref, ms, deps.credentialTarget);
       logLease('activity_timeout_renewal', { requestedLeaseMs: ms });
     },
     async renewConnectedLease(ref, ms) {

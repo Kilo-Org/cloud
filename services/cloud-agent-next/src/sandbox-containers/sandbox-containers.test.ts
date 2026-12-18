@@ -35,6 +35,7 @@ import {
 import type { Env } from '../types.js';
 import type { ContainersOutboundProps } from './containers-outbound.js';
 import { encodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
+import { retryableMethodNames } from '../utils/retryable-registry.js';
 
 // The fake proves coordinator ordering only. It does not prove that exec behaves as assumed, and it
 // fails any attempt to snapshot the container so a stop that snapshots cannot pass silently.
@@ -55,6 +56,7 @@ type StoredRecord = {
   wrapperAttempt?: string;
   repositoryStartFailures?: { snapshotId: string; attempts: number };
   egressPolicy?: { allocationRef: string; allowlist?: string[]; egressAudit?: boolean };
+  credentialTarget?: 'sandbox' | 'environment-build';
 };
 
 const idleRecord: StoredRecord = {
@@ -540,6 +542,7 @@ describe('SandboxContainers egress enforcement', () => {
       expect(initialOutbound).toHaveBeenCalledWith({
         props: {
           containerId: 'do-id',
+          credentialTarget: 'sandbox',
           allocationRef,
           ...(egressAllowlist === undefined ? {} : { egressAllowlist }),
           egressAudit: true,
@@ -569,6 +572,7 @@ describe('SandboxContainers egress enforcement', () => {
       expect(restoredOutbound).toHaveBeenCalledWith({
         props: {
           containerId: 'do-id',
+          credentialTarget: 'sandbox',
           allocationRef,
           ...(egressAllowlist === undefined ? {} : { egressAllowlist }),
           egressAudit: true,
@@ -672,7 +676,12 @@ describe('SandboxContainers egress enforcement', () => {
       });
       expect(state.container.calls.slice(0, 2)).toEqual(['https-intercept', 'http-intercept']);
       expect(outbound).toHaveBeenCalledWith({
-        props: { containerId: 'do-id', allocationRef: REF_A, egressAudit: true },
+        props: {
+          containerId: 'do-id',
+          credentialTarget: 'sandbox',
+          allocationRef: REF_A,
+          egressAudit: true,
+        },
       });
       expect(state.readRecord().egressPolicy).toEqual({ allocationRef: REF_A, egressAudit: true });
       if (!running) {
@@ -763,7 +772,11 @@ describe('SandboxContainers egress enforcement', () => {
         },
       });
       expect(outbound).toHaveBeenCalledWith({
-        props: { containerId: 'do-id', egressAllowlist: expectedPolicy },
+        props: {
+          containerId: 'do-id',
+          credentialTarget: 'sandbox',
+          egressAllowlist: expectedPolicy,
+        },
       });
       expect(readRecord().egressPolicy).toEqual({
         allocationRef: REF_A,
@@ -819,7 +832,11 @@ describe('SandboxContainers egress enforcement', () => {
     });
     expect(restored.container.calls).toEqual(['https-intercept', 'http-intercept']);
     expect(outbound).toHaveBeenCalledWith({
-      props: { containerId: 'do-id', egressAllowlist: ['example.com'] },
+      props: {
+        containerId: 'do-id',
+        credentialTarget: 'sandbox',
+        egressAllowlist: ['example.com'],
+      },
     });
     expect(restored.readRecord().egressPolicy?.allowlist).toEqual(['example.com']);
   });
@@ -987,7 +1004,11 @@ describe('SandboxContainers egress enforcement', () => {
       SANDBOX_INTERCEPT_HTTPS: '1',
     });
     expect(outbound).toHaveBeenCalledWith({
-      props: { containerId: 'do-id', egressAllowlist: ['example.com'] },
+      props: {
+        containerId: 'do-id',
+        credentialTarget: 'sandbox',
+        egressAllowlist: ['example.com'],
+      },
     });
   });
 
@@ -2578,6 +2599,129 @@ describe('SandboxContainers observe', () => {
   });
 });
 
+describe('SandboxContainers outbound credential target', () => {
+  const SANDBOX_ID = 'sbx-0123456789abcdef0123456789abcdef0123456789abcdef';
+  const allocationRef = (sandboxId: string, containment: boolean) =>
+    encodeCloudflareProviderRef({
+      sandboxId,
+      containment,
+      instanceId: 'allocation-1',
+    });
+
+  it('returns the recorded target without reading the container', async () => {
+    const recorded = setup({
+      running: true,
+      record: {
+        ...idleRecord,
+        state: 'running',
+        allocationRef: allocationRef(SANDBOX_ID, true),
+        credentialTarget: 'environment-build',
+      },
+    });
+    recorded.container.mainProcess = 'supervisor';
+    await expect(recorded.instance.outboundCredentialTarget()).resolves.toBe('environment-build');
+    expect(recorded.container.execCalls).toHaveLength(0);
+  });
+
+  it('returns null for a legacy record without reading the container', async () => {
+    const legacy = setup({
+      running: true,
+      record: {
+        ...idleRecord,
+        state: 'running',
+        allocationRef: allocationRef(SANDBOX_ID, false),
+      },
+    });
+    legacy.container.mainProcess = 'environment-builder';
+    await expect(legacy.instance.outboundCredentialTarget()).resolves.toBeNull();
+    expect(legacy.container.execCalls).toHaveLength(0);
+    expect(legacy.readRecord().credentialTarget).toBeUndefined();
+  });
+
+  it('returns null for an unrecognized persisted target', async () => {
+    const invalid = setup({
+      running: true,
+      record: {
+        ...idleRecord,
+        state: 'running',
+        allocationRef: allocationRef(SANDBOX_ID, true),
+        credentialTarget: 'unexpected' as never,
+      },
+    });
+    await expect(invalid.instance.outboundCredentialTarget()).resolves.toBeNull();
+    expect(invalid.container.execCalls).toHaveLength(0);
+  });
+
+  it('marks the target lookup retryable', () => {
+    expect(retryableMethodNames(SandboxContainers.prototype)).toContain('outboundCredentialTarget');
+  });
+
+  it('records the sandbox role for a legacy record on same-allocation launch and lease renewal', async () => {
+    const ref = allocationRef(SANDBOX_ID, false);
+    const launched = setup({
+      running: true,
+      record: { ...idleRecord, state: 'running', allocationRef: ref },
+    });
+    await launched.instance.launchWrapper({
+      command: supervisorStartup(),
+      allocationRef: ref,
+      env: {},
+      instance: 'standard-3',
+    });
+    expect(launched.readRecord().credentialTarget).toBe('sandbox');
+    await expect(launched.instance.outboundCredentialTarget()).resolves.toBe('sandbox');
+    expect(launched.container.execCalls).toHaveLength(0);
+
+    const renewed = setup({
+      running: true,
+      record: { ...idleRecord, state: 'running', allocationRef: ref },
+    });
+    await expect(renewed.instance.renewConnectedLease(ref, 60_000)).resolves.toBe('renewed');
+    expect(renewed.readRecord().credentialTarget).toBe('sandbox');
+
+    const leased = setup({
+      running: true,
+      record: { ...idleRecord, state: 'running', allocationRef: ref },
+    });
+    await leased.instance.ensureLeaseAtLeast(ref, 60_000, 'sandbox');
+    expect(leased.readRecord().credentialTarget).toBe('sandbox');
+  });
+
+  it('records the builder role for a legacy running builder on same-allocation launch', async () => {
+    const ref = allocationRef(SANDBOX_ID, false);
+    const builder = setup({
+      running: true,
+      record: { ...idleRecord, state: 'running', allocationRef: ref },
+    });
+    await launchBuilder(builder.instance, ref);
+    expect(builder.readRecord().credentialTarget).toBe('environment-build');
+    await expect(builder.instance.outboundCredentialTarget()).resolves.toBe('environment-build');
+    expect(builder.container.execCalls).toHaveLength(1);
+  });
+
+  it('does not overwrite a recorded target or accept an invalid lease role', async () => {
+    const ref = allocationRef(SANDBOX_ID, false);
+    const recorded = setup({
+      running: true,
+      record: {
+        ...idleRecord,
+        state: 'running',
+        allocationRef: ref,
+        credentialTarget: 'environment-build',
+      },
+    });
+    await recorded.instance.ensureLeaseAtLeast(ref, 60_000, 'sandbox');
+    expect(recorded.readRecord().credentialTarget).toBe('environment-build');
+
+    const invalid = setup({
+      running: true,
+      record: { ...idleRecord, state: 'running', allocationRef: ref },
+    });
+    await invalid.instance.ensureLeaseAtLeast(ref, 60_000, 'unexpected' as never);
+    expect(invalid.readRecord().credentialTarget).toBeUndefined();
+  });
+});
+
 describe('SandboxContainers stop', () => {
   it('destroys without snapshotting and keeps an already stored snapshot untouched', async () => {
     const { instance, container, readRecord } = setup({
@@ -3206,6 +3350,7 @@ describe('SandboxContainers environment snapshot starts', () => {
     for (const [call] of outbound.mock.calls) {
       expect(call.props).toEqual({
         containerId: 'do-id',
+        credentialTarget: 'sandbox',
         ...policy,
         ...(policy.egressAudit ? { allocationRef: REF_A } : {}),
       });
@@ -3489,7 +3634,9 @@ describe('SandboxContainers environment builder', () => {
     const outbound = attachOutbound(instance);
     await launchBuilder(instance, REF_A);
     expect(container.calls.slice(0, 3)).toEqual(['https-intercept', 'http-intercept', 'start']);
-    expect(outbound).toHaveBeenCalledWith({ props: { containerId: 'do-id' } });
+    expect(outbound).toHaveBeenCalledWith({
+      props: { containerId: 'do-id', credentialTarget: 'environment-build' },
+    });
     expect(container.startCalls[0].env).toMatchObject({
       SANDBOX_INTERCEPT_HTTPS: '1',
       NODE_EXTRA_CA_CERTS: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',

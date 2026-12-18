@@ -197,6 +197,9 @@ async function harness(
     return result;
   };
   Object.assign(env, {
+    SANDBOX_CONTAINERS: {
+      idFromName: (id: string) => ({ toString: () => (id === SANDBOX ? binding : id) }),
+    },
     SANDBOX_CONTROL: {
       getByName: () => ({
         resolveCredential: async (input: Parameters<typeof resolve>[0]) => {
@@ -208,7 +211,11 @@ async function harness(
   });
   const native = new ContainersOutbound(
     Object.assign(createExecutionContext(), {
-      props: { containerId: binding, ...(egressAllowlist ? { egressAllowlist } : {}) },
+      props: {
+        containerId: binding,
+        credentialTarget: 'sandbox',
+        ...(egressAllowlist ? { egressAllowlist } : {}),
+      },
     }),
     env
   );

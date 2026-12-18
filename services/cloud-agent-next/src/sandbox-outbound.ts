@@ -3,7 +3,10 @@ import {
   isControlPlaneCredential,
   parseControlPlaneCredential,
 } from './sandbox-control/managed-credential.js';
-import { resolveOutboundCredential } from './sandbox-control/resolve-outbound-credential.js';
+import {
+  resolveOutboundCredential,
+  type OutboundCredentialTarget,
+} from './sandbox-control/resolve-outbound-credential.js';
 import {
   classifyScmAuthorization,
   type ResolvedScmCapability,
@@ -24,6 +27,7 @@ const resolvedControlCredentialSchema = z.object({ credential: z.string().min(1)
 
 type ManagedScmOutboundContext = {
   containerId: string;
+  credentialTarget?: OutboundCredentialTarget;
   /** Keeps an STS token renewal for the redemption RPC alive after the request ends. */
   executionCtx?: ServiceTokensExecutionContext;
 };
@@ -62,6 +66,7 @@ async function handleControlPlaneOutbound(
         outboundContainerId: ctx.containerId,
         url: request.url,
         method: request.method,
+        ...(ctx.credentialTarget === undefined ? {} : { credentialTarget: ctx.credentialTarget }),
       })
     );
     if (!resolved.success) {

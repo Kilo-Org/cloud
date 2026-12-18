@@ -98,7 +98,10 @@ const DiffHunk = ({ hunk }: { hunk: ScriptDiffHunk }): JSX.Element => (
 );
 
 const PlainScriptBlock = ({ script }: { script: string }): JSX.Element => (
-  <CollapsibleCodeBlock code={script} forceExpanded={false} />
+  <CollapsibleCodeBlock
+    code={script.replaceAll(/\r\n|[\r\n\u2028\u2029]/g, '\n')}
+    forceExpanded={false}
+  />
 );
 
 /**

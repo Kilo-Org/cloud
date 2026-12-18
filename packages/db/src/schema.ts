@@ -480,6 +480,14 @@ export const credit_transactions = pgTable(
         sql`${table.organization_id} IS NOT NULL AND ${table.is_free} = false AND ${table.amount_microdollars} > 0`
       )
       .concurrently(),
+    index('IDX_credit_transactions_user_positive_expiry')
+      .on(table.kilo_user_id, table.expiry_date)
+      .where(sql`${table.organization_id} IS NULL AND ${table.amount_microdollars} > 0`)
+      .concurrently(),
+    index('IDX_credit_transactions_org_positive_expiry')
+      .on(table.organization_id, table.expiry_date)
+      .where(sql`${table.organization_id} IS NOT NULL AND ${table.amount_microdollars} > 0`)
+      .concurrently(),
   ]
 );
 

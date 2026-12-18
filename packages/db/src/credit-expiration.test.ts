@@ -3,8 +3,15 @@ import {
   computeCreditLotAllocations,
   computeExpiration,
   earliestUnexpiredExpiry,
+  reconcileCreditExpirationsInTransaction,
+  type DrizzleTransaction,
   type ExpiringTransaction,
 } from './credit-expiration';
+import {
+  credit_transactions as creditTransactionsTable,
+  kilocode_users,
+  organizations,
+} from './schema';
 
 type Entity = { id: string; microdollars_used: number };
 type LotInit = Partial<ExpiringTransaction> & {
@@ -440,5 +447,183 @@ describe('credit expiration structural work bounds', () => {
     } finally {
       parseSpy.mockRestore();
     }
+  });
+});
+
+describe('credit expiration reconciliation query count', () => {
+  type FakeEntityState = {
+    id: string;
+    microdollars_used: number;
+    total_microdollars_acquired: number;
+    next_credit_expiration_at: string | null;
+  };
+
+  function fakeReconcileTx(entity: FakeEntityState, lots: ExpiringTransaction[]) {
+    const stats = { openLotQueries: 0, insertedRows: [] as Record<string, unknown>[] };
+    type FakeQueryBuilder = {
+      from(table: unknown): FakeQueryBuilder;
+      where(): FakeQueryBuilder;
+      for(): FakeQueryBuilder;
+      leftJoinLateral(): FakeQueryBuilder;
+      limit(): FakeQueryBuilder;
+      as(name: string): { credit_category: typeof creditTransactionsTable.credit_category };
+      then<TResult1 = unknown, TResult2 = never>(
+        onFulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
+        onRejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+      ): Promise<TResult1 | TResult2>;
+    };
+    const createSelectBuilder = () => {
+      let fromTable: unknown = null;
+      let openLots = false;
+      const builder: FakeQueryBuilder = {
+        from(table: unknown) {
+          fromTable = table;
+          return builder;
+        },
+        where() {
+          return builder;
+        },
+        for() {
+          return builder;
+        },
+        leftJoinLateral() {
+          openLots = fromTable === creditTransactionsTable;
+          if (openLots) stats.openLotQueries += 1;
+          return builder;
+        },
+        limit() {
+          return builder;
+        },
+        as() {
+          return { credit_category: creditTransactionsTable.credit_category };
+        },
+        then<TResult1 = unknown, TResult2 = never>(
+          onFulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
+          onRejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+        ) {
+          const value = openLots
+            ? lots
+            : fromTable === kilocode_users || fromTable === organizations
+              ? [entity]
+              : [];
+          return Promise.resolve(value).then(onFulfilled, onRejected);
+        },
+      };
+      return builder;
+    };
+    const tx = {
+      select() {
+        return createSelectBuilder();
+      },
+      insert() {
+        return {
+          values(rows: Record<string, unknown>[]) {
+            stats.insertedRows.push(...rows);
+            return Promise.resolve();
+          },
+        };
+      },
+      update() {
+        return {
+          set() {
+            return {
+              where() {
+                return Promise.resolve();
+              },
+            };
+          },
+        };
+      },
+      execute() {
+        return Promise.resolve();
+      },
+    };
+    return { tx: tx as unknown as DrizzleTransaction, stats };
+  }
+
+  const now = new Date('2026-05-01T00:00:00.000Z');
+  const dueAt = '2026-01-01T00:00:00.000Z';
+  const futureAt = '2026-09-01T00:00:00.000Z';
+  const lots = [
+    makeLot({
+      id: 'due-lot',
+      amount_microdollars: 1000,
+      expiry_date: dueAt,
+      expiration_baseline_microdollars_used: 0,
+    }),
+    makeLot({
+      id: 'future-lot',
+      amount_microdollars: 500,
+      expiry_date: futureAt,
+      expiration_baseline_microdollars_used: 0,
+    }),
+    makeLot({
+      id: 'never-lot',
+      amount_microdollars: 200,
+      expiry_date: null,
+      expiration_baseline_microdollars_used: 0,
+    }),
+  ];
+
+  it.each(['user', 'organization'] as const)(
+    'loads open %s lots in a single query when a lot is due',
+    async ownerType => {
+      const entity: FakeEntityState = {
+        id: `${ownerType}-1`,
+        microdollars_used: 300,
+        total_microdollars_acquired: 2000,
+        next_credit_expiration_at: dueAt,
+      };
+      const { tx, stats } = fakeReconcileTx(entity, lots);
+      const state = await reconcileCreditExpirationsInTransaction(
+        { type: ownerType, id: entity.id },
+        tx,
+        now
+      );
+
+      expect(stats.openLotQueries).toBe(1);
+      expect(stats.insertedRows).toHaveLength(1);
+      expect(stats.insertedRows[0]?.original_transaction_id).toBe('due-lot');
+      expect(state.total_microdollars_acquired).toBe(1300);
+      expect(state.next_credit_expiration_at).toBe(futureAt);
+    }
+  );
+
+  it('loads open lots once when no lot is due', async () => {
+    const entity: FakeEntityState = {
+      id: 'user-1',
+      microdollars_used: 300,
+      total_microdollars_acquired: 2000,
+      next_credit_expiration_at: futureAt,
+    };
+    const { tx, stats } = fakeReconcileTx(entity, lots.slice(1));
+    const state = await reconcileCreditExpirationsInTransaction(
+      { type: 'user', id: entity.id },
+      tx,
+      now
+    );
+
+    expect(stats.openLotQueries).toBe(1);
+    expect(stats.insertedRows).toEqual([]);
+    expect(state.next_credit_expiration_at).toBe(futureAt);
+  });
+
+  it('skips open lot queries when onlyIfDue short-circuits', async () => {
+    const entity: FakeEntityState = {
+      id: 'user-1',
+      microdollars_used: 300,
+      total_microdollars_acquired: 2000,
+      next_credit_expiration_at: futureAt,
+    };
+    const { tx, stats } = fakeReconcileTx(entity, lots);
+    const state = await reconcileCreditExpirationsInTransaction(
+      { type: 'user', id: entity.id },
+      tx,
+      now,
+      { onlyIfDue: true }
+    );
+
+    expect(stats.openLotQueries).toBe(0);
+    expect(state).toEqual(entity);
   });
 });

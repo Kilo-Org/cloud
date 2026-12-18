@@ -5,7 +5,7 @@ import {
   organizations,
 } from './schema';
 import type { WorkerDb } from './client';
-import { and, eq, gt, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 /**
@@ -516,7 +516,7 @@ export async function reconcileCreditExpirationsInTransaction(
           isNull(creditTransactionsTable.organization_id)
         )
       : eq(creditTransactionsTable.organization_id, owner.id);
-  const loadOpenLots = (expiryCondition: SQL) =>
+  const loadOpenLots = () =>
     tx
       .select(expiringTransactionColumns)
       .from(creditTransactionsTable)
@@ -532,17 +532,10 @@ export async function reconcileCreditExpirationsInTransaction(
         and(
           ownerCondition,
           gt(creditTransactionsTable.amount_microdollars, 0),
-          expiryCondition,
           isNull(expiredCredits.original_transaction_id)
         )
       );
-  const expiringLots = await loadOpenLots(isNotNull(creditTransactionsTable.expiry_date));
-  const somethingDue = expiringLots.some(
-    lot => lot.expiry_date !== null && new Date(lot.expiry_date) <= now
-  );
-  const transactions = somethingDue
-    ? [...expiringLots, ...(await loadOpenLots(isNull(creditTransactionsTable.expiry_date)))]
-    : expiringLots;
+  const transactions = await loadOpenLots();
   const result = computeExpiration(
     transactions,
     entity,

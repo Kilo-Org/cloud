@@ -102,11 +102,12 @@ function toOpenAICompatibleRawModels(parsed: OpenAICompatibleModelsResponse): Ra
 }
 
 export function parseModelsDevProviderModels(
+  catalogKey: string,
   entry: unknown,
   availableModelIds?: ReadonlySet<string>
 ): RawModel[] {
   const provider = ModelsDevProviderSchema.parse(entry);
-  applyModelsDevPricing(provider, provider.id ?? '', undefined);
+  applyModelsDevPricing(provider, catalogKey, undefined);
   return Object.values(provider.models)
     .filter(
       model =>
@@ -193,7 +194,7 @@ function getModelsDevEntry(
   if (!entry) {
     throw new Error(`models.dev catalog missing ${catalogKey} entry`);
   }
-  return entry;
+  return { catalogKey, entry };
 }
 
 function modelsDevFetcher(
@@ -209,13 +210,13 @@ function modelsDevFetcher(
       ? [modelsDevCatalogSource, metadataSource]
       : [modelsDevCatalogSource],
     async fetch(ctx) {
-      const entry = getModelsDevEntry(providerId, await ctx.getModelsDevCatalog());
+      const { catalogKey, entry } = getModelsDevEntry(providerId, await ctx.getModelsDevCatalog());
       if (!metadataSource) {
-        return parseModelsDevProviderModels(entry);
+        return parseModelsDevProviderModels(catalogKey, entry);
       }
       const availableModels = await getMetadata(metadataSource, readDb);
       const availableModelIds = new Set(availableModels.data.map(model => model.id));
-      return parseModelsDevProviderModels(entry, availableModelIds);
+      return parseModelsDevProviderModels(catalogKey, entry, availableModelIds);
     },
   };
 }

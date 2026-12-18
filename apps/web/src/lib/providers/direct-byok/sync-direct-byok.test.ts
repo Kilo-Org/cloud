@@ -78,8 +78,24 @@ describe('parseOpenAICompatibleProviderModels', () => {
 });
 
 describe('parseModelsDevProviderModels', () => {
+  test('uses the catalog key for inclusive tiers when the entry has no provider id', () => {
+    const [model] = parseModelsDevProviderModels('azure-cognitive-services', {
+      models: {
+        'grok-4.7': {
+          id: 'grok-4.7',
+          cost: {
+            input: 1,
+            output: 3,
+            tiers: [{ tier: { type: 'context', size: 200_000 }, input: 2, output: 6 }],
+          },
+        },
+      },
+    });
+    expect(model.pricing?.[1].start_context_length).toBe(200_000);
+  });
+
   test('keeps context thresholds and zero cache rates, ignoring the duplicate legacy tier', () => {
-    const [model] = parseModelsDevProviderModels({
+    const [model] = parseModelsDevProviderModels('provider', {
       models: {
         model: {
           id: 'model',
@@ -119,7 +135,7 @@ describe('parseModelsDevProviderModels', () => {
   });
 
   test('keeps usable models even when a provider publishes invalid pricing', () => {
-    const models = parseModelsDevProviderModels({
+    const models = parseModelsDevProviderModels('provider', {
       models: {
         missing: { id: 'missing', cost: { input: 1 } },
         negative: { id: 'negative', cost: { input: -1, output: 4 } },
@@ -137,7 +153,7 @@ describe('parseModelsDevProviderModels', () => {
   });
 
   test('excludes deprecated and non-text-output models while retaining other statuses', () => {
-    const models = parseModelsDevProviderModels({
+    const models = parseModelsDevProviderModels('provider', {
       models: {
         stable: {
           id: 'stable',
@@ -222,7 +238,7 @@ describe('parseModelsDevProviderModels', () => {
   });
 
   test('ignores reasoning option types that are not supported locally', () => {
-    const models = parseModelsDevProviderModels({
+    const models = parseModelsDevProviderModels('provider', {
       models: {
         futureControl: {
           id: 'future-control',
@@ -240,7 +256,7 @@ describe('parseModelsDevProviderModels', () => {
   });
 
   test('leaves reasoning options without sendable controls to the model-name fallback', () => {
-    const models = parseModelsDevProviderModels({
+    const models = parseModelsDevProviderModels('provider', {
       models: {
         alwaysOn: { id: 'always-on', reasoning: true, reasoning_options: [] },
         defaultOnly: {
@@ -257,6 +273,7 @@ describe('parseModelsDevProviderModels', () => {
 
   test('uses the provider model list regardless of native SDK metadata', () => {
     const models = parseModelsDevProviderModels(
+      'google',
       {
         models: {
           argon: {
@@ -282,6 +299,7 @@ describe('parseModelsDevProviderModels', () => {
       ...overrides,
     });
     const models = parseModelsDevProviderModels(
+      'nvidia',
       {
         models: {
           chat: model('nvidia/chat', {

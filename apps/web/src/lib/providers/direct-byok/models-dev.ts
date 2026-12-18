@@ -39,10 +39,11 @@ const modelsDevPricing = ModelTokenRatesSchema.extend({
 
 // models.dev's toCostV2 defaults to `context > size`. The reverse projection loses the
 // operator, so a new or changed inclusive tier can be off by one without usable v2 data.
-// Refresh the known exceptions from the v2 catalog with:
-// jq '[to_entries[] | .key as $p | .value.models[] | .id as $m | .cost.text |
-//   (.input,.output).overrides[]? | .when | select(keys == ["context"] and .context.gte != null) |
-//   "\($p)/\($m):\(.context.gte)"] | unique' api.json > models-dev-inclusive-tiers.json
+// To refresh models-dev-inclusive-tiers.json, review the output of:
+// curl -fsSL https://models.dev/experimental/v2.0/api.json |
+// jq -e '[to_entries[] | .key as $p | .value.models[] | .id as $m | .cost.text |
+//   (.input,.output).overrides[]? | (.when // {}) | select(keys == ["context"] and .context.gte != null) |
+//   "\($p)/\($m):\(.context.gte)"] | unique | select(length > 0)'
 const inclusiveStarts = new Set(inclusiveTiers);
 
 function modelsDevV1Pricing(providerId: string, { id, cost }: ModelsDevModel) {
@@ -92,7 +93,6 @@ export const ModelsDevModelSchema = z.object({
 export type ModelsDevModel = z.infer<typeof ModelsDevModelSchema> & { pricing?: ModelPricing };
 
 export const ModelsDevProviderSchema = z.object({
-  id: z.string().optional().catch(undefined),
   name: z.string().optional().catch(undefined),
   /** The AI SDK package that talks to the provider. */
   npm: z.string().optional().catch(undefined),

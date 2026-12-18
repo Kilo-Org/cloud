@@ -36,6 +36,18 @@ const mockGetSandboxSelectionOptions = jest.fn(async (_input: GetSandboxSelectio
   offerAll()
 );
 
+const mockGetEnvironmentBuildStatus = jest.fn(async (input: { environmentId: string }) => ({
+  environmentId: input.environmentId,
+  supported: true,
+  unsupportedReason: null,
+  configurationRevision: 1,
+  activeBuild: null,
+  latestBuild: null,
+  published: null,
+  automaticBackoff: null,
+  sessionPreparationBudgetMs: 1000,
+}));
+
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: jest.fn(async () => ({ token: 'cloud-agent-token' })),
 }));
@@ -43,6 +55,7 @@ jest.mock('@/lib/auth/resource-delegation', () => ({
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: jest.fn(() => ({
     getSandboxSelectionOptions: mockGetSandboxSelectionOptions,
+    getEnvironmentBuildStatus: mockGetEnvironmentBuildStatus,
   })),
 }));
 
@@ -735,6 +748,40 @@ describe('cloudEnvironmentsRouter', () => {
         buildId,
       })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  test('org-scoped environment reads do not perform a redundant organization lookup', async () => {
+    const owner = await insertTestUser();
+    const organization = await createTestOrganization('No redundant lookup org', owner.id, 0);
+    const caller = await createCallerForUser(owner.id);
+    const { id } = await caller.cloudEnvironments.create({
+      organizationId: organization.id,
+      name: 'shared',
+      repository: { platform: 'github', fullName: GITHUB_REPO },
+    });
+
+    const findOrganization = jest.spyOn(db.query.organizations, 'findFirst');
+    try {
+      await expect(
+        caller.cloudEnvironments.list({
+          organizationId: organization.id,
+          repository: { platform: 'github', fullName: GITHUB_REPO },
+        })
+      ).resolves.toMatchObject([{ id }]);
+      await expect(
+        caller.cloudEnvironments.listAll({ organizationId: organization.id })
+      ).resolves.toMatchObject([{ id }]);
+      await expect(
+        caller.cloudEnvironments.get({ organizationId: organization.id, environmentId: id })
+      ).resolves.toMatchObject({ id });
+      await caller.cloudEnvironments.buildStatus({
+        organizationId: organization.id,
+        environmentId: id,
+      });
+      expect(findOrganization).not.toHaveBeenCalled();
+    } finally {
+      findOrganization.mockRestore();
+    }
   });
 
   test('a soft-deleted organization is not found for list, get, and create', async () => {

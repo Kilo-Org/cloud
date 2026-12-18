@@ -15,6 +15,7 @@ import {
   getSandboxAllocationProvider,
   getSandboxAllocationRequest,
   isSandboxAllocationAvailable,
+  type CloudflareContainersInstance,
   type SandboxAllocation,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -273,10 +274,25 @@ async function reviewContainerAdmittedForOwner(
  * enables its own EC2 options through `awsReady`, and an unready one enables
  * nothing.
  */
-function selectionExemptFromContainerBilling(env: Env, eligibility: EligibilityOwner): boolean {
+export function selectionExemptFromContainerBilling(
+  env: Env,
+  eligibility: EligibilityOwner
+): boolean {
   return (
     isOrgInList(env.SANDBOX_SELECTION_IDS, eligibility.userId) ||
     isOrgInList(env.SANDBOX_SELECTION_IDS, eligibility.orgId)
+  );
+}
+
+/** Whether one Kilo-hosted container instance may be selected by this owner. */
+export async function containerInstanceBillingAdmitted(
+  env: Env,
+  owner: SelectionOwner,
+  instance: CloudflareContainersInstance
+): Promise<boolean> {
+  if (selectionExemptFromContainerBilling(env, owner)) return true;
+  return billingAllowsManagedSelection(
+    await billingPolicyForOwner(env, owner, containersBillingIdentity(instance).service)
   );
 }
 

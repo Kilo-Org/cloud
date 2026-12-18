@@ -4,6 +4,7 @@ import { awsEc2ImageIdSchema } from '@kilocode/worker-utils/aws-ec2';
 import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
 import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
 import {
+  decryptAwsEc2ByocConfiguration,
   fetchAwsByocConnection,
   resolveAwsEc2ByocConfiguration,
 } from '../byoc/aws-credential-resolver.js';
@@ -50,7 +51,8 @@ export function awsBuildOwner(owner: EnvironmentReference['owner']): ByocOwner {
 export async function resolveAwsEc2EnvironmentBuildTarget(
   env: Env,
   reference: EnvironmentReference,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  preloadedConnection?: Awaited<ReturnType<typeof fetchAwsByocConnection>>
 ) {
   const provider = 'aws-ec2' as const;
   const owner = enrolledByocOwner(
@@ -62,14 +64,16 @@ export async function resolveAwsEc2EnvironmentBuildTarget(
   const unavailable = { ok: false as const, provider, reason: 'AWS compute setup is not ready' };
   if (!owner) return unavailable;
   try {
-    const connection = await fetchAwsByocConnection(env, owner, undefined, ctx);
+    const connection =
+      preloadedConnection ?? (await fetchAwsByocConnection(env, owner, undefined, ctx));
     if (connection.setupStatus !== 'ready') return unavailable;
-    const configuration = await resolveAwsEc2ByocConfiguration(
+    const configuration = await decryptAwsEc2ByocConfiguration(
       env,
       {
         ...owner,
         credentialId: connection.credentialId,
       },
+      connection,
       ctx
     );
     // A stack update can change the live host AMI without rewriting the saved connection, so the

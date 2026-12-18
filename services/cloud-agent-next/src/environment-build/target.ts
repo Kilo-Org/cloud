@@ -3,20 +3,31 @@ import {
   resolveAwsEc2EnvironmentBuildTarget,
 } from './aws-ec2-build-target.js';
 import type { WorkerDb } from '@kilocode/db/client';
-import type {
-  EnvironmentBuildInput,
-  EnvironmentReference,
-  EnvironmentRepositoryIdentity,
+import {
+  getSandboxAllocationCandidates,
+  type EnvironmentBuildInput,
+  type EnvironmentReference,
+  type EnvironmentRepositoryIdentity,
+  type ProfileOwner,
 } from '@kilocode/cloud-agent-profile';
 import {
   CLOUDFLARE_CONTAINERS_DEFAULT_INSTANCE,
   type CloudflareContainersInstance,
+  getSandboxAllocationInstance,
   getSandboxAllocationProvider,
+  isSelectableSandboxAllocation,
+  type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import { repoFullNameFromGitUrl } from '@kilocode/worker-utils/git-url';
 import { z } from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { resolveSavedSandboxAllocation } from '../session/sandbox-allocation-resolution.js';
+import { fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
+import { enrolledByocOwner, type ByocOwner } from '../byoc/owner.js';
+import {
+  containerInstanceBillingAdmitted,
+  selectionExemptFromContainerBilling,
+} from '../sandbox-selection.js';
 import type { Env } from '../types.js';
 
 /**
@@ -152,22 +163,86 @@ export async function resolveEnvironmentBuildTarget(args: {
   if (repository === null) {
     return { ok: false, provider: null, reason: 'The build has no repository' };
   }
-  const target = allocationTarget(repository);
-  const allocation = await resolveSavedSandboxAllocation({
-    db: args.db,
-    env,
-    ...(args.ctx === undefined ? {} : { ctx: args.ctx }),
-    owner: selectionOwner(reference),
-    repositoryType: repository.identity.platform,
-    ...(args.sandboxAllocation ? { environmentAllocation: args.sandboxAllocation } : {}),
-    ...(target ? { target } : {}),
-    ...(args.egressMode === 'allowlist' ? { runtime: { egressMode: 'allowlist' } } : {}),
-  });
+  const owner = selectionOwner(reference);
+  const byocOwner = enrolledByocOwner(env.BYOC_AWS_IDS, owner);
+  if (byocOwner === undefined) return nativeBuildTarget(env, args.commands);
 
-  if (allocation !== undefined && getSandboxAllocationProvider(allocation) === 'aws-ec2') {
-    return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx);
+  const requestedAllocation = args.sandboxAllocation ?? undefined;
+  const environmentAllocation = isSelectableSandboxAllocation(requestedAllocation)
+    ? requestedAllocation
+    : undefined;
+  if (environmentAllocation !== undefined) {
+    if (getSandboxAllocationProvider(environmentAllocation) === 'aws-ec2') {
+      return resolveAwsEc2BuildTarget(env, reference, byocOwner, args.ctx, args.commands);
+    }
+    if (selectionExemptFromContainerBilling(env, owner)) {
+      return nativeBuildTarget(env, args.commands);
+    }
   }
 
+  const target = allocationTarget(repository);
+  const candidates = await getSandboxAllocationCandidates(
+    args.db,
+    selectionProfileOwner(owner),
+    target
+  );
+  const allocations = [
+    ...(environmentAllocation === undefined ? [] : [environmentAllocation]),
+    ...defaultAllocations(candidates, args.egressMode),
+  ];
+  const firstAws = allocations.findIndex(
+    allocation => getSandboxAllocationProvider(allocation) === 'aws-ec2'
+  );
+  if (firstAws === -1) return nativeBuildTarget(env, args.commands);
+
+  const deniedInstances = new Set<string>();
+  for (const allocation of allocations.slice(0, firstAws)) {
+    const instance = getSandboxAllocationInstance(allocation);
+    if (instance === undefined || deniedInstances.has(instance)) continue;
+    if (await containerInstanceBillingAdmitted(env, owner, instance)) {
+      return nativeBuildTarget(env, args.commands);
+    }
+    deniedInstances.add(instance);
+  }
+  return resolveAwsEc2BuildTarget(env, reference, byocOwner, args.ctx, args.commands);
+}
+
+function selectionProfileOwner(owner: { userId: string; orgId?: string }): ProfileOwner {
+  return owner.orgId
+    ? { type: 'organization', id: owner.orgId }
+    : { type: 'user', id: owner.userId };
+}
+
+function defaultAllocations(
+  candidates: Awaited<ReturnType<typeof getSandboxAllocationCandidates>>,
+  egressMode: EnvironmentBuildInput['egressMode']
+): SandboxAllocation[] {
+  const runtime = egressMode === 'allowlist' ? { egressMode: 'allowlist' as const } : undefined;
+  return [candidates.repositoryAllocation, candidates.contextAllocation]
+    .filter(isSelectableSandboxAllocation)
+    .filter(allocation =>
+      egressRequestSupported(getSandboxAllocationProvider(allocation), runtime ?? {})
+    );
+}
+
+async function resolveAwsEc2BuildTarget(
+  env: Env,
+  reference: EnvironmentReference,
+  owner: ByocOwner,
+  ctx: SecretsExecutionContext | undefined,
+  commands: readonly string[]
+): Promise<BuildTargetResolution> {
+  let connection: Awaited<ReturnType<typeof fetchAwsByocConnection>>;
+  try {
+    connection = await fetchAwsByocConnection(env, owner, undefined, ctx);
+  } catch {
+    return nativeBuildTarget(env, commands);
+  }
+  if (connection.setupStatus !== 'ready') return nativeBuildTarget(env, commands);
+  return resolveAwsEc2EnvironmentBuildTarget(env, reference, ctx, connection);
+}
+
+function nativeBuildTarget(env: Env, commands: readonly string[]): BuildTargetResolution {
   if (!allowedNativeBuild(env)) {
     return {
       ok: false,
@@ -177,7 +252,7 @@ export async function resolveEnvironmentBuildTarget(args: {
   }
   return {
     ok: true,
-    target: { provider: 'cloudflare-containers', instance: builderInstance(args.commands) },
+    target: { provider: 'cloudflare-containers', instance: builderInstance(commands) },
   };
 }
 

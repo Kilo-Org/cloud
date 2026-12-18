@@ -191,6 +191,64 @@ describe('active-sessions-router', () => {
     });
   });
 
+  describe('organization-scoped credentials', () => {
+    async function orgScopedCaller(scope: {
+      signedOrganizationId?: string;
+      utsSignedOrganizationId?: string;
+    }) {
+      const { activeSessionsRouter } = await import('./active-sessions-router');
+      return activeSessionsRouter.createCaller({ user: regularUser, ...scope });
+    }
+
+    it.each([
+      {
+        name: 'createWebTicket',
+        invoke: (caller: Awaited<ReturnType<typeof orgScopedCaller>>) => caller.createWebTicket(),
+      },
+      {
+        name: 'getToken',
+        invoke: (caller: Awaited<ReturnType<typeof orgScopedCaller>>) => caller.getToken(),
+      },
+      {
+        name: 'listInstances',
+        invoke: (caller: Awaited<ReturnType<typeof orgScopedCaller>>) => caller.listInstances(),
+      },
+    ])('refuses $name for a signed-organization credential', async ({ invoke }) => {
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      await expectMintFailure(
+        invoke(await orgScopedCaller({ signedOrganizationId: testOrganization.id })),
+        'FORBIDDEN',
+        'Organization does not match the credential'
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {
+        name: 'createWebTicket',
+        invoke: (caller: Awaited<ReturnType<typeof orgScopedCaller>>) => caller.createWebTicket(),
+      },
+      {
+        name: 'getToken',
+        invoke: (caller: Awaited<ReturnType<typeof orgScopedCaller>>) => caller.getToken(),
+      },
+      {
+        name: 'listInstances',
+        invoke: (caller: Awaited<ReturnType<typeof orgScopedCaller>>) => caller.listInstances(),
+      },
+    ])('refuses $name for a UTS signed-organization credential', async ({ invoke }) => {
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      await expectMintFailure(
+        invoke(await orgScopedCaller({ utsSignedOrganizationId: testOrganization.id })),
+        'FORBIDDEN',
+        'Organization does not match the credential'
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+  });
+
   describe('web ticket minting', () => {
     it('mints the same ticket through the createWebTicket mutation', async () => {
       jest.spyOn(global, 'fetch').mockResolvedValue(

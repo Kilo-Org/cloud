@@ -49,10 +49,14 @@ the only native base image. Each new allocation downloads its verified CLI and
 wrapper release before startup. It uses Debian's current Git packages; no
 third-party APT source is required.
 
-The retired SDK class names remain exported as no-op tombstones so their
-historical migrations and stored instances stay valid. They have no binding or
-container, so drain every session on a retired class (stop or delete it) before
-deploying; a removed binding cannot stop, inspect or reclaim a running instance.
+Migration `v15` in `wrangler.jsonc` deleted the retired SDK classes `Sandbox`,
+`SandboxSmall`, `SandboxDIND`, `SandboxCodeReview`, and
+`SandboxCodeReviewContainment`; they are no longer exported. The remaining
+tombstones exported from `src/legacy-runtime-tombstones.ts` are no-op classes.
+`SandboxContainment` and `SandboxSmallContainment` have no binding or container, so
+drain every session on one (stop or delete it) before deploying; a removed binding
+cannot stop, inspect or reclaim a running instance. `VercelSnapshotBuild` keeps its
+`VERCEL_SNAPSHOT_BUILD` binding until a future `deleted_classes` migration.
 
 ### Managed GitLab requests
 
@@ -542,7 +546,7 @@ Final event with execution results (no task history included in streaming):
   exitCode: 0,
   metadata: {
     executionTimeMs: 45230,
-    workspace: '/workspace/org-id/user-id/sessions/workspace_123e4567-e89b-12d3-a456-426614174000',
+    workspace: '/workspace/app',
     userId: 'user-id',
     startedAt: '2025-11-03T22:00:00.000Z',
     completedAt: '2025-11-03T22:00:45.230Z'
@@ -750,25 +754,28 @@ cd services/cloud-agent-next && scripts/dev.sh --env dev
 
 ### GitHub Actions Deployment
 
-This project also ships with an on-demand GitHub Action (`Deploy Cloud Agent`) located at
-`.github/workflows/deploy-cloud-agent.yml`. To trigger it:
+Cloud Agent Next deploys through `.github/workflows/deploy-cloud-agent-next.yml`. It
+runs on `main` for the `production` environment and is invoked by
+`.github/workflows/deploy-workers.yml` (automatic detection, ordered deployment, or manual
+selection) or directly by `.github/workflows/worker-version-deploy.yml` for a pinned
+version.
 
-1. In GitHub, open the **Actions** tab and select **Deploy Cloud Agent**.
-2. Click **Run workflow**, choose the target environment (`dev` or `prod`), and confirm.
-3. The workflow checks out the repo, installs dependencies with pnpm, and runs
-   `wrangler deploy --env <environment>` inside `services/cloud-agent-next/`.
+The workflow checks out the repo, installs dependencies with pnpm, builds the runtime
+handoff, and deploys inside `services/cloud-agent-next/`. Instead of a static secret, it
+mints short-lived STS deploy and runtime tokens from GitHub OIDC under
+`services/sts/policy/ci-deploy-cloud-agent-next.yaml`; each token is scoped to the
+`cloud-agent-next` script and revoked before the job ends. No `CLOUDFLARE_API_TOKEN`
+repository secret is required.
 
-Required secrets:
-
-- `CLOUDFLARE_API_TOKEN` — must have permission to deploy the worker for the selected environment.
-
-**Deployment drain prerequisite:** this release removes the SDK sandbox
-bindings and containers. Before deploying it, stop or delete every session
-still running on a retired SDK sandbox class and confirm none remain. The new
-Worker has no binding to reach them, so an instance left running cannot be
-stopped, inspected or reclaimed through the Worker afterwards. The historical
-migrations stay unchanged; do not add a destructive `deleted_classes`
-migration to force the deploy.
+**Deployment drain prerequisite:** migration `v15` in `wrangler.jsonc` already deleted
+the retired SDK classes `Sandbox`, `SandboxSmall`, `SandboxDIND`, `SandboxCodeReview`,
+and `SandboxCodeReviewContainment`. The remaining tombstones exported by
+`src/legacy-runtime-tombstones.ts` are no-op classes. `SandboxContainment` and
+`SandboxSmallContainment` have no binding or container, so before deploying stop or delete
+every session still running on one and confirm none remain; the new Worker cannot reach
+them, so an instance left running cannot be stopped, inspected or reclaimed through the
+Worker afterwards. `VercelSnapshotBuild` keeps its `VERCEL_SNAPSHOT_BUILD` binding until a
+future `deleted_classes` migration.
 
 Cloud Agent Next owns its operational reporting projection. Deploy the reporting database migration before this worker release and provision `cloud-agent-next-report-queue` plus `cloud-agent-next-report-queue-dlq` with four-day message retention. A deployed `dev` environment requires isolated `cloud-agent-next-report-queue-dev` and `cloud-agent-next-report-queue-dlq-dev` resources with the same retention. New sessions synchronously create their reporting anchor before setup; queued run reports do not synthesize parents when an anchor is absent.
 
@@ -781,7 +788,7 @@ This project uses a dual testing approach with separate configurations for unit 
 Fast tests that run in Node.js with full mocking support. Use these for testing pure business logic, utilities, and functionality that doesn't require the Cloudflare Workers runtime.
 
 ```bash
-# Run unit tests (src/**/*.test.ts)
+# Run unit tests (src/**/*.test.ts, scripts/**/*.test.ts, test/unit/**/*.test.ts)
 pnpm --filter cloud-agent-next test
 
 # Watch mode
@@ -795,13 +802,13 @@ pnpm --filter cloud-agent-next test:watch
 Tests that run in the actual Cloudflare Workers runtime via Miniflare using `@cloudflare/vitest-plugin`. These tests have access to real Durable Objects, queues, and other Workers APIs through the `cloudflare:test` module.
 
 ```bash
-# Run integration tests (test/**/*.test.ts)
+# Run integration tests (test/integration/**/*.test.ts)
 pnpm --filter cloud-agent-next test:integration
 
 # Watch mode
 pnpm --filter cloud-agent-next test:integration:watch
 
-# Run both unit and integration tests
+# Run unit, integration, and wrapper tests
 pnpm --filter cloud-agent-next test:all
 ```
 
@@ -819,7 +826,10 @@ pnpm --filter cloud-agent-next typecheck:wrapper
 
 # Linting
 pnpm --filter cloud-agent-next lint
-pnpm --filter cloud-agent-next lint:fix
+
+# Formatting
+pnpm --filter cloud-agent-next format
+pnpm --filter cloud-agent-next format:check
 ```
 
 ## Architecture
@@ -859,12 +869,12 @@ Cloud-agent sessions are linked to Kilocode CLI sessions:
 - **Worktree ID**: `worktree_${uuid}`
 - **Message ID**: durable `msg_*` identity, also passed to Kilo as the user message ID
 - **Sandbox ID**: neutral `sbx-*` placement key with its kind stored in session metadata; older prefixed keys remain readable for compatibility
-- **Workspace Path**: `/workspace/<org>/<user>/sessions/<sessionId>` for isolated sessions, or `/workspace/<org>/<user>/worktrees/<worktreeId>` for worktree sessions
+- **Workspace Path**: `/workspace/app` for isolated single-session sandboxes; a V2 multi-repository environment checks out under `/workspace/<leaf>` (or `/workspace` for multiple repositories). Worktree sessions use `/workspace/<org>/<user>/worktrees/<worktreeId>`, or `/workspace/<user>/worktrees/<worktreeId>` for personal accounts
 - **Branch**: `session/${sessionId}` (default) or the specified upstream branch
 
 ### GitHub Integration
 
-- Repository preparation/cloning occurs during wrapper preparation using `src/workspace.ts` helpers. Devcontainer support and its sandbox namespace are retired. Stored devcontainer sessions cannot access that runtime.
+- Repository preparation/cloning occurs during wrapper preparation using `wrapper/src/control-plane/repository-preparation.ts` (called from `wrapper/src/control-plane/prepare.ts`); `src/workspace.ts` only computes workspace paths. Devcontainer support and its sandbox namespace are retired. Stored devcontainer sessions cannot access that runtime.
 - Branch handling:
   - **Default**: Creates isolated `session/<sessionId>` branches for each session
   - **Upstream branches**: Use `upstreamBranch` to work on existing branches (e.g., `main`, `develop`)
@@ -872,7 +882,7 @@ Cloud-agent sessions are linked to Kilocode CLI sessions:
   - Rationale: Fetch-only approach for upstream branches provides consistent, predictable state
   - Session branches support lenient pulls and can be created fresh if not found
 - Works with both public and private repositories
-- After cloning, git user/email defaults to `Kilo Code Cloud <cloud@kilocode.com>`
+- After cloning, git user/email defaults to `Kilo Code Cloud <agent@kilocode.ai>` per `configureWorkspaceGitAuthor` in `wrapper/src/session-bootstrap.ts`
 
 #### GitHub App Token Generation
 

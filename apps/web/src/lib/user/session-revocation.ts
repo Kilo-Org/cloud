@@ -13,11 +13,6 @@ import {
 } from '@kilocode/db/schema';
 import type { db, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
-import {
-  credentialRemovalAuthorityEvent,
-  enqueueUserAuthority,
-  webAuthorityEnabled,
-} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 /**
  * Revokes live sessions for one user or a batch, other than the pepper-bound
@@ -110,12 +105,13 @@ export async function revokeUserSessions(
 }
 
 /**
- * How UTS learns that a user's passkeys are gone: the call emits one `credential-removal` per
- * passkey, or the caller's own authority effect already removes every passkey in UTS.
+ * How UTS learns that a user's passkeys are gone: the caller's own authority effect removes every
+ * passkey in UTS, so this delete queues nothing itself.
  */
-export type PasskeyRemovalAuthority =
-  | { kind: 'emit'; actor: string }
-  | { kind: 'covered'; by: 'credential-reset' | 'workos-relink' | 'account-deleted' };
+export type PasskeyRemovalAuthority = {
+  kind: 'covered';
+  by: 'credential-reset' | 'workos-relink' | 'account-deleted';
+};
 
 /**
  * Deletes a user's passkeys and every passkey ceremony still bound to them.
@@ -129,7 +125,7 @@ export type PasskeyRemovalAuthority =
 export async function deleteUserPasskeys(
   tx: DrizzleTransaction,
   kiloUserId: string,
-  authority: PasskeyRemovalAuthority
+  _authority: PasskeyRemovalAuthority
 ): Promise<number> {
   const removed = await tx
     .delete(passkey_credentials)
@@ -149,14 +145,5 @@ export async function deleteUserPasskeys(
   await tx
     .delete(web_browser_continuations)
     .where(eq(web_browser_continuations.user_id, kiloUserId));
-  if (authority.kind === 'emit' && webAuthorityEnabled()) {
-    await enqueueUserAuthority(
-      tx,
-      kiloUserId,
-      ...removed.map(({ credential_id }) =>
-        credentialRemovalAuthorityEvent({ kind: 'passkey', credential_id }, authority.actor)
-      )
-    );
-  }
   return removed.length;
 }

@@ -370,11 +370,15 @@ const ActiveSessionsSection = ({
   const pendingTrailingRef = useRef(false);
 
   useEffect(() => {
+    if (!isActive) {
+      return;
+    }
+    setConnected(userWebConnection.isConnected());
     const unsubscribe = userWebConnection.onConnectionChange((connectedStatus: boolean) => {
       setConnected(connectedStatus);
     });
     return unsubscribe;
-  }, [userWebConnection]);
+  }, [isActive, userWebConnection]);
 
   // Show the pill only after the connection stays down past the grace period.
   useEffect(() => {
@@ -654,13 +658,16 @@ const HistorySessionsSection = ({
 
   // Debounce search input so we don't request on every keystroke.
   useEffect(() => {
+    if (!isActive) {
+      return;
+    }
     const timer = setTimeout(() => {
       setSearchQuery(inputValue);
     }, 300);
     return () => {
       clearTimeout(timer);
     };
-  }, [inputValue]);
+  }, [inputValue, isActive]);
 
   const isSearching = searchQuery.trim().length >= MIN_SEARCH_LENGTH;
 

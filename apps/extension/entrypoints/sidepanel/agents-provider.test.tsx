@@ -6,6 +6,9 @@ import { act, render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  createManager: vi.fn(),
+  createTrpcClient: vi.fn(),
+  createWebConnection: vi.fn(),
   destroyManager: vi.fn(),
   destroyWebConnection: vi.fn(),
   releaseConnection: vi.fn(),
@@ -15,20 +18,29 @@ mocks.retainConnection.mockReturnValue(mocks.releaseConnection);
 
 vi.mock('@kilocode/cloud-agent-sdk', () => ({
   createBrowserLifecycleHooks: () => ({}),
-  createUserWebConnection: () => ({
-    destroy: mocks.destroyWebConnection,
-    retain: mocks.retainConnection,
-  }),
+  createUserWebConnection: () => {
+    mocks.createWebConnection();
+    return {
+      destroy: mocks.destroyWebConnection,
+      retain: mocks.retainConnection,
+    };
+  },
 }));
 
 vi.mock('@/src/shared/extension-agent-session-manager', () => ({
-  createExtensionAgentSessionManager: () => ({
-    destroy: mocks.destroyManager,
-  }),
+  createExtensionAgentSessionManager: () => {
+    mocks.createManager();
+    return {
+      destroy: mocks.destroyManager,
+    };
+  },
 }));
 
 vi.mock('@/src/shared/extension-trpc-client', () => ({
-  createExtensionTrpcClient: () => ({}),
+  createExtensionTrpcClient: () => {
+    mocks.createTrpcClient();
+    return {};
+  },
 }));
 
 import type { AccountCredential } from '@/src/shared/account-credential';
@@ -54,11 +66,76 @@ const Consumer = ({ capture }: { capture: (value: ExtensionAgentsContextValue) =
 
 describe('ExtensionAgentsProvider teardown', () => {
   beforeEach(() => {
+    mocks.createManager.mockReset();
+    mocks.createTrpcClient.mockReset();
+    mocks.createWebConnection.mockReset();
     mocks.destroyManager.mockReset();
     mocks.destroyWebConnection.mockReset();
     mocks.releaseConnection.mockReset();
     mocks.retainConnection.mockReset();
     mocks.retainConnection.mockReturnValue(mocks.releaseConnection);
+  });
+
+  it('defers resource allocation and child mounting until first activation', async () => {
+    const { container, rerender, unmount } = render(
+      <ExtensionAgentsProvider credential={credential} isActive={false} organizationId={null}>
+        <div data-testid="child" />
+      </ExtensionAgentsProvider>
+    );
+    await flushMicrotasks();
+
+    expect(container.innerHTML).toBe('');
+    expect(mocks.createTrpcClient).not.toHaveBeenCalled();
+    expect(mocks.createWebConnection).not.toHaveBeenCalled();
+    expect(mocks.createManager).not.toHaveBeenCalled();
+    expect(mocks.retainConnection).not.toHaveBeenCalled();
+
+    rerender(
+      <ExtensionAgentsProvider credential={credential} isActive organizationId={null}>
+        <div data-testid="child" />
+      </ExtensionAgentsProvider>
+    );
+    await flushMicrotasks();
+
+    expect(container.querySelector('[data-testid="child"]')).not.toBeNull();
+    expect(mocks.createTrpcClient).toHaveBeenCalledTimes(1);
+    expect(mocks.createWebConnection).toHaveBeenCalledTimes(1);
+    expect(mocks.createManager).toHaveBeenCalledTimes(1);
+    expect(mocks.retainConnection).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ExtensionAgentsProvider credential={credential} isActive={false} organizationId={null}>
+        <div data-testid="child" />
+      </ExtensionAgentsProvider>
+    );
+    await flushMicrotasks();
+
+    expect(container.querySelector('[data-testid="child"]')).not.toBeNull();
+    expect(mocks.createTrpcClient).toHaveBeenCalledTimes(1);
+    expect(mocks.createWebConnection).toHaveBeenCalledTimes(1);
+    expect(mocks.createManager).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseConnection).toHaveBeenCalledTimes(1);
+
+    unmount();
+    await flushMicrotasks();
+    expect(mocks.destroyManager).toHaveBeenCalledTimes(1);
+    expect(mocks.destroyWebConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('tears down nothing when unmounted before first activation', async () => {
+    const { unmount } = render(
+      <ExtensionAgentsProvider credential={credential} isActive={false} organizationId={null}>
+        <div />
+      </ExtensionAgentsProvider>
+    );
+    await flushMicrotasks();
+
+    unmount();
+    await flushMicrotasks();
+
+    expect(mocks.createManager).not.toHaveBeenCalled();
+    expect(mocks.destroyManager).not.toHaveBeenCalled();
+    expect(mocks.destroyWebConnection).not.toHaveBeenCalled();
   });
 
   it('destroys the manager before the web connection on unmount', async () => {

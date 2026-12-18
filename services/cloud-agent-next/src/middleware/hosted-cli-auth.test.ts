@@ -1,6 +1,7 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import type * as OrganizationMembership from '@kilocode/worker-utils/organization-membership';
 import type * as OrganizationSso from '@kilocode/worker-utils/organization-sso';
 import { createUtsFixture, type FixtureClaims } from '@kilocode/worker-uts-auth/testing';
 import type { HonoContext } from '../hono-context.js';
@@ -11,9 +12,16 @@ vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper: vi.fn() }));
 
 const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
+const readInteractiveOrganizationAccess = vi.hoisted(() => vi.fn());
 vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   ...(await importOriginal<typeof OrganizationSso>()),
   admitsInteractiveOrganizationCredential,
+  readInteractiveOrganizationAccess,
+}));
+const hasEffectiveOrganizationAccess = vi.hoisted(() => vi.fn());
+vi.mock('@kilocode/worker-utils/organization-membership', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationMembership>()),
+  hasEffectiveOrganizationAccess,
 }));
 
 const getWorkerDb = vi.hoisted(() => vi.fn(() => ({})));
@@ -100,12 +108,71 @@ async function harness(secretGet: () => Promise<string>) {
   return { call };
 }
 
+async function openStream(
+  options: {
+    path?: string;
+    org?: string;
+    claims?: Partial<FixtureClaims>;
+    frames?: readonly string[];
+  } = {}
+) {
+  const { path = '/kilo/event', org, claims = {}, frames = ['data: connected\n\n'] } = options;
+  const token = await mint({
+    sid: crypto.randomUUID(),
+    ...(org === undefined ? {} : { org }),
+    ...claims,
+  });
+  const cancelled = vi.fn();
+  const encoder = new TextEncoder();
+  const upstream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const frame of frames) controller.enqueue(encoder.encode(frame));
+    },
+    cancel: cancelled,
+  });
+  const app = new Hono<HonoContext>();
+  const handler = async (c: Context<HonoContext>) => {
+    const hosted = await hostedCliAuth(c, new URL(c.req.url));
+    if (!hosted) return c.text('not found', 404);
+    if (hosted instanceof Response) return hosted;
+    if (!hosted.bindStream) return c.text('not a stream', 500);
+    return hosted.bindStream(
+      new Response(upstream, { headers: { 'Content-Type': 'text/event-stream' } })
+    );
+  };
+  app.get('/kilo/event', handler);
+  app.get('/kilo/cloud-agent/event', handler);
+  const response = await app.request(
+    path,
+    {
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(org === undefined ? {} : { 'x-kilocode-organizationid': org }),
+      },
+    },
+    {
+      NEXTAUTH_SECRET: { get: async () => 'synthetic-secret' },
+      HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      ENVIRONMENT: 'development',
+      UTS_FEED: (await fixture).feed,
+    } as unknown as Env
+  );
+  return { response, cancelled, reader: response.body?.getReader() };
+}
+
+function advanceClock(start: number, delta: number) {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(start + delta);
+}
+
 describe('hostedCliAuth', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    getWorkerDb.mockReturnValue({});
-    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
-    admitsInteractiveOrganizationCredential.mockResolvedValue(true);
+    getWorkerDb.mockReset().mockReturnValue({});
+    vi.mocked(findKiloUserPepper).mockReset().mockResolvedValue({ pepper: null, blocked: false });
+    admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+    readInteractiveOrganizationAccess.mockReset().mockResolvedValue('admitted');
+    hasEffectiveOrganizationAccess.mockReset().mockResolvedValue(true);
   });
 
   it('dispatches the pepper, org SSO, and secret lookups concurrently', async () => {
@@ -215,5 +282,195 @@ describe('hostedCliAuth', () => {
     expect(getWorkerDb).not.toHaveBeenCalled();
     expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
     expect(secretGet).not.toHaveBeenCalled();
+  });
+
+  it('verifies live organization access when admitting an organization stream', async () => {
+    readInteractiveOrganizationAccess.mockResolvedValue('not_member');
+    const { response } = await openStream({ path: '/kilo/event', org: organizationId });
+
+    expect(response.status).toBe(403);
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: userId,
+      organizationId,
+      amr: undefined,
+      tokenOrganizationId: organizationId,
+    });
+    expect(hasEffectiveOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['/kilo/event', 'not_member'],
+    ['/kilo/cloud-agent/event', 'sso_required'],
+  ] as const)(
+    'closes an open %s stream after organization access becomes %s',
+    async (path, denial) => {
+      const opened = await openStream({
+        path,
+        org: organizationId,
+        frames: ['data: connected\n\n', 'data: after-revocation\n\n'],
+      });
+      const { cancelled, reader } = opened;
+      expect(opened.response.status).toBe(200);
+      if (!reader) throw new Error('Expected a stream');
+      const start = Date.now();
+      try {
+        expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: connected\n\n');
+        expect(findKiloUserPepper).toHaveBeenCalledOnce();
+        expect(readInteractiveOrganizationAccess).toHaveBeenCalledOnce();
+        readInteractiveOrganizationAccess.mockResolvedValue(denial);
+        advanceClock(start, 31_000);
+        expect(await reader.read()).toMatchObject({ done: true });
+        expect(cancelled).toHaveBeenCalledOnce();
+        expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+        expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+        await reader.cancel();
+      }
+    }
+  );
+
+  it.each<[string, null | { pepper: null; blocked: boolean }]>([
+    ['/kilo/event', null],
+    ['/kilo/cloud-agent/event', { pepper: null, blocked: true }],
+  ])(
+    'closes an open %s personal stream when the live account is unavailable',
+    async (path, account) => {
+      const opened = await openStream({
+        path,
+        frames: ['data: connected\n\n', 'data: after-block\n\n'],
+      });
+      const { cancelled, reader } = opened;
+      expect(opened.response.status).toBe(200);
+      if (!reader) throw new Error('Expected a stream');
+      const start = Date.now();
+      try {
+        expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: connected\n\n');
+        expect(findKiloUserPepper).toHaveBeenCalledOnce();
+        vi.mocked(findKiloUserPepper).mockResolvedValue(account);
+        advanceClock(start, 31_000);
+        expect(await reader.read()).toMatchObject({ done: true });
+        expect(cancelled).toHaveBeenCalledOnce();
+        expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+        expect(getWorkerDb).not.toHaveBeenCalled();
+        expect(readInteractiveOrganizationAccess).not.toHaveBeenCalled();
+        expect(hasEffectiveOrganizationAccess).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        await reader.cancel();
+      }
+    }
+  );
+
+  it('uses membership without SSO for non-interactive organization streams', async () => {
+    const opened = await openStream({
+      path: '/kilo/cloud-agent/event',
+      org: organizationId,
+      claims: { req: 'workload' },
+      frames: ['data: connected\n\n', 'data: after-revocation\n\n'],
+    });
+    const { cancelled, reader } = opened;
+    expect(opened.response.status).toBe(200);
+    if (!reader) throw new Error('Expected a stream');
+    const start = Date.now();
+    try {
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: connected\n\n');
+      expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+      expect(readInteractiveOrganizationAccess).not.toHaveBeenCalled();
+      expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+      hasEffectiveOrganizationAccess.mockResolvedValue(false);
+      advanceClock(start, 31_000);
+      expect(await reader.read()).toMatchObject({ done: true });
+      expect(cancelled).toHaveBeenCalledOnce();
+      expect(hasEffectiveOrganizationAccess).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      await reader.cancel();
+    }
+  });
+
+  it.each([
+    ['/kilo/event', 'account'],
+    ['/kilo/cloud-agent/event', 'organization'],
+  ] as const)('fails closed when live revalidation throws on %s (%s)', async (path, failure) => {
+    const org = failure === 'organization' ? organizationId : undefined;
+    const opened = await openStream({
+      path,
+      ...(org === undefined ? {} : { org }),
+      frames: ['data: connected\n\n', 'data: after-error\n\n'],
+    });
+    const { cancelled, reader } = opened;
+    expect(opened.response.status).toBe(200);
+    if (!reader) throw new Error('Expected a stream');
+    const start = Date.now();
+    try {
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: connected\n\n');
+      if (failure === 'account') {
+        vi.mocked(findKiloUserPepper).mockRejectedValue(new Error('database unavailable'));
+      } else {
+        getWorkerDb.mockImplementation(() => {
+          throw new Error('hyperdrive unavailable');
+        });
+      }
+      advanceClock(start, 31_000);
+      expect(await reader.read()).toMatchObject({ done: true });
+      expect(cancelled).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      await reader.cancel();
+    }
+  });
+
+  it('does not rerun live revalidation for every streamed frame', async () => {
+    const opened = await openStream({
+      path: '/kilo/event',
+      frames: ['data: one\n\n', 'data: two\n\n', 'data: three\n\n', 'data: four\n\n'],
+    });
+    const { cancelled, reader } = opened;
+    expect(opened.response.status).toBe(200);
+    if (!reader) throw new Error('Expected a stream');
+    const decoder = new TextDecoder();
+    const start = Date.now();
+    try {
+      expect(decoder.decode((await reader.read()).value)).toBe('data: one\n\n');
+      expect(decoder.decode((await reader.read()).value)).toBe('data: two\n\n');
+      expect(decoder.decode((await reader.read()).value)).toBe('data: three\n\n');
+      expect(findKiloUserPepper).toHaveBeenCalledOnce();
+      vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: true });
+      advanceClock(start, 31_000);
+      expect(await reader.read()).toMatchObject({ done: true });
+      expect(cancelled).toHaveBeenCalledOnce();
+      expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      await reader.cancel();
+    }
+  });
+
+  it('closes an idle stream after live revalidation fails without waiting for a frame', async () => {
+    const opened = await openStream({
+      path: '/kilo/event',
+      frames: ['data: connected\n\n'],
+    });
+    const { cancelled, reader } = opened;
+    expect(opened.response.status).toBe(200);
+    if (!reader) throw new Error('Expected a stream');
+    const start = Date.now();
+    try {
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: connected\n\n');
+      vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: true });
+      const idle = reader.read();
+      advanceClock(start, 31_000);
+      const result = await Promise.race([
+        idle,
+        new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), 3_000)),
+      ]);
+      expect(result).toMatchObject({ done: true });
+      expect(cancelled).toHaveBeenCalledOnce();
+      expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      await reader.cancel();
+    }
   });
 });

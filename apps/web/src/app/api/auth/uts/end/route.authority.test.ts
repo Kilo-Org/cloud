@@ -124,6 +124,8 @@ async function prepare(cookie?: string) {
   const response = await call({ action: 'prepare', revokeAllBrowsers: true }, cookie);
   expect(response.status).toBe(200);
   expect(response.headers.getSetCookie()).toEqual([]);
+  // A prepared receipt signs nothing out yet, so the cache stays.
+  expect(response.headers.get('Clear-Site-Data')).toBeNull();
   const data = await response.json();
   expect(data).toEqual({ status: 'prepared', receipt: expect.any(String) });
   expect(JSON.stringify(data)).not.toContain(oldUser.id);
@@ -303,6 +305,8 @@ test('flag-on sign-out retires a verified unscoped NextAuth session with or with
   expect(local.status).toBe(200);
   expect(await local.json()).toEqual({ status: 'ended' });
   expect(local.headers.getSetCookie()).toEqual(expectedCookies);
+  // The legacy sign-out completes in one step, so its `ended` answer clears the cache.
+  expect(local.headers.get('Clear-Site-Data')).toBe('"cache"');
   expect(revokeWebSessions).not.toHaveBeenCalled();
 
   jest.mocked(readBrowserAuthority).mockResolvedValueOnce({ kind: 'initial', authority: initial });
@@ -331,6 +335,7 @@ test('flag-on sign-out retires a verified unscoped NextAuth session with or with
   const unavailable = await call({ action: 'prepare', revokeAllBrowsers: true }, deletedHeader);
   expect(unavailable.status).toBe(503);
   expect(unavailable.headers.getSetCookie()).toEqual([]);
+  expect(unavailable.headers.get('Clear-Site-Data')).toBeNull();
   expect(getUserFromAuth).not.toHaveBeenCalled();
   expect(revokeWebSessions).toHaveBeenCalledTimes(1);
 });
@@ -915,6 +920,7 @@ test('in production a sign out everywhere ends the account by subject under one 
   const unconfirmed = await call(await prepare());
   expect(unconfirmed.status).toBe(503);
   expect(unconfirmed.headers.getSetCookie()).toEqual([]);
+  expect(unconfirmed.headers.get('Clear-Site-Data')).toBeNull();
   expect(retireBrowserAuthority).not.toHaveBeenCalled();
 
   // Its reservation expires; a new sign out everywhere still ends the others by subject.
@@ -922,6 +928,7 @@ test('in production a sign out everywhere ends the account by subject under one 
   const confirmed = await call(await prepare());
   expect(confirmed.status).toBe(200);
   expect(confirmed.headers.getSetCookie()).toEqual([clearedOld]);
+  expect(confirmed.headers.get('Clear-Site-Data')).toBe('"cache"');
   expect(jest.mocked(endUtsBrowserSessionsOf).mock.calls).toEqual([
     ['production', oldUser.id, 'old-generation'],
     ['production', oldUser.id, 'old-generation'],

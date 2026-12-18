@@ -154,6 +154,8 @@ describe('sign-in hand-off', () => {
     expect(result.response.headers.get('X-Frame-Options')).toBe('DENY');
     // `no-referrer` would make the browser send `Origin: null` with the pages' own form posts.
     expect(result.response.headers.get('Referrer-Policy')).toBe('same-origin');
+    // A page of another origin that opened the sign-in page keeps no handle to it.
+    expect(result.response.headers.get('Cross-Origin-Opener-Policy')).toBe('same-origin');
     expect(await result.response.text()).toContain('Sign in with a passkey');
     expect(store.calls).toEqual([]);
   });

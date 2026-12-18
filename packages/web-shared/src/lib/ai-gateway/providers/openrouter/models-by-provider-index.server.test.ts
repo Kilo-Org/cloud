@@ -318,6 +318,27 @@ describe('createModelsByProviderIndexLoader', () => {
     expect(calls).toBe(2);
   });
 
+  it('reuses one empty data-collection set while snapshot reads keep failing', async () => {
+    let calls = 0;
+    const { getDataCollectionRequiredModelIds } = createModelsByProviderIndexLoader({
+      fetchSnapshot: async () => {
+        calls += 1;
+        throw new Error('database unavailable');
+      },
+      fetchOpenRouterModels: async () => storedModels,
+      fetchVercelModels: async () => ({}),
+      ttlMs: 60_000,
+      nowMs: () => 0,
+    });
+
+    const first = await getDataCollectionRequiredModelIds();
+    const second = await getDataCollectionRequiredModelIds();
+
+    expect(first).toEqual(new Set());
+    expect(second).toBe(first);
+    expect(calls).toBe(2);
+  });
+
   it('resolves variant-specific providers for suffixed ids', async () => {
     const { getProviderSlugsForModel } = loader();
 

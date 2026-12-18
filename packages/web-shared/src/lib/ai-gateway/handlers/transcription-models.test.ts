@@ -39,6 +39,11 @@ function makeModel(id: string): OpenRouterCatalogModel {
 }
 
 const catalog = { data: [makeModel('openai/whisper-1'), makeModel('openai/gpt-4o-transcribe')] };
+const PUBLIC_CACHE_CONTROL = 'public, max-age=0, s-maxage=60, stale-while-revalidate=60';
+
+function request(headers?: Record<string, string>, method = 'GET') {
+  return new Request('https://example.test', { method, headers });
+}
 
 describe('GET /api/gateway/transcription-models', () => {
   beforeEach(() => {
@@ -53,13 +58,54 @@ describe('GET /api/gateway/transcription-models', () => {
     jest.mocked(getEffectiveModelDecision).mockResolvedValue({ allowed: true });
   });
 
-  test('returns the public catalog with `private, max-age=0, must-revalidate`', async () => {
-    const response = await handleTranscriptionModelsRequest(new Request('http://localhost'));
+  test('returns the public catalog with public cache headers and an ETag', async () => {
+    const response = await handleTranscriptionModelsRequest(request());
 
     expect(response.status).toBe(200);
-    expect(response.headers.get('Cache-Control')).toBe('private, max-age=0, must-revalidate');
+    expect(response.headers.get('Cache-Control')).toBe(PUBLIC_CACHE_CONTROL);
+    expect(response.headers.get('Vary')).toBe('Authorization');
+    expect(response.headers.get('ETag')).toMatch(/^"[0-9a-f]{64}"$/);
     await expect(response.json()).resolves.toEqual(catalog);
     expect(jest.mocked(resolveOrganizationMemberModelPolicy)).not.toHaveBeenCalled();
+  });
+
+  test('returns 304 for a matching If-None-Match', async () => {
+    const initial = await handleTranscriptionModelsRequest(request());
+    const etag = initial.headers.get('ETag') ?? '';
+    expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
+
+    const response = await handleTranscriptionModelsRequest(request({ 'If-None-Match': etag }));
+
+    expect(response.status).toBe(304);
+    expect(await response.text()).toBe('');
+    expect(response.headers.get('Cache-Control')).toBe(PUBLIC_CACHE_CONTROL);
+    expect(response.headers.get('Vary')).toBe('Authorization');
+    expect(response.headers.get('ETag')).toBe(etag);
+  });
+
+  test('HEAD returns the GET headers with an empty body', async () => {
+    const get = await handleTranscriptionModelsRequest(request());
+    const head = await handleTranscriptionModelsRequest(request(undefined, 'HEAD'));
+
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe('');
+    expect(head.headers.get('ETag')).toBe(get.headers.get('ETag'));
+    expect(head.headers.get('Content-Type')).toBe(get.headers.get('Content-Type'));
+    expect(head.headers.get('Content-Length')).toBe(get.headers.get('Content-Length'));
+    expect(head.headers.get('Cache-Control')).toBe(PUBLIC_CACHE_CONTROL);
+    expect(head.headers.get('Vary')).toBe('Authorization');
+  });
+
+  test('keeps responses private when a non-anonymous Authorization header is sent', async () => {
+    jest.mocked(getUserFromAuth).mockRejectedValue(new Error('No authentication'));
+
+    const response = await handleTranscriptionModelsRequest(
+      request({ Authorization: 'Bearer some-token' })
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(response.headers.get('Vary')).toBeNull();
   });
 
   test('returns the member catalog with `private, no-store`', async () => {
@@ -72,7 +118,7 @@ describe('GET /api/gateway/transcription-models', () => {
       allowed: modelId === 'openai/whisper-1',
     }));
 
-    const response = await handleTranscriptionModelsRequest(new Request('http://localhost'));
+    const response = await handleTranscriptionModelsRequest(new Request('https://example.test'));
 
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');

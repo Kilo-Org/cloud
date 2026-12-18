@@ -1,10 +1,11 @@
-import { NextResponse } from 'next/server';
+import type { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import type * as z from 'zod';
 import { OpenRouterProvidersResponseSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { getDirectByokProviderListings } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
+import { catalogJsonResponse } from '@kilocode/web-shared/lib/ai-gateway/handlers/catalog-cache-headers';
 
 type ProviderListEntry = z.infer<typeof OpenRouterProvidersResponseSchema>['data'][number];
 
@@ -57,23 +58,25 @@ function compileProviders(snapshot: NormalizedOpenRouterResponse): ProviderListE
  * Test using:
  * curl -vvv 'http://localhost:3000/api/openrouter/providers'
  */
-export async function handleProvidersRequest(): Promise<NextResponse> {
+export async function handleProvidersRequest(request?: Request): Promise<NextResponse> {
   try {
     const snapshot = await getModelsByProviderSnapshot();
     if (snapshot === null) {
-      return NextResponse.json(
+      return catalogJsonResponse(
+        request,
         { error: 'Service Unavailable', message: 'Providers data not yet available' },
-        { status: 503 }
+        { cacheScope: 'perCaller', status: 503 }
       );
     }
     const data = compileProviders(snapshot);
     if (data === null) {
-      return NextResponse.json(
+      return catalogJsonResponse(
+        request,
         { error: 'Internal Server Error', message: 'Failed to fetch providers' },
-        { status: 500 }
+        { cacheScope: 'perCaller', status: 500 }
       );
     }
-    return NextResponse.json({ data });
+    return catalogJsonResponse(request, { data }, { cacheScope: 'shared' });
   } catch (error) {
     captureException(error, {
       tags: { endpoint: 'openrouter/providers' },
@@ -81,9 +84,10 @@ export async function handleProvidersRequest(): Promise<NextResponse> {
         action: 'fetching_providers',
       },
     });
-    return NextResponse.json(
+    return catalogJsonResponse(
+      request,
       { error: 'Internal Server Error', message: 'Failed to fetch providers' },
-      { status: 500 }
+      { cacheScope: 'perCaller', status: 500 }
     );
   }
 }

@@ -26,6 +26,10 @@ export type ModelIdToProviderSlugsIndex = ReadonlyMap<string, ReadonlySet<string
 
 export type ModelNonTrainingProviderSlugsIndex = ReadonlyMap<string, ReadonlySet<string>>;
 
+const EMPTY_SLUG_INDEX: ModelIdToProviderSlugsIndex = new Map();
+const EMPTY_NON_TRAINING_SLUG_INDEX: ModelNonTrainingProviderSlugsIndex = new Map();
+const EMPTY_DATA_COLLECTION_REQUIRED_MODEL_IDS: ReadonlySet<string> = new Set();
+
 type ProviderIndexCacheState = {
   expiresAtMs: number;
   index: ModelIdToProviderSlugsIndex;
@@ -175,14 +179,22 @@ export function createModelsByProviderIndexLoader(options: ProviderIndexLoaderOp
       try {
         const snapshot = await options.fetchSnapshot().catch(() => undefined);
 
-        const modelNonTrainingProviderSlugs = snapshot
-          ? buildModelNonTrainingProviderSlugsIndex(snapshot)
-          : new Map<string, ReadonlySet<string>>();
+        // A failed read retries on the next call so an empty data-collection
+        // set does not stick for the TTL; callers fall back to best-effort
+        // checks. Reuse the empty collections so callers that memoize on input
+        // identity see a stable value while the snapshot stays unreadable.
+        if (!snapshot) {
+          return {
+            expiresAtMs: options.nowMs(),
+            index: EMPTY_SLUG_INDEX,
+            modelNonTrainingProviderSlugs: EMPTY_NON_TRAINING_SLUG_INDEX,
+            dataCollectionRequiredModelIds: EMPTY_DATA_COLLECTION_REQUIRED_MODEL_IDS,
+          };
+        }
+        const modelNonTrainingProviderSlugs = buildModelNonTrainingProviderSlugsIndex(snapshot);
         return {
-          // A failed read retries on the next call so an empty data-collection
-          // set does not stick for the TTL; callers fall back to best-effort checks.
-          expiresAtMs: snapshot ? options.nowMs() + options.ttlMs : options.nowMs(),
-          index: snapshot ? buildModelIdToProviderSlugsIndex(snapshot) : new Map(),
+          expiresAtMs: options.nowMs() + options.ttlMs,
+          index: buildModelIdToProviderSlugsIndex(snapshot),
           modelNonTrainingProviderSlugs,
           dataCollectionRequiredModelIds: new Set(
             [...modelNonTrainingProviderSlugs]
@@ -291,13 +303,23 @@ export async function fetchLatestModelsByProviderSnapshotFromDb(): Promise<
   return result[0]?.data;
 }
 
-const DEFAULT_TTL_MS = 30_000;
+/**
+ * The catalog snapshot served by `/api/v1/models-by-provider` and
+ * `/api/v1/providers` is cached for ten minutes.
+ */
+export const MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS = 600_000;
+
+/**
+ * Policy and privacy lookups refresh every 30 seconds so provider allow lists
+ * and data-policy decisions follow a snapshot publication promptly.
+ */
+const MODELS_BY_PROVIDER_INDEX_TTL_MS = 30_000;
 
 const defaultLoader = createModelsByProviderIndexLoader({
   fetchSnapshot: fetchLatestModelsByProviderSnapshotFromDb,
   fetchOpenRouterModels: getOpenRouterModelsMetadataFromDatabase,
   fetchVercelModels: getVercelModelsMetadataFromDatabase,
-  ttlMs: DEFAULT_TTL_MS,
+  ttlMs: MODELS_BY_PROVIDER_INDEX_TTL_MS,
   nowMs: () => Date.now(),
 });
 

@@ -95,8 +95,10 @@ const mockedGetCachedRoutingTable = jest.mocked(getCachedRoutingTable);
 const mockedGetAutoFreeCandidates = jest.mocked(getAutoFreeCandidates);
 const mockedListUsableCustomRouters = jest.mocked(listUsableCustomRouters);
 
-function request(headers?: Record<string, string>) {
-  return new Request('http://localhost:3000/api/v1/models', { headers });
+const PUBLIC_CACHE_CONTROL = 'public, max-age=0, s-maxage=60, stale-while-revalidate=60';
+
+function request(headers?: Record<string, string>, method = 'GET') {
+  return new Request('https://example.test/api/v1/models', { method, headers });
 }
 
 function makeModel(id: string): OpenRouterCatalogModel {
@@ -185,8 +187,9 @@ describe('GET /api/openrouter/models', () => {
     const response = await handleModelsRequest(request({ 'x-vercel-ip-country': 'CU' }));
 
     expect(response.status).toBe(200);
-    expect(response.headers.get('Cache-Control')).toBe('private, max-age=0, must-revalidate');
-    expect(response.headers.get('Vary')).toBe('x-vercel-ip-country');
+    expect(response.headers.get('Cache-Control')).toBe(PUBLIC_CACHE_CONTROL);
+    expect(response.headers.get('Vary')).toBe('Authorization, x-vercel-ip-country');
+    expect(response.headers.get('ETag')).toMatch(/^"[0-9a-f]{64}"$/);
     await expect(response.json()).resolves.toEqual({ error: 'upstream error' });
   });
 
@@ -194,8 +197,9 @@ describe('GET /api/openrouter/models', () => {
     const response = await handleModelsRequest(request());
 
     expect(response.status).toBe(200);
-    expect(response.headers.get('Cache-Control')).toBe('private, max-age=0, must-revalidate');
-    expect(response.headers.get('Vary')).toBe('x-vercel-ip-country');
+    expect(response.headers.get('Cache-Control')).toBe(PUBLIC_CACHE_CONTROL);
+    expect(response.headers.get('Vary')).toBe('Authorization, x-vercel-ip-country');
+    expect(response.headers.get('ETag')).toMatch(/^"[0-9a-f]{64}"$/);
     await expect(response.json()).resolves.toEqual({ data: [makeModel('public/model')] });
     expect(mockedGetUserByokProviderIds).not.toHaveBeenCalled();
     expect(mockedAddUserByokAvailability).not.toHaveBeenCalled();
@@ -458,5 +462,42 @@ describe('GET /api/openrouter/models', () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ data: [allowedModel] });
+  });
+
+  test('returns 304 for a matching If-None-Match and keeps the public headers', async () => {
+    const initial = await handleModelsRequest(request());
+    const etag = initial.headers.get('ETag') ?? '';
+    expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
+
+    for (const ifNoneMatch of [etag, `W/${etag}`, `"other", ${etag}`, '*']) {
+      const response = await handleModelsRequest(request({ 'If-None-Match': ifNoneMatch }));
+
+      expect(response.status).toBe(304);
+      expect(await response.text()).toBe('');
+      expect(response.headers.get('Cache-Control')).toBe(PUBLIC_CACHE_CONTROL);
+      expect(response.headers.get('Vary')).toBe('Authorization, x-vercel-ip-country');
+      expect(response.headers.get('ETag')).toBe(etag);
+    }
+  });
+
+  test('HEAD returns the GET status and headers with an empty body', async () => {
+    const get = await handleModelsRequest(request());
+    const head = await handleModelsRequest(request(undefined, 'HEAD'));
+
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe('');
+    expect(head.headers.get('ETag')).toBe(get.headers.get('ETag'));
+    expect(head.headers.get('Content-Type')).toBe(get.headers.get('Content-Type'));
+    expect(head.headers.get('Content-Length')).toBe(get.headers.get('Content-Length'));
+    expect(head.headers.get('Cache-Control')).toBe(PUBLIC_CACHE_CONTROL);
+    expect(head.headers.get('Vary')).toBe('Authorization, x-vercel-ip-country');
+  });
+
+  test('keeps responses private when a non-anonymous Authorization header is sent', async () => {
+    const response = await handleModelsRequest(request({ Authorization: 'Bearer some-token' }));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(response.headers.get('Vary')).toBeNull();
   });
 });

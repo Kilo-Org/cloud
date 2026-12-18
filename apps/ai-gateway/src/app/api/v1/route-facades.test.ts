@@ -40,7 +40,9 @@ describe('ai-gateway route facades', () => {
   test.each([
     ['embeddings', embeddings.POST, handleEmbeddingsRequest],
     ['embedding-models', embeddingModels.GET, handleEmbeddingModelsRequest],
+    ['embedding-models HEAD', embeddingModels.HEAD, handleEmbeddingModelsRequest],
     ['models/[provider]/[model]/endpoints', modelEndpoints.GET, handleModelEndpointsRequest],
+    ['models/[provider]/[model]/endpoints HEAD', modelEndpoints.HEAD, handleModelEndpointsRequest],
     ['models/validate', modelValidation.POST, handleModelValidationRequest],
     ['fim/completions', fimCompletions.POST, handleFimCompletionsRequest],
     ['organizations/[id]/models', organizationModels.GET, handleOrganizationModelsRequest],
@@ -63,10 +65,14 @@ describe('ai-gateway route facades', () => {
     ['v1beta/[...path]', llmProxyV1beta.POST, handleLlmProxyRequest],
     ['audio/transcriptions', audioTranscriptions.POST, handleAudioTranscriptionsRequest],
     ['models', models.GET, handleModelsRequest],
+    ['models HEAD', models.HEAD, handleModelsRequest],
     ['models-by-provider', modelsByProvider.GET, handleModelsByProviderRequest],
+    ['models-by-provider HEAD', modelsByProvider.HEAD, handleModelsByProviderRequest],
     ['profile', profile.GET, handleGatewayProfileRequest],
     ['providers', providers.GET, handleProvidersRequest],
+    ['providers HEAD', providers.HEAD, handleProvidersRequest],
     ['transcription-models', transcriptionModels.GET, handleTranscriptionModelsRequest],
+    ['transcription-models HEAD', transcriptionModels.HEAD, handleTranscriptionModelsRequest],
   ])(
     '%s wraps the implementation handler with its timing pattern',
     (_route, routeHandler, handler) => {

@@ -90,7 +90,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import type { PatLookupBinding } from '@kilocode/uts-contracts';
-import { GET as models } from './models/route';
+import { GET as models, HEAD as modelsHead } from './models/route';
 import { GET as organizationModels } from './organizations/[id]/models/route';
 import { POST as validateOrganizationModel } from './organizations/[id]/models/validate/route';
 import { GET as modelsByProvider } from './models-by-provider/route';
@@ -233,11 +233,14 @@ async function withWebGatewayRewrite(
   }
 }
 
-function modelsRequest(token?: string, org?: string) {
+function modelsRequest(token?: string, org?: string, method: 'GET' | 'HEAD' = 'GET') {
   currentHeaders = new Headers({ cookie: 'next-auth.session-token=valid-cookie' });
   if (token !== undefined) currentHeaders.set('authorization', `Bearer ${token}`);
   if (org !== undefined) currentHeaders.set('x-kilocode-organizationid', org);
-  return models(new NextRequest('http://localhost/api/v1/models', { headers: currentHeaders }));
+  const handler = method === 'HEAD' ? modelsHead : models;
+  return handler(
+    new NextRequest('https://example.test/api/v1/models', { method, headers: currentHeaders })
+  );
 }
 
 function signToken(
@@ -1249,6 +1252,16 @@ describe('gateway models audience authentication', () => {
       'member',
       expect.anything()
     );
+    const headResponse = await modelsRequest(gatewayBot, organizationId, 'HEAD');
+    expect(headResponse.status).toBe(200);
+    expect(await headResponse.text()).toBe('');
+    expect(headResponse.headers.get('cache-control')).toBe('private, no-store');
+    expect(headResponse.headers.get('etag')).toBeNull();
+    expect(getAvailableModelsForOrganization).toHaveBeenCalledTimes(3);
+    const refusedHead = await modelsRequest(apiBot, undefined, 'HEAD');
+    expect(refusedHead.status).toBe(403);
+    expect(await refusedHead.text()).toBe('');
+    expect(refusedHead.headers.get('cache-control')).toMatch(/no-store/);
     const otherOrg = crypto.randomUUID();
     const refusals = [
       [await orgRequest(gatewayBot), 403],
@@ -1308,7 +1321,7 @@ describe('gateway models audience authentication', () => {
       .where(eq(organization_memberships.kilo_user_id, user.id));
     expect((await modelsRequest(gatewayBot)).status).toBe(403);
     expect(replicaSelect).not.toHaveBeenCalled();
-    expect(getAvailableModelsForOrganization).toHaveBeenCalledTimes(2);
+    expect(getAvailableModelsForOrganization).toHaveBeenCalledTimes(3);
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 

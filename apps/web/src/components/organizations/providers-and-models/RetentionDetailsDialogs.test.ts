@@ -46,7 +46,6 @@ const dialogProps = {
   canEdit: false,
   allowedModelIds: new Set<string>(),
   enabledProviderSlugs: new Set<string>(),
-  formatPriceCompact: (raw: string) => raw,
   onToggleModelAllowed: jest.fn(),
   onToggleProviderEnabled: jest.fn(),
   onClose: jest.fn(),

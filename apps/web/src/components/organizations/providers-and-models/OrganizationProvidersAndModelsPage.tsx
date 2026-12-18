@@ -15,7 +15,7 @@ import { OrganizationContextProvider } from '../OrganizationContext';
 import { OrganizationPageHeader } from '../OrganizationPageHeader';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
-import { formatPrice, getCountryDisplayName } from '@/components/models/util';
+import { getCountryDisplayName } from '@/components/models/util';
 import { ModelSelectionStatusBar } from '@/components/models/ModelSelectionStatusBar';
 import { toast } from 'sonner';
 import { ModelsTab } from '@/components/organizations/providers-and-models/ModelsTab';
@@ -66,12 +66,6 @@ function EnterpriseOnlyMessage() {
       </div>
     </div>
   );
-}
-
-// NOTE: pricing formatting is shared with the model selector UI.
-
-function formatPriceCompact(raw: string): string {
-  return formatPrice(raw).replace('/1M tokens', '/1M');
 }
 
 type RecommendedThenSourceIndexSortKey = {
@@ -333,7 +327,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         openRouterRequired: model.endpoint.openrouter_required === true,
         ...(kiloByokOnly && { byokOnlyDescription: KILO_BYOK_ONLY_OFFERING_DESCRIPTION }),
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
-        ...getOfferingPricing(model.endpoint.pricing),
+        ...getOfferingPricing(model.endpoint.pricing, model.output_modalities),
       });
     }
 
@@ -489,7 +483,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         sourceIndex,
         openRouterRequired: model.endpoint.openrouter_required === true,
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
-        ...getOfferingPricing(model.endpoint.pricing),
+        ...getOfferingPricing(model.endpoint.pricing, model.output_modalities),
         trains: modelTrains(model, provider.dataPolicy.training),
         retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
         safetyRetention: model.endpoint.data_policy?.safetyRetention === true,
@@ -646,7 +640,6 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
           offerings={infoOfferings}
           allowedModelIds={allowedModelIds}
           enabledProviderSlugs={enabledProviderSlugs}
-          formatPriceCompact={formatPriceCompact}
           onToggleModelAllowed={handleToggleModelAllowed}
           onToggleProviderEnabled={handleToggleProviderEnabled}
           onClose={() => actions.setInfoModelId(null)}
@@ -662,7 +655,6 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
           allowedModelIds={allowedModelIds}
           pendingAutoEnable={selectors.pendingAutoEnable}
           isKiloByokOnlyOffering={isKiloByokOnlyOffering}
-          formatPriceCompact={formatPriceCompact}
           onToggleProviderEnabled={handleToggleProviderEnabled}
           onToggleModelAllowed={handleToggleModelAllowed}
           onSetModelsAllowed={handleSetModelsAllowed}

@@ -1133,6 +1133,33 @@ describe('injectVercelModels inference regions', () => {
     return geoRegions.map(geo_region => ({ geo_region }));
   }
 
+  test('transcription requires OpenRouter even when Vercel lists the same provider', async () => {
+    const model = nvidiaModel();
+    model.slug = 'nvidia/transcribe';
+    model.input_modalities = ['audio'];
+    model.output_modalities = ['transcription'];
+    const data: ProviderModelData = [
+      { provider: provider('nvidia', 'NVIDIA', policy), models: [model] },
+    ];
+    await injectSnapshotModels(
+      {
+        [model.slug]: {
+          id: model.slug,
+          name: model.name,
+          endpoints: [
+            { provider_name: 'nvidia', inference_regions: regions('eu') },
+            { provider_name: 'baseten' },
+          ],
+        },
+      },
+      data
+    );
+
+    expect(model.endpoint?.openrouter_required).toBe(true);
+    expect(model.endpoint?.vercel_inference_regions).toBeUndefined();
+    expect(data).toHaveLength(1);
+  });
+
   test('records the known regions of each provider listing in a fixed order', async () => {
     const providerModelData = [
       { provider: provider('nvidia', 'NVIDIA', policy), models: [nvidiaModel()] },

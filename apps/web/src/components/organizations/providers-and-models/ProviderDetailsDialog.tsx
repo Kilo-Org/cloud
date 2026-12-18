@@ -46,7 +46,6 @@ export function ProviderDetailsDialog({
   allowedModelIds,
   pendingAutoEnable,
   isKiloByokOnlyOffering,
-  formatPriceCompact,
   onToggleProviderEnabled,
   onToggleModelAllowed,
   onSetModelsAllowed,
@@ -61,7 +60,6 @@ export function ProviderDetailsDialog({
   allowedModelIds: ReadonlySet<string>;
   pendingAutoEnable?: ReadonlySet<string>;
   isKiloByokOnlyOffering: IsKiloByokOnlyOffering;
-  formatPriceCompact: (raw: string) => string;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onSetModelsAllowed: (modelIds: ReadonlyArray<string>, nextAllowed: boolean) => void;
@@ -236,8 +234,8 @@ export function ProviderDetailsDialog({
                         </TableCell>
                       ) : (
                         <>
-                          <TableCell>{formatPriceCompact(model.promptPrice)}</TableCell>
-                          <TableCell>{formatPriceCompact(model.completionPrice)}</TableCell>
+                          <TableCell>{model.promptPrice}</TableCell>
+                          <TableCell>{model.completionPrice}</TableCell>
                         </>
                       )}
                       <TableCell>

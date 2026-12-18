@@ -37,7 +37,6 @@ export function ModelDetailsDialog({
   offerings,
   allowedModelIds,
   enabledProviderSlugs,
-  formatPriceCompact,
   onToggleModelAllowed,
   onToggleProviderEnabled,
   onClose,
@@ -56,7 +55,6 @@ export function ModelDetailsDialog({
   offerings: ReadonlyArray<ProviderOffering>;
   allowedModelIds: ReadonlySet<string>;
   enabledProviderSlugs: ReadonlySet<string>;
-  formatPriceCompact: (raw: string) => string;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
   onClose: () => void;
@@ -180,8 +178,8 @@ export function ModelDetailsDialog({
                         </TableCell>
                       ) : (
                         <>
-                          <TableCell>{formatPriceCompact(offering.promptPrice)}</TableCell>
-                          <TableCell>{formatPriceCompact(offering.completionPrice)}</TableCell>
+                          <TableCell>{offering.promptPrice}</TableCell>
+                          <TableCell>{offering.completionPrice}</TableCell>
                         </>
                       )}
                       <TableCell>

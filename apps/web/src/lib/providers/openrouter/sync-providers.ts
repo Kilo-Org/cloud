@@ -160,11 +160,19 @@ export async function fetchGatewayModels(
 export function withDisplayPricing(model: OpenRouterModel): OpenRouterModel {
   if (!model.endpoint) return model;
   const pricing = getModelDisplayPricing(model.endpoint.pricing) ?? model.endpoint.pricing;
+  const displayPricing = model.endpoint.pricing.display_pricing;
   return {
     ...model,
     endpoint: {
       ...model.endpoint,
-      pricing: { prompt: pricing.prompt, completion: pricing.completion },
+      pricing: {
+        prompt: pricing.prompt,
+        completion: pricing.completion,
+        ...(model.output_modalities.includes('transcription') &&
+          displayPricing && {
+            display_pricing: displayPricing,
+          }),
+      },
     },
   };
 }

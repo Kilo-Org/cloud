@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { PermissionRequest, QuestionRequest } from '@kilocode/sdk/v2';
 import {
+  Kilo2HttpError,
   kilo2FormSchema,
   kilo2MessageSchema,
   kilo2PermissionSchema,
@@ -22,6 +23,8 @@ const messagePageSchema = z.object({
   cursor: z.object({ next: z.string().nullish() }),
 });
 const MAX_PARENT_LOOKBACK_PAGES = 8;
+export const ACTIVE_SESSION_LOOKUP_LIMIT = 8;
+const ACTIVE_SESSION_LOOKUP_CONCURRENCY = 4;
 
 export function projectKilo2Question(form: z.infer<typeof kilo2FormSchema>): QuestionRequest {
   return {
@@ -151,10 +154,34 @@ export function createKilo2Reads(api: Kilo2Api, defaultDirectory: string) {
       const active = z
         .record(z.string(), z.object({ type: z.literal('running') }))
         .parse(await api.data('/api/session/active', { signal }));
-      const sessions = await list(directory, signal);
-      return Object.fromEntries(
-        sessions.filter(info => active[info.id]).map(info => [info.id, { type: 'busy' }])
+      const activeIds = Object.keys(active);
+      if (!activeIds.length) return {};
+      if (activeIds.length > ACTIVE_SESSION_LOOKUP_LIMIT) {
+        const sessions = await list(directory, signal);
+        return Object.fromEntries(
+          sessions.filter(info => active[info.id]).map(info => [info.id, { type: 'busy' }])
+        );
+      }
+      const statuses: Record<string, { type: 'busy' }> = {};
+      let cursor = 0;
+      const workers = Array.from(
+        { length: Math.min(ACTIVE_SESSION_LOOKUP_CONCURRENCY, activeIds.length) },
+        async () => {
+          while (cursor < activeIds.length) {
+            const id = activeIds[cursor++]!;
+            let info: z.infer<typeof kilo2SessionSchema>;
+            try {
+              info = await session(id, signal);
+            } catch (error) {
+              if (error instanceof Kilo2HttpError && error.status === 404) continue;
+              throw error;
+            }
+            if (info.location.directory === directory) statuses[id] = { type: 'busy' };
+          }
+        }
       );
+      await Promise.all(workers);
+      return statuses;
     },
     async getQuestions(directory = defaultDirectory, signal?: AbortSignal) {
       return z

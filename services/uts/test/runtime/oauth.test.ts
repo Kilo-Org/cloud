@@ -2885,13 +2885,14 @@ describe('CORS on stateless OAuth discovery and machine endpoints', () => {
   const fetchMint = (request: Request, target: Env = env) =>
     handleRequest(request, target, createExecutionContext());
 
-  it('answers OPTIONS preflight and sets wildcard CORS on discovery and token/revoke/introspect/device_authorization', async () => {
+  it('answers OPTIONS preflight and sets wildcard CORS on discovery and token/revoke/introspect/par/device_authorization', async () => {
     for (const [path, methods] of [
       ['/.well-known/oauth-authorization-server', 'GET, HEAD, OPTIONS'],
       ['/.well-known/oauth-protected-resource', 'GET, HEAD, OPTIONS'],
       ['/token', 'POST, OPTIONS'],
       ['/revoke', 'POST, OPTIONS'],
       ['/introspect', 'POST, OPTIONS'],
+      ['/par', 'POST, OPTIONS'],
       ['/device_authorization', 'POST, OPTIONS'],
     ] as const) {
       const preflight = await fetchMint(

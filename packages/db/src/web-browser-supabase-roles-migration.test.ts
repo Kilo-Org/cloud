@@ -144,7 +144,7 @@ describe('web browser Supabase roles migration', () => {
     );
 
     const grantIndex = script.indexOf(blocks[0] ?? '');
-    const includeIndex = script.indexOf("printf '\\\\i /migrations/%s.sql\\n' \"$tag\"");
+    const includeIndex = script.indexOf('printf \'\\\\i /migrations/%s.sql\\n\' "$tag"');
     const revokeIndex = script.indexOf(blocks[1] ?? '');
     expect(grantIndex).toBeGreaterThanOrEqual(0);
     expect(includeIndex).toBeGreaterThan(grantIndex);

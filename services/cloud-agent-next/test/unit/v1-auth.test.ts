@@ -10,7 +10,12 @@ import { decodeJwt } from 'jose';
 import { createClient } from '../../../../packages/sandbox-sdk/src/index.js';
 import { createPatString } from '@kilocode/verify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { authenticateV1, revalidatePreviewCredential } from '../../src/v1/auth.js';
+import {
+  ACCOUNT_REVALIDATION_CACHE_TTL_MS,
+  authenticateV1,
+  clearAccountRevalidationCache,
+  revalidatePreviewCredential,
+} from '../../src/v1/auth.js';
 import type * as ChatsModule from '../../src/v1/chats.js';
 import type { V1RouteId } from '../../src/v1/scopes.js';
 import { registerV1Routes } from '../../src/v1/routes.js';
@@ -187,9 +192,14 @@ const interactive = (org?: string, exp?: number) =>
     ...(exp === undefined ? {} : { exp }),
   });
 
+async function credentialFor(kind: 'UTS' | 'PAT'): Promise<string> {
+  return kind === 'UTS' ? interactive() : (await personalAccessToken()).token;
+}
+
 beforeEach(async () => {
   interactiveSession = crypto.randomUUID();
   records.clear();
+  clearAccountRevalidationCache();
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.billing.mockResolvedValue('paid');
   mocks.balance.mockResolvedValue({ success: true });
@@ -433,6 +443,7 @@ it.each(['UTS', 'PAT'] as const)(
     const auth = await admit(bearer);
     expect(await auth?.revalidate()).toBe(true);
     mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
+    clearAccountRevalidationCache();
     expect(await auth?.revalidate()).toBe(false);
 
     const cleanup = await admit(bearer, undefined, 'POST /v1/sandboxes/:id/stop');
@@ -445,6 +456,7 @@ it('closes a running workflow authorization after an account block', async () =>
   const auth = await admit(await workflow(), ORG_ID);
   expect(await auth?.revalidate()).toBe(true);
   mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
+  clearAccountRevalidationCache();
   expect(await auth?.revalidate()).toBe(false);
 });
 
@@ -455,6 +467,7 @@ it.each(['UTS', 'PAT'] as const)(
     const auth = await admit(bearer);
     mocks.pepper.mockResolvedValue(null);
     expect(await auth?.revalidate()).toBe(false);
+    clearAccountRevalidationCache();
     mocks.pepper.mockResolvedValue({ pepper: null, blocked: false });
     expect(await auth?.revalidate()).toBe(false);
   }
@@ -487,10 +500,96 @@ it.each(['UTS', 'PAT'] as const)(
       revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx);
     mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
     await expect(preview()).rejects.toMatchObject({ status: 403, code: 'account_blocked' });
+    clearAccountRevalidationCache();
     mocks.pepper.mockResolvedValue(null);
     expect(await preview()).toBe(false);
+    clearAccountRevalidationCache();
     mocks.pepper.mockResolvedValue({ pepper: null, blocked: true });
     expect(await preview()).toBe(false);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'caches %s account status across repeated revalidation within the TTL',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      expect(await auth.revalidate()).toBe(true);
+      expect(await auth.revalidate()).toBe(true);
+      expect(
+        await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
+      ).toBe(true);
+      expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1);
+    } finally {
+      clock.mockRestore();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'rechecks %s account status after the cache TTL',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      expect(await auth.revalidate()).toBe(true);
+      mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
+      expect(await auth.revalidate()).toBe(true);
+      clock.mockReturnValue(start + ACCOUNT_REVALIDATION_CACHE_TTL_MS);
+      expect(await auth.revalidate()).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not cache a failed %s account lookup',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    mocks.pepper.mockRejectedValueOnce(new Error('database unavailable'));
+    await expect(auth.revalidate()).rejects.toMatchObject({
+      status: 503,
+      code: 'authentication_unavailable',
+    });
+    expect(await auth.revalidate()).toBe(true);
+    expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'coalesces concurrent %s account lookups',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.pepper.mockImplementationOnce(async () => {
+      await gate;
+      return { pepper: 'fixture-pepper', blocked: false };
+    });
+    const stream = auth.revalidate();
+    const preview = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx);
+    await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1);
+    release();
+    expect(await Promise.all([stream, preview])).toEqual([true, true]);
+    expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1);
   }
 );
 

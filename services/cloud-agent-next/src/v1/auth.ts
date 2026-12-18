@@ -64,6 +64,9 @@ export type V1Auth = {
 );
 
 const AUDIENCE = 'cloud-agent-next';
+/** Short bounded cache so repeated revalidation does not query Postgres on every check. */
+export const ACCOUNT_REVALIDATION_CACHE_TTL_MS = 2_000;
+export const ACCOUNT_REVALIDATION_CACHE_MAX_ENTRIES = 256;
 
 type GateEnv = UserBearerEnv & {
   workerEnv: Env;
@@ -342,15 +345,74 @@ async function revalidateOrg(
 
 type AccountRevalidation = 'ok' | 'blocked' | 'missing';
 
-async function revalidateAccount(env: Env, userId: string): Promise<AccountRevalidation> {
-  let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
-  try {
-    account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, userId);
-  } catch {
-    throw authenticationUnavailable();
+type CachedAccountRevalidation = {
+  result: AccountRevalidation;
+  expiresAt: number;
+};
+
+const accountRevalidationCache = new Map<string, CachedAccountRevalidation>();
+const accountRevalidationInflight = new Map<string, Promise<AccountRevalidation>>();
+
+export function clearAccountRevalidationCache(): void {
+  accountRevalidationCache.clear();
+  accountRevalidationInflight.clear();
+}
+
+function accountRevalidationKey(env: Env, userId: string): string {
+  return JSON.stringify([env.HYPERDRIVE.connectionString, userId]);
+}
+
+function readCachedAccountRevalidation(key: string): AccountRevalidation | undefined {
+  const entry = accountRevalidationCache.get(key);
+  if (entry === undefined) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    accountRevalidationCache.delete(key);
+    return undefined;
   }
-  if (!account || account.pepper === null) return 'missing';
-  return account.blocked ? 'blocked' : 'ok';
+  accountRevalidationCache.delete(key);
+  accountRevalidationCache.set(key, entry);
+  return entry.result;
+}
+
+function writeCachedAccountRevalidation(key: string, result: AccountRevalidation): void {
+  const now = Date.now();
+  accountRevalidationCache.delete(key);
+  while (accountRevalidationCache.size >= ACCOUNT_REVALIDATION_CACHE_MAX_ENTRIES) {
+    const oldest = accountRevalidationCache.keys().next().value;
+    if (oldest === undefined) break;
+    accountRevalidationCache.delete(oldest);
+  }
+  accountRevalidationCache.set(key, {
+    result,
+    expiresAt: now + ACCOUNT_REVALIDATION_CACHE_TTL_MS,
+  });
+}
+
+async function revalidateAccount(env: Env, userId: string): Promise<AccountRevalidation> {
+  const key = accountRevalidationKey(env, userId);
+  const cached = readCachedAccountRevalidation(key);
+  if (cached !== undefined) return cached;
+  const inflight = accountRevalidationInflight.get(key);
+  if (inflight !== undefined) return inflight;
+  const lookup = (async (): Promise<AccountRevalidation> => {
+    let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
+    try {
+      account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, userId);
+    } catch {
+      throw authenticationUnavailable();
+    }
+    const result: AccountRevalidation =
+      !account || account.pepper === null ? 'missing' : account.blocked ? 'blocked' : 'ok';
+    writeCachedAccountRevalidation(key, result);
+    return result;
+  })();
+  accountRevalidationInflight.set(key, lookup);
+  lookup
+    .finally(() => {
+      if (accountRevalidationInflight.get(key) === lookup) accountRevalidationInflight.delete(key);
+    })
+    .catch(() => {});
+  return lookup;
 }
 
 async function accountAllowsRevalidation(

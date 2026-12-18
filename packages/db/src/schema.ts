@@ -13106,6 +13106,9 @@ export const exa_monthly_usage = pgTable(
     uniqueIndex('idx_exa_monthly_usage_org')
       .on(table.kilo_user_id, table.organization_id, table.month)
       .where(isNotNull(table.organization_id)),
+    // Monthly allowance lookups aggregate across personal and org rows, so the
+    // query does not constrain organization_id and cannot use the partial indexes.
+    index('idx_exa_monthly_usage_user_month').on(table.kilo_user_id, table.month).concurrently(),
   ]
 );
 

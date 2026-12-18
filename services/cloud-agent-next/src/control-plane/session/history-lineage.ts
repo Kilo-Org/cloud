@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { z } from 'zod';
@@ -59,6 +59,20 @@ export function readStoredHistoryLineage(
   return stored.state === 'settled' ? null : undefined;
 }
 
+function lineageParentFromRows(result: unknown): string | undefined {
+  const rows: unknown[] = Array.isArray(result)
+    ? (result as unknown[])
+    : ((result as { rows?: unknown[] } | null)?.rows ?? []);
+  const first = rows[0];
+  if (Array.isArray(first)) return typeof first[0] === 'string' ? first[0] : undefined;
+  if (first !== null && typeof first === 'object') {
+    const record = first as Record<string, unknown>;
+    const value = record.parent_session_id ?? record.parentID;
+    return typeof value === 'string' ? value : undefined;
+  }
+  return undefined;
+}
+
 export async function readOwnedHistoryLineage(input: {
   env: Pick<Env, 'HYPERDRIVE'>;
   userId: string;
@@ -66,28 +80,47 @@ export async function readOwnedHistoryLineage(input: {
   rootKiloSessionId: string;
   kiloSessionId: string;
 }): Promise<HistoryLineage | null> {
+  if (input.kiloSessionId === input.rootKiloSessionId) return null;
   const db = getPgDb(input.env);
-  let current = input.kiloSessionId;
-  let parentID: string | undefined;
-  const visited = new Set<string>();
-  for (let depth = 0; depth < 64 && current !== input.rootKiloSessionId; depth += 1) {
-    if (visited.has(current)) return null;
-    visited.add(current);
-    const [row] = await db
-      .select({ parentID: cli_sessions_v2.parent_session_id })
-      .from(cli_sessions_v2)
-      .where(
-        and(
-          eq(cli_sessions_v2.kilo_user_id, input.userId),
-          eq(cli_sessions_v2.session_id, current),
-          eq(cli_sessions_v2.cloud_agent_session_scope_id, input.sessionId)
-        )
+  const result = await db.execute(sql`
+    WITH RECURSIVE lineage AS (
+      SELECT
+        session_id,
+        parent_session_id,
+        1 AS depth,
+        ARRAY[session_id] AS path
+      FROM ${cli_sessions_v2}
+      WHERE session_id = ${input.kiloSessionId}
+        AND kilo_user_id = ${input.userId}
+        AND "cloud_agent_session_scope_id" = ${input.sessionId}
+        AND parent_session_id IS NOT NULL
+        AND parent_session_id <> ''
+      UNION ALL
+      SELECT
+        parent.session_id,
+        parent.parent_session_id,
+        lineage.depth + 1,
+        lineage.path || parent.session_id
+      FROM ${cli_sessions_v2} AS parent
+      JOIN lineage ON parent.session_id = lineage.parent_session_id
+      WHERE parent.kilo_user_id = ${input.userId}
+        AND parent."cloud_agent_session_scope_id" = ${input.sessionId}
+        AND parent.parent_session_id IS NOT NULL
+        AND parent.parent_session_id <> ''
+        AND lineage.depth < 64
+        AND lineage.parent_session_id <> ${input.rootKiloSessionId}
+        AND NOT (parent.session_id = ANY(lineage.path))
+    )
+    SELECT parent_session_id
+    FROM lineage
+    WHERE depth = 1
+      AND EXISTS (
+        SELECT 1
+        FROM lineage AS reached
+        WHERE reached.parent_session_id = ${input.rootKiloSessionId}
       )
-      .limit(1);
-    const parsed = lineageSchema.safeParse(row);
-    if (!parsed.success) return null;
-    parentID ??= parsed.data.parentID;
-    current = parsed.data.parentID;
-  }
-  return current === input.rootKiloSessionId && parentID !== undefined ? { parentID } : null;
+    LIMIT 1
+  `);
+  const parsed = lineageSchema.safeParse({ parentID: lineageParentFromRows(result) });
+  return parsed.success ? { parentID: parsed.data.parentID } : null;
 }

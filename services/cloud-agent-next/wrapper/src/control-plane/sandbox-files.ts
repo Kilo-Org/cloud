@@ -711,6 +711,21 @@ export class SandboxFiles {
         fs.closeSync(direct);
       }
     }
+    return this.classifyUnopenedEntry(dirfd, name, listedNames);
+  }
+
+  /**
+   * Classifies a name whose `openat(O_NOFOLLOW)` was refused. A present name is
+   * probed with `O_SYMLINK` on Darwin and `O_PATH|O_NOFOLLOW` on Linux, which
+   * open the link itself; anything else is a special file. The `listedNames`
+   * set lets a directory walk reuse its already-read listing instead of
+   * rescanning the directory for every refused child.
+   */
+  private classifyUnopenedEntry(
+    dirfd: number,
+    name: string,
+    listedNames?: ReadonlySet<string>
+  ): { type: SandboxFileEntry['type']; size: null; mtimeMs: null } | null {
     if (!(listedNames?.has(name) ?? fs.readdirSync(this.dirFdPath(dirfd)).includes(name)))
       return null;
     const probe = this.libc().openat(
@@ -735,20 +750,6 @@ export class SandboxFiles {
     return process.platform === 'darwin' ? 0x200000 : 0o10000000;
   }
 
-  /** Size of a regular file, opened relative to its pinned parent. */
-  private fileSizeAt(dirfd: number, name: string): number {
-    const fd = this.openLeafAt(
-      dirfd,
-      name,
-      O_RDONLY | this.flags.O_NOFOLLOW | this.flags.O_NONBLOCK
-    );
-    try {
-      return fs.fstatSync(fd).size;
-    } finally {
-      fs.closeSync(fd);
-    }
-  }
-
   private async waitHook(resolved: ResolvedWorkspacePath): Promise<void> {
     await this.options.afterParentPinned?.(resolved.relative);
   }
@@ -769,36 +770,32 @@ export class SandboxFiles {
     try {
       await this.waitHook(resolved);
       const leaf = resolved.segments.at(-1) as string;
-      const type = this.entryTypeAt(pin.parentFd, leaf);
-      if (type === null)
-        return readRefusal(requestId, {
-          code: 'not_found',
-          message: 'The path does not exist',
-          retryable: false,
-        });
-      if (type === 'symlink')
-        return readRefusal(requestId, {
-          code: 'invalid_path',
-          message: 'Symbolic links are not readable',
-          retryable: false,
-        });
-      if (type !== 'file')
+      const fd = this.libc().openat(
+        pin.parentFd,
+        cstring(leaf),
+        O_RDONLY | this.flags.O_NOFOLLOW | this.flags.O_NONBLOCK | this.flags.O_CLOEXEC,
+        0
+      );
+      if (fd < 0) {
+        const entry = this.classifyUnopenedEntry(pin.parentFd, leaf);
+        if (entry === null)
+          return readRefusal(requestId, {
+            code: 'not_found',
+            message: 'The path does not exist',
+            retryable: false,
+          });
+        if (entry.type === 'symlink')
+          return readRefusal(requestId, {
+            code: 'invalid_path',
+            message: 'Symbolic links are not readable',
+            retryable: false,
+          });
         return readRefusal(requestId, {
           code: 'invalid_path',
           message: 'Only regular files are readable',
           retryable: false,
         });
-      if (this.fileSizeAt(pin.parentFd, leaf) > this.maxBytes)
-        return readRefusal(requestId, {
-          code: 'payload_too_large',
-          message: 'Files are at most 10 MiB',
-          retryable: false,
-        });
-      const fd = this.openLeafAt(
-        pin.parentFd,
-        leaf,
-        O_RDONLY | this.flags.O_NOFOLLOW | this.flags.O_NONBLOCK
-      );
+      }
       try {
         const stat = fs.fstatSync(fd);
         if (!stat.isFile())
@@ -813,32 +810,47 @@ export class SandboxFiles {
             message: 'Files are at most 10 MiB',
             retryable: false,
           });
-        const buffer = Buffer.alloc(this.maxBytes + 1);
-        let offset = 0;
-        while (offset < buffer.byteLength) {
-          const bytesRead = fs.readSync(fd, buffer, offset, buffer.byteLength - offset, offset);
-          if (bytesRead === 0) break;
-          offset += bytesRead;
-        }
-        if (offset > this.maxBytes)
-          return readRefusal(requestId, {
-            code: 'payload_too_large',
-            message: 'Files are at most 10 MiB',
-            retryable: false,
-          });
-        const content = buffer.subarray(0, offset);
+        const scratch = Buffer.allocUnsafe(SANDBOX_FILE_CHUNK_BYTES);
         const data: ControlPlaneSandboxFileDataFrame[] = [];
         let seq = 0;
-        for (let start = 0; start < content.byteLength; start += SANDBOX_FILE_CHUNK_BYTES) {
+        let total = 0;
+        let pending = 0;
+        for (;;) {
+          const bytesRead = fs.readSync(
+            fd,
+            scratch,
+            pending,
+            SANDBOX_FILE_CHUNK_BYTES - pending,
+            null
+          );
+          if (bytesRead === 0) break;
+          pending += bytesRead;
+          total += bytesRead;
+          if (total > this.maxBytes)
+            return readRefusal(requestId, {
+              code: 'payload_too_large',
+              message: 'Files are at most 10 MiB',
+              retryable: false,
+            });
+          if (pending === SANDBOX_FILE_CHUNK_BYTES) {
+            data.push({
+              type: 'sandbox.file.data',
+              requestId,
+              seq,
+              data: scratch.toString('base64'),
+            });
+            seq += 1;
+            pending = 0;
+          }
+        }
+        if (pending > 0)
           data.push({
             type: 'sandbox.file.data',
             requestId,
             seq,
-            data: content.subarray(start, start + SANDBOX_FILE_CHUNK_BYTES).toString('base64'),
+            data: scratch.subarray(0, pending).toString('base64'),
           });
-          seq += 1;
-        }
-        return { data, result: ok(requestId, { size: content.byteLength }) };
+        return { data, result: ok(requestId, { size: total }) };
       } finally {
         fs.closeSync(fd);
       }
@@ -986,15 +998,25 @@ export class SandboxFiles {
       throw new SandboxFileError('EACCES', 'The directory tree is too deep');
     const dirFd = this.openDirAt(parentFd, name);
     try {
-      const children = fs.readdirSync(this.dirFdPath(dirFd));
+      const children = fs.readdirSync(this.dirFdPath(dirFd), { withFileTypes: true });
       if (children.length > MAX_TREE_ENTRIES)
         throw new SandboxFileError('EACCES', 'The directory has too many entries');
+      const listedNames = new Set(children.map(child => child.name));
       for (const child of children) {
-        // The entry type decides; a symlink is never a directory.
-        if (this.entryTypeAt(dirFd, child) === 'directory')
-          this.removeTree(dirFd, child, depth + 1);
-        else if (this.libc().unlinkat(dirFd, cstring(child), 0) !== 0)
-          throw new SandboxFileError('EACCES', 'The path was not removed');
+        // dirent.isDirectory() never follows a symlink; anything else is
+        // unlinked directly, and only a failed unlink (a DT_UNKNOWN directory)
+        // falls back to classifying the entry with the listing we already have.
+        if (child.isDirectory()) {
+          this.removeTree(dirFd, child.name, depth + 1);
+          continue;
+        }
+        if (this.libc().unlinkat(dirFd, cstring(child.name), 0) === 0) continue;
+        const inspected = this.inspectEntryAt(dirFd, child.name, listedNames);
+        if (inspected?.type === 'directory') {
+          this.removeTree(dirFd, child.name, depth + 1);
+          continue;
+        }
+        throw new SandboxFileError('EACCES', 'The path was not removed');
       }
     } finally {
       fs.closeSync(dirFd);

@@ -1011,6 +1011,23 @@ describe('createSubscriberRegistry', () => {
     expect(() => createSubscriberRegistry().notify(messageIdsKey)).not.toThrow();
   });
 
+  test('isolates a throwing callback so other subscribers still run', () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const registry = createSubscriberRegistry();
+      const survivor = jest.fn();
+      registry.subscribe(messageKey('msg-1'), () => {
+        throw new Error('subscriber failed');
+      });
+      registry.subscribe(messageKey('msg-1'), survivor);
+
+      expect(() => registry.notifyMessage('msg-1')).not.toThrow();
+      expect(survivor).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   test('built keys address the channels the registry notifies', () => {
     const registry = createSubscriberRegistry();
     const idsCb = jest.fn();

@@ -269,6 +269,11 @@ const PENDING_CONFIRMATION_MAX_SESSIONS = 20;
  */
 export const RETAINED_MESSAGE_WINDOW = 200;
 
+/** Run `fn` inside the storage's batch when it provides one. */
+function runStorageBatch<T>(storage: SessionStorage, fn: () => T): T {
+  return storage.batch ? storage.batch(fn) : fn();
+}
+
 /**
  * How long a matching `Aborted` error stays suppressed after an interrupt RPC
  * settles. The service can deliver the abort before the HTTP acknowledgement or
@@ -1060,19 +1065,21 @@ function insertOptimisticUserMessage(input: {
     model: { providerID: '', modelID: '' },
     synthetic: true,
   };
-  storage.upsertMessage(syntheticMessage);
-  const textPart: TextPart = {
-    id: `${messageId}-text`,
-    sessionID: sessionId,
-    messageID: messageId,
-    type: 'text',
-    text: messageText,
-    synthetic: true,
-  };
-  storage.upsertPart(messageId, textPart);
-  for (const filePart of buildOptimisticFileParts(messageId, sessionId, input)) {
-    storage.upsertPart(messageId, filePart);
-  }
+  runStorageBatch(storage, () => {
+    storage.upsertMessage(syntheticMessage);
+    const textPart: TextPart = {
+      id: `${messageId}-text`,
+      sessionID: sessionId,
+      messageID: messageId,
+      type: 'text',
+      text: messageText,
+      synthetic: true,
+    };
+    storage.upsertPart(messageId, textPart);
+    for (const filePart of buildOptimisticFileParts(messageId, sessionId, input)) {
+      storage.upsertPart(messageId, filePart);
+    }
+  });
 }
 
 function toModelSelection(model: ModelRef, variant?: string): ModelSelection {
@@ -2020,16 +2027,18 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
     // Same boundary as the live sink in `session.ts`: a stored page reaches the
     // processor unvalidated, so one row it cannot apply must not take the rows
     // after it. Report the row and keep replaying the rest of the page.
-    return replayStoredMessages(
-      messages,
-      event => {
-        try {
-          chatProcessor.process(event);
-        } catch (error) {
-          console.error(`[SessionManager] Failed to replay ${event.type}:`, error);
-        }
-      },
-      version
+    return runStorageBatch(storage, () =>
+      replayStoredMessages(
+        messages,
+        event => {
+          try {
+            chatProcessor.process(event);
+          } catch (error) {
+            console.error(`[SessionManager] Failed to replay ${event.type}:`, error);
+          }
+        },
+        version
+      )
     );
   }
 
@@ -2838,8 +2847,10 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
     }
   }
 
-  function countRootTranscriptMessages(storage: JotaiSessionStorage): number {
-    const rootSessionId = store.get(rootSessionIdAtom);
+  function countRootTranscriptMessages(
+    storage: JotaiSessionStorage,
+    rootSessionId: string | null
+  ): number {
     let count = 0;
     for (const id of storage.getMessageIds()) {
       const info = storage.getMessageInfo(id);
@@ -2853,20 +2864,26 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
   function trimRetainedHistory(): void {
     const storage = store.get(sessionStorageAtom);
     if (!storage) return;
+    const rootSessionId = store.get(rootSessionIdAtom);
+    let rootCount = countRootTranscriptMessages(storage, rootSessionId);
+    if (rootCount <= RETAINED_MESSAGE_WINDOW || retainedHistoryStack.length === 0) return;
     let trimmedAny = false;
     let resumeCursor: string | null = null;
-    while (
-      countRootTranscriptMessages(storage) > RETAINED_MESSAGE_WINDOW &&
-      retainedHistoryStack.length > 0
-    ) {
-      const entry = retainedHistoryStack.pop();
-      if (!entry) break;
-      trimmedAny = true;
-      resumeCursor = entry.cursorBefore;
-      for (const id of entry.messageIds) {
-        storage.deleteMessage(id);
+    runStorageBatch(storage, () => {
+      while (rootCount > RETAINED_MESSAGE_WINDOW && retainedHistoryStack.length > 0) {
+        const entry = retainedHistoryStack.pop();
+        if (!entry) break;
+        trimmedAny = true;
+        resumeCursor = entry.cursorBefore;
+        for (const id of entry.messageIds) {
+          const info = storage.getMessageInfo(id);
+          storage.deleteMessage(id);
+          if (info && (rootSessionId === null || info.sessionID === rootSessionId)) {
+            rootCount -= 1;
+          }
+        }
       }
-    }
+    });
     if (trimmedAny) {
       olderMessagesCursor = resumeCursor;
       // The rewind restores a page boundary the backend already served — only
@@ -3781,11 +3798,13 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
         postClearSurvivorIds = null;
         if (!store.get(transcriptClearedAtom) || survivors === null) return;
         const session = getSession();
-        for (const messageId of session.storage.getMessageIds()) {
-          if (!survivors.has(messageId)) {
-            session.storage.deleteMessage(messageId);
+        runStorageBatch(session.storage, () => {
+          for (const messageId of session.storage.getMessageIds()) {
+            if (!survivors.has(messageId)) {
+              session.storage.deleteMessage(messageId);
+            }
           }
-        }
+        });
       },
 
       onBranchChanged: branch => {

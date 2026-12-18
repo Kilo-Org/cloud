@@ -81,6 +81,12 @@ type CloudAgentStreamTicketResult = string | CloudAgentStreamTicket;
 type TransportSink = {
   onChatEvent: (event: ChatEvent) => void;
   onServiceEvent: (event: ServiceEvent) => void;
+  /**
+   * Optional batch boundary for a stored-message or multi-event replay. The
+   * session wires this to its storage so derived atoms recompute once per
+   * replay instead of once per event.
+   */
+  batch?: <T>(fn: () => T) => T;
   onReplayStarted?: () => void;
   onReplayCanceled?: () => void;
   /**

@@ -12567,6 +12567,86 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
     });
   });
 
+  it('recomputes the message list once for a bulk older-page replay', async () => {
+    const fetchSnapshotPage = createPageFetchMock(async (_id, options) =>
+      options.cursor
+        ? makePage({
+            kiloSessionId: 'ses-1',
+            messages: Array.from({ length: 25 }, (_, i) =>
+              makePageMessage(`old-${String(i).padStart(2, '0')}`, 'ses-1', `older ${i}`)
+            ),
+            nextCursor: null,
+          })
+        : makePage({
+            kiloSessionId: 'ses-1',
+            messages: [makePageMessage('init-0', 'ses-1', 'initial')],
+            nextCursor: 'cursor-A',
+          })
+    );
+    const config = createMockConfig({ fetchSnapshotPage });
+    const mgr = createSessionManager(config);
+    await mgr.switchSession(kiloId('ses-1'));
+
+    let recomputations = 0;
+    const counted = atom(get => {
+      recomputations += 1;
+      return get(mgr.atoms.messagesList);
+    });
+    const unsubscribe = config.store.sub(counted, () => {});
+    config.store.get(counted);
+    recomputations = 0;
+
+    await mgr.loadOlderMessages();
+
+    config.store.get(counted);
+    expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toHaveLength(26);
+    expect(recomputations).toBe(1);
+    unsubscribe();
+    mgr.destroy();
+  });
+
+  it('recomputes the message list once for a bulk trimRetainedHistory deletion', async () => {
+    const makeMessages = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, i) =>
+        makePageMessage(`${prefix}-${String(i).padStart(3, '0')}`, 'ses-1', `${prefix} ${i}`)
+      );
+    const fetchSnapshotPage = createPageFetchMock(async (_id, options) =>
+      options.cursor
+        ? makePage({
+            kiloSessionId: 'ses-1',
+            messages: makeMessages('old', 100),
+            nextCursor: null,
+          })
+        : makePage({
+            kiloSessionId: 'ses-1',
+            messages: makeMessages('init', 150),
+            nextCursor: 'cursor-A',
+          })
+    );
+    const config = createMockConfig({ fetchSnapshotPage });
+    const mgr = createSessionManager(config);
+    await mgr.switchSession(kiloId('ses-1'));
+    await mgr.loadOlderMessages();
+    expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toHaveLength(250);
+
+    let recomputations = 0;
+    const counted = atom(get => {
+      recomputations += 1;
+      return get(mgr.atoms.messagesList);
+    });
+    const unsubscribe = config.store.sub(counted, () => {});
+    config.store.get(counted);
+    recomputations = 0;
+
+    mgr.trimRetainedHistory();
+
+    config.store.get(counted);
+    expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toHaveLength(150);
+    expect(recomputations).toBe(1);
+    unsubscribe();
+    mgr.destroy();
+  });
+
   describe('supportsAttachments gate', () => {
     it('remote with unknown capabilities reports supported (optimistic default)', async () => {
       const config = createMockConfig();

@@ -452,6 +452,9 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
   }
 
   const sink: TransportSink = {
+    batch<T>(fn: () => T): T {
+      return storage.batch ? storage.batch(fn) : fn();
+    },
     onChatEvent(event) {
       // Keep one event's failure from taking the events after it: report and
       // carry on rather than surfacing a session error for a single chat

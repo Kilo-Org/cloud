@@ -1,4 +1,4 @@
-import { createStore } from 'jotai';
+import { atom, createStore } from 'jotai';
 import { createJotaiStorage } from './jotai';
 import type { Part } from '@kilocode/app-shared/opencode';
 import type { MessageInfo } from '../types';
@@ -372,6 +372,13 @@ describe('createJotaiStorage', () => {
       expect(cb).toHaveBeenCalledTimes(1);
     });
 
+    test('message:{id} subscription fires on new message insert', () => {
+      const cb = jest.fn();
+      s.subscribe('message:msg-1', cb);
+      s.upsertMessage(makeMsg('msg-1'));
+      expect(cb).toHaveBeenCalledTimes(1);
+    });
+
     test('messageIds subscription does NOT fire on message update', () => {
       s.upsertMessage(makeMsg('msg-1'));
       const cb = jest.fn();
@@ -679,6 +686,197 @@ describe('createJotaiStorage', () => {
       expect(store.get(s.atoms.messageIds)).toEqual([]);
       expect(store.get(s.atoms.messages).size).toBe(0);
       expect(store.get(s.atoms.parts).size).toBe(0);
+    });
+  });
+
+  describe('atomic commits and batching', () => {
+    function countDerivedRecomputations(instance: ReturnType<typeof createJotaiStorage>) {
+      let recomputations = 0;
+      const derived = atom(get => {
+        recomputations += 1;
+        return {
+          ids: get(instance.atoms.messageIds),
+          messagesRevision: get(instance.atoms.messagesRevision),
+          partsRevision: get(instance.atoms.partsRevision),
+        };
+      });
+      const unsubscribe = store.sub(derived, () => {});
+      store.get(derived);
+      return {
+        reset() {
+          recomputations = 0;
+        },
+        read() {
+          store.get(derived);
+        },
+        count() {
+          return recomputations;
+        },
+        unsubscribe,
+      };
+    }
+
+    test('a new message commits ids and revision in one derived recomputation', () => {
+      const counter = countDerivedRecomputations(s);
+      counter.reset();
+
+      s.upsertMessage(makeMsg('msg-1'));
+
+      counter.read();
+      expect(counter.count()).toBe(1);
+      expect(store.get(s.atoms.messageIds)).toEqual(['msg-1']);
+      counter.unsubscribe();
+    });
+
+    test('deleteMessage commits row, ids and parts in one derived recomputation', () => {
+      s.upsertMessage(makeMsg('msg-1'));
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1'));
+      const counter = countDerivedRecomputations(s);
+      counter.reset();
+
+      s.deleteMessage('msg-1');
+
+      counter.read();
+      expect(counter.count()).toBe(1);
+      expect(s.getMessageIds()).toEqual([]);
+      expect(s.getParts('msg-1')).toEqual([]);
+      counter.unsubscribe();
+    });
+
+    test('clear commits every touched atom in one derived recomputation', () => {
+      s.upsertMessage(makeMsg('msg-1'));
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1'));
+      const counter = countDerivedRecomputations(s);
+      counter.reset();
+
+      s.clear();
+
+      counter.read();
+      expect(counter.count()).toBe(1);
+      counter.unsubscribe();
+    });
+
+    test('batch defers commits and notifications, rebuilds ids once, and stays readable', () => {
+      const counter = countDerivedRecomputations(s);
+      const idsCb = jest.fn();
+      const messageCb = jest.fn();
+      const partsCb = jest.fn();
+      s.subscribe('messageIds', idsCb);
+      s.subscribe('message:msg-00', messageCb);
+      s.subscribe('parts:msg-00', partsCb);
+      counter.reset();
+
+      const result = s.batch(() => {
+        for (let i = 0; i < 20; i++) {
+          s.upsertMessage(makeMsg(`msg-${String(i).padStart(2, '0')}`));
+        }
+        s.upsertPart('msg-00', makePart('p-1', 'msg-00', 'x'));
+
+        expect(s.getMessageIds()).toHaveLength(20);
+        expect(s.getMessageIds()[0]).toBe('msg-00');
+        expect(s.getParts('msg-00')).toHaveLength(1);
+        expect(counter.count()).toBe(0);
+        expect(idsCb).not.toHaveBeenCalled();
+        expect(messageCb).not.toHaveBeenCalled();
+        expect(partsCb).not.toHaveBeenCalled();
+        return 'done';
+      });
+
+      expect(result).toBe('done');
+      counter.read();
+      expect(counter.count()).toBe(1);
+      expect(idsCb).toHaveBeenCalledTimes(1);
+      expect(messageCb).toHaveBeenCalledTimes(1);
+      expect(partsCb).toHaveBeenCalledTimes(1);
+      expect(s.getMessageIds()).toHaveLength(20);
+      counter.unsubscribe();
+    });
+
+    test('nested batches defer until the outermost exit and a throw commits partial writes', () => {
+      const counter = countDerivedRecomputations(s);
+      counter.reset();
+
+      s.batch(() => {
+        s.batch(() => {
+          s.upsertMessage(makeMsg('msg-a'));
+        });
+        expect(counter.count()).toBe(0);
+      });
+      counter.read();
+      expect(counter.count()).toBe(1);
+
+      const idsCb = jest.fn();
+      const messageCb = jest.fn();
+      s.subscribe('messageIds', idsCb);
+      s.subscribe('message:msg-b', messageCb);
+      const revisionBefore = store.get(s.atoms.messagesRevision);
+
+      expect(() =>
+        s.batch(() => {
+          s.upsertMessage(makeMsg('msg-b'));
+          throw new Error('boom');
+        })
+      ).toThrow('boom');
+
+      expect(s.getMessageIds()).toEqual(['msg-a', 'msg-b']);
+      expect(store.get(s.atoms.messageIds)).toEqual(['msg-a', 'msg-b']);
+      expect(store.get(s.atoms.messagesRevision)).toBe(revisionBefore + 1);
+      expect(idsCb).toHaveBeenCalledTimes(1);
+      expect(messageCb).toHaveBeenCalledTimes(1);
+      // The failed batch reset its depth, so the next batch still defers.
+      counter.reset();
+      s.batch(() => {
+        s.upsertMessage(makeMsg('msg-c'));
+        expect(counter.count()).toBe(0);
+      });
+      counter.read();
+      expect(counter.count()).toBe(1);
+      expect(s.getMessageIds()).toEqual(['msg-a', 'msg-b', 'msg-c']);
+      counter.unsubscribe();
+    });
+
+    test('a same-batch insert then delete leaves ids unchanged', () => {
+      s.upsertMessage(makeMsg('keep'));
+      s.batch(() => {
+        s.upsertMessage(makeMsg('tmp'));
+        s.deleteMessage('tmp');
+      });
+      expect(s.getMessageIds()).toEqual(['keep']);
+    });
+
+    test('a throwing subscriber does not drop queued notifications or mask the batch error', () => {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const calls: string[] = [];
+        const idsCb = jest.fn();
+        const partsCb = jest.fn();
+        s.subscribe('message:msg-1', () => {
+          calls.push('throwing');
+          throw new Error('subscriber failed');
+        });
+        s.subscribe('message:msg-1', () => {
+          calls.push('survivor');
+        });
+        s.subscribe('parts:msg-1', partsCb);
+        s.subscribe('messageIds', idsCb);
+
+        expect(() =>
+          s.batch(() => {
+            s.upsertMessage(makeMsg('msg-1'));
+            s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hi'));
+            throw new Error('batch failed');
+          })
+        ).toThrow('batch failed');
+
+        expect(calls).toEqual(['throwing', 'survivor']);
+        expect(partsCb).toHaveBeenCalledTimes(1);
+        expect(idsCb).toHaveBeenCalledTimes(1);
+        expect(store.get(s.atoms.messageIds)).toEqual(['msg-1']);
+        expect(store.get(s.atoms.messagesRevision)).toBe(1);
+        expect(store.get(s.atoms.partsRevision)).toBe(1);
+      } finally {
+        errorSpy.mockRestore();
+      }
     });
   });
 });

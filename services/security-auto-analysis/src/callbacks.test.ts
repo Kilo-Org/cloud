@@ -1,7 +1,10 @@
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { transitionAnalysisCallbackLifecycle } from './analysis-start-lifecycle.js';
 import {
+  AnalysisCallbackFailureError,
   classifyAnalysisCallback,
+  classifyAnalysisCallbackError,
   consumeAnalysisCallbackBatch,
   finalizeCompletedAnalysisCallback,
   finalizeFailedAnalysisCallback,
@@ -10,6 +13,7 @@ import {
   SecurityAnalysisCallbackPayloadSchema,
   type SecurityAnalysisCallbackPayload,
 } from './callbacks.js';
+import { logger } from './logger.js';
 
 const failedPayload = {
   sessionId: 'session-123',
@@ -546,6 +550,199 @@ describe('consumeAnalysisCallbackBatch', () => {
 
     expect(ack).not.toHaveBeenCalled();
     expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries transient failures with safe structured diagnostics and no raw error text', async () => {
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    const rawMessage = `temporary upstream failure ${ATTEMPT_TOKEN}`;
+    const finalizeCallback = vi.fn().mockRejectedValue(new Error(rawMessage));
+    let logged: unknown[][] = [];
+
+    try {
+      await consumeAnalysisCallbackBatch(
+        { messages: [{ body: callbackBody, ack, retry }] } as never,
+        {} as CloudflareEnv,
+        finalizeCallback
+      );
+    } finally {
+      logged = errorSpy.mock.calls.map(call => [...call]);
+      errorSpy.mockRestore();
+    }
+
+    expect(ack).not.toHaveBeenCalled();
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]?.[0]).toBe('Security analysis callback failed');
+    expect(logged[0]?.[1]).toEqual(
+      expect.objectContaining({
+        findingId: callbackBody.findingId,
+        stage: 'callback_finalization',
+        reason: 'unknown',
+        retryable: true,
+        action: 'retry',
+        exceptionName: 'Error',
+      })
+    );
+    expect(JSON.stringify(logged)).not.toContain(ATTEMPT_TOKEN);
+    expect(JSON.stringify(logged)).not.toContain(rawMessage);
+  });
+
+  it('acknowledges deterministic finalization failures instead of retrying them', async () => {
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    const rawMessage = `analysis actor unavailable ${ATTEMPT_TOKEN}`;
+    const finalizeCallback = vi
+      .fn()
+      .mockRejectedValue(
+        new AnalysisCallbackFailureError('analysis_actor_unavailable', rawMessage)
+      );
+    let logged: unknown[][] = [];
+
+    try {
+      await consumeAnalysisCallbackBatch(
+        { messages: [{ body: callbackBody, ack, retry }] } as never,
+        {} as CloudflareEnv,
+        finalizeCallback
+      );
+    } finally {
+      logged = errorSpy.mock.calls.map(call => [...call]);
+      errorSpy.mockRestore();
+    }
+
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    expect(logged).toHaveLength(1);
+    expect(logged[0]?.[0]).toBe('Security analysis callback failed');
+    expect(logged[0]?.[1]).toEqual(
+      expect.objectContaining({
+        findingId: callbackBody.findingId,
+        stage: 'callback_finalization',
+        reason: 'analysis_actor_unavailable',
+        retryable: false,
+        action: 'ack',
+        exceptionName: 'AnalysisCallbackFailureError',
+      })
+    );
+    expect(JSON.stringify(logged)).not.toContain(ATTEMPT_TOKEN);
+    expect(JSON.stringify(logged)).not.toContain(rawMessage);
+  });
+});
+
+describe('classifyAnalysisCallbackError', () => {
+  it('classifies wrapped SQLSTATE classes into deterministic and transient diagnostics', () => {
+    const uniqueViolation = Object.assign(new Error('duplicate key'), {
+      name: 'PostgresError',
+      code: '23505',
+    });
+    const wrapped = new Error('query failed', { cause: uniqueViolation });
+
+    expect(classifyAnalysisCallbackError(wrapped, 'callback_finalization')).toEqual({
+      stage: 'callback_finalization',
+      reason: 'database_rejected',
+      retryable: false,
+      exceptionName: 'Error',
+      errorCode: '23505',
+    });
+
+    const connectionFailure = Object.assign(new Error('connection lost'), {
+      name: 'PostgresError',
+      code: '08006',
+    });
+    expect(classifyAnalysisCallbackError(connectionFailure, 'attempt_verification')).toEqual({
+      stage: 'attempt_verification',
+      reason: 'database_transient',
+      retryable: true,
+      exceptionName: 'PostgresError',
+      errorCode: '08006',
+    });
+
+    const statementTimeout = Object.assign(new Error('canceling statement'), {
+      name: 'PostgresError',
+      code: '57014',
+    });
+    expect(classifyAnalysisCallbackError(statementTimeout, 'callback_finalization')).toEqual({
+      stage: 'callback_finalization',
+      reason: 'timeout',
+      retryable: true,
+      exceptionName: 'PostgresError',
+      errorCode: '57014',
+    });
+  });
+
+  it('uses SecretUnavailableError retryability and reason as a bounded code', () => {
+    expect(
+      classifyAnalysisCallbackError(new SecretUnavailableError('denied'), 'callback_finalization')
+    ).toEqual({
+      stage: 'callback_finalization',
+      reason: 'secret_unavailable',
+      retryable: false,
+      exceptionName: 'SecretUnavailableError',
+      errorCode: 'denied',
+    });
+
+    expect(
+      classifyAnalysisCallbackError(
+        new SecretUnavailableError('unavailable'),
+        'callback_finalization'
+      )
+    ).toEqual({
+      stage: 'callback_finalization',
+      reason: 'secret_unavailable',
+      retryable: true,
+      exceptionName: 'SecretUnavailableError',
+      errorCode: 'unavailable',
+    });
+  });
+
+  it('classifies validation, upstream HTTP, timeout, and unknown errors', () => {
+    let zodError: unknown;
+    try {
+      SecurityAnalysisCallbackPayloadSchema.parse({});
+    } catch (error) {
+      zodError = error;
+    }
+    expect(classifyAnalysisCallbackError(zodError, 'callback_finalization')).toMatchObject({
+      reason: 'validation_failed',
+      retryable: false,
+      exceptionName: 'ZodError',
+    });
+
+    expect(
+      classifyAnalysisCallbackError(
+        new Error('Session ingest export failed with 403'),
+        'callback_finalization'
+      )
+    ).toMatchObject({
+      reason: 'upstream_permanent',
+      retryable: false,
+      httpStatus: 403,
+    });
+
+    expect(
+      classifyAnalysisCallbackError(
+        new Error('Session ingest result read failed with 503'),
+        'callback_finalization'
+      )
+    ).toMatchObject({
+      reason: 'upstream_transient',
+      retryable: true,
+      httpStatus: 503,
+    });
+
+    const timeout = Object.assign(new Error('socket timed out'), { name: 'TimeoutError' });
+    expect(classifyAnalysisCallbackError(timeout, 'attempt_verification')).toMatchObject({
+      stage: 'attempt_verification',
+      reason: 'timeout',
+      retryable: true,
+      exceptionName: 'TimeoutError',
+    });
+
+    expect(
+      classifyAnalysisCallbackError(new Error('unclassified'), 'callback_finalization')
+    ).toMatchObject({ reason: 'unknown', retryable: true, exceptionName: 'Error' });
   });
 });
 

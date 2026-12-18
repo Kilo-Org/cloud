@@ -108,6 +108,28 @@ describe('analysis callback consume guard', () => {
     expect(finalize).not.toHaveBeenCalled();
     expect(entry.retry).toHaveBeenCalledTimes(1);
     expect(entry.ack).not.toHaveBeenCalled();
+    expect(logs()).toContain('"stage":"attempt_verification"');
+    expect(logs()).toContain('"action":"retry"');
+    expect(logs()).not.toContain(PROOF);
+  });
+
+  it('acknowledges a deterministic attempt verification failure with safe diagnostics', async () => {
+    database(
+      Object.assign(new Error(`synthetic deterministic read failure ${PROOF}`), {
+        name: 'PostgresError',
+        code: '42P01',
+      })
+    );
+    const entry = message(body);
+    const finalize = vi.fn();
+    await consumeAnalysisCallbackBatch(batch(entry), env, finalize);
+    expect(finalize).not.toHaveBeenCalled();
+    expect(entry.ack).toHaveBeenCalledTimes(1);
+    expect(entry.retry).not.toHaveBeenCalled();
+    expect(logs()).toContain('"stage":"attempt_verification"');
+    expect(logs()).toContain('"reason":"database_rejected"');
+    expect(logs()).toContain('"retryable":false');
+    expect(logs()).toContain('"action":"ack"');
     expect(logs()).not.toContain(PROOF);
   });
 });

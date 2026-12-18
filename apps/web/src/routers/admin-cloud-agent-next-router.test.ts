@@ -1161,4 +1161,34 @@ describe('adminCloudAgentNextRouter', () => {
     expect(JSON.stringify(health.topErrors)).not.toContain('Expired only diagnostic');
     expect(JSON.stringify(health.topErrors)).not.toContain('Sandbox connection failed');
   });
+
+  it('defers diagnostic lookups and counts distinct sessions without a duplicate query', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+
+    const overviewSelect = jest.spyOn(db, 'select');
+    const overviewExecute = jest.spyOn(db, 'execute');
+    try {
+      const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
+      expect(health.topErrors.length).toBeGreaterThan(0);
+      // Four aggregate queries only; diagnostics come from one batched execute.
+      expect(overviewSelect).toHaveBeenCalledTimes(4);
+      expect(overviewExecute).toHaveBeenCalledTimes(1);
+    } finally {
+      overviewSelect.mockRestore();
+      overviewExecute.mockRestore();
+    }
+
+    const drilldownSelect = jest.spyOn(db, 'select');
+    try {
+      const sessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
+        ...interval(),
+        ...matchingError,
+      });
+      expect(sessions.totalSessions).toBe(1);
+      // The distinct-session total rides along with the listing query.
+      expect(drilldownSelect).toHaveBeenCalledTimes(1);
+    } finally {
+      drilldownSelect.mockRestore();
+    }
+  });
 });

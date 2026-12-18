@@ -34,6 +34,7 @@ import {
 import { recordBotRequestCloudAgentSession } from '@/lib/bot/request-logging';
 import { resolveOrganizationBotModel } from '@/lib/bot/organization-model';
 import { botInferenceAuthorization } from './inference-authorization';
+import { isBotUserAccountAvailable } from './platform-helpers';
 import { botCloudAgentToken, BotCloudAgentReconnectRequired } from './cloud-agent-authorization';
 import { generateCloudAgentWorkflowToken } from '@/lib/auth/kilo-token-signing';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
@@ -72,6 +73,9 @@ jest.mock('@ai-sdk/openai-compatible', () => ({
 }));
 jest.mock('./inference-authorization', () => ({
   botInferenceAuthorization: jest.fn(async () => null),
+}));
+jest.mock('./platform-helpers', () => ({
+  isBotUserAccountAvailable: jest.fn(() => true),
 }));
 jest.mock('./cloud-agent-authorization', () => ({
   botCloudAgentToken: jest.fn(async () => null),
@@ -448,6 +452,22 @@ describe.each(['initial', 'continuation'] as const)('GitHub %s execution', execu
     expect(mockPrepareSession).not.toHaveBeenCalled();
     expect(getGitLabTokenForOrganization).not.toHaveBeenCalled();
   });
+});
+
+it('refuses unavailable accounts before repository lookups, token minting, or inference', async () => {
+  jest.mocked(isBotUserAccountAvailable).mockReturnValueOnce(false);
+  jest.mocked(generateApiToken).mockClear();
+  jest.mocked(generateCloudAgentWorkflowToken).mockClear();
+
+  const result = await runBotAgent(runParams('linear'));
+
+  expect(result.startedCloudAgentSession).toBe(false);
+  expect(result.finalText).toMatch(/reconnect your account/i);
+  expect(botInferenceAuthorization).not.toHaveBeenCalled();
+  expect(generateApiToken).not.toHaveBeenCalled();
+  expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+  expect(getGitLabRepositoryContext).not.toHaveBeenCalled();
+  expect(mockGenerate).not.toHaveBeenCalled();
 });
 
 describe('Cloud Agent launch token', () => {

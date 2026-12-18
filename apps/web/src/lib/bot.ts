@@ -8,6 +8,7 @@ import { retireBotActorLink } from '@/lib/bot-grants';
 import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegration,
+  isBotUserAccountAvailable,
 } from '@/lib/bot/platform-helpers';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { processLinkedMessage } from '@/lib/bot/run';
@@ -81,7 +82,10 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
       return;
     }
 
-    if (!(await canKiloUserAccessPlatformIntegration(platformIntegration, user.id))) {
+    if (
+      !isBotUserAccountAvailable(user) ||
+      !(await canKiloUserAccessPlatformIntegration(platformIntegration, user.id, user))
+    ) {
       if (identity.platform === 'slack' || identity.platform === 'github') {
         await retireBotActorLink({
           integrationId: platformIntegration.id,

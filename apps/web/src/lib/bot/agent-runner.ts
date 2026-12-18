@@ -20,6 +20,7 @@ import {
   BotCloudAgentReconnectRequired,
 } from '@/lib/bot/cloud-agent-authorization';
 import { getBotState } from '@/lib/bot/state';
+import { isBotUserAccountAvailable } from '@/lib/bot/platform-helpers';
 import spawnCloudAgentSession, {
   spawnCloudAgentInputSchema,
   type SpawnCloudAgentInput,
@@ -203,6 +204,14 @@ async function postSessionLinkEphemeral(params: {
 
 export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentContinuation> {
   const startedAt = Date.now();
+  if (!isBotUserAccountAvailable(params.user)) {
+    return {
+      finalText: 'Your Kilo account is unavailable. Mention Kilo again to reconnect your account.',
+      startedCloudAgentSession: false,
+      collectedSteps: params.initialSteps ?? [],
+      responseTimeMs: Date.now() - startedAt,
+    };
+  }
   const sourceMessage = params.rawMessage ?? params.callbackSourceMessage;
   const chatPlatform = params.thread.adapter.name;
   const botPlatform = await getBotPlatform(params.thread.adapter);

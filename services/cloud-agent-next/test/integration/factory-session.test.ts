@@ -20,6 +20,7 @@ import { getSandboxSessionStub } from '../../src/sandbox-session/session-stub.js
 import worker from '../../src/server.js';
 import type { Env } from '../../src/types.js';
 import { verifyFactoryGrant } from '../../src/v1/factory-workflow.js';
+import { requestHash } from '../../src/v1/idempotency.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { createTestStsDouble } from './helpers/session-sync-double.js';
 
@@ -147,6 +148,148 @@ async function setup(workflow = true) {
   };
   return { stub, peer, sessionId, input, register, authorization, runtimeTokens };
 }
+
+async function operation(key: string, intent: unknown) {
+  return { grantId, keyHash: await requestHash(key), intentHash: await requestHash(intent) };
+}
+
+it('reconciles a Factory follow-up by the same turn ID after admission, eviction and Stop', async () => {
+  const { stub, peer, register } = await setup();
+  await register();
+  await stub.send(message);
+  const followup = { ...message, turn: { type: 'prompt' as const, prompt: 'second turn' } };
+  const request = await operation('follow-up', followup);
+  const first = await stub.claimFactoryMessage(request);
+  expect(first).toMatchObject({ type: 'message', admitted: false });
+  if (first.type !== 'message') throw new Error('Expected a message claim');
+  const input = { ...followup, messageId: first.messageId };
+  await Promise.all([stub.send(input), stub.send(input)]);
+  expect(peer.deliverCalls.flatMap(call => call.messages).map(turn => turn.messageId)).toEqual([
+    message.messageId,
+    first.messageId,
+  ]);
+
+  await evictAllDurableObjects();
+  await attach(stub, peer);
+  expect(await stub.claimFactoryMessage(request)).toEqual({ ...first, admitted: true });
+  expect(
+    await stub.claimFactoryMessage({ ...request, intentHash: await requestHash('changed') })
+  ).toEqual({ type: 'conflict' });
+  expect(await stub.claimFactoryMessage({ ...request, grantId: crypto.randomUUID() })).toEqual({
+    type: 'not_found',
+  });
+
+  const stop = await operation('stop', ['stop']);
+  expect(await stub.stopFactoryMessages(stop)).toMatchObject({
+    type: 'stopped',
+    interrupted: true,
+  });
+  expect(await stub.claimFactoryMessage(request)).toEqual({ ...first, admitted: true });
+  expect(await stub.getTurnResult(first.messageId)).toMatchObject({
+    result: { status: 'interrupted' },
+  });
+  const subsequent = await stub.claimFactoryMessage(await operation('new turn', 'new turn'));
+  if (subsequent.type !== 'message') throw new Error('Expected a second message claim');
+  await stub.send({ ...followup, messageId: subsequent.messageId });
+  expect(await stub.stopFactoryMessages(stop)).toMatchObject({
+    type: 'stopped',
+    interrupted: true,
+  });
+  expect(await stub.getSession()).toMatchObject({
+    messages: expect.arrayContaining([
+      expect.objectContaining({ messageId: subsequent.messageId, state: 'accepted' }),
+    ]),
+  });
+  expect(peer.abortCalls).toHaveLength(1);
+});
+
+it.each(['answer', 'reject'] as const)(
+  'reconciles a Factory question %s with native evidence, not a second prompt',
+  async action => {
+    const { stub, peer, register, input } = await setup();
+    const sandboxId = input.metadata.workspace?.sandboxId;
+    const kiloSessionId = input.metadata.auth.kiloSessionId;
+    if (!sandboxId || !kiloSessionId) throw new Error('Expected session identity');
+    const allocationId = 'fixture-allocation';
+    peer.prepareView = {
+      state: 'ready',
+      attemptId: peer.attemptId,
+      container: { provider: 'cloudflare-containers', sandboxId, allocationId },
+    };
+    await register();
+    await stub.send(message);
+    const questionId = 'question-1';
+    const question = { id: questionId, sessionID: kiloSessionId, questions: [] };
+    await stub.onEvents({
+      events: [
+        { type: 'question.asked', properties: question },
+        { type: 'permission.asked', properties: { id: 'permission-1', sessionID: kiloSessionId } },
+        {
+          type: 'question.asked',
+          properties: { ...question, id: 'other-session-question', sessionID: 'another-session' },
+        },
+      ],
+    });
+    expect(await stub.getFactoryQuestions(grantId)).toEqual([question]);
+    expect(await stub.getFactoryQuestions(crypto.randomUUID())).toBeNull();
+    const reply =
+      action === 'answer'
+        ? { action, questionId, answers: [['continue']] }
+        : { action, questionId };
+    const request = { operation: await operation('response', reply), reply };
+    expect(
+      await stub.answerFactoryQuestion({
+        ...request,
+        reply: { ...reply, questionId: 'permission-1' },
+      })
+    ).toBe('not_found');
+    verify.mockRejectedValueOnce(new Error('Verifier unavailable'));
+    expect(await stub.answerFactoryQuestion(request)).toBe('unavailable');
+    expect(peer.answerCalls).toHaveLength(0);
+    expect(await stub.answerFactoryQuestion(request)).toBe('accepted');
+    expect(peer.answerCalls).toMatchObject([
+      { reply, factory: { grantId, allocationId, attemptId: peer.attemptId } },
+    ]);
+
+    await evictAllDurableObjects();
+    await attach(stub, peer);
+    expect(await stub.answerFactoryQuestion(request)).toBe('accepted');
+    expect(
+      await stub.answerFactoryQuestion({
+        ...request,
+        operation: await operation('different key', reply),
+      })
+    ).toBe('in_progress');
+    expect(peer.answerCalls).toHaveLength(1);
+    const resultEvent = {
+      type: action === 'answer' ? 'question.replied' : 'question.rejected',
+      properties: { requestID: questionId, sessionID: kiloSessionId },
+    };
+    await stub.onEvents({ events: [resultEvent] });
+    await evictAllDurableObjects();
+    await attach(stub, peer);
+    expect(await stub.getFactoryQuestions(grantId)).toEqual([]);
+    expect(await stub.answerFactoryQuestion(request)).toBe('settled');
+    expect(
+      await stub.answerFactoryQuestion({
+        ...request,
+        operation: await operation('different key', reply),
+      })
+    ).toBe('already_settled');
+    expect(
+      await stub.answerFactoryQuestion({
+        ...request,
+        operation: await operation('response', 'changed'),
+      })
+    ).toBe('conflict');
+    expect(await stub.getSession()).toMatchObject({
+      messages: [{ messageId: message.messageId, state: 'accepted' }],
+    });
+    expect(peer.answerCalls).toHaveLength(1);
+    verify.mockResolvedValue(null);
+    expect(await stub.answerFactoryQuestion(request)).toBe('denied');
+  }
+);
 
 function check(stub: Stub) {
   return runInDurableObject(stub, (_instance, state) =>

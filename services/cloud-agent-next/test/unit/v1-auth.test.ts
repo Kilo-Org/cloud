@@ -116,6 +116,7 @@ type ChangesSessionStub = {
   getWorktreeFile: ReturnType<typeof vi.fn>;
 };
 let changesSession: ChangesSessionStub;
+const getFactoryChatClaim = vi.fn();
 const env = {
   ENVIRONMENT: 'development',
   SANDBOX_V1_ENABLED_IDS: USER,
@@ -136,6 +137,7 @@ const env = {
     idFromName: (name: string) => name,
     get: () => changesSession,
   },
+  SANDBOX_CONTROL: { getByName: () => ({ getFactoryChatClaim }) },
 } as Env;
 const ctx = { waitUntil: vi.fn(), passThroughOnException() {}, props: {} };
 type UtsPatRecord = Extract<UtsPatLookupResult, { status: 'found' }>['record'];
@@ -485,8 +487,7 @@ it('admits only org-bound Factory calls on the selected routes, without interact
     'POST /v1/sandboxes/:id/previews',
     'POST /v1/profiles',
     'POST /v1/sandboxes/:id/terminals',
-    'POST /v1/chats/:id/messages',
-    'POST /v1/chats/:id/interactions/:iid/reply',
+    'POST /v1/chats/:id/interrupt',
   ] as const)
     await expect(admit(token, ORG_ID, route)).rejects.toBeDefined();
   for (const claims of [
@@ -501,6 +502,16 @@ it('admits only org-bound Factory calls on the selected routes, without interact
   const auth = await admit(token, ORG_ID);
   if (!auth) throw new Error('Missing grant');
   expect(auth.factory).toEqual({ ...factory, grantId });
+  for (const route of [
+    'POST /v1/chats/:id/messages',
+    'GET /v1/chats/:id/interactions',
+    'POST /v1/chats/:id/interactions/:iid/reply',
+    'POST /v1/chats/:id/interactions/:iid/reject',
+  ] as const) {
+    await expect(admit(token, ORG_ID, route)).resolves.toMatchObject({
+      factory: { ...factory, grantId },
+    });
+  }
   expect(decodeJwt(auth.token)).toMatchObject({
     tokenPurpose: 'internal-service',
     organizationId: ORG_ID,
@@ -693,6 +704,11 @@ it('returns retryable 503 on Factory chat operations when the Session metadata r
     cloudAgentSessionId: CHAT_SESSION,
     worktreeId: WORKTREE,
   });
+  getFactoryChatClaim.mockResolvedValue({
+    grantId,
+    sessionId: CHAT_SESSION,
+    kiloSessionId: 'ses_1',
+  });
   const { requireChat } = await vi.importActual<typeof ChatsModule>('../../src/v1/chats.js');
   mocks.requireChat.mockImplementation(requireChat);
   const chatPath = `/v1/chats/${CHAT_SESSION}`;
@@ -713,6 +729,122 @@ it('returns retryable 503 on Factory chat operations when the Session metadata r
 
   getMetadata.mockResolvedValueOnce(null);
   expect((await http(token, 'GET', chatPath, undefined, factoryHeaders)).status).toBe(404);
+});
+
+it('routes renewed Factory tokens through exact chat claims and the questions-only API', async () => {
+  const verifier = liveGrant();
+  const { handle } = installWorkspace();
+  const token = await workflow();
+  const fresh = await workflow({ exp: Math.floor(Date.now() / 1000) + 240 });
+  const worktreeId = handle.row.worktreeId;
+  const getMetadata = vi.fn().mockResolvedValue({
+    metadataSchemaVersion: 2,
+    auth: { factoryGrantId: grantId, kiloSessionId: 'ses_1' },
+    identity: {
+      userId: USER,
+      orgId: ORG_ID,
+      sessionId: CHAT_SESSION,
+      createdOnPlatform: 'sandbox-v1',
+    },
+    workspace: {
+      worktreeId,
+      sandboxId: handle.sandboxId,
+      workspacePath: `/workspace/${worktreeId}`,
+      sandboxProvider: 'cloudflare-containers',
+    },
+    repository: { type: 'github', repo: factory.repository },
+    lifecycle: { version: 1, timestamp: 1 },
+  });
+  const claimFactoryMessage = vi
+    .fn()
+    .mockResolvedValueOnce({ type: 'message', messageId: 'msg_followup', admitted: false })
+    .mockResolvedValue({ type: 'message', messageId: 'msg_followup', admitted: true });
+  const answerFactoryQuestion = vi
+    .fn()
+    .mockResolvedValueOnce('accepted')
+    .mockResolvedValue('settled');
+  const getFactoryQuestions = vi.fn().mockResolvedValue([{ id: 'q1', sessionID: 'ses_1' }]);
+  Object.assign(changesSession, {
+    getMetadata,
+    claimFactoryMessage,
+    answerFactoryQuestion,
+    getFactoryQuestions,
+  });
+  mocks.loadChat.mockResolvedValue({
+    orgId: ORG_ID,
+    sessionId: 'ses_1',
+    cloudAgentSessionId: CHAT_SESSION,
+    worktreeId,
+  });
+  getFactoryChatClaim.mockResolvedValue({
+    grantId,
+    sessionId: CHAT_SESSION,
+    kiloSessionId: 'ses_1',
+  });
+  const { requireChat } = await vi.importActual<typeof ChatsModule>('../../src/v1/chats.js');
+  mocks.requireChat.mockImplementation(requireChat);
+  const chatPath = `/v1/chats/${CHAT_SESSION}`;
+  const requestBody = { answers: [['continue']] };
+  const replyPath = `${chatPath}/interactions/q1/reply`;
+  const rejectPath = `${chatPath}/interactions/q1/reject`;
+  const key = (name: string) => ({ ...factoryHeaders, 'idempotency-key': name });
+
+  expect((await http(token, 'POST', replyPath, requestBody, factoryHeaders)).status).toBe(400);
+  expect((await http(token, 'POST', rejectPath, {}, factoryHeaders)).status).toBe(400);
+  expect((await http(token, 'POST', `${chatPath}/messages`, TURN, factoryHeaders)).status).toBe(
+    400
+  );
+  await expect(
+    (await http(token, 'GET', `${chatPath}/interactions`, undefined, factoryHeaders)).json()
+  ).resolves.toEqual({
+    items: [
+      { id: 'q1', kind: 'question', createdAt: null, payload: { id: 'q1', sessionID: 'ses_1' } },
+    ],
+  });
+  expect(getFactoryQuestions).toHaveBeenCalledWith(grantId);
+  const reply = await http(token, 'POST', replyPath, requestBody, key('reply'));
+  expect(reply.status).toBe(202);
+  await expect(reply.json()).resolves.toEqual({ interactionId: 'q1', status: 'accepted' });
+  const recovered = await http(fresh, 'POST', replyPath, requestBody, key('reply'));
+  expect(recovered.status).toBe(200);
+  await expect(recovered.json()).resolves.toEqual({
+    interactionId: 'q1',
+    status: 'settled',
+    replied: true,
+  });
+  expect(answerFactoryQuestion.mock.calls[0]).toEqual(answerFactoryQuestion.mock.calls[1]);
+  expect(mocks.reply).not.toHaveBeenCalled();
+  expect(mocks.reject).not.toHaveBeenCalled();
+
+  mocks.sendMessage.mockResolvedValueOnce({ messageId: 'msg_followup', delivery: 'sent' });
+  const sent = await http(token, 'POST', `${chatPath}/messages`, TURN, key('followup'));
+  expect(sent.status).toBe(200);
+  await expect(sent.json()).resolves.toEqual({ messageId: 'msg_followup', delivery: 'queued' });
+  const replay = await http(fresh, 'POST', `${chatPath}/messages`, TURN, key('followup'));
+  expect(replay.headers.get('idempotent-replayed')).toBe('true');
+  await expect(replay.json()).resolves.toEqual({ messageId: 'msg_followup', delivery: 'queued' });
+  expect(mocks.sendMessage).toHaveBeenCalledOnce();
+  expect(mocks.balance).toHaveBeenCalledExactlyOnceWith(expect.any(String), ORG_ID, env);
+
+  expect(
+    (
+      await http(fresh, 'POST', replyPath, requestBody, {
+        ...key('reply'),
+        'x-kilocode-organizationid': crypto.randomUUID(),
+      })
+    ).status
+  ).toBe(403);
+  getFactoryChatClaim.mockResolvedValueOnce({
+    grantId,
+    sessionId: 'another-chat',
+    kiloSessionId: 'ses_1',
+  });
+  expect((await http(fresh, 'POST', replyPath, requestBody, key('reply'))).status).toBe(404);
+  verifier.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  expect((await http(fresh, 'POST', replyPath, requestBody, key('reply'))).status).toBe(503);
+  verifier.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  expect((await http(fresh, 'POST', replyPath, requestBody, key('reply'))).status).toBe(403);
+  expect(answerFactoryQuestion).toHaveBeenCalledTimes(2);
 });
 
 function http(
@@ -802,6 +934,7 @@ function installWorkspace() {
       updatedAt: '2026-01-01T00:00:00.000Z',
     },
     status: 'running',
+    sandboxId: 'ses-0123456789abcdef',
     control,
     runtime: {
       status: 'active',

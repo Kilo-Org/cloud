@@ -47,6 +47,9 @@
   "factory": {
     "scopes": ["uts:workflow-token.mint"]
   },
+  "web": {
+    "scopes": ["uts:workflow-grant.factory-manage"]
+  },
   "kilo-code-review-worker": {
     "secrets": ["INTERNAL_API_SECRET"]
   },

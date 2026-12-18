@@ -1,4 +1,13 @@
 import {
+  factoryOperationReceipt,
+  factoryOperationSchema,
+  factoryQuestionReceipt,
+  factoryQuestionReplySchema,
+  factoryQuestions,
+  storeFactoryOperation,
+  storeFactoryQuestion,
+} from './factory-operations.js';
+import {
   createRuntimeDelegation,
   delegationMatchesMetadata,
   renewRuntimeDelegation,
@@ -1173,6 +1182,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     markRetryable(
       this.prototype.getMetadata,
+      this.prototype.getFactoryQuestions,
       this.prototype.getAvailableCommands,
       this.prototype.exportWorkspaceAuthoritySeed,
       this.prototype.hasSessionSyncDescendant,
@@ -4097,6 +4107,27 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
   }
 
+  async claimFactoryMessage(input: z.infer<typeof factoryOperationSchema>) {
+    await this.initialized;
+    const { grantId, keyHash, intentHash } = factoryOperationSchema.parse(input);
+    return this.enqueue('claimFactoryMessage', async () => {
+      if (this.registration === null || this.metadata?.auth.factoryGrantId !== grantId)
+        return { type: 'not_found' } as const;
+      const storage = this.ctx.storage.kv;
+      const receipt = factoryOperationReceipt(storage, keyHash);
+      if (receipt && (receipt.kind !== 'message' || receipt.intentHash !== intentHash))
+        return { type: 'conflict' } as const;
+      const messageId = receipt?.messageId ?? createMessageId();
+      if (!receipt)
+        storeFactoryOperation(storage, keyHash, { kind: 'message', intentHash, messageId });
+      return {
+        type: 'message',
+        messageId,
+        admitted: this.messages.some(message => message.messageId === messageId),
+      } as const;
+    });
+  }
+
   /**
    * Gives an interactive chat the server-signed values it needs to route a
    * child callback back to itself. The token is derived from the session's
@@ -4206,6 +4237,43 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         .map(message => message.messageId);
       if (queued.length > 0) await this.settleMessages(queued, 'cancelled', 'interrupted');
       return { dropped: queued.length, interrupted: await this.interruptAccepted() };
+    });
+  }
+
+  async stopFactoryMessages(input: z.infer<typeof factoryOperationSchema>) {
+    await this.initialized;
+    const { grantId, keyHash, intentHash } = factoryOperationSchema.parse(input);
+    return this.enqueue('stopFactoryMessages', async () => {
+      if (this.registration === null || this.metadata?.auth.factoryGrantId !== grantId)
+        return { type: 'not_found' } as const;
+      const storage = this.ctx.storage.kv;
+      const receipt = factoryOperationReceipt(storage, keyHash);
+      if (receipt && (receipt.kind !== 'stop' || receipt.intentHash !== intentHash))
+        return { type: 'conflict' } as const;
+      const open = openMessages(this.messages);
+      const stop = receipt ?? {
+        kind: 'stop' as const,
+        intentHash,
+        messageIds: open.map(message => message.messageId),
+        dropped: open.filter(message => message.state === 'queued').length,
+        interrupted: open.some(message => message.state === 'accepted'),
+      };
+      if (!receipt) storeFactoryOperation(storage, keyHash, stop);
+      const ids = new Set(stop.messageIds);
+      const cancelled = open.filter(message => ids.has(message.messageId));
+      const abort = cancelled.some(message => message.state === 'accepted');
+      if (abort) {
+        this.worktreeChanges.markInterrupted();
+        await this.clearPendingInteractions();
+      }
+      if (cancelled.length > 0)
+        await this.settleMessages(
+          cancelled.map(message => message.messageId),
+          'cancelled',
+          'interrupted'
+        );
+      if (abort) await this.abortTurn();
+      return { type: 'stopped', dropped: stop.dropped, interrupted: stop.interrupted } as const;
     });
   }
 
@@ -4558,6 +4626,85 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
   }
 
+  async answerFactoryQuestion(input: {
+    operation: z.infer<typeof factoryOperationSchema>;
+    reply: z.infer<typeof factoryQuestionReplySchema>;
+  }) {
+    await this.initialized;
+    const { grantId, keyHash, intentHash } = factoryOperationSchema.parse(input.operation);
+    const reply = factoryQuestionReplySchema.parse(input.reply);
+    const { questionId, action } = reply;
+    return this.enqueue('answerFactoryQuestion', async () => {
+      if (this.registration === null || this.metadata?.auth.factoryGrantId !== grantId)
+        return 'not_found' as const;
+      const grant = await this.currentFactoryGrant();
+      if (grant === 'unavailable') return 'unavailable' as const;
+      if (grant === 'denied') {
+        await this.denyFactoryWork();
+        return 'denied' as const;
+      }
+      const storage = this.ctx.storage.kv;
+      const operation = factoryOperationReceipt(storage, keyHash);
+      if (operation && (operation.kind !== 'question' || operation.intentHash !== intentHash))
+        return 'conflict' as const;
+      const receipt = factoryQuestionReceipt(storage, questionId);
+      if (receipt?.state === 'settled')
+        return receipt.keyHash === keyHash ? ('settled' as const) : ('already_settled' as const);
+      if (receipt?.state === 'closed') return 'already_settled' as const;
+      if (receipt?.state === 'stale' || receipt?.state === 'abandoned' || this.factoryTermination())
+        return 'stale' as const;
+
+      const questions = factoryQuestions(
+        this.pendingInteractions?.questions ?? [],
+        this.registration.spec.kiloSessionId
+      );
+      if (!questions.some(question => question.id === questionId))
+        return receipt ? ('stale' as const) : ('not_found' as const);
+      if (!receipt) return 'stale' as const;
+      const active = oldestOpenMessage(this.messages, 'accepted');
+      if (!active) return 'stale' as const;
+      if (this.route.state !== 'ready') return 'unavailable' as const;
+      const attemptId = this.route.attemptId;
+      const allocationId = this.route.container?.allocationId;
+      if (allocationId === undefined) return 'unavailable' as const;
+      if (receipt.messageId !== active.messageId || receipt.attemptId !== attemptId)
+        return 'stale' as const;
+      if ('keyHash' in receipt) {
+        if (receipt.keyHash !== keyHash) return 'in_progress' as const;
+        if (receipt.retryAt > Date.now()) {
+          return receipt.state === 'accepted' ? ('accepted' as const) : ('unavailable' as const);
+        }
+      }
+      const peer = this.sandboxPeer();
+      if (peer === null) return 'unavailable' as const;
+      const claim = {
+        keyHash,
+        messageId: active.messageId,
+        attemptId,
+        action,
+        retryAt: Date.now() + 5_000,
+      };
+      this.ctx.storage.transactionSync(() => {
+        storeFactoryOperation(storage, keyHash, { kind: 'question', intentHash });
+        storeFactoryQuestion(storage, questionId, { ...claim, state: 'dispatching' });
+      });
+      try {
+        if (
+          (await peer.answer({
+            sessionId: this.sessionId,
+            reply,
+            factory: { grantId, attemptId, allocationId },
+          })) !== 'sent'
+        )
+          return 'unavailable' as const;
+      } catch {
+        return 'unavailable' as const;
+      }
+      storeFactoryQuestion(storage, questionId, { ...claim, state: 'accepted' });
+      return 'accepted' as const;
+    });
+  }
+
   /**
    * Admits the continuation a settled answer preflighted. The caller returns the
    * exact intent `answer` produced; this call rebuilds it from the session's
@@ -4893,6 +5040,27 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return this.readPendingInteractions() ?? { questions: [], permissions: [] };
   }
 
+  async getFactoryQuestions(grantId: string) {
+    await this.initialized;
+    if (this.registration === null || this.metadata?.auth.factoryGrantId !== grantId) return null;
+    const message = oldestOpenMessage(this.messages, 'accepted');
+    const attemptId = this.currentAttemptId();
+    if (this.factoryTermination() || !message || attemptId === null) return [];
+    return factoryQuestions(
+      this.pendingInteractions?.questions ?? [],
+      this.registration.spec.kiloSessionId
+    ).filter(question => {
+      const receipt = factoryQuestionReceipt(this.ctx.storage.kv, question.id);
+      return (
+        receipt?.messageId === message.messageId &&
+        receipt.attemptId === attemptId &&
+        (receipt.state === 'pending' ||
+          receipt.state === 'accepted' ||
+          receipt.state === 'dispatching')
+      );
+    });
+  }
+
   /**
    * Drops every pending question and permission. A new runtime generation can
    * no longer satisfy an old request, and the stream snapshot is rebuilt from
@@ -4902,6 +5070,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const current = this.pendingInteractions;
     if (current === undefined) return;
     if (current.questions.length === 0 && current.permissions.length === 0) return;
+    if (this.hasFactoryGrant() && this.registration !== null) {
+      const storage = this.ctx.storage.kv;
+      for (const { id } of factoryQuestions(
+        current.questions,
+        this.registration.spec.kiloSessionId
+      )) {
+        const receipt = factoryQuestionReceipt(storage, id);
+        if (receipt?.state === 'pending')
+          storeFactoryQuestion(storage, id, { ...receipt, state: 'abandoned' });
+        else if (receipt?.state === 'accepted' || receipt?.state === 'dispatching')
+          storeFactoryQuestion(storage, id, { ...receipt, state: 'stale' });
+      }
+    }
     const next: PendingInteractions = {
       revision: current.revision + 1,
       questions: [] as unknown[],
@@ -5098,6 +5279,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           if (this.factoryTermination()) break;
           continue;
         }
+        if (this.hasFactoryGrant()) this.observeFactoryQuestion(event);
         const next = applyPendingInteractionEvent(this.pendingInteractions, event);
         if (next !== undefined && next !== this.pendingInteractions) {
           const questionId = event.properties.id;
@@ -5107,7 +5289,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             !this.hasPendingInteraction('questions', questionId) &&
             this.messageCallbacks.persistQuestionCallback(event.properties);
           this.pendingInteractions = next;
-          await this.ctx.storage.put(PENDING_INTERACTIONS_KEY, next);
+          this.ctx.storage.kv.put(PENDING_INTERACTIONS_KEY, next);
           if (notify) await this.armAlarm();
         }
         if (isBackgroundActivityEvent(event)) {
@@ -5163,6 +5345,57 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // caller's finalization path.
       if (recordedActivityChange) await this.armAlarm();
     });
+  }
+
+  private observeFactoryQuestion(event: { type: string; properties: Record<string, unknown> }) {
+    const storage = this.ctx.storage.kv;
+    if (event.type === 'question.asked' && this.registration !== null) {
+      const [question] = factoryQuestions([event.properties], this.registration.spec.kiloSessionId);
+      const active = oldestOpenMessage(this.messages, 'accepted');
+      const attemptId = this.currentAttemptId();
+      if (
+        question &&
+        active &&
+        attemptId !== null &&
+        !factoryQuestionReceipt(storage, question.id)
+      ) {
+        storeFactoryQuestion(storage, question.id, {
+          messageId: active.messageId,
+          attemptId,
+          state: 'pending',
+        });
+      }
+      return;
+    }
+    const action =
+      event.type === 'question.replied'
+        ? 'answer'
+        : event.type === 'question.rejected'
+          ? 'reject'
+          : null;
+    const id = event.properties.requestID;
+    if (
+      action === null ||
+      typeof id !== 'string' ||
+      id.length > 128 ||
+      event.properties.sessionID !== this.registration?.spec.kiloSessionId
+    )
+      return;
+    const receipt = factoryQuestionReceipt(storage, id);
+    if (receipt?.state === 'dispatching' || receipt?.state === 'accepted') {
+      const active = oldestOpenMessage(this.messages, 'accepted');
+      storeFactoryQuestion(storage, id, {
+        ...receipt,
+        state:
+          receipt.action === action &&
+          receipt.attemptId === this.currentAttemptId() &&
+          receipt.messageId === active?.messageId
+            ? 'settled'
+            : 'stale',
+      });
+    } else if (receipt?.state === 'pending') {
+      storeFactoryQuestion(storage, id, { ...receipt, state: 'closed' });
+    }
   }
 
   private async rejectUnattendedInteraction(event: {

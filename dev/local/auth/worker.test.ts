@@ -75,6 +75,15 @@ void test('local Cloud Agent Next runs the UTS handle and sandbox-grant path', (
   );
 });
 
+void test('local Factory mint, Cloud Agent verification and Web consent use separate workloads', () => {
+  assert.deepEqual(localWorkloads.factory?.scopes, ['uts:workflow-token.mint']);
+  assert.ok(localWorkloads['cloud-agent-next']?.scopes.includes('uts:workflow-grant.verify'));
+  const managers = Object.entries(localWorkloads)
+    .filter(([, grants]) => grants.scopes.includes('uts:workflow-grant.factory-manage'))
+    .map(([workload]) => workload);
+  assert.deepEqual(managers, ['web']);
+});
+
 void test('local Session Ingest receives the shared NextAuth secret its verifiers read', () => {
   const granted = localWorkloads['session-ingest']?.secrets ?? [];
   assert.ok(granted.includes('NEXTAUTH_SECRET'));

@@ -410,7 +410,7 @@ export function createControlPlaneFrameDispatcher(
         deps.turns.current?.abort(frame.sessionId);
         return;
       case 'session.answer':
-        void deps.turns.current?.answer(frame.sessionId, frame.reply);
+        void deps.turns.current?.answer(frame.sessionId, frame.reply, frame.factory);
         return;
       case 'session.release':
         deps.wakeups?.release(frame.sessionId);

@@ -1,0 +1,137 @@
+import {
+  authenticatedFactoryRequest,
+  currentRepository,
+  factoryApprovalSetup,
+  recoverFactoryGrant,
+  revokeFactoryGrant,
+  type FactoryApprovalSetup,
+} from '@/lib/factory-workflows/approval-authority';
+import {
+  approvalKey,
+  approvalPath,
+  handoffRequestSchema,
+  insertApproval,
+  readApproval,
+  revokeApproval,
+  sameBinding,
+  sameRepository,
+  transitionApproval,
+  type Approval,
+} from '@/lib/factory-workflows/approval-state';
+import { readBoundedJson, BoundedJsonTooLargeError } from '@/lib/auth/bounded-json';
+import { isAppOriginRequest } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+
+function reply(body: object, status = 200) {
+  return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
+}
+
+function reportRevocation(status: 'revoked' | 'revoking') {
+  return reply({ status }, status === 'revoked' ? 200 : 202);
+}
+
+async function approvalStatus(setup: FactoryApprovalSetup, key: string, record: Approval) {
+  switch (record.phase) {
+    case 'pending':
+      return reply({ status: Date.now() < record.expiresAt ? 'pending' : 'expired' });
+    case 'denied':
+    case 'refused':
+    case 'revoked':
+      return reply({ status: record.phase });
+    case 'revoking':
+      return reportRevocation(
+        await revokeApproval(key, record, row => revokeFactoryGrant(setup, row))
+      );
+  }
+
+  const current = await currentRepository(record.binding);
+  if (!current || !sameRepository(record.repository, current.repository)) {
+    return reportRevocation(
+      await revokeApproval(key, record, row => revokeFactoryGrant(setup, row))
+    );
+  }
+  const grantId = await recoverFactoryGrant(setup, record);
+  if (grantId !== null && record.phase === 'issuing')
+    await transitionApproval(key, record, 'approved');
+  const currentApproval = await readApproval(key);
+  if (currentApproval?.phase === 'revoking') {
+    return reportRevocation(
+      await revokeApproval(key, currentApproval, row => revokeFactoryGrant(setup, row))
+    );
+  }
+  if (currentApproval?.phase === 'revoked') return reply({ status: 'revoked' });
+  if (grantId === null) {
+    const status =
+      currentApproval?.phase === 'refused'
+        ? 'refused'
+        : record.phase === 'approved'
+          ? 'inactive'
+          : Date.now() < record.expiresAt
+            ? 'issuing'
+            : 'unconfirmed';
+    return reply({ status });
+  }
+  if (
+    currentApproval?.phase !== 'approved' ||
+    currentApproval.idempotencyKey !== record.idempotencyKey
+  ) {
+    return reply({ status: 'unconfirmed' });
+  }
+  const { organizationId, factory, workflowRevision } = currentApproval.binding;
+  return reply({ status: 'approved', grantId, organizationId, factory, workflowRevision });
+}
+
+export async function POST(request: Request) {
+  try {
+    const setup = factoryApprovalSetup();
+    if (!setup || !isAppOriginRequest(setup.browser, request, new URL(request.url))) {
+      return reply({ error: 'not_found' }, 404);
+    }
+    if (!authenticatedFactoryRequest(setup, request.headers))
+      return reply({ error: 'unauthorized' }, 401);
+    const body = handoffRequestSchema.safeParse(await readBoundedJson(request, 4096));
+    if (!body.success) return reply({ error: 'invalid_request' }, 400);
+    const { action, ...binding } = body.data;
+    if (
+      binding.deployment !== setup.deployment ||
+      binding.organizationId !== setup.organizationId
+    ) {
+      return reply({ error: 'forbidden' }, 403);
+    }
+
+    const activation = binding.factory.activationVersion;
+    const key = approvalKey(setup.browser.appOrigin, setup.deployment, activation);
+    let record = await readApproval(key);
+    if (record && !sameBinding(record.binding, binding))
+      return reply({ error: 'binding_conflict' }, 409);
+    if (action === 'revoke') {
+      record ??= await insertApproval(key, binding, null);
+      if (!sameBinding(record.binding, binding)) return reply({ error: 'binding_conflict' }, 409);
+      return reportRevocation(
+        await revokeApproval(key, record, row => revokeFactoryGrant(setup, row))
+      );
+    }
+    if (action === 'status')
+      return record ? await approvalStatus(setup, key, record) : reply({ error: 'not_found' }, 404);
+
+    if (record && record.phase !== 'pending')
+      return reply({ error: 'activation_already_used' }, 409);
+    const current = await currentRepository(binding);
+    if (!current) return reply({ error: 'not_eligible' }, 403);
+    record ??= await insertApproval(key, binding, current.repository);
+    if (!sameBinding(record.binding, binding)) return reply({ error: 'binding_conflict' }, 409);
+    if (record.phase !== 'pending' || Date.now() >= record.expiresAt) {
+      return reply({ error: 'activation_already_used' }, 409);
+    }
+    if (!sameRepository(record.repository, current.repository))
+      return reply({ error: 'repository_changed' }, 409);
+    return reply({
+      status: 'pending',
+      approvalUrl: new URL(approvalPath(activation), setup.browser.appOrigin).href,
+      expiresAt: new Date(record.expiresAt).toISOString(),
+    });
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError)
+      return reply({ error: 'payload_too_large' }, 413);
+    return reply({ error: 'approval_unavailable' }, 503);
+  }
+}

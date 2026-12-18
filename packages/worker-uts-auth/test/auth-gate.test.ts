@@ -347,6 +347,51 @@ describe('createUtsAuthGate', () => {
   });
 
   describe('workflow grants', () => {
+    it('rechecks the same tenant-bound grant with a renewed token after an authority outage', async () => {
+      const { fixture, gate, env, orgChecks, setOrgDecision, waitUntil } = await setup();
+      fixture.setHeadAgeSeconds(2);
+      const claims = workflowClaims();
+      const first = await fixture.mint({ ...claims, jti: crypto.randomUUID() });
+      const renewed = await fixture.mint({ ...claims, jti: crypto.randomUUID() });
+      const decide = (token: string, organizationHeader = ORG_A) =>
+        gate.decide(
+          { authorization: `Bearer ${token}`, organizationHeader },
+          'workflow',
+          env,
+          waitUntil
+        );
+      expect(await decide(first)).toMatchObject({
+        kind: 'admitted',
+        principal: { orgId: ORG_A },
+        sessionId: null,
+      });
+      expect(await decide(renewed, ORG_B)).toMatchObject({ kind: 'refused', code: 'org_mismatch' });
+      expect(orgChecks).toHaveLength(1);
+      setOrgDecision('unavailable');
+      expect(await decide(renewed)).toMatchObject({
+        kind: 'refused',
+        status: 503,
+        code: 'organization_policy_unavailable',
+      });
+      setOrgDecision('admitted');
+      expect(await decide(renewed)).toMatchObject({
+        kind: 'admitted',
+        principal: { orgId: ORG_A },
+      });
+      expect(orgChecks).toEqual(Array(3).fill(orgChecks[0]));
+      expect(orgChecks[0]?.proof).toMatchObject({
+        kind: 'workflow',
+        grantId: GRANT_ID,
+        tokenOrganizationId: ORG_A,
+      });
+      fixture.setHeadAgeSeconds(0);
+      await fixture.setRevokedSessions([GRANT_ID]);
+      for (const token of [first, renewed]) {
+        expect(await decide(token)).toMatchObject({ kind: 'refused', reason: 'revoked_session' });
+      }
+      expect(orgChecks).toHaveLength(3);
+    });
+
     it('admits only the opted-in route, passes grant proof only to authorizeOrg and observes revocation', async () => {
       const { fixture, gate, env, orgChecks, waitUntil } = await setup();
       fixture.setHeadAgeSeconds(2);

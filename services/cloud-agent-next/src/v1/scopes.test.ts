@@ -166,6 +166,65 @@ describe('the /v1 route-scope map', () => {
       ].sort()
     );
   });
+
+  it('documents Factory question acceptance separately from settlement without adding access to interrupt', () => {
+    const document = v1OpenApiDocument();
+    for (const [action, outcome] of [
+      ['reply', 'replied'],
+      ['reject', 'rejected'],
+    ]) {
+      expect(document).toMatchObject({
+        paths: {
+          [`/v1/chats/{id}/interactions/{iid}/${action}`]: {
+            post: {
+              security: expect.arrayContaining([{ utsFactoryWorkflowToken: [] }]),
+              parameters: expect.arrayContaining([
+                expect.objectContaining({
+                  name: 'Idempotency-Key',
+                  required: false,
+                  description: expect.stringContaining('Required for Factory'),
+                }),
+              ]),
+              responses: {
+                '202': {
+                  headers: { Location: expect.any(Object), 'Retry-After': expect.any(Object) },
+                  content: {
+                    'application/json': {
+                      schema: { properties: { status: { const: 'accepted' } } },
+                    },
+                  },
+                },
+                '200': {
+                  content: {
+                    'application/json': {
+                      schema: {
+                        anyOf: expect.arrayContaining([
+                          expect.objectContaining({
+                            properties: expect.objectContaining({
+                              [outcome]: { type: 'boolean', const: true },
+                              status: { type: 'string', const: 'settled' },
+                            }),
+                          }),
+                        ]),
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+    }
+    expect(document).toMatchObject({
+      paths: {
+        '/v1/chats/{id}/interrupt': {
+          post: expect.not.objectContaining({ security: expect.any(Array) }),
+        },
+      },
+    });
+  });
+
   it('advertises the environment and profile references on the sandbox create', () => {
     const document = v1OpenApiDocument() as unknown as {
       paths: Record<

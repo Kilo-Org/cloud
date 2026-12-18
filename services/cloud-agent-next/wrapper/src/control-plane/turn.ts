@@ -419,6 +419,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
   }
   const commandPublications = new Map<string, { dirty: boolean; done: Promise<void> }>();
   const turns = new Map<string, Turn>();
+  const factoryAnswersInFlight = new Set<string>();
   const interruptedFinalizations = new Map<
     string,
     { route: TurnRoute; abort: AbortController; done: Promise<void> }
@@ -1331,7 +1332,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
    */
   async function answerInteraction(
     sessionId: string,
-    reply: ControlPlaneAnswerReply
+    reply: ControlPlaneAnswerReply,
+    factory?: true
   ): Promise<void> {
     const route = routes.get(sessionId);
     if (route === undefined) {
@@ -1349,11 +1351,43 @@ export function createTurnManager(deps: TurnManagerDeps) {
     } catch {
       return;
     }
+    if (factory && reply.action === 'permission') return;
+    const key =
+      factory && reply.action !== 'permission'
+        ? JSON.stringify([sessionId, reply.questionId])
+        : undefined;
+    if (key !== undefined) {
+      if (factoryAnswersInFlight.has(key)) return;
+      factoryAnswersInFlight.add(key);
+    }
     try {
-      await client.answer({ reply, directory: route.directory, interactive: true });
+      const signal = factory ? AbortSignal.timeout(10_000) : undefined;
+      if (factory && reply.action !== 'permission') {
+        const pending = await client.reads.getQuestions(route.directory, signal);
+        if (
+          routes.get(sessionId) !== route ||
+          !pending.some(
+            question =>
+              question.id === reply.questionId && question.sessionID === route.kiloSessionId
+          )
+        )
+          return;
+      }
+      await client.answer({
+        reply,
+        directory: route.directory,
+        interactive: true,
+        ...(signal === undefined ? {} : { signal }),
+      });
     } catch (error) {
-      log(`turn: answer failed - ${error instanceof Error ? error.message : String(error)}`);
+      log(
+        factory
+          ? 'turn: Factory question answer failed'
+          : `turn: answer failed - ${error instanceof Error ? error.message : String(error)}`
+      );
       return;
+    } finally {
+      if (key !== undefined) factoryAnswersInFlight.delete(key);
     }
     await runtime.refreshActivity();
   }
@@ -2251,8 +2285,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
       sendOutcome(turn, 'cancelled');
     },
 
-    answer(sessionId: string, reply: ControlPlaneAnswerReply): Promise<void> {
-      return answerInteraction(sessionId, reply);
+    answer(sessionId: string, reply: ControlPlaneAnswerReply, factory?: true): Promise<void> {
+      return answerInteraction(sessionId, reply, factory);
     },
 
     observeKiloEvent(event: KiloFeedEvent): void {

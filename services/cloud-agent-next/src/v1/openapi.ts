@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { V1_ROUTES, type V1RouteId } from './scopes.js';
+import { FACTORY_WORKFLOW_ROUTES, V1_ROUTES, type V1RouteId } from './scopes.js';
 import {
   auditQuerySchema,
   changesFileQuerySchema,
@@ -84,7 +84,7 @@ type Operation = {
   input?: z.ZodType;
   query?: z.ZodObject;
   success?: Success;
-  accepted?: boolean;
+  accepted?: true | Success;
   binaryInput?: boolean;
   idempotent?: boolean;
   /** The operation refuses a request that carries no Idempotency-Key. */
@@ -104,6 +104,15 @@ const ACCEPTED = {
   }),
   operationHeaders: true,
 };
+const FACTORY_QUESTION_ACCEPTED = {
+  status: 202,
+  schema: z.strictObject({ interactionId: z.string(), status: z.literal('accepted') }),
+  operationHeaders: true,
+};
+const factoryQuestionSettled = z.strictObject({
+  interactionId: z.string(),
+  status: z.literal('settled'),
+});
 const BINARY = { status: 200, binary: true };
 
 const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
@@ -145,7 +154,15 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   },
   'DELETE /v1/sandboxes/:id': { summary: 'Delete a sandbox asynchronously', success: ACCEPTED },
   'POST /v1/sandboxes/:id/start': { summary: 'Start a stopped sandbox', success: ACCEPTED },
-  'POST /v1/sandboxes/:id/stop': { summary: 'Stop a running sandbox', success: ACCEPTED },
+  'POST /v1/sandboxes/:id/stop': {
+    summary:
+      'Stop a running sandbox. Factory clients retry the same operation until it confirms termination',
+    success: {
+      status: 200,
+      schema: z.strictObject({ operationId: z.uuid(), status: z.literal('stopped') }),
+    },
+    accepted: true,
+  },
   'GET /v1/sandboxes/:id/changes': {
     summary:
       "List the captured workspace changes: each file's path, scope and own revision, with no bytes or patches. Relist when a file read answers 409 revision_mismatch",
@@ -277,7 +294,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     idempotent: true,
   },
   'POST /v1/chats/:id/messages': {
-    summary: 'Queue one user turn',
+    summary: 'Queue one user turn on the existing chat. Queued delivery is not execution',
     input: sendMessageSchema,
     success: {
       status: 200,
@@ -305,16 +322,35 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     success: { status: 200, schema: toolRefSchema },
   },
   'GET /v1/chats/:id/interactions': {
-    summary: 'List pending interactions',
+    summary:
+      'List pending interactions. Factory workflow tokens see questions on their own chat only',
     success: { status: 200, schema: interactionsResponse },
   },
   'POST /v1/chats/:id/interactions/:iid/reply': {
-    summary: 'Answer a pending interaction',
+    summary:
+      'Answer a pending interaction. For Factory, the question is settled only after the runtime confirms the answer',
     input: replyInteractionSchema,
+    success: {
+      status: 200,
+      schema: z.union([
+        z.strictObject({ replied: z.literal(true) }),
+        factoryQuestionSettled.extend({ replied: z.literal(true) }),
+      ]),
+    },
+    accepted: FACTORY_QUESTION_ACCEPTED,
   },
   'POST /v1/chats/:id/interactions/:iid/reject': {
-    summary: 'Reject a pending interaction',
+    summary:
+      'Reject a pending interaction without stopping the chat. Factory may reject pending questions only',
     input: rejectInteractionSchema,
+    success: {
+      status: 200,
+      schema: z.union([
+        z.strictObject({ rejected: z.literal(true) }),
+        factoryQuestionSettled.extend({ rejected: z.literal(true) }),
+      ]),
+    },
+    accepted: FACTORY_QUESTION_ACCEPTED,
   },
   'POST /v1/chats/:id/interrupt': { summary: 'Interrupt the executing turn only' },
   'POST /v1/chats/:id/stop': { summary: "Cancel this chat's open messages" },
@@ -453,8 +489,11 @@ function successResponse(success: Success) {
  */
 export function v1OpenApiDocument(): Record<string, unknown> {
   const paths: Record<string, Record<string, unknown>> = {};
+  const interactiveSecurity = [{ utsAccessToken: [] }, { utsPersonalAccessToken: [] }];
   for (const route of V1_ROUTES) {
     const operation = OPERATIONS[route.id];
+    const factory = FACTORY_WORKFLOW_ROUTES.has(route.id);
+    const factoryMutation = factory && route.method !== 'GET';
     const path = route.path.replace(/:([^/]+)/g, '{$1}');
     const parameters: Array<Record<string, unknown>> = [];
     for (const segment of route.path.split('/')) {
@@ -476,7 +515,9 @@ export function v1OpenApiDocument(): Record<string, unknown> {
             schema: z.object({}).loose(),
           }
         ),
-        ...(operation.accepted ? { 202: successResponse(ACCEPTED) } : {}),
+        ...(operation.accepted
+          ? { 202: successResponse(operation.accepted === true ? ACCEPTED : operation.accepted) }
+          : {}),
         default: {
           description: 'Failure',
           content: { 'application/json': { schema: jsonSchema(errorEnvelopeSchema) } },
@@ -497,11 +538,14 @@ export function v1OpenApiDocument(): Record<string, unknown> {
     }
     if (route.id === 'GET /v1/openapi.json') document.security = [];
     else {
+      if (factory) document.security = [...interactiveSecurity, { utsFactoryWorkflowToken: [] }];
       parameters.push({
         name: 'X-Kilocode-OrganizationId',
         in: 'header',
         required: false,
-        description: 'Selects the organization for an organization-scoped request.',
+        description: factory
+          ? 'Selects the organization for an organization-scoped request. Required for Factory workflow tokens.'
+          : 'Selects the organization for an organization-scoped request.',
         schema: { type: 'string', format: 'uuid' },
       });
     }
@@ -519,13 +563,15 @@ export function v1OpenApiDocument(): Record<string, unknown> {
         });
       }
     }
-    if (operation.idempotent === true) {
+    if (operation.idempotent === true || factoryMutation) {
       parameters.push({
         name: 'Idempotency-Key',
         in: 'header',
         required: operation.idempotencyRequired === true,
-        description:
-          route.id === 'DELETE /v1/chats/:id'
+        description: factoryMutation
+          ? 'Required for Factory workflow tokens. Use a stable key of 1 to 255 printable ASCII characters and retry with the same method, target, and body.' +
+            (operation.idempotent ? ' Standard interactive requests replay for 24 hours.' : '')
+          : route.id === 'DELETE /v1/chats/:id'
             ? 'Recommended for resumable chat deletion. Replays one answer for 24 hours. Use 1 to 255 printable ASCII characters.'
             : 'Replays one answer for 24 hours; 1 to 255 printable ASCII characters.',
         schema: { type: 'string', minLength: 1, maxLength: 255, pattern: '^[ -~]+$' },
@@ -555,6 +601,11 @@ export function v1OpenApiDocument(): Record<string, unknown> {
           scheme: 'bearer',
           description: 'A UTS personal access token for one sandboxes.v1.* scope.',
         },
+        utsFactoryWorkflowToken: {
+          type: 'http',
+          scheme: 'bearer',
+          description: 'A development-only UTS Factory workflow token for sandboxes.v1.use.',
+        },
       },
       schemas: {
         Sandbox: jsonSchema(sandboxInfoSchema),
@@ -566,7 +617,7 @@ export function v1OpenApiDocument(): Record<string, unknown> {
         Error: jsonSchema(errorEnvelopeSchema),
       },
     },
-    security: [{ utsAccessToken: [] }, { utsPersonalAccessToken: [] }],
+    security: interactiveSecurity,
     paths,
   };
 }

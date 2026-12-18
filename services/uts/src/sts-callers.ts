@@ -9,6 +9,7 @@ import {
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
+  UTS_FACTORY_WORKFLOW_MANAGE_SCOPE,
   UTS_FACTORY_WORKFLOW_VERIFY_SCOPE,
   UTS_GRANTS_LIVE_SCOPE,
   UTS_GRANTS_LIVE_WORKLOADS,
@@ -138,6 +139,9 @@ function internalAdmission(
   if (SANDBOX_SCOPES.has(routeScope)) {
     return workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
   }
+  if (routeScope === UTS_FACTORY_WORKFLOW_MANAGE_SCOPE) {
+    return environment === 'development' && workload === 'web' && tokenScope === routeScope;
+  }
   if (
     routeScope === UTS_PREVIEW_SESSION_ISSUE_SCOPE ||
     routeScope === UTS_PREVIEW_SESSION_VERIFY_SCOPE
@@ -182,6 +186,7 @@ const UTS_STS_SCOPES = [
     UTS_BOT_RUNTIME_ISSUE_SCOPE,
     UTS_GRANTS_LIVE_SCOPE,
     ...SANDBOX_SCOPES,
+    UTS_FACTORY_WORKFLOW_MANAGE_SCOPE,
     UTS_PREVIEW_SESSION_ISSUE_SCOPE,
     UTS_PREVIEW_SESSION_VERIFY_SCOPE,
     UTS_RECOVERY_CLEAR_SCOPE,

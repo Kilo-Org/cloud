@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BITBUCKET_CODE_REVIEW_SCOPES, SANDBOX_V1_SCOPES, utsScopeEntry } from './scopes';
 import {
   FactoryWorkflowBindingSchema,
+  FactoryWorkflowManageRequestSchema,
   UTS_WORKFLOW_PURPOSES,
   WorkflowGrantRequestSchema,
   WorkflowTokenRequestSchema,
@@ -9,6 +10,7 @@ import {
   WorkflowGrantMigrateGitForgeRequestSchema,
   WorkflowGrantMigrateGitForgeRevokeRequestSchema,
   deriveMigratedGitForgeGrantId,
+  deriveFactoryWorkflowGrantId,
   isCanonicalGitForgeGrantScopeSet,
 } from './workflow-grants';
 
@@ -31,6 +33,7 @@ describe('Factory workflow consent', () => {
     scopes: [SANDBOX_V1_SCOPES.use],
     org: ORG,
     factory,
+    idempotency_key: GRANT,
   };
 
   it('accepts only organization Sandbox use with the approved binding and no work target', () => {
@@ -42,6 +45,8 @@ describe('Factory workflow consent', () => {
     for (const edit of [
       { org: undefined },
       { factory: undefined },
+      { idempotency_key: undefined },
+      { idempotency_key: 'invalid' },
       { purpose: 'git-forge' },
       { scopes: [SANDBOX_V1_SCOPES.config] },
       { scopes: [...request.scopes, GITHUB] },
@@ -55,6 +60,47 @@ describe('Factory workflow consent', () => {
     expect(
       WorkflowTokenRequestSchema.safeParse({ ...mint, target: factory.repository }).success
     ).toBe(false);
+  });
+
+  it('canonicalizes the management key and binding without admitting unbound fields', async () => {
+    const manage = {
+      idempotency_key: GRANT.toUpperCase(),
+      user_id: 'app-user-42',
+      org: ORG.toUpperCase(),
+      factory: { ...factory, workflowId: factory.workflowId.toUpperCase() },
+    };
+    expect(FactoryWorkflowManageRequestSchema.parse(manage)).toEqual({
+      ...manage,
+      idempotency_key: GRANT,
+      org: ORG,
+      factory,
+    });
+    for (const edit of [
+      { idempotency_key: undefined },
+      { user_id: '' },
+      { factory: undefined },
+      { grant_id: GRANT },
+      { purpose: 'git-forge' },
+    ]) {
+      expect(FactoryWorkflowManageRequestSchema.safeParse({ ...manage, ...edit }).success).toBe(
+        false
+      );
+    }
+    const key = {
+      environment: 'development' as const,
+      accountId: manage.user_id,
+      idempotencyKey: manage.idempotency_key,
+    };
+    const grantId = await deriveFactoryWorkflowGrantId(key);
+    expect(
+      WorkflowTokenRequestSchema.parse({ grant_id: grantId, scope: SANDBOX_V1_SCOPES.use }).grant_id
+    ).toBe(grantId);
+    expect(await deriveFactoryWorkflowGrantId({ ...key, idempotencyKey: GRANT })).toBe(grantId);
+    expect(await deriveFactoryWorkflowGrantId({ ...key, accountId: 'other' })).not.toBe(grantId);
+    expect(await deriveFactoryWorkflowGrantId({ ...key, environment: 'production' })).not.toBe(
+      grantId
+    );
+    expect(await deriveFactoryWorkflowGrantId({ ...key, idempotencyKey: ORG })).not.toBe(grantId);
   });
 
   it.each([

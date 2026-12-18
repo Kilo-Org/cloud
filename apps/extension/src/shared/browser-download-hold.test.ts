@@ -1441,10 +1441,6 @@ describe('the recorded state', () => {
     expect(hold.drain('session-1')).toEqual([]);
   });
 
-  /**
-   * The same rule for the writer a stop runs: a stopped file reports when its cancel and its look-up have answered, and
-   * a session that had closed by then keeps no report.
-   */
   it('writes nothing for an empty drain so routine tool calls do not rewrite the hold state', async () => {
     const storage = makeStorage({});
     const downloads = makeDownloads();
@@ -1462,6 +1458,37 @@ describe('the recorded state', () => {
     expect(storage.writeCount()).toBe(writes);
   });
 
+  it('persists a drain that clears owed reports so a restarted worker does not replay them', async () => {
+    const storage = makeStorage({});
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: 'https://app.example/reports/q4.pdf' }));
+    hold.handle(
+      { id: 1, referrer: page, url: 'https://app.example/reports/other.pdf' },
+      () => {
+        downloads.order.push('suggest');
+      }
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    const writes = storage.writeCount();
+
+    expect(hold.drain('session-1').map(report => report.filename)).toStrictEqual(['other.pdf']);
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Draining cleared the stored report: the write landed.
+    expect(storage.writeCount()).toBe(writes + 1);
+
+    // A worker restarted after the drain does not replay the report it already handed back.
+    const second = startChrome(makeDownloads(), storage);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(second.drain('session-1')).toStrictEqual([]);
+  });
+
   it('skips no-op writes for unchanged tabs, unknown detaches and unknown closes', async () => {
     const storage = makeStorage({});
     const downloads = makeDownloads();
@@ -1470,6 +1497,9 @@ describe('the recorded state', () => {
     await vi.advanceTimersByTimeAsync(0);
     hold.tab(agentTab());
     await vi.advanceTimersByTimeAsync(0);
+
+    // The post-hydration registration itself is a real change and lands in storage once.
+    expect(storage.writeCount()).toBe(1);
 
     const writes = storage.writeCount();
 
@@ -1484,6 +1514,24 @@ describe('the recorded state', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(storage.writeCount()).toBe(writes + 1);
+  });
+
+  it('skips a write for an identical approval re-armed after hydration', async () => {
+    const storage = makeStorage({});
+    const hold = startChrome(makeDownloads(), storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    const need = armedNeed({ url: 'https://app.example/reports/q4.pdf' });
+    hold.arm(need);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(1);
+
+    hold.arm(need);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(1);
   });
 
   it('does not rewrite an unchanged record after hydration', async () => {
@@ -1502,6 +1550,10 @@ describe('the recorded state', () => {
     expect(storage.writeCount()).toBe(0);
   });
 
+  /**
+   * The same rule for the writer a stop runs: a stopped file reports when its cancel and its look-up have answered, and
+   * a session that had closed by then keeps no report.
+   */
   it('keeps a report a stop queued after the close out of the record', async () => {
     const storage = makeStorage({});
     const downloads = makeDownloads();

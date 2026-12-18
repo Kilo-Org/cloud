@@ -9,7 +9,7 @@ export const WORKSPACE_ARTIFACT_MAX_DEPTH = 16;
 export const WORKSPACE_ARTIFACT_SCAN_INTERVAL_MS = 4_000;
 export const WORKSPACE_ARTIFACT_TRANSFER_TIMEOUT_MS = 120_000;
 export const WORKSPACE_ARTIFACT_RESERVATION_TTL_MS = 10 * 60 * 1_000;
-/** Bounds active uploads; the slack above the wrapper's parallel limit absorbs abandoned attempts. */
+/** Bounds active uploads; slack above the wrapper's parallel limit absorbs abandoned attempts. */
 export const WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS = 8;
 export const WORKSPACE_ARTIFACT_FLUSH_BUDGET_MS = 30_000;
 export const WORKSPACE_ARTIFACT_DOWNLOAD_URL_SECONDS = 300;

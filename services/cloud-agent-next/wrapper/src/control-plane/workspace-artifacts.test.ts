@@ -1186,7 +1186,9 @@ describe('workspace artifact synchronizer concurrency', () => {
         const sync = await fixture.startBaseline();
         await sync.flush(5_000);
         const names = Array.from({ length: 6 }, (_, index) => `artifact-${index}.txt`);
-        await Promise.all(names.map(name => fsp.writeFile(path.join(fixture.artifacts, name), name)));
+        await Promise.all(
+          names.map(name => fsp.writeFile(path.join(fixture.artifacts, name), name))
+        );
 
         await sync.flush(5_000);
         expect(client.puts).toHaveLength(names.length);
@@ -1204,8 +1206,7 @@ describe('workspace artifact synchronizer concurrency', () => {
     const gate = new Promise<void>(resolve => {
       releaseGate = resolve;
     });
-    let client!: FakeClient;
-    client = fakeClient({
+    const client: FakeClient = fakeClient({
       put: async () => {
         if (settled) return { status: 'ok', statusCode: 200 };
         putCalls += 1;

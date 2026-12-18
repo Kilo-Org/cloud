@@ -2859,8 +2859,9 @@ describe('POST /api/auth/native/token', () => {
     });
 
     it('refuses a ticket whose user row is gone while keeping its account attribution', async () => {
+      const ticketUserId = `native-${crypto.randomUUID()}`;
       mockReadSignInTicketWithUserAndSsoAuthority.mockResolvedValueOnce({
-        ticket: liveSignInTicket(),
+        ticket: { ...liveSignInTicket(), kilo_user_id: ticketUserId },
         user: null,
         ssoAuthority: undefined,
       });
@@ -2872,6 +2873,15 @@ describe('POST /api/auth/native/token', () => {
       expect(mockConsumeSignInTicket).not.toHaveBeenCalled();
       expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
       expect(mockCreateDeviceSession).not.toHaveBeenCalled();
+      expect(
+        await db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, ticketUserId))
+      ).toEqual([
+        expect.objectContaining({
+          user_id: ticketUserId,
+          outcome: 'failure',
+          failure_reason: 'invalid_ticket',
+        }),
+      ]);
     });
 
     it('propagates a failed credential transaction with no session left to revoke', async () => {

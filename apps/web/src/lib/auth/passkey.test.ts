@@ -901,6 +901,10 @@ describe('passkey', () => {
     it('reads the ticket, its user, and live SSO authority in one joined read', async () => {
       const domain = `${randomUUID()}.example.com`;
       const email = `passkey-sso@${domain}`;
+      const [previousUser] = await db
+        .select({ google_user_email: kilocode_users.google_user_email })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId));
       await db
         .update(kilocode_users)
         .set({ google_user_email: email })
@@ -934,25 +938,35 @@ describe('passkey', () => {
         await db.delete(organizations).where(eq(organizations.id, organization.id));
         await db
           .update(kilocode_users)
-          .set({ google_user_email: userEmail })
+          .set({ google_user_email: previousUser?.google_user_email ?? userEmail })
           .where(eq(kilocode_users.id, userId));
       }
     });
 
     it('reads a ticket whose user row was deleted with a null user', async () => {
       const missingUserId = `missing-${randomUUID()}`;
-      const ticket = await createSignInTicket(missingUserId);
+      try {
+        const ticket = await createSignInTicket(missingUserId);
 
-      const resolved = await readSignInTicketWithUserAndSsoAuthority(ticket);
+        const resolved = await readSignInTicketWithUserAndSsoAuthority(ticket);
 
-      expect(resolved?.ticket.kilo_user_id).toBe(missingUserId);
-      expect(resolved?.user).toBeNull();
-      expect(resolved?.ssoAuthority).toBeUndefined();
-      expect(await consumeSignInTicket(ticket)).not.toBeNull();
+        expect(resolved?.ticket.kilo_user_id).toBe(missingUserId);
+        expect(resolved?.user).toBeNull();
+        expect(resolved?.ssoAuthority).toBeUndefined();
+        expect(await consumeSignInTicket(ticket)).not.toBeNull();
+      } finally {
+        await db
+          .delete(passkey_sign_in_tickets)
+          .where(eq(passkey_sign_in_tickets.kilo_user_id, missingUserId));
+      }
     });
 
     it('leaves gmail tickets to the live resolver without a preloaded authority', async () => {
       const email = `passkey-${randomUUID()}@gmail.com`;
+      const [previousUser] = await db
+        .select({ google_user_email: kilocode_users.google_user_email })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId));
       await db
         .update(kilocode_users)
         .set({ google_user_email: email })
@@ -967,7 +981,7 @@ describe('passkey', () => {
       } finally {
         await db
           .update(kilocode_users)
-          .set({ google_user_email: userEmail })
+          .set({ google_user_email: previousUser?.google_user_email ?? userEmail })
           .where(eq(kilocode_users.id, userId));
       }
     });

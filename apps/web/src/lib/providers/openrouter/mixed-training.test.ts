@@ -6,16 +6,15 @@ import { buildDataCollectionRequiredModelIds } from '@kilocode/web-shared/lib/ai
 import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import { createUserOpenRouterProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { createUserVercelAiGatewayProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
-import { fetchUpstream } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { buildDirectProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/build-direct-provider';
+import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { renderProviders, stageTrainingRestrictions } from './sync-providers';
 import { mixedTrainingModels, type ZdrRoutes } from './endpoint-retention';
 
 jest.mock('./inject-direct-byok-providers', () => ({
   injectDirectByokProviders: async (providers: unknown) => providers,
-}));
-jest.mock('next/server', () => ({
-  ...jest.requireActual<object>('next/server'),
-  after: jest.fn(),
 }));
 
 afterEach(() => {
@@ -59,10 +58,22 @@ const inventory = {
 };
 const routes: ZdrRoutes = new Map([[id, new Map([['mistral/zdr', 'zdr']])]]);
 
-function render(hasNoTraining: boolean, zdrRoutes: ZdrRoutes | null = routes) {
+function render(
+  hasNoTraining: boolean,
+  zdrRoutes: ZdrRoutes | null = routes,
+  trainingDefault = false
+) {
   const { models } = OpenRouterSearchResponse.parse({ data: { models: [card] } }).data;
   return renderProviders({
-    providerModelData: [{ provider, models }],
+    providerModelData: [
+      {
+        provider: {
+          ...provider,
+          dataPolicy: { ...provider.dataPolicy, training: trainingDefault },
+        },
+        models,
+      },
+    ],
     openRouterModels: inventory,
     zdrRoutes,
     openRouterCatalogModels: [],
@@ -78,7 +89,7 @@ function render(hasNoTraining: boolean, zdrRoutes: ZdrRoutes | null = routes) {
   });
 }
 
-test('the same snapshot lifts the training warning and restricts the exact OpenRouter wire model', async () => {
+test('the same snapshot lifts the training warning and restricts only managed OpenRouter requests', async () => {
   const snapshot = await render(true);
   expect(snapshot.openRouterDenyDataCollection?.map(rule => rule.id)).toEqual([id, alias]);
   expect(buildDataCollectionRequiredModelIds(snapshot)).not.toContain(id);
@@ -92,55 +103,75 @@ test('the same snapshot lifts the training warning and restricts the exact OpenR
   await db.insert(modelsByProvider).values({ data: snapshot });
   expect(await getModelsByProviderSnapshot()).not.toHaveProperty('openRouterDenyDataCollection');
 
-  const fetch = jest.spyOn(global, 'fetch').mockImplementation(async () => Response.json({}));
+  // Both cache entries expire before real time resumes, including the simulated failed refresh.
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() - 120_000);
   const openRouter = createUserOpenRouterProvider('test-key');
-  const send = async (body: object, gateway: typeof openRouter = openRouter) => {
-    const result = await fetchUpstream({
+  const prepare = async (
+    model: string,
+    preferences?: OpenRouterProviderConfig,
+    gateway = openRouter
+  ) => {
+    const body = { model, messages: [], provider: preferences };
+    const rejection = await applyProviderSpecificLogic({
       provider: gateway,
-      body,
-      method: 'POST',
-      path: '/chat/completions',
-      durationBudgetMs: 5000,
+      requestedModel: model,
+      requestToMutate: { kind: 'chat_completions', body },
+      extraHeaders: {},
+      userByok:
+        gateway === openRouter ? [{ providerId: 'openrouter', decryptedAPIKey: 'test-key' }] : null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'test',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
     });
-    expect(result.type).toBe('success');
-    const sent = fetch.mock.calls.at(-1)?.[1]?.body;
-    return typeof sent === 'string' ? JSON.parse(sent) : sent;
+    expect(rejection).toBeUndefined();
+    return body;
   };
-  const preferences = {
+  const preferences: OpenRouterProviderConfig = {
     data_collection: 'allow',
     zdr: true,
     only: ['mistral'],
     ignore: ['other'],
     sort: 'price',
   };
-  const body = { model: id.toUpperCase(), provider: preferences };
-  expect(await send(body)).toEqual({
-    ...body,
-    provider: { ...preferences, data_collection: 'deny' },
+  expect((await prepare(id.toUpperCase(), preferences)).provider).toEqual({
+    ...preferences,
+    data_collection: 'deny',
   });
-  expect(await send({ model: id })).toEqual({ model: id, provider: { data_collection: 'deny' } });
-  expect(await send({ model: alias })).toEqual({
-    model: alias,
-    provider: { data_collection: 'deny' },
+  expect((await prepare(id)).provider).toEqual({ data_collection: 'deny' });
+  expect((await prepare(alias)).provider).toEqual({ data_collection: 'deny' });
+  expect((await prepare(`${id}:free`)).provider).toBeUndefined();
+  const vercel = await prepare(id, undefined, createUserVercelAiGatewayProvider('test-key'));
+  expect(vercel).not.toHaveProperty('providerOptions.gateway.disallowPromptTraining', true);
+  const custom = buildDirectProvider(
+    'custom',
+    ['chat_completions'],
+    {
+      base_url: openRouter.apiUrl,
+      internal_id: id,
+      extra_body: { provider: { data_collection: 'allow' } },
+    },
+    { type: 'api_key', apiKey: 'test-key', apiKeyHeader: null }
+  );
+  expect(await prepare('custom/example', undefined, custom)).toMatchObject({
+    model: id,
+    provider: { data_collection: 'allow' },
   });
-  expect(await send(body, createUserVercelAiGatewayProvider('test-key'))).toEqual(body);
-  expect(await send({ model: `${id}:free` })).toEqual({ model: `${id}:free` });
-  const form = new FormData();
-  form.set('model', id);
-  form.set('provider', JSON.stringify(preferences));
-  const sent = await send(form);
-  expect(JSON.parse(sent.get('provider'))).toEqual({ ...preferences, data_collection: 'deny' });
 
   // If the last successful snapshot did not restrict a model, a failed refresh cannot
   // safely assume that the catalog still permits training on it.
-  jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+  clock.mockReturnValue(Date.now() + 60_000);
   jest.spyOn(readDb, 'select').mockImplementationOnce(() => {
     throw new Error('unavailable');
   });
-  expect(await send({ model: 'other/model' })).toEqual({
-    model: 'other/model',
-    provider: { data_collection: 'deny' },
-  });
+  expect((await prepare('other/model')).provider).toEqual({ data_collection: 'deny' });
+});
+
+test('verified mixed endpoints override a training provider default', async () => {
+  expect(buildDataCollectionRequiredModelIds(await render(true, routes, true))).not.toContain(id);
 });
 
 test('a training Vercel endpoint still requires disclosure, without relaxing OpenRouter routing', async () => {

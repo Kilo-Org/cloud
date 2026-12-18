@@ -12,8 +12,8 @@
  *   `kilo_pass_org_issuance_snapshots (window_end)` for pending after-base bonus
  *   repairs.
  * Like `migration-journal.test.ts` this reads generated files, schema
- * definitions, and pure work-count simulations only, so it runs without a
- * database.
+ * definitions, production query source text, and pure work-count simulations
+ * only, so it runs without a database.
  */
 import { describe, expect, it } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
@@ -22,6 +22,11 @@ import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
+import {
+  KiloPassOrgAgreementState,
+  KiloPassOrgBonusMode,
+  KiloPassOrgIssuanceKind,
+} from './schema-types';
 
 const MIGRATION_TAG = '0520_kilo_pass_org_lookup_and_repair_indexes';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
@@ -37,6 +42,24 @@ type DeclaredIndex = {
   unique: boolean;
   concurrently: boolean | undefined;
   where: { sql: string; params: unknown[] } | null;
+};
+type ComparableValue = string | number | null;
+type SnapshotRow = {
+  id: number;
+  org: string;
+  windowStart: number;
+  windowEnd: number;
+  startsAt: number;
+  kind: KiloPassOrgIssuanceKind;
+  bonusMode: KiloPassOrgBonusMode;
+  bonusUnlockedAt: number | null;
+  repairCompletedAt: number | null;
+};
+type AgreementRow = {
+  id: number;
+  parent: string;
+  state: KiloPassOrgAgreementState;
+  createdAt: number;
 };
 
 function indexDefinitions(table: PgTable): Map<string, DeclaredIndex> {
@@ -107,6 +130,50 @@ const snapshotColumn = (expression: string, asc: boolean, nulls: 'first' | 'last
   nulls,
 });
 
+function buildIndex<T>(
+  rows: readonly T[],
+  index: DeclaredIndex,
+  valueOf: (row: T, column: string) => ComparableValue,
+  matchesPartialPredicate: (row: T) => boolean = () => true
+): T[] {
+  return rows
+    .filter(matchesPartialPredicate)
+    .sort((left, right) => {
+      for (const column of index.columns) {
+        const leftValue = valueOf(left, column.name);
+        const rightValue = valueOf(right, column.name);
+        if (leftValue === rightValue) continue;
+        if (leftValue === null) return column.nulls === 'first' ? -1 : 1;
+        if (rightValue === null) return column.nulls === 'first' ? 1 : -1;
+        const comparison = leftValue < rightValue ? -1 : 1;
+        return column.order === 'desc' ? -comparison : comparison;
+      }
+      return 0;
+    });
+}
+
+function lowerBound<T>(entries: readonly T[], isBeforeProbe: (entry: T) => boolean): number {
+  let low = 0;
+  let high = entries.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const entry = entries[middle];
+    if (entry !== undefined && isBeforeProbe(entry)) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
+}
+
+function snapshotIndexValue(row: SnapshotRow, column: string): ComparableValue {
+  if (column === 'allocation_container_organization_id') return row.org;
+  if (column === 'window_end') return row.windowEnd;
+  if (column === 'qualifying_spend_starts_at') return row.startsAt;
+  throw new Error(`Unsupported snapshot index column: ${column}`);
+}
+
 describe('kilo_pass_org lookup and repair indexes', () => {
   it('declares concurrent indexes supporting every organization Kilo Pass lookup', () => {
     const agreements = indexDefinitions(schema.kilo_pass_org_agreements);
@@ -139,6 +206,34 @@ describe('kilo_pass_org lookup and repair indexes', () => {
   it('keeps existing kilo pass org indexes and constraints unchanged', () => {
     const agreements = indexDefinitions(schema.kilo_pass_org_agreements);
     const snapshots = indexDefinitions(schema.kilo_pass_org_issuance_snapshots);
+
+    expect([...agreements.keys()]).toEqual([
+      'UQ_kilo_pass_org_agreements_one_non_ended_parent',
+      'UQ_kilo_pass_org_agreements_provider_subscription',
+      'UQ_kilo_pass_org_agreements_provider_seat_add_on_item',
+      'UQ_kilo_pass_org_agreements_external_contract',
+      'UQ_kilo_pass_org_agreements_activation_provider_event',
+      'IDX_kilo_pass_org_agreements_processing',
+      AGREEMENTS_PARENT_CREATED_INDEX,
+    ]);
+    expect([...snapshots.keys()]).toEqual([
+      'UQ_kilo_pass_org_issuance_snapshots_base_credit_transaction',
+      'UQ_kilo_pass_org_issuance_snapshots_bonus_credit_transaction',
+      'IDX_kilo_pass_org_issuance_snapshots_window',
+      CONTAINER_WINDOW_INDEX,
+      PENDING_REPAIR_INDEX,
+    ]);
+
+    expect(
+      getTableConfig(schema.kilo_pass_org_agreements).uniqueConstraints.map(
+        constraint => constraint.name
+      )
+    ).toEqual([]);
+    expect(
+      getTableConfig(schema.kilo_pass_org_issuance_snapshots).uniqueConstraints.map(
+        constraint => constraint.name
+      )
+    ).toEqual(['UQ_kilo_pass_org_issuance_snapshots_container_window_tranche']);
 
     expect(agreements.get('UQ_kilo_pass_org_agreements_one_non_ended_parent')).toEqual({
       columns: [asc('parent_organization_id')],
@@ -273,183 +368,405 @@ describe('kilo_pass_org lookup and repair indexes', () => {
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX(?! CONCURRENTLY)/);
   });
 
+  it('aligns the index predicates with the production query predicates', () => {
+    const consumptionSource = fs.readFileSync(
+      path.join(__dirname, '..', '..', 'worker-utils', 'src', 'organization-consumption.ts'),
+      'utf-8'
+    );
+    expect(consumptionSource).toContain(
+      'kilo_pass_org_issuance_snapshots.allocation_container_organization_id'
+    );
+    expect(consumptionSource).toContain('inArray(kilo_pass_org_issuance_snapshots.kind, [');
+    expect(consumptionSource).toContain('KiloPassOrgIssuanceKind.Regular');
+    expect(consumptionSource).toContain('KiloPassOrgIssuanceKind.Supplement');
+    expect(consumptionSource).toContain('KiloPassOrgIssuanceKind.Bridge');
+    expect(consumptionSource).toContain(
+      'lte(kilo_pass_org_issuance_snapshots.qualifying_spend_starts_at, input.occurredAt)'
+    );
+    expect(consumptionSource).toContain(
+      'gt(kilo_pass_org_issuance_snapshots.window_end, input.occurredAt)'
+    );
+
+    const serviceSource = fs.readFileSync(
+      path.join(
+        __dirname,
+        '..',
+        '..',
+        '..',
+        'apps',
+        'web',
+        'src',
+        'lib',
+        'kilo-pass-org',
+        'service.ts'
+      ),
+      'utf-8'
+    );
+    expect(serviceSource).toContain(
+      'eq(kilo_pass_org_agreements.parent_organization_id, organizationId)'
+    );
+    expect(serviceSource).toContain(
+      'eq(kilo_pass_org_agreements.state, KiloPassOrgAgreementState.Ended)'
+    );
+    expect(serviceSource).toContain('orderBy(desc(kilo_pass_org_agreements.created_at))');
+
+    const routerSource = fs.readFileSync(
+      path.join(
+        __dirname,
+        '..',
+        '..',
+        '..',
+        'apps',
+        'web',
+        'src',
+        'routers',
+        'organizations',
+        'organization-kilo-pass-router.ts'
+      ),
+      'utf-8'
+    );
+    expect(routerSource).toContain(
+      'eq(kilo_pass_org_agreements.parent_organization_id, input.organizationId)'
+    );
+    expect(routerSource).toContain('orderBy(desc(kilo_pass_org_agreements.created_at))');
+
+    const repairSource = fs.readFileSync(
+      path.join(
+        __dirname,
+        '..',
+        '..',
+        '..',
+        'apps',
+        'web',
+        'src',
+        'lib',
+        'kilo-pass-org',
+        'bonus-repair.ts'
+      ),
+      'utf-8'
+    );
+    expect(repairSource).toContain(
+      'eq(kilo_pass_org_issuance_snapshots.bonus_mode, KiloPassOrgBonusMode.AfterBase)'
+    );
+    expect(repairSource).toContain('isNull(kilo_pass_org_issuance_snapshots.bonus_unlocked_at)');
+    expect(repairSource).toContain(
+      'isNull(kilo_pass_org_issuance_snapshots.repair_completed_at)'
+    );
+    expect(repairSource).toContain('lt(kilo_pass_org_issuance_snapshots.window_end, nowIso)');
+    expect(repairSource).toContain('orderBy(asc(kilo_pass_org_issuance_snapshots.window_end))');
+    expect(repairSource).toContain('limit(REPAIR_BATCH_SIZE)');
+  });
+
   it('bounds index probes instead of full-table scans and sorts for all three query paths', () => {
     const agreementIndexes = indexDefinitions(schema.kilo_pass_org_agreements);
     const snapshotIndexes = indexDefinitions(schema.kilo_pass_org_issuance_snapshots);
-
-    // Path 1: usage recording resolves the active window for one organization.
     const containerIndex = snapshotIndexes.get(CONTAINER_WINDOW_INDEX);
-    expect(containerIndex?.columns.map(column => column.name)).toEqual([
+    const parentIndex = agreementIndexes.get(AGREEMENTS_PARENT_CREATED_INDEX);
+    const repairIndex = snapshotIndexes.get(PENDING_REPAIR_INDEX);
+    if (!containerIndex || !parentIndex || !repairIndex) {
+      throw new Error('missing declared kilo pass org index');
+    }
+    expect(containerIndex.columns.map(column => column.name)).toEqual([
       'allocation_container_organization_id',
       'window_end',
       'qualifying_spend_starts_at',
     ]);
+    expect(parentIndex.columns.map(column => column.name)).toEqual([
+      'parent_organization_id',
+      'created_at',
+    ]);
+    expect(parentIndex.where).toBeNull();
+    expect(repairIndex.where).toEqual({ sql: PENDING_REPAIR_WHERE, params: [] });
 
-    type SnapshotRow = {
-      id: number;
-      org: string;
-      windowEnd: number;
-      startsAt: number;
-      bonusMode: 'before_base' | 'after_base';
-      bonusUnlockedAt: number | null;
-      repairCompletedAt: number | null;
-    };
     const now = 10_000;
+    const targetOrg = 'org-target';
+    const repairBatchSize = 250;
+
+    // Path 1: usage recording resolves active windows for one organization.
+    const allowedKinds = new Set<KiloPassOrgIssuanceKind>([
+      KiloPassOrgIssuanceKind.Regular,
+      KiloPassOrgIssuanceKind.Supplement,
+      KiloPassOrgIssuanceKind.Bridge,
+    ]);
+    const matchesActiveSnapshot = (row: SnapshotRow, org: string, occurredAt: number) =>
+      row.org === org &&
+      allowedKinds.has(row.kind) &&
+      row.startsAt <= occurredAt &&
+      row.windowEnd > occurredAt;
+
+    // Path 3: bonus repair only touches pending after-base rows inside the
+    // partial index and orders them by window_end.
+    const matchesPendingRepairPartialPredicate = (row: SnapshotRow) =>
+      row.bonusMode === KiloPassOrgBonusMode.AfterBase &&
+      row.bonusUnlockedAt === null &&
+      row.repairCompletedAt === null;
+
     const snapshots: SnapshotRow[] = [];
     for (let i = 0; i < 2_000; i++) {
-      const pending = i >= 1_997;
-      snapshots.push({
-        id: i,
-        org: i < 3 ? 'org-target' : `org-${i % 50}`,
-        windowEnd: i < 3 ? now + 100 + i : now - 1_000 + i,
-        startsAt: i < 3 ? now - 1_000 + i : now - 2_000,
-        bonusMode: pending ? 'after_base' : 'before_base',
-        bonusUnlockedAt: pending ? null : now - 5_000,
-        repairCompletedAt: null,
-      });
+      if (i < 3) {
+        const activeKinds = [
+          KiloPassOrgIssuanceKind.Regular,
+          KiloPassOrgIssuanceKind.Supplement,
+          KiloPassOrgIssuanceKind.Bridge,
+        ] as const;
+        snapshots.push({
+          id: i,
+          org: targetOrg,
+          windowStart: now - 2_000,
+          windowEnd: now + 1_000 + i * 1_000,
+          startsAt: now - 1_000 + i * 400,
+          kind: activeKinds[i] ?? KiloPassOrgIssuanceKind.Regular,
+          bonusMode: KiloPassOrgBonusMode.Upfront,
+          bonusUnlockedAt: now - 500,
+          repairCompletedAt: null,
+        });
+      } else if (i === 3) {
+        snapshots.push({
+          id: i,
+          org: targetOrg,
+          windowStart: now - 2_000,
+          windowEnd: now + 4_000,
+          startsAt: now + 500,
+          kind: KiloPassOrgIssuanceKind.Regular,
+          bonusMode: KiloPassOrgBonusMode.Upfront,
+          bonusUnlockedAt: now - 500,
+          repairCompletedAt: null,
+        });
+      } else if (i === 4) {
+        snapshots.push({
+          id: i,
+          org: targetOrg,
+          windowStart: now - 3_000,
+          windowEnd: now - 1_000,
+          startsAt: now - 2_500,
+          kind: KiloPassOrgIssuanceKind.Regular,
+          bonusMode: KiloPassOrgBonusMode.Upfront,
+          bonusUnlockedAt: now - 2_000,
+          repairCompletedAt: null,
+        });
+      } else if (i >= 5 && i <= 7) {
+        const windowEnd = i === 5 ? now - 100 : i === 6 ? now - 300 : now - 200;
+        snapshots.push({
+          id: i,
+          org: `org-${i}`,
+          windowStart: windowEnd - 1_000,
+          windowEnd,
+          startsAt: windowEnd - 500,
+          kind: KiloPassOrgIssuanceKind.Regular,
+          bonusMode: KiloPassOrgBonusMode.AfterBase,
+          bonusUnlockedAt: null,
+          repairCompletedAt: null,
+        });
+      } else if (i === 8) {
+        snapshots.push({
+          id: i,
+          org: `org-${i}`,
+          windowStart: now - 1_000,
+          windowEnd: now,
+          startsAt: now - 500,
+          kind: KiloPassOrgIssuanceKind.Regular,
+          bonusMode: KiloPassOrgBonusMode.AfterBase,
+          bonusUnlockedAt: null,
+          repairCompletedAt: null,
+        });
+      } else if (i === 9) {
+        snapshots.push({
+          id: i,
+          org: `org-${i}`,
+          windowStart: now + 100,
+          windowEnd: now + 500,
+          startsAt: now + 200,
+          kind: KiloPassOrgIssuanceKind.Regular,
+          bonusMode: KiloPassOrgBonusMode.AfterBase,
+          bonusUnlockedAt: null,
+          repairCompletedAt: null,
+        });
+      } else if (i >= 1_997) {
+        snapshots.push({
+          id: i,
+          org: `org-${i % 50}`,
+          windowStart: now + 100,
+          windowEnd: now + 1_000 + (i - 1_997),
+          startsAt: now + 200,
+          kind: KiloPassOrgIssuanceKind.Regular,
+          bonusMode: KiloPassOrgBonusMode.AfterBase,
+          bonusUnlockedAt: null,
+          repairCompletedAt: null,
+        });
+      } else {
+        const windowEnd = now - 100 + (i % 50);
+        snapshots.push({
+          id: i,
+          org: `org-${i % 50}`,
+          windowStart: now - 2_000,
+          windowEnd,
+          startsAt: now - 1_000,
+          kind: i % 2 === 0 ? KiloPassOrgIssuanceKind.Regular : KiloPassOrgIssuanceKind.Bridge,
+          bonusMode: KiloPassOrgBonusMode.Upfront,
+          bonusUnlockedAt: now - 500,
+          repairCompletedAt: null,
+        });
+      }
     }
 
-    const activeRowsBaseline = (() => {
+    const activeBaseline = (() => {
       let inspected = 0;
       const matches: number[] = [];
       for (const row of snapshots) {
         inspected += 1;
-        if (row.org === 'org-target' && row.windowEnd > now) matches.push(row.id);
+        if (matchesActiveSnapshot(row, targetOrg, now)) matches.push(row.id);
       }
+      matches.sort((left, right) => left - right);
       return { inspected, matches };
     })();
-    const activeRowsOptimized = (() => {
-      if (!containerIndex) {
-        let inspected = 0;
-        const matches: number[] = [];
-        for (const row of snapshots) {
-          inspected += 1;
-          if (row.org === 'org-target' && row.windowEnd > now) matches.push(row.id);
-        }
-        return { inspected, matches };
-      }
-      const probe = snapshots.filter(row => row.org === 'org-target');
+    const containerIndexEntries = buildIndex(snapshots, containerIndex, snapshotIndexValue);
+    const activeOptimized = (() => {
+      const probeStart = lowerBound(
+        containerIndexEntries,
+        row => row.org < targetOrg || (row.org === targetOrg && row.windowEnd <= now)
+      );
       let inspected = 0;
       const matches: number[] = [];
-      for (const row of probe) {
+      for (let index = probeStart; index < containerIndexEntries.length; index++) {
+        const row = containerIndexEntries[index];
+        if (!row || row.org !== targetOrg || row.windowEnd <= now) break;
         inspected += 1;
-        if (row.windowEnd > now) matches.push(row.id);
+        if (matchesActiveSnapshot(row, targetOrg, now)) matches.push(row.id);
       }
+      matches.sort((left, right) => left - right);
       return { inspected, matches };
     })();
-    expect(activeRowsOptimized.matches).toEqual(activeRowsBaseline.matches);
-    expect(activeRowsBaseline.inspected).toBe(2_000);
-    expect(activeRowsOptimized.inspected).toBe(3);
+    expect(activeOptimized.matches).toEqual(activeBaseline.matches);
+    expect(activeBaseline.matches).toEqual([0, 1, 2]);
+    expect(activeBaseline.inspected).toBe(2_000);
+    expect(activeOptimized.inspected).toBe(4);
 
     // Path 2: ended-agreement and billing-history reads filter one parent and
     // order by created_at DESC NULLS FIRST. The existing partial unique index
     // excludes ended rows, so a non-partial ordered index is required.
-    const parentIndex = agreementIndexes.get(AGREEMENTS_PARENT_CREATED_INDEX);
-    expect(parentIndex?.columns.map(column => column.name)).toEqual([
-      'parent_organization_id',
-      'created_at',
-    ]);
-    expect(parentIndex?.where).toBeNull();
-
-    type AgreementRow = {
-      id: number;
-      parent: string;
-      state: 'active' | 'ended';
-      createdAt: number | null;
-    };
+    const targetParent = 'parent-target';
     const agreements: AgreementRow[] = [];
     for (let i = 0; i < 2_000; i++) {
-      agreements.push({
-        id: i,
-        parent: i < 4 ? 'parent-target' : `parent-${i % 50}`,
-        state:
-          i < 4 ? (i === 3 || i % 2 === 0 ? 'ended' : 'active') : i % 3 === 0 ? 'ended' : 'active',
-        createdAt: i < 4 ? (i === 3 ? null : now - i) : now - i,
-      });
+      if (i < 4) {
+        const targetCreatedAt = [now - 100, now - 50, now - 200, now - 300] as const;
+        agreements.push({
+          id: i,
+          parent: targetParent,
+          state: i === 1 ? KiloPassOrgAgreementState.Active : KiloPassOrgAgreementState.Ended,
+          createdAt: targetCreatedAt[i] ?? now,
+        });
+      } else {
+        agreements.push({
+          id: i,
+          parent: `parent-${i % 50}`,
+          state: i < 54 ? KiloPassOrgAgreementState.Active : KiloPassOrgAgreementState.Ended,
+          createdAt: now - 1_000 - i,
+        });
+      }
     }
-    const compareDescNullsFirst = (a: AgreementRow, b: AgreementRow) => {
-      if (a.createdAt === null && b.createdAt === null) return 0;
-      if (a.createdAt === null) return -1;
-      if (b.createdAt === null) return 1;
-      return b.createdAt - a.createdAt;
+    const agreementIndexValue = (row: AgreementRow, column: string): ComparableValue => {
+      if (column === 'parent_organization_id') return row.parent;
+      if (column === 'created_at') return row.createdAt;
+      throw new Error(`Unsupported agreement index column: ${column}`);
     };
+    const parentIndexEntries = buildIndex(agreements, parentIndex, agreementIndexValue);
+    const parentProbeStart = lowerBound(parentIndexEntries, row => row.parent < targetParent);
+
     const latestEndedBaseline = (() => {
+      let inspected = 0;
+      let latest: AgreementRow | null = null;
+      for (const row of agreements) {
+        inspected += 1;
+        if (
+          row.parent !== targetParent ||
+          row.state !== KiloPassOrgAgreementState.Ended
+        ) {
+          continue;
+        }
+        if (latest === null || row.createdAt > latest.createdAt) latest = row;
+      }
+      return { inspected, latest: latest?.id ?? null };
+    })();
+    const latestEndedOptimized = (() => {
+      let inspected = 0;
+      let latest: AgreementRow | null = null;
+      for (let index = parentProbeStart; index < parentIndexEntries.length; index++) {
+        const row = parentIndexEntries[index];
+        if (!row || row.parent !== targetParent) break;
+        inspected += 1;
+        if (row.state === KiloPassOrgAgreementState.Ended) {
+          latest = row;
+          break;
+        }
+      }
+      return { inspected, latest: latest?.id ?? null };
+    })();
+    expect(latestEndedOptimized.latest).toBe(latestEndedBaseline.latest);
+    expect(latestEndedBaseline.latest).toBe(0);
+    expect(latestEndedBaseline.inspected).toBe(2_000);
+    expect(latestEndedOptimized.inspected).toBe(2);
+
+    const historyBaseline = (() => {
       let inspected = 0;
       const matches: AgreementRow[] = [];
       for (const row of agreements) {
         inspected += 1;
-        if (row.parent === 'parent-target' && row.state === 'ended') matches.push(row);
+        if (row.parent === targetParent) matches.push(row);
       }
-      matches.sort(compareDescNullsFirst);
-      return { inspected, latest: matches[0]?.id ?? null };
+      matches.sort((left, right) => right.createdAt - left.createdAt);
+      return { inspected, ids: matches.map(row => row.id) };
     })();
-    const latestEndedOptimized = (() => {
-      const probe = parentIndex ? agreements.filter(row => row.parent === 'parent-target') : [];
+    const historyOptimized = (() => {
       let inspected = 0;
-      let latest: AgreementRow | null = null;
-      for (const row of probe) {
+      const ids: number[] = [];
+      for (let index = parentProbeStart; index < parentIndexEntries.length; index++) {
+        const row = parentIndexEntries[index];
+        if (!row || row.parent !== targetParent) break;
         inspected += 1;
-        if (row.state !== 'ended') continue;
-        if (latest === null || compareDescNullsFirst(row, latest) < 0) {
-          latest = row;
-        }
+        ids.push(row.id);
       }
-      return {
-        inspected: parentIndex ? inspected : agreements.length,
-        latest: latest?.id ?? null,
-      };
+      return { inspected, ids };
     })();
-    expect(latestEndedOptimized.latest).toBe(latestEndedBaseline.latest);
-    expect(latestEndedBaseline.latest).toBe(3);
-    expect(latestEndedBaseline.inspected).toBe(2_000);
-    expect(latestEndedOptimized.inspected).toBe(4);
+    expect(historyOptimized.ids).toEqual(historyBaseline.ids);
+    expect(historyOptimized.ids).toEqual([1, 0, 2, 3]);
+    expect(historyBaseline.inspected).toBe(2_000);
+    expect(historyOptimized.inspected).toBe(4);
 
-    // Path 3: the hourly bonus-repair cron scans only pending after-base rows.
-    const repairIndex = snapshotIndexes.get(PENDING_REPAIR_INDEX);
-    expect(repairIndex?.where).toEqual({ sql: PENDING_REPAIR_WHERE, params: [] });
+    // Path 3: the hourly bonus-repair cron scans only due pending after-base
+    // rows from the partial index, ordered by window_end.
+    const pendingIndexEntries = buildIndex(
+      snapshots,
+      repairIndex,
+      snapshotIndexValue,
+      matchesPendingRepairPartialPredicate
+    );
+    expect(pendingIndexEntries.length).toBeGreaterThan(3);
 
     const pendingBaseline = (() => {
       let inspected = 0;
-      const matches: number[] = [];
+      const matches: SnapshotRow[] = [];
       for (const row of snapshots) {
         inspected += 1;
-        if (
-          row.bonusMode === 'after_base' &&
-          row.bonusUnlockedAt === null &&
-          row.repairCompletedAt === null
-        ) {
-          matches.push(row.id);
+        if (matchesPendingRepairPartialPredicate(row) && row.windowEnd < now) {
+          matches.push(row);
         }
       }
-      matches.sort((a, b) => a - b);
-      return { inspected, matches };
+      matches.sort((left, right) => left.windowEnd - right.windowEnd);
+      return { inspected, ids: matches.map(row => row.id) };
     })();
     const pendingOptimized = (() => {
-      const probe = repairIndex
-        ? snapshots.filter(
-            row =>
-              row.bonusMode === 'after_base' &&
-              row.bonusUnlockedAt === null &&
-              row.repairCompletedAt === null
-          )
-        : snapshots;
       let inspected = 0;
-      const matches: number[] = [];
-      for (const row of probe) {
+      const ids: number[] = [];
+      for (const row of pendingIndexEntries) {
+        if (row.windowEnd >= now) break;
         inspected += 1;
-        if (
-          row.bonusMode === 'after_base' &&
-          row.bonusUnlockedAt === null &&
-          row.repairCompletedAt === null
-        ) {
-          matches.push(row.id);
-        }
+        ids.push(row.id);
+        if (ids.length === repairBatchSize) break;
       }
-      matches.sort((a, b) => a - b);
-      return { inspected, matches };
+      return { inspected, ids };
     })();
-    expect(pendingOptimized.matches).toEqual(pendingBaseline.matches);
-    expect(pendingBaseline.matches).toEqual([1_997, 1_998, 1_999]);
+    expect(pendingOptimized.ids).toEqual(pendingBaseline.ids);
+    expect(pendingBaseline.ids).toEqual([6, 7, 5]);
     expect(pendingBaseline.inspected).toBe(2_000);
     expect(pendingOptimized.inspected).toBe(3);
   });

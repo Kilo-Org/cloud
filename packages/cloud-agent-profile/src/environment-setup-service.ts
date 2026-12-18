@@ -481,7 +481,10 @@ export async function createSetupRunWithDraft(
     .set({
       is_draft: true,
       draft_for_environment_id: target?.id ?? null,
-      egress_required_hosts: target?.egress_required_hosts ?? null,
+      egress_required_hosts:
+        egressMode === 'allowlist' && target?.egress_mode !== 'allowlist'
+          ? null
+          : (target?.egress_required_hosts ?? null),
     })
     .where(eq(environments.id, draftEnvironmentId));
 

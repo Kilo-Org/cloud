@@ -4,13 +4,15 @@ import type { V1Auth } from './auth.js';
 import { requireReady } from './sandbox-ready.js';
 import { refreshSandbox, type SandboxHandle } from './workspaces.js';
 import type * as WorkspacePeer from './workspace-peer.js';
+import type * as AdmissionModule from './admission.js';
 import { getPgDb } from '../db/pg.js';
 import { hashToSandboxId } from '../sandbox-id.js';
 import { getV1WorkspaceControl } from './workspace-peer.js';
+import { loadWorkspaceDeletionForOwner, loadWorkspaceForOwner } from './admission.js';
 
 vi.mock('../db/pg.js', () => ({
   getPgDb: vi.fn(() => {
-    throw new Error('Postgres must not be queried while polling readiness');
+    throw new Error('Postgres must not be queried directly while polling readiness');
   }),
 }));
 vi.mock('../sandbox-id.js', async importOriginal => ({
@@ -20,6 +22,14 @@ vi.mock('../sandbox-id.js', async importOriginal => ({
 vi.mock('./workspace-peer.js', async importOriginal => {
   const actual = await importOriginal<typeof WorkspacePeer>();
   return { ...actual, getV1WorkspaceControl: vi.fn(actual.getV1WorkspaceControl) };
+});
+vi.mock('./admission.js', async importOriginal => {
+  const actual = await importOriginal<typeof AdmissionModule>();
+  return {
+    ...actual,
+    loadWorkspaceDeletionForOwner: vi.fn(),
+    loadWorkspaceForOwner: vi.fn(),
+  };
 });
 
 const workspaceId = 'worktree_00000000-0000-4000-8000-000000000001';
@@ -122,6 +132,12 @@ function settle<T>(promise: Promise<T>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(loadWorkspaceForOwner).mockReset();
+  vi.mocked(loadWorkspaceDeletionForOwner).mockReset();
+  vi.mocked(loadWorkspaceDeletionForOwner).mockResolvedValue({
+    deletionStartedAt: null,
+    deletionCompletedAt: null,
+  });
 });
 
 afterEach(() => {
@@ -135,15 +151,22 @@ describe('reading readiness without re-resolving ownership', () => {
     await expect(requireReady(env, auth, handle, request())).resolves.toBe(handle);
     expect(control.getV1WorkspaceSummary).not.toHaveBeenCalled();
     expect(control.wakeWorkspaceSandbox).not.toHaveBeenCalled();
+    expect(loadWorkspaceDeletionForOwner).not.toHaveBeenCalled();
   });
 
-  it('refreshes through the existing control stub after a wake and never touches Postgres', async () => {
+  it('refreshes through the existing control stub after a wake without re-resolving ownership', async () => {
     const control = makeControl(summary('active'));
     const handle = makeHandle('stopped', control, summary('sleeping'));
     const ready = await requireReady(env, auth, handle, request());
     expect(ready.status).toBe('running');
     expect(control.wakeWorkspaceSandbox).toHaveBeenCalledOnce();
     expect(control.getV1WorkspaceSummary).toHaveBeenCalledOnce();
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledExactlyOnceWith(
+      env,
+      auth.principal,
+      workspaceId
+    );
+    expect(loadWorkspaceForOwner).not.toHaveBeenCalled();
     expect(getPgDb).not.toHaveBeenCalled();
     expect(hashToSandboxId).not.toHaveBeenCalled();
     expect(getV1WorkspaceControl).not.toHaveBeenCalled();
@@ -159,8 +182,10 @@ describe('reading readiness without re-resolving ownership', () => {
     expect(control.getV1WorkspaceSummary).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(1);
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(600);
     expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(2);
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(2);
 
     const result = await outcome;
     expect(result.ok).toBe(false);
@@ -191,6 +216,8 @@ describe('reading readiness without re-resolving ownership', () => {
     expect(result.ok).toBe(false);
     // Backoff (400, 800, 1600, then 2000 capped) yields twelve reads, not fifty fixed ticks.
     expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(12);
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(12);
+    expect(loadWorkspaceForOwner).not.toHaveBeenCalled();
     expect(getPgDb).not.toHaveBeenCalled();
   });
 
@@ -208,6 +235,8 @@ describe('reading readiness without re-resolving ownership', () => {
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.value.status).toBe('running');
     expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(2);
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(2);
+    expect(loadWorkspaceForOwner).not.toHaveBeenCalled();
   });
 
   it('reports a failed start observed during polling with its bounded reason', async () => {
@@ -256,7 +285,7 @@ describe('refreshSandbox identity and factory invariants', () => {
       })
     );
     const handle = makeHandle('starting', control);
-    await expect(refreshSandbox(handle, auth)).rejects.toMatchObject({
+    await expect(refreshSandbox(env, auth, handle)).rejects.toMatchObject({
       status: 403,
       code: 'workspace_not_programmable',
     });
@@ -267,7 +296,7 @@ describe('refreshSandbox identity and factory invariants', () => {
     control.getV1WorkspaceSummary.mockRejectedValue(new Error('offline'));
     const handle = makeHandle('starting', control);
     await expect(
-      refreshSandbox(handle, { ...auth, factory } as unknown as V1Auth)
+      refreshSandbox(env, { ...auth, factory } as unknown as V1Auth, handle)
     ).rejects.toMatchObject({ status: 503, code: 'workspace_unavailable' });
   });
 
@@ -276,14 +305,14 @@ describe('refreshSandbox identity and factory invariants', () => {
     const control = makeControl(deleted);
     const handle = makeHandle('starting', control);
     await expect(
-      refreshSandbox(handle, { ...auth, factory } as unknown as V1Auth)
+      refreshSandbox(env, { ...auth, factory } as unknown as V1Auth, handle)
     ).rejects.toMatchObject({ status: 404, code: 'not_found' });
   });
 
   it('fails fast with workspace_deleting when the DO summary says deleted', async () => {
     const control = makeControl(summary('active', { desiredState: 'deleted' }));
     const handle = makeHandle('starting', control);
-    await expect(refreshSandbox(handle, auth)).rejects.toMatchObject({
+    await expect(refreshSandbox(env, auth, handle)).rejects.toMatchObject({
       status: 409,
       code: 'workspace_deleting',
     });
@@ -300,15 +329,106 @@ describe('refreshSandbox identity and factory invariants', () => {
     const handle = makeHandle('starting', control);
     handle.row.orgId = orgId;
     const factoryAuth = { ...auth, factory } as unknown as V1Auth;
-    await expect(refreshSandbox(handle, factoryAuth)).resolves.toMatchObject({
+    await expect(refreshSandbox(env, factoryAuth, handle)).resolves.toMatchObject({
       status: 'running',
     });
     control.getV1WorkspaceSummary.mockResolvedValue(
       summary('active', { spec: grantSpec, desiredState: 'deleted' })
     );
-    await expect(refreshSandbox(handle, factoryAuth)).rejects.toMatchObject({
+    await expect(refreshSandbox(env, factoryAuth, handle)).rejects.toMatchObject({
       status: 409,
       code: 'workspace_deleting',
     });
+  });
+});
+
+describe('deletion intent recorded outside the workspace DO', () => {
+  it('rejects a refresh that would otherwise return a running handle', async () => {
+    const control = makeControl(summary('active'));
+    const handle = makeHandle('starting', control);
+    vi.mocked(loadWorkspaceDeletionForOwner).mockResolvedValueOnce({
+      deletionStartedAt: '2026-12-18T00:00:00.000Z',
+      deletionCompletedAt: null,
+    });
+    await expect(refreshSandbox(env, auth, handle)).rejects.toMatchObject({
+      status: 409,
+      code: 'workspace_deleting',
+    });
+    expect(control.getV1WorkspaceSummary).not.toHaveBeenCalled();
+  });
+
+  it('answers not found once a deletion started outside the workspace DO completed', async () => {
+    const control = makeControl(summary('active'));
+    const handle = makeHandle('starting', control);
+    vi.mocked(loadWorkspaceDeletionForOwner).mockResolvedValueOnce({
+      deletionStartedAt: '2026-12-18T00:00:00.000Z',
+      deletionCompletedAt: '2026-12-18T00:01:00.000Z',
+    });
+    await expect(refreshSandbox(env, auth, handle)).rejects.toMatchObject({
+      status: 404,
+      code: 'not_found',
+    });
+    expect(control.getV1WorkspaceSummary).not.toHaveBeenCalled();
+  });
+
+  it('refuses the post-wake refresh once the worktree deletion starts', async () => {
+    const control = makeControl(summary('active'));
+    const handle = makeHandle('stopped', control, summary('sleeping'));
+    vi.mocked(loadWorkspaceDeletionForOwner).mockResolvedValue({
+      deletionStartedAt: '2026-12-18T00:00:00.000Z',
+      deletionCompletedAt: null,
+    });
+    await expect(requireReady(env, auth, handle, request())).rejects.toMatchObject({
+      status: 409,
+      code: 'workspace_deleting',
+    });
+    expect(control.wakeWorkspaceSandbox).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a Prefer: wait poll once the worktree deletion starts', async () => {
+    vi.useFakeTimers();
+    const control = makeControl(summary('starting'));
+    const handle = makeHandle('starting', control, summary('starting'));
+    vi.mocked(loadWorkspaceDeletionForOwner).mockResolvedValue({
+      deletionStartedAt: '2026-12-18T00:00:00.000Z',
+      deletionCompletedAt: null,
+    });
+    const outcome = settle(requireReady(env, auth, handle, request(1)));
+    await vi.advanceTimersByTimeAsync(400);
+    const result = await outcome;
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatchObject({ status: 409, code: 'workspace_deleting' });
+    }
+  });
+
+  it('lets a factory caller with a mismatched grant see not found before the deletion intent', async () => {
+    const control = makeControl(summary('active'));
+    const handle = makeHandle('starting', control);
+    vi.mocked(loadWorkspaceDeletionForOwner).mockResolvedValueOnce({
+      deletionStartedAt: '2026-12-18T00:00:00.000Z',
+      deletionCompletedAt: null,
+    });
+    await expect(
+      refreshSandbox(env, { ...auth, factory } as unknown as V1Auth, handle)
+    ).rejects.toMatchObject({ status: 404, code: 'not_found' });
+  });
+
+  it('lets a factory caller with a matching grant see workspace_deleting from the deletion intent', async () => {
+    const grantSpec = spec({
+      factoryGrantId: factory.grantId,
+      owner: { userId: 'user-1', orgId },
+      payer: { type: 'org', id: orgId },
+    });
+    const control = makeControl(summary('active', { spec: grantSpec }));
+    const handle = makeHandle('starting', control);
+    handle.row.orgId = orgId;
+    vi.mocked(loadWorkspaceDeletionForOwner).mockResolvedValueOnce({
+      deletionStartedAt: '2026-12-18T00:00:00.000Z',
+      deletionCompletedAt: null,
+    });
+    await expect(
+      refreshSandbox(env, { ...auth, factory } as unknown as V1Auth, handle)
+    ).rejects.toMatchObject({ status: 409, code: 'workspace_deleting' });
   });
 });

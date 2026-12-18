@@ -42,7 +42,7 @@ export async function requireReady(
   }
   if (handle.status === 'stopped') {
     await startSandbox(env, auth, handle);
-    handle = await refreshSandbox(handle, auth);
+    handle = await refreshSandbox(env, auth, handle);
     const started = startOutcome(handle);
     if (started !== null) return started;
   }
@@ -52,7 +52,7 @@ export async function requireReady(
     let delay = 400;
     while (Date.now() < deadline) {
       await sleep(Math.min(delay, deadline - Date.now()));
-      handle = await refreshSandbox(handle, auth);
+      handle = await refreshSandbox(env, auth, handle);
       const polled = startOutcome(handle);
       if (polled !== null) return polled;
       delay = Math.min(delay * 2, 2000);

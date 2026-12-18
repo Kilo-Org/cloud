@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   getTurn: vi.fn(),
   claim: vi.fn(),
   findWorkspace: vi.fn(),
+  findWorkspaceDeletion: vi.fn(),
   requireChat: vi.fn(),
   loadChat: vi.fn(),
   listWorkspaceChats: vi.fn(),
@@ -98,6 +99,7 @@ vi.mock('../../src/balance-validation.js', async importOriginal => ({
 vi.mock('../../src/v1/admission.js', async importOriginal => ({
   ...(await importOriginal<object>()),
   loadWorkspaceForOwner: mocks.findWorkspace,
+  loadWorkspaceDeletionForOwner: mocks.findWorkspaceDeletion,
 }));
 vi.mock('../../src/v1/idempotency.js', async importOriginal => ({
   ...(await importOriginal<object>()),
@@ -820,6 +822,10 @@ function installWorkspace() {
   } as unknown as SandboxHandle;
   control.getV1WorkspaceSummary.mockResolvedValue(handle.runtime);
   mocks.requireSandbox.mockResolvedValue(handle);
+  mocks.findWorkspaceDeletion.mockResolvedValue({
+    deletionStartedAt: null,
+    deletionCompletedAt: null,
+  });
   const chat = { worktreeId: WORKTREE, cloudAgentSessionId: 'chat-1', sessionId: 'session-1' };
   mocks.requireChat.mockResolvedValue(chat);
   mocks.loadChat.mockResolvedValue(chat);

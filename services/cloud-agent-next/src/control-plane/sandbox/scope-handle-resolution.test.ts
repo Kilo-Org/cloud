@@ -45,9 +45,9 @@ describe('selectScopeHandleCandidates', () => {
     const expired = grantWith({ expiresAt: Date.now() - 1_000 });
     const active = grantWith({ expiresAt: Date.now() + 60_000 });
     const routes = [route('s1', 'k1')];
-    expect(
-      selectScopeHandleCandidates({ grant: expired, routes, issuerSessionId: 's1' })
-    ).toEqual([]);
+    expect(selectScopeHandleCandidates({ grant: expired, routes, issuerSessionId: 's1' })).toEqual(
+      []
+    );
     expect(
       selectScopeHandleCandidates({ grant: active, routes, issuerSessionId: 's1' })
     ).toHaveLength(1);

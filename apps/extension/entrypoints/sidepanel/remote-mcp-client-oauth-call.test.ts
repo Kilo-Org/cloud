@@ -226,4 +226,57 @@ describe('remote MCP tool call against an OAuth server', () => {
       status: 'needs_auth',
     });
   });
+
+  it('reconnects once and retries when a reused OAuth session answers 401', async () => {
+    mocks.launchWebAuthFlow.mockReset();
+    mocks.close.mockResolvedValue();
+    const firstResult = { content: [{ text: 'first', type: 'text' }], isError: false };
+    const retryResult = { content: [{ text: 'rotated', type: 'text' }], isError: false };
+    mocks.connect.mockResolvedValueOnce();
+    mocks.callTool.mockResolvedValueOnce(firstResult);
+    const storage = createStorage([oauthServer]);
+
+    await callRemoteMcpTool({
+      arguments: {},
+      fetch: noopFetch,
+      route,
+      server: oauthServer,
+      storageArea: storage,
+    });
+    mocks.callTool.mockRejectedValueOnce(new StreamableHTTPError(401, 'Unauthorized'));
+    mocks.connect.mockResolvedValueOnce();
+    mocks.callTool.mockResolvedValueOnce(retryResult);
+
+    const retried = await callRemoteMcpTool({
+      arguments: {},
+      fetch: noopFetch,
+      route,
+      server: oauthServer,
+      storageArea: storage,
+    });
+
+    expect(retried).toStrictEqual(retryResult);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    expect(mocks.close).toHaveBeenCalledOnce();
+  });
+
+  it('does not retry a 401 on a fresh OAuth connection', async () => {
+    mocks.launchWebAuthFlow.mockReset();
+    mocks.close.mockResolvedValue();
+    mocks.connect.mockResolvedValueOnce();
+    mocks.callTool.mockRejectedValueOnce(new StreamableHTTPError(401, 'Unauthorized'));
+    const storage = createStorage([oauthServer]);
+
+    const result = await callRemoteMcpTool({
+      arguments: {},
+      fetch: noopFetch,
+      route,
+      server: oauthServer,
+      storageArea: storage,
+    });
+
+    expect(result).toMatchObject({ isError: true });
+    expect(mocks.connect).toHaveBeenCalledOnce();
+    expect(mocks.callTool).toHaveBeenCalledOnce();
+  });
 });

@@ -1,4 +1,4 @@
-/* eslint-disable max-classes-per-file, vitest/no-hooks -- pool reset and mock reset must run before every test */
+/* eslint-disable max-classes-per-file, max-lines, vitest/no-hooks -- pool reset and mock reset must run before every test */
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteMcpServer } from '../../src/shared/remote-mcp';
@@ -19,8 +19,9 @@ const mocks = vi.hoisted(() => {
       (arg0: CallToolArg0, _compat: unknown, opts: CallToolArg2 | undefined) => Promise<unknown>
     >();
   const close = vi.fn<() => Promise<void>>();
+  const clients: { onclose?: () => void }[] = [];
 
-  return { callTool, close, connect };
+  return { callTool, clients, close, connect };
 });
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
@@ -29,6 +30,11 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => {
     connect = mocks.connect;
     callTool = mocks.callTool;
     close = mocks.close;
+    onclose?: () => void;
+
+    constructor() {
+      mocks.clients.push(this);
+    }
   }
   return { Client };
 });
@@ -100,6 +106,7 @@ describe('remote MCP tool call', () => {
     mocks.connect.mockReset();
     mocks.callTool.mockReset();
     mocks.close.mockReset();
+    mocks.clients.length = 0;
   });
 
   it('reuses an idle session across serial calls including isError results', async () => {
@@ -147,6 +154,131 @@ describe('remote MCP tool call', () => {
     expect(mocks.connect).toHaveBeenCalledTimes(2);
     // eslint-disable-next-line vitest/prefer-called-once
     expect(mocks.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry a 401 on a reused non-OAuth session', async () => {
+    const firstResult = { content: [{ text: 'first', type: 'text' }], isError: false };
+    mocks.connect.mockResolvedValueOnce();
+    mocks.callTool.mockResolvedValueOnce(firstResult);
+    mocks.close.mockResolvedValue();
+
+    await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+    mocks.callTool.mockRejectedValueOnce(new StreamableHTTPError(401, 'Unauthorized'));
+    const result = await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+
+    expect(result).toMatchObject({ isError: true });
+    expect(mocks.connect).toHaveBeenCalledOnce();
+    expect(mocks.callTool).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops an idle session closed by the client without closing it again', async () => {
+    const sdkResult = { content: [{ text: 'ok', type: 'text' }], isError: false };
+    mocks.connect.mockResolvedValue();
+    mocks.callTool.mockResolvedValue(sdkResult);
+    mocks.close.mockResolvedValue();
+
+    await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+    mocks.clients[0]?.onclose?.();
+    await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    expect(mocks.close).not.toHaveBeenCalled();
+  });
+
+  it('purges expired idle sessions before evicting for the pool limit', async () => {
+    const sdkResult = { content: [{ text: 'ok', type: 'text' }], isError: false };
+    mocks.connect.mockResolvedValue();
+    mocks.callTool.mockResolvedValue(sdkResult);
+    mocks.close.mockResolvedValue();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      for (let index = 0; index < 8; index += 1) {
+        // eslint-disable-next-line no-await-in-loop -- fill the pool in deterministic order
+        await callRemoteMcpTool({
+          arguments: {},
+          fetch: noopFetch,
+          route,
+          server: baseServer({
+            id: `srv-${index}`,
+            slug: `srv-${index}`,
+            url: `https://mcp${index}.example.com/`,
+          }),
+        });
+      }
+      mocks.callTool.mockImplementationOnce(() => {
+        now.mockReturnValue(1_000_000 + 60_000);
+        return Promise.resolve(sdkResult);
+      });
+      await callRemoteMcpTool({
+        arguments: {},
+        fetch: noopFetch,
+        route,
+        server: baseServer({ id: 'srv-8', slug: 'srv-8', url: 'https://mcp8.example.com/' }),
+      });
+
+      expect(mocks.close).toHaveBeenCalledTimes(8);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('evicts the least recently used idle session when the pool is full', async () => {
+    const sdkResult = { content: [{ text: 'ok', type: 'text' }], isError: false };
+    mocks.connect.mockResolvedValue();
+    mocks.callTool.mockResolvedValue(sdkResult);
+    mocks.close.mockResolvedValue();
+    const servers = Array.from({ length: 9 }, (_, index) =>
+      baseServer({
+        id: `srv-${index}`,
+        slug: `srv-${index}`,
+        url: `https://mcp${index}.example.com/`,
+      })
+    );
+
+    for (const candidate of servers.slice(0, 8)) {
+      // eslint-disable-next-line no-await-in-loop -- fill the pool in deterministic order
+      await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server: candidate });
+    }
+    await callRemoteMcpTool({
+      arguments: {},
+      fetch: noopFetch,
+      route,
+      server: servers[8] ?? server,
+    });
+
+    expect(mocks.close).toHaveBeenCalledOnce();
+    await callRemoteMcpTool({
+      arguments: {},
+      fetch: noopFetch,
+      route,
+      server: servers[1] ?? server,
+    });
+    expect(mocks.connect).toHaveBeenCalledTimes(9);
+    await callRemoteMcpTool({
+      arguments: {},
+      fetch: noopFetch,
+      route,
+      server: servers[0] ?? server,
+    });
+    expect(mocks.connect).toHaveBeenCalledTimes(10);
+  });
+
+  it('reconnects after an idle session expires', async () => {
+    const sdkResult = { content: [{ text: 'ok', type: 'text' }], isError: false };
+    mocks.connect.mockResolvedValue();
+    mocks.callTool.mockResolvedValue(sdkResult);
+    mocks.close.mockResolvedValue();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+      now.mockReturnValue(1_000_000 + 60_000);
+      await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+
+      expect(mocks.connect).toHaveBeenCalledTimes(2);
+      expect(mocks.close).toHaveBeenCalledOnce();
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('returns SDK result as-is on success', async () => {

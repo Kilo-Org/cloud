@@ -117,6 +117,7 @@ const storeSchema = z.object({ servers: z.array(z.unknown()) }).strip();
 const toolsStoreSchema = z.object({ tools: z.record(z.string(), z.unknown()) }).strip();
 
 const storeUpdateChain = createSerialAsyncChain();
+let oauthStorageGeneration = 0;
 const normalizedStores = new WeakMap<object, RemoteMcpStore>();
 const normalizedServers = new WeakMap<object, RemoteMcpServer>();
 const normalizedToolLists = new WeakMap<object, readonly RemoteMcpCachedTool[]>();
@@ -124,6 +125,13 @@ const normalizedToolLists = new WeakMap<object, readonly RemoteMcpCachedTool[]>(
 const isObject = (value: unknown): value is Record<string, unknown> =>
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- storage and caller inputs arrive untyped before normalization
   typeof value === 'object' && value !== null;
+
+/** Monotonic counter bumped on every remote MCP storage write, for OAuth state caches. */
+export const remoteMcpOAuthStorageGeneration = (): number => oauthStorageGeneration;
+
+const bumpOAuthStorageGeneration = (): void => {
+  oauthStorageGeneration += 1;
+};
 
 const markNormalizedStore = (store: RemoteMcpStore): RemoteMcpStore => {
   normalizedStores.set(store, store);
@@ -452,6 +460,7 @@ export const saveRemoteMcpStore = (
   const normalized = normalizeRemoteMcpStore(store);
   return storeUpdateChain.enqueue(async () => {
     const previousToolsValue = await storageArea.getItem(toolsKey);
+    bumpOAuthStorageGeneration();
     await storageArea.setItem(toolsKey, toToolsStore(normalized));
     try {
       await storageArea.setItem(serverKey, toStoredServerStore(normalized));
@@ -554,6 +563,7 @@ export const updateRemoteMcpStore = <Result>(
       }
       const shouldWriteTools =
         isMissingStorageValue(toolsValue) || !cachedToolsEqual(store, normalizedNext);
+      bumpOAuthStorageGeneration();
       if (shouldWriteTools) {
         await storageArea.setItem(toolsKey, toToolsStore(normalizedNext));
         if (accountScopeGeneration() !== generation) {
@@ -647,6 +657,7 @@ export const updateRemoteMcpOAuthState = (
       return { status: 'superseded' };
     }
     try {
+      bumpOAuthStorageGeneration();
       await storageArea.setItem(key, { servers });
     } catch (error) {
       if (restoreTools !== null) {

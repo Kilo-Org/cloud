@@ -5,10 +5,12 @@ import type {
   OAuthClientMetadata,
   OAuthTokens,
 } from '@modelcontextprotocol/sdk/shared/auth.js';
+import { accountScopeGeneration } from '../../src/shared/account-scope';
 import type { RemoteMcpOAuthState, RemoteMcpServer } from '../../src/shared/remote-mcp';
 import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
 import {
   loadRemoteMcpOAuthState,
+  remoteMcpOAuthStorageGeneration,
   updateRemoteMcpOAuthState,
 } from '../../src/shared/remote-mcp-storage';
 import {
@@ -17,6 +19,21 @@ import {
 } from '../../src/shared/remote-mcp-oauth';
 
 const REDIRECT_PATH = 'remote-mcp';
+const OAUTH_STATE_CACHE_TTL_MS = 60_000;
+
+interface CachedOAuthState {
+  readonly accountGeneration: number;
+  readonly loadedAt: number;
+  readonly storageGeneration: number;
+  readonly value: RemoteMcpOAuthState | undefined;
+}
+
+interface PendingOAuthState {
+  readonly accountGeneration: number;
+  readonly promise: Promise<RemoteMcpOAuthState | undefined>;
+  readonly storageGeneration: number;
+  readonly token: object;
+}
 
 /* Shown when the interactive sign-in ends without an authorization code (closed, blocked, or failed). */
 export const AUTH_INCOMPLETE_MESSAGE = 'Sign-in did not complete. Start it again with Connect.';
@@ -44,13 +61,76 @@ export const createRemoteMcpOAuthProvider = ({
   const redirectUrl = browser.identity.getRedirectURL(REDIRECT_PATH);
   const clientMetadata = buildPublicClientMetadata(redirectUrl);
   let authorizationCode: string | undefined = undefined;
+  let cachedState: CachedOAuthState | undefined = undefined;
+  let pendingState: PendingOAuthState | undefined = undefined;
+  let cacheEpoch = 0;
 
-  const readOAuthState = (): Promise<RemoteMcpOAuthState | undefined> =>
-    loadRemoteMcpOAuthState(storageArea, server.id);
+  const invalidateStateCache = (): void => {
+    cacheEpoch += 1;
+    cachedState = undefined;
+    pendingState = undefined;
+  };
+
+  /*
+   * The SDK transport reads tokens before every request. Cache one loaded state
+   * per provider (bounded by the idle session pool), keyed by storage and
+   * account generations so writes and account switches invalidate it at once.
+   */
+  const readOAuthState = (): Promise<RemoteMcpOAuthState | undefined> => {
+    const storageGeneration = remoteMcpOAuthStorageGeneration();
+    const accountGeneration = accountScopeGeneration();
+    if (
+      cachedState !== undefined &&
+      cachedState.storageGeneration === storageGeneration &&
+      cachedState.accountGeneration === accountGeneration &&
+      Date.now() - cachedState.loadedAt < OAUTH_STATE_CACHE_TTL_MS
+    ) {
+      return Promise.resolve(cachedState.value);
+    }
+    if (
+      pendingState !== undefined &&
+      pendingState.storageGeneration === storageGeneration &&
+      pendingState.accountGeneration === accountGeneration
+    ) {
+      return pendingState.promise;
+    }
+
+    const epoch = cacheEpoch;
+    const token = {};
+    const promise = loadRemoteMcpOAuthState(storageArea, server.id).then(
+      value => {
+        if (pendingState?.token === token) {
+          pendingState = undefined;
+        }
+        if (
+          cacheEpoch === epoch &&
+          remoteMcpOAuthStorageGeneration() === storageGeneration &&
+          accountScopeGeneration() === accountGeneration
+        ) {
+          cachedState = {
+            accountGeneration,
+            loadedAt: Date.now(),
+            storageGeneration,
+            value,
+          };
+        }
+        return value;
+      },
+      (error: unknown) => {
+        if (pendingState?.token === token) {
+          pendingState = undefined;
+        }
+        throw error;
+      }
+    );
+    pendingState = { accountGeneration, promise, storageGeneration, token };
+    return promise;
+  };
 
   // Merge a partial OAuth state into this server's persisted oauth blob.
   // Passing no patch clears the server's oauth state entirely.
   const updateOAuthState = async (patch?: Partial<RemoteMcpOAuthState>): Promise<void> => {
+    invalidateStateCache();
     await updateRemoteMcpOAuthState(storageArea, server.id, patch);
   };
 
@@ -75,6 +155,7 @@ export const createRemoteMcpOAuthProvider = ({
     async invalidateCredentials(
       scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery'
     ): Promise<void> {
+      invalidateStateCache();
       if (scope === 'all') {
         await updateOAuthState();
         authorizationCode = undefined;

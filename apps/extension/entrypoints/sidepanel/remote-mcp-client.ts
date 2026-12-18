@@ -343,6 +343,7 @@ const releaseIdleSession = (client: Client, key: SessionKey, token: Invalidation
     return;
   }
   removeIdleSession(key.serverId, true);
+  purgeExpiredIdleSessions(Date.now());
   while (idleSessions.size >= MAX_IDLE_SESSIONS) {
     let oldestId: string | undefined = undefined;
     let oldestSeq = Number.POSITIVE_INFINITY;
@@ -368,7 +369,8 @@ const releaseIdleSession = (client: Client, key: SessionKey, token: Invalidation
   // eslint-disable-next-line unicorn/prefer-add-event-listener -- the MCP Client exposes onclose as a callback property, not an EventTarget.
   client.onclose = () => {
     if (idleSessions.get(key.serverId) === entry) {
-      removeIdleSession(key.serverId, true);
+      // The client is already closing; only drop the entry without closing it again.
+      removeIdleSession(key.serverId, false);
     }
   };
   scheduleIdleExpiry(key.serverId, entry);
@@ -722,11 +724,20 @@ const isAuthFailure = (error: unknown): boolean =>
   error instanceof UnauthorizedError ||
   (error instanceof StreamableHTTPError && error.code === 401);
 
-const shouldReconnectOnStaleSession = (error: unknown, combined: AbortSignal): boolean =>
-  error instanceof StreamableHTTPError &&
-  error.code === 404 &&
-  !combined.aborted &&
-  !isAuthFailure(error);
+const shouldReconnectOnStaleSession = (
+  error: unknown,
+  combined: AbortSignal,
+  server: RemoteMcpServer
+): boolean => {
+  if (combined.aborted) {
+    return false;
+  }
+  if (error instanceof StreamableHTTPError && error.code === 404) {
+    return true;
+  }
+  // OAuth tokens rotated in storage invalidate a pooled session's authorization.
+  return server.auth.type === 'oauth' && isAuthFailure(error);
+};
 
 const connectToolClient = async ({
   client,
@@ -786,7 +797,7 @@ export const callRemoteMcpTool = async ({
         { signal: combined }
       );
     } catch (error) {
-      if (!reused || !shouldReconnectOnStaleSession(error, combined)) {
+      if (!reused || !shouldReconnectOnStaleSession(error, combined, server)) {
         throw error;
       }
       await closeClientSafely(client);
@@ -812,6 +823,8 @@ export const callRemoteMcpTool = async ({
   } catch (error) {
     const described = describeConnectFailure(error);
     if (described.needsAuth) {
+      // A fresh connection that fails auth means any pooled session is stale too.
+      invalidateRemoteMcpSession(server.id);
       // The user-facing tool result must not depend on whether the status write lands.
       await persistNeedsAuth(storageArea, server.id, described.message).catch(() => {});
     }

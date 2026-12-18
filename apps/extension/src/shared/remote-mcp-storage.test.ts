@@ -6,6 +6,7 @@ import {
   loadRemoteMcpOAuthState,
   loadRemoteMcpStore,
   normalizeRemoteMcpStore,
+  remoteMcpOAuthStorageGeneration,
   saveRemoteMcpStore,
   updateRemoteMcpOAuthState,
   updateRemoteMcpStore,
@@ -910,6 +911,29 @@ describe('serialized store updates', () => {
     } finally {
       setAccountScope(null);
     }
+  });
+
+  it('bumps the OAuth storage generation on every store write', async () => {
+    const storage = createStorage({ servers: [savedServerRecord] });
+    const before = remoteMcpOAuthStorageGeneration();
+
+    await saveRemoteMcpStore(storage, { servers: [savedServer] });
+    const afterSave = remoteMcpOAuthStorageGeneration();
+    expect(afterSave).toBeGreaterThan(before);
+
+    await updateRemoteMcpStore(storage, store => ({
+      result: undefined,
+      store: {
+        servers: store.servers.map(server => ({ ...server, status: 'untested' as const })),
+      },
+    }));
+    const afterUpdate = remoteMcpOAuthStorageGeneration();
+    expect(afterUpdate).toBeGreaterThan(afterSave);
+
+    await updateRemoteMcpOAuthState(storage, savedServer.id, {
+      tokens: { access_token: 'oauth-token', token_type: 'Bearer' },
+    });
+    expect(remoteMcpOAuthStorageGeneration()).toBeGreaterThan(afterUpdate);
   });
 
   it('drops a pending OAuth update instead of persisting it under the next account', async () => {

@@ -31,6 +31,7 @@ import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff
 import { gitBranchValueSchema } from '@kilocode/session-ingest-contracts';
 import {
   assertOrganizationSso,
+  assertSignedOrganizationScope,
   assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
@@ -438,8 +439,12 @@ function mintRelayTicket(
     userBearerFamily?: 'uts';
     utsVerifiedScope?: string;
     utsGrant?: { sid: string; issuedAt: number; expiresAt: number; kid?: string };
+    signedOrganizationId?: string;
+    utsSignedOrganizationId?: string;
+    utsPersonalScopeOnly?: true;
   }
 ) {
+  assertSignedOrganizationScope(ctx, undefined);
   // A verified UTS user bearer's grant travels with the mint, for both ticket kinds. A UTS
   // bearer without a grant is refused here: it never falls back to an unbound legacy ticket.
   // The relay claim carries only the grant's revocation fields; the wider caller context also
@@ -745,6 +750,7 @@ export const activeSessionsRouter = createTRPCRouter({
   listInstances: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .query(async ({ ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       const workerUrl = sessionIngestWorkerUrl();
       const utsArm = ctx.interactiveUtsBrowser === true;
       // One budget covers the authorization work, the Worker fetch and the body read: a slow mint

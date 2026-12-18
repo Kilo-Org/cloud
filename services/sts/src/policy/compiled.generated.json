@@ -2106,6 +2106,7 @@
       "environment": "automation",
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/outdated-kilo-deps.yml@refs/heads/main",
+        "Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main",
         "Kilo-Org/kilocode/.github/workflows/stale-alerts-report.yml@refs/heads/main",
         "Kilo-Org/kilocode/.github/workflows/stale-bot-pr-notify.yml@refs/heads/main",
         "Kilo-Org/kilocode/.github/workflows/v2-upstream-release-notify.yml@refs/heads/main"
@@ -2173,6 +2174,20 @@
       "KILOCODE_JETBRAINS_PRIVATE_KEY",
       "KILOCODE_JETBRAINS_PRIVATE_KEY_PASSWORD",
       "KILOCODE_JETBRAINS_CERTIFICATE_CHAIN"
+    ],
+    "dynamic": [
+      {
+        "grant": "github-app-token",
+        "installation": "kilo-maintainer",
+        "repositories": [
+          "Kilo-Org/kilocode"
+        ],
+        "permissions": {
+          "members": "read"
+        },
+        "maxPerHour": 12,
+        "maxPerRun": 4
+      }
     ]
   },
   "ci-kilocode-release-macos.yaml": {

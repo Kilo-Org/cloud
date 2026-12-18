@@ -724,4 +724,22 @@ describe('buildReviewThreadsResult', () => {
     expect(complete).not.toHaveProperty('threadCommentsTruncated');
     expect(complete).not.toHaveProperty('truncated');
   });
+
+  it('carries threadsTruncated separately from comment and conversation truncation', () => {
+    const args = {
+      page: 1,
+      hasNextPage: false,
+      endCursor: null,
+      threads: [],
+      conversation: [],
+    };
+
+    const truncated = buildReviewThreadsResult({ ...args, threadsTruncated: true });
+    expect(truncated.threadsTruncated).toBe(true);
+    expect(truncated).not.toHaveProperty('threadCommentsTruncated');
+    expect(truncated).not.toHaveProperty('truncated');
+
+    const complete = buildReviewThreadsResult({ ...args, threadsTruncated: false });
+    expect(complete).not.toHaveProperty('threadsTruncated');
+  });
 });

@@ -415,6 +415,69 @@ describe('fetchAllThreadsComments', () => {
     expect(results[0]).toEqual([]);
   });
 
+  it('counts escaped text and complete reaction objects against the byte budget', async () => {
+    const request = jest.fn();
+    const escapedThread = {
+      id: 'thread_escaped',
+      comments: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [
+          {
+            ...commentNode(1, [
+              { content: 'THUMBS_UP', viewerHasReacted: true, reactors: { totalCount: 2 } },
+              { content: 'THUMBS_DOWN', viewerHasReacted: false, reactors: { totalCount: 1 } },
+              { content: 'HEART', viewerHasReacted: false, reactors: { totalCount: 3 } },
+              { content: 'ROCKET', viewerHasReacted: true, reactors: { totalCount: 1 } },
+            ]),
+            body: '\n'.repeat(300),
+          },
+        ],
+      },
+    };
+
+    const { commentsByThread: results, truncated } = await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads: [escapedThread],
+      maxBytes: 800,
+    });
+
+    expect(request).not.toHaveBeenCalled();
+    expect(truncated).toBe(true);
+    expect(results[0]).toEqual([]);
+  });
+
+  it('drops a reaction-heavy comment when its serialized reactions exceed the budget', async () => {
+    const request = jest.fn();
+    const reactionThread = {
+      id: 'thread_reactions',
+      comments: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [
+          commentNode(1, [
+            { content: 'THUMBS_UP', viewerHasReacted: false, reactors: { totalCount: 1 } },
+            { content: 'THUMBS_DOWN', viewerHasReacted: false, reactors: { totalCount: 1 } },
+            { content: 'LAUGH', viewerHasReacted: false, reactors: { totalCount: 1 } },
+            { content: 'HOORAY', viewerHasReacted: false, reactors: { totalCount: 1 } },
+            { content: 'CONFUSED', viewerHasReacted: false, reactors: { totalCount: 1 } },
+            { content: 'HEART', viewerHasReacted: false, reactors: { totalCount: 1 } },
+            { content: 'ROCKET', viewerHasReacted: false, reactors: { totalCount: 1 } },
+            { content: 'EYES', viewerHasReacted: false, reactors: { totalCount: 1 } },
+          ]),
+        ],
+      },
+    };
+
+    const { commentsByThread: results, truncated } = await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads: [reactionThread],
+      maxBytes: 550,
+    });
+
+    expect(request).not.toHaveBeenCalled();
+    expect(truncated).toBe(true);
+    expect(results[0]).toEqual([]);
+  });
+
   it('enforces one cumulative budget across initial pages of multiple threads', async () => {
     const request = jest.fn();
     const bigComment = (id: number) => ({ ...commentNode(id), body: 'b'.repeat(600) });
@@ -498,9 +561,10 @@ describe('fetchAllThreadsComments', () => {
       signal: controller.signal,
     });
 
-    expect((request.mock.calls[0]?.[1] as { request?: { signal?: unknown } }).request?.signal).toBe(
-      controller.signal
-    );
+    const firstCall = request.mock.calls[0];
+    if (!firstCall) throw new Error('expected the follow-up request to be issued');
+    const firstArgs = firstCall[1] as { request?: { signal?: unknown } };
+    expect(firstArgs.request?.signal).toBe(controller.signal);
 
     const abortedRequest = jest.fn();
     const aborted = new AbortController();

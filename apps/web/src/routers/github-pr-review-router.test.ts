@@ -3,14 +3,16 @@
  */
 import { TRPCError } from '@trpc/server';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { isControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import type { User } from '@kilocode/db/schema';
-import { CHECKS_MAX_PAGES, CHECKS_PAGE_SIZE } from '@/lib/github-pr-review/dtos';
 import {
   INBOX_SEARCH_QUERY,
   githubPrReviewRouter,
   prLedgerResourceKey,
 } from './github-pr-review-router';
 import {
+  CHECKS_MAX_PAGES,
+  CHECKS_PAGE_SIZE,
   CONVERSATION_COMMENTS_MAX_BYTES,
   FILE_READ_MAX_BYTES,
   FILE_READ_TOO_LARGE_MESSAGE,
@@ -1427,7 +1429,86 @@ describe('githubPrReviewRouter.listReviewThreads review thread comment paginatio
     expect(result.threads).toHaveLength(1);
     expect(result.threads[0]?.comments).toEqual([]);
     expect(result.threadCommentsTruncated).toBe(true);
+    expect('threadsTruncated' in result).toBe(false);
     expect('truncated' in result).toBe(false);
+  });
+
+  it('bounds a newline-heavy thread comment by its serialized JSON size', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const octokit = buildOctokit('t1');
+    const escapedBody = '\n'.repeat(2_100_000);
+    octokit.request.mockImplementation(async (_path: string, body: { query: string }) => {
+      if (body.query.includes('query PrReviewConversationComments')) {
+        return {
+          data: {
+            data: {
+              repository: {
+                pullRequest: {
+                  comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+                },
+              },
+            },
+          },
+        };
+      }
+      if (body.query.includes('query PrReviewThreads')) {
+        return {
+          data: {
+            data: {
+              repository: {
+                pullRequest: {
+                  reviewThreads: {
+                    nodes: [
+                      {
+                        id: 'PRRT_escaped',
+                        isResolved: false,
+                        isOutdated: false,
+                        subjectType: 'LINE',
+                        path: 'src/foo.ts',
+                        line: 4,
+                        startLine: null,
+                        originalLine: 4,
+                        originalStartLine: null,
+                        diffSide: 'RIGHT',
+                        comments: {
+                          pageInfo: { hasNextPage: false, endCursor: null },
+                          nodes: [
+                            {
+                              databaseId: 1,
+                              id: 'PRRC_1',
+                              body: escapedBody,
+                              diffHunk: '@@ -1 +1 @@',
+                              createdAt: '2026-01-01T00:00:00Z',
+                              author: { login: 'octocat', avatarUrl: 'https://x/y.png' },
+                              reactionGroups: [],
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                },
+              },
+            },
+          },
+        };
+      }
+      throw new Error(`unexpected GraphQL operation: ${body.query.slice(0, 80)}`);
+    });
+
+    const result = await caller.listReviewThreads({
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+    });
+
+    expect(result.threads[0]?.comments).toEqual([]);
+    expect(result.threadCommentsTruncated).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(result), 'utf8')).toBeLessThanOrEqual(
+      REVIEW_THREADS_MAX_BYTES
+    );
   });
 
   it('caps conversation comments at CONVERSATION_COMMENTS_MAX_BYTES and marks conversation truncation', async () => {
@@ -1588,13 +1669,14 @@ describe('githubPrReviewRouter.listReviewThreads review thread comment paginatio
     expect(result.threads[0]?.comments).toEqual([]);
     expect(result.threads[0]?.diffHunk?.length).toBeLessThan(diffHunk.length);
     expect(result.threadCommentsTruncated).toBe(true);
+    expect(result.threadsTruncated).toBe(true);
     expect('truncated' in result).toBe(false);
     expect(Buffer.byteLength(JSON.stringify(result), 'utf8')).toBeLessThanOrEqual(
-      REVIEW_THREADS_MAX_BYTES + 1_024
+      REVIEW_THREADS_MAX_BYTES
     );
   });
 
-  it('flags thread comment truncation when only thread metadata exceeds the byte ceiling', async () => {
+  it('flags metadata truncation without thread comment truncation when only thread metadata exceeds the byte ceiling', async () => {
     getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
     const caller = createCaller({ user: { id: 'user-1' } as User });
     const octokit = buildOctokit('t1');
@@ -1640,6 +1722,22 @@ describe('githubPrReviewRouter.listReviewThreads review thread comment paginatio
                           nodes: [],
                         },
                       },
+                      {
+                        id: 'PRRT_over_budget',
+                        isResolved: false,
+                        isOutdated: false,
+                        subjectType: 'LINE',
+                        path: 'src/other.ts',
+                        line: 8,
+                        startLine: null,
+                        originalLine: 8,
+                        originalStartLine: null,
+                        diffSide: 'RIGHT',
+                        comments: {
+                          pageInfo: { hasNextPage: false, endCursor: null },
+                          nodes: [],
+                        },
+                      },
                     ],
                     pageInfo: { hasNextPage: false, endCursor: null },
                   },
@@ -1658,16 +1756,21 @@ describe('githubPrReviewRouter.listReviewThreads review thread comment paginatio
       number: 1,
     });
 
+    expect(result.threads).toHaveLength(1);
     expect(result.threads[0]?.comments).toEqual([]);
     expect(result.threads[0]?.path).not.toBe(oversizedPath);
     expect(Buffer.byteLength(result.threads[0]?.path ?? '', 'utf8')).toBeLessThanOrEqual(
       REVIEW_THREADS_MAX_BYTES
     );
-    expect(result.threadCommentsTruncated).toBe(true);
+    expect(result.threadsTruncated).toBe(true);
+    expect('threadCommentsTruncated' in result).toBe(false);
     expect('truncated' in result).toBe(false);
+    expect(Buffer.byteLength(JSON.stringify(result), 'utf8')).toBeLessThanOrEqual(
+      REVIEW_THREADS_MAX_BYTES
+    );
   });
 
-  it('answers non-mobile callers with retryable SERVICE_UNAVAILABLE at the read deadline', async () => {
+  it('answers non-mobile callers with the typed retryable read-budget error at the deadline', async () => {
     jest.useFakeTimers();
     try {
       getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
@@ -1675,17 +1778,20 @@ describe('githubPrReviewRouter.listReviewThreads review thread comment paginatio
       const octokit = buildOctokit('t1');
       octokit.request.mockImplementation(() => new Promise(() => {}));
 
-      const promise = caller.listReviewThreads({
-        owner: 'octocat',
-        repo: 'hello',
-        number: 1,
-      });
-      const assertion = expect(promise).rejects.toMatchObject({
+      let caught: unknown;
+      const promise = caller
+        .listReviewThreads({ owner: 'octocat', repo: 'hello', number: 1 })
+        .catch((error: unknown) => {
+          caught = error;
+        });
+      await jest.advanceTimersByTimeAsync(REVIEW_THREADS_READ_TIMEOUT_MS + 1_000);
+      await promise;
+
+      expect(isControlPlaneReadBudgetExceededError(caught)).toBe(true);
+      expect(caught).toMatchObject({
         code: 'SERVICE_UNAVAILABLE',
         message: 'Review threads took too long to load. Try again.',
       });
-      await jest.advanceTimersByTimeAsync(REVIEW_THREADS_READ_TIMEOUT_MS + 1_000);
-      await assertion;
     } finally {
       jest.useRealTimers();
     }

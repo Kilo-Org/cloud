@@ -7,7 +7,6 @@ import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
 
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { RequestDeadlineError, withDeadline } from '@kilocode/event-service';
 import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_terms_acceptances, type OperationLedgerRow } from '@kilocode/db/schema';
@@ -22,10 +21,7 @@ import {
   type OutboxEventInput,
 } from '@kilocode/db/operation-ledger';
 import type { createGitHubPrReviewOctokit } from '@/lib/github-pr-review/client';
-import {
-  controlPlaneReadBudgetMs,
-  withControlPlaneReadBudget,
-} from '@/lib/control-plane-read-budget';
+import { withControlPlaneReadBudget } from '@/lib/control-plane-read-budget';
 import {
   buildChecksResult,
   buildFilesPage,
@@ -712,48 +708,142 @@ export const normalizeReactions_FOR_TEST = normalizeReactions;
 export const normalizeComment_FOR_TEST = normalizeComment;
 
 const REVIEW_THREADS_UNAVAILABLE_MESSAGE = 'Review threads took too long to load. Try again.';
-// Fixed per-comment/thread overhead beyond the dynamic text fields, so the byte
-// ceiling bounds the whole retained DTO rather than only comment bodies.
-const COMMENT_METADATA_OVERHEAD_BYTES = 256;
-const THREAD_METADATA_OVERHEAD_BYTES = 128;
 
-function stringByteLength(value: string | null | undefined): number {
-  return value ? Buffer.byteLength(value, 'utf8') : 0;
+function jsonByteLength(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8');
 }
 
-function normalizedCommentByteSize(comment: ReturnType<typeof normalizeComment>): number {
-  let reactionBytes = 0;
-  for (const reaction of comment.reactions) {
-    reactionBytes += stringByteLength(reaction.content) + 16;
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+// UTF-8 byte length JSON.stringify emits for the code point at `index` without
+// building the escaped copy. Quotes, backslashes and control characters expand
+// to two or six ASCII bytes, lone surrogates escape to `\uXXXX`, and valid
+// surrogate pairs stay four bytes.
+function jsonStringCodePointByteLength(value: string, index: number): number {
+  const code = value.charCodeAt(index);
+  if (
+    code === 0x22 ||
+    code === 0x5c ||
+    code === 0x08 ||
+    code === 0x0c ||
+    code === 0x0a ||
+    code === 0x0d ||
+    code === 0x09
+  ) {
+    return 2;
   }
+  if (code < 0x20) return 6;
+  if (code < 0x80) return 1;
+  if (code < 0x800) return 2;
+  if (isHighSurrogate(code)) {
+    return isLowSurrogate(value.charCodeAt(index + 1)) ? 4 : 6;
+  }
+  if (isLowSurrogate(code)) return 6;
+  return 3;
+}
+
+function jsonStringCodePointWidth(value: string, index: number): number {
+  return isHighSurrogate(value.charCodeAt(index)) && isLowSurrogate(value.charCodeAt(index + 1))
+    ? 2
+    : 1;
+}
+
+function jsonStringContentByteLength(value: string): number {
+  let bytes = 0;
+  let index = 0;
+  while (index < value.length) {
+    bytes += jsonStringCodePointByteLength(value, index);
+    index += jsonStringCodePointWidth(value, index);
+  }
+  return bytes;
+}
+
+function sliceJsonStringContentToByteLength(value: string, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  let used = 0;
+  let index = 0;
+  while (index < value.length) {
+    const bytes = jsonStringCodePointByteLength(value, index);
+    if (used + bytes > maxBytes) break;
+    used += bytes;
+    index += jsonStringCodePointWidth(value, index);
+  }
+  return value.slice(0, index);
+}
+
+// The mapped comment DTO is serialized as JSON in the response, so its quoted
+// keys, escaped body text and complete reaction objects all count. The +1
+// reserves the array separator before the next comment; the enclosing brackets
+// are accounted for by the response envelope.
+function serializedCommentByteSize(comment: ReturnType<typeof normalizeComment>): number {
   return (
-    COMMENT_METADATA_OVERHEAD_BYTES +
-    stringByteLength(comment.id) +
-    stringByteLength(comment.body) +
-    stringByteLength(comment.createdAt) +
-    stringByteLength(comment.author?.login) +
-    stringByteLength(comment.author?.avatarUrl) +
-    reactionBytes
+    jsonByteLength({
+      commentId: comment.databaseId,
+      nodeId: comment.id,
+      author: comment.author
+        ? { login: comment.author.login, avatarUrl: comment.author.avatarUrl }
+        : null,
+      bodyMarkdown: comment.body,
+      createdAt: comment.createdAt,
+      reactions: comment.reactions.map(reaction => ({
+        content: reaction.content,
+        count: reaction.count,
+        viewerHasReacted: reaction.viewerHasReacted,
+      })),
+    }) + 1
   );
 }
 
-function sliceUtf8ToByteLength(value: string, maxBytes: number): string {
-  if (maxBytes <= 0) return '';
-  if (stringByteLength(value) <= maxBytes) return value;
-  let result = '';
-  let used = 0;
-  for (const character of value) {
-    const size = Buffer.byteLength(character, 'utf8');
-    if (used + size > maxBytes) break;
-    used += size;
-    result += character;
-  }
-  return result;
+// Serialized size of the fixed response envelope, including the optional
+// truncation markers and the actual cursor string. Subtracting this before
+// allocating content keeps JSON punctuation and flag keys inside the ceiling.
+function reviewThreadsEnvelopeByteLength(nextCursor: string | null): number {
+  return jsonByteLength({
+    threads: [],
+    conversation: [],
+    nextCursor,
+    truncated: true,
+    threadCommentsTruncated: true,
+    threadsTruncated: true,
+  });
+}
+
+// Serialized metadata size of one review thread with both variable string
+// fields set to null and an empty comments array. The two null placeholders
+// are replaced by their escaped string fields' delta below.
+function threadMetadataBaseByteSize(node: GraphQlReviewThreadNode): number {
+  return jsonByteLength({
+    threadId: node.id,
+    isResolved: node.isResolved,
+    isOutdated: node.isOutdated,
+    subjectType: node.subjectType === 'FILE' ? 'FILE' : 'LINE',
+    path: null,
+    line: node.line ?? null,
+    startLine: node.startLine ?? null,
+    originalLine: node.originalLine ?? null,
+    originalStartLine: node.originalStartLine ?? null,
+    diffSide: node.diffSide === 'LEFT' || node.diffSide === 'RIGHT' ? node.diffSide : null,
+    diffHunk: null,
+    comments: [],
+  });
+}
+
+// A non-null JSON string field is `"..."` while null is 4 bytes, so its
+// serialized delta is escaped content bytes minus 2. A short string can be
+// smaller than null; clamp to 0 so the null placeholder remains an upper bound.
+function jsonStringFieldDeltaByteLength(value: string): number {
+  return Math.max(0, jsonStringContentByteLength(value) - 2);
 }
 
 // Allocates each retained thread's metadata (id, path, diffHunk) from the
 // shared byte budget. Oversized diffHunks/paths are clamped rather than
-// retained whole, and a thread whose identifier + overhead cannot fit is
+// retained whole, and a thread whose identifier + metadata cannot fit is
 // dropped, so the serialized result never exceeds REVIEW_THREADS_MAX_BYTES.
 function retainThreadsWithinByteBudget(
   nodes: GraphQlReviewThreadNode[],
@@ -772,28 +862,36 @@ function retainThreadsWithinByteBudget(
   let truncated = false;
   for (const node of nodes) {
     const remaining = maxBytes - usedBytes;
-    const baseBytes = THREAD_METADATA_OVERHEAD_BYTES + stringByteLength(node.id);
+    // +1 reserves the JSON comma between retained threads.
+    const baseBytes = threadMetadataBaseByteSize(node) + 1;
     if (baseBytes > remaining) {
       truncated = true;
       continue;
     }
     let left = remaining - baseBytes;
     const originalPath = node.path ?? null;
-    const pathBytes = stringByteLength(originalPath);
     let path = originalPath;
-    if (pathBytes > left) {
-      path = sliceUtf8ToByteLength(originalPath ?? '', left);
-      truncated = true;
+    let pathDelta = 0;
+    if (originalPath !== null) {
+      if (jsonStringFieldDeltaByteLength(originalPath) > left) {
+        path = sliceJsonStringContentToByteLength(originalPath, left + 2);
+        truncated = true;
+      }
+      pathDelta = jsonStringFieldDeltaByteLength(path ?? '');
+      left -= pathDelta;
     }
-    left -= stringByteLength(path);
     const originalDiffHunk = node.comments.nodes[0]?.diffHunk ?? null;
-    const diffHunkBytes = stringByteLength(originalDiffHunk);
     let diffHunk = originalDiffHunk;
-    if (diffHunkBytes > left) {
-      diffHunk = sliceUtf8ToByteLength(originalDiffHunk ?? '', left);
-      truncated = true;
+    let diffHunkDelta = 0;
+    if (originalDiffHunk !== null) {
+      if (jsonStringFieldDeltaByteLength(originalDiffHunk) > left) {
+        diffHunk = sliceJsonStringContentToByteLength(originalDiffHunk, left + 2);
+        truncated = true;
+      }
+      diffHunkDelta = jsonStringFieldDeltaByteLength(diffHunk ?? '');
+      left -= diffHunkDelta;
     }
-    usedBytes += baseBytes + stringByteLength(path) + stringByteLength(diffHunk);
+    usedBytes += baseBytes + pathDelta + diffHunkDelta;
     threads.push({ node, path, diffHunk });
   }
   return { threads, usedBytes, truncated };
@@ -815,7 +913,7 @@ function appendCommentWithinBudget(
   budget: CommentByteBudget
 ): void {
   if (budget.truncated) return;
-  const bytes = normalizedCommentByteSize(comment);
+  const bytes = serializedCommentByteSize(comment);
   if (budget.usedBytes + bytes > budget.maxBytes) {
     budget.truncated = true;
     return;
@@ -2387,8 +2485,8 @@ export const githubPrReviewRouter = createTRPCRouter({
                 }
                 firstPageController.abort(error);
               };
-              threadsLeg.catch(abortSiblingOnRejection);
-              conversationLeg.catch(abortSiblingOnRejection);
+              void threadsLeg.catch(abortSiblingOnRejection);
+              void conversationLeg.catch(abortSiblingOnRejection);
               const [threadsResult, conversationResult] = await Promise.allSettled([
                 threadsLeg,
                 conversationLeg,
@@ -2411,17 +2509,24 @@ export const githubPrReviewRouter = createTRPCRouter({
                 conversationTruncated: conversation.truncated,
               });
             }
+            const nextCursor = connection.pageInfo.hasNextPage
+              ? connection.pageInfo.endCursor
+              : null;
+            const contentBudget = Math.max(
+              0,
+              REVIEW_THREADS_MAX_BYTES - reviewThreadsEnvelopeByteLength(nextCursor)
+            );
             const conversationBytes = conversation.comments.reduce(
-              (total, comment) => total + normalizedCommentByteSize(comment),
+              (total, comment) => total + serializedCommentByteSize(comment),
               0
             );
             const retainedThreads = retainThreadsWithinByteBudget(
               connection.nodes,
-              Math.max(0, REVIEW_THREADS_MAX_BYTES - conversationBytes)
+              Math.max(0, contentBudget - conversationBytes)
             );
             const threadCommentBudget = Math.max(
               0,
-              REVIEW_THREADS_MAX_BYTES - conversationBytes - retainedThreads.usedBytes
+              contentBudget - conversationBytes - retainedThreads.usedBytes
             );
             const allThreadComments = await fetchAllThreadsComments({
               octokit,
@@ -2450,27 +2555,15 @@ export const githubPrReviewRouter = createTRPCRouter({
               hasNextPage: connection.pageInfo.hasNextPage,
               endCursor: connection.pageInfo.endCursor,
               conversationTruncated: conversation.truncated,
-              threadCommentsTruncated: allThreadComments.truncated || retainedThreads.truncated,
+              threadCommentsTruncated: allThreadComments.truncated,
+              threadsTruncated: retainedThreads.truncated,
             });
           },
         });
-      if (controlPlaneReadBudgetMs(ctx) === null) {
-        try {
-          return await withDeadline(REVIEW_THREADS_READ_TIMEOUT_MS, signal => execute(signal));
-        } catch (error) {
-          if (error instanceof RequestDeadlineError) {
-            throw new TRPCError({
-              code: 'SERVICE_UNAVAILABLE',
-              message: REVIEW_THREADS_UNAVAILABLE_MESSAGE,
-              cause: error,
-            });
-          }
-          throw error;
-        }
-      }
       return withControlPlaneReadBudget({
         clock: ctx,
         message: REVIEW_THREADS_UNAVAILABLE_MESSAGE,
+        fallbackTimeoutMs: REVIEW_THREADS_READ_TIMEOUT_MS,
         read: signal => execute(signal),
       });
     }),

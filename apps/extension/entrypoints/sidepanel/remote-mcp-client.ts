@@ -9,14 +9,19 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { jsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/types.js';
-import { accountScopeGeneration } from '../../src/shared/account-scope';
+import { accountScopeGeneration, scopedStoreKey } from '../../src/shared/account-scope';
 import { describeFetchError } from '../../src/shared/agent-turn-error';
 import type {
   RemoteMcpAuth,
   RemoteMcpCachedTool,
   RemoteMcpServer,
 } from '../../src/shared/remote-mcp';
-import { updateRemoteMcpStore, upsertRemoteMcpServer } from '../../src/shared/remote-mcp-storage';
+import {
+  normalizeRemoteMcpStore,
+  REMOTE_MCP_STORAGE_KEY,
+  updateRemoteMcpStore,
+  upsertRemoteMcpServer,
+} from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '../../src/shared/remote-mcp-tools';
 import type { RemoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
@@ -98,6 +103,8 @@ const combineSignal = (signal: AbortSignal | undefined, timeoutMs: number): Abor
     ? AbortSignal.timeout(timeoutMs)
     : AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
 
+const isAborted = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
+
 /*
  * The extension CSP forbids eval, but the SDK's default Ajv validator compiles
  * tool output schemas with `new Function`. We forward tool results to the model
@@ -118,13 +125,30 @@ const asTransport = (transport: StreamableHTTPClientTransport): Transport =>
   // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion, anti-slop/no-chained-type-assertions -- exactOptionalPropertyTypes makes `sessionId?: string` incompatible with `string | undefined`; the runtime object is identical, only the optional-property strictness differs.
   transport as unknown as Transport;
 
+/*
+ * Model-initiated tool calls and the background mount refresh are not user
+ * gestures, so they must never open the user's browser: an unauthorized server
+ * becomes a needs_auth outcome. Every other provider call (stored tokens,
+ * non-interactive refresh) still delegates unchanged.
+ */
+const withoutInteractiveSignIn = (provider: RemoteMcpOAuthProvider): RemoteMcpOAuthProvider => ({
+  ...provider,
+  redirectToAuthorization(): Promise<void> {
+    throw new UnauthorizedError('Interactive sign-in is required for this server.');
+  },
+});
+
 const makeAuthProvider = (
   server: RemoteMcpServer,
-  storageArea?: RemoteMcpStorageArea
-): RemoteMcpOAuthProvider | undefined =>
-  server.auth.type === 'oauth' && storageArea !== undefined
-    ? createRemoteMcpOAuthProvider({ server, storageArea })
-    : undefined;
+  storageArea?: RemoteMcpStorageArea,
+  allowInteractiveSignIn = true
+): RemoteMcpOAuthProvider | undefined => {
+  if (server.auth.type !== 'oauth' || storageArea === undefined) {
+    return undefined;
+  }
+  const provider = createRemoteMcpOAuthProvider({ server, storageArea });
+  return allowInteractiveSignIn ? provider : withoutInteractiveSignIn(provider);
+};
 
 const makeClient = (): Client =>
   new Client(
@@ -366,18 +390,20 @@ const makeTransport = (
   });
 
 export const connectRemoteMcpServer = async ({
+  allowInteractiveSignIn = true,
   fetch: fetchFn,
   server,
   signal,
   storageArea,
 }: {
+  readonly allowInteractiveSignIn?: boolean;
   readonly fetch: FetchLike;
   readonly server: RemoteMcpServer;
   readonly signal?: AbortSignal;
   readonly storageArea?: RemoteMcpStorageArea;
 }): Promise<RemoteMcpServer> => {
   invalidateRemoteMcpSession(server.id);
-  const authProvider = makeAuthProvider(server, storageArea);
+  const authProvider = makeAuthProvider(server, storageArea, allowInteractiveSignIn);
   const client = makeClient();
 
   /*
@@ -401,7 +427,9 @@ export const connectRemoteMcpServer = async ({
       }
       const code = authProvider.takeAuthorizationCode();
       if (code === undefined) {
-        throw new Error(AUTH_INCOMPLETE_MESSAGE, { cause: error });
+        throw allowInteractiveSignIn
+          ? new Error(AUTH_INCOMPLETE_MESSAGE, { cause: error })
+          : error;
       }
       await transport.finishAuth(code);
       await client.connect(asTransport(makeTransport(server, fetchFn, authProvider)), {
@@ -498,17 +526,71 @@ const hasSameNonOAuthCredentials = (left: RemoteMcpAuth, right: RemoteMcpAuth): 
     return left.type === right.type;
   }
   switch (left.type) {
-    case 'none':
+    case 'none': {
       return right.type === 'none';
-    case 'bearer':
+    }
+    case 'bearer': {
       return right.type === 'bearer' && left.token === right.token;
-    case 'header':
+    }
+    case 'header': {
       return (
         right.type === 'header' &&
         left.headerName === right.headerName &&
         left.headerValue === right.headerValue
       );
+    }
   }
+};
+
+/*
+ * OAuth providers created by a mount refresh may write state mid-connect. This
+ * wrapper keeps those writes out of another account's store after a scope
+ * switch and drops the write when the server was reconfigured (URL or auth
+ * changed) since the refresh snapshot, matching the final merge's skip rule.
+ */
+const createRefreshStorageArea = ({
+  generation,
+  server,
+  storageArea,
+}: {
+  readonly generation: number;
+  readonly server: RemoteMcpServer;
+  readonly storageArea: RemoteMcpStorageArea;
+}): RemoteMcpStorageArea => {
+  const serverKey = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
+  const hideReconfiguredServer = (raw: unknown) => {
+    if (raw === undefined || raw === null) {
+      return raw;
+    }
+    const store = normalizeRemoteMcpStore(raw);
+    const current = store.servers.find(entry => entry.id === server.id);
+    if (
+      current === undefined ||
+      (current.url === server.url && hasSameNonOAuthCredentials(current.auth, server.auth))
+    ) {
+      return raw;
+    }
+    return {
+      servers: store.servers
+        .filter(entry => entry.id !== server.id)
+        .map(({ cachedTools: _cachedTools, ...record }) => record),
+    };
+  };
+  return {
+    getItem: async key => {
+      if (accountScopeGeneration() !== generation) {
+        return;
+      }
+      const value = await storageArea.getItem(key);
+      return key === serverKey ? hideReconfiguredServer(value) : value;
+    },
+    setItem: (key, value) => {
+      if (accountScopeGeneration() !== generation) {
+        return;
+      }
+      return storageArea.setItem(key, value);
+    },
+  };
 };
 
 /*
@@ -516,7 +598,9 @@ const hasSameNonOAuthCredentials = (left: RemoteMcpAuth, right: RemoteMcpAuth): 
  * concurrency, then persist every completed outcome in a single serialized
  * store update. Outcomes are merged onto the latest persisted records so
  * OAuth tokens written mid-connect and concurrent user edits survive, while
- * servers deleted or reconfigured mid-refresh are skipped.
+ * servers deleted or reconfigured mid-refresh are skipped. The refresh never
+ * opens an interactive sign-in prompt; a server that needs one is marked
+ * needs_auth for an explicit Connect.
  */
 export const refreshRemoteMcpServersOnMount = async ({
   fetch: fetchFn,
@@ -531,30 +615,18 @@ export const refreshRemoteMcpServersOnMount = async ({
 }): Promise<readonly RemoteMcpServer[] | undefined> => {
   const now = Date.now();
   const targets = servers.filter(server => server.enabled && !isRemoteMcpServerFresh(server, now));
-  if (targets.length === 0 || signal?.aborted) {
+  if (targets.length === 0 || isAborted(signal)) {
     return undefined;
   }
 
   const generation = accountScopeGeneration();
-  // Guard OAuth state writes made during a connect so a scope switch cannot
-  // land the old account's tokens in the new account's store.
-  const refreshStorageArea: RemoteMcpStorageArea = {
-    getItem: key =>
-      accountScopeGeneration() === generation ? storageArea.getItem(key) : undefined,
-    setItem: (key, value) => {
-      if (accountScopeGeneration() !== generation) {
-        return;
-      }
-      return storageArea.setItem(key, value);
-    },
-  };
   const targetsById = new Map(targets.map(server => [server.id, server]));
   const outcomes = new Map<string, RemoteMcpServer>();
   let nextIndex = 0;
 
   const worker = async (): Promise<void> => {
     while (nextIndex < targets.length) {
-      if (signal?.aborted || accountScopeGeneration() !== generation) {
+      if (isAborted(signal) || accountScopeGeneration() !== generation) {
         return;
       }
       const server = targets[nextIndex];
@@ -564,12 +636,13 @@ export const refreshRemoteMcpServersOnMount = async ({
       }
       // eslint-disable-next-line no-await-in-loop
       const outcome = await connectRemoteMcpServer({
+        allowInteractiveSignIn: false,
         fetch: fetchFn,
         server,
         ...(signal === undefined ? {} : { signal }),
-        storageArea: refreshStorageArea,
+        storageArea: createRefreshStorageArea({ generation, server, storageArea }),
       });
-      if (signal?.aborted || accountScopeGeneration() !== generation) {
+      if (isAborted(signal) || accountScopeGeneration() !== generation) {
         return;
       }
       outcomes.set(server.id, outcome);
@@ -580,7 +653,7 @@ export const refreshRemoteMcpServersOnMount = async ({
     Array.from({ length: Math.min(REMOTE_MCP_MOUNT_REFRESH_CONCURRENCY, targets.length) }, worker)
   );
 
-  if (outcomes.size === 0 || signal?.aborted || accountScopeGeneration() !== generation) {
+  if (outcomes.size === 0 || isAborted(signal) || accountScopeGeneration() !== generation) {
     return undefined;
   }
 
@@ -590,20 +663,19 @@ export const refreshRemoteMcpServersOnMount = async ({
       const outcome = outcomes.get(freshServer.id);
       const original = targetsById.get(freshServer.id);
       if (
-        outcome === undefined ||
-        original === undefined ||
-        freshServer.url !== original.url ||
-        !hasSameNonOAuthCredentials(freshServer.auth, original.auth)
+        outcome !== undefined &&
+        original !== undefined &&
+        freshServer.url === original.url &&
+        hasSameNonOAuthCredentials(freshServer.auth, original.auth)
       ) {
-        continue;
+        nextStore = upsertRemoteMcpServer(nextStore, {
+          ...freshServer,
+          cachedTools: outcome.cachedTools,
+          lastConnectedAt: outcome.lastConnectedAt,
+          lastError: outcome.lastError,
+          status: outcome.status,
+        });
       }
-      nextStore = upsertRemoteMcpServer(nextStore, {
-        ...freshServer,
-        cachedTools: outcome.cachedTools,
-        lastConnectedAt: outcome.lastConnectedAt,
-        lastError: outcome.lastError,
-        status: outcome.status,
-      });
     }
     if (nextStore === freshStore) {
       return { result: undefined, store: freshStore };
@@ -612,19 +684,6 @@ export const refreshRemoteMcpServersOnMount = async ({
   });
   return update.status === 'applied' ? update.result : undefined;
 };
-
-/*
- * The tool path is model-initiated, so it must never open the user's browser:
- * an unauthorized server becomes a tool error that asks the user for
- * credentials. Every other provider call (stored tokens, non-interactive
- * refresh) still delegates unchanged.
- */
-const withoutInteractiveSignIn = (provider: RemoteMcpOAuthProvider): RemoteMcpOAuthProvider => ({
-  ...provider,
-  redirectToAuthorization(): Promise<void> {
-    throw new UnauthorizedError('Interactive sign-in is required for this server.');
-  },
-});
 
 /*
  * Persist needs-sign-in for a server the tool path could not authenticate, so

@@ -1,8 +1,13 @@
-/* eslint-disable max-classes-per-file, max-lines */
+/* eslint-disable max-classes-per-file, max-lines, promise/avoid-new, vitest/max-expects, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-called-times, vitest/prefer-mock-return-shorthand -- deferred-promise fixtures, branch coverage of merge states, and shared setup need these patterns */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { setAccountScope } from '../../src/shared/account-scope';
+import {
+  accountStoreKey,
+  scopedStoreKey,
+  setAccountScope,
+} from '../../src/shared/account-scope';
 import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
 import {
+  loadRemoteMcpStore,
   REMOTE_MCP_STORAGE_KEY,
   REMOTE_MCP_TOOLS_STORAGE_KEY,
   updateRemoteMcpOAuthState,
@@ -11,7 +16,13 @@ import {
 } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
 
+interface OAuthProviderStub {
+  redirectToAuthorization?(url: URL): Promise<void>;
+  saveTokens?(tokens: unknown): Promise<void>;
+}
+
 interface TransportOpts {
+  authProvider?: OAuthProviderStub;
   fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 }
 
@@ -25,7 +36,8 @@ const mocks = vi.hoisted(() => {
     >();
   const listTools = vi.fn<() => Promise<{ tools: unknown[] }>>();
   const close = vi.fn<() => Promise<void>>();
-  return { close, connect, listTools };
+  const launchWebAuthFlow = vi.fn<() => Promise<string | undefined>>();
+  return { close, connect, launchWebAuthFlow, listTools };
 });
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
@@ -43,7 +55,7 @@ vi.mock('#imports', () => ({
   browser: {
     identity: {
       getRedirectURL: () => 'https://abc.chromiumapp.org/remote-mcp',
-      launchWebAuthFlow: vi.fn(),
+      launchWebAuthFlow: mocks.launchWebAuthFlow,
     },
   },
 }));
@@ -95,15 +107,24 @@ const baseServer = (overrides: Partial<RemoteMcpServer> = {}): RemoteMcpServer =
 });
 
 const createStorage = (
-  servers: readonly RemoteMcpServer[]
+  servers: readonly RemoteMcpServer[],
+  extraScopedAccounts: readonly string[] = []
 ): RemoteMcpStorageArea & {
   readonly serverReads: number;
   readonly writes: string[];
 } => {
-  const values = new Map<string, unknown>([
-    [REMOTE_MCP_STORAGE_KEY, { servers }],
-    [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: {} }],
-  ]);
+  const values = new Map<string, unknown>();
+  const seed = (serverKey: `local:${string}`, toolsKey: `local:${string}`) => {
+    values.set(serverKey, { servers });
+    values.set(toolsKey, { tools: {} });
+  };
+  seed(scopedStoreKey(REMOTE_MCP_STORAGE_KEY), scopedStoreKey(REMOTE_MCP_TOOLS_STORAGE_KEY));
+  for (const account of extraScopedAccounts) {
+    seed(
+      accountStoreKey(REMOTE_MCP_STORAGE_KEY, account),
+      accountStoreKey(REMOTE_MCP_TOOLS_STORAGE_KEY, account)
+    );
+  }
   const writes: string[] = [];
   let serverReads = 0;
   return {
@@ -113,18 +134,18 @@ const createStorage = (
       }
       return values.get(key);
     },
+    get serverReads() {
+      return serverReads;
+    },
     setItem: (key, value) => {
       writes.push(key);
       values.set(key, value);
-    },
-    get serverReads() {
-      return serverReads;
     },
     writes,
   };
 };
 
-const freshTimestamp = () => new Date(Date.now() - 1_000).toISOString();
+const freshTimestamp = () => new Date(Date.now() - 1000).toISOString();
 const staleTimestamp = () => new Date(Date.now() - 10 * 60_000).toISOString();
 
 const succeedingOutcome = () => {
@@ -175,8 +196,8 @@ describe('remote MCP mount refresh freshness', () => {
     const storage = createStorage([
       baseServer({ id: 'fresh-1', lastConnectedAt: freshTimestamp(), status: 'connected' }),
       baseServer({
-        id: 'disabled-stale',
         enabled: false,
+        id: 'disabled-stale',
         lastConnectedAt: staleTimestamp(),
         url: 'https://disabled.example.com/mcp',
       }),
@@ -187,8 +208,8 @@ describe('remote MCP mount refresh freshness', () => {
       servers: [
         baseServer({ id: 'fresh-1', lastConnectedAt: freshTimestamp(), status: 'connected' }),
         baseServer({
-          id: 'disabled-stale',
           enabled: false,
+          id: 'disabled-stale',
           lastConnectedAt: staleTimestamp(),
           url: 'https://disabled.example.com/mcp',
         }),
@@ -245,14 +266,14 @@ describe('remote MCP mount refresh freshness', () => {
       storageArea: storage,
     });
 
-    const connectedUrls = mocks.connect.mock.calls.map(([transport]) => transport.url.href).sort();
+    const connectedUrls = mocks.connect.mock.calls.map(([transport]) => transport.url.href).toSorted();
     expect(connectedUrls).toStrictEqual(
       [
         'https://auth.example.com/mcp',
         'https://down.example.com/mcp',
         'https://stale.example.com/mcp',
         'https://untested.example.com/mcp',
-      ].sort()
+      ].toSorted()
     );
   });
 });
@@ -264,7 +285,7 @@ describe('remote MCP mount refresh batching', () => {
   });
 
   it('uses plain fetch, bounds concurrency, and writes once for all outcomes', async () => {
-    const servers = Array.from({ length: 5 }, (_, index) =>
+    const servers = Array.from({ length: 5 }, (_unused, index) =>
       baseServer({
         id: `srv-${index}`,
         lastConnectedAt: staleTimestamp(),
@@ -292,11 +313,15 @@ describe('remote MCP mount refresh batching', () => {
     await vi.waitFor(() => {
       expect(mocks.connect).toHaveBeenCalledTimes(REMOTE_MCP_MOUNT_REFRESH_CONCURRENCY);
     });
-    pending.splice(0).forEach(resolve => resolve());
+    pending.splice(0).forEach(resolve => {
+      resolve();
+    });
     await vi.waitFor(() => {
       expect(mocks.connect).toHaveBeenCalledTimes(5);
     });
-    pending.splice(0).forEach(resolve => resolve());
+    pending.splice(0).forEach(resolve => {
+      resolve();
+    });
     const result = await refresh;
 
     expect(result).toHaveLength(5);
@@ -394,7 +419,7 @@ describe('remote MCP mount refresh batching', () => {
           const abort = () => {
             reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
           };
-          if (opts.signal?.aborted) {
+          if (opts.signal?.aborted === true) {
             abort();
             return;
           }
@@ -411,7 +436,7 @@ describe('remote MCP mount refresh batching', () => {
       storageArea: storage,
     });
     await vi.waitFor(() => {
-      expect(mocks.connect).toHaveBeenCalledTimes(1);
+      expect(mocks.connect).toHaveBeenCalledOnce();
     });
     controller.abort();
 
@@ -426,7 +451,8 @@ describe('remote MCP mount refresh batching', () => {
       lastConnectedAt: staleTimestamp(),
       status: 'connected',
     });
-    const storage = createStorage([server]);
+    const storage = createStorage([server], ['account-b']);
+    // eslint-disable-next-line init-declarations -- assigned inside the deferred connect promise
     let resolveConnect: (() => void) | undefined;
     mocks.connect.mockImplementation(
       () =>
@@ -451,5 +477,165 @@ describe('remote MCP mount refresh batching', () => {
     await expect(refresh).resolves.toBeUndefined();
     expect(storage.writes).toStrictEqual([]);
     setAccountScope(null);
+  });
+
+  it('drops mid-connect OAuth writes when the account scope changes', async () => {
+    setAccountScope('account-a');
+    const oauthServer = baseServer({
+      auth: { type: 'oauth' },
+      id: 'oauth',
+      lastConnectedAt: staleTimestamp(),
+      status: 'connected',
+      url: 'https://oauth.example.com/mcp',
+    });
+    const storage = createStorage([oauthServer], ['account-b']);
+    // eslint-disable-next-line init-declarations -- assigned inside the deferred connect promise
+    let resolveConnect: (() => void) | undefined;
+    mocks.connect.mockImplementation(async transport => {
+      await new Promise<void>(resolve => {
+        resolveConnect = resolve;
+      });
+      await transport.opts.authProvider?.saveTokens?.({
+        access_token: 'stale-token',
+        token_type: 'Bearer',
+      });
+    });
+    mocks.listTools.mockResolvedValue({ tools: [] });
+    mocks.close.mockResolvedValue();
+
+    const refresh = refreshRemoteMcpServersOnMount({
+      fetch: noopFetch,
+      servers: [oauthServer],
+      storageArea: storage,
+    });
+    await vi.waitFor(() => {
+      expect(resolveConnect).toBeDefined();
+    });
+    setAccountScope('account-b');
+    resolveConnect?.();
+
+    await expect(refresh).resolves.toBeUndefined();
+    expect(storage.writes).toStrictEqual([]);
+    const accountBStore = await loadRemoteMcpStore(storage);
+    expect(accountBStore.servers.find(server => server.id === oauthServer.id)?.auth).toStrictEqual({
+      type: 'oauth',
+    });
+    setAccountScope(null);
+  });
+
+  it('does not start interactive OAuth sign-in during mount refresh', async () => {
+    const { UnauthorizedError } = await import('@modelcontextprotocol/sdk/client/auth.js');
+    const oauthServer = baseServer({
+      auth: { type: 'oauth' },
+      id: 'oauth',
+      lastConnectedAt: staleTimestamp(),
+      status: 'needs_auth',
+      url: 'https://oauth.example.com/mcp',
+    });
+    const storage = createStorage([oauthServer]);
+    mocks.connect.mockImplementation(async transport => {
+      await transport.opts.authProvider?.redirectToAuthorization?.(
+        new URL('https://auth.example.com/authorize')
+      );
+      throw new UnauthorizedError('needs auth');
+    });
+    mocks.close.mockResolvedValue();
+
+    const result = await refreshRemoteMcpServersOnMount({
+      fetch: noopFetch,
+      servers: [oauthServer],
+      storageArea: storage,
+    });
+
+    expect(mocks.launchWebAuthFlow).not.toHaveBeenCalled();
+    expect(result?.find(server => server.id === 'oauth')?.status).toBe('needs_auth');
+  });
+
+  it('ignores mid-connect OAuth writes after the server URL changes', async () => {
+    const oauthServer = baseServer({
+      auth: { type: 'oauth' },
+      id: 'oauth',
+      lastConnectedAt: staleTimestamp(),
+      status: 'connected',
+      url: 'https://oauth.example.com/mcp',
+    });
+    const storage = createStorage([oauthServer]);
+    mocks.connect.mockImplementation(async transport => {
+      await updateRemoteMcpStore(storage, store => {
+        const current = store.servers.find(server => server.id === oauthServer.id);
+        if (current === undefined) {
+          return { result: undefined, store };
+        }
+        return {
+          result: undefined,
+          store: upsertRemoteMcpServer(store, {
+            ...current,
+            auth: { type: 'oauth' },
+            url: 'https://moved.example.com/mcp',
+          }),
+        };
+      });
+      await transport.opts.authProvider?.saveTokens?.({
+        access_token: 'stale-token',
+        token_type: 'Bearer',
+      });
+    });
+    mocks.listTools.mockResolvedValue({ tools: [] });
+    mocks.close.mockResolvedValue();
+
+    const result = await refreshRemoteMcpServersOnMount({
+      fetch: noopFetch,
+      servers: [oauthServer],
+      storageArea: storage,
+    });
+
+    expect(result).toBeUndefined();
+    const loaded = await loadRemoteMcpStore(storage);
+    const saved = loaded.servers.find(server => server.id === oauthServer.id);
+    expect(saved?.url).toBe('https://moved.example.com/mcp');
+    expect(saved?.auth).toStrictEqual({ type: 'oauth' });
+  });
+
+  it('ignores mid-connect OAuth writes after auth switches away from OAuth', async () => {
+    const oauthServer = baseServer({
+      auth: { type: 'oauth' },
+      id: 'oauth',
+      lastConnectedAt: staleTimestamp(),
+      status: 'connected',
+      url: 'https://oauth.example.com/mcp',
+    });
+    const storage = createStorage([oauthServer]);
+    mocks.connect.mockImplementation(async transport => {
+      await updateRemoteMcpStore(storage, store => {
+        const current = store.servers.find(server => server.id === oauthServer.id);
+        if (current === undefined) {
+          return { result: undefined, store };
+        }
+        return {
+          result: undefined,
+          store: upsertRemoteMcpServer(store, {
+            ...current,
+            auth: { token: 'user-token', type: 'bearer' },
+          }),
+        };
+      });
+      await transport.opts.authProvider?.saveTokens?.({
+        access_token: 'stale-token',
+        token_type: 'Bearer',
+      });
+    });
+    mocks.listTools.mockResolvedValue({ tools: [] });
+    mocks.close.mockResolvedValue();
+
+    const result = await refreshRemoteMcpServersOnMount({
+      fetch: noopFetch,
+      servers: [oauthServer],
+      storageArea: storage,
+    });
+
+    expect(result).toBeUndefined();
+    const loaded = await loadRemoteMcpStore(storage);
+    const saved = loaded.servers.find(server => server.id === oauthServer.id);
+    expect(saved?.auth).toStrictEqual({ token: 'user-token', type: 'bearer' });
   });
 });

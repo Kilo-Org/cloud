@@ -228,13 +228,11 @@ jobs:
           KILO_TYPECHECK_TRPC_BUILT: '1'
         run: pnpm --filter kilo-extension verify
 
-  # Chrome end-to-end tests. The Playwright suite runs one worker at a time, so it
-  # is split into fourteen shard jobs; the `e2e-chrome` job below reports their
-  # combined result under the check name this workflow has always published.
-  #
-  # `--shard` divides the suite by whole test file, so the shards do not hold the
-  # same amount of work and the heavier one sets the row's duration. It is still
-  # well under the single job it replaces.
+  # Chrome end-to-end tests. The Playwright suite runs four workers per 8 vCPU
+  # runner (leaving 2 vCPUs per Chromium instance for timing-sensitive specs),
+  # and `--shard` divides tests evenly across four shard jobs; the `e2e-chrome`
+  # job below reports their combined result under the check name this workflow
+  # has always published.
   #
   # Each shard builds the Chrome MV3 bundle instead of copying it from a build
   # job. The build takes a few seconds, while a separate build job would put a
@@ -252,13 +250,14 @@ jobs:
   e2e-chrome-shard:
     needs: changes
     if: needs.changes.outputs.extension_e2e == 'true'
-    name: e2e-chrome (${{ matrix.shard }}/14)
+    name: e2e-chrome (${{ matrix.shard }}/4)
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
-    # Fourteen shards on 8 vCPU keep the heavier shard's wall time short. The
-    # pinned Playwright has a Chromium build for Ubuntu 24.04.
+        shard: [1, 2, 3, 4]
+    # Four shards of four parallel workers give 16 concurrent workers across
+    # four 8 vCPU runners. The pinned Playwright has a Chromium build for
+    # Ubuntu 24.04.
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     permissions:
@@ -321,7 +320,7 @@ jobs:
       - name: Run Chrome e2e shard
         env:
           SHARD: ${{ matrix.shard }}
-        run: xvfb-run -a pnpm --filter kilo-extension run e2e:chrome:shard "--shard=$SHARD/14"
+        run: xvfb-run -a pnpm --filter kilo-extension run e2e:chrome:shard "--shard=$SHARD/4"
 
       # One artifact name per shard: two uploads under one name collide.
       - name: Upload Playwright report on failure

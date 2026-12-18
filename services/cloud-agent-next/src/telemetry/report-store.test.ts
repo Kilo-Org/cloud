@@ -1,9 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/schema';
 import type { CloudAgentRunStateReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
-import { createCloudAgentReportStore } from './report-store.js';
+import {
+  CLOUD_AGENT_RETENTION_BATCH_SIZE,
+  createCloudAgentReportStore,
+  retentionCutoff,
+} from './report-store.js';
+
+const sqlDialect = new PgDialect();
+function renderQuery(query: SQL) {
+  return sqlDialect.sqlToQuery(query);
+}
 
 const cloudAgentSessionId = 'workspace_12345678-1234-4234-8234-123456789abc';
 const occurredAt = '2026-05-25T12:00:00.000Z';
@@ -48,7 +58,8 @@ function makeDb(
   selectResults: unknown[][] = [],
   updateResults: unknown[][] = [],
   insertResults: unknown[][] = [],
-  deleteResults: unknown[][] = []
+  deleteResults: unknown[][] = [],
+  executeResults: unknown[] = []
 ) {
   const inserts: Array<{
     table: unknown;
@@ -66,7 +77,12 @@ function makeDb(
     joinCondition?: SQL;
   }> = [];
   const operations: string[] = [];
-  const execute = vi.fn(async () => operations.push('execute'));
+  const executedQueries: SQL[] = [];
+  const execute = vi.fn(async (query: SQL) => {
+    operations.push('execute');
+    executedQueries.push(query);
+    return executeResults.shift() ?? { rows: [] };
+  });
 
   function insert(table: unknown) {
     const call: {
@@ -195,6 +211,7 @@ function makeDb(
     deleteConditions,
     selects,
     operations,
+    executedQueries,
   };
 }
 
@@ -1167,14 +1184,21 @@ describe('cloud agent reporting store', () => {
     const fake = makeDb(selectResults);
     const store = createCloudAgentReportStore(fake.db as never);
     await store.removeExpiredData(diagnostic.errorExpiresAt);
-    const cleanup = fake.updates.find(update => update.table === cloud_agent_session_runs)?.values;
-    if (!cleanup) throw new Error('expected expired run cleanup');
+    expect(fake.executedQueries).toHaveLength(3);
+    const [cleanup] = fake.executedQueries.map(renderQuery);
+    if (!cleanup) throw new Error('expected cleanup query');
+    const normalizedSql = cleanup.sql.replace(/\s+/g, ' ');
+    const setClause = normalizedSql.match(/\bSET (.+?) WHERE\b/)?.[1] ?? '';
+    const clearedFields = Object.fromEntries(
+      [...setClause.matchAll(/"([^"]+)" = NULL/g)].map(([, column]) => [column, null])
+    );
+    expect(clearedFields).toEqual({ error_message_redacted: null, error_expires_at: null });
     selectResults.push([
       {
         createdAt: occurredAt,
         ...existing,
-        errorMessageRedacted: cleanup.error_message_redacted,
-        errorExpiresAt: cleanup.error_expires_at,
+        errorMessageRedacted: clearedFields.error_message_redacted ?? null,
+        errorExpiresAt: clearedFields.error_expires_at ?? null,
       },
     ]);
     await store.saveReport(failedReport, diagnostic.errorExpiresAt);
@@ -1184,7 +1208,6 @@ describe('cloud agent reporting store', () => {
       error_message_redacted: null,
       error_expires_at: null,
     });
-    expect(cleanup).toEqual({ error_message_redacted: null, error_expires_at: null });
   });
 
   it('stores a later turn diagnostic after an earlier turn diagnostic expires', async () => {
@@ -1247,35 +1270,120 @@ describe('cloud agent reporting store', () => {
     expect(fake.inserts).toHaveLength(age < 90 ? 1 : 0);
   });
 
-  it('clears expired diagnostic pairs and purges rows older than 90 days', async () => {
+  it('clears expired diagnostic pairs and purges rows older than 90 days in bounded batches', async () => {
     const fake = makeDb();
     const store = createCloudAgentReportStore(fake.db as never);
     await store.removeExpiredData(occurredAt);
-    expect(fake.updates.find(call => call.table === cloud_agent_sessions)?.values).toEqual({
-      error_message_redacted: null,
-      error_expires_at: null,
-    });
-    const runCleanup = fake.updates.find(call => call.table === cloud_agent_session_runs);
-    expect(runCleanup?.values).toEqual({
-      error_message_redacted: null,
-      error_expires_at: null,
-    });
-    const db = getWorkerDb('postgres://unused:unused@localhost:0/unused');
-    const diagnosticQuery = db
-      .update(cloud_agent_session_runs)
-      .set({ error_message_redacted: null, error_expires_at: null })
-      .where(runCleanup?.where)
-      .toSQL();
-    expect(diagnosticQuery.sql).toMatch(
-      /"error_expires_at" is not null and "cloud_agent_session_runs"\."error_expires_at" <=/
+    expect(fake.executedQueries).toHaveLength(3);
+    const [sessionCleanup, runCleanup, retentionSelect] = fake.executedQueries.map(renderQuery);
+    expect(sessionCleanup?.sql).toMatch(/UPDATE "cloud_agent_sessions"/);
+    expect(sessionCleanup?.sql).toMatch(/"error_expires_at" IS NOT NULL/i);
+    expect(sessionCleanup?.sql).toMatch(
+      /SET "error_message_redacted" = NULL, "error_expires_at" = NULL/
     );
-    expect(diagnosticQuery.params.at(-1)).toBe(occurredAt);
-    const retentionQuery = db.delete(cloud_agent_sessions).where(fake.deleteConditions[0]).toSQL();
-    expect(retentionQuery.sql).toMatch(/"cloud_agent_sessions"\."created_at" <=/);
-    expect(retentionQuery.params).toEqual([
-      new Date(Date.parse(occurredAt) - 90 * 24 * 60 * 60 * 1000).toISOString(),
+    expect(sessionCleanup?.sql).toMatch(
+      /ORDER BY "error_expires_at" ASC, "cloud_agent_session_id" ASC/
+    );
+    expect(sessionCleanup?.sql).toMatch(/LIMIT \$2/);
+    expect(sessionCleanup?.sql).toMatch(/FOR UPDATE SKIP LOCKED/);
+    expect(sessionCleanup?.params).toEqual([occurredAt, CLOUD_AGENT_RETENTION_BATCH_SIZE]);
+
+    expect(runCleanup?.sql).toMatch(/UPDATE "cloud_agent_session_runs"/);
+    expect(runCleanup?.sql).toMatch(/"error_expires_at" IS NOT NULL/i);
+    expect(runCleanup?.sql).toMatch(
+      /SET "error_message_redacted" = NULL, "error_expires_at" = NULL/
+    );
+    expect(runCleanup?.sql).toMatch(
+      /ORDER BY "error_expires_at" ASC, "cloud_agent_session_id" ASC, "message_id" ASC/
+    );
+    expect(runCleanup?.sql).toMatch(/LIMIT \$2/);
+    expect(runCleanup?.sql).toMatch(/FOR UPDATE SKIP LOCKED/);
+    expect(runCleanup?.params).toEqual([occurredAt, CLOUD_AGENT_RETENTION_BATCH_SIZE]);
+
+    expect(retentionSelect?.sql).toMatch(/FROM "cloud_agent_sessions"\s+WHERE "created_at" <=/);
+    expect(retentionSelect?.sql).toMatch(/ORDER BY "created_at" ASC, "cloud_agent_session_id" ASC/);
+    expect(retentionSelect?.sql).toMatch(/LIMIT \$2/);
+    expect(retentionSelect?.params).toEqual([
+      retentionCutoff(occurredAt),
+      CLOUD_AGENT_RETENTION_BATCH_SIZE,
     ]);
-    expect(fake.deletes).toContain(cloud_agent_sessions);
+    expect(fake.db.transaction).not.toHaveBeenCalled();
+  });
+
+  it('validates the retention batch size before running cleanup', async () => {
+    const fake = makeDb();
+    const store = createCloudAgentReportStore(fake.db as never);
+    for (const batchSize of [0, -1, 1.5, Number.NaN]) {
+      await expect(store.removeExpiredData(occurredAt, { batchSize })).rejects.toThrow(RangeError);
+    }
+    expect(fake.execute).not.toHaveBeenCalled();
+  });
+
+  it('drains expired diagnostics and retention rows across bounded key-ordered batches', async () => {
+    const rawCreatedAt = '2026-02-17 12:00:00.123456+00';
+    const executeResults = [
+      {
+        rows: [{ cloud_agent_session_id: 's1' }, { cloud_agent_session_id: 's2' }],
+      },
+      { rows: [] },
+      { rows: [{ cloud_agent_session_id: 's1', message_id: 'm1' }] },
+      {
+        rows: [
+          { cloud_agent_session_id: 's1', created_at: rawCreatedAt },
+          { cloud_agent_session_id: 's2', created_at: rawCreatedAt },
+        ],
+      },
+      {
+        rows: [
+          { cloud_agent_session_id: 's1', message_id: 'm1' },
+          { cloud_agent_session_id: 's1', message_id: 'm2' },
+        ],
+      },
+      { rows: [] },
+      { rows: [{ cloud_agent_session_id: 's1' }] },
+      { rows: [] },
+    ];
+    const fake = makeDb([], [], [], [], executeResults);
+    const store = createCloudAgentReportStore(fake.db as never);
+    await store.removeExpiredData(occurredAt, { batchSize: 2 });
+
+    expect(fake.executedQueries).toHaveLength(8);
+    const queries = fake.executedQueries.map(renderQuery);
+    expect(queries[0]?.sql).toMatch(/UPDATE "cloud_agent_sessions"/);
+    expect(queries[0]?.sql).toMatch(/LIMIT \$2/);
+    expect(queries[1]?.sql).toMatch(/UPDATE "cloud_agent_sessions"/);
+    expect(queries[2]?.sql).toMatch(/UPDATE "cloud_agent_session_runs"/);
+    expect(queries[2]?.sql).toMatch(/LIMIT \$2/);
+
+    expect(queries[3]?.sql).toMatch(/SELECT "cloud_agent_session_id", "created_at"::text/);
+    expect(queries[3]?.sql).not.toMatch(/created_at", "cloud_agent_session_id"\) >/);
+    expect(queries[3]?.params).toEqual([retentionCutoff(occurredAt), 2]);
+
+    expect(queries[4]?.sql).toMatch(/DELETE FROM "cloud_agent_session_runs"/);
+    expect(queries[4]?.sql).toMatch(/ORDER BY "cloud_agent_session_id" ASC, "message_id" ASC/);
+    expect(queries[4]?.sql).toMatch(/LIMIT \$3/);
+    expect(queries[4]?.sql).toMatch(/FOR UPDATE SKIP LOCKED/);
+    expect(queries[4]?.params).toEqual(['s1', 's2', 2]);
+    expect(queries[5]?.sql).toMatch(/DELETE FROM "cloud_agent_session_runs"/);
+
+    expect(queries[6]?.sql).toMatch(/"cloud_agent_sessions"/);
+    expect(queries[6]?.sql).toMatch(/DELETE FROM "cloud_agent_sessions"/);
+    expect(queries[6]?.sql).toMatch(/ORDER BY "cloud_agent_session_id" ASC/);
+    expect(queries[6]?.sql).toMatch(/LIMIT \$3/);
+    expect(queries[6]?.sql).toMatch(/FOR UPDATE SKIP LOCKED/);
+    expect(queries[6]?.params).toEqual(['s1', 's2', 2]);
+
+    expect(queries[7]?.sql).toMatch(
+      /\("created_at", "cloud_agent_session_id"\) > \(\$\d+::timestamptz, \$\d+\)/
+    );
+    expect(queries[7]?.params).toEqual([retentionCutoff(occurredAt), rawCreatedAt, 's2', 2]);
+
+    for (const mutation of queries.filter(query =>
+      /^(WITH batch AS|UPDATE|DELETE)/.test(query.sql.trim())
+    )) {
+      expect(mutation.sql).toMatch(/LIMIT \$\d+/);
+      expect(mutation.params.at(-1)).toBe(2);
+    }
     expect(fake.db.transaction).not.toHaveBeenCalled();
   });
 });

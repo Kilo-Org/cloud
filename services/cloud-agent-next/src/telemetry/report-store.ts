@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, lte, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { sessionIdSchema as kiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { WorkerDb } from '@kilocode/db/client';
@@ -14,6 +14,7 @@ import {
 import { SESSION_ID_RE } from '../shared/protocol.js';
 
 export const CLOUD_AGENT_REPORT_RETENTION_DAYS = 90;
+export const CLOUD_AGENT_RETENTION_BATCH_SIZE = 500;
 const CLOUD_AGENT_ERROR_RETENTION_DAYS = 30;
 
 const isoTimestampSchema = z.string().datetime({ offset: true });
@@ -309,6 +310,12 @@ function isTerminalStatus(status: StoredRunRow['status']): boolean {
   return status === 'completed' || status === 'failed' || status === 'interrupted';
 }
 
+function executeRows(result: unknown): Record<string, unknown>[] {
+  if (Array.isArray(result)) return result as Record<string, unknown>[];
+  const rows = (result as { rows?: unknown } | null)?.rows;
+  return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
+}
+
 function validDiagnostic(run: CloudAgentRunStateReport['run'], now: string) {
   if (run.status !== 'failed' || run.terminalAt === undefined) return undefined;
   const diagnostic = diagnosticSchema.safeParse(run.diagnostic);
@@ -542,28 +549,124 @@ export function createCloudAgentReportStore(db: WorkerDb) {
       });
     },
 
-    async removeExpiredData(now = new Date().toISOString()): Promise<void> {
-      await db
-        .update(cloud_agent_sessions)
-        .set({ error_message_redacted: null, error_expires_at: null })
-        .where(
-          and(
-            isNotNull(cloud_agent_sessions.error_expires_at),
-            lte(cloud_agent_sessions.error_expires_at, now)
+    async removeExpiredData(
+      now = new Date().toISOString(),
+      options?: { batchSize?: number }
+    ): Promise<void> {
+      const batchSize = options?.batchSize ?? CLOUD_AGENT_RETENTION_BATCH_SIZE;
+      if (!Number.isInteger(batchSize) || batchSize <= 0) {
+        throw new RangeError('batchSize must be a positive integer');
+      }
+
+      while (true) {
+        const result = await db.execute(sql`
+          WITH batch AS (
+            SELECT "cloud_agent_session_id"
+            FROM "cloud_agent_sessions"
+            WHERE "error_expires_at" IS NOT NULL
+              AND "error_expires_at" <= ${now}
+            ORDER BY "error_expires_at" ASC, "cloud_agent_session_id" ASC
+            LIMIT ${batchSize}
+            FOR UPDATE SKIP LOCKED
           )
-        );
-      await db
-        .update(cloud_agent_session_runs)
-        .set({ error_message_redacted: null, error_expires_at: null })
-        .where(
-          and(
-            isNotNull(cloud_agent_session_runs.error_expires_at),
-            lte(cloud_agent_session_runs.error_expires_at, now)
+          UPDATE "cloud_agent_sessions"
+          SET "error_message_redacted" = NULL, "error_expires_at" = NULL
+          WHERE "cloud_agent_session_id" IN (
+            SELECT "cloud_agent_session_id" FROM batch
           )
+          RETURNING "cloud_agent_session_id"
+        `);
+        if (executeRows(result).length < batchSize) break;
+      }
+
+      while (true) {
+        const result = await db.execute(sql`
+          WITH batch AS (
+            SELECT "cloud_agent_session_id", "message_id"
+            FROM "cloud_agent_session_runs"
+            WHERE "error_expires_at" IS NOT NULL
+              AND "error_expires_at" <= ${now}
+            ORDER BY "error_expires_at" ASC, "cloud_agent_session_id" ASC, "message_id" ASC
+            LIMIT ${batchSize}
+            FOR UPDATE SKIP LOCKED
+          )
+          UPDATE "cloud_agent_session_runs"
+          SET "error_message_redacted" = NULL, "error_expires_at" = NULL
+          WHERE ("cloud_agent_session_id", "message_id") IN (
+            SELECT "cloud_agent_session_id", "message_id" FROM batch
+          )
+          RETURNING "cloud_agent_session_id", "message_id"
+        `);
+        if (executeRows(result).length < batchSize) break;
+      }
+
+      const cutoff = retentionCutoff(now);
+      let cursor: { createdAt: string; cloudAgentSessionId: string } | null = null;
+      while (true) {
+        const cursorCondition =
+          cursor === null
+            ? sql``
+            : sql`AND ("created_at", "cloud_agent_session_id") > (${cursor.createdAt}::timestamptz, ${cursor.cloudAgentSessionId})`;
+        const result = await db.execute(sql`
+          SELECT "cloud_agent_session_id", "created_at"::text AS "created_at"
+          FROM "cloud_agent_sessions"
+          WHERE "created_at" <= ${cutoff}
+            ${cursorCondition}
+          ORDER BY "created_at" ASC, "cloud_agent_session_id" ASC
+          LIMIT ${batchSize}
+        `);
+        const rows = executeRows(result);
+        if (rows.length === 0) break;
+
+        const sessionIds = rows.map(row => String(row.cloud_agent_session_id));
+        const sessionIdList = sql.join(
+          sessionIds.map(cloudAgentSessionId => sql`${cloudAgentSessionId}`),
+          sql`, `
         );
-      await db
-        .delete(cloud_agent_sessions)
-        .where(lte(cloud_agent_sessions.created_at, retentionCutoff(now)));
+
+        while (true) {
+          const childResult = await db.execute(sql`
+            WITH batch AS (
+              SELECT "cloud_agent_session_id", "message_id"
+              FROM "cloud_agent_session_runs"
+              WHERE "cloud_agent_session_id" IN (${sessionIdList})
+              ORDER BY "cloud_agent_session_id" ASC, "message_id" ASC
+              LIMIT ${batchSize}
+              FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM "cloud_agent_session_runs"
+            WHERE ("cloud_agent_session_id", "message_id") IN (
+              SELECT "cloud_agent_session_id", "message_id" FROM batch
+            )
+            RETURNING "cloud_agent_session_id", "message_id"
+          `);
+          if (executeRows(childResult).length < batchSize) break;
+        }
+
+        await db.execute(sql`
+          WITH batch AS (
+            SELECT "cloud_agent_session_id"
+            FROM "cloud_agent_sessions"
+            WHERE "cloud_agent_session_id" IN (${sessionIdList})
+            ORDER BY "cloud_agent_session_id" ASC
+            LIMIT ${batchSize}
+            FOR UPDATE SKIP LOCKED
+          )
+          DELETE FROM "cloud_agent_sessions"
+          WHERE "cloud_agent_session_id" IN (
+            SELECT "cloud_agent_session_id" FROM batch
+          )
+          RETURNING "cloud_agent_session_id"
+        `);
+
+        const last = rows.at(-1);
+        if (!last) break;
+        cursor = {
+          createdAt: String(last.created_at),
+          cloudAgentSessionId: String(last.cloud_agent_session_id),
+        };
+        if (rows.length < batchSize) break;
+      }
     },
 
     async createSessionReport(rawInput: z.input<typeof createSessionReportSchema>): Promise<void> {

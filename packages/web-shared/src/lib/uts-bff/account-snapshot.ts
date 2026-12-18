@@ -26,8 +26,8 @@ import {
   isUtsBaseImportProvider,
   WebMirrorImportRequestSchema,
   type WebMirrorImportRequest,
-  aaguidOrNull,
   googleEmailIsAuthoritative,
+  rfc9562AaguidOrNull,
   type AccountImportContinuityRead,
   type AccountImportRequest,
 } from '@kilocode/uts-contracts';
@@ -1138,8 +1138,9 @@ function buildSnapshot(
       transports: credential.transports ?? [],
       backup_eligible: credential.device_type === 'multiDevice',
       backed_up: credential.backed_up,
-      // Web stores this metadata as text; keep only what enrollment would record.
-      aaguid: aaguidOrNull(credential.aaguid),
+      // Web stores this metadata as text. Only an RFC 9562 UUID travels until every UTS receiver
+      // takes any canonical AAGUID (`rfc9562AaguidOrNull`).
+      aaguid: rfc9562AaguidOrNull(credential.aaguid),
       name: credential.name ?? 'Passkey',
       user_handle: userHandle,
       created_at: new Date(credential.created_at).toISOString(),

@@ -1044,6 +1044,10 @@ const SCRIPT = `'use strict';
             'secret-crud-account-settings',
             'This account has no passkey. Add one in your Kilo account settings, then start this approval again.',
           ],
+          hardware_passkey_required: [
+            'secret-crud-account-settings',
+            'This approval needs a passkey that stays on one device, such as a security key. Add one in your Kilo account settings, then start this approval again.',
+          ],
           no_session: [
             'secret-crud-admin-recovery',
             'Your sign-in ended. Sign in to Kilo again, then start this approval again.',
@@ -1135,6 +1139,13 @@ const SCRIPT = `'use strict';
         if (error instanceof Error && error.message === 'no_passkey') {
           status(
             'This account has no passkey. Add a passkey in your Kilo account settings, then try again.'
+          );
+          return;
+        }
+        // Only a device-bound passkey may answer, and asking again with the same ones cannot.
+        if (error instanceof Error && error.message === 'hardware_passkey_required') {
+          status(
+            'This check needs a passkey that stays on one device, such as a security key. Add one in your Kilo account settings, then try again.'
           );
           return;
         }

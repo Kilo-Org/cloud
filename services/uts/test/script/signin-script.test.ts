@@ -1663,6 +1663,8 @@ describe('secret change confirmation recovery', () => {
   it.each([
     ['no_passkey', 'secret-crud-account-settings', 'start'],
     ['no_passkey', 'secret-crud-account-settings', 'finish'],
+    ['hardware_passkey_required', 'secret-crud-account-settings', 'start'],
+    ['hardware_passkey_required', 'secret-crud-account-settings', 'finish'],
     ['no_session', 'secret-crud-admin-recovery', 'start'],
     ['no_session', 'secret-crud-admin-recovery', 'finish'],
     ['wrong_account', 'secret-crud-admin-recovery', 'start'],
@@ -2206,6 +2208,38 @@ describe('consent step-up per organization', () => {
 });
 
 describe('passkey step-up page', () => {
+  it.each(['options', 'verify'])(
+    'says a device-bound passkey is required on %s, and keeps the button disabled',
+    async stage => {
+      const refusal = { status: 403, data: { error: 'hardware_passkey_required' } };
+      const page = await load(
+        passkeyStepUpPage(
+          'https://app.kilo.ai/admin/staff',
+          RP_ID,
+          'https://app.kilo.ai/signin',
+          '5f0a1f5e-6f5e-4f5e-8f5e-000000000001'
+        ),
+        {
+          capabilities: { relatedOrigins: true },
+          get: assertionCredential,
+          replies:
+            stage === 'options'
+              ? { '/signin/passkey/options': [refusal] }
+              : {
+                  '/signin/passkey/options': [OPTIONS_REPLY],
+                  '/signin/passkey/verify': [refusal],
+                },
+        }
+      );
+      await page.click('passkey-step-up-button');
+      expect(page.element('status').textContent).toBe(
+        'This check needs a passkey that stays on one device, such as a security key. Add one in your Kilo account settings, then try again.'
+      );
+      expect(page.element('passkey-step-up-button').disabled).toBe(true);
+      expect(page.element('passkey-step-up-failed').hidden).toBe(true);
+    }
+  );
+
   it('says an account without a passkey cannot verify, and keeps the button disabled', async () => {
     const page = await load(
       passkeyStepUpPage(

@@ -665,6 +665,18 @@ describe('passkey registration naming', () => {
     });
   });
 
+  it.each([
+    ['ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4', 'Google Password Manager'],
+    ['50726f74-6f6e-5061-7373-50726f746f6e', 'Proton Pass'],
+  ])(
+    'stores and names an AAGUID without RFC 9562 version or variant nibbles (%s)',
+    async (aaguid, name) => {
+      expect(
+        await registeredName('Passkey', Buffer.from(aaguid.replaceAll('-', ''), 'hex'))
+      ).toMatchObject({ name, aaguid });
+    }
+  );
+
   it('keeps a name the owner chose, even for a listed authenticator', async () => {
     expect(await registeredName('Work key', yubiKey)).toMatchObject({ name: 'Work key' });
   });

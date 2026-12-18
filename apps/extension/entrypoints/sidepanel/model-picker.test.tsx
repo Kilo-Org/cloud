@@ -631,7 +631,8 @@ describe('model picker virtualization', () => {
     expect(selectedRow?.getAttribute('aria-current')).toBe('true');
     expect(freshRow?.textContent).toContain('Next Model 3');
     expect(freshStar?.getAttribute('aria-pressed')).toBe('true');
-    expect(document.body.textContent).not.toContain('Model 239');
+    expect(document.querySelector('[data-model-id="org/model-1"]')).toBeNull();
+    expect(document.querySelector('[data-model-row="org/model-1"]')).toBeNull();
     expect(document.querySelectorAll('[data-index]')).toHaveLength(nodesBefore);
     expect(document.querySelectorAll('[data-model-row]').length).toBeLessThan(60);
     expect(document.querySelectorAll('[data-model-row]').length).toBeGreaterThan(0);

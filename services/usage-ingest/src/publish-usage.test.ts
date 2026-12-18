@@ -13,7 +13,7 @@ describe('production ingress timing', () => {
   ])('reports every send with full boundaries: $duration $fail', async ({ duration, fail }) => {
     vi.spyOn(performance, 'now')
       .mockReturnValueOnce(10)
-      .mockReturnValueOnce(10 + duration);
+      .mockReturnValue(10 + duration);
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const send = fail

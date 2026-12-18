@@ -240,9 +240,9 @@ function isConnectionRefused(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth += 1) {
     if (typeof current !== 'object' || current === null) return false;
-    const code = (current as { code?: unknown }).code;
-    if (typeof code === 'string' && CONNECTION_REFUSED_CODES.has(code)) return true;
-    current = (current as { cause?: unknown }).cause;
+    const record = current as { code?: unknown; cause?: unknown };
+    if (typeof record.code === 'string' && CONNECTION_REFUSED_CODES.has(record.code)) return true;
+    current = record.cause;
   }
   return false;
 }

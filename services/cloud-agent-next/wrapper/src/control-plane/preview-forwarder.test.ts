@@ -15,7 +15,8 @@ function refusal(code: string): Error {
 }
 
 function hostnameOf(input: Parameters<typeof fetch>[0]): string {
-  return new URL(String(input)).hostname.replace(/^\[(.*)\]$/, '$1');
+  const url = input instanceof Request ? input.url : input;
+  return new URL(url).hostname.replace(/^\[(.*)\]$/, '$1');
 }
 
 function request(port = PORT): PreviewHttpRequest {

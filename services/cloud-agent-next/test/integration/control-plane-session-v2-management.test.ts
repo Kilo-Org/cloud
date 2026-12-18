@@ -1363,6 +1363,25 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     await expect(stub.getSession()).resolves.toEqual({ type: 'session-not-found' });
   });
 
+  it('answers not_connected on a registered session that stores no metadata', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const stub = await registerSession({
+      sessionId,
+      sandboxId,
+      kiloSessionId: kiloSessionId(),
+    });
+    await runInDurableObject(stub, (_instance, state) => state.storage.delete('session_metadata'));
+    await evictAllDurableObjects();
+
+    await expect(
+      stub.answer({
+        sessionId,
+        reply: { action: 'answer', questionId: 'q_1', answers: [['yes']] },
+      })
+    ).resolves.toBe('not_connected');
+  });
+
   it('settles open messages as interrupted and reports them before deleting', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);

@@ -657,7 +657,7 @@ describe('extension account session commitment', () => {
       return scopedTokenResponse(scopes, newerGrant);
     });
     store.readSession
-      .mockImplementationOnce(() => Promise.resolve(oldRecord))
+      .mockResolvedValueOnce(oldRecord)
       .mockRejectedValueOnce(new Error('indexedDB unavailable'))
       .mockImplementationOnce(() => {
         sessions.set('development', newer);

@@ -51,10 +51,26 @@ interface CachedToken extends AccessToken {
   readonly grantId: string;
   readonly subject: string;
 }
+
+interface BatchWaiter {
+  isPending(): boolean;
+  reject(error: unknown): void;
+  resolve(token: string): void;
+  readonly scope: ExtensionUtsScope;
+}
+
+interface ScopeMint {
+  readonly epoch: string;
+  readonly epochKey: string;
+  readonly key: string;
+  readonly scope: ExtensionUtsScope;
+  readonly waiters: Set<BatchWaiter>;
+}
 const accessTokens = new Map<string, CachedToken>();
 const cacheEpochs = new Map<string, number>();
 const grantCacheEpochs = new Map<string, number>();
 const activeGrantChecks = new Map<string, number>();
+const activeScopeMints = new Set<ScopeMint>();
 const cacheKey = (target: UtsTarget, scope: ExtensionUtsScope): string =>
   `${target.environment}\n${scope}`;
 const grantCacheEpochKey = (environment: UtsTarget['environment'], expected: UtsAccount): string =>
@@ -145,34 +161,6 @@ type StoredSessionRead =
     }
   | { ok: false };
 
-type ExpireStoredGrantResult =
-  | { kind: 'expired' }
-  | { kind: 'changed'; read: Extract<StoredSessionRead, { ok: true }> };
-
-async function expireStoredGrant(
-  target: UtsTarget,
-  expected: UtsAccount
-): Promise<ExpireStoredGrantResult> {
-  return await navigator.locks.request(utsSessionStore(target.environment), async () => {
-    const latest = await readStoredSession(target);
-    if (!latest.ok) {
-      clearGrantAccessTokens(target.environment, expected);
-      return { kind: 'expired' as const };
-    }
-    if (!isActiveAccount(latest.record, expected)) {
-      return { kind: 'changed' as const, read: latest };
-    }
-    latest.release?.();
-    clearAccessTokens(target.environment);
-    try {
-      await writeSession(target.environment);
-    } catch {
-      // The stored grant is already refused; its caller still gets the expiry answer.
-    }
-    return { kind: 'expired' as const };
-  });
-}
-
 /**
  * The stored session, or `unreadable` when the credential store itself rejects the read. A
  * rejected or malformed store is recoverable: the panel retries, or resets it. The cache epoch
@@ -207,6 +195,34 @@ function isActiveAccount(record: StoredUtsSession | undefined, expected: UtsAcco
     record.account.grantId === expected.grantId &&
     record.account.subject === expected.subject
   );
+}
+
+type ExpireStoredGrantResult =
+  | { kind: 'expired' }
+  | { kind: 'changed'; read: Extract<StoredSessionRead, { ok: true }> };
+
+function expireStoredGrant(
+  target: UtsTarget,
+  expected: UtsAccount
+): Promise<ExpireStoredGrantResult> {
+  return navigator.locks.request(utsSessionStore(target.environment), async () => {
+    const latest = await readStoredSession(target);
+    if (!latest.ok) {
+      clearGrantAccessTokens(target.environment, expected);
+      return { kind: 'expired' as const };
+    }
+    if (!isActiveAccount(latest.record, expected)) {
+      return { kind: 'changed' as const, read: latest };
+    }
+    latest.release?.();
+    clearAccessTokens(target.environment);
+    try {
+      await writeSession(target.environment);
+    } catch {
+      // The stored grant is already refused; its caller still gets the expiry answer.
+    }
+    return { kind: 'expired' as const };
+  });
 }
 
 /**
@@ -483,13 +499,6 @@ export async function signInUts(
   }
 }
 
-interface BatchWaiter {
-  isPending(): boolean;
-  reject(error: unknown): void;
-  resolve(token: string): void;
-  readonly scope: ExtensionUtsScope;
-}
-
 interface PendingBatch {
   claimed: boolean;
   readonly controller: AbortController;
@@ -499,17 +508,8 @@ interface PendingBatch {
   readonly waiters: Set<BatchWaiter>;
 }
 
-interface ScopeMint {
-  readonly epoch: string;
-  readonly epochKey: string;
-  readonly key: string;
-  readonly scope: ExtensionUtsScope;
-  readonly waiters: Set<BatchWaiter>;
-}
-
 const pendingBatches = new Map<string, PendingBatch>();
 const inFlightScopeMints = new Map<string, ScopeMint>();
-const activeScopeMints = new Set<ScopeMint>();
 const batchKey = (target: UtsTarget, account: UtsAccount): string =>
   `${target.environment}\n${target.issuer}\n${account.grantId}\n${account.subject}`;
 const scopeMintKey = (target: UtsTarget, account: UtsAccount, scope: ExtensionUtsScope): string =>

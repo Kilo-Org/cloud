@@ -211,9 +211,9 @@ describe('GitHubIdentityCard commit signing', () => {
     });
     const { container, cleanup } = await renderCard();
     try {
-      expect(container.textContent).toContain('Commit signing key (optional)');
+      expect(container.textContent).toContain('Commit signing key');
       expect(container.textContent).not.toContain('Generate signing key');
-      expect(container.textContent).not.toContain('Generate new key');
+      expect(container.textContent).not.toContain('Replace key');
       expect(container.textContent).not.toContain('Provide your own key');
       expect(container.textContent).toContain('Remove key');
       expect(container.textContent).toContain(
@@ -228,7 +228,7 @@ describe('GitHubIdentityCard commit signing', () => {
     setIdentity(IDENTITY);
     const { container, cleanup } = await renderCard();
     try {
-      expect(container.textContent).toContain('Commit signing key (optional)');
+      expect(container.textContent).toContain('Commit signing key');
       expect(container.textContent).toContain('Generate signing key');
       expect(container.textContent).not.toContain('Provide your own key');
       expect(container.textContent).not.toContain('Paste replacement key');
@@ -254,13 +254,13 @@ describe('GitHubIdentityCard commit signing', () => {
       expect(container.textContent).toContain('Signing Key');
       expect(
         container.querySelector('a[href="https://github.com/settings/ssh/new"]')?.textContent
-      ).toContain('Add this public key on GitHub');
-      expect(container.textContent).toContain('Generate new key');
+      ).toContain('add this public key to GitHub');
+      expect(container.textContent).toContain('Replace key');
       expect(container.textContent).not.toContain('Paste replacement key');
       expect(container.textContent).toContain('Kilo-managed key');
       expect(container.textContent).toContain('Remove key');
       expect(container.textContent).toContain(
-        'any process inside it can ask Kilo to sign a commit'
+        'Any process in a live sandbox can ask Kilo to sign commits as you'
       );
     } finally {
       await cleanup();
@@ -276,8 +276,8 @@ describe('GitHubIdentityCard commit signing', () => {
     const { container, cleanup } = await renderCard();
     try {
       expect(container.textContent).toContain('Uploaded key');
-      expect(container.textContent).toContain('previously uploaded private key');
-      expect(container.textContent).toContain('Generate new key');
+      expect(container.textContent).toContain('Kilo encrypts your uploaded key');
+      expect(container.textContent).toContain('Replace key');
       expect(container.textContent).toContain('Remove key');
     } finally {
       await cleanup();
@@ -292,7 +292,7 @@ describe('GitHubIdentityCard commit signing', () => {
     const { container, cleanup } = await renderCard();
     try {
       await act(async () => {
-        findButton(container, 'Generate new key').click();
+        findButton(container, 'Replace key').click();
         await Promise.resolve();
       });
       expect(mockConfirm).toHaveBeenCalledWith(
@@ -316,11 +316,11 @@ describe('GitHubIdentityCard commit signing', () => {
     });
     const { container, cleanup } = await renderCard();
     try {
-      expect(container.textContent).toContain('Commit signing key (optional)');
+      expect(container.textContent).toContain('Commit signing key');
       expect(container.textContent).toContain(
         'Reconnect GitHub to enable commit signing. Disconnect, then connect your identity again.'
       );
-      expect(container.textContent).not.toContain('Generate new key');
+      expect(container.textContent).not.toContain('Replace key');
       expect(container.textContent).toContain('Remove key');
     } finally {
       await cleanup();
@@ -337,9 +337,9 @@ describe('GitHubIdentityCard commit signing', () => {
     });
     const { container, cleanup } = await renderCard();
     try {
-      expect(container.textContent).toContain('Commit signing key (optional)');
+      expect(container.textContent).toContain('Commit signing key');
       expect(container.textContent).toContain('Remove key');
-      expect(container.textContent).not.toContain('Generate new key');
+      expect(container.textContent).not.toContain('Replace key');
       expect(container.textContent).toContain(
         'Connect your GitHub identity to generate or replace the signing key. You can still remove the stored key.'
       );

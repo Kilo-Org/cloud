@@ -262,6 +262,60 @@ describe('resolveAwsEc2EnvironmentBuildTarget', () => {
     expect(describeCalls).toBe(2);
   });
 
+  it('does not share in-flight stack reads between concurrent resolutions', async () => {
+    const gate = Promise.withResolvers<void>();
+    const firstStackStarted = Promise.withResolvers<void>();
+    let stsCalls = 0;
+    let describeCalls = 0;
+    let holdFirst = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const request = input instanceof Request ? input : new Request(input);
+        if (request.url.includes('sts.')) {
+          stsCalls++;
+          return new Response(
+            `<AssumeRoleResponse><Credentials><AccessKeyId>${stsCalls % 2 === 1 ? 'ASIAKILO0000000000' : 'ASIACUSTOMER000000'}</AccessKeyId><SecretAccessKey>synthetic</SecretAccessKey><SessionToken>SyntheticToken</SessionToken><Expiration>${new Date(Date.now() + 3_600_000).toISOString()}</Expiration></Credentials></AssumeRoleResponse>`
+          );
+        }
+        if (request.url.includes('cloudformation.')) {
+          describeCalls++;
+          if (holdFirst) {
+            holdFirst = false;
+            firstStackStarted.resolve();
+            await gate.promise;
+          }
+          return new Response(stackXml(AMI));
+        }
+        throw new Error(`Unexpected fetch: ${request.url}`);
+      })
+    );
+    const { env } = bundleEnv();
+    const otherContext = { waitUntil: vi.fn() };
+    const first = resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT);
+    await firstStackStarted.promise;
+    const second = resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, otherContext);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // Requests run in isolated I/O contexts, so the second resolution must perform its own
+      // stack read instead of awaiting the first request's in-flight DescribeStacks promise.
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('second resolution awaited the first request stack read')),
+          2_000
+        );
+      });
+      await expect(Promise.race([second, timeout])).resolves.toEqual(expectedTarget());
+    } finally {
+      clearTimeout(timer);
+      gate.resolve();
+    }
+    await expect(first).resolves.toEqual(expectedTarget());
+    // The settled role session is reused; only the in-flight stack read is not shared.
+    expect(stsCalls).toBe(2);
+    expect(describeCalls).toBe(2);
+  });
+
   it('refreshes the stack snapshot after its TTL while reusing the role session', async () => {
     let now = 1_700_000_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => now);

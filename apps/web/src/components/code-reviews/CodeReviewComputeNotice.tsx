@@ -3,6 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Server } from 'lucide-react';
 import {
+  sandboxAllocationSchema,
   getSandboxAllocation,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -11,7 +12,7 @@ import {
   formatSandboxCapacity,
   formatSandboxProviderName,
 } from '@/components/cloud-agent-next/sandbox-selection';
-import { formatHourlyRate } from '@/lib/cloud-agent/compute-price';
+import { computePolicyLabel, formatHourlyRate } from '@/lib/cloud-agent/compute-price';
 import { useTRPC } from '@/lib/trpc/utils';
 
 export type ReviewComputeNoticeKind =
@@ -64,9 +65,13 @@ export function CodeReviewComputeNotice({
     enabled: organizationId !== undefined && allocation !== null,
   });
   const kind = reviewComputeNoticeKind(allocation, offers.data);
+  const selected = sandboxAllocationSchema.safeParse(allocation);
   const defaultRate = useQuery({
-    ...trpc.computeBilling.codeReviewRate.queryOptions({ organizationId }),
-    enabled: kind?.kind === 'default',
+    ...trpc.computeBilling.codeReviewRate.queryOptions({
+      organizationId,
+      ...(kind?.kind === 'byoc' && selected.success ? { allocation: selected.data } : {}),
+    }),
+    enabled: kind !== undefined,
   });
 
   // A selected allocation is described only after its offer is known; showing
@@ -76,20 +81,35 @@ export function CodeReviewComputeNotice({
     return null;
   }
 
-  if (kind.kind === 'fallback') {
+  const label = defaultRate.data && computePolicyLabel(defaultRate.data);
+  const fallback =
+    kind.kind === 'fallback' ||
+    (kind.kind === 'byoc' && defaultRate.data?.placement === 'dedicated');
+  if (fallback && !defaultRate.isError) {
     return (
       <Alert>
         <Server aria-hidden="true" />
         <AlertTitle className="line-clamp-none">Selected compute is unavailable</AlertTitle>
         <AlertDescription>
-          <p>{kind.reason ?? 'The selected compute allocation is unavailable.'}</p>
+          <p>
+            {(kind.kind === 'fallback' && kind.reason) ||
+              'The selected compute allocation is unavailable.'}
+          </p>
           <p>Code reviews run on the Kilo default compute.</p>
+          {defaultRate.data && (
+            <p>
+              {label ??
+                (defaultRate.data.hourlyUsd != null
+                  ? formatHourlyRate(defaultRate.data.hourlyUsd)
+                  : 'Price unavailable')}
+            </p>
+          )}
         </AlertDescription>
       </Alert>
     );
   }
 
-  if (kind.kind === 'byoc') {
+  if (kind.kind === 'byoc' && !defaultRate.isError && defaultRate.data?.placement === 'byoc') {
     return (
       <Alert>
         <Server aria-hidden="true" />
@@ -120,6 +140,14 @@ export function CodeReviewComputeNotice({
       </Alert>
     );
   }
+  if (label)
+    return (
+      <Alert>
+        <Server aria-hidden="true" />
+        <AlertTitle>Code review compute</AlertTitle>
+        <AlertDescription>{label}</AlertDescription>
+      </Alert>
+    );
   if (!defaultRate.data?.enabled) return null;
 
   return (

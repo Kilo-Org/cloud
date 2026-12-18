@@ -119,13 +119,9 @@ const ending = (tally: Tally): readonly ModelEvent[] => {
 };
 
 /**
- * Collects the pieces of a tool call into one event, and passes everything else
- * through untouched.
- *
- * A call closes on the frame that says so, and on the frame that opens the next
- * one: one shape sends no closing frame at all, so opening a second call is
- * what ends the first. What is still open when the stream ends is closed by
- * `lastOf`.
+ * Collects each tool call's pieces into one event, and passes everything else
+ * through unchanged. A call closes on its closing frame, on the frame that
+ * opens the next one, or at the end of the stream.
  */
 const collect = (tally: Tally, part: WirePart): readonly ModelEvent[] => {
   if (
@@ -142,42 +138,38 @@ type CallStart = Extract<WirePart, { readonly kind: 'callStart' }>;
 const startSequential = (tally: Tally, part: CallStart): readonly ModelEvent[] => {
   const ended = ending(tally);
   const text = part.text ?? '';
-  tally.buffered = checkCallSize(
-    tally.buffered,
-    0,
-    part.id.length,
-    part.name.length,
-    text.length
-  );
+  const next = tally.buffered + part.id.length + part.name.length + text.length;
+  tally.buffered = checkCallSize(next, part.name.length, text.length);
   tally.open = { id: part.id, name: part.name, text };
   tally.called = true;
   return ended;
 };
 
 const appendSequential = (tally: Tally, held: OpenCall, text: string): readonly ModelEvent[] => {
-  tally.buffered = checkCallSize(
-    tally.buffered,
-    callChars(held),
-    held.id.length,
-    held.name.length,
-    held.text.length + text.length
-  );
+  const next = tally.buffered + text.length;
+  tally.buffered = checkCallSize(next, held.name.length, held.text.length + text.length);
   held.text += text;
   return nothing;
 };
 
 const collectSequential = (tally: Tally, part: WirePart): readonly ModelEvent[] => {
-  if (part.kind === 'callStart') {
-    return startSequential(tally, part);
+  switch (part.kind) {
+    case 'callStart': {
+      return startSequential(tally, part);
+    }
+    case 'callArguments': {
+      const held = tally.open;
+      return held === undefined ? nothing : appendSequential(tally, held, part.text);
+    }
+    case 'callEnd': {
+      return ending(tally);
+    }
+    case 'delta':
+    case 'reasoning':
+    case 'redacted': {
+      return [part];
+    }
   }
-  if (part.kind === 'callArguments') {
-    const held = tally.open;
-    return held === undefined ? nothing : appendSequential(tally, held, part.text);
-  }
-  if (part.kind === 'callEnd') {
-    return ending(tally);
-  }
-  return [part];
 };
 
 const collectParts = (tally: Tally, parts: readonly WirePart[]): readonly ModelEvent[] => {
@@ -205,10 +197,8 @@ const read = (wire: Wire, tally: Tally, event: unknown): readonly ModelEvent[] =
 };
 
 /**
- * One frame, as the stream sees it. Two operators where there were five, and
- * the Effect stays because a body that will not parse and a failure the
- * provider reported mid-answer are both the end of the call and have to fail
- * it. What was worth removing was the four `Ref`s, not this.
+ * One frame as the stream sees it. A body that will not parse and a failure
+ * the provider reports mid-answer both end the call.
  */
 const eventsOf = (
   wire: Wire,
@@ -247,13 +237,11 @@ const reasonOf = (stop: StopReason, called: boolean): StopReason =>
 const lastOf = (tally: Tally): Stream.Stream<ModelEvent> =>
   Stream.suspend(() => {
     const ended = [...ending(tally)];
-    if (tally.indexed !== undefined) {
-      for (const held of tally.indexed.values()) {
-        ended.push(...closed(held));
-        tally.buffered -= callChars(held);
-      }
-      tally.indexed.clear();
+    for (const held of tally.indexed?.values() ?? []) {
+      ended.push(...closed(held));
+      tally.buffered -= callChars(held);
     }
+    tally.indexed?.clear();
     const done: ModelEvent = {
       kind: 'done',
       usage: tally.usage,
@@ -306,5 +294,5 @@ const modelStream = (
     })
   );
 
-export { modelStream };
-export type { AbortHandle };
+export { collect, lastOf, modelStream };
+export type { AbortHandle, Tally };

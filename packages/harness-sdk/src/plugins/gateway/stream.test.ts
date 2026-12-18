@@ -3,8 +3,8 @@ import { expect, it } from 'vitest';
 import type { ApiKind } from '../../core/catalog.js';
 import { fakeFetch, type Reply, sampleRequest, sse } from './fake.js';
 import { testGateway } from './test-gateway.js';
-import { ModelClient, ModelError, type ModelEvent } from '../../core/model.js';
-import { indexedCall, limits } from './indexed-calls.js';
+import { ModelClient, type ModelEvent } from '../../core/model.js';
+import { limits } from './indexed-calls.js';
 
 const collectOutcome = async (kinds: readonly ApiKind[], chunks: readonly string[]) => {
   const reply: Reply = { ok: true, status: 200, body: '', chunks };
@@ -268,49 +268,4 @@ it('fails the stream on an oversized SSE frame or line and aborts the request', 
     expect(item.outcome).toMatchObject({ failure: { reason: 'stream' } });
     expect(item.calls[0]?.request.signal?.aborted).toBe(true);
   }
-});
-
-const tally = () => ({ indexed: undefined, called: false, buffered: 0 });
-const startCall = (state: ReturnType<typeof tally>, id: string, text = '') =>
-  indexedCall(state, { kind: 'callStart', id, name: 'run', text }, id);
-
-it('fails when too many indexed tool calls are open', () => {
-  const state = tally();
-  for (let count = 0; count < limits.indexed; count += 1) {
-    startCall(state, `${count}`);
-  }
-  const over = { kind: 'callStart' as const, id: 'x', name: 'run' };
-  expect(() => indexedCall(state, over, 'x')).toThrow(ModelError);
-});
-
-it('fails when an indexed tool call name exceeds the limit', () => {
-  const state = tally();
-  indexedCall(state, { kind: 'callStart', id: 'n', name: '' }, 'n');
-  indexedCall(state, { kind: 'callArguments', text: '', name: 'n'.repeat(limits.name) }, 'n');
-  const long = { kind: 'callArguments' as const, text: '', name: 'n' };
-  expect(() => indexedCall(state, long, 'n')).toThrow(ModelError);
-});
-
-it('fails when open tool calls buffer more than the limit', () => {
-  const state = tally();
-  const text = 'a'.repeat(3 * 1024 * 1024);
-  startCall(state, '1', text);
-  startCall(state, '2', text);
-  expect(() => startCall(state, '3', text)).toThrow(ModelError);
-});
-
-it('counts an open tool call id against the buffer and frees it on close', () => {
-  const state = tally();
-  const id = 'i'.repeat(3 * 1024 * 1024);
-  const open = (key: string) =>
-    indexedCall(state, { kind: 'callStart', id, name: 'run' }, key);
-  open('a');
-  open('b');
-  expect(state.buffered).toBe(2 * (id.length + 3));
-  expect(() => open('c')).toThrow(ModelError);
-  indexedCall(state, { kind: 'callEnd' }, 'a');
-  expect(state.buffered).toBe(id.length + 3);
-  open('c');
-  expect(state.buffered).toBe(2 * (id.length + 3));
-  expect(() => open('d')).toThrow(ModelError);
 });

@@ -14,8 +14,7 @@ interface IndexedCalls {
   buffered: number;
 }
 
-const callChars = (held: OpenCall): number =>
-  held.id.length + held.name.length + held.text.length;
+const callChars = (held: OpenCall): number => held.id.length + held.name.length + held.text.length;
 
 /** Generous bounds on what one stream may keep buffered for open tool calls. */
 const limits = {
@@ -28,13 +27,7 @@ const limits = {
 type CallPart = Extract<WirePart, { readonly kind: 'callStart' | 'callArguments' | 'callEnd' }>;
 const nothing: readonly ModelEvent[] = [];
 
-const checkCallSize = (
-  buffered: number,
-  previous: number,
-  id: number,
-  name: number,
-  text: number
-): number => {
+const checkCallSize = (next: number, name: number, text: number): number => {
   if (name > limits.name) {
     throw new ModelError({
       reason: 'stream',
@@ -47,7 +40,6 @@ const checkCallSize = (
       cause: `tool call arguments exceeded ${limits.args} characters`,
     });
   }
-  const next = buffered - previous + id + name + text;
   if (next > limits.open) {
     throw new ModelError({
       reason: 'stream',
@@ -62,30 +54,31 @@ const closed = (held: OpenCall | undefined): readonly ModelEvent[] =>
     ? nothing
     : [{ kind: 'toolCall', call: { id: held.id, name: held.name, arguments: held.text } }];
 
-const startIndexed = (
-  tally: IndexedCalls,
-  part: Extract<CallPart, { readonly kind: 'callStart' }>,
-  key: string
-): readonly ModelEvent[] => {
-  tally.indexed ??= new Map<string, OpenCall>();
-  const held = tally.indexed.get(key);
-  if (held === undefined && tally.indexed.size >= limits.indexed) {
+const openIndexed = (tally: IndexedCalls, key: string): Map<string, OpenCall> => {
+  const indexed = tally.indexed ?? new Map<string, OpenCall>();
+  tally.indexed = indexed;
+  if (indexed.get(key) === undefined && indexed.size >= limits.indexed) {
     throw new ModelError({
       reason: 'stream',
       cause: `open indexed tool calls exceeded ${limits.indexed}`,
     });
   }
+  return indexed;
+};
+
+const startIndexed = (
+  tally: IndexedCalls,
+  part: Extract<CallPart, { readonly kind: 'callStart' }>,
+  key: string
+): readonly ModelEvent[] => {
+  const indexed = openIndexed(tally, key);
+  const held = indexed.get(key);
   const text = part.text ?? '';
   const previous = held === undefined ? 0 : callChars(held);
-  tally.buffered = checkCallSize(
-    tally.buffered,
-    previous,
-    part.id.length,
-    part.name.length,
-    text.length
-  );
+  const next = tally.buffered - previous + part.id.length + part.name.length + text.length;
+  tally.buffered = checkCallSize(next, part.name.length, text.length);
   tally.called = true;
-  tally.indexed.set(key, { id: part.id, name: part.name, text });
+  indexed.set(key, { id: part.id, name: part.name, text });
   return closed(held);
 };
 
@@ -97,13 +90,7 @@ const endIndexed = (
   const held = tally.indexed?.get(key);
   if (held !== undefined && held.text.length === 0 && part.emptyArguments !== undefined) {
     const text = part.emptyArguments;
-    tally.buffered = checkCallSize(
-      tally.buffered,
-      callChars(held),
-      held.id.length,
-      held.name.length,
-      text.length
-    );
+    tally.buffered = checkCallSize(tally.buffered + text.length, held.name.length, text.length);
     held.text = text;
   }
   if (held !== undefined) {
@@ -119,10 +106,9 @@ const appendIndexed = (
   part: Extract<CallPart, { readonly kind: 'callArguments' }>
 ): readonly ModelEvent[] => {
   const name = part.name ?? '';
+  const next = tally.buffered + name.length + part.text.length;
   tally.buffered = checkCallSize(
-    tally.buffered,
-    callChars(held),
-    held.id.length,
+    next,
     held.name.length + name.length,
     held.text.length + part.text.length
   );

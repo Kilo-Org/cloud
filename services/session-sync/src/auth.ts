@@ -103,6 +103,7 @@ const GRANT_AUDIENCE = 'session-sync';
 const GRANT_TTL_SECONDS = 300;
 const MIN_GRANT_SECRET_BYTES = 32;
 const MAX_EXCHANGE_BODY_BYTES = 1024;
+const MAX_EXCHANGE_ORIGIN_PROOF_LENGTH = 128;
 /** Only issue-time checks tolerate skew; expiration remains a hard deadline. */
 export const AUTH_CLOCK_SKEW_SECONDS = 5;
 
@@ -539,6 +540,21 @@ export async function exchange(
   return response;
 }
 
+/**
+ * Keys the exchange IP limiter. External requests always use their client IP. Hosted Cloud Agent
+ * sandboxes reach this Worker through a service binding without `CF-Connecting-IP`, carrying a
+ * per-sandbox origin proof instead; each gets its own bucket while every bucket stays bounded.
+ */
+function exchangeRateLimitKey(request: Request): string {
+  const clientIP = request.headers.get('CF-Connecting-IP');
+  if (clientIP) return clientIP;
+  const originProof = request.headers.get(RUNTIME_PROXY_ORIGIN_HEADER);
+  if (originProof && originProof.length <= MAX_EXCHANGE_ORIGIN_PROOF_LENGTH) {
+    return `cloud-agent:${originProof}`;
+  }
+  return 'local';
+}
+
 async function exchangeRequest(
   request: Request,
   env: AuthEnv,
@@ -554,10 +570,7 @@ async function exchangeRequest(
     console.error('Session sync auth configuration error', { missing: 'ENVIRONMENT' });
     return failure(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   }
-  const ipDenied = await rateLimit(
-    env.EXCHANGE_IP_LIMITER,
-    request.headers.get('CF-Connecting-IP') ?? 'local'
-  );
+  const ipDenied = await rateLimit(env.EXCHANGE_IP_LIMITER, exchangeRateLimitKey(request));
   if (ipDenied) return ipDenied;
   const bearerEnv: UserBearerEnv = {
     environment,

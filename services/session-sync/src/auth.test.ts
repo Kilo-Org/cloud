@@ -63,12 +63,17 @@ function dataRequest(token?: string): Request {
   });
 }
 
-function exchangeRequest(token: string | undefined, body: unknown = { version: 1 }): Request {
+function exchangeRequest(
+  token: string | undefined,
+  body: unknown = { version: 1 },
+  headers: Record<string, string> = {}
+): Request {
   return new Request('https://session-sync.test/v1/auth/exchange', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }),
+      ...headers,
     },
     body: typeof body === 'string' ? body : JSON.stringify(body),
   });
@@ -189,6 +194,49 @@ describe('exchange', () => {
       status: 401,
       code: 'unauthenticated',
     });
+  });
+
+  it('rate-limits service-binding exchanges per origin proof without CF-Connecting-IP', async () => {
+    const limit = vi.fn(async () => ({ success: true }));
+    for (const proof of ['synthetic-proof-a', 'synthetic-proof-b']) {
+      await exchange(
+        exchangeRequest(undefined, { version: 1 }, { 'x-kilo-runtime-proxy-origin': proof }),
+        env({ EXCHANGE_IP_LIMITER: { limit } })
+      );
+    }
+    expect(limit.mock.calls).toEqual([
+      [{ key: 'cloud-agent:synthetic-proof-a' }],
+      [{ key: 'cloud-agent:synthetic-proof-b' }],
+    ]);
+  });
+
+  it('keys service-binding exchanges by CF-Connecting-IP when both headers are present', async () => {
+    const limit = vi.fn(async () => ({ success: true }));
+    await exchange(
+      exchangeRequest(
+        undefined,
+        { version: 1 },
+        {
+          'CF-Connecting-IP': '192.0.2.10',
+          'x-kilo-runtime-proxy-origin': 'synthetic-proof-a',
+        }
+      ),
+      env({ EXCHANGE_IP_LIMITER: { limit } })
+    );
+    expect(limit).toHaveBeenCalledExactlyOnceWith({ key: '192.0.2.10' });
+  });
+
+  it('falls back to the shared local key for an overlong origin proof', async () => {
+    const limit = vi.fn(async () => ({ success: true }));
+    await exchange(
+      exchangeRequest(
+        undefined,
+        { version: 1 },
+        { 'x-kilo-runtime-proxy-origin': 'p'.repeat(129) }
+      ),
+      env({ EXCHANGE_IP_LIMITER: { limit } })
+    );
+    expect(limit).toHaveBeenCalledExactlyOnceWith({ key: 'local' });
   });
 
   it.each<[string, unknown, number, string]>([

@@ -215,6 +215,28 @@ test.describe('organization model allow list', () => {
     });
   });
 
+  test('resuming automatic admission keeps previously blocked models off without a reload', async ({
+    page,
+  }) => {
+    await withOrganization(
+      page,
+      { disable_new_models: true, model_allow_list: [modelA] },
+      async id => {
+        await openProvidersAndModels(page, id);
+        await page.getByRole('tab', { name: 'Advanced policies' }).click();
+        const toggle = page.getByRole('switch', { name: 'Enable new models by default' });
+        await toggle.click();
+        await expect(toggle).toBeChecked();
+        await expect(page.getByText('Advanced policies saved')).toBeVisible();
+        expect((await readSettings(id)).model_deny_list).toEqual([modelB, modelC]);
+        await page.getByRole('tab', { name: 'Models', exact: true }).click();
+        await expect(modelCheckbox(page, modelA)).toBeChecked();
+        await expect(modelCheckbox(page, modelB)).not.toBeChecked();
+        await expect(page.getByRole('button', { name: 'Keep disabled' })).toHaveCount(0);
+      }
+    );
+  });
+
   test('a provider-only save sends no model fields and leaves the model lists alone', async ({
     page,
   }) => {

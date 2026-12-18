@@ -1020,47 +1020,106 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
         )
         .orderBy(asc(organizations.name), asc(organizations.id));
       const childIds = children.map(child => child.id);
-      const membershipOrganizationIds = [input.organizationId, ...childIds];
-      const [membershipRows, ssoPolicies, childDomainRows] = await Promise.all([
-        db
-          .select({
-            organizationId: organization_memberships.organization_id,
-            kiloUserId: kilocode_users.id,
-            name: kilocode_users.google_user_name,
-            email: kilocode_users.google_user_email,
-            isBot: kilocode_users.is_bot,
-            role: organization_memberships.role,
-            limitMicrodollars: organization_user_limits.microdollar_limit,
-          })
-          .from(organization_memberships)
-          .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-          .leftJoin(
-            organization_user_limits,
-            and(
-              eq(
-                organization_user_limits.organization_id,
-                organization_memberships.organization_id
-              ),
-              eq(organization_user_limits.kilo_user_id, organization_memberships.kilo_user_id),
-              eq(organization_user_limits.limit_type, 'daily')
-            )
-          )
-          .where(inArray(organization_memberships.organization_id, membershipOrganizationIds)),
-        resolveEffectiveOrganizationSsoPolicies(childIds),
-        childIds.length > 0
-          ? db
-              .select({
-                organizationId: organization_sso_domains.organization_id,
-                domain: organization_sso_domains.domain,
-              })
-              .from(organization_sso_domains)
-              .where(inArray(organization_sso_domains.organization_id, childIds))
-              .orderBy(organization_sso_domains.domain)
-          : Promise.resolve([] as { organizationId: string; domain: string }[]),
-      ]);
-      const rowsByOrganization = Map.groupBy(membershipRows, row => row.organizationId);
+      type ChildRoleCountRow = {
+        organizationId: string;
+        role: (typeof organization_memberships.$inferSelect)['role'];
+        count: number;
+      };
+      type ChildDailyLimitRow = {
+        organizationId: string;
+        kiloUserId: string;
+        name: string;
+        email: string;
+        role: (typeof organization_memberships.$inferSelect)['role'];
+        limitMicrodollars: number | null;
+      };
+      const [inheritedRows, childRoleCountRows, childDailyLimitRows, ssoPolicies, childDomainRows] =
+        await Promise.all([
+          db
+            .select({
+              kiloUserId: kilocode_users.id,
+              name: kilocode_users.google_user_name,
+              email: kilocode_users.google_user_email,
+              isBot: kilocode_users.is_bot,
+              role: organization_memberships.role,
+            })
+            .from(organization_memberships)
+            .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+            .where(
+              and(
+                eq(organization_memberships.organization_id, input.organizationId),
+                inArray(organization_memberships.role, ['owner', 'admin', 'billing_manager'])
+              )
+            ),
+          childIds.length > 0
+            ? db
+                .select({
+                  organizationId: organization_memberships.organization_id,
+                  role: organization_memberships.role,
+                  count: count(),
+                })
+                .from(organization_memberships)
+                .innerJoin(
+                  kilocode_users,
+                  eq(kilocode_users.id, organization_memberships.kilo_user_id)
+                )
+                .where(
+                  and(
+                    inArray(organization_memberships.organization_id, childIds),
+                    eq(kilocode_users.is_bot, false)
+                  )
+                )
+                .groupBy(organization_memberships.organization_id, organization_memberships.role)
+            : Promise.resolve([] as ChildRoleCountRow[]),
+          childIds.length > 0
+            ? db
+                .select({
+                  organizationId: organization_user_limits.organization_id,
+                  kiloUserId: kilocode_users.id,
+                  name: kilocode_users.google_user_name,
+                  email: kilocode_users.google_user_email,
+                  role: organization_memberships.role,
+                  limitMicrodollars: organization_user_limits.microdollar_limit,
+                })
+                .from(organization_user_limits)
+                .innerJoin(
+                  organization_memberships,
+                  and(
+                    eq(
+                      organization_memberships.organization_id,
+                      organization_user_limits.organization_id
+                    ),
+                    eq(organization_memberships.kilo_user_id, organization_user_limits.kilo_user_id)
+                  )
+                )
+                .innerJoin(
+                  kilocode_users,
+                  eq(kilocode_users.id, organization_user_limits.kilo_user_id)
+                )
+                .where(
+                  and(
+                    inArray(organization_user_limits.organization_id, childIds),
+                    eq(organization_user_limits.limit_type, 'daily'),
+                    eq(kilocode_users.is_bot, false)
+                  )
+                )
+            : Promise.resolve([] as ChildDailyLimitRow[]),
+          resolveEffectiveOrganizationSsoPolicies(childIds),
+          childIds.length > 0
+            ? db
+                .select({
+                  organizationId: organization_sso_domains.organization_id,
+                  domain: organization_sso_domains.domain,
+                })
+                .from(organization_sso_domains)
+                .where(inArray(organization_sso_domains.organization_id, childIds))
+                .orderBy(organization_sso_domains.domain)
+            : Promise.resolve([] as { organizationId: string; domain: string }[]),
+        ]);
+      const roleCountsByOrganization = Map.groupBy(childRoleCountRows, row => row.organizationId);
+      const dailyLimitsByOrganization = Map.groupBy(childDailyLimitRows, row => row.organizationId);
       const domainsByOrganization = Map.groupBy(childDomainRows, row => row.organizationId);
-      const inheritedUsers = (rowsByOrganization.get(input.organizationId) ?? [])
+      const inheritedUsers = inheritedRows
         .flatMap(row => {
           const parentRole = SubOrganizationManagingRoleSchema.safeParse(row.role);
           return parentRole.success
@@ -1082,9 +1141,10 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
 
       return {
         children: children.map(child => {
-          const rows = (rowsByOrganization.get(child.id) ?? []).filter(row => !row.isBot);
           const roleBreakdown = emptyRoleBreakdown();
-          for (const row of rows) roleBreakdown[row.role]++;
+          for (const row of roleCountsByOrganization.get(child.id) ?? []) {
+            roleBreakdown[row.role] += row.count;
+          }
           const effectiveSsoPolicy = ssoPolicies.get(child.id);
           if (!effectiveSsoPolicy) throw new Error(`SSO policy missing for ${child.id}`);
           return {
@@ -1101,7 +1161,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
               projectsUiEnabled: child.settings.projects_ui_enabled ?? null,
               dataCollection: child.settings.data_collection ?? null,
             },
-            dailyUserLimits: rows
+            dailyUserLimits: (dailyLimitsByOrganization.get(child.id) ?? [])
               .filter(
                 (row): row is typeof row & { limitMicrodollars: number } =>
                   row.limitMicrodollars !== null

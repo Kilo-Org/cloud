@@ -395,16 +395,24 @@ async function collectWorktree(
       return base;
     }
 
-    if ((await command(['rev-parse', '--show-prefix'])) !== '\n') throw new Error(CAPTURE_FAILED);
-    const baseRef = payload.baseRef ?? (await resolveDefaultBase());
-    await command(['check-ref-format', '--allow-onelevel', baseRef]);
-    const head = await resolveCommit('HEAD');
-    const base = await resolveCommit(baseRef);
-    const mergeBaseOutput = await command(['merge-base', head, base]);
-    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})\n$/.test(mergeBaseOutput)) {
-      throw new Error(CAPTURE_FAILED);
+    const [prefix, head, baseRef] = await Promise.all([
+      command(['rev-parse', '--show-prefix']),
+      resolveCommit('HEAD'),
+      payload.baseRef !== undefined ? Promise.resolve(payload.baseRef) : resolveDefaultBase(),
+    ]);
+    if (prefix !== '\n') throw new Error(CAPTURE_FAILED);
+    const [, base] = await Promise.all([
+      command(['check-ref-format', '--allow-onelevel', baseRef]),
+      resolveCommit(baseRef),
+    ]);
+    let mergeBase = head;
+    if (head !== base) {
+      const mergeBaseOutput = await command(['merge-base', head, base]);
+      if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})\n$/.test(mergeBaseOutput)) {
+        throw new Error(CAPTURE_FAILED);
+      }
+      mergeBase = mergeBaseOutput.slice(0, -1);
     }
-    const mergeBase = mergeBaseOutput.slice(0, -1);
     const modes = new Map<string, FileModes>();
     async function trackedChanges(
       scope: WorktreeChangesFile['scope'],
@@ -434,13 +442,28 @@ async function collectWorktree(
       }
       return files;
     }
-    const uncommitted = await trackedChanges('uncommitted', [head]);
-    const committed = await trackedChanges('against-base-branch', [mergeBase, head]);
-    const combined = includeFiles ? await trackedChanges(undefined, [mergeBase]) : [];
+    const [uncommitted, committed, combinedDiff, untrackedOutput] = await Promise.all([
+      trackedChanges('uncommitted', [head]),
+      head === mergeBase
+        ? Promise.resolve<WorktreeChangesFile[]>([])
+        : trackedChanges('against-base-branch', [mergeBase, head]),
+      includeFiles && head !== mergeBase
+        ? trackedChanges(undefined, [mergeBase])
+        : Promise.resolve<WorktreeChangesFile[]>([]),
+      command(['ls-files', '--others', '--exclude-standard', '-z']),
+    ]);
+    let combined: WorktreeChangesFile[] = combinedDiff;
+    if (includeFiles && head === mergeBase) {
+      combined = uncommitted.map(file => {
+        const mode = modes.get(worktreeFileIdentity(file));
+        if (mode) modes.set(file.path, { ...mode });
+        const combinedFile = { ...file };
+        delete combinedFile.scope;
+        return combinedFile;
+      });
+    }
     const tracked = [...uncommitted, ...committed];
-    const untrackedPaths = nulRecords(
-      await command(['ls-files', '--others', '--exclude-standard', '-z'])
-    ).map(parsePath);
+    const untrackedPaths = nulRecords(untrackedOutput).map(parsePath);
     if (new Set(untrackedPaths).size !== untrackedPaths.length) throw new Error(CAPTURE_FAILED);
     const trackedPaths = new Set(uncommitted.map(file => file.path));
     const untracked = untrackedPaths.filter(
@@ -563,17 +586,37 @@ async function collectWorktree(
         recoverySummary.files.push(file);
         recoverySummaryBytes += extra;
       }
-      const recoveryRecords = await collectSnapshotFiles({
-        root,
-        temporaryDirectory,
-        summary: recoverySummary,
-        modes,
-        capturedUntracked: new Map(capturedUntracked),
-        failedFiles,
-        runGit: snapshotGit,
-        remainingTime: remainingFileTime,
-        captureContent: false,
-      });
+      const displayByPath = new Map(
+        summary.files.map((file, index) => [file.path, { file, record: files[index] }])
+      );
+      const canReuseDisplayDiffs =
+        head === mergeBase &&
+        !summary.truncated &&
+        files.every(
+          record =>
+            !(
+              (record.diff.status === 'omitted' && record.diff.reason === 'budget_exhausted') ||
+              (record.content.status === 'unavailable' &&
+                record.content.reason === 'budget_exhausted')
+            )
+        ) &&
+        recoverySummary.files.every(file => {
+          const display = displayByPath.get(file.path);
+          return display?.file.status === file.status && display.record !== undefined;
+        });
+      const recoveryRecords = canReuseDisplayDiffs
+        ? recoverySummary.files.map(file => displayByPath.get(file.path)!.record)
+        : await collectSnapshotFiles({
+            root,
+            temporaryDirectory,
+            summary: recoverySummary,
+            modes,
+            capturedUntracked: new Map(capturedUntracked),
+            failedFiles,
+            runGit: snapshotGit,
+            remainingTime: remainingFileTime,
+            captureContent: false,
+          });
       const recoveryFiles: WorktreeRecovery['files'] = recoverySummary.files.map(file => ({
         path: file.path,
         status: file.status,
@@ -590,11 +633,14 @@ async function collectWorktree(
       }
       recovery = worktreeRecoverySchema.parse({ files: recoveryFiles });
     }
-    if (
-      (await resolveCommit('HEAD')) !== head ||
-      (await resolveCommit(baseRef)) !== base ||
-      (payload.baseRef === undefined && (await resolveDefaultBase()) !== baseRef)
-    ) {
+    const [verifiedHead, verifiedBase, verifiedDefaultBase] = await Promise.all([
+      resolveCommit('HEAD'),
+      resolveCommit(baseRef),
+      payload.baseRef === undefined
+        ? resolveDefaultBase().then(resolved => resolved === baseRef)
+        : Promise.resolve(true),
+    ]);
+    if (verifiedHead !== head || verifiedBase !== base || !verifiedDefaultBase) {
       throw new Error(CAPTURE_FAILED);
     }
     remainingTime();

@@ -64,8 +64,9 @@ export async function autoCommitRoots(input: {
   let nextIndex = 0;
   const worker = async (): Promise<void> => {
     while (nextIndex < input.roots.length) {
+      const root = input.roots.at(nextIndex);
       const index = nextIndex++;
-      const root = input.roots[index]!;
+      if (root === undefined) break;
       try {
         const result = await autoCommit({
           ...input.options,

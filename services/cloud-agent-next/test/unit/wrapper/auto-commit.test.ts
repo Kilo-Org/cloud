@@ -611,9 +611,7 @@ describe('runAutoCommit', () => {
       })
     );
     expect(
-      mockGit.mock.calls.filter(
-        ([args]) => args[0] === 'rev-parse' && args.at(-1) === '@{u}'
-      )
+      mockGit.mock.calls.filter(([args]) => args[0] === 'rev-parse' && args.at(-1) === '@{u}')
     ).toHaveLength(2);
   });
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   isKernelThread,
+  migrateWorkloadProcesses,
   PF_KTHREAD,
   processIdentity,
   scanProcessIdentities,
@@ -99,6 +100,54 @@ describe('process identity scan', () => {
         readFile: async () => '1 (node) malformed',
       })
     ).rejects.toThrow('Process identity unavailable');
+  });
+});
+
+describe('workload process migration', () => {
+  const entry = (pid: number) => ({ pid, ppid: 1, argv: ['tool'] });
+
+  it('confirms a batch of migrated pids with one cgroup.procs read', async () => {
+    const written: number[] = [];
+    let reads = 0;
+    const migrated = await migrateWorkloadProcesses({
+      pids: [11, 12, 13],
+      table: new Map([11, 12, 13].map(pid => [pid, entry(pid)])),
+      members: new Set(),
+      procRoot: '/proc',
+      write: pid => written.push(pid),
+      readMembers: async () => {
+        reads += 1;
+        return written;
+      },
+      identityMatches: async () => true,
+    });
+
+    expect(written).toEqual([11, 12, 13]);
+    expect(reads).toBe(1);
+    expect(migrated).toBe(3);
+  });
+
+  it('reads no membership when no pid was written', async () => {
+    let reads = 0;
+    let writes = 0;
+    const migrated = await migrateWorkloadProcesses({
+      pids: [11, 12],
+      table: new Map([11, 12].map(pid => [pid, entry(pid)])),
+      members: new Set(),
+      procRoot: '/proc',
+      write: () => {
+        writes += 1;
+      },
+      readMembers: async () => {
+        reads += 1;
+        return [];
+      },
+      identityMatches: async () => false,
+    });
+
+    expect(reads).toBe(0);
+    expect(writes).toBe(0);
+    expect(migrated).toBe(0);
   });
 });
 

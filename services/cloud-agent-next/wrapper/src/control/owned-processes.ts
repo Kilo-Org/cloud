@@ -22,7 +22,7 @@ import { lstat, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
-import { pidStillMatches, readProcessTable } from '../tool-cgroup.js';
+import { pidStillMatches, readProcessEntries } from '../tool-cgroup.js';
 import { nativeControlPlaneLogsEnabled } from '../../../src/shared/control-diagnostics.js';
 import { releaseGate, spawnGated } from './gated-spawn.js';
 
@@ -44,6 +44,7 @@ import {
   classifyWorkloadMembers,
   createWorkloadReporter,
   decideWorkloadStatsEmission,
+  ensureOomScoreAdj,
   KILO_OOM_SCORE_ADJ,
   readWorkloadStats,
   TOOL_OOM_SCORE_ADJ,
@@ -486,6 +487,8 @@ export type WorkloadMigrationOutcome =
   | 'write_failed'
   | 'membership_unconfirmed';
 
+export type WorkloadMigrationFailure = Exclude<WorkloadMigrationOutcome, 'migrated'>;
+
 export async function migrateWorkloadProcess(input: {
   pid: number;
   entry: WorkloadProcessEntry | undefined;
@@ -506,6 +509,94 @@ export async function migrateWorkloadProcess(input: {
   } catch {
     return 'membership_unconfirmed';
   }
+}
+
+export async function migrateWorkloadProcesses(input: {
+  pids: Iterable<number>;
+  table?: ReadonlyMap<number, WorkloadProcessEntry>;
+  entries?: ReadonlyMap<number, WorkloadProcessEntry>;
+  members: Iterable<number>;
+  procRoot: string;
+  write: (pid: number) => void;
+  readMembers: () => Promise<string | Iterable<number>>;
+  identityMatches?: (procRoot: string, entry: WorkloadProcessEntry) => Promise<boolean>;
+  oomScoreAdj?: string;
+  ensureOomScoreAdj?: (pid: number, value: string) => Promise<boolean>;
+  ensureOom?: (pid: number, value: string) => Promise<boolean>;
+  check?: () => void;
+  onProtectionFailure?: (pid: number) => void;
+  onMigrationFailure?: (pid: number, outcome: WorkloadMigrationFailure) => void;
+  onOutcome?: (pid: number, outcome: WorkloadMigrationOutcome) => void;
+}): Promise<number> {
+  const table = input.table ?? input.entries ?? new Map<number, WorkloadProcessEntry>();
+  const memberSet = new Set(input.members);
+  const matches = input.identityMatches ?? pidStillMatches;
+  const identityResults = new Map<number, Promise<boolean>>();
+  const matchesOnce = (pid: number, entry: WorkloadProcessEntry): Promise<boolean> => {
+    let result = identityResults.get(pid);
+    if (!result) {
+      result = matches(input.procRoot, entry).catch(() => false);
+      identityResults.set(pid, result);
+    }
+    return result;
+  };
+  const ensure = input.ensureOomScoreAdj ?? input.ensureOom;
+  const written: number[] = [];
+  const report = (pid: number, outcome: WorkloadMigrationOutcome): void => {
+    input.onOutcome?.(pid, outcome);
+    if (outcome === 'write_failed' || outcome === 'membership_unconfirmed') {
+      input.onMigrationFailure?.(pid, outcome);
+    }
+  };
+
+  for (const pid of input.pids) {
+    input.check?.();
+    const entry = table.get(pid);
+    if (!entry) continue;
+
+    if (input.oomScoreAdj !== undefined) {
+      let protectedOkay: boolean;
+      if (ensure) {
+        protectedOkay = await ensure(pid, input.oomScoreAdj).catch(() => false);
+      } else {
+        protectedOkay = await ensureOomScoreAdj(pid, input.oomScoreAdj, {
+          procRoot: input.procRoot,
+          verify: () => matchesOnce(pid, entry),
+        });
+      }
+      if (!protectedOkay) input.onProtectionFailure?.(pid);
+    }
+
+    if (memberSet.has(pid)) continue;
+    if (!(await matchesOnce(pid, entry))) continue;
+    try {
+      input.write(pid);
+    } catch {
+      report(pid, 'write_failed');
+      continue;
+    }
+    written.push(pid);
+  }
+
+  if (written.length === 0) return 0;
+  let confirmed: Set<number>;
+  try {
+    const current = await input.readMembers();
+    if (typeof current === 'string') confirmed = new Set(parsePids(current));
+    else confirmed = new Set(current);
+  } catch {
+    confirmed = new Set();
+  }
+  let migrated = 0;
+  for (const pid of written) {
+    if (confirmed.has(pid)) {
+      migrated += 1;
+      input.onOutcome?.(pid, 'migrated');
+    } else {
+      report(pid, 'membership_unconfirmed');
+    }
+  }
+  return migrated;
 }
 
 function removeDirectories(directory: string): void {
@@ -651,15 +742,16 @@ function readText(file: string, deadline: Deadline): Promise<string> {
 async function snapshotCgroup(group: Cgroup, deadline: Deadline) {
   await assertDirectory(group, deadline);
   const pids = new Set<number>();
-  const directories: { path: string; dev: number; ino: number }[] = [];
+  const directories: { path: string; dev: number; ino: number; pids: Set<number> }[] = [];
   const visit = async (directory: string): Promise<void> => {
     const before = await deadline.wait(() => lstat(directory));
     if (!before.isDirectory() || before.dev !== group.dev) {
       throw new Error('Owned process containment changed');
     }
-    for (const pid of parsePids(await readText(path.join(directory, 'cgroup.procs'), deadline))) {
-      pids.add(pid);
-    }
+    const members = new Set(
+      parsePids(await readText(path.join(directory, 'cgroup.procs'), deadline))
+    );
+    for (const pid of members) pids.add(pid);
     const entries = await deadline.wait(() => readdir(directory, { withFileTypes: true }));
     for (const entry of entries) {
       if (entry.isSymbolicLink()) throw new Error('Owned process containment changed');
@@ -669,11 +761,14 @@ async function snapshotCgroup(group: Cgroup, deadline: Deadline) {
     if (before.dev !== after.dev || before.ino !== after.ino) {
       throw new Error('Owned process containment changed');
     }
-    directories.push({ path: directory, dev: after.dev, ino: after.ino });
+    directories.push({ path: directory, dev: after.dev, ino: after.ino, pids: members });
   };
   await visit(`${group.reference}/.`);
   await assertDirectory(group, deadline);
-  return { pids: [...pids], directories };
+  const membership = new Map(
+    directories.map(directory => [path.normalize(directory.path), directory.pids])
+  );
+  return { pids: [...pids], directories, membership };
 }
 
 async function removeCgroupBeforeDeadline(group: Cgroup, deadline: Deadline): Promise<boolean> {
@@ -788,62 +883,50 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
       const root = [...children].find(live)?.process.pid;
       if (root === undefined) return;
       const scopeId = path.basename(group.directory);
-      const table = await readProcessTable('/proc');
+      const groupReference = group.reference;
       const snapshot = await snapshotCgroup(group, deadline);
+      const table = await readProcessEntries(
+        '/proc',
+        snapshot.pids.filter(pid => pid !== root)
+      );
       const { serverPids, toolPids } = classifyWorkloadMembers(snapshot.pids, table, root);
+      const membersFor = (name: string): Set<number> =>
+        snapshot.membership.get(path.normalize(path.join(groupReference, name))) ??
+        new Set<number>();
       const migrateInto = async (
         pids: number[],
         members: Set<number>,
         procs: number,
         reference: string,
         oomScoreAdj: string
-      ): Promise<number> => {
-        let moved = 0;
-        for (const pid of pids) {
-          deadline.check();
-          const entry = table.get(pid);
-          if (!entry || !(await pidStillMatches('/proc', entry))) continue;
-          // Children inherit Kilo's OOM immunity. Remove it even when cgroup migration
-          // fails, and retry for existing members after an earlier adjustment failure.
-          // Otherwise no tool can be killed to release the shared parent's memory.
-          if (!writeOomScoreAdj(pid, oomScoreAdj)) {
+      ): Promise<number> =>
+        migrateWorkloadProcesses({
+          pids,
+          table,
+          members,
+          procRoot: '/proc',
+          write: pid => writeSync(procs, String(pid), 0, 'utf8'),
+          readMembers: async () =>
+            parsePids(await readText(path.join(reference, 'cgroup.procs'), deadline)),
+          oomScoreAdj,
+          check: () => deadline.check(),
+          onProtectionFailure: () => {
             workloadReporter?.emit(scopeId, {
               phase: 'failed',
               workloadPhase: 'protection',
               workloadFailure: 'oom_score_write_failed',
             });
-          }
-          if (members.has(pid)) continue;
-          const outcome = await migrateWorkloadProcess({
-            pid,
-            entry,
-            procRoot: '/proc',
-            write: value => writeSync(procs, String(value), 0, 'utf8'),
-            confirmMembership: async () => {
-              const after = new Set(
-                parsePids(await readText(path.join(reference, 'cgroup.procs'), deadline))
-              );
-              return after.has(pid);
-            },
-          });
-          if (outcome === 'migrated') {
-            moved += 1;
-            continue;
-          }
-          workloadReporter?.emit(scopeId, {
-            phase: 'failed',
-            workloadPhase: 'migration',
-            workloadFailure: outcome,
-          });
-        }
-        return moved;
-      };
-      const serverMembers = new Set(
-        parsePids(await readText(path.join(managed.serverReference, 'cgroup.procs'), deadline))
-      );
-      const toolsMembers = new Set(
-        parsePids(await readText(path.join(managed.toolsReference, 'cgroup.procs'), deadline))
-      );
+          },
+          onMigrationFailure: (_pid, outcome) => {
+            workloadReporter?.emit(scopeId, {
+              phase: 'failed',
+              workloadPhase: 'migration',
+              workloadFailure: outcome,
+            });
+          },
+        });
+      const serverMembers = membersFor(WORKLOAD_SERVER_NAME);
+      const toolsMembers = membersFor(WORKLOAD_TOOLS_NAME);
       const migrated =
         (await migrateInto(
           serverPids,

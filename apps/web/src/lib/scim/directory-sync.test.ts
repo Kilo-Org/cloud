@@ -46,8 +46,13 @@ const state = {
   existingUser: undefined as MockUserRow | undefined,
   lockedUser: undefined as MockUserRow | undefined,
   providers: [] as MockProviderRow[],
+  otherExternalIdUser: null as string | null,
   externalProviderOwner: null as string | null,
-  ownerRow: { id: ORG_ID, externalOrgId: WORKOS_ORG_ID },
+  ownerRow: { id: ORG_ID, externalOrgId: WORKOS_ORG_ID } as {
+    id: string;
+    externalOrgId: string | null;
+  } | null,
+  txOwnerRow: undefined as { id: string; externalOrgId: string | null } | null | undefined,
   ssoDomains: [{ domain: DOMAIN }],
   dbUpdates: [] as { table: unknown; values: Record<string, unknown>; inTx: boolean }[],
   txUpdates: [] as { table: unknown; values: Record<string, unknown> }[],
@@ -57,8 +62,8 @@ const state = {
 
 type MockSelectChain = {
   from: jest.Mock<MockSelectChain, [unknown]>;
-  where: jest.Mock<MockSelectChain | Promise<MockProviderRow[]>, []>;
-  orderBy: jest.Mock<Promise<{ domain: string }[]>, []>;
+  where: jest.Mock<MockSelectChain, []>;
+  orderBy: jest.Mock<Promise<unknown[]>, []>;
   limit: jest.Mock<Promise<unknown[]>, []>;
   for: jest.Mock<Promise<MockUserRow[]>, []>;
 };
@@ -72,13 +77,11 @@ function makeSelectMock(inTx: boolean) {
         table = t;
         return chain;
       }),
-      where: jest.fn((): MockSelectChain | Promise<MockProviderRow[]> => {
+      where: jest.fn((): MockSelectChain => chain),
+      orderBy: jest.fn(() => {
         if (inTx && table === user_auth_provider && !selectsKiloUserId) {
           return Promise.resolve(state.providers);
         }
-        return chain;
-      }),
-      orderBy: jest.fn(() => {
         if (table === organization_sso_domains) {
           return Promise.resolve(state.ssoDomains);
         }
@@ -90,12 +93,18 @@ function makeSelectMock(inTx: boolean) {
             state.externalProviderOwner ? [{ kiloUserId: state.externalProviderOwner }] : []
           );
         }
+        if (inTx && table === kilocode_users) {
+          return Promise.resolve(
+            state.otherExternalIdUser ? [{ id: state.otherExternalIdUser }] : []
+          );
+        }
         if (table === kilocode_users) {
           return Promise.resolve(state.byExternalId);
         }
         if (table === organizations) {
-          state.events.push('select_owner');
-          return Promise.resolve([state.ownerRow]);
+          const row = inTx && state.txOwnerRow !== undefined ? state.txOwnerRow : state.ownerRow;
+          state.events.push(inTx ? 'select_owner_in_tx' : 'select_owner');
+          return Promise.resolve(row ? [row] : []);
         }
         return Promise.resolve([]);
       }),
@@ -118,7 +127,7 @@ function makeUpdateMock(inTx: boolean) {
         state.dbUpdates.push({ table, values, inTx });
         if (inTx) {
           state.txUpdates.push({ table, values });
-          return Promise.resolve();
+          return Promise.resolve({ rowCount: 1 });
         }
         return {
           returning: jest.fn(() => Promise.resolve(state.boundUpdateReturning)),
@@ -148,8 +157,10 @@ const mockWithWebAuthorityWriter = jest.fn();
 const mockResolveEffectiveOrganizationSsoPolicy = jest.fn();
 const mockResolveSsoAuthorityForDomain = jest.fn();
 const mockLockSsoDomainAuthorities = jest.fn();
-const mockAuthPassesDeletionFence = jest.fn();
+const mockDeletionFenceVerdict = jest.fn();
 const mockPrecomputeDeletionEmailHmac = jest.fn();
+const mockListVerifiedDomains = jest.fn();
+const mockLockAndFindConflictingPrimaryMailbox = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
@@ -167,7 +178,7 @@ jest.mock('@/lib/user', () => ({
 }));
 
 jest.mock('@/lib/user/deletion-queue/deletion-identity-fence', () => ({
-  authPassesDeletionFence: (...args: unknown[]) => mockAuthPassesDeletionFence(...args),
+  deletionFenceVerdict: (...args: unknown[]) => mockDeletionFenceVerdict(...args),
   precomputeDeletionEmailHmac: (...args: unknown[]) => mockPrecomputeDeletionEmailHmac(...args),
 }));
 
@@ -184,8 +195,17 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-outbox', () => ({
   advanceOrganizationAuthorityVersion: jest.fn(),
   enqueueUserAuthority: jest.fn(),
+  primaryEmailAuthorityEvent: (email: string, actor: string) => ({
+    kind: 'primary-email',
+    body: { email, actor },
+  }),
   withWebAuthorityWriter: (work: (tx: unknown) => Promise<unknown>) =>
     mockWithWebAuthorityWriter(work),
+}));
+
+jest.mock('@kilocode/web-shared/lib/mailbox-claim', () => ({
+  lockAndFindConflictingPrimaryMailbox: (...args: unknown[]) =>
+    mockLockAndFindConflictingPrimaryMailbox(...args),
 }));
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
@@ -201,7 +221,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/sso-domain-authority-lock', ()
 
 jest.mock('@/lib/scim/directory-verified-domains', () => ({
   dnsVerifiedDomains: jest.fn(() => []),
-  listVerifiedDomains: jest.fn(async () => []),
+  listVerifiedDomains: (...args: unknown[]) => mockListVerifiedDomains(...args),
   VerifiedDomainLookupError: class extends Error {},
   VerifiedDomainOwnerMissingError: class extends Error {},
 }));
@@ -243,8 +263,10 @@ beforeEach(() => {
   state.existingUser = undefined;
   state.lockedUser = undefined;
   state.providers = [];
+  state.otherExternalIdUser = null;
   state.externalProviderOwner = null;
   state.ownerRow = { id: ORG_ID, externalOrgId: WORKOS_ORG_ID };
+  state.txOwnerRow = undefined;
   state.ssoDomains = [{ domain: DOMAIN }];
   state.dbUpdates = [];
   state.txUpdates = [];
@@ -274,8 +296,14 @@ beforeEach(() => {
     sourceOrganizationId: ORG_ID,
     workosOrganizationId: WORKOS_ORG_ID,
   });
-  mockPrecomputeDeletionEmailHmac.mockResolvedValue('hmac-alice');
-  mockAuthPassesDeletionFence.mockResolvedValue(true);
+  mockPrecomputeDeletionEmailHmac.mockResolvedValue({
+    ok: true,
+    hmac: 'hmac-alice',
+    normalizedEmail: 'alice@anaconda.com',
+  });
+  mockDeletionFenceVerdict.mockResolvedValue('clear');
+  mockListVerifiedDomains.mockResolvedValue([]);
+  mockLockAndFindConflictingPrimaryMailbox.mockResolvedValue(null);
 });
 
 describe('upsertDirectoryUser', () => {
@@ -304,8 +332,9 @@ describe('upsertDirectoryUser', () => {
     expect(state.events).toEqual([
       'select_owner',
       'find_user_by_normalized_email',
-      'lock_sso_domain_authorities',
       'lock_user_for_update',
+      'lock_sso_domain_authorities',
+      'select_owner_in_tx',
     ]);
     expect(state.txUpdates).toEqual([
       {
@@ -442,8 +471,9 @@ describe('upsertDirectoryUser', () => {
     expect(state.events).toEqual([
       'select_owner',
       'find_user_by_normalized_email',
-      'lock_sso_domain_authorities',
       'lock_user_for_update',
+      'lock_sso_domain_authorities',
+      'select_owner_in_tx',
     ]);
     expect(mockSettleWorkosMethod).toHaveBeenCalledWith(
       mockTx,
@@ -667,7 +697,7 @@ describe('upsertDirectoryUser', () => {
     const fenced = makeUser();
     state.existingUser = fenced;
     state.lockedUser = fenced;
-    mockAuthPassesDeletionFence.mockResolvedValue(false);
+    mockDeletionFenceVerdict.mockResolvedValueOnce('active');
 
     await expect(
       upsertDirectoryUser('directory_user_1', {
@@ -676,7 +706,316 @@ describe('upsertDirectoryUser', () => {
         firstName: 'Alice',
         lastName: 'Smith',
       })
-    ).rejects.toMatchObject({ code: 'user_provisioning_failed' });
+    ).rejects.toMatchObject({
+      code: 'user_provisioning_failed',
+      message: 'Could not provision directory user: BLOCKED',
+    });
+
+    mockDeletionFenceVerdict.mockResolvedValueOnce('unavailable');
+    await expect(
+      upsertDirectoryUser('directory_user_1', {
+        directoryId: DIRECTORY_ID,
+        email: 'alice@anaconda.com',
+        firstName: 'Alice',
+        lastName: 'Smith',
+      })
+    ).rejects.toMatchObject({
+      code: 'user_provisioning_failed',
+      message: 'Could not provision directory user: SIGNUP-UNAVAILABLE',
+    });
+  });
+
+  test('revalidates directory mailbox proof under locks and fails closed on owner/domain drift', async () => {
+    const user = makeUser();
+    state.existingUser = user;
+    state.lockedUser = user;
+    state.providers = [makeWorkosProvider()];
+
+    // Case 1: owner organization external_org_id changed after pre-lock proof.
+    state.txOwnerRow = { id: ORG_ID, externalOrgId: 'org_changed' };
+    await expect(
+      upsertDirectoryUser('directory_user_1', {
+        directoryId: DIRECTORY_ID,
+        email: 'alice@anaconda.com',
+        firstName: 'Alice',
+        lastName: 'Smith',
+      })
+    ).rejects.toMatchObject({ code: 'domain_not_captured' });
+    expect(mockSettleWorkosMethod).not.toHaveBeenCalled();
+    expect(state.txUpdates).toEqual([]);
+
+    // Case 2: captured SSO domain was released before domain lock was acquired.
+    state.txOwnerRow = undefined;
+    mockResolveSsoAuthorityForDomain.mockResolvedValueOnce({
+      status: 'not_required',
+      domain: DOMAIN,
+    });
+    await expect(
+      upsertDirectoryUser('directory_user_1', {
+        directoryId: DIRECTORY_ID,
+        email: 'alice@anaconda.com',
+        firstName: 'Alice',
+        lastName: 'Smith',
+      })
+    ).rejects.toMatchObject({ code: 'domain_not_captured' });
+    expect(mockSettleWorkosMethod).not.toHaveBeenCalled();
+    expect(state.txUpdates).toEqual([]);
+
+    // Case 3: captured SSO domain was reassigned to another organization.
+    mockResolveSsoAuthorityForDomain.mockResolvedValueOnce({
+      status: 'required',
+      domain: DOMAIN,
+      sourceOrganizationId: '22222222-2222-4222-8222-222222222222',
+      workosOrganizationId: 'org_other',
+    });
+    await expect(
+      upsertDirectoryUser('directory_user_1', {
+        directoryId: DIRECTORY_ID,
+        email: 'alice@anaconda.com',
+        firstName: 'Alice',
+        lastName: 'Smith',
+      })
+    ).rejects.toMatchObject({ code: 'domain_not_captured' });
+    expect(mockSettleWorkosMethod).not.toHaveBeenCalled();
+    expect(state.txUpdates).toEqual([]);
+
+    // Case 4: directory disconnected before lock acquisition.
+    state.txOwnerRow = null;
+    await expect(
+      upsertDirectoryUser('directory_user_1', {
+        directoryId: DIRECTORY_ID,
+        email: 'alice@anaconda.com',
+        firstName: 'Alice',
+        lastName: 'Smith',
+      })
+    ).rejects.toMatchObject({ code: 'directory_not_found' });
+    expect(mockSettleWorkosMethod).not.toHaveBeenCalled();
+    expect(state.txUpdates).toEqual([]);
+  });
+
+  test('refreshes directory mailbox proof on EMAIL-ALREADY-USED retry instead of reusing stale proof', async () => {
+    const racedUser = makeUser({ id: 'user_raced' });
+    state.lockedUser = racedUser;
+    state.providers = [makeWorkosProvider()];
+    mockFindUserByNormalizedEmail.mockResolvedValueOnce(undefined).mockResolvedValueOnce(racedUser);
+    mockCreateOrUpdateUser.mockResolvedValue({
+      success: false,
+      error: 'EMAIL-ALREADY-USED',
+    });
+    // Domain was captured initially, then released before the EMAIL-ALREADY-USED retry.
+    mockResolveEffectiveOrganizationSsoPolicy
+      .mockResolvedValueOnce({
+        status: 'required',
+        domains: [DOMAIN],
+        sourceOrganizationId: ORG_ID,
+        workosOrganizationId: WORKOS_ORG_ID,
+      })
+      .mockResolvedValueOnce({
+        status: 'not_required',
+        domains: [],
+      });
+    mockListVerifiedDomains.mockResolvedValueOnce([]);
+
+    await expect(
+      upsertDirectoryUser('directory_user_1', {
+        directoryId: DIRECTORY_ID,
+        email: 'alice@anaconda.com',
+        firstName: 'Alice',
+        lastName: 'Smith',
+      })
+    ).rejects.toMatchObject({ code: 'domain_not_captured' });
+    expect(mockWithWebAuthorityWriter).not.toHaveBeenCalled();
+    expect(state.txUpdates).toEqual([]);
+  });
+
+  test('enforces external_id uniqueness before preserve, mixed-settlement, and full-takeover branches', async () => {
+    const user = makeUser();
+    state.existingUser = user;
+    state.lockedUser = user;
+
+    // Preserve branch blocked by another user row holding external_id.
+    state.providers = [makeWorkosProvider()];
+    state.otherExternalIdUser = 'user_other';
+    await expect(
+      upsertDirectoryUser('directory_user_1', {
+        directoryId: DIRECTORY_ID,
+        email: 'alice@anaconda.com',
+        firstName: 'Alice',
+        lastName: 'Smith',
+      })
+    ).rejects.toMatchObject({ code: 'account_bound_to_other_directory_user' });
+    expect(state.txUpdates).toEqual([]);
+
+    // Preserve branch blocked by another user holding (workos, externalId) provider row.
+    state.otherExternalIdUser = null;
+    state.externalProviderOwner = 'user_other';
+    await expect(
+      upsertDirectoryUser('directory_user_1', {
+        directoryId: DIRECTORY_ID,
+        email: 'alice@anaconda.com',
+        firstName: 'Alice',
+        lastName: 'Smith',
+      })
+    ).rejects.toMatchObject({ code: 'account_bound_to_other_directory_user' });
+    expect(state.txUpdates).toEqual([]);
+
+    // Mixed settlement branch blocked by another user row holding external_id.
+    state.providers = [
+      makeWorkosProvider(),
+      {
+        provider: 'github',
+        provider_account_id: 'gh_456',
+        email: 'alice@anaconda.com',
+        avatar_url: '',
+        display_name: null,
+        hosted_domain: '@@github@@',
+        uts_import_proof: null,
+      },
+    ];
+    state.otherExternalIdUser = 'user_other';
+    state.externalProviderOwner = null;
+    await expect(
+      upsertDirectoryUser('directory_user_1', {
+        directoryId: DIRECTORY_ID,
+        email: 'alice@anaconda.com',
+        firstName: 'Alice',
+        lastName: 'Smith',
+      })
+    ).rejects.toMatchObject({ code: 'account_bound_to_other_directory_user' });
+    expect(mockSettleWorkosMethod).not.toHaveBeenCalled();
+    expect(state.txUpdates).toEqual([]);
+
+    // Full takeover branch blocked by another user row holding external_id.
+    state.providers = [
+      {
+        provider: 'google',
+        provider_account_id: 'google_123',
+        email: 'alice@anaconda.com',
+        avatar_url: '',
+        display_name: null,
+        hosted_domain: null,
+        uts_import_proof: null,
+      },
+    ];
+    await expect(
+      upsertDirectoryUser('directory_user_1', {
+        directoryId: DIRECTORY_ID,
+        email: 'alice@anaconda.com',
+        firstName: 'Alice',
+        lastName: 'Smith',
+      })
+    ).rejects.toMatchObject({ code: 'account_bound_to_other_directory_user' });
+    expect(mockSettleWorkosMethod).not.toHaveBeenCalled();
+    expect(state.txUpdates).toEqual([]);
+  });
+
+  test('announces full takeover when replacedProviders is non-empty even if (workos, externalId) row already existed', async () => {
+    const user = makeUser({ hosted_domain: null });
+    state.existingUser = user;
+    state.lockedUser = user;
+    state.providers = [
+      makeWorkosProvider({
+        provider_account_id: 'directory_user_1',
+        hosted_domain: null,
+      }),
+      {
+        provider: 'google',
+        provider_account_id: 'google_123',
+        email: 'alice@anaconda.com',
+        avatar_url: '',
+        display_name: null,
+        hosted_domain: null,
+        uts_import_proof: null,
+      },
+    ];
+    const settled = {
+      user: { ...user, web_session_pepper: 'pepper-rotated' },
+      linkedAt: new Date().toISOString(),
+      replacedProviders: ['google'],
+      revokedDeviceSessionIds: [],
+    };
+    mockSettleWorkosMethod.mockResolvedValue(settled);
+
+    const result = await upsertDirectoryUser('directory_user_1', {
+      directoryId: DIRECTORY_ID,
+      email: 'alice@anaconda.com',
+      firstName: 'Alice',
+      lastName: 'Smith',
+    });
+
+    expect(result).toEqual({ id: 'user_1', created: false });
+    expect(mockAnnounceWorkosSettlement).toHaveBeenCalledTimes(1);
+    expect(mockAnnounceWorkosSettlement).toHaveBeenCalledWith(
+      {
+        google_user_email: 'alice@anaconda.com',
+        display_name: null,
+      },
+      settled
+    );
+  });
+
+  test('clears stale hosted_domain on kilocode_users and user_auth_provider when directory moves email to a different domain', async () => {
+    state.byExternalId = [
+      {
+        id: 'user_1',
+        email: 'alice@old.anaconda.com',
+        name: 'Alice Smith',
+        displayNameEditedAt: null,
+      },
+    ];
+
+    const result = await upsertDirectoryUser('directory_user_1', {
+      directoryId: DIRECTORY_ID,
+      email: 'alice@anaconda.com',
+      firstName: 'Alice',
+      lastName: 'Smith',
+    });
+
+    expect(result).toEqual({ id: 'user_1', created: false });
+    expect(state.txUpdates).toHaveLength(2);
+    expect(state.txUpdates[0]).toMatchObject({
+      table: kilocode_users,
+      values: {
+        google_user_email: 'alice@anaconda.com',
+        normalized_email: 'alice@anaconda.com',
+        hosted_domain: null,
+      },
+    });
+    expect(state.txUpdates[1]).toEqual({
+      table: user_auth_provider,
+      values: {
+        email: 'alice@anaconda.com',
+        hosted_domain: null,
+      },
+    });
+  });
+
+  test('preserves hosted_domain when directory moves email within the same domain', async () => {
+    state.byExternalId = [
+      {
+        id: 'user_1',
+        email: 'old@anaconda.com',
+        name: 'Alice Smith',
+        displayNameEditedAt: null,
+      },
+    ];
+
+    const result = await upsertDirectoryUser('directory_user_1', {
+      directoryId: DIRECTORY_ID,
+      email: 'new@anaconda.com',
+      firstName: 'Alice',
+      lastName: 'Smith',
+    });
+
+    expect(result).toEqual({ id: 'user_1', created: false });
+    expect(state.txUpdates).toHaveLength(2);
+    expect('hosted_domain' in state.txUpdates[0].values).toBe(false);
+    expect(state.txUpdates[1]).toEqual({
+      table: user_auth_provider,
+      values: {
+        email: 'new@anaconda.com',
+      },
+    });
   });
 
   test('preserves requiresWebAuthorityHold gate before writing and rechecks it inside the FOR UPDATE transaction', async () => {

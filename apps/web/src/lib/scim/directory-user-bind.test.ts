@@ -399,6 +399,91 @@ describe('classifyExistingDirectoryUserBind', () => {
 
     expect(plan).toEqual({ kind: 'settle_takeover' });
   });
+
+  test('deterministically prefers a matched WorkOS row carrying a validated uts_import_proof regardless of order', () => {
+    const proof = {
+      ...workosImportProof(WORKOS_ORG_ID),
+      providerAccountId: 'prof_z_with_proof',
+      subject: 'prof_z_with_proof',
+    };
+    const proofLess = workosProvider({
+      provider_account_id: 'prof_a_legacy',
+      uts_import_proof: null,
+    });
+    const withProof = workosProvider({
+      provider_account_id: 'prof_z_with_proof',
+      uts_import_proof: proof,
+    });
+    const github: ExistingDirectoryUserProvider = {
+      provider: 'github',
+      provider_account_id: 'gh_456',
+      email: 'alice@anaconda.com',
+      avatar_url: '',
+      display_name: null,
+      hosted_domain: '@@github@@',
+      uts_import_proof: null,
+    };
+
+    for (const ordered of [
+      [proofLess, withProof],
+      [withProof, proofLess],
+    ]) {
+      expect(
+        classifyExistingDirectoryUserBind({
+          user: { google_user_email: 'alice@anaconda.com', hosted_domain: DOMAIN },
+          providers: ordered,
+          incomingEmail: 'alice@anaconda.com',
+          directoryEmailDomain: DOMAIN,
+          directoryOwnerOrganizationId: ORG_ID,
+          directoryExternalOrgId: WORKOS_ORG_ID,
+          domainSsoAuthority: requiredAuthority,
+        })
+      ).toEqual({
+        kind: 'preserve_interactive_workos',
+        preserved: { provider: withProof, hostedDomain: DOMAIN, utsImportProof: proof },
+      });
+
+      expect(
+        classifyExistingDirectoryUserBind({
+          user: { google_user_email: 'alice@anaconda.com', hosted_domain: DOMAIN },
+          providers: [...ordered, github],
+          incomingEmail: 'alice@anaconda.com',
+          directoryEmailDomain: DOMAIN,
+          directoryOwnerOrganizationId: ORG_ID,
+          directoryExternalOrgId: WORKOS_ORG_ID,
+          domainSsoAuthority: requiredAuthority,
+        })
+      ).toEqual({
+        kind: 'settle_takeover',
+        preserved: { provider: withProof, hostedDomain: DOMAIN, utsImportProof: proof },
+      });
+    }
+  });
+
+  test('breaks ties deterministically by provider_account_id when multiple matched WorkOS rows have equal proof status', () => {
+    const first = workosProvider({ provider_account_id: 'prof_a', uts_import_proof: null });
+    const second = workosProvider({ provider_account_id: 'prof_b', uts_import_proof: null });
+
+    for (const ordered of [
+      [second, first],
+      [first, second],
+    ]) {
+      expect(
+        classifyExistingDirectoryUserBind({
+          user: { google_user_email: 'alice@anaconda.com', hosted_domain: DOMAIN },
+          providers: ordered,
+          incomingEmail: 'alice@anaconda.com',
+          directoryEmailDomain: DOMAIN,
+          directoryOwnerOrganizationId: ORG_ID,
+          directoryExternalOrgId: WORKOS_ORG_ID,
+          domainSsoAuthority: requiredAuthority,
+        })
+      ).toEqual({
+        kind: 'preserve_interactive_workos',
+        preserved: { provider: first, hostedDomain: DOMAIN },
+      });
+    }
+  });
 });
 
 describe('directoryBindDisplayNameBackfill', () => {

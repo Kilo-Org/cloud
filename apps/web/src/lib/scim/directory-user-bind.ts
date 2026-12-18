@@ -166,25 +166,32 @@ export function classifyExistingDirectoryUserBind(params: {
     return { provider: row, hostedDomain: primaryDomain };
   };
 
-  let firstPreserved: PreservedInteractiveWorkosMethod | null = null;
+  let preserved: PreservedInteractiveWorkosMethod | null = null;
   let allProvidersAreInteractiveWorkos = providers.length > 0;
 
   for (const row of providers) {
     const matched = matchInteractiveWorkos(row);
     if (matched) {
-      firstPreserved ??= matched;
+      if (
+        preserved === null ||
+        (preserved.utsImportProof === undefined && matched.utsImportProof !== undefined) ||
+        (Boolean(preserved.utsImportProof) === Boolean(matched.utsImportProof) &&
+          matched.provider.provider_account_id < preserved.provider.provider_account_id)
+      ) {
+        preserved = matched;
+      }
     } else {
       allProvidersAreInteractiveWorkos = false;
     }
   }
 
-  if (!firstPreserved) {
+  if (!preserved) {
     return { kind: 'settle_takeover' };
   }
 
   if (allProvidersAreInteractiveWorkos) {
-    return { kind: 'preserve_interactive_workos', preserved: firstPreserved };
+    return { kind: 'preserve_interactive_workos', preserved };
   }
 
-  return { kind: 'settle_takeover', preserved: firstPreserved };
+  return { kind: 'settle_takeover', preserved };
 }

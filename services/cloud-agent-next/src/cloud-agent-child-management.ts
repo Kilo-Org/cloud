@@ -15,7 +15,7 @@ import { getWorkspaceStub } from './control-plane/workspace/workspace-stub.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import { readSessionMetadata } from './sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
-import { requireCurrentSessionAccess } from './session-access.js';
+import { requireCurrentSessionAccess, resolveCurrentSessionsAccess } from './session-access.js';
 import type { Env, ValidatedSessionAccess } from './types.js';
 
 const MANAGEMENT_PROCEDURES = {
@@ -333,17 +333,19 @@ export async function assertCloudAgentManagementRequest(input: {
   return targetResult.value.sessionAccess;
 }
 
+type ListedChildSession = {
+  cloudAgentSessionId: string;
+  initialMessageId?: string;
+  worktreeId?: CloudAgentWorktreeId;
+};
+
 export async function listCloudAgentChildSessions(input: {
   env: Env;
   authority: CloudAgentAuthority;
   limit: number;
   cursor?: string;
 }): Promise<{
-  sessions: Array<{
-    cloudAgentSessionId: string;
-    initialMessageId?: string;
-    worktreeId?: CloudAgentWorktreeId;
-  }>;
+  sessions: ListedChildSession[];
   nextCursor?: string;
 }> {
   const page = await getWorkspaceStub(
@@ -354,20 +356,44 @@ export async function listCloudAgentChildSessions(input: {
     limit: input.limit,
     ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
   });
-  const sessions: Array<{
-    cloudAgentSessionId: string;
-    initialMessageId?: string;
-    worktreeId?: CloudAgentWorktreeId;
-  }> = [];
-  for (const entry of page.sessions) {
-    let metadata: SessionMetadata;
-    try {
-      metadata = await assertCloudAgentChildTarget({
-        env: input.env,
-        authority: input.authority,
-        childSessionId: entry.cloudAgentSessionId,
-      });
-    } catch (error) {
+  const pageResult = (sessions: ListedChildSession[]) => ({
+    sessions,
+    ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+  });
+  const candidates = page.sessions.filter(
+    entry => entry.cloudAgentSessionId !== input.authority.parentSessionId
+  );
+  if (candidates.length === 0) return pageResult([]);
+
+  const uniqueSessionIds = [...new Set(candidates.map(entry => entry.cloudAgentSessionId))];
+  const metadataPromises = uniqueSessionIds.map(sessionId =>
+    (async () =>
+      readSessionMetadata(getSandboxSessionStub(input.env, input.authority.ownerId, sessionId)))()
+  );
+  const metadataResultsPromise = Promise.allSettled(metadataPromises);
+  const accessPromise = resolveCurrentSessionsAccess({
+    env: input.env,
+    kiloUserId: input.authority.ownerId,
+    cloudAgentSessionIds: uniqueSessionIds,
+    expectedOrganizationId: input.authority.organizationId,
+  });
+  const [accessResult] = await Promise.allSettled([accessPromise]);
+  if (accessResult.status === 'rejected') throw accessResult.reason;
+  const metadataResults = await metadataResultsPromise;
+  const accessible = accessResult.value;
+  const metadataBySessionId = new Map<string, PromiseSettledResult<SessionMetadata | null>>();
+  uniqueSessionIds.forEach((sessionId, index) => {
+    const result = metadataResults[index];
+    if (result !== undefined) metadataBySessionId.set(sessionId, result);
+  });
+
+  const sessions: ListedChildSession[] = [];
+  for (const entry of candidates) {
+    if (!accessible.has(entry.cloudAgentSessionId)) continue;
+    const metadataResult = metadataBySessionId.get(entry.cloudAgentSessionId);
+    if (metadataResult === undefined) continue;
+    if (metadataResult.status === 'rejected') {
+      const error: unknown = metadataResult.reason;
       if (
         error instanceof TRPCError &&
         (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND')
@@ -375,6 +401,16 @@ export async function listCloudAgentChildSessions(input: {
         continue;
       }
       throw error;
+    }
+    const metadata = metadataResult.value;
+    if (
+      metadata === null ||
+      metadata.identity.sessionId !== entry.cloudAgentSessionId ||
+      metadata.identity.userId !== input.authority.ownerId ||
+      (metadata.identity.orgId ?? null) !== input.authority.organizationId ||
+      metadata.parentCloudAgentSessionId !== input.authority.parentSessionId
+    ) {
+      continue;
     }
     sessions.push({
       cloudAgentSessionId: entry.cloudAgentSessionId,
@@ -386,8 +422,5 @@ export async function listCloudAgentChildSessions(input: {
         : { worktreeId: metadata.workspace.worktreeId }),
     });
   }
-  return {
-    sessions,
-    ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
-  };
+  return pageResult(sessions);
 }

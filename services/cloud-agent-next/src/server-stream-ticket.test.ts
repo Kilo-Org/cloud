@@ -7,7 +7,10 @@ import {
 } from '@kilocode/worker-uts-auth/testing';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import type { Env } from './types.js';
-import { StreamTicketNonceDO } from './persistence/StreamTicketNonceDO.js';
+import {
+  STREAM_TICKET_NONCE_ALARM_GRACE_MS,
+  StreamTicketNonceDO,
+} from './persistence/StreamTicketNonceDO.js';
 
 const {
   consumeCloudAgentReportBatchMock,
@@ -584,33 +587,81 @@ describe('server stream ticket nonce expiry pass-through', () => {
 });
 
 describe('StreamTicketNonceDO alarm lifecycle', () => {
-  it('sets an alarm at the ticket expiry on first consume', async () => {
+  it('sets an alarm past the ticket expiry on first consume', async () => {
     const { instance, alarms } = createNonceDO();
+    const expiresAt = Date.now() + 60_000;
 
-    const consumed = await instance.consume(1_700_000_000_000);
+    const consumed = await instance.consume(expiresAt);
 
     expect(consumed).toBe(true);
-    expect(alarms).toEqual([1_700_000_000_000]);
+    expect(STREAM_TICKET_NONCE_ALARM_GRACE_MS).toBeGreaterThan(0);
+    expect(alarms).toEqual([expiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS]);
+  });
+
+  it('rejects expired and non-finite expiries without writing or arming', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const { instance, map, alarms } = createNonceDO();
+
+      expect(await instance.consume(now)).toBe(false);
+      expect(await instance.consume(now - 1)).toBe(false);
+      expect(await instance.consume(Number.NaN)).toBe(false);
+      expect(await instance.consume(Number.POSITIVE_INFINITY)).toBe(false);
+      expect(map.has('used')).toBe(false);
+      expect(alarms).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not set a second alarm on replay', async () => {
     const { instance, alarms } = createNonceDO();
+    const expiresAt = Date.now() + 60_000;
 
-    await instance.consume(1_700_000_000_000);
-    const replay = await instance.consume(1_700_000_000_000);
+    await instance.consume(expiresAt);
+    const replay = await instance.consume(expiresAt);
 
     expect(replay).toBe(false);
     expect(alarms).toHaveLength(1);
   });
 
+  it('rejects replay during the grace window and after alarm erasure', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const expiresAt = now + 60_000;
+      const { instance, map, alarms } = createNonceDO();
+
+      expect(await instance.consume(expiresAt)).toBe(true);
+      expect(alarms).toEqual([expiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS]);
+
+      vi.setSystemTime(expiresAt + 1);
+      expect(await instance.consume(expiresAt)).toBe(false);
+      expect(map.has('used')).toBe(true);
+      expect(alarms).toHaveLength(1);
+
+      vi.setSystemTime(expiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS);
+      await instance.alarm();
+      expect(map.size).toBe(0);
+      expect(await instance.consume(expiresAt)).toBe(false);
+      expect(alarms).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('alarm() clears storage and the alarm instead of one key', async () => {
     const { instance, map, alarms, storage } = createNonceDO();
+    const expiresAt = Date.now() + 60_000;
 
-    await instance.consume(1_700_000_000_000);
+    await instance.consume(expiresAt);
     await storage.put('sentinel', true);
     expect(map.has('used')).toBe(true);
     expect(map.has('sentinel')).toBe(true);
-    expect(await storage.getAlarm()).toBe(1_700_000_000_000);
+    expect(await storage.getAlarm()).toBe(expiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS);
 
     await instance.alarm();
 
@@ -625,7 +676,7 @@ describe('StreamTicketNonceDO alarm lifecycle', () => {
       throw new Error('alarm unavailable');
     };
 
-    await expect(instance.consume(1_700_000_000_000)).rejects.toThrow('alarm unavailable');
+    await expect(instance.consume(Date.now() + 60_000)).rejects.toThrow('alarm unavailable');
 
     expect(map.has('used')).toBe(false);
   });

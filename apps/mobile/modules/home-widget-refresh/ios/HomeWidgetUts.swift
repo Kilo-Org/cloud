@@ -121,11 +121,33 @@ enum HomeWidgetUts {
     return ["crv": "P-256", "kty": "EC", "x": base64url(point[1..<33]), "y": base64url(point[33..<65])]
   }
 
-  static func tokenProof(_ target: Target) throws -> String {
+  /// RFC 9449 section 8: the latest `DPoP-Nonce` each issuer's token endpoint
+  /// answered with, so the next refresh proves with it without a refusal round trip.
+  private final class ServerNonces: @unchecked Sendable {
+    private let lock = NSLock()
+    private var nonces: [String: String] = [:]
+
+    subscript(issuer: String) -> String? {
+      get {
+        lock.lock()
+        defer { lock.unlock() }
+        return nonces[issuer]
+      }
+      set {
+        lock.lock()
+        defer { lock.unlock() }
+        nonces[issuer] = newValue
+      }
+    }
+  }
+
+  private static let serverNonces = ServerNonces()
+
+  static func tokenProof(_ target: Target, nonce: String? = nil) throws -> String {
     let key = try target.privateKey()
     let header = try JSONSerialization.data(withJSONObject: ["typ": "dpop+jwt", "alg": "ES256", "jwk": publicJwk(key)])
-    let claims = try JSONSerialization.data(withJSONObject: ["htm": "POST", "htu": target.issuer + "/token",
-        "iat": Int(now / 1000), "jti": UUID().uuidString.lowercased()])
+    let claims = try JSONSerialization.data(withJSONObject: HomeWidgetUtsPolicy.proofClaims(
+      htu: target.issuer + "/token", iat: Int(now / 1000), jti: UUID().uuidString.lowercased(), nonce: nonce))
     let message = base64url(header) + "." + base64url(claims)
     guard let der = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, Data(message.utf8) as CFData, nil) as Data? else {
       throw Failure.unavailable
@@ -172,6 +194,26 @@ enum HomeWidgetUts {
     return (response as? HTTPURLResponse)?.statusCode == 200
   }
 
+  private struct Reply {
+    let status: Int
+    let body: [String: Any]
+    let nonce: String?
+  }
+
+  /// One token request with a proof of its own. A `DPoP-Nonce` the response
+  /// names becomes the issuer's latest, whatever the status.
+  private static func send(_ request: URLRequest, target: Target, nonce: String?) async throws -> Reply {
+    var request = request
+    request.setValue(try tokenProof(target, nonce: nonce), forHTTPHeaderField: "DPoP")
+    let (bytes, response) = try await HomeWidgetRefreshStore.session.data(for: request)
+    let http = response as? HTTPURLResponse
+    let fresh = HomeWidgetUtsPolicy.dpopNonce(http?.value(forHTTPHeaderField: "DPoP-Nonce"))
+    if let fresh { serverNonces[target.issuer] = fresh }
+    guard bytes.count <= 32_768, let status = http?.statusCode,
+          let body = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw Failure.invalidResponse }
+    return Reply(status: status, body: body, nonce: fresh)
+  }
+
   static func renew(_ grant: [String: Any], config: [String: Any]) async throws -> [String: Any] {
     guard let id = grant["key"] as? String, let target = Target(key: id),
           let token = grant["refreshToken"] as? String,
@@ -179,16 +221,22 @@ enum HomeWidgetUts {
     // Local expiry means the app must exchange a replacement, not that the
     // session was refused. The caller keeps the cached snapshot for it.
     guard expiry > now else { throw Failure.expired }
-    guard var request = post(target, path: "/token", fields: [
+    guard let request = post(target, path: "/token", fields: [
       URLQueryItem(name: "grant_type", value: "refresh_token"),
       URLQueryItem(name: "refresh_token", value: token),
       URLQueryItem(name: "scope", value: scope),
       URLQueryItem(name: "resource", value: "urn:kilo:service:kilo-api"),
     ]) else { throw Failure.unavailable }
-    request.setValue(try tokenProof(target), forHTTPHeaderField: "DPoP")
-    let (bytes, response) = try await HomeWidgetRefreshStore.session.data(for: request)
-    guard bytes.count <= 32_768, let status = (response as? HTTPURLResponse)?.statusCode,
-          let body = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw Failure.invalidResponse }
+    var reply = try await send(request, target: target, nonce: serverNonces[target.issuer])
+    var retried = false
+    // A `use_dpop_nonce` refusal is answered once, with a fresh proof naming its nonce.
+    while let nonce = HomeWidgetUtsPolicy.nonceRetry(
+      status: reply.status, error: reply.body["error"] as? String, nonceHeader: reply.nonce, retried: retried
+    ) {
+      retried = true
+      reply = try await send(request, target: target, nonce: nonce)
+    }
+    let (status, body) = (reply.status, reply.body)
     if status == 400, let error = body["error"] as? String,
        ["invalid_grant", "invalid_scope"].contains(error) {
       // A local deadline already passed is ordinary expiry; otherwise the issuer revoked it.

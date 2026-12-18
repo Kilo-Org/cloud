@@ -78,6 +78,13 @@
       "when": 1797000000000,
       "tag": "0010_events_kilocode_removals_index",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797500000000,
+      "tag": "0011_events_kilo2_messages_index",
+      "breakpoints": true
     }
   ]
 }

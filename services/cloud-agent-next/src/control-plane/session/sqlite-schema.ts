@@ -37,6 +37,19 @@ export const events = sqliteTable(
       .where(
         sql`${table.stream_event_type} = 'kilocode' AND json_valid(${table.payload}) AND (json_extract(${table.payload}, '$.event') = 'message.removed' OR json_extract(${table.payload}, '$.event') = 'message.part.removed')`
       ),
+    index('idx_events_kilo2_messages')
+      .on(
+        table.session_id,
+        sql`json_extract(${table.payload}, '$.properties.sessionID')`,
+        sql`json_extract(${table.payload}, '$.properties.message.time.created')`,
+        sql`json_extract(${table.payload}, '$.properties.message.id')`,
+        table.id,
+        table.mutation_cursor,
+        sql`octet_length(${table.payload})`
+      )
+      .where(
+        sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= 'message/' AND ${table.entity_id} < 'message0' AND json_valid(${table.payload}) AND json_extract(${table.payload}, '$.event') = 'conversation.message.updated'`
+      ),
   ]
 );
 

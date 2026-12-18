@@ -201,7 +201,7 @@ export function ModelCombobox({
               variant="outline"
               size="sm"
               aria-label={triggerAriaLabel}
-              className={cn('h-9 border-red-400/50 text-red-400', className)}
+              className={cn('h-9 min-h-11 border-red-400/50 text-red-400 sm:min-h-9', className)}
               disabled
             >
               Error
@@ -233,7 +233,7 @@ export function ModelCombobox({
           variant="outline"
           size="sm"
           aria-label={triggerAriaLabel}
-          className={cn('text-muted-foreground h-9', className)}
+          className={cn('text-muted-foreground h-9 min-h-11 sm:min-h-9', className)}
           disabled
         >
           No models
@@ -271,7 +271,7 @@ export function ModelCombobox({
             aria-label={triggerAriaLabel}
             aria-expanded={open}
             disabled={disabled}
-            className={cn('h-9 justify-between gap-1.5', className)}
+            className={cn('h-9 min-h-11 justify-between gap-1.5 sm:min-h-9', className)}
             ref={triggerRef}
             onPointerEnter={onLoadModels}
             onFocus={onLoadModels}
@@ -343,7 +343,7 @@ export function ModelCombobox({
             aria-label={triggerAriaLabel}
             aria-expanded={open}
             disabled={disabled}
-            className={cn('w-full justify-between', className)}
+            className={cn('min-h-11 w-full justify-between sm:min-h-9', className)}
             ref={triggerRef}
           >
             <span className="flex min-w-0 items-center gap-1.5">
@@ -403,7 +403,7 @@ function FavoritesReadError({ message, onRetry }: { message: string; onRetry: ()
       <button
         type="button"
         onClick={() => onRetry()}
-        className="hover:text-foreground shrink-0 underline underline-offset-2"
+        className="hover:text-foreground focus-visible:ring-ring shrink-0 underline underline-offset-2 focus-visible:ring-2 focus-visible:outline-none"
       >
         Try Again
       </button>

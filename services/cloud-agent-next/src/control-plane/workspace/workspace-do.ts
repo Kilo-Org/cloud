@@ -71,7 +71,7 @@ const UNADOPTABLE_RECHECK_MS = 10 * 60_000;
 const CHILD_PREFIX = 'child:';
 const CHILD_WORKTREE_PREFIX = 'child_worktree:';
 const CHILD_WORKTREE_INDEX_READY_KEY = 'child_worktree_index_ready';
-const STACK_TARGET_PROBE_CONCURRENCY = 8;
+export const STACK_TARGET_PROBE_CONCURRENCY = 8;
 
 const childSessionIdSchema = workspaceSessionIdSchema;
 
@@ -874,9 +874,8 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       });
       entries[`${CHILD_PREFIX}${parsed.data.cloudAgentSessionId}`] = entry;
       if (entry.worktreeId !== undefined) {
-        entries[
-          `${CHILD_WORKTREE_PREFIX}${entry.worktreeId}:${parsed.data.cloudAgentSessionId}`
-        ] = entry;
+        entries[`${CHILD_WORKTREE_PREFIX}${entry.worktreeId}:${parsed.data.cloudAgentSessionId}`] =
+          entry;
       }
     }
     const keys = Object.keys(entries);

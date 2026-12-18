@@ -58,7 +58,7 @@ vi.mock('@kilocode/worker-utils/runtime-authorization', async importActual => ({
   },
 }));
 
-const { CloudAgentWorkspaceDO } = await import('./workspace-do.js');
+const { CloudAgentWorkspaceDO, STACK_TARGET_PROBE_CONCURRENCY } = await import('./workspace-do.js');
 
 const secret = 'workspace-authority-fixture-secret';
 const now = new Date('2026-10-13T19:00:00Z');
@@ -631,12 +631,11 @@ describe('workspace delegation and child registry', () => {
     const { workspace, storage, getMetadata } = fixture();
     const issued = await workspace.issueMcpGrant(binding);
     const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    await storage.delete('child_worktree_index_ready');
     getMetadata.mockImplementation(async id => (id === childSessionId ? childMetadata(id) : null));
     const list = vi.spyOn(storage, 'list');
 
-    await expect(
-      workspace.assertStackTarget(authority, childWorktreeId)
-    ).resolves.toBeUndefined();
+    await expect(workspace.assertStackTarget(authority, childWorktreeId)).resolves.toBeUndefined();
     expect(list).not.toHaveBeenCalled();
     expect(getMetadata).toHaveBeenCalledExactlyOnceWith(childSessionId);
   });
@@ -655,20 +654,18 @@ describe('workspace delegation and child registry', () => {
     });
     const list = vi.spyOn(storage, 'list');
 
-    await expect(
-      workspace.assertStackTarget(authority, childWorktreeId)
-    ).resolves.toBeUndefined();
+    await expect(workspace.assertStackTarget(authority, childWorktreeId)).resolves.toBeUndefined();
     const calls = list.mock.calls.map(([options]) => options.prefix);
-    expect(calls.some(prefix => prefix?.startsWith('child_worktree:'))).toBe(true);
-    expect(calls).not.toContain('child:');
+    expect(calls).toEqual([`child_worktree:${childWorktreeId}:`]);
   });
 
   it('probes fallback candidates concurrently in bounded batches', async () => {
     const { workspace, getMetadata } = fixture();
     const issued = await workspace.issueMcpGrant(binding);
     const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
-    const candidates = [1, 2, 3, 4].map(
-      index => `workspace_00000000-0000-4000-8000-00000000000${index}`
+    const candidates = Array.from(
+      { length: STACK_TARGET_PROBE_CONCURRENCY + 4 },
+      (_, index) => `workspace_00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`
     );
     for (const candidate of candidates) {
       await workspace.recordChild({
@@ -676,6 +673,7 @@ describe('workspace delegation and child registry', () => {
         worktreeId: childWorktreeId,
       });
     }
+    const matchingCandidate = candidates.at(-1);
     let inFlight = 0;
     let maxInFlight = 0;
     getMetadata.mockImplementation(id => {
@@ -684,14 +682,13 @@ describe('workspace delegation and child registry', () => {
       maxInFlight = Math.max(maxInFlight, inFlight);
       return Promise.resolve().then(() => {
         inFlight -= 1;
-        return candidates.includes(id) ? childMetadata(id) : null;
+        return id === matchingCandidate ? childMetadata(id) : null;
       });
     });
 
-    await expect(
-      workspace.assertStackTarget(authority, childWorktreeId)
-    ).resolves.toBeUndefined();
+    await expect(workspace.assertStackTarget(authority, childWorktreeId)).resolves.toBeUndefined();
     expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(STACK_TARGET_PROBE_CONCURRENCY);
   });
 
   it('backfills the worktree index once for legacy workspaces and marks it ready', async () => {
@@ -709,9 +706,7 @@ describe('workspace delegation and child registry', () => {
     });
     const list = vi.spyOn(storage, 'list');
 
-    await expect(
-      workspace.assertStackTarget(authority, childWorktreeId)
-    ).resolves.toBeUndefined();
+    await expect(workspace.assertStackTarget(authority, childWorktreeId)).resolves.toBeUndefined();
     expect(list.mock.calls.some(([options]) => options.prefix === 'child:')).toBe(true);
     expect(await storage.get('child_worktree_index_ready')).toBe(true);
     expect(

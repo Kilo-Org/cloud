@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import jwt from 'jsonwebtoken';
@@ -18,6 +19,8 @@ import type { PersistenceEnv } from './persistence/types.js';
 const MODEL_VALIDATION_TIMEOUT_MS = 5_000;
 const MODEL_VALIDATION_MAX_ATTEMPTS = 3;
 const MODEL_VALIDATION_RETRY_BASE_DELAY_MS = 100;
+const MODEL_VALIDATION_CACHE_TTL_MS = 60_000;
+const MODEL_VALIDATION_CACHE_MAX_ENTRIES = 500;
 const MODEL_UNAVAILABLE_MESSAGE = 'Selected model is not available for this cloud agent session';
 const MODEL_VALIDATION_UNAVAILABLE_MESSAGE = 'Model availability could not be verified';
 const KNOWN_PLATFORM_LABELS: ReadonlySet<string> = new Set(KNOWN_PLATFORMS);
@@ -69,6 +72,68 @@ type EndpointValidationResult =
   | { type: 'validated'; valid: boolean }
   | { type: 'http-error'; status: number }
   | { type: 'unavailable' };
+
+type CachedModelValidationResult = {
+  result: Extract<ModelValidationResult, { type: 'valid' }>;
+  expiresAt: number;
+};
+
+const modelValidationCache = new Map<string, CachedModelValidationResult>();
+
+export function clearModelValidationCache(): void {
+  modelValidationCache.clear();
+}
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function modelValidationCacheKey(
+  selectedUrl: string,
+  officialUrl: string,
+  modelId: string,
+  context: EffectiveCatalogContext
+): string {
+  const tokenDigest = sha256Hex(context.token ?? '');
+  return JSON.stringify([
+    selectedUrl,
+    officialUrl,
+    modelId,
+    context.organizationId ?? null,
+    context.feature,
+    Boolean(context.runtimeCredential),
+    tokenDigest,
+  ]);
+}
+
+function readModelValidationCache(key: string): CachedModelValidationResult['result'] | undefined {
+  const entry = modelValidationCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    modelValidationCache.delete(key);
+    return undefined;
+  }
+  // Refresh insertion order so the most recently used entry is evicted last.
+  modelValidationCache.delete(key);
+  modelValidationCache.set(key, entry);
+  return entry.result;
+}
+
+function writeModelValidationCache(
+  key: string,
+  result: CachedModelValidationResult['result']
+): void {
+  modelValidationCache.delete(key);
+  while (modelValidationCache.size >= MODEL_VALIDATION_CACHE_MAX_ENTRIES) {
+    const oldestKey = modelValidationCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    modelValidationCache.delete(oldestKey);
+  }
+  modelValidationCache.set(key, {
+    result,
+    expiresAt: Date.now() + MODEL_VALIDATION_CACHE_TTL_MS,
+  });
+}
 
 function effectiveCatalogContext(input: AssertKiloModelAvailableInput): EffectiveCatalogContext {
   return {
@@ -130,6 +195,11 @@ async function validateEndpoint(url: string, init: RequestInit): Promise<Endpoin
     }
 
     if (!response.ok) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // The body may be null or already closed.
+      }
       if (!isTransientValidationStatus(response.status)) {
         return { type: 'http-error', status: response.status };
       }
@@ -352,16 +422,28 @@ export async function assertKiloModelAvailable(
       ? buildKiloOverrideValidationUrl(input.env.KILO_OPENROUTER_BASE, context.organizationId)
       : officialValidationUrl(input.env, context.organizationId);
   await attestCatalogContext(input.env, context, selectedUrl, input.ctx);
-  const result = tokenSelectedBaseUrl
-    ? await validateFromOverrideSource(input.env, tokenSelectedBaseUrl, modelId, context, true)
-    : input.env.KILO_OPENROUTER_BASE
-      ? await validateFromOverrideSource(
-          input.env,
-          input.env.KILO_OPENROUTER_BASE,
-          modelId,
-          context
-        )
-      : await validateFromOfficialSource(input.env, modelId, context);
+  const cacheKey = modelValidationCacheKey(
+    selectedUrl,
+    officialValidationUrl(input.env, context.organizationId),
+    modelId,
+    context
+  );
+  let result: ModelValidationResult | undefined = readModelValidationCache(cacheKey);
+  if (!result) {
+    result = tokenSelectedBaseUrl
+      ? await validateFromOverrideSource(input.env, tokenSelectedBaseUrl, modelId, context, true)
+      : input.env.KILO_OPENROUTER_BASE
+        ? await validateFromOverrideSource(
+            input.env,
+            input.env.KILO_OPENROUTER_BASE,
+            modelId,
+            context
+          )
+        : await validateFromOfficialSource(input.env, modelId, context);
+    if (result.type === 'valid') {
+      writeModelValidationCache(cacheKey, result);
+    }
+  }
   const fields = {
     procedure: input.procedure,
     catalogSource: result.source,

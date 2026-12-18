@@ -870,6 +870,38 @@ describe('skills.sh container installation', () => {
     }
   });
 
+  it('owns the default pnpm cache under the session home', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-test-'));
+    const expectedCache = path.join(path.resolve(home), '.cache', 'kilo', 'runtime-skills-pnpm');
+    const seen: string[] = [];
+    const run = async (_command: string, args: string[], options?: ProcessOptions) => {
+      const env = options?.env;
+      if (env?.XDG_CACHE_HOME === undefined) throw new Error('Missing pnpm cache root');
+      seen.push(env.XDG_CACHE_HOME);
+      await fs.writeFile(path.join(env.XDG_CACHE_HOME, 'marker'), 'cached');
+      await installNamedFixture(options, args[5]);
+      return success;
+    };
+    try {
+      await materializeRuntimeProfile(
+        home,
+        { runtimeSkills: [{ name: 'first', source: 'acme/first' }] },
+        { run }
+      );
+      await writeRuntimeSkills(home, [{ name: 'second', source: 'acme/second' }], { run });
+      expect(seen).toEqual([expectedCache, expectedCache]);
+      expect(await fs.readFile(path.join(expectedCache, 'marker'), 'utf8')).toBe('cached');
+      expect(
+        await fs.readFile(path.join(home, '.kilocode/skills/first/SKILL.md'), 'utf8')
+      ).toBe('# first');
+      expect(
+        await fs.readFile(path.join(home, '.kilocode/skills/second/SKILL.md'), 'utf8')
+      ).toBe('# second');
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(process.env.RUN_SKILLS_SH_INSTALL_TEST !== '1')(
     'installs a public skills.sh skill using the real pinned CLI',
     async () => {
@@ -893,5 +925,37 @@ describe('skills.sh container installation', () => {
       }
     },
     150_000
+  );
+
+  it.skipIf(process.env.RUN_SKILLS_SH_INSTALL_TEST !== '1')(
+    'installs multiple distinct public skills concurrently through one fresh pnpm cache',
+    async () => {
+      const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-live-'));
+      const cacheDir = path.join(home, 'pnpm-cache');
+      const skills = [
+        { name: 'find-skills', source: 'vercel-labs/skills' },
+        { name: 'durable-objects', source: 'cloudflare/skills' },
+        { name: 'workers-best-practices', source: 'cloudflare/skills' },
+        { name: 'wrangler', source: 'cloudflare/skills' },
+      ];
+      try {
+        await materializeRuntimeProfile(
+          home,
+          { runtimeSkills: skills },
+          { pnpmCacheDir: cacheDir }
+        );
+        for (const skill of skills) {
+          const manifest = await fs.readFile(
+            path.join(home, `.kilocode/skills/${skill.name}/SKILL.md`),
+            'utf8'
+          );
+          expect(manifest.length).toBeGreaterThan(100);
+        }
+        expect(existsSync(cacheDir)).toBe(true);
+      } finally {
+        await fs.rm(home, { recursive: true, force: true });
+      }
+    },
+    300_000
   );
 });

@@ -37,12 +37,13 @@ type CacheEntry = {
 
 const cacheRootStates = new Map<string, CacheRootState>();
 
-function defaultPnpmCacheDir(): string {
-  return path.join(os.homedir(), '.cache', 'kilo', 'runtime-skills-pnpm');
+/** Persistent pnpm dlx cache owned by one route/session HOME. */
+export function runtimeSkillsPnpmCacheDir(home: string): string {
+  return path.join(home, '.cache', 'kilo', 'runtime-skills-pnpm');
 }
 
-function resolvePnpmCacheDir(options: RuntimeSkillInstallOptions): string {
-  return path.resolve(options.pnpmCacheDir ?? defaultPnpmCacheDir());
+function resolvePnpmCacheDir(home: string, options: RuntimeSkillInstallOptions): string {
+  return path.resolve(options.pnpmCacheDir ?? runtimeSkillsPnpmCacheDir(home));
 }
 
 function cacheRootState(root: string): CacheRootState {
@@ -221,8 +222,8 @@ async function releasePnpmCache(
 }
 
 /** Drop the shared pnpm dlx cache used by remote runtime skill installations. */
-export async function invalidateRuntimeSkillsPnpmCache(cacheDir?: string): Promise<void> {
-  const root = path.resolve(cacheDir ?? defaultPnpmCacheDir());
+export async function invalidateRuntimeSkillsPnpmCache(cacheDir: string): Promise<void> {
+  const root = path.resolve(cacheDir);
   for (;;) {
     const state = cacheRootState(root);
     if (state.invalidation !== undefined) {
@@ -433,7 +434,7 @@ export async function writeRuntimeSkills(
   const remoteGroups = orderedGroups.filter(group => group.hasRemote);
   const bundledGroups = orderedGroups.filter(group => !group.hasRemote);
 
-  const cacheRoot = resolvePnpmCacheDir(options);
+  const cacheRoot = resolvePnpmCacheDir(home, options);
   const cacheMaxBytes = Math.max(
     0,
     options.pnpmCacheMaxBytes ?? RUNTIME_SKILLS_PNPM_CACHE_MAX_BYTES

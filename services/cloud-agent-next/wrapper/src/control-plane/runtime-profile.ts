@@ -14,7 +14,11 @@ import {
 } from '../../../src/shared/profile-permission-policy.js';
 import { CONTROL_PLANE_SANDBOX_PERMISSION } from '../../../src/shared/control-plane-permission.js';
 import { buildGitHubReviewBashRules } from '../github-review-publish-config.js';
-import { writeRuntimeSkills, type RuntimeSkillInstallOptions } from '../runtime-skills.js';
+import {
+  runtimeSkillsPnpmCacheDir,
+  writeRuntimeSkills,
+  type RuntimeSkillInstallOptions,
+} from '../runtime-skills.js';
 import { writeRuntimeInstructions } from '../runtime-instructions.js';
 
 type RuntimeProfile = Pick<
@@ -230,11 +234,15 @@ export async function materializeRuntimeProfile(
   profile: RuntimeProfile,
   options?: RuntimeSkillInstallOptions
 ): Promise<void> {
+  const installOptions: RuntimeSkillInstallOptions =
+    options?.pnpmCacheDir === undefined
+      ? { ...(options ?? {}), pnpmCacheDir: runtimeSkillsPnpmCacheDir(home) }
+      : options;
   const previous = profileWrites.get(home) ?? Promise.resolve();
   const write = previous
     .catch(() => undefined)
     .then(async () => {
-      await stageRuntimeProfile(home, profile, options);
+      await stageRuntimeProfile(home, profile, installOptions);
       await writeRuntimeInstructions(home, profile.runtimeInstructions, { replaceExisting: true });
     });
   profileWrites.set(home, write);

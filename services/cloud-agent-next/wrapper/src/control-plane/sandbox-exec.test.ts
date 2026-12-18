@@ -42,6 +42,7 @@ function harness(
     initialCreditBytes?: number;
     perProcessRingBytes?: number;
     aggregateRingBytes?: number;
+    send?: (frame: ControlPlaneSandboxProcessOutputFrame) => boolean;
   } = {}
 ): Harness {
   const output: ControlPlaneSandboxProcessOutputFrame[] = [];
@@ -59,6 +60,7 @@ function harness(
     perProcessRingBytes: options.perProcessRingBytes,
     aggregateRingBytes: options.aggregateRingBytes,
     send: frame => {
+      if (options.send !== undefined) return options.send(frame);
       output.push(frame);
       return true;
     },
@@ -516,6 +518,28 @@ describe('aggregate ring pressure', () => {
       await test.exec.abortAll();
     }
   });
+
+  it('keeps a small completed ring when trimming a larger peer', async () => {
+    const aggregateRingBytes = 500_000;
+    const test = harness({ initialCreditBytes: 0, aggregateRingBytes });
+    try {
+      expect(start(test, ['sh', '-c', 'printf done'], { processId: 'small' }).ok).toBe(true);
+      await waitFor(() => test.exits.some(exit => exit.processId === 'small'), 10_000);
+      expect(
+        start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=512 2>/dev/null | tr "\\0" a'], {
+          processId: 'large',
+        }).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.some(exit => exit.processId === 'large'), 20_000);
+      expect(test.exec.ringBytes).toBeLessThanOrEqual(aggregateRingBytes);
+      const replay = test.exec.readOutput('small', 0, 1024);
+      expect(
+        Buffer.concat(replay.map(chunk => Buffer.from(chunk.data, 'base64'))).toString('utf8')
+      ).toBe('done');
+    } finally {
+      await test.exec.abortAll();
+    }
+  });
 });
 
 describe('ring I/O work bounds', () => {
@@ -524,15 +548,27 @@ describe('ring I/O work bounds', () => {
     const readSync = spyOn(fsSync, 'readSync');
     try {
       expect(
-        start(test, [
-          'sh',
-          '-c',
-          'dd if=/dev/zero bs=1024 count=64 2>/dev/null | tr "\\0" a',
-        ]).ok
+        start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=64 2>/dev/null | tr "\\0" a']).ok
       ).toBe(true);
       await waitFor(() => test.exits.length === 1, 10_000);
       expect(test.output.length).toBeGreaterThan(0);
       expect(readSync).not.toHaveBeenCalled();
+    } finally {
+      readSync.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+
+  it('keeps streaming read failures from blocking the exit frame', async () => {
+    const test = harness({ initialCreditBytes: 1024 * 1024, send: () => false });
+    expect(start(test, ['sh', '-c', 'printf done; sleep 0.5']).ok).toBe(true);
+    await waitFor(() => test.exec.ringBytes > 0);
+    const readSync = spyOn(fsSync, 'readSync').mockImplementation(() => {
+      throw new Error('Ring unavailable');
+    });
+    try {
+      await waitFor(() => test.exits.length === 1, 10_000);
+      expect(test.exits[0]?.processId).toBe('p1');
     } finally {
       readSync.mockRestore();
       await test.exec.abortAll();
@@ -544,11 +580,7 @@ describe('ring I/O work bounds', () => {
     const renameSync = spyOn(fsSync, 'renameSync');
     try {
       expect(
-        start(test, [
-          'sh',
-          '-c',
-          'dd if=/dev/zero bs=1024 count=4096 2>/dev/null | tr "\\0" a',
-        ]).ok
+        start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=4096 2>/dev/null | tr "\\0" a']).ok
       ).toBe(true);
       await waitFor(() => test.exits.length === 1, 20_000);
       expect(test.exec.ringBytes).toBeLessThanOrEqual(1_000_000);
@@ -567,11 +599,9 @@ describe('ring I/O work bounds', () => {
     try {
       for (let index = 0; index < 4; index += 1) {
         expect(
-          start(
-            test,
-            ['sh', '-c', 'dd if=/dev/zero bs=1024 count=500 2>/dev/null | tr "\\0" a'],
-            { processId: `agg-${index}` }
-          ).ok
+          start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=500 2>/dev/null | tr "\\0" a'], {
+            processId: `agg-${index}`,
+          }).ok
         ).toBe(true);
       }
       await waitFor(() => test.exits.length === 4, 20_000);
@@ -586,25 +616,21 @@ describe('ring I/O work bounds', () => {
   it('reads only credit-scoped ranges when flushing backlogged output', async () => {
     const test = harness({ initialCreditBytes: 0 });
     expect(
-      start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=512 2>/dev/null | tr "\\0" a'])
-        .ok
+      start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=512 2>/dev/null | tr "\\0" a']).ok
     ).toBe(true);
     await waitFor(() => test.exits.length === 1, 20_000);
     expect(test.output).toHaveLength(0);
     const readSync = spyOn(fsSync, 'readSync');
     try {
       for (let index = 0; index < 8; index += 1) {
-        test.exec.credit({
-          type: 'sandbox.process.credit',
-          processId: 'p1',
-          bytes: 64 * 1024,
-        });
+        test.exec.credit({ type: 'sandbox.process.credit', processId: 'p1', bytes: 64 * 1024 });
       }
       expect(test.text()).toHaveLength(512 * 1024);
       let bytesRead = 0;
       const calls = readSync.mock.calls as unknown as Array<[number, Buffer, number?, number?]>;
       for (const call of calls) {
-        if (typeof call[3] === 'number') bytesRead += call[3];
+        const length = call[3];
+        if (typeof length === 'number') bytesRead += length;
       }
       expect(bytesRead).toBeLessThan(1_200_000);
     } finally {
@@ -616,8 +642,7 @@ describe('ring I/O work bounds', () => {
   it('reads only the requested range when replaying retained output', async () => {
     const test = harness({ initialCreditBytes: 0 });
     expect(
-      start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=1024 2>/dev/null | tr "\\0" a'])
-        .ok
+      start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=1024 2>/dev/null | tr "\\0" a']).ok
     ).toBe(true);
     await waitFor(() => test.exits.length === 1, 20_000);
     const readSync = spyOn(fsSync, 'readSync');
@@ -629,7 +654,8 @@ describe('ring I/O work bounds', () => {
       let bytesRead = 0;
       const calls = readSync.mock.calls as unknown as Array<[number, Buffer, number?, number?]>;
       for (const call of calls) {
-        if (typeof call[3] === 'number') bytesRead += call[3];
+        const length = call[3];
+        if (typeof length === 'number') bytesRead += length;
       }
       expect(bytesRead).toBeLessThan(256 * 1024);
     } finally {

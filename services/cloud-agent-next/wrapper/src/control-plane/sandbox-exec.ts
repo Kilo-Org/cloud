@@ -499,21 +499,44 @@ export class SandboxExec {
 
   /** Prune completed rings first, then trim live rings to the remaining budget. */
   private trimAggregate(): void {
-    const target = this.aggregateCap() * 0.85;
+    const cap = this.aggregateCap();
     const peers = [...this.processes.values()]
       .filter(candidate => candidate.ringBytes > 0)
       .sort(
         (left, right) =>
           Number(right.exited) - Number(left.exited) || right.ringBytes - left.ringBytes
       );
+    // Aim for the hysteresis target without emptying a small ring that cannot
+    // absorb the whole excess: a larger peer can give up older records instead.
+    this.trimAggregateToward(peers, cap * 0.85);
+    if (this.totalRingBytes <= cap) return;
+    // Keeping one record in every peer can still exceed the hard cap; drop
+    // whole rings as a last resort.
     for (const peer of peers) {
-      const excess = this.totalRingBytes - target;
-      if (excess <= 0) return;
-      this.trimRing(peer, Math.max(0, peer.ringBytes - excess), true);
-      // Record granularity can overshoot the target. Do not keep dropping
-      // whole peers once the aggregate is back under its hard cap; small rings
-      // would otherwise lose several records to satisfy a tiny excess.
-      if (this.totalRingBytes <= this.aggregateCap()) return;
+      if (this.totalRingBytes <= cap) return;
+      this.trimRing(peer, 0, true);
+    }
+  }
+
+  private trimAggregateToward(peers: ProcessState[], limit: number): void {
+    for (const peer of peers) {
+      if (this.totalRingBytes <= limit) return;
+      const excess = this.totalRingBytes - limit;
+      const newest = peer.ringIndex.at(-1);
+      if (newest === undefined || peer.ringBytes - excess < newest.lineBytes) continue;
+      this.trimRing(peer, peer.ringBytes - excess, true);
+      return;
+    }
+    // No single peer can cover the excess; take what each can give up while
+    // keeping its newest record.
+    for (const peer of peers) {
+      if (this.totalRingBytes <= limit) return;
+      const newest = peer.ringIndex.at(-1);
+      if (newest === undefined) continue;
+      const absorbable = peer.ringBytes - newest.lineBytes;
+      if (absorbable <= 0) continue;
+      const excess = this.totalRingBytes - limit;
+      this.trimRing(peer, peer.ringBytes - Math.min(excess, absorbable), true);
     }
   }
 
@@ -693,7 +716,14 @@ export class SandboxExec {
         end = cursor + 1;
         lineBytes = first.lineBytes;
       }
-      const records = this.ringRange(state, first.offset, lineBytes);
+      let records: RingRecord[];
+      try {
+        records = this.ringRange(state, first.offset, lineBytes);
+      } catch {
+        // A ring read is best-effort for streaming; the exit frame and a
+        // later replay report the authoritative failure.
+        return;
+      }
       let consumed = cursor;
       for (const record of records) {
         const entry = index[consumed];
@@ -834,7 +864,7 @@ export class SandboxExec {
     const state = this.processes.get(processId);
     if (state === undefined) throw new Error('The process output ring is unavailable');
     const index = state.ringIndex;
-    let cursor = this.lowerBoundSeq(state, fromSeq);
+    const cursor = this.lowerBoundSeq(state, fromSeq);
     let bytes = 0;
     let end = cursor;
     while (end < index.length) {

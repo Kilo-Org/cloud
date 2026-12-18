@@ -284,7 +284,7 @@ attempt starts after exhaustion. Runtime scheduling can delay observation of
 these deadlines. Non-retry calls retain one two-second attempt. Every attempt reuses the same serialized
 event and usage ID;
 ambiguous acceptance can create duplicate messages, which the writer deduplicates.
-Configuration failures and HTTP outcomes other than 408/429/5xx are not retried.
+Configuration failures and HTTP outcomes other than 408/409/429/5xx are not retried.
 Redirects are terminal 3xx failures; their targets are never followed.
 `usage enqueue retrying` logs the usage
 ID, categorical reason and failed attempt number before each retry. `usage accounting publication failed` logs the finalized

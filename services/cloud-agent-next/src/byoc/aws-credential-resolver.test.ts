@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../types.js';
 import { EC2_TEST_CONFIG } from '../../test/fixtures/aws-ec2.js';
 import {
+  decryptAwsEc2ByocConfiguration,
   fetchAwsByocConnection,
   resolveAwsEc2ByocConfiguration,
 } from './aws-credential-resolver.js';
@@ -133,6 +134,29 @@ describe('AWS BYOC connection authority', () => {
       'byoc_credential_missing'
     );
     expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it('decrypts a preloaded connection without fetching it again', async () => {
+    const fetcher = connection();
+    const preloaded = await fetchAwsByocConnection(env, source, source.credentialId);
+    fetcher.mockClear();
+    await expect(decryptAwsEc2ByocConfiguration(env, source, preloaded)).resolves.toEqual(
+      EC2_TEST_CONFIG
+    );
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it('rejects a preloaded connection for another owner or credential', async () => {
+    connection();
+    const preloaded = await fetchAwsByocConnection(env, source, source.credentialId);
+    await expect(
+      decryptAwsEc2ByocConfiguration(env, { ...source, userId: 'oauth/other' }, preloaded)
+    ).rejects.toThrow('byoc_aws_not_ready');
+    await expect(
+      decryptAwsEc2ByocConfiguration(
+        env,
+        { ...source, credentialId: '33333333-3333-4333-8333-333333333333' },
+        preloaded
+      )
+    ).rejects.toThrow('byoc_aws_not_ready');
   });
   it('refuses backend redirects without forwarding internal authentication', async () => {
     const transport = vi.fn<typeof fetch>(

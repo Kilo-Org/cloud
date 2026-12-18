@@ -31,6 +31,8 @@ const connectionSchema = z
   })
   .and(byocOwnerSchema);
 
+type AwsByocConnection = z.infer<typeof connectionSchema>;
+
 function lookupFailure(
   stage: 'configuration' | 'internal_auth' | 'request' | 'response' | 'contract',
   detail: { httpStatus?: number; credentialReason?: string } = {}
@@ -110,12 +112,12 @@ export async function fetchAwsByocConnection(
   return connection;
 }
 
-export async function resolveAwsEc2ByocConfiguration(
+export async function decryptAwsEc2ByocConfiguration(
   env: Env,
   source: ByocSource,
+  connection: AwsByocConnection,
   ctx?: SecretsExecutionContext
 ): Promise<AwsEc2ByocConfiguration> {
-  const connection = await fetchAwsByocConnection(env, source, source.credentialId, ctx);
   // A transient bundle outage stays retryable; a missing or invalid key is permanently not ready.
   const privateKey = await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx).catch(
     error => {
@@ -123,7 +125,12 @@ export async function resolveAwsEc2ByocConfiguration(
       return undefined;
     }
   );
-  if (connection.setupStatus !== 'ready' || !privateKey)
+  if (
+    connection.setupStatus !== 'ready' ||
+    !privateKey ||
+    byocOwnerKey(connection) !== byocOwnerKey(source) ||
+    connection.credentialId !== source.credentialId
+  )
     throw new ByocAwsProviderError('byoc_aws_not_ready');
   try {
     const purpose = awsEc2ConfigurationEnvelope(
@@ -144,4 +151,13 @@ export async function resolveAwsEc2ByocConfiguration(
   } catch {
     throw new ByocAwsProviderError('byoc_aws_not_ready');
   }
+}
+
+export async function resolveAwsEc2ByocConfiguration(
+  env: Env,
+  source: ByocSource,
+  ctx?: SecretsExecutionContext
+): Promise<AwsEc2ByocConfiguration> {
+  const connection = await fetchAwsByocConnection(env, source, source.credentialId, ctx);
+  return decryptAwsEc2ByocConfiguration(env, source, connection, ctx);
 }

@@ -1,6 +1,7 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import {
   WORKSPACE_HISTORY_PRELOAD_LIMIT,
@@ -39,7 +40,10 @@ export function workspaceHistorySessionsStatement(
         eq(cloud_agent_worktrees.worktree_id, worktree.data),
         eq(cloud_agent_worktrees.kilo_user_id, source.userId),
         organization
-          ? eq(cloud_agent_worktrees.organization_id, organization)
+          ? and(
+              eq(cloud_agent_worktrees.organization_id, organization),
+              activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, source.userId)
+            )
           : isNull(cloud_agent_worktrees.organization_id),
         isNull(cloud_agent_worktrees.deletion_started_at)
       )}

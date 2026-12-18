@@ -10,10 +10,9 @@ import { buildModelIdToProviderSlugsIndex } from '@kilocode/web-shared/lib/ai-ga
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
 /*
- * Enterprise organizations that accept new models and have no denials omit `model_allow_list`.
- * They inherit the catalog without rewriting settings on every catalog change. A stored list is
- * authoritative, including [] (deny all). Until a legacy restricted row is initialized, the
- * gateway enforces its deny list. Provider and group restrictions apply independently.
+ * Enterprise organizations that accept new models inherit the catalog minus `model_deny_list`.
+ * They do not need a copy of the catalog in settings. A stored `model_allow_list` is authoritative,
+ * including [] (deny all). Provider and group restrictions apply independently.
  *
  * The list holds the sorted, normalized ids (`normalizeModelId`) of the models in the current
  * `models_by_provider` snapshot that the organization admits, counting only providers Kilo routes
@@ -22,29 +21,23 @@ import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-g
  * disallowed provider serves can still be on it. Models that bypass model policy, such as private
  * custom LLMs and direct BYOK models, are not in the snapshot and so not on it.
  *
- * `model_deny_list` records disabled models, including older entries outside the catalog that
- * keep a model disabled if it comes back. Older clients and uninitialized organizations still
- * use it. The forms, audit log and sync use that history to distinguish pending models from
- * explicit denials. The allow list alone determines the initialized model baseline.
- * A catalog model on neither list is one the organization has not seen yet, because the catalog
- * gained it after the last write. Every writer classifies such models in the same write
- * (`classifyModelAccessLists`), and that is the only place `disable_new_models` matters: without
- * the policy they are added to the allow list, with it they go on the deny list. A model the
- * admin disabled stays off in either case, because it is not on the allow list.
+ * Keep denials outside the catalog so a disabled model stays off if it returns. With a stored
+ * allow list, a model on neither list is pending: writers admit it by default or add it to the
+ * deny list with `disable_new_models`. An empty allow list without individual denials is an
+ * explicit deny-all baseline, not a backlog of pending models.
  *
  * Writers:
  * - `updateAllowLists` applies the changes the client made to the stored lists and classifies the
- *   rest (`modelAccessListsForUpdate`). It drops the list when restrictions are cleared.
- * - `updateNewModelsPolicy` pins the current catalog when an unrestricted organization starts
+ *   rest (`modelAccessListsForUpdate`). It omits nonempty lists when accepting new models.
+ * - `updateNewModelsPolicy` pins current access when an inheriting organization starts
  *   disabling new models, so a failed sync cannot implicitly admit them.
  * - Each provider sync first applies its catalog change (`logAutoModelChangesForAllOrgs`): for an
  *   organization with the policy that gains models it audits as disabled, the same row-locked write
  *   records them on the deny list and drops removed models (`modelAccessListsAfterSync`).
  * - Then `reconcileModelAllowLists` reconciles active enterprise organizations in batches.
- *   Models that left the catalog are dropped from the allow list and the models the organization
- *   has not seen are classified. A missing list for a restricted organization
- *   is initialized from the catalog minus the deny list; with the policy, the models new to the
- *   catalog this cycle are left out, so a model the cycle should have disabled stays off.
+ *   It removes redundant copies and maintains pinned lists. A missing list with the policy is
+ *   initialized from the catalog minus denials and models new this cycle, so a model the cycle
+ *   should have disabled stays off.
  *   The pass runs every cycle, whether or not the catalog changed: when every list is current it
  *   is a snapshot id read and one read query that write nothing, and running it every cycle also
  *   finishes a backlog an earlier cycle left and classifies models a failed write left unseen,
@@ -72,13 +65,9 @@ function normalizedSet(modelIds: readonly string[] | undefined): Set<string> {
   return new Set((modelIds ?? []).map(normalizeModelId));
 }
 
-/** Whether reconciliation targets the entire catalog. A stored list may still lag that target. */
+/** After classification, a nonempty unpinned list is just the catalog minus denials. */
 export function canOmitModelAllowList(settings: OrganizationSettings): boolean {
-  return (
-    !settings.disable_new_models &&
-    !settings.model_deny_list?.length &&
-    settings.model_allow_list?.length !== 0
-  );
+  return !settings.disable_new_models && settings.model_allow_list?.length !== 0;
 }
 
 /**
@@ -298,7 +287,8 @@ export async function lockSnapshotPublication(tx: DrizzleTransaction): Promise<v
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${SNAPSHOT_PUBLICATION_LOCK_KEY}))`);
 }
 
-export const MODEL_ALLOW_LIST_RECONCILE_BATCH_SIZE = 1_000;
+// Spread cleanup of already-current catalog copies over syncs.
+export const MODEL_ALLOW_LIST_RECONCILE_BATCH_SIZE = 100;
 export const MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS = 60_000;
 /**
  * The number of organization rows one reconcile chunk locks and updates in one transaction. Each
@@ -340,25 +330,27 @@ function reconcileSql(settings: SQL) {
     )
   ), '[]'::jsonb)`;
 
-  const unrestricted = sql`(NOT ${disablesNewModels} AND jsonb_array_length(${modelDenyArray}) = 0)`;
-  const target = eligibleWhere(sql`NOT ${disablesNewModels} OR ${onSourceList}`);
-  const unseenDenials = sql`(CASE WHEN ${disablesNewModels}
-    THEN ${eligibleWhere(sql`NOT ${onSourceList}`)} ELSE '[]'::jsonb
-  END)`;
+  const target = eligibleWhere(onSourceList);
+  const unseenDenials = eligibleWhere(sql`NOT ${onSourceList}`);
+  const inherited = eligibleWhere(sql`true`);
 
   return {
     owned: sql`(
       ${organizations.plan} = 'enterprise'
       AND ${organizations.deleted_at} IS NULL
     )`,
-    // Without denials or the new-model policy the reconciled target is the full catalog.
-    // Clean up at most one batch per sync. Never treat an explicit empty list as unrestricted.
-    needsWrite: (cleanup: boolean) => sql`(CASE WHEN ${unrestricted} THEN
-      ${cleanup} AND jsonb_typeof(${storedModelAllowList}) = 'array' AND ${storedModelAllowList} <> '[]'::jsonb
-      ELSE ${storedModelAllowList} IS DISTINCT FROM ${target}
+    // Only pace cleanup of current copies. Stale lists must catch up with the changes this
+    // sync audited. An empty list without individual denials is explicit deny-all.
+    needsWrite: (cleanup: boolean) => sql`(CASE WHEN ${disablesNewModels} THEN
+      ${storedModelAllowList} IS DISTINCT FROM ${target}
         OR ${unseenDenials} <> '[]'::jsonb
+      WHEN ${storedModelAllowList} = '[]'::jsonb THEN
+        jsonb_array_length(${modelDenyArray}) > 0 AND ${inherited} <> '[]'::jsonb
+      WHEN jsonb_typeof(${storedModelAllowList}) = 'array' THEN
+        ${cleanup} OR ${storedModelAllowList} IS DISTINCT FROM ${inherited}
+      ELSE false
     END)`,
-    settingsUpdate: sql`CASE WHEN ${unrestricted} THEN ${settings} - 'model_allow_list'
+    settingsUpdate: sql`CASE WHEN NOT ${disablesNewModels} THEN ${settings} - 'model_allow_list'
       ELSE ${settings} || jsonb_build_object('model_allow_list', ${target})
         || (CASE WHEN ${unseenDenials} = '[]'::jsonb THEN '{}'::jsonb
         ELSE jsonb_build_object('model_deny_list', ${modelDenyArray} || ${unseenDenials}) END)
@@ -376,15 +368,14 @@ export type ReconcileModelAllowListsResult = {
 };
 
 /**
- * Brings `model_allow_list` in line for every non-deleted enterprise
- * organization whose stored list differs (see the header for the rules): models that
- * left the catalog are dropped, and the catalog models the organization has not seen are added to
- * the allow list, or with `disable_new_models` appended to the deny list. An organization with the
+ * Retires redundant catalog copies and reconciles pinned lists for non-deleted enterprise
+ * organizations. With `disable_new_models`, removed models leave the allow list and unseen
+ * models are appended to the deny list. An organization with the
  * policy whose list is missing starts from the catalog without `newModelIds`, the models new to
  * it this cycle. The provider sync runs it every cycle after it applied its catalog change, so the
  * deny list already holds the models the cycle disabled with an audit row.
  *
- * It selects candidates in batches of `batchSize` organizations ordered by id, then writes each
+ * It selects repairs first, then optional cleanup, ordered by id within each group. It writes each
  * batch in chunks of at most `MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE` organizations, one
  * transaction per chunk, each with an `UPDATE` that computes the lists in SQL and only writes rows
  * that still differ. Under READ COMMITTED, a row that changed after the chunk was selected is
@@ -431,38 +422,39 @@ export async function reconcileModelAllowLists(params: {
       return { updatedCount, status: 'superseded' };
     }
 
-    const cleanup = batch === 0;
-    const { rows: candidates }: { rows: Array<{ id: string }> } = await db.execute(sql`
+    const includeCleanup = batch === 0;
+    const { rows: candidates }: { rows: Array<{ id: string; repair: boolean }> } =
+      await db.execute(sql`
       WITH ${paramsCte}
-      SELECT ${organizations.id} AS id
+      SELECT ${organizations.id} AS id, ${includeCleanup ? scan.needsWrite(false) : sql`true`} AS repair
       FROM ${organizations}
       CROSS JOIN params
       CROSS JOIN LATERAL (
         SELECT ${organizations.settings} || '{}'::jsonb AS settings OFFSET 0
       ) AS detoasted
       WHERE ${scan.owned}
-        AND ${scan.needsWrite(cleanup)}
+        AND ${scan.needsWrite(includeCleanup)}
         ${afterId === null ? sql`` : sql`AND ${organizations.id} > ${afterId}`}
-      ORDER BY ${organizations.id}
+      ORDER BY repair DESC, ${organizations.id}
       LIMIT ${batchSize}
     `);
     if (candidates.length === 0) return { updatedCount, status: 'complete' };
-    afterId = candidates[candidates.length - 1].id;
-
+    // Never share a transaction with optional cleanup: a locked copy must not roll back
+    // a repair, even when the deadline leaves us only one chunk.
+    const repairCount = candidates.filter(candidate => candidate.repair).length;
     const candidateIds = candidates.map(candidate => candidate.id);
     let timeoutStatus: 'lock_timeout' | 'statement_timeout' | null = null;
-    for (
-      let offset = 0;
-      offset < candidateIds.length;
-      offset += MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE
-    ) {
+    for (let offset = 0; offset < candidateIds.length;) {
       if ((batch > 0 || offset > 0) && Date.now() >= deadline) {
         return { updatedCount, status: 'budget_exhausted' };
       }
-      const chunkIds = candidateIds.slice(
-        offset,
-        offset + MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE
+      const cleanup = offset >= repairCount;
+      const end = Math.min(
+        offset + MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE,
+        cleanup ? candidateIds.length : repairCount
       );
+      const chunkIds = candidateIds.slice(offset, end);
+      offset = end;
       try {
         const result = await updateModelAllowListChunk({
           chunkIds,
@@ -488,7 +480,9 @@ export async function reconcileModelAllowLists(params: {
       }
     }
     if (timeoutStatus !== null) return { updatedCount, status: timeoutStatus };
-    if (candidates.length < batchSize) return { updatedCount, status: 'complete' };
+    // Seeing even one cleanup row means there are no further repairs to page through.
+    if (repairCount < batchSize) return { updatedCount, status: 'complete' };
+    afterId = candidates[candidates.length - 1].id;
   }
 }
 

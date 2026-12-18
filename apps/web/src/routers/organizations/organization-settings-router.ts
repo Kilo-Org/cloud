@@ -84,7 +84,7 @@ function manualModelAccessDiff(
   catalog: ReadonlySet<string> | undefined
 ) {
   if (!catalog) {
-    // Without a snapshot the writer can only update the legacy deny list.
+    // Without a snapshot the writer can only update the deny list.
     const before = new Set(old.model_deny_list?.map(normalizeModelId));
     const after = new Set(next.model_deny_list?.map(normalizeModelId));
     return {
@@ -98,10 +98,7 @@ function manualModelAccessDiff(
   const before = modelSelectionFromSettings({ ...old, model_allow_list: readModelAllowList(old) }, [
     ...catalog,
   ]);
-  // An unrestricted save omits the list, but the audit still compares catalog selections.
-  const diff = modelAllowListChanges(before, {
-    modelAllowList: next.model_allow_list ?? [...catalog],
-  });
+  const diff = modelAllowListChanges(before, modelSelectionFromSettings(next, [...catalog]));
   if (!diff) return { denied: [], allowed: [] };
 
   // Saving also classifies unseen models and drops retired ones. Only a form delta can
@@ -649,19 +646,24 @@ export const organizationsSettingsRouter = createTRPCRouter({
             const allowed = readModelAllowList(previousSettings);
             if (
               disable_new_models &&
-              (allowed === undefined || canOmitModelAllowList(previousSettings))
+              (allowed === undefined ||
+                (!previousSettings.model_deny_list?.length &&
+                  canOmitModelAllowList(previousSettings)))
             ) {
-              // A redundant list awaiting cleanup can lag the catalog. Pin today's models on
-              // transition, but never refresh a baseline that was already pinned.
+              // Pin inherited access or refresh a redundant unrestricted list. Keep an
+              // existing restricted baseline: it may still have pending additions.
               const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
               if (!catalog?.modelIds.size) throw missingModelCatalogError();
               next.model_allow_list = computeModelAllowList(catalog.modelIds, next.model_deny_list);
             } else if (allowed && canOmitModelAllowList(next)) {
-              // Leave pending additions for sync to classify rather than enabling them here.
+              // Only drop the list when doing so preserves current access. Leave pending
+              // additions and conflicting legacy entries for sync to classify.
               const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
+              const allowedIds = new Set(allowed.map(normalizeModelId));
+              const deniedIds = new Set(next.model_deny_list?.map(normalizeModelId));
               if (
                 catalog?.modelIds.size &&
-                new Set(allowed.map(normalizeModelId)).isSupersetOf(catalog.modelIds)
+                [...catalog.modelIds].every(id => allowedIds.has(id) === !deniedIds.has(id))
               ) {
                 delete next.model_allow_list;
               }

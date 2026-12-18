@@ -76,7 +76,8 @@ export const listPreviewServices = protectedProcedure
         return getSandboxControlStub(ctx.env, resolved.sandboxId).previewServices(resolved.scope);
       }
       if (resolved.status === 'not_ready') return { services: [], status: 'not_ready' as const };
-      if (resolved.status === 'not_running') return { services: [], status: 'not_running' as const };
+      if (resolved.status === 'not_running')
+        return { services: [], status: 'not_running' as const };
       return { services: [], status: 'unsupported' as const };
     })
   );

@@ -253,33 +253,30 @@ describe('listPreviewServices', () => {
   });
 
   describe('worktree target', () => {
-    it(
-      'resolves the workspace root sandbox and discovers its services in a single DO RPC',
-      async () => {
-        const { caller, sandbox, getCloudAgentWorkspace, previewTarget, previewServices } = setup();
+    it('resolves the workspace root sandbox and discovers its services in a single DO RPC', async () => {
+      const { caller, sandbox, getCloudAgentWorkspace, previewTarget, previewServices } = setup();
 
-        await expect(caller.listPreviewServices({ worktreeId })).resolves.toEqual({
-          services: [{ port: 3001, name: 'Next.js' }],
-          status: 'running',
-        });
-        expect(queryAccess).not.toHaveBeenCalled();
-        expect(getCloudAgentWorkspace).toHaveBeenCalledWith({
-          kiloUserId: userId,
-          workspaceId: worktreeId,
-          sessionLimit: 1,
-        });
-        expect(getCloudAgentWorkspace).toHaveBeenCalledTimes(1);
-        expect(sandbox.getByName).toHaveBeenCalledTimes(1);
-        expect(sandbox.getByName).toHaveBeenCalledWith(sandboxId);
-        expect(previewTarget).not.toHaveBeenCalled();
-        expect(previewServices).toHaveBeenCalledTimes(1);
-        expect(previewServices).toHaveBeenCalledWith({
-          ownerId: userId,
-          organizationId: null,
-          scopeId: worktreeId,
-        });
-      }
-    );
+      await expect(caller.listPreviewServices({ worktreeId })).resolves.toEqual({
+        services: [{ port: 3001, name: 'Next.js' }],
+        status: 'running',
+      });
+      expect(queryAccess).not.toHaveBeenCalled();
+      expect(getCloudAgentWorkspace).toHaveBeenCalledWith({
+        kiloUserId: userId,
+        workspaceId: worktreeId,
+        sessionLimit: 1,
+      });
+      expect(getCloudAgentWorkspace).toHaveBeenCalledTimes(1);
+      expect(sandbox.getByName).toHaveBeenCalledTimes(1);
+      expect(sandbox.getByName).toHaveBeenCalledWith(sandboxId);
+      expect(previewTarget).not.toHaveBeenCalled();
+      expect(previewServices).toHaveBeenCalledTimes(1);
+      expect(previewServices).toHaveBeenCalledWith({
+        ownerId: userId,
+        organizationId: null,
+        scopeId: worktreeId,
+      });
+    });
 
     it('passes the organization from the input through to the workspace scope', async () => {
       const { caller, previewTarget, previewServices } = setup({ organizationId: orgId });
@@ -417,37 +414,31 @@ describe('listPreviewServices', () => {
       expect(previewServices).toHaveBeenCalledTimes(1);
     });
 
-    it(
-      'returns not_running without touching the sandbox when the workspace has no root session',
-      async () => {
-        const { caller, sandbox, previewTarget, previewServices } = setup({
-          workspace: workspaceSummary({ sessions: [] }),
-        });
+    it('returns not_running without touching the sandbox when the workspace has no root session', async () => {
+      const { caller, sandbox, previewTarget, previewServices } = setup({
+        workspace: workspaceSummary({ sessions: [] }),
+      });
 
-        await expect(caller.listPreviewServices({ worktreeId })).resolves.toEqual({
-          services: [],
-          status: 'not_running',
-        });
-        expect(sandbox.getByName).not.toHaveBeenCalled();
-        expect(previewTarget).not.toHaveBeenCalled();
-        expect(previewServices).not.toHaveBeenCalled();
-      }
-    );
+      await expect(caller.listPreviewServices({ worktreeId })).resolves.toEqual({
+        services: [],
+        status: 'not_running',
+      });
+      expect(sandbox.getByName).not.toHaveBeenCalled();
+      expect(previewTarget).not.toHaveBeenCalled();
+      expect(previewServices).not.toHaveBeenCalled();
+    });
 
-    it(
-      'returns not_ready without touching the sandbox when root session metadata is absent',
-      async () => {
-        const { caller, sandbox, previewTarget, previewServices } = setup({ metadata: null });
+    it('returns not_ready without touching the sandbox when root session metadata is absent', async () => {
+      const { caller, sandbox, previewTarget, previewServices } = setup({ metadata: null });
 
-        await expect(caller.listPreviewServices({ worktreeId })).resolves.toEqual({
-          services: [],
-          status: 'not_ready',
-        });
-        expect(sandbox.getByName).not.toHaveBeenCalled();
-        expect(previewTarget).not.toHaveBeenCalled();
-        expect(previewServices).not.toHaveBeenCalled();
-      }
-    );
+      await expect(caller.listPreviewServices({ worktreeId })).resolves.toEqual({
+        services: [],
+        status: 'not_ready',
+      });
+      expect(sandbox.getByName).not.toHaveBeenCalled();
+      expect(previewTarget).not.toHaveBeenCalled();
+      expect(previewServices).not.toHaveBeenCalled();
+    });
 
     it('returns unsupported without touching the sandbox for an ineligible session', async () => {
       const { caller, sandbox, previewTarget, previewServices } = setup({

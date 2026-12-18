@@ -6,11 +6,7 @@ import {
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import {
-  IdentityStore,
-  IdentityStoreError,
-  TRANSACTION_LOCK_TIMEOUT,
-} from '../../src/db/client';
+import { IdentityStore, IdentityStoreError, TRANSACTION_LOCK_TIMEOUT } from '../../src/db/client';
 import { noticeAttemptOutcome, noticeKind } from '../../src/db/tables';
 import { credentialNotices } from '../../src/notices/credential';
 import {

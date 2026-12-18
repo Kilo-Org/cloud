@@ -311,20 +311,11 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
   }
 
   function canSkipFileRecordWrite(
-    existingValue: unknown,
-    next: WorktreeFileRecord,
-    previous: WorktreeChangesSnapshot['files'][number] | undefined
+    existing: WorktreeFileRecord | undefined,
+    next: WorktreeFileRecord
   ): boolean {
-    if (!previous) return false;
-    const parsed = worktreeFileRecordSchema.safeParse(existingValue);
-    if (!parsed.success) return false;
-    const existing = parsed.data;
-    const expectedSource = previous.status === 'deleted' ? 'deleted-original' : 'current';
+    if (!existing) return false;
     return (
-      existing.path === previous.path &&
-      existing.scope === previous.scope &&
-      existing.revision === previous.revision &&
-      (existing.content.status !== 'available' || existing.content.source === expectedSource) &&
       next.path === existing.path &&
       next.scope === existing.scope &&
       next.revision === existing.revision &&
@@ -417,6 +408,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
       const persisted = deps.storage.transactionSync(() => {
         const stored = listStoredRecords();
         const previousListed = snapshot ? indexManifest(snapshot) : undefined;
+        const validatedPrevious = new Map<string, WorktreeFileRecord>();
         const selectedFiles = captured.summary.files.map(file => {
           const identity = worktreeFileIdentity(file);
           const capturedRecord = capturedRecords.get(identity);
@@ -425,6 +417,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
             previous && capturedRecord
               ? validateRecord(previous, stored.get(`${WORKTREE_FILE_PREFIX}${identity}`))
               : null;
+          if (previousRecord) validatedPrevious.set(identity, previousRecord);
           const selectedRevision =
             previous &&
             previousRecord &&
@@ -458,7 +451,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
         for (const file of records) {
           const identity = worktreeFileIdentity(file);
           const key = `${WORKTREE_FILE_PREFIX}${identity}`;
-          if (canSkipFileRecordWrite(stored.get(key), file, previousListed?.get(identity))) {
+          if (canSkipFileRecordWrite(validatedPrevious.get(identity), file)) {
             continue;
           }
           deps.storage.kv.put(key, file);

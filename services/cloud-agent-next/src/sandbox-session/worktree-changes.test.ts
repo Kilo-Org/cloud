@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   worktreeFileIdentity,
+  worktreeFileRecordSchema,
   type WorktreeChangesFile,
   type WorktreeFileRecord,
   type WorktreeRecovery,
@@ -313,11 +314,29 @@ describe('batched worktree record storage access', () => {
 
     const refreshed = await manager.refresh();
 
+    expect(refreshed.status).toBe('refreshed');
+    expect(refreshed.snapshot?.revision).toBe(2);
     expect(refreshed.snapshot?.files.map(file => file.revision)).toEqual([1, 1]);
     expect(calls.get.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toEqual([]);
     expect(calls.list.filter(prefix => prefix === WORKTREE_FILE_PREFIX)).toHaveLength(1);
     expect(calls.put.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toEqual([]);
     expect(values.size).toBe(3);
+  });
+
+  it('validates each existing file record once per capture instead of re-parsing it for the skip decision', async () => {
+    const { manager, values, resetCalls } = fixture();
+    await manager.refresh();
+    resetCalls();
+    const parse = vi.spyOn(worktreeFileRecordSchema, 'safeParse');
+    try {
+      const refreshed = await manager.refresh();
+
+      expect(refreshed.status).toBe('refreshed');
+      expect(parse).toHaveBeenCalledTimes(2);
+      expect(values.size).toBe(3);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it('loads bulk read paths with one prefix scan and no per-file gets', async () => {

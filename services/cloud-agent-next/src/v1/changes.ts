@@ -1,7 +1,8 @@
-import type {
-  GetWorktreeFileOutput,
-  WorktreeChangesFile,
-  WorktreeChangesSnapshot,
+import {
+  getWorktreeFileOutputSchema,
+  type GetWorktreeFileOutput,
+  type WorktreeChangesFile,
+  type WorktreeChangesSnapshot,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import { V1Failure, notFound, unavailable } from './errors.js';
@@ -91,11 +92,13 @@ export async function readChangeFile(
   assertHasRepository(workspace);
   let result: GetWorktreeFileOutput;
   try {
-    result = await control.readWorkspaceChangeFile(worktreeId, {
-      path: query.path,
-      ...(query.scope === undefined ? {} : { scope: query.scope }),
-      expectedRevision: query.revision,
-    });
+    result = getWorktreeFileOutputSchema.parse(
+      await control.readWorkspaceChangeFile(worktreeId, {
+        path: query.path,
+        ...(query.scope === undefined ? {} : { scope: query.scope }),
+        expectedRevision: query.revision,
+      })
+    );
   } catch {
     throw changesUnavailable();
   }

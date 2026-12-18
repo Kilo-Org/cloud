@@ -85,9 +85,7 @@ describe('the passive change capture', () => {
   it('reads the snapshot directly from the owning control without a session or Postgres', async () => {
     const control = controlStub();
 
-    await expect(
-      readChangesCapture(control, worktreeId, repositoryWorkspace)
-    ).resolves.toEqual({
+    await expect(readChangesCapture(control, worktreeId, repositoryWorkspace)).resolves.toEqual({
       revision: 101,
       files: [
         { path: 'src/a.ts', scope: 'uncommitted', revision: 9 },
@@ -107,8 +105,16 @@ describe('the passive change capture', () => {
     ).rejects.toMatchObject({
       status: 409,
       code: 'changes_not_captured',
-      options: { retryable: true },
+      options: { retryable: true, retryAfterSeconds: 2 },
     });
+  });
+
+  it('reports an untruncated capture as untruncated', async () => {
+    const control = controlStub({ changes: { ...snapshot, truncated: false } });
+
+    await expect(
+      readChangesCapture(control, worktreeId, repositoryWorkspace)
+    ).resolves.toMatchObject({ truncated: false });
   });
 
   it('keeps a Durable Object failure as a retryable 5xx, not as not captured', async () => {
@@ -174,6 +180,47 @@ describe('the captured change file read', () => {
     expect(await response.text()).toBe('export const a = 1;\n');
   });
 
+  it('serves available content when only the diff was omitted', async () => {
+    const control = controlStub({
+      file: {
+        ...result,
+        status: 'omitted',
+        file: { ...file, diff: { status: 'omitted', reason: 'too_large' } },
+      },
+    });
+
+    const response = await readChangeFile(control, worktreeId, repositoryWorkspace, {
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      revision: 9,
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('export const a = 1;\n');
+  });
+
+  it('measures content-length in encoded bytes rather than characters', async () => {
+    const text = 'héllo\n';
+    const control = controlStub({
+      file: {
+        ...result,
+        file: {
+          ...file,
+          content: { status: 'available', source: 'current', text },
+        },
+      },
+    });
+
+    const response = await readChangeFile(control, worktreeId, repositoryWorkspace, {
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      revision: 9,
+    });
+
+    expect(response.headers.get('content-length')).toBe('7');
+    expect(await response.text()).toBe(text);
+  });
+
   it('translates a rejected control read into retryable 503 changes_unavailable', async () => {
     const control = controlStub({ rejectFile: true });
 
@@ -189,6 +236,47 @@ describe('the captured change file read', () => {
       options: { retryable: true, retryAfterSeconds: 2 },
     });
   });
+
+  it.each([
+    [
+      'missing schemaVersion, path, and valid comparison',
+      {
+        status: 'available',
+        file: {
+          revision: 9,
+          content: { status: 'available', source: 'current', text: 'export const a = 1;\n' },
+          diff: { status: 'available', patch: '@@ -1 +1 @@' },
+        },
+        capturedAt: snapshot.capturedAt,
+        comparison: { status: 'available' },
+      },
+    ],
+    [
+      'mismatched status and diff status',
+      {
+        ...result,
+        status: 'available',
+        file: { ...file, diff: { status: 'omitted', reason: 'too_large' } },
+      },
+    ],
+  ])(
+    'translates a malformed control file response (%s) into retryable 503 changes_unavailable',
+    async (_caseName, malformed) => {
+      const control = controlStub({ file: malformed });
+
+      await expect(
+        readChangeFile(control, worktreeId, repositoryWorkspace, {
+          path: 'src/a.ts',
+          scope: 'uncommitted',
+          revision: 9,
+        })
+      ).rejects.toMatchObject({
+        status: 503,
+        code: 'changes_unavailable',
+        options: { retryable: true, retryAfterSeconds: 2 },
+      });
+    }
+  );
 
   it('answers a stale tuple with 409 revision_mismatch and the current revision', async () => {
     const control = controlStub({ file: { status: 'stale', currentRevision: 12 } });
@@ -224,7 +312,7 @@ describe('the captured change file read', () => {
     ).rejects.toMatchObject({
       status: 409,
       code: 'content_unavailable',
-      options: { details: { reason: 'too_large' } },
+      options: { retryable: false, details: { reason: 'too_large' } },
     });
   });
 

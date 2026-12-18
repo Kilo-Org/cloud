@@ -204,6 +204,18 @@ describe('scoped worktree snapshot persistence', () => {
     expect(manager.recovery()).toBeUndefined();
   });
 
+  it('validates the query and answers not_captured once suppressed', async () => {
+    const { manager } = fixture();
+    await manager.refresh();
+    manager.suppress();
+    expect(() => manager.getFile({ path: '../escape', expectedRevision: 1 })).toThrow(
+      'Invalid worktree file query'
+    );
+    expect(
+      manager.getFile({ path: 'same.txt', scope: 'uncommitted', expectedRevision: 1 })
+    ).toEqual({ status: 'not_captured' });
+  });
+
   it('carries the saved scoped snapshot and bound net recovery for the shared seed', async () => {
     const { manager, setRecovery } = fixture();
     const recovery: WorktreeRecovery = {
@@ -320,6 +332,36 @@ describe('saved workspace change states', () => {
       expect(state.diff).toEqual({ status: 'omitted', reason: 'binary' });
       expect(state.content).toEqual({ status: 'unavailable', reason: 'binary' });
     }
+  });
+
+  it('reports a stored record whose content source disagrees with the summary as inconsistent', async () => {
+    const { manager, values } = fixture();
+    await manager.refresh();
+    const key = `${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(file('uncommitted'))}`;
+    values.set(key, {
+      ...record(file('uncommitted'), 1, 'working'),
+      content: { status: 'available', source: 'deleted-original', text: 'original' },
+    });
+
+    expect(manager.savedStates().states[0]).toMatchObject({
+      scope: 'uncommitted',
+      diff: { status: 'omitted', reason: 'inconsistent' },
+      content: { status: 'unavailable', reason: 'inconsistent' },
+    });
+
+    const snapshot = values.get(WORKTREE_CHANGES_KEY) as {
+      files: Array<{ path: string; scope?: string; status: string }>;
+    };
+    values.set(WORKTREE_CHANGES_KEY, {
+      ...snapshot,
+      files: snapshot.files.map(entry =>
+        entry.scope === 'uncommitted' ? { ...entry, status: 'deleted' } : entry
+      ),
+    });
+    expect(manager.savedStates().states[0]).toMatchObject({
+      scope: 'uncommitted',
+      content: { status: 'available', source: 'deleted-original' },
+    });
   });
 
   it('reports a missing record instead of a successful empty record', async () => {

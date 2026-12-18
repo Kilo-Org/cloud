@@ -464,7 +464,9 @@ function installWorkspace() {
     readWorkspaceChangeFile: vi.fn(async () => ({
       status: 'available',
       file: {
+        schemaVersion: 1,
         revision: 7,
+        path: 'note.txt',
         content: { status: 'available', source: 'current', text: 'fixture file contents' },
         diff: { status: 'available', patch: 'fixture patch' },
       },
@@ -1057,9 +1059,13 @@ it('allows passive change metadata with read scope and refuses access to file co
     files: [{ path: 'note.txt', revision: 7 }],
     truncated: false,
   });
+  expect(changesControl.readWorkspaceChanges).toHaveBeenCalledExactlyOnceWith(WORKTREE);
+  expect(changesControl.readWorkspaceChangeFile).not.toHaveBeenCalled();
+  expect(mocks.listWorkspaceChats).not.toHaveBeenCalled();
   expect(
     (await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`)).status
   ).toBe(403);
+  expect(changesControl.readWorkspaceChangeFile).not.toHaveBeenCalled();
 });
 
 it('binds change-file bytes and the ETag to the captured revision', async () => {
@@ -1076,12 +1082,18 @@ it('binds change-file bytes and the ETag to the captured revision', async () => 
         ? {
             status: 'available',
             file: {
+              schemaVersion: 1,
               revision: 8,
+              path: 'note.txt',
               content: { status: 'available', source: 'current', text: 'second revision' },
               diff: { status: 'available', patch: 'second patch' },
             },
             capturedAt: '2026-01-01T00:00:00.000Z',
-            comparison: { status: 'available' },
+            comparison: {
+              baseRef: 'main',
+              mergeBase: 'a'.repeat(40),
+              head: 'b'.repeat(40),
+            },
           }
         : { status: 'stale', currentRevision: 8 }
   );
@@ -1093,6 +1105,15 @@ it('binds change-file bytes and the ETag to the captured revision', async () => 
   const stale = await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`);
   expect(stale.status).toBe(409);
   expect(await stale.json()).toMatchObject({ error: { code: 'revision_mismatch' } });
+  expect(changesControl.readWorkspaceChangeFile).toHaveBeenNthCalledWith(1, WORKTREE, {
+    path: 'note.txt',
+    expectedRevision: 7,
+  });
+  expect(changesControl.readWorkspaceChangeFile).toHaveBeenNthCalledWith(2, WORKTREE, {
+    path: 'note.txt',
+    expectedRevision: 8,
+  });
+  expect(changesControl.readWorkspaceChanges).not.toHaveBeenCalled();
 });
 
 it('reads change files from the capture after compute stops', async () => {
@@ -1102,6 +1123,11 @@ it('reads change files from the capture after compute stops', async () => {
   const response = await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`);
   expect(response.status).toBe(200);
   expect(await response.text()).toBe('fixture file contents');
+  expect(changesControl.readWorkspaceChangeFile).toHaveBeenCalledExactlyOnceWith(WORKTREE, {
+    path: 'note.txt',
+    expectedRevision: 7,
+  });
+  expect(changesControl.readWorkspaceChanges).not.toHaveBeenCalled();
 });
 
 it('refuses a command the wrapper would reject before reserving a process', async () => {

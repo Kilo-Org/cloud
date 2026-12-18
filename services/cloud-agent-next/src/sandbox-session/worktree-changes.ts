@@ -156,14 +156,13 @@ export function readWorktreeFile(
     );
     const snapshot = snapshotParsed.success ? snapshotParsed.data : null;
     if (!snapshot) return { status: 'not_captured' };
-    const listed = snapshot.files.find(
-      file => worktreeFileIdentity(file) === worktreeFileIdentity(query.data)
-    );
+    const identity = worktreeFileIdentity(query.data);
+    const listed = snapshot.files.find(file => worktreeFileIdentity(file) === identity);
     if (!listed) return { status: 'no_longer_listed', currentRevision: snapshot.revision };
     if (listed.revision !== query.data.expectedRevision)
       return { status: 'stale', currentRevision: listed.revision };
     const recordParsed = worktreeFileRecordSchema.safeParse(
-      storage.kv.get(`${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(query.data)}`)
+      storage.kv.get(`${WORKTREE_FILE_PREFIX}${identity}`)
     );
     if (!recordParsed.success) return { status: 'not_captured' };
     const record = recordParsed.data;
@@ -172,8 +171,7 @@ export function readWorktreeFile(
       record.path !== listed.path ||
       record.scope !== listed.scope ||
       (record.content.status === 'available' &&
-        record.content.source !==
-          (listed.status === 'deleted' ? 'deleted-original' : 'current'))
+        record.content.source !== (listed.status === 'deleted' ? 'deleted-original' : 'current'))
     ) {
       return { status: 'not_captured' };
     }

@@ -1,15 +1,23 @@
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import * as organizationsLib from '@kilocode/web-shared/lib/organizations/organizations';
 import {
   addUserToOrganization,
   getOrganizationById,
 } from '@kilocode/web-shared/lib/organizations/organizations';
+import * as organizationAutoModelLib from '@kilocode/web-shared/lib/organizations/organization-auto-model';
+import * as organizationRouterUtils from '@kilocode/web-shared/routers/organizations/utils';
 import { getAllOrganizationModes } from '@/lib/organizations/organization-modes';
+import type * as organizationModesLib from '@/lib/organizations/organization-modes';
 import { MODE_SLUG_MAX_LENGTH } from '@kilocode/app-shared/organizations';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import type { User, Organization } from '@kilocode/db/schema';
-import { admin_action_audit_logs, organization_audit_logs } from '@kilocode/db/schema';
+import {
+  admin_action_audit_logs,
+  organization_audit_logs,
+  organizations,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, desc, eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
@@ -50,6 +58,81 @@ jest.mock(
     ),
   })
 );
+
+// SWC makes ESM exports non-configurable, so `jest.spyOn` on the named
+// exports fails; wrap them on the mocked modules instead.
+jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => {
+  const actual = jest.requireActual<typeof organizationsLib>(
+    '@kilocode/web-shared/lib/organizations/organizations'
+  );
+  return {
+    ...actual,
+    mutateOrganizationSettings: jest.fn(actual.mutateOrganizationSettings),
+  };
+});
+
+jest.mock('@/lib/organizations/organization-modes', () => {
+  const actual = jest.requireActual<typeof organizationModesLib>(
+    '@/lib/organizations/organization-modes'
+  );
+  let modeLookupHook: (() => Promise<void>) | undefined;
+  return {
+    ...actual,
+    __setModeLookupHook: (hook?: () => Promise<void>) => {
+      modeLookupHook = hook;
+    },
+    getOrganizationModeById: jest.fn(
+      async (...args: Parameters<typeof actual.getOrganizationModeById>) => {
+        const result = await actual.getOrganizationModeById(...args);
+        if (args[2] === undefined && modeLookupHook) {
+          const hook = modeLookupHook;
+          modeLookupHook = undefined;
+          await hook();
+        }
+        return result;
+      }
+    ),
+  };
+});
+
+jest.mock('@kilocode/web-shared/lib/organizations/organization-auto-model', () => {
+  const actual = jest.requireActual<typeof organizationAutoModelLib>(
+    '@kilocode/web-shared/lib/organizations/organization-auto-model'
+  );
+  return {
+    ...actual,
+    validateOrganizationAutoTarget: jest.fn(actual.validateOrganizationAutoTarget),
+    assertOrganizationAutoWriteEnabled: jest.fn(actual.assertOrganizationAutoWriteEnabled),
+  };
+});
+
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual<typeof organizationRouterUtils>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  return {
+    ...actual,
+    resolveOrganizationAccessWithRoles: jest.fn(actual.resolveOrganizationAccessWithRoles),
+  };
+});
+
+const actualOrganizationsLib = jest.requireActual<typeof organizationsLib>(
+  '@kilocode/web-shared/lib/organizations/organizations'
+);
+const actualOrganizationAutoModelLib = jest.requireActual<typeof organizationAutoModelLib>(
+  '@kilocode/web-shared/lib/organizations/organization-auto-model'
+);
+const actualOrganizationRouterUtils = jest.requireActual<typeof organizationRouterUtils>(
+  '@kilocode/web-shared/routers/organizations/utils'
+);
+
+function setModeLookupHook(hook?: () => Promise<void>) {
+  (
+    jest.requireMock('@/lib/organizations/organization-modes') as {
+      __setModeLookupHook: (hook?: () => Promise<void>) => void;
+    }
+  ).__setModeLookupHook(hook);
+}
 
 const mockedIsReleaseToggleEnabled = jest.mocked(
   jest.requireMock('@kilocode/web-shared/lib/posthog-feature-flags').isReleaseToggleEnabled
@@ -1148,6 +1231,399 @@ describe('organization modes tRPC router', () => {
       ).resolves.toEqual({ success: true });
 
       expect(await elevatedRows(orgAdmin.id, organization.id)).toHaveLength(0);
+    });
+  });
+
+  describe('organization lock scope and auto-route work counts', () => {
+    afterEach(() => {
+      setModeLookupHook(undefined);
+      jest.restoreAllMocks();
+      jest
+        .mocked(organizationsLib.mutateOrganizationSettings)
+        .mockImplementation(actualOrganizationsLib.mutateOrganizationSettings);
+      jest
+        .mocked(organizationAutoModelLib.validateOrganizationAutoTarget)
+        .mockImplementation(actualOrganizationAutoModelLib.validateOrganizationAutoTarget);
+      jest
+        .mocked(organizationAutoModelLib.assertOrganizationAutoWriteEnabled)
+        .mockImplementation(actualOrganizationAutoModelLib.assertOrganizationAutoWriteEnabled);
+      jest
+        .mocked(organizationRouterUtils.resolveOrganizationAccessWithRoles)
+        .mockImplementation(actualOrganizationRouterUtils.resolveOrganizationAccessWithRoles);
+    });
+
+    function recordModeMutationScope(
+      onValidated?: (
+        organization: Pick<Organization, 'id' | 'plan' | 'settings'>,
+        insideOrganizationLock: boolean
+      ) => Promise<void>
+    ) {
+      const recorder = {
+        insideOrganizationLock: false,
+        lockCalls: 0,
+        validateCalls: 0,
+        validateInsideLock: false,
+        writeEnabledCalls: 0,
+        writeEnabledInsideLock: false,
+        resolveAccessCalls: 0,
+        resolveAccessInsideLock: false,
+        resetCounters() {
+          this.lockCalls = 0;
+          this.validateCalls = 0;
+          this.validateInsideLock = false;
+          this.writeEnabledCalls = 0;
+          this.writeEnabledInsideLock = false;
+          this.resolveAccessCalls = 0;
+          this.resolveAccessInsideLock = false;
+        },
+      };
+
+      const actualMutateOrganizationSettings = actualOrganizationsLib.mutateOrganizationSettings;
+      const actualValidateOrganizationAutoTarget =
+        actualOrganizationAutoModelLib.validateOrganizationAutoTarget;
+      const actualAssertOrganizationAutoWriteEnabled =
+        actualOrganizationAutoModelLib.assertOrganizationAutoWriteEnabled;
+      const actualResolveOrganizationAccessWithRoles =
+        actualOrganizationRouterUtils.resolveOrganizationAccessWithRoles;
+
+      jest
+        .mocked(organizationsLib.mutateOrganizationSettings)
+        .mockImplementation(async (organizationId, mutate, txn) => {
+          recorder.lockCalls++;
+          return actualMutateOrganizationSettings(
+            organizationId,
+            async organization => {
+              const wasInside = recorder.insideOrganizationLock;
+              recorder.insideOrganizationLock = true;
+              try {
+                return await mutate(organization);
+              } finally {
+                recorder.insideOrganizationLock = wasInside;
+              }
+            },
+            txn
+          );
+        });
+      jest
+        .mocked(organizationAutoModelLib.validateOrganizationAutoTarget)
+        .mockImplementation(async (organization, targetModelId, options) => {
+          recorder.validateCalls++;
+          if (recorder.insideOrganizationLock) recorder.validateInsideLock = true;
+          const result = await actualValidateOrganizationAutoTarget(
+            organization,
+            targetModelId,
+            options
+          );
+          if (onValidated) await onValidated(organization, recorder.insideOrganizationLock);
+          return result;
+        });
+      jest
+        .mocked(organizationAutoModelLib.assertOrganizationAutoWriteEnabled)
+        .mockImplementation(async userId => {
+          recorder.writeEnabledCalls++;
+          if (recorder.insideOrganizationLock) recorder.writeEnabledInsideLock = true;
+          return actualAssertOrganizationAutoWriteEnabled(userId);
+        });
+      jest
+        .mocked(organizationRouterUtils.resolveOrganizationAccessWithRoles)
+        .mockImplementation(async (ctx, organizationId, roles) => {
+          recorder.resolveAccessCalls++;
+          if (recorder.insideOrganizationLock) recorder.resolveAccessInsideLock = true;
+          return actualResolveOrganizationAccessWithRoles(ctx, organizationId, roles);
+        });
+
+      return recorder;
+    }
+
+    it('validates targets and checks authorization outside the organizations lock once per routed mutation', async () => {
+      mockedIsReleaseToggleEnabled.mockClear();
+      const recorder = recordModeMutationScope();
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization(
+        `Lock Scope Route Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+
+      recorder.resetCounters();
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Lock Scope Route Mode',
+        slug: 'code',
+        route_model: 'kilo-auto/balanced',
+      });
+
+      expect(recorder.lockCalls).toBe(1);
+      expect(recorder.writeEnabledCalls).toBe(1);
+      expect(recorder.resolveAccessCalls).toBe(1);
+      expect(recorder.validateCalls).toBe(1);
+      expect(recorder.writeEnabledInsideLock).toBe(false);
+      expect(recorder.resolveAccessInsideLock).toBe(false);
+      expect(recorder.validateInsideLock).toBe(false);
+      expect(mockedIsReleaseToggleEnabled).toHaveBeenCalledTimes(1);
+
+      recorder.resetCounters();
+      mockedIsReleaseToggleEnabled.mockClear();
+      await caller.organizations.modes.update({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+        route_model: 'kilo-auto/frontier',
+      });
+
+      expect(recorder.lockCalls).toBe(1);
+      expect(recorder.writeEnabledCalls).toBe(1);
+      expect(recorder.resolveAccessCalls).toBe(1);
+      expect(recorder.validateCalls).toBe(1);
+      expect(recorder.writeEnabledInsideLock).toBe(false);
+      expect(recorder.resolveAccessInsideLock).toBe(false);
+      expect(recorder.validateInsideLock).toBe(false);
+      expect(mockedIsReleaseToggleEnabled).toHaveBeenCalledTimes(1);
+
+      recorder.resetCounters();
+      mockedIsReleaseToggleEnabled.mockClear();
+      await caller.organizations.modes.delete({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+        preserve_route: true,
+        route_model: 'kilo-auto/balanced',
+      });
+
+      expect(recorder.lockCalls).toBe(1);
+      expect(recorder.writeEnabledCalls).toBe(1);
+      expect(recorder.resolveAccessCalls).toBe(1);
+      expect(recorder.validateCalls).toBe(1);
+      expect(recorder.writeEnabledInsideLock).toBe(false);
+      expect(recorder.resolveAccessInsideLock).toBe(false);
+      expect(recorder.validateInsideLock).toBe(false);
+      expect(mockedIsReleaseToggleEnabled).toHaveBeenCalledTimes(1);
+    });
+
+    it('authorizes routed slug migrations and route removals outside the organizations lock once', async () => {
+      const recorder = recordModeMutationScope();
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization(
+        `Lock Scope Route Lifecycle Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+
+      const migrated = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Lock Scope Migrate Mode',
+        slug: 'lock-scope-migrate',
+        route_model: 'kilo-auto/balanced',
+      });
+
+      recorder.resetCounters();
+      await caller.organizations.modes.update({
+        organizationId: freshOrg.id,
+        modeId: migrated.mode.id,
+        slug: 'lock-scope-migrated',
+      });
+
+      expect(recorder.lockCalls).toBe(1);
+      expect(recorder.resolveAccessCalls).toBe(1);
+      expect(recorder.resolveAccessInsideLock).toBe(false);
+      expect(recorder.validateCalls).toBe(0);
+      expect(recorder.writeEnabledCalls).toBe(0);
+
+      const removed = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Lock Scope Remove Mode',
+        slug: 'lock-scope-remove',
+        route_model: 'kilo-auto/frontier',
+      });
+
+      recorder.resetCounters();
+      await caller.organizations.modes.delete({
+        organizationId: freshOrg.id,
+        modeId: removed.mode.id,
+      });
+
+      expect(recorder.lockCalls).toBe(1);
+      expect(recorder.resolveAccessCalls).toBe(1);
+      expect(recorder.resolveAccessInsideLock).toBe(false);
+      expect(recorder.validateCalls).toBe(0);
+      expect(recorder.writeEnabledCalls).toBe(0);
+    });
+
+    it('does not lock organization settings for non-route mode mutations', async () => {
+      const recorder = recordModeMutationScope();
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization(
+        `No Org Lock Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+
+      recorder.resetCounters();
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'No Org Lock Mode',
+        slug: 'no-org-lock-mode',
+      });
+      expect(recorder.lockCalls).toBe(0);
+
+      recorder.resetCounters();
+      await caller.organizations.modes.update({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+        name: 'No Org Lock Mode Renamed',
+      });
+      expect(recorder.lockCalls).toBe(0);
+
+      recorder.resetCounters();
+      await caller.organizations.modes.update({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+        slug: 'no-org-lock-mode',
+      });
+      expect(recorder.lockCalls).toBe(0);
+
+      recorder.resetCounters();
+      await caller.organizations.modes.delete({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+      });
+      expect(recorder.lockCalls).toBe(0);
+    });
+
+    it('retries outside the lock when organization model policy changes before lock acquisition', async () => {
+      let policyChanged = false;
+      const recorder = recordModeMutationScope(async (organization, insideOrganizationLock) => {
+        if (policyChanged || insideOrganizationLock) return;
+        policyChanged = true;
+        await db
+          .update(organizations)
+          .set({
+            settings: {
+              ...organization.settings,
+              model_deny_list: ['openai/gpt-4o'],
+            },
+          })
+          .where(eq(organizations.id, organization.id));
+      });
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization(
+        `Concurrent Policy Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+
+      recorder.resetCounters();
+      await expect(
+        caller.organizations.modes.create({
+          organizationId: freshOrg.id,
+          name: 'Concurrent Policy Mode',
+          slug: 'concurrent-policy-mode',
+          route_model: 'openai/gpt-4o',
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      expect(recorder.validateCalls).toBe(2);
+      expect(recorder.writeEnabledCalls).toBe(1);
+      expect(recorder.resolveAccessCalls).toBe(1);
+      expect(recorder.validateInsideLock).toBe(false);
+      expect(recorder.writeEnabledInsideLock).toBe(false);
+      expect(recorder.resolveAccessInsideLock).toBe(false);
+
+      const modes = await getAllOrganizationModes(freshOrg.id);
+      expect(modes.find(mode => mode.slug === 'concurrent-policy-mode')).toBeUndefined();
+    });
+
+    it('refuses a member delete when an Organization Auto route is added after the mode prefetch', async () => {
+      const ownerCaller = await createCallerForUser(owner.id);
+      const memberCaller = await createCallerForUser(member.id);
+      const freshOrg = await createTestOrganization(
+        `Raced Delete Route Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+      await addUserToOrganization(freshOrg.id, member.id, 'member');
+      const created = await ownerCaller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Raced Delete Mode',
+        slug: 'raced-delete-mode',
+      });
+
+      let hookRan = false;
+      setModeLookupHook(async () => {
+        hookRan = true;
+        await ownerCaller.organizations.settings.setOrganizationAutoRoute({
+          organizationId: freshOrg.id,
+          mode_slug: 'raced-delete-mode',
+          model_id: 'kilo-auto/balanced',
+        });
+      });
+
+      await expect(
+        memberCaller.organizations.modes.delete({
+          organizationId: freshOrg.id,
+          modeId: created.mode.id,
+        })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+      expect(hookRan).toBe(true);
+      expect(
+        (await getAllOrganizationModes(freshOrg.id)).find(mode => mode.id === created.mode.id)
+      ).toBeDefined();
+      const updatedOrganization = await getOrganizationById(freshOrg.id);
+      expect(updatedOrganization?.settings.org_auto_model?.routes['raced-delete-mode']).toBe(
+        'kilo-auto/balanced'
+      );
+    });
+
+    it('reports NOT_FOUND before validating route_model for a missing mode', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization(
+        `Missing Mode Route Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+
+      await expect(
+        caller.organizations.modes.update({
+          organizationId: freshOrg.id,
+          modeId: randomUUID(),
+          route_model: 'kilo-auto/does-not-exist',
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
+
+    it('rejects route_model on a custom-mode delete before validating the target', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization(
+        `Custom Delete Route Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Custom Delete Route Mode',
+        slug: 'custom-delete-route-mode',
+      });
+
+      await expect(
+        caller.organizations.modes.delete({
+          organizationId: freshOrg.id,
+          modeId: created.mode.id,
+          route_model: 'kilo-auto/does-not-exist',
+        })
+      ).rejects.toThrow('Route updates can only be preserved when reverting a built-in mode.');
     });
   });
 });

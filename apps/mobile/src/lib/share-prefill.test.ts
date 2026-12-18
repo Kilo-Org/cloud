@@ -78,6 +78,7 @@ vi.mock('expo-router', () => ({
   useRouter: () => ({
     setParams: vi.fn(),
   }),
+  useNavigationContainerRef: () => ({ isReady: () => true }),
 }));
 
 function makeInput() {

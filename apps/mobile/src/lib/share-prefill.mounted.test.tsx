@@ -25,8 +25,21 @@ vi.mock('expo-file-system', () => ({
 
 // The hook only reads the router to clear the param; the payload store, the
 // retry state and the text it applies are what these cases assert.
-const routerMock = vi.hoisted(() => ({ setParams: vi.fn() }));
-vi.mock('expo-router', () => ({ useRouter: () => routerMock }));
+const routerMock = vi.hoisted(() => {
+  let ready = true;
+  const ref = { isReady: () => ready };
+  return {
+    ref,
+    setReady: (value: boolean) => {
+      ready = value;
+    },
+    setParams: vi.fn(),
+  };
+});
+vi.mock('expo-router', () => ({
+  useRouter: () => routerMock,
+  useNavigationContainerRef: () => routerMock.ref,
+}));
 
 type PrefillInput = { setNativeProps: (props: { text: string }) => void };
 
@@ -105,7 +118,14 @@ async function mount(
 
 beforeEach(() => {
   __resetSharePayloadStoreForTests();
+  routerMock.setReady(true);
   routerMock.setParams.mockReset();
+  // Mirror Expo Router: setParams asserts that the root container is ready.
+  routerMock.setParams.mockImplementation(() => {
+    if (!routerMock.ref.isReady()) {
+      throw new Error('Attempted to navigate before mounting the Root Layout');
+    }
+  });
   control = undefined;
 });
 
@@ -242,5 +262,96 @@ describe('useSharePrefill control', () => {
     expect(currentControl().failed).toBe(false);
     expect(peekSharePayload(id)).toBeNull();
     expect(routerMock.setParams).toHaveBeenCalledWith({ shareId: undefined, autoSend: undefined });
+  });
+
+  it('delivers text without calling setParams while the root container is not ready', async () => {
+    routerMock.setReady(false);
+    const id = putSharePayload({
+      text: 'shared body',
+      files: [],
+      failedFiles: [],
+    });
+    const input = makeInput();
+    const changed: string[] = [];
+
+    await mount({
+      shareId: id,
+      input: input.ref,
+      addCandidates: async () => {
+        await Promise.resolve();
+      },
+      onChangeText: text => {
+        changed.push(text);
+      },
+    });
+
+    expect(changed).toEqual(['shared body']);
+    expect(currentControl().failed).toBe(false);
+    expect(peekSharePayload(id)).toBeNull();
+    expect(routerMock.setParams).not.toHaveBeenCalled();
+  });
+
+  it('skips setParams when the container detaches during async addCandidates', async () => {
+    const id = putSharePayload({
+      text: 'shared body',
+      files: [{ name: 'photo.jpg', uri: 'file:///cache/photo.jpg' }],
+      failedFiles: [],
+    });
+    let resolveAttach: () => void = () => undefined;
+    const attached = new Promise<void>(resolve => {
+      resolveAttach = resolve;
+    });
+    const input = makeInput();
+    const changed: string[] = [];
+
+    await mount({
+      shareId: id,
+      input: input.ref,
+      addCandidates: async () => {
+        await attached;
+      },
+      onChangeText: text => {
+        changed.push(text);
+      },
+    });
+    routerMock.setReady(false);
+    resolveAttach();
+    await settle();
+
+    expect(changed).toEqual(['shared body']);
+    expect(currentControl().failed).toBe(false);
+    expect(peekSharePayload(id)).toBeNull();
+    expect(routerMock.setParams).not.toHaveBeenCalled();
+  });
+
+  it('dismisses without calling setParams while the root container is not ready', async () => {
+    const id = putSharePayload({
+      text: '',
+      files: [{ name: 'photo.jpg', uri: 'file:///cache/photo.jpg' }],
+      failedFiles: [],
+    });
+    const reject = async (): Promise<void> => {
+      await Promise.resolve();
+      throw new Error('attach failed');
+    };
+
+    await mount({
+      shareId: id,
+      input: makeInput().ref,
+      addCandidates: reject,
+      onChangeText: vi.fn<() => void>(),
+    });
+    expect(currentControl().failed).toBe(true);
+    expect(peekSharePayload(id)).not.toBeNull();
+
+    routerMock.setReady(false);
+    act(() => {
+      currentControl().dismiss();
+    });
+    await settle();
+
+    expect(currentControl().failed).toBe(false);
+    expect(peekSharePayload(id)).toBeNull();
+    expect(routerMock.setParams).not.toHaveBeenCalled();
   });
 });

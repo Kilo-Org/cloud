@@ -1,5 +1,5 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
-import { useRouter } from 'expo-router';
+import { useNavigationContainerRef, useRouter } from 'expo-router';
 
 import { type AgentAttachmentCandidate } from '@/lib/agent-attachments/use-agent-attachment-upload';
 import { clearSharePayload, restoreSharePayload, takeSharePayload } from '@/lib/share-payload';
@@ -156,6 +156,15 @@ export function useSharePrefill({
   onDelivered,
 }: UseSharePrefillOptions): SharePrefillControl {
   const router = useRouter();
+  const navigationRef = useNavigationContainerRef();
+  // URL hygiene only: the root container may not be ready yet on mount or may
+  // have detached during an async delivery, and `setParams` asserts readiness.
+  const clearShareParams = useCallback((): void => {
+    if (!navigationRef.isReady()) {
+      return;
+    }
+    router.setParams({ shareId: undefined, autoSend: undefined });
+  }, [navigationRef, router]);
   // The share whose delivery failed. Keyed on the id so a later share never
   // inherits the row, and a retry of this one still shows it after the state
   // that re-runs the effect moves.
@@ -196,9 +205,7 @@ export function useSharePrefill({
         addCandidates: async candidates => {
           await addCandidatesRef.current(candidates);
         },
-        clearShareIdParam: () => {
-          router.setParams({ shareId: undefined, autoSend: undefined });
-        },
+        clearShareIdParam: clearShareParams,
         onDelivered: onDeliveredRef.current,
         applyText,
         isCurrent: () => run === runRef.current,
@@ -216,7 +223,7 @@ export function useSharePrefill({
         runRef.current += 1;
       }
     };
-  }, [shareId, inputRef, router, attempt]);
+  }, [shareId, inputRef, clearShareParams, attempt]);
 
   const failed = failedShareId !== null && failedShareId === shareId;
 
@@ -230,8 +237,8 @@ export function useSharePrefill({
       clearSharePayload(shareId);
     }
     setFailedShareId(null);
-    router.setParams({ shareId: undefined, autoSend: undefined });
-  }, [router, shareId]);
+    clearShareParams();
+  }, [clearShareParams, shareId]);
 
   return { failed, retry, dismiss };
 }

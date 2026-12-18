@@ -83,7 +83,10 @@ function createQueryBuilder(): QueryBuilder {
   return builder;
 }
 
-const select = jest.fn(() => {
+type SelectProjection = Record<string, unknown>;
+const projections: SelectProjection[] = [];
+const select = jest.fn((projection: SelectProjection) => {
+  projections.push(projection);
   const builder = createQueryBuilder();
   builders.push(builder);
   return builder;
@@ -93,9 +96,8 @@ jest.doMock('@kilocode/web-shared/lib/drizzle', () => ({
   db: { select },
 }));
 
-const { adminBulkBlockRouter } = jest.requireActual<typeof BulkBlockRouterModule>(
-  './bulk-block-router'
-);
+const { adminBulkBlockRouter } =
+  jest.requireActual<typeof BulkBlockRouterModule>('./bulk-block-router');
 const recentBlocks = adminBulkBlockRouter.recentBlocks as unknown as () => Promise<
   Array<{
     blocked_reason: string;
@@ -109,6 +111,7 @@ const recentBlocks = adminBulkBlockRouter.recentBlocks as unknown as () => Promi
 describe('admin.bulkBlock.recentBlocks query shape', () => {
   it('groups, orders, and limits before joining blocked_by_user', async () => {
     builders.length = 0;
+    projections.length = 0;
     queryRows = [
       {
         blocked_reason: 'spam wave',
@@ -146,8 +149,18 @@ describe('admin.bulkBlock.recentBlocks query shape', () => {
     ]);
 
     expect(builders).toHaveLength(2);
-    const [grouped, outer] = builders;
-    if (!grouped || !outer) throw new Error('expected two query builders');
+    const grouped = builders[0];
+    const outer = builders[1];
+    if (grouped === undefined || outer === undefined) {
+      throw new Error('expected two query builders');
+    }
+
+    const outerProjection = projections[1];
+    if (outerProjection === undefined) throw new Error('expected outer select projection');
+    const blockedCount = outerProjection.blocked_count as {
+      decoder?: { mapFromDriverValue: (value: unknown) => unknown };
+    };
+    expect(blockedCount.decoder?.mapFromDriverValue('2')).toBe(2);
 
     // The grouped subquery must never join before grouping and limiting.
     expect(grouped.calls).toEqual([

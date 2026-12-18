@@ -41,7 +41,7 @@ export const adminBulkBlockRouter = createTRPCRouter({
         date: recentBlocks.date,
         blocked_by_kilo_user_id: recentBlocks.blocked_by_kilo_user_id,
         blocked_by_email: blockedByUser.google_user_email,
-        blocked_count: recentBlocks.blocked_count,
+        blocked_count: sql<number>`${recentBlocks.blocked_count}`.mapWith(Number),
       })
       .from(recentBlocks)
       .leftJoin(blockedByUser, eq(recentBlocks.blocked_by_kilo_user_id, blockedByUser.id))

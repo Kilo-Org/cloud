@@ -2279,7 +2279,8 @@ export async function revokeAllDirectoryMemberships(
   }
 
   // Select group memberships from the event's directory. A group's parent is a
-  // candidate through that relationship even when its own directory ID differs.
+  // candidate through that relationship only when it is this directory's live,
+  // unparented root bound to `input.directoryId`; any other parent is excluded.
   const readMemberships = (executor: typeof db | DrizzleTransaction) =>
     executor
       .select({

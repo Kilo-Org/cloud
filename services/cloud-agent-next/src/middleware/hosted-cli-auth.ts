@@ -1,7 +1,7 @@
 import type { Context } from 'hono';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { z } from 'zod';
-import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
+import { FEED_REFRESH_AFTER_MS, MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { getWorkerDb } from '@kilocode/db/client';
@@ -447,6 +447,9 @@ function bindStream(
   let stopped = false;
   let expiry: ReturnType<typeof setTimeout>;
   let recheck: ReturnType<typeof setTimeout>;
+  let recheckInFlight: Promise<boolean> | undefined;
+  let lastRecheckAt = Date.now();
+  let recheckFailed = false;
   function stop() {
     if (stopped) return false;
     stopped = true;
@@ -454,6 +457,22 @@ function bindStream(
     clearTimeout(recheck);
     void reader.cancel().catch(() => undefined);
     return true;
+  }
+  function throttledActive(): Promise<boolean> {
+    if (recheckFailed) return Promise.resolve(false);
+    if (recheckInFlight !== undefined) return recheckInFlight;
+    if (Date.now() - lastRecheckAt < FEED_REFRESH_AFTER_MS) return Promise.resolve(true);
+    lastRecheckAt = Date.now();
+    recheckInFlight = active()
+      .catch(() => false)
+      .then(ok => {
+        if (!ok) recheckFailed = true;
+        return ok;
+      })
+      .finally(() => {
+        recheckInFlight = undefined;
+      });
+    return recheckInFlight;
   }
   return new Response(
     new ReadableStream<Uint8Array>(
@@ -463,17 +482,17 @@ function bindStream(
             if (stop()) controller.close();
           };
           const check = async () => {
-            if (!(await active().catch(() => false))) close();
-            if (!stopped) recheck = setTimeout(check, 1000);
+            if (!(await throttledActive())) close();
+            if (!stopped) recheck = setTimeout(check, FEED_REFRESH_AFTER_MS);
           };
           expiry = setTimeout(close, Math.max(0, expiresAt - Date.now()));
-          recheck = setTimeout(check, 1000);
+          recheck = setTimeout(check, FEED_REFRESH_AFTER_MS);
         },
         async pull(controller) {
           try {
             const result = await reader.read();
             if (stopped) return;
-            if (result.done || Date.now() >= expiresAt || !(await active())) {
+            if (result.done || Date.now() >= expiresAt || !(await throttledActive())) {
               if (stop()) controller.close();
             } else if (!stopped) {
               if (!(result.value instanceof Uint8Array))

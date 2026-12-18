@@ -4,12 +4,33 @@ import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import type * as OrganizationMembership from '@kilocode/worker-utils/organization-membership';
 import type * as OrganizationSso from '@kilocode/worker-utils/organization-sso';
 import { createUtsFixture, type FixtureClaims } from '@kilocode/worker-uts-auth/testing';
+import type * as UtsAuth from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
 vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper: vi.fn() }));
+
+const checkTokenRecord = vi.hoisted(() => vi.fn());
+vi.mock('@kilocode/worker-uts-auth', async importOriginal => {
+  const actual = await importOriginal<typeof UtsAuth>();
+  return {
+    ...actual,
+    createUtsUserGate: <Route extends string>(
+      config: UtsAuth.UtsUserGateConfig<Route>
+    ): UtsAuth.UtsUserGate<Route> => {
+      const gate = actual.createUtsUserGate(config);
+      return {
+        ...gate,
+        async checkTokenRecord(...checkArgs) {
+          checkTokenRecord();
+          return await gate.checkTokenRecord(...checkArgs);
+        },
+      };
+    },
+  };
+});
 
 const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
 const readInteractiveOrganizationAccess = vi.hoisted(() => vi.fn());
@@ -448,9 +469,87 @@ describe('hostedCliAuth', () => {
   });
 
   it('closes an idle stream after live revalidation fails without waiting for a frame', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const opened = await openStream({
+        path: '/kilo/event',
+        frames: ['data: connected\n\n'],
+      });
+      const { cancelled, reader } = opened;
+      expect(opened.response.status).toBe(200);
+      if (!reader) throw new Error('Expected a stream');
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: connected\n\n');
+      vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: true });
+      const idle = reader.read();
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(await idle).toMatchObject({ done: true });
+      expect(cancelled).toHaveBeenCalledOnce();
+      expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+      await reader.cancel();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('throttles revocation rechecks across streamed frames to the feed refresh cadence', async () => {
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const opened = await openStream({
+        path: '/kilo/event',
+        frames: ['data: one\n\n', 'data: two\n\n', 'data: three\n\n', 'data: four\n\n'],
+      });
+      ({ reader } = opened);
+      expect(opened.response.status).toBe(200);
+      if (!reader) throw new Error('Expected a stream');
+      const decoder = new TextDecoder();
+      expect(decoder.decode((await reader.read()).value)).toBe('data: one\n\n');
+      expect(decoder.decode((await reader.read()).value)).toBe('data: two\n\n');
+      expect(checkTokenRecord).not.toHaveBeenCalled();
+      vi.setSystemTime(start + 9_999);
+      expect(decoder.decode((await reader.read()).value)).toBe('data: three\n\n');
+      expect(checkTokenRecord).not.toHaveBeenCalled();
+      vi.setSystemTime(start + 10_000);
+      expect(decoder.decode((await reader.read()).value)).toBe('data: four\n\n');
+      expect(checkTokenRecord).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      await reader?.cancel();
+    }
+  });
+
+  it('throttles the idle revocation timer to the feed refresh cadence', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const opened = await openStream({
+        path: '/kilo/event',
+        frames: ['data: connected\n\n'],
+      });
+      const { reader } = opened;
+      expect(opened.response.status).toBe(200);
+      if (!reader) throw new Error('Expected a stream');
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: connected\n\n');
+      expect(checkTokenRecord).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(checkTokenRecord).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(checkTokenRecord).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(checkTokenRecord).toHaveBeenCalledTimes(2);
+      await reader.cancel();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes a stream on the next frame after token expiration without a revocation recheck', async () => {
+    const now = Math.floor(Date.now() / 1000);
     const opened = await openStream({
       path: '/kilo/event',
-      frames: ['data: connected\n\n'],
+      claims: { exp: now + 5 },
+      frames: ['data: connected\n\n', 'data: after-expiry\n\n'],
     });
     const { cancelled, reader } = opened;
     expect(opened.response.status).toBe(200);
@@ -458,16 +557,11 @@ describe('hostedCliAuth', () => {
     const start = Date.now();
     try {
       expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: connected\n\n');
-      vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: true });
-      const idle = reader.read();
-      advanceClock(start, 31_000);
-      const result = await Promise.race([
-        idle,
-        new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), 3_000)),
-      ]);
-      expect(result).toMatchObject({ done: true });
+      expect(checkTokenRecord).not.toHaveBeenCalled();
+      advanceClock(start, 6_000);
+      expect(await reader.read()).toMatchObject({ done: true });
       expect(cancelled).toHaveBeenCalledOnce();
-      expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+      expect(checkTokenRecord).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
       await reader.cancel();

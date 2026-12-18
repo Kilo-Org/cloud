@@ -1699,12 +1699,16 @@ describe('hosted event stream', () => {
 
   it('closes when its session is revoked', async () => {
     const sid = crypto.randomUUID();
-    const { fixture, cancelled, reader } = await openStream(sid, ['data: connected\n\n']);
+    const start = Date.now();
+    const { fixture, cancelled, reader } = await openStream(sid, [
+      'data: connected\n\n',
+      'data: after-revocation\n\n',
+    ]);
     try {
       expect(await reader.read()).toMatchObject({ done: false });
       await fixture.setRevokedSessions([sid]);
       vi.useFakeTimers({ toFake: ['Date'] });
-      vi.setSystemTime(Date.now() + 31_000);
+      vi.setSystemTime(start + 31_000);
       expect(await reader.read()).toMatchObject({ done: true });
       expect(cancelled).toHaveBeenCalledOnce();
     } finally {
@@ -1723,8 +1727,8 @@ describe('hosted event stream', () => {
     const start = Date.now();
     try {
       expect(decoder.decode((await reader.read()).value)).toBe('data: connected\n\n');
-      vi.useFakeTimers({ toFake: ['Date'] });
       // Well inside the token lifetime: a reachable feed refreshes and the stream continues.
+      vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(start + 120_000);
       expect(decoder.decode((await reader.read()).value)).toBe('data: refreshed\n\n');
       fixture.setAvailable(false);

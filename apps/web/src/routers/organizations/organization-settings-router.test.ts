@@ -926,23 +926,27 @@ describe('organizations settings trpc router', () => {
           });
         });
 
-        it('enables only the models a deny list sent alone no longer denies', async () => {
-          await mutateOrganizationSettings(allowListOrg.id, () => ({
-            ...policySettings,
-            model_deny_list: ['anthropic/claude-3-opus', 'openai/gpt-4.1'],
-          }));
-          await storeCatalogSnapshot();
+        it('never approves a returning model omitted from a stale legacy deny save', async () => {
+          const publish = (...models: string[]) =>
+            applySnapshotChangesAndAudit({
+              providers: buildCatalogSnapshot([{ slug: 'openai', models }]),
+            });
+          const pinned = { disable_new_models: true, model_allow_list: ['openai/gpt-4o'] };
+          await mutateOrganizationSettings(allowListOrg.id, () => pinned);
+          await publish('openai/gpt-4o', 'openai/gpt-4.1');
+          await publish('openai/gpt-4o');
+          expect((await getOrganizationById(allowListOrg.id))?.settings.model_deny_list).toEqual([
+            'openai/gpt-4.1',
+          ]);
+          await publish('openai/gpt-4o', 'openai/gpt-4.1:free');
           const caller = await createCallerForUser(owner.id);
 
           const result = await caller.organizations.settings.updateAllowLists({
             organizationId: allowListOrg.id,
-            model_deny_list: ['openai/gpt-4.1'],
+            model_deny_list: [],
           });
 
-          expect(result.settings).toEqual({
-            disable_new_models: true,
-            model_allow_list: ['anthropic/claude-3-opus', 'openai/gpt-4o'],
-          });
+          expect(result.settings).toEqual(pinned);
         });
 
         it('clears a default model that is no longer on the allow list', async () => {
@@ -2536,6 +2540,19 @@ describe('organizations settings trpc router', () => {
           model_deny_list: ['anthropic/claude-3-opus', 'gone/model'],
           disable_new_models: false,
         });
+      });
+
+      it.each([
+        { model_allow_list: [] },
+        { model_allow_list: ['openai/gpt-4o'], model_deny_list: ['gone/model:free'] },
+      ])('can pin an existing restricted baseline without a snapshot: %j', async settings => {
+        await mutateOrganizationSettings(testOrganization.id, () => settings);
+        const caller = await createCallerForUser(owner.id);
+        const result = await caller.organizations.settings.updateNewModelsPolicy({
+          organizationId: testOrganization.id,
+          disable_new_models: true,
+        });
+        expect(result.settings).toEqual({ ...settings, disable_new_models: true });
       });
 
       it('rejects unpinning without a catalog instead of forgetting implicit denials', async () => {

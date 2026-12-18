@@ -651,13 +651,16 @@ export const organizationsSettingsRouter = createTRPCRouter({
               return inheritedModelSettings(next, catalog, allowed);
             }
             if (previousSettings.disable_new_models && allowed) return next;
-            if (!catalog?.size) throw missingModelCatalogError();
             // An old restricted baseline may still exclude pending additions. Never grant
             // them by switching to a more restrictive policy.
-            const approvals =
-              allowed && (allowed.length === 0 || next.model_deny_list?.length)
-                ? allowed
-                : computeModelAllowList(catalog, next.model_deny_list);
+            const restricted = allowed && (allowed.length === 0 || next.model_deny_list?.length);
+            if (!catalog?.size) {
+              if (restricted) return next;
+              throw missingModelCatalogError();
+            }
+            const approvals = restricted
+              ? allowed
+              : computeModelAllowList(catalog, next.model_deny_list);
             return settingsWithModelLists(
               next,
               pinnedModelLists(catalog, approvals, next.model_deny_list ?? [])

@@ -168,7 +168,7 @@ describe('modelAccessListsForUpdate', () => {
   });
 
   describe('deny', () => {
-    test('enables the stored-denied models it no longer lists; unseen ones follow the policy', () => {
+    test('replaces inherited denials but can only revoke pinned approvals', () => {
       for (const settings of bothPolicyStates) {
         expect(
           modelAccessListsForUpdate({
@@ -178,7 +178,7 @@ describe('modelAccessListsForUpdate', () => {
           })
         ).toEqual({
           modelAllowList: settings.disable_new_models
-            ? ['a/model', 'c/model']
+            ? ['a/model']
             : ['a/model', 'c/model', 'new/model'],
           modelDenyList: settings.disable_new_models ? ['off/catalog'] : ['b/model'],
         });

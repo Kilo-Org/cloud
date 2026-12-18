@@ -131,15 +131,7 @@ export function modelAccessListsForUpdate(params: {
   if (settings.disable_new_models) {
     const allowed = normalizedSet(current);
     const history = normalizedSet(storedDenyList);
-    if (request.kind === 'changes') {
-      for (const id of normalizedSet(request.enable)) {
-        if (catalog.has(id)) allowed.add(id);
-      }
-      for (const id of normalizedSet(request.disable)) {
-        allowed.delete(id);
-        history.add(id);
-      }
-    } else if (request.kind === 'allow') {
+    if (request.kind === 'allow') {
       // A full replacement explicitly names approvals, but cannot pre-approve unknown ids.
       const requested = normalizedSet(request.modelAllowList);
       for (const id of allowed) {
@@ -150,11 +142,13 @@ export function modelAccessListsForUpdate(params: {
       }
       for (const id of requested) if (catalog.has(id)) allowed.add(id);
     } else {
-      // Older clients only know recorded denials. Omitting a model the client never saw
-      // must not approve it, even if a new snapshot was published while the form was open.
-      const denied = normalizedSet(request.modelDenyList);
-      for (const id of history) if (catalog.has(id) && !denied.has(id)) allowed.add(id);
-      for (const id of denied) {
+      // Denial history can change while an older form is open. Only an explicit approval
+      // can grant access; an old deny-only save can still revoke it.
+      if (request.kind === 'changes') {
+        for (const id of normalizedSet(request.enable)) if (catalog.has(id)) allowed.add(id);
+      }
+      const disabled = request.kind === 'deny' ? request.modelDenyList : request.disable;
+      for (const id of normalizedSet(disabled)) {
         allowed.delete(id);
         history.add(id);
       }

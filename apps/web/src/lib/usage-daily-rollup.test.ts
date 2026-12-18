@@ -212,6 +212,65 @@ describe('usage daily rollup', () => {
     expect(await recordedDays()).toEqual([{ day, rows: 4, hoursBuiltAt: LATER_BUILT_AT }]);
   });
 
+  test('sums the direct-selection measures of the hours and keeps the other totals', async () => {
+    const day = '2026-11-10';
+    await recordDay(day);
+    const row = {
+      userNumericId: 1,
+      model: 'acme/model',
+      requestCount: 3,
+      errorCount: 1,
+      cost: 300,
+    };
+    await insertUsageHourly({
+      ...row,
+      hour: hourOf(day, 2),
+      marketCost: 330,
+      directSelectionRequestCount: 2,
+      directSelectionErrorCount: 1,
+      directSelectionCost: 200,
+      directSelectionMarketCost: 220,
+    });
+    await insertUsageHourly({
+      ...row,
+      hour: hourOf(day, 9),
+      marketCost: 330,
+      directSelectionRequestCount: 1,
+      directSelectionCost: 100,
+      directSelectionMarketCost: 110,
+    });
+    // An hour built before the measures existed holds their default of 0.
+    await insertUsageHourly({ ...row, hour: hourOf(day, 15) });
+
+    await rebuildUsageDailyDay(day, { db });
+
+    expect(
+      await db
+        .select({
+          requestCount: usage_daily.request_count,
+          errorCount: usage_daily.error_count,
+          cost: usage_daily.cost_microdollars,
+          marketCost: usage_daily.market_cost_microdollars,
+          directSelectionRequestCount: usage_daily.direct_selection_request_count,
+          directSelectionErrorCount: usage_daily.direct_selection_error_count,
+          directSelectionCost: usage_daily.direct_selection_cost_microdollars,
+          directSelectionMarketCost: usage_daily.direct_selection_market_cost_microdollars,
+        })
+        .from(usage_daily)
+    ).toEqual([
+      {
+        requestCount: 9,
+        errorCount: 3,
+        cost: 900,
+        marketCost: 660,
+        directSelectionRequestCount: 3,
+        directSelectionErrorCount: 1,
+        directSelectionCost: 300,
+        directSelectionMarketCost: 330,
+      },
+    ]);
+  });
+
   test("stores a day's rows clustered by organization, then user", async () => {
     const day = '2026-11-10';
     await recordDay(day);

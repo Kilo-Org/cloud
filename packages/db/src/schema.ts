@@ -3153,6 +3153,17 @@ const hourlyUsageColumns = () => ({
   generation_time_count: integer().notNull(),
 });
 
+// The requests, errors and both costs of direct requests, which named the model the gateway
+// served, in `usage_hourly` and `usage_daily`. The usage request source decides each request
+// once from persisted fields. For usage before its coverage start, 0 means unknown, and a rebuild
+// does not change that.
+const directSelectionColumns = () => ({
+  direct_selection_request_count: integer().notNull().default(0),
+  direct_selection_error_count: integer().notNull().default(0),
+  direct_selection_cost_microdollars: bigint({ mode: 'number' }).notNull().default(0),
+  direct_selection_market_cost_microdollars: bigint({ mode: 'number' }).notNull().default(0),
+});
+
 // One row per UTC hour of `microdollar_usage` joined with its metadata, grouped by user,
 // organization and the dimensions below. Replaces Snowflake MICRODOLLAR_USAGE_HOURLY. A busy
 // hour holds roughly 80k rows, about 40-45M rows a month.
@@ -3174,6 +3185,7 @@ export const usage_hourly = pgTable(
     ...hourlyUsageColumns(),
     is_user_byok: boolean().notNull(),
     is_free: boolean().notNull(),
+    ...directSelectionColumns(),
   },
   table => [
     // Each hour's rows are inserted together, so a BRIN index on `hour` stays tight and tiny.
@@ -3368,6 +3380,7 @@ export const usage_daily = pgTable(
     generation_time_count: integer().notNull(),
     is_user_byok: boolean().notNull(),
     is_free: boolean().notNull(),
+    ...directSelectionColumns(),
   },
   table => [
     // Each day's rows are inserted together, so a BRIN index on `day` stays tight and tiny.

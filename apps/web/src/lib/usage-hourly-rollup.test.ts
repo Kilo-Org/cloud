@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 
 import {
+  api_kind,
   auto_model,
   feature,
   kilocode_users,
@@ -21,11 +22,15 @@ import {
   ROUTING_OUTCOME_CODES,
   SUBTASK_TYPE_CODES,
   TASK_TYPE_CODES,
+  type GatewayApiKind,
 } from '@kilocode/usage-contracts';
 import { cleanupDbForTest, db, type DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { demoOrganizationSettings } from '@/lib/organizations/sales-demo-settings';
-import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
+import {
+  DIRECT_SELECTION_COVERAGE_START,
+  usageHourlyRequestSource,
+} from '@/lib/usage-analytics/request-source';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { rebuildUsageDailyDay, usageDailyDaysToBuild } from '@/lib/usage-daily-rollup';
@@ -60,6 +65,9 @@ type UsageInput = {
   latency?: number | null;
   generation_time?: number | null;
   market_cost?: number | null;
+  api_kind?: GatewayApiKind | null;
+  /** The router alias text, stored through the `auto_model` lookup. */
+  auto_model?: string | null;
   has_error?: boolean;
   withMetadata?: boolean;
   input_tokens?: number;
@@ -97,7 +105,25 @@ async function modeId(name: string): Promise<number> {
   return row.id;
 }
 
-async function insertUsage(input: UsageInput): Promise<void> {
+async function apiKindId(name: GatewayApiKind): Promise<number> {
+  const [row] = await db
+    .insert(api_kind)
+    .values({ api_kind: name })
+    .onConflictDoUpdate({ target: api_kind.api_kind, set: { api_kind: name } })
+    .returning({ id: api_kind.api_kind_id });
+  return row.id;
+}
+
+async function autoModelId(alias: string): Promise<number> {
+  const [row] = await db
+    .insert(auto_model)
+    .values({ auto_model: alias })
+    .onConflictDoUpdate({ target: auto_model.auto_model, set: { auto_model: alias } })
+    .returning({ id: auto_model.auto_model_id });
+  return row.id;
+}
+
+async function insertUsage(input: UsageInput): Promise<string> {
   const id = randomUUID();
   await db.insert(microdollar_usage).values({
     id,
@@ -117,7 +143,7 @@ async function insertUsage(input: UsageInput): Promise<void> {
     project_id: input.project_id === undefined ? null : input.project_id,
     has_error: input.has_error ?? false,
   });
-  if (input.withMetadata === false) return;
+  if (input.withMetadata === false) return id;
   await db.insert(microdollar_usage_metadata).values({
     id,
     created_at: input.created_at,
@@ -128,8 +154,11 @@ async function insertUsage(input: UsageInput): Promise<void> {
     latency: input.latency ?? null,
     generation_time: input.generation_time ?? null,
     market_cost: input.market_cost ?? null,
+    api_kind_id: input.api_kind ? await apiKindId(input.api_kind) : null,
+    auto_model_id: input.auto_model == null ? null : await autoModelId(input.auto_model),
     ...input.routingMetadata,
   });
+  return id;
 }
 
 type RollupRow = {
@@ -195,6 +224,25 @@ async function rollupRows(): Promise<RollupRow[]> {
     latency_ms_sum: Number(row.latency_ms_sum),
     generation_time_ms_sum: Number(row.generation_time_ms_sum),
   }));
+}
+
+/** The totals and direct-selection measures of `table`, summed per user. */
+async function directSelectionRows(table: 'usage_hourly' | 'usage_daily') {
+  const result = await db.execute<Record<string, string | number | null>>(sql`
+    SELECT user_numeric_id, sum(request_count)::int AS request_count,
+      sum(error_count)::int AS error_count,
+      sum(cost_microdollars)::text AS cost_microdollars,
+      sum(market_cost_microdollars)::text AS market_cost_microdollars,
+      sum(direct_selection_request_count)::int AS direct_selection_request_count,
+      sum(direct_selection_error_count)::int AS direct_selection_error_count,
+      sum(direct_selection_cost_microdollars)::text AS direct_selection_cost_microdollars,
+      sum(direct_selection_market_cost_microdollars)::text
+        AS direct_selection_market_cost_microdollars
+    FROM ${sql.identifier(table)}
+    GROUP BY user_numeric_id
+    ORDER BY user_numeric_id NULLS LAST
+  `);
+  return result.rows;
 }
 
 async function lookupCount(table: 'usage_model' | 'usage_provider' | 'usage_project') {
@@ -353,6 +401,39 @@ describe('usage hourly rollup', () => {
         parent_session_id: null,
         client_request_id: null,
       }),
+    ]);
+  });
+
+  test('projects the joined metadata created_at, NULL when no metadata row joins', async () => {
+    const start = '2026-11-10T08:00:00.000Z';
+    const end = '2026-11-10T08:05:00.000Z';
+    const joined = await insertUsage({ created_at: '2026-11-10T08:01:00.000Z' });
+    await db
+      .update(microdollar_usage_metadata)
+      .set({ created_at: '2026-11-10T08:03:30.000Z' })
+      .where(eq(microdollar_usage_metadata.id, joined));
+    const withoutMetadata = await insertUsage({
+      created_at: '2026-11-10T08:02:00.000Z',
+      withMetadata: false,
+    });
+    const metadataOutsideWindow = await insertUsage({ created_at: '2026-11-10T08:04:00.000Z' });
+    await db
+      .update(microdollar_usage_metadata)
+      .set({ created_at: '2026-11-10T08:06:00.000Z' })
+      .where(eq(microdollar_usage_metadata.id, metadataOutsideWindow));
+
+    const { rows } = await db.execute<{ usage_id: string; metadata_created_at: string | null }>(sql`
+      SELECT usage_id,
+        to_char(metadata_created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS')
+          AS metadata_created_at
+      FROM (${usageHourlyRequestSource(start, end)}) AS requests
+      ORDER BY created_at
+    `);
+
+    expect(rows).toEqual([
+      { usage_id: joined, metadata_created_at: '2026-11-10T08:03:30' },
+      { usage_id: withoutMetadata, metadata_created_at: null },
+      { usage_id: metadataOutsideWindow, metadata_created_at: null },
     ]);
   });
 
@@ -675,6 +756,423 @@ describe('usage hourly rollup', () => {
     expect(await rollupRows()).toEqual([
       expect.objectContaining({ organization_numeric_id: null, request_count: 1 }),
     ]);
+  });
+
+  describe('direct selection measures', () => {
+    // An hour inside the direct-selection coverage.
+    const COVERED_HOUR = '2026-12-01T08:00:00.000Z';
+    const COVERED_DAY = '2026-12-01';
+    const direct = { api_kind: 'chat_completions', requested_model: 'openai/gpt-5' } as const;
+
+    /** The direct-selection value the shared request source derives for each usage id. */
+    async function directSelectionById(start: string, end: string) {
+      const result = await db.execute<{ usage_id: string; is_direct_selection: boolean | null }>(
+        sql`SELECT usage_id, is_direct_selection FROM (${usageHourlyRequestSource(start, end)}) s`
+      );
+      return new Map(result.rows.map(row => [row.usage_id, row.is_direct_selection]));
+    }
+
+    /** The live read of the request source, summed as the hourly builder sums it. */
+    async function liveMeasures(start: string, end: string, excludeOrganizationId?: string) {
+      const result = await db.execute<Record<string, string | number>>(sql`
+        SELECT count(*)::int AS request_count,
+          count(*) FILTER (WHERE has_error)::int AS error_count,
+          COALESCE(sum(cost_microdollars), 0)::text AS cost_microdollars,
+          COALESCE(sum(market_cost), 0)::text AS market_cost_microdollars,
+          count(*) FILTER (WHERE is_direct_selection)::int AS direct_selection_request_count,
+          count(*) FILTER (WHERE is_direct_selection AND has_error)::int
+            AS direct_selection_error_count,
+          COALESCE(sum(cost_microdollars) FILTER (WHERE is_direct_selection), 0)::text
+            AS direct_selection_cost_microdollars,
+          COALESCE(sum(market_cost) FILTER (WHERE is_direct_selection), 0)::text
+            AS direct_selection_market_cost_microdollars
+        FROM (${usageHourlyRequestSource(start, end)}) s
+        ${excludeOrganizationId ? sql`WHERE organization_id IS DISTINCT FROM ${excludeOrganizationId}` : sql``}
+      `);
+      return result.rows[0];
+    }
+
+    async function recordOtherHoursOf(day: string, hour: string) {
+      await recordHours(
+        Array.from(
+          { length: 24 },
+          (_, index) => `${day}T${String(index).padStart(2, '0')}:00:00.000Z`
+        ).filter(other => other !== hour)
+      );
+    }
+
+    test('sum direct-selection usage into the hour and its day without changing the grain or the totals, and rebuild to the same values', async () => {
+      const demo = await createOrganization('Direct Demo Org', userId);
+      await db
+        .update(organizations)
+        .set({ settings: { ...demo.settings, ...demoOrganizationSettings(NOW) } })
+        .where(eq(organizations.id, demo.id));
+      await insertUsage({ ...direct, created_at: COVERED_HOUR, cost: 100, market_cost: 120 });
+      await insertUsage({
+        api_kind: 'messages',
+        requested_model: 'anthropic/claude-sonnet-4.5',
+        created_at: '2026-12-01T08:20:00.000Z',
+        cost: 50,
+        market_cost: 60,
+        has_error: true,
+      });
+      await insertUsage({
+        ...direct,
+        auto_model: 'kilo-auto/efficient',
+        created_at: '2026-12-01T08:30:00.000Z',
+        cost: 30,
+        market_cost: 40,
+        has_error: true,
+      });
+      await insertUsage({
+        api_kind: 'chat_completions',
+        requested_model: 'openrouter/auto',
+        created_at: '2026-12-01T08:40:00.000Z',
+        cost: 20,
+        market_cost: 25,
+      });
+      await insertUsage({
+        ...direct,
+        created_at: '2026-12-01T08:50:00.000Z',
+        cost: 10,
+        withMetadata: false,
+      });
+      const demoUsage = await insertUsage({
+        ...direct,
+        created_at: '2026-12-01T08:10:00.000Z',
+        organization_id: demo.id,
+        cost: 1_000,
+        market_cost: 1_000,
+      });
+      const end = '2026-12-01T09:00:00.000Z';
+      const expected = {
+        user_numeric_id: userNumericId,
+        request_count: 5,
+        error_count: 2,
+        cost_microdollars: '210',
+        market_cost_microdollars: '245',
+        direct_selection_request_count: 2,
+        direct_selection_error_count: 1,
+        direct_selection_cost_microdollars: '150',
+        direct_selection_market_cost_microdollars: '180',
+      };
+
+      expect({
+        user_numeric_id: userNumericId,
+        ...(await liveMeasures(COVERED_HOUR, end, demo.id)),
+      }).toEqual(expected);
+      expect((await directSelectionById(COVERED_HOUR, end)).get(demoUsage)).toBe(true);
+
+      const written = await rebuildUsageHourlyHour(COVERED_HOUR, { db });
+
+      // The routed and the openrouter/auto requests keep their own rows, as before the measures.
+      expect(written).toMatchObject({ rows: 4, salesDemoRows: 1 });
+      expect(await directSelectionRows('usage_hourly')).toEqual([expected]);
+
+      await recordOtherHoursOf(COVERED_DAY, COVERED_HOUR);
+      await rebuildUsageDailyDay(COVERED_DAY, { db });
+
+      expect(await directSelectionRows('usage_daily')).toEqual([expected]);
+
+      await rebuildUsageHourlyHour(COVERED_HOUR, { db });
+      await rebuildUsageDailyDay(COVERED_DAY, { db });
+
+      expect(await directSelectionRows('usage_hourly')).toEqual([expected]);
+      expect(await directSelectionRows('usage_daily')).toEqual([expected]);
+    });
+
+    test('count one of two chat requests answered by the same model when only the other is routed', async () => {
+      const named = await insertUsage({
+        ...direct,
+        created_at: COVERED_HOUR,
+        model: 'openai/gpt-5',
+      });
+      const routed = await insertUsage({
+        ...direct,
+        model: 'openai/gpt-5',
+        auto_model: 'kilo-auto/balanced',
+        created_at: '2026-12-01T08:10:00.000Z',
+      });
+
+      const derived = await directSelectionById(COVERED_HOUR, '2026-12-01T09:00:00.000Z');
+
+      expect([derived.get(named), derived.get(routed)]).toEqual([true, false]);
+      await rebuildUsageHourlyHour(COVERED_HOUR, { db });
+      expect(await directSelectionRows('usage_hourly')).toEqual([
+        expect.objectContaining({ request_count: 2, direct_selection_request_count: 1 }),
+      ]);
+    });
+
+    test('classify the 25 investigated request paths without a gateway selection flag', async () => {
+      const chat = 'chat_completions';
+      const sonnet = 'anthropic/claude-sonnet-4.5';
+      const grok = 'x-ai/grok-code-fast-1:free';
+      const gpt = 'openai/gpt-5';
+      const fim = 'mistralai/codestral-2508';
+      const classifier = 'auto-routing/classifier';
+      const efficient = 'kilo-auto/efficient';
+      const pool = 'kilo-auto/custom/acme';
+      const bench = 'Auto-routing benchmarks / user/pool/00000000-0000-4000-8000-000000000000';
+      const benchPlatform = 'Auto-routing benchmarks / platform';
+      // Each path with the persisted fields the gateway writes for it and the expected class:
+      // true for direct, false for excluded and null for unknown.
+      type Path = [
+        string,
+        GatewayApiKind | null,
+        string,
+        string | null,
+        string | null,
+        string | null,
+      ];
+      const paths: [...Path, boolean | null][] = [
+        // path, api_kind, model, requested_model, project_id, router alias, expected
+        ['direct, paid', chat, sonnet, sonnet, 'repo', null, true],
+        ['direct, BYOK', 'messages', sonnet, sonnet, null, null, true],
+        ['direct, free, anonymous', chat, grok, grok, null, null, true],
+        ['direct, org, responses', 'responses', gpt, gpt, 'repo', null, true],
+        ['direct, generate_content', 'generate_content', 'g/gemini', 'g/gemini', null, null, true],
+        ['upstream ~ alias', chat, sonnet, '~anthropic/claude-latest', null, null, false],
+        ['openrouter/auto', chat, gpt, 'openrouter/auto', null, null, false],
+        ['openrouter/ stealth', chat, 'openrouter/x', 'openrouter/x', null, null, false],
+        ['typesafe/jev-router', chat, 'ts/x', 'typesafe/jev-router', null, null, false],
+        ['nvidia/switchyard', chat, 'nv/x', 'nvidia/switchyard', null, null, false],
+        ['efficient routed', chat, sonnet, sonnet, null, efficient, false],
+        ['free routed', chat, grok, grok, null, 'kilo-auto/free', false],
+        ['custom pool', chat, gpt, gpt, null, pool, false],
+        ['signed CLI Auto decision', chat, gpt, gpt, null, pool, false],
+        ['benchmark signed assignment', chat, gpt, gpt, bench, null, false],
+        ['benchmark platform', chat, gpt, gpt, benchPlatform, null, false],
+        ['FIM', 'fim_completions', fim, fim, null, null, true],
+        ['gateway classifier', chat, classifier, efficient, null, efficient, null],
+        [
+          'service classifier',
+          chat,
+          classifier,
+          'kilo-auto/frontier',
+          null,
+          'kilo-auto/frontier',
+          null,
+        ],
+        ['embeddings', 'embeddings', 'o/embed', 'o/embed', null, null, null],
+        ['audio transcription', 'audio_transcriptions', 'o/whisper', 'o/whisper', null, null, null],
+        ['System One', 'systemone', gpt, gpt, null, null, null],
+        ['benchmark grader', 'systemone', 'grader', null, null, null, null],
+        ['admin dev insert fixture', null, 'm', 'm', null, null, null],
+        ['historical edit_completions', 'edit_completions', 'm', 'm', null, null, null],
+      ];
+      const ids = new Map<string, string>();
+      for (const [path, api_kind, model, requested_model, project_id, alias] of paths) {
+        const usage = { api_kind, model, requested_model, project_id, auto_model: alias };
+        ids.set(path, await insertUsage({ ...usage, created_at: COVERED_HOUR }));
+      }
+
+      const derived = await directSelectionById(COVERED_HOUR, '2026-12-01T09:00:00.000Z');
+
+      expect(paths.map(([path]) => [path, derived.get(ids.get(path) ?? '')])).toEqual(
+        paths.map(path => [path[0], path[6]])
+      );
+    });
+
+    test('count no request without evidence or before coverage, and count direct requests from the coverage start, FIM included', async () => {
+      const covered = '2026-11-24T00:00:00.000Z';
+      const beforeCoverage = '2026-11-23T23:00:00.000Z';
+      expect(DIRECT_SELECTION_COVERAGE_START).toBe(covered);
+      const atCoverageStart = await insertUsage({ ...direct, created_at: covered, cost: 256 });
+      await insertUsage({
+        ...direct,
+        created_at: '2026-11-24T00:05:00.000Z',
+        withMetadata: false,
+        cost: 1,
+      });
+      await insertUsage({
+        api_kind: 'chat_completions',
+        model: 'auto-routing/classifier',
+        requested_model: 'kilo-auto/efficient',
+        created_at: '2026-11-24T00:10:00.000Z',
+        cost: 2,
+      });
+      await insertUsage({
+        api_kind: 'chat_completions',
+        requested_model: 'openrouter/auto',
+        created_at: '2026-11-24T00:20:00.000Z',
+        cost: 4,
+      });
+      await insertUsage({ ...direct, created_at: '2026-11-23T23:59:59.999Z', cost: 8 });
+      for (const [requested_model, cost] of [
+        ['kilo-auto/retired', 32],
+        [null, 64],
+        ['', 128],
+      ] as const) {
+        await insertUsage({
+          api_kind: 'chat_completions',
+          requested_model,
+          created_at: '2026-11-24T00:40:00.000Z',
+          cost,
+        });
+      }
+      await insertUsage({
+        api_kind: 'fim_completions',
+        requested_model: 'mistralai/codestral-2508',
+        created_at: '2026-11-24T00:30:00.000Z',
+        cost: 16,
+        market_cost: 16,
+      });
+
+      expect(
+        (await directSelectionById(beforeCoverage, '2026-11-24T01:00:00.000Z')).get(atCoverageStart)
+      ).toBe(true);
+
+      await rebuildUsageHourlyHour(beforeCoverage, { db });
+      await rebuildUsageHourlyHour(covered, { db });
+
+      const rows = await db.execute<Record<string, string | number>>(sql`
+        SELECT to_char(hour AT TIME ZONE 'UTC', 'HH24') AS hour, sum(request_count)::int AS requests,
+          sum(direct_selection_request_count)::int AS direct,
+          sum(direct_selection_cost_microdollars)::int AS direct_cost
+        FROM usage_hourly GROUP BY 1 ORDER BY 1
+      `);
+      expect(rows.rows).toEqual([
+        { hour: '00', requests: 8, direct: 2, direct_cost: 272 },
+        { hour: '23', requests: 1, direct: 0, direct_cost: 0 },
+      ]);
+    });
+
+    test('read an empty or spaces-only router alias like a missing one and an unmatched alias id as present, in the live read and the rebuilt hour', async () => {
+      const emptyAlias = await insertUsage({
+        ...direct,
+        auto_model: '',
+        created_at: COVERED_HOUR,
+        cost: 100,
+        market_cost: 100,
+      });
+      const missingAlias = await insertUsage({
+        ...direct,
+        created_at: '2026-12-01T08:10:00.000Z',
+        cost: 50,
+        market_cost: 50,
+      });
+      const namedAlias = await insertUsage({
+        ...direct,
+        auto_model: 'kilo-auto/efficient',
+        created_at: '2026-12-01T08:20:00.000Z',
+        cost: 30,
+      });
+      const missingMetadata = await insertUsage({
+        ...direct,
+        created_at: '2026-12-01T08:30:00.000Z',
+        cost: 20,
+        withMetadata: false,
+      });
+      const spacesAlias = await insertUsage({
+        ...direct,
+        auto_model: '   ',
+        created_at: '2026-12-01T08:40:00.000Z',
+        cost: 40,
+        market_cost: 40,
+      });
+      const unmatchedAliasId = await insertUsage({
+        ...direct,
+        created_at: '2026-12-01T08:50:00.000Z',
+        cost: 10,
+        routingMetadata: { auto_model_id: 2_000_000_000 },
+      });
+      const end = '2026-12-01T09:00:00.000Z';
+
+      const derived = await directSelectionById(COVERED_HOUR, end);
+
+      expect(
+        [emptyAlias, spacesAlias, missingAlias, namedAlias, unmatchedAliasId, missingMetadata].map(
+          id => derived.get(id)
+        )
+      ).toEqual([true, true, true, false, false, null]);
+      expect(await liveMeasures(COVERED_HOUR, end)).toMatchObject({
+        request_count: 6,
+        direct_selection_request_count: 3,
+        direct_selection_cost_microdollars: '190',
+      });
+      await rebuildUsageHourlyHour(COVERED_HOUR, { db });
+      expect(await directSelectionRows('usage_hourly')).toEqual([
+        expect.objectContaining({
+          request_count: 6,
+          cost_microdollars: '250',
+          direct_selection_request_count: 3,
+          direct_selection_cost_microdollars: '190',
+        }),
+      ]);
+    });
+
+    test("test the usage row's own alias id, not the joined one, so an unmatched id stays routed", async () => {
+      const unmatched = await insertUsage({
+        ...direct,
+        created_at: COVERED_HOUR,
+        routingMetadata: { auto_model_id: 2_000_000_001 },
+      });
+      const end = '2026-12-01T09:00:00.000Z';
+
+      expect((await directSelectionById(COVERED_HOUR, end)).get(unmatched)).toBe(false);
+      expect(await liveMeasures(COVERED_HOUR, end)).toMatchObject({
+        request_count: 1,
+        direct_selection_request_count: 0,
+      });
+    });
+
+    test('resolve the router alias with a join, not a subplan per usage row', async () => {
+      const plan = await db.execute<{ 'QUERY PLAN': string }>(sql`
+        EXPLAIN SELECT requested_model, COUNT(*) FILTER (WHERE is_direct_selection)
+        FROM (${usageHourlyRequestSource(COVERED_HOUR, '2026-12-01T08:05:00.000Z')}) AS requests
+        GROUP BY 1
+      `);
+      const text = plan.rows.map(row => row['QUERY PLAN']).join('\n');
+
+      expect(text).toContain('auto_model am');
+      expect(text).not.toContain('SubPlan');
+    });
+
+    test('are zero for an hour without direct usage', async () => {
+      await insertUsage({ ...direct, created_at: COVERED_HOUR, auto_model: 'kilo-auto/efficient' });
+      await insertUsage({ created_at: '2026-12-01T08:10:00.000Z' });
+      await insertUsage({ created_at: '2026-12-01T08:20:00.000Z', has_error: true });
+      await insertUsage({
+        ...direct,
+        created_at: '2026-12-01T08:30:00.000Z',
+        has_error: true,
+        withMetadata: false,
+      });
+
+      await rebuildUsageHourlyHour(COVERED_HOUR, { db });
+
+      expect(await directSelectionRows('usage_hourly')).toEqual([
+        expect.objectContaining({
+          request_count: 4,
+          error_count: 2,
+          direct_selection_request_count: 0,
+          direct_selection_error_count: 0,
+          direct_selection_cost_microdollars: '0',
+          direct_selection_market_cost_microdollars: '0',
+        }),
+      ]);
+    });
+
+    test('keep the usage of a user missing from kilocode_users under a NULL user', async () => {
+      await insertUsage({
+        ...direct,
+        created_at: COVERED_HOUR,
+        kilo_user_id: 'deleted-user',
+        cost: 70,
+        market_cost: 90,
+      });
+
+      await rebuildUsageHourlyHour(COVERED_HOUR, { db });
+
+      expect(await directSelectionRows('usage_hourly')).toEqual([
+        expect.objectContaining({
+          user_numeric_id: null,
+          direct_selection_request_count: 1,
+          direct_selection_cost_microdollars: '70',
+          direct_selection_market_cost_microdollars: '90',
+        }),
+      ]);
+    });
   });
 
   describe('sales demo organizations', () => {

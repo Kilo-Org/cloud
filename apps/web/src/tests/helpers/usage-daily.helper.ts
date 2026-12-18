@@ -36,6 +36,10 @@ export type UsageDailyFixture = {
   latencyCount?: number;
   generationTimeMsSum?: number;
   generationTimeCount?: number;
+  directSelectionRequestCount?: number;
+  directSelectionErrorCount?: number;
+  directSelectionCost?: number;
+  directSelectionMarketCost?: number;
 };
 
 export async function insertUsageDaily(fixture: UsageDailyFixture): Promise<void> {
@@ -66,6 +70,10 @@ export async function insertUsageDaily(fixture: UsageDailyFixture): Promise<void
     latency_count: fixture.latencyCount ?? 0,
     generation_time_ms_sum: fixture.generationTimeMsSum ?? 0,
     generation_time_count: fixture.generationTimeCount ?? 0,
+    direct_selection_request_count: fixture.directSelectionRequestCount ?? 0,
+    direct_selection_error_count: fixture.directSelectionErrorCount ?? 0,
+    direct_selection_cost_microdollars: fixture.directSelectionCost ?? 0,
+    direct_selection_market_cost_microdollars: fixture.directSelectionMarketCost ?? 0,
   });
 }
 

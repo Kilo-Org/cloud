@@ -141,6 +141,23 @@ exports[`the live-unbuilt fallback plan benchmark charges 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -231,6 +248,7 @@ exports[`the live-unbuilt fallback plan benchmark charges 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $13) AS model,
       left(mu.requested_model, $14) AS requested_model,
@@ -252,15 +270,27 @@ exports[`the live-unbuilt fallback plan benchmark charges 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $21
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($22::text[])
+          OR mu.model IS NOT DISTINCT FROM $23
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $24) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $25) OR starts_with(mu.requested_model, $26) OR starts_with(mu.requested_model, $27) OR mu.requested_model = ANY($28::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $21 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $24 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $29 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $30 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $31 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $32 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -269,18 +299,20 @@ exports[`the live-unbuilt fallback plan benchmark charges 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $25
-      AND meta.created_at < $26
-    WHERE mu.created_at >= $27
-      AND mu.created_at < $28
+      AND meta.created_at >= $33
+      AND meta.created_at < $34
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $35
+      AND mu.created_at < $36
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($29::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($30::int[]) AND u.user_numeric_id IS NOT NULL AND u.project LIKE $31) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($37::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($38::int[]) AND u.user_numeric_id IS NOT NULL AND u.project LIKE $39) u
       GROUP BY 1, 2, 3, 4
     )
-    SELECT COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $32) AS "dim_project", COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), $33) AS "dim_model", 
+    SELECT COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $40) AS "dim_project", COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), $41) AS "dim_model", 
             COALESCE(SUM(agg.cost), 0)::float8 AS cost,
             COALESCE(SUM(agg.request_count), 0)::float8 AS request_count
     FROM agg
@@ -313,8 +345,8 @@ exports[`the live-unbuilt fallback plan benchmark charges 1`] = `
           )
           SELECT pool, model, cost, request_count, pool_cost, pool_request_count, pool_rank
           FROM ranked
-          WHERE pool_rank <= $34
-            AND model_rank <= $35
+          WHERE pool_rank <= $42
+            AND model_rank <= $43
           ORDER BY pool_rank, model_rank
         ",
   },
@@ -541,6 +573,23 @@ exports[`the live-unbuilt fallback plan breakdown by feature 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -656,6 +705,7 @@ exports[`the live-unbuilt fallback plan breakdown by feature 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $4) AS model,
       left(mu.requested_model, $5) AS requested_model,
@@ -677,15 +727,27 @@ exports[`the live-unbuilt fallback plan breakdown by feature 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $12
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($13::text[])
+          OR mu.model IS NOT DISTINCT FROM $14
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $15) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $16) OR starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR mu.requested_model = ANY($19::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $12 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $13 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $20 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $21 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -694,23 +756,25 @@ exports[`the live-unbuilt fallback plan breakdown by feature 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $16
-      AND meta.created_at < $17
-    WHERE mu.created_at >= $18
-      AND mu.created_at < $19
+      AND meta.created_at >= $24
+      AND meta.created_at < $25
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $26
+      AND mu.created_at < $27
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($20::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($21::int[]) AND u.user_numeric_id IS NOT NULL) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($28::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($29::int[]) AND u.user_numeric_id IS NOT NULL) u
       GROUP BY 1
     )
-    SELECT COALESCE(CASE l_feature_id.feature WHEN $22 THEN $23 WHEN $24 THEN $25 WHEN $26 THEN $27 WHEN $28 THEN $29 WHEN $30 THEN $31 WHEN $32 THEN $33 WHEN $34 THEN $35 WHEN $36 THEN $37 WHEN $38 THEN $39 WHEN $40 THEN $41 WHEN $42 THEN $43 WHEN $44 THEN $45 WHEN $46 THEN $47 WHEN $48 THEN $49 WHEN $50 THEN $51 WHEN $52 THEN $53 WHEN $54 THEN $55 WHEN $56 THEN $57 WHEN $58 THEN $59 ELSE l_feature_id.feature END, $60) AS "dim_feature", (COALESCE(SUM(agg.request_count), 0))::float8 AS value
+    SELECT COALESCE(CASE l_feature_id.feature WHEN $30 THEN $31 WHEN $32 THEN $33 WHEN $34 THEN $35 WHEN $36 THEN $37 WHEN $38 THEN $39 WHEN $40 THEN $41 WHEN $42 THEN $43 WHEN $44 THEN $45 WHEN $46 THEN $47 WHEN $48 THEN $49 WHEN $50 THEN $51 WHEN $52 THEN $53 WHEN $54 THEN $55 WHEN $56 THEN $57 WHEN $58 THEN $59 WHEN $60 THEN $61 WHEN $62 THEN $63 WHEN $64 THEN $65 WHEN $66 THEN $67 ELSE l_feature_id.feature END, $68) AS "dim_feature", (COALESCE(SUM(agg.request_count), 0))::float8 AS value
     FROM agg
     LEFT JOIN feature l_feature_id ON l_feature_id.feature_id = agg.d_feature_id
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $61
+    LIMIT $69
   ",
   },
   {
@@ -914,6 +978,23 @@ exports[`the live-unbuilt fallback plan breakdown by organization, personal 1`] 
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -989,6 +1070,7 @@ exports[`the live-unbuilt fallback plan breakdown by organization, personal 1`] 
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $4) AS model,
       left(mu.requested_model, $5) AS requested_model,
@@ -1010,15 +1092,27 @@ exports[`the live-unbuilt fallback plan breakdown by organization, personal 1`] 
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $12
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($13::text[])
+          OR mu.model IS NOT DISTINCT FROM $14
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $15) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $16) OR starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR mu.requested_model = ANY($19::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $12 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $13 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $20 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $21 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -1027,23 +1121,25 @@ exports[`the live-unbuilt fallback plan breakdown by organization, personal 1`] 
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $16
-      AND meta.created_at < $17
-    WHERE mu.created_at >= $18
-      AND mu.created_at < $19
+      AND meta.created_at >= $24
+      AND meta.created_at < $25
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $26
+      AND mu.created_at < $27
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.kilo_user_id = $20) u
-      WHERE u.user_numeric_id = ANY($21::int[])) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.kilo_user_id = $28) u
+      WHERE u.user_numeric_id = ANY($29::int[])) u
       GROUP BY 1
     )
-    SELECT COALESCE(l_organization_numeric_id.id::text, $22) AS "dim_organization", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
+    SELECT COALESCE(l_organization_numeric_id.id::text, $30) AS "dim_organization", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
     FROM agg
     LEFT JOIN organizations l_organization_numeric_id ON l_organization_numeric_id.organization_numeric_id = agg.d_organization_numeric_id
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $23
+    LIMIT $31
   ",
   },
   {
@@ -1233,6 +1329,23 @@ exports[`the live-unbuilt fallback plan breakdown by project, own usage 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -1320,6 +1433,7 @@ exports[`the live-unbuilt fallback plan breakdown by project, own usage 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $7) AS model,
       left(mu.requested_model, $8) AS requested_model,
@@ -1341,15 +1455,27 @@ exports[`the live-unbuilt fallback plan breakdown by project, own usage 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $15
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($16::text[])
+          OR mu.model IS NOT DISTINCT FROM $17
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $18) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $19) OR starts_with(mu.requested_model, $20) OR starts_with(mu.requested_model, $21) OR mu.requested_model = ANY($22::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $15 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $16 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $17 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $18 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $23 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $24 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $25 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $26 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -1358,23 +1484,25 @@ exports[`the live-unbuilt fallback plan breakdown by project, own usage 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $19
-      AND meta.created_at < $20
-    WHERE mu.created_at >= $21
-      AND mu.created_at < $22
+      AND meta.created_at >= $27
+      AND meta.created_at < $28
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $29
+      AND mu.created_at < $30
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($23::uuid[]) AND r.kilo_user_id = $24) u
-      WHERE u.organization_numeric_id = ANY($25::int[]) AND u.user_numeric_id = ANY($26::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($27::text[])) AND u.inference_provider = ANY($28::text[])) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($31::uuid[]) AND r.kilo_user_id = $32) u
+      WHERE u.organization_numeric_id = ANY($33::int[]) AND u.user_numeric_id = ANY($34::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($35::text[])) AND u.inference_provider = ANY($36::text[])) u
       GROUP BY 1, 2
     )
-    SELECT COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $29) AS "dim_project", (COALESCE(SUM(agg.cost), 0))::float8 AS value
+    SELECT COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $37) AS "dim_project", (COALESCE(SUM(agg.cost), 0))::float8 AS value
     FROM agg
     LEFT JOIN usage_project l_project_id ON l_project_id.usage_project_id = agg.d_project_id
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $30
+    LIMIT $38
   ",
   },
   {
@@ -1571,6 +1699,23 @@ exports[`the live-unbuilt fallback plan summary, organization-wide 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -1649,6 +1794,7 @@ exports[`the live-unbuilt fallback plan summary, organization-wide 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $4) AS model,
       left(mu.requested_model, $5) AS requested_model,
@@ -1670,15 +1816,27 @@ exports[`the live-unbuilt fallback plan summary, organization-wide 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $12
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($13::text[])
+          OR mu.model IS NOT DISTINCT FROM $14
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $15) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $16) OR starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR mu.requested_model = ANY($19::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $12 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $13 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $20 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $21 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -1687,15 +1845,17 @@ exports[`the live-unbuilt fallback plan summary, organization-wide 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $16
-      AND meta.created_at < $17
-    WHERE mu.created_at >= $18
-      AND mu.created_at < $19
+      AND meta.created_at >= $24
+      AND meta.created_at < $25
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $26
+      AND mu.created_at < $27
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($20::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($21::int[]) AND u.user_numeric_id IS NOT NULL) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($28::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($29::int[]) AND u.user_numeric_id IS NOT NULL) u
         ",
   },
   {
@@ -1854,6 +2014,23 @@ exports[`the live-unbuilt fallback plan summary, personal 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -1930,6 +2107,7 @@ exports[`the live-unbuilt fallback plan summary, personal 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $4) AS model,
       left(mu.requested_model, $5) AS requested_model,
@@ -1951,15 +2129,27 @@ exports[`the live-unbuilt fallback plan summary, personal 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $12
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($13::text[])
+          OR mu.model IS NOT DISTINCT FROM $14
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $15) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $16) OR starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR mu.requested_model = ANY($19::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $12 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $13 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $20 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $21 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -1968,15 +2158,17 @@ exports[`the live-unbuilt fallback plan summary, personal 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $16
-      AND meta.created_at < $17
-    WHERE mu.created_at >= $18
-      AND mu.created_at < $19
+      AND meta.created_at >= $24
+      AND meta.created_at < $25
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $26
+      AND mu.created_at < $27
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.kilo_user_id = $20) u
-      WHERE u.user_numeric_id = ANY($21::int[])) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.kilo_user_id = $28) u
+      WHERE u.user_numeric_id = ANY($29::int[])) u
         ",
   },
   {
@@ -2151,6 +2343,23 @@ exports[`the live-unbuilt fallback plan table by day, grouped by feature, auto m
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -2271,6 +2480,7 @@ exports[`the live-unbuilt fallback plan table by day, grouped by feature, auto m
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $5) AS model,
       left(mu.requested_model, $6) AS requested_model,
@@ -2292,15 +2502,27 @@ exports[`the live-unbuilt fallback plan table by day, grouped by feature, auto m
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $13
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($14::text[])
+          OR mu.model IS NOT DISTINCT FROM $15
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $16) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR starts_with(mu.requested_model, $19) OR mu.requested_model = ANY($20::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $13 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $16 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $21 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $24 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -2309,18 +2531,20 @@ exports[`the live-unbuilt fallback plan table by day, grouped by feature, auto m
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $17
-      AND meta.created_at < $18
-    WHERE mu.created_at >= $19
-      AND mu.created_at < $20
+      AND meta.created_at >= $25
+      AND meta.created_at < $26
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $27
+      AND mu.created_at < $28
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($21::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($22::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NOT NULL AND NOT (u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($23::text[]))))) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($29::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($30::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NOT NULL AND NOT (u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($31::text[]))))) u
       GROUP BY 1, 2, 3, 4, 5
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(CASE l_feature_id.feature WHEN $24 THEN $25 WHEN $26 THEN $27 WHEN $28 THEN $29 WHEN $30 THEN $31 WHEN $32 THEN $33 WHEN $34 THEN $35 WHEN $36 THEN $37 WHEN $38 THEN $39 WHEN $40 THEN $41 WHEN $42 THEN $43 WHEN $44 THEN $45 WHEN $46 THEN $47 WHEN $48 THEN $49 WHEN $50 THEN $51 WHEN $52 THEN $53 WHEN $54 THEN $55 WHEN $56 THEN $57 WHEN $58 THEN $59 WHEN $60 THEN $61 ELSE l_feature_id.feature END, $62) AS "dim_feature", COALESCE(l_auto_model_id.auto_model, $63) AS "dim_autoModel", COALESCE(COALESCE(l_inference_provider_id.usage_provider, agg.t_inference_provider_id), $64) AS "dim_inferenceProvider", 
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(CASE l_feature_id.feature WHEN $32 THEN $33 WHEN $34 THEN $35 WHEN $36 THEN $37 WHEN $38 THEN $39 WHEN $40 THEN $41 WHEN $42 THEN $43 WHEN $44 THEN $45 WHEN $46 THEN $47 WHEN $48 THEN $49 WHEN $50 THEN $51 WHEN $52 THEN $53 WHEN $54 THEN $55 WHEN $56 THEN $57 WHEN $58 THEN $59 WHEN $60 THEN $61 WHEN $62 THEN $63 WHEN $64 THEN $65 WHEN $66 THEN $67 WHEN $68 THEN $69 ELSE l_feature_id.feature END, $70) AS "dim_feature", COALESCE(l_auto_model_id.auto_model, $71) AS "dim_autoModel", COALESCE(COALESCE(l_inference_provider_id.usage_provider, agg.t_inference_provider_id), $72) AS "dim_inferenceProvider", 
               COALESCE(SUM(agg.cost), 0)::float8 AS cost,
               COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
               COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
@@ -2332,7 +2556,7 @@ exports[`the live-unbuilt fallback plan table by day, grouped by feature, auto m
     LEFT JOIN feature l_feature_id ON l_feature_id.feature_id = agg.d_feature_id LEFT JOIN auto_model l_auto_model_id ON l_auto_model_id.auto_model_id = agg.d_auto_model_id LEFT JOIN usage_provider l_inference_provider_id ON l_inference_provider_id.usage_provider_id = agg.d_inference_provider_id
     GROUP BY 1, 2, 3, 4
     ORDER BY 1 DESC, cost DESC
-    LIMIT $65
+    LIMIT $73
   ",
   },
   {
@@ -2586,6 +2810,23 @@ exports[`the live-unbuilt fallback plan table by day, grouped by user, model and
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -2680,6 +2921,7 @@ exports[`the live-unbuilt fallback plan table by day, grouped by user, model and
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $14) AS model,
       left(mu.requested_model, $15) AS requested_model,
@@ -2701,15 +2943,27 @@ exports[`the live-unbuilt fallback plan table by day, grouped by user, model and
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $22
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($23::text[])
+          OR mu.model IS NOT DISTINCT FROM $24
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $25) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $26) OR starts_with(mu.requested_model, $27) OR starts_with(mu.requested_model, $28) OR mu.requested_model = ANY($29::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $22 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $24 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $25 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $30 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $31 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $32 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $33 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -2718,18 +2972,20 @@ exports[`the live-unbuilt fallback plan table by day, grouped by user, model and
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $26
-      AND meta.created_at < $27
-    WHERE mu.created_at >= $28
-      AND mu.created_at < $29
+      AND meta.created_at >= $34
+      AND meta.created_at < $35
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $36
+      AND mu.created_at < $37
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($30::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($31::int[]) AND u.user_numeric_id IS NOT NULL AND u.user_numeric_id <> ALL($32::int[]) AND u.mode_id IN (SELECT mode_id FROM mode WHERE mode = ANY($33::text[]))) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($38::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($39::int[]) AND u.user_numeric_id IS NOT NULL AND u.user_numeric_id <> ALL($40::int[]) AND u.mode_id IN (SELECT mode_id FROM mode WHERE mode = ANY($41::text[]))) u
       GROUP BY 1, 2, 3, 4, 5, 6
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(l_user_numeric_id.id, $34) AS "dim_user", COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), $35) AS "dim_model", COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $36) AS "dim_project", 
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(l_user_numeric_id.id, $42) AS "dim_user", COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), $43) AS "dim_model", COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $44) AS "dim_project", 
               COALESCE(SUM(agg.cost), 0)::float8 AS cost,
               COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
               COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
@@ -2741,7 +2997,7 @@ exports[`the live-unbuilt fallback plan table by day, grouped by user, model and
     LEFT JOIN kilocode_users l_user_numeric_id ON l_user_numeric_id.user_numeric_id = agg.d_user_numeric_id LEFT JOIN usage_model l_model_id ON l_model_id.usage_model_id = agg.d_model_id LEFT JOIN usage_project l_project_id ON l_project_id.usage_project_id = agg.d_project_id
     GROUP BY 1, 2, 3, 4
     ORDER BY 1 DESC, cost DESC
-    LIMIT $37
+    LIMIT $45
   ",
   },
   {
@@ -2931,6 +3187,23 @@ exports[`the live-unbuilt fallback plan table by hour, ungrouped 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -3007,6 +3280,7 @@ exports[`the live-unbuilt fallback plan table by hour, ungrouped 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $4) AS model,
       left(mu.requested_model, $5) AS requested_model,
@@ -3028,15 +3302,27 @@ exports[`the live-unbuilt fallback plan table by hour, ungrouped 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $12
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($13::text[])
+          OR mu.model IS NOT DISTINCT FROM $14
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $15) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $16) OR starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR mu.requested_model = ANY($19::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $12 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $13 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $20 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $21 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -3045,15 +3331,17 @@ exports[`the live-unbuilt fallback plan table by hour, ungrouped 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $16
-      AND meta.created_at < $17
-    WHERE mu.created_at >= $18
-      AND mu.created_at < $19
+      AND meta.created_at >= $24
+      AND meta.created_at < $25
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $26
+      AND mu.created_at < $27
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($20::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($21::int[]) AND u.user_numeric_id IS NOT NULL) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($28::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($29::int[]) AND u.user_numeric_id IS NOT NULL) u
       GROUP BY 1
     )
     SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS bucket, 
@@ -3068,7 +3356,7 @@ exports[`the live-unbuilt fallback plan table by hour, ungrouped 1`] = `
     
     GROUP BY 1
     ORDER BY 1 DESC, cost DESC
-    LIMIT $22
+    LIMIT $30
   ",
   },
   {
@@ -3253,6 +3541,23 @@ exports[`the live-unbuilt fallback plan timeseries by day 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -3328,6 +3633,7 @@ exports[`the live-unbuilt fallback plan timeseries by day 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $4) AS model,
       left(mu.requested_model, $5) AS requested_model,
@@ -3349,15 +3655,27 @@ exports[`the live-unbuilt fallback plan timeseries by day 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $12
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($13::text[])
+          OR mu.model IS NOT DISTINCT FROM $14
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $15) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $16) OR starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR mu.requested_model = ANY($19::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $12 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $13 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $20 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $21 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -3366,15 +3684,17 @@ exports[`the live-unbuilt fallback plan timeseries by day 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $16
-      AND meta.created_at < $17
-    WHERE mu.created_at >= $18
-      AND mu.created_at < $19
+      AND meta.created_at >= $24
+      AND meta.created_at < $25
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $26
+      AND mu.created_at < $27
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($20::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($21::int[]) AND u.user_numeric_id IS NOT NULL) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($28::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($29::int[]) AND u.user_numeric_id IS NOT NULL) u
       GROUP BY 1
     )
     SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, (COALESCE(SUM(agg.cost), 0))::float8 AS value
@@ -3568,6 +3888,23 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -3675,6 +4012,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $19) AS model,
       left(mu.requested_model, $20) AS requested_model,
@@ -3696,15 +4034,27 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $27
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($28::text[])
+          OR mu.model IS NOT DISTINCT FROM $29
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $30) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $31) OR starts_with(mu.requested_model, $32) OR starts_with(mu.requested_model, $33) OR mu.requested_model = ANY($34::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $27 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $28 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $29 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $30 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $35 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $36 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $37 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $38 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -3713,22 +4063,24 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $31
-      AND meta.created_at < $32
-    WHERE mu.created_at >= $33
-      AND mu.created_at < $34
+      AND meta.created_at >= $39
+      AND meta.created_at < $40
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $41
+      AND mu.created_at < $42
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($35::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($36::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($37::text[]))) AND (CASE
-      WHEN u.requested_model IS NULL OR starts_with(u.requested_model, $38) OR starts_with(u.requested_model, $39) OR starts_with(u.requested_model, $40) OR u.requested_model = ANY($41::text[])
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($43::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($44::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($45::text[]))) AND (CASE
+      WHEN u.requested_model IS NULL OR starts_with(u.requested_model, $46) OR starts_with(u.requested_model, $47) OR starts_with(u.requested_model, $48) OR u.requested_model = ANY($49::text[])
       THEN COALESCE(u.model, u.requested_model)
       ELSE u.requested_model
-    END) = ANY($42::text[]) AND (u.project IS NULL OR NOT (u.project = ANY($43::text[])))) u
+    END) = ANY($50::text[]) AND (u.project IS NULL OR NOT (u.project = ANY($51::text[])))) u
       GROUP BY 1, 2, 3
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS bucket, COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), $44) AS "dim_model", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS bucket, COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), $52) AS "dim_model", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
     FROM agg
     LEFT JOIN usage_model l_model_id ON l_model_id.usage_model_id = agg.d_model_id
     GROUP BY 1, 2
@@ -3970,6 +4322,23 @@ exports[`the live-unbuilt fallback plan timeseries by week, split by provider, m
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -4049,6 +4418,7 @@ exports[`the live-unbuilt fallback plan timeseries by week, split by provider, m
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $5) AS model,
       left(mu.requested_model, $6) AS requested_model,
@@ -4070,15 +4440,27 @@ exports[`the live-unbuilt fallback plan timeseries by week, split by provider, m
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $13
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($14::text[])
+          OR mu.model IS NOT DISTINCT FROM $15
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $16) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR starts_with(mu.requested_model, $19) OR mu.requested_model = ANY($20::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $13 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $16 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $21 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $24 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -4087,18 +4469,20 @@ exports[`the live-unbuilt fallback plan timeseries by week, split by provider, m
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $17
-      AND meta.created_at < $18
-    WHERE mu.created_at >= $19
-      AND mu.created_at < $20
+      AND meta.created_at >= $25
+      AND meta.created_at < $26
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $27
+      AND mu.created_at < $28
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($21::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($22::int[]) AND u.user_numeric_id IS NOT NULL AND (u.provider IS NOT NULL AND NOT (u.provider = ANY($23::text[])))) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($29::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($30::int[]) AND u.user_numeric_id IS NOT NULL AND (u.provider IS NOT NULL AND NOT (u.provider = ANY($31::text[])))) u
       GROUP BY 1, 2, 3
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(COALESCE(l_provider_id.usage_provider, agg.t_provider_id), $24) AS "dim_provider", COALESCE((COALESCE(SUM(agg.cache_hit_tokens), 0))::float8 / NULLIF(COALESCE(SUM(agg.input_tokens + agg.cache_hit_tokens), 0), 0), 0) AS value
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(COALESCE(l_provider_id.usage_provider, agg.t_provider_id), $32) AS "dim_provider", COALESCE((COALESCE(SUM(agg.cache_hit_tokens), 0))::float8 / NULLIF(COALESCE(SUM(agg.input_tokens + agg.cache_hit_tokens), 0), 0), 0) AS value
     FROM agg
     LEFT JOIN usage_provider l_provider_id ON l_provider_id.usage_provider_id = agg.d_provider_id
     GROUP BY 1, 2
@@ -4302,6 +4686,23 @@ exports[`the mixed plan benchmark charges 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -4392,6 +4793,7 @@ exports[`the mixed plan benchmark charges 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $13) AS model,
       left(mu.requested_model, $14) AS requested_model,
@@ -4413,15 +4815,27 @@ exports[`the mixed plan benchmark charges 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $21
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($22::text[])
+          OR mu.model IS NOT DISTINCT FROM $23
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $24) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $25) OR starts_with(mu.requested_model, $26) OR starts_with(mu.requested_model, $27) OR mu.requested_model = ANY($28::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $21 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $24 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $29 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $30 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $31 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $32 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -4430,18 +4844,20 @@ exports[`the mixed plan benchmark charges 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $25
-      AND meta.created_at < $26
-    WHERE mu.created_at >= $27
-      AND mu.created_at < $28
+      AND meta.created_at >= $33
+      AND meta.created_at < $34
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $35
+      AND mu.created_at < $36
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($29::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($30::int[]) AND u.user_numeric_id IS NOT NULL AND u.project LIKE $31) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($37::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($38::int[]) AND u.user_numeric_id IS NOT NULL AND u.project LIKE $39) u
       GROUP BY 1, 2, 3, 4
     )
-    SELECT COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $32) AS "dim_project", COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), $33) AS "dim_model", 
+    SELECT COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $40) AS "dim_project", COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), $41) AS "dim_model", 
             COALESCE(SUM(agg.cost), 0)::float8 AS cost,
             COALESCE(SUM(agg.request_count), 0)::float8 AS request_count
     FROM agg
@@ -4474,8 +4890,8 @@ exports[`the mixed plan benchmark charges 1`] = `
           )
           SELECT pool, model, cost, request_count, pool_cost, pool_request_count, pool_rank
           FROM ranked
-          WHERE pool_rank <= $34
-            AND model_rank <= $35
+          WHERE pool_rank <= $42
+            AND model_rank <= $43
           ORDER BY pool_rank, model_rank
         ",
   },
@@ -4608,6 +5024,23 @@ exports[`the mixed plan breakdown by feature 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -4723,6 +5156,7 @@ exports[`the mixed plan breakdown by feature 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $4) AS model,
       left(mu.requested_model, $5) AS requested_model,
@@ -4744,15 +5178,27 @@ exports[`the mixed plan breakdown by feature 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $12
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($13::text[])
+          OR mu.model IS NOT DISTINCT FROM $14
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $15) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $16) OR starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR mu.requested_model = ANY($19::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $12 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $13 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $20 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $21 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -4761,23 +5207,25 @@ exports[`the mixed plan breakdown by feature 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $16
-      AND meta.created_at < $17
-    WHERE mu.created_at >= $18
-      AND mu.created_at < $19
+      AND meta.created_at >= $24
+      AND meta.created_at < $25
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $26
+      AND mu.created_at < $27
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($20::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($21::int[]) AND u.user_numeric_id IS NOT NULL) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($28::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($29::int[]) AND u.user_numeric_id IS NOT NULL) u
       GROUP BY 1
     )
-    SELECT COALESCE(CASE l_feature_id.feature WHEN $22 THEN $23 WHEN $24 THEN $25 WHEN $26 THEN $27 WHEN $28 THEN $29 WHEN $30 THEN $31 WHEN $32 THEN $33 WHEN $34 THEN $35 WHEN $36 THEN $37 WHEN $38 THEN $39 WHEN $40 THEN $41 WHEN $42 THEN $43 WHEN $44 THEN $45 WHEN $46 THEN $47 WHEN $48 THEN $49 WHEN $50 THEN $51 WHEN $52 THEN $53 WHEN $54 THEN $55 WHEN $56 THEN $57 WHEN $58 THEN $59 ELSE l_feature_id.feature END, $60) AS "dim_feature", (COALESCE(SUM(agg.request_count), 0))::float8 AS value
+    SELECT COALESCE(CASE l_feature_id.feature WHEN $30 THEN $31 WHEN $32 THEN $33 WHEN $34 THEN $35 WHEN $36 THEN $37 WHEN $38 THEN $39 WHEN $40 THEN $41 WHEN $42 THEN $43 WHEN $44 THEN $45 WHEN $46 THEN $47 WHEN $48 THEN $49 WHEN $50 THEN $51 WHEN $52 THEN $53 WHEN $54 THEN $55 WHEN $56 THEN $57 WHEN $58 THEN $59 WHEN $60 THEN $61 WHEN $62 THEN $63 WHEN $64 THEN $65 WHEN $66 THEN $67 ELSE l_feature_id.feature END, $68) AS "dim_feature", (COALESCE(SUM(agg.request_count), 0))::float8 AS value
     FROM agg
     LEFT JOIN feature l_feature_id ON l_feature_id.feature_id = agg.d_feature_id
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $61
+    LIMIT $69
   ",
   },
 ]
@@ -4896,6 +5344,23 @@ exports[`the mixed plan breakdown by organization, personal 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -4971,6 +5436,7 @@ exports[`the mixed plan breakdown by organization, personal 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $4) AS model,
       left(mu.requested_model, $5) AS requested_model,
@@ -4992,15 +5458,27 @@ exports[`the mixed plan breakdown by organization, personal 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $12
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($13::text[])
+          OR mu.model IS NOT DISTINCT FROM $14
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $15) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $16) OR starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR mu.requested_model = ANY($19::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $12 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $13 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $20 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $21 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -5009,23 +5487,25 @@ exports[`the mixed plan breakdown by organization, personal 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $16
-      AND meta.created_at < $17
-    WHERE mu.created_at >= $18
-      AND mu.created_at < $19
+      AND meta.created_at >= $24
+      AND meta.created_at < $25
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $26
+      AND mu.created_at < $27
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.kilo_user_id = $20) u
-      WHERE u.user_numeric_id = ANY($21::int[])) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.kilo_user_id = $28) u
+      WHERE u.user_numeric_id = ANY($29::int[])) u
       GROUP BY 1
     )
-    SELECT COALESCE(l_organization_numeric_id.id::text, $22) AS "dim_organization", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
+    SELECT COALESCE(l_organization_numeric_id.id::text, $30) AS "dim_organization", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
     FROM agg
     LEFT JOIN organizations l_organization_numeric_id ON l_organization_numeric_id.organization_numeric_id = agg.d_organization_numeric_id
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $23
+    LIMIT $31
   ",
   },
 ]
@@ -5168,6 +5648,23 @@ exports[`the mixed plan breakdown by project, own usage 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -5255,6 +5752,7 @@ exports[`the mixed plan breakdown by project, own usage 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $7) AS model,
       left(mu.requested_model, $8) AS requested_model,
@@ -5276,15 +5774,27 @@ exports[`the mixed plan breakdown by project, own usage 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $15
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($16::text[])
+          OR mu.model IS NOT DISTINCT FROM $17
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $18) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $19) OR starts_with(mu.requested_model, $20) OR starts_with(mu.requested_model, $21) OR mu.requested_model = ANY($22::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $15 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $16 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $17 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $18 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $23 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $24 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $25 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $26 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -5293,23 +5803,25 @@ exports[`the mixed plan breakdown by project, own usage 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $19
-      AND meta.created_at < $20
-    WHERE mu.created_at >= $21
-      AND mu.created_at < $22
+      AND meta.created_at >= $27
+      AND meta.created_at < $28
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $29
+      AND mu.created_at < $30
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($23::uuid[]) AND r.kilo_user_id = $24) u
-      WHERE u.organization_numeric_id = ANY($25::int[]) AND u.user_numeric_id = ANY($26::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($27::text[])) AND u.inference_provider = ANY($28::text[])) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($31::uuid[]) AND r.kilo_user_id = $32) u
+      WHERE u.organization_numeric_id = ANY($33::int[]) AND u.user_numeric_id = ANY($34::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($35::text[])) AND u.inference_provider = ANY($36::text[])) u
       GROUP BY 1, 2
     )
-    SELECT COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $29) AS "dim_project", (COALESCE(SUM(agg.cost), 0))::float8 AS value
+    SELECT COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $37) AS "dim_project", (COALESCE(SUM(agg.cost), 0))::float8 AS value
     FROM agg
     LEFT JOIN usage_project l_project_id ON l_project_id.usage_project_id = agg.d_project_id
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $30
+    LIMIT $38
   ",
   },
 ]
@@ -5441,6 +5953,23 @@ exports[`the mixed plan summary, organization-wide 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -5519,6 +6048,7 @@ exports[`the mixed plan summary, organization-wide 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $4) AS model,
       left(mu.requested_model, $5) AS requested_model,
@@ -5540,15 +6070,27 @@ exports[`the mixed plan summary, organization-wide 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $12
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($13::text[])
+          OR mu.model IS NOT DISTINCT FROM $14
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $15) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $16) OR starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR mu.requested_model = ANY($19::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $12 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $13 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $20 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $21 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -5557,15 +6099,17 @@ exports[`the mixed plan summary, organization-wide 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $16
-      AND meta.created_at < $17
-    WHERE mu.created_at >= $18
-      AND mu.created_at < $19
+      AND meta.created_at >= $24
+      AND meta.created_at < $25
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $26
+      AND mu.created_at < $27
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($20::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($21::int[]) AND u.user_numeric_id IS NOT NULL) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($28::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($29::int[]) AND u.user_numeric_id IS NOT NULL) u
         ",
   },
 ]
@@ -5684,6 +6228,23 @@ exports[`the mixed plan summary, personal 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -5760,6 +6321,7 @@ exports[`the mixed plan summary, personal 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $4) AS model,
       left(mu.requested_model, $5) AS requested_model,
@@ -5781,15 +6343,27 @@ exports[`the mixed plan summary, personal 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $12
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($13::text[])
+          OR mu.model IS NOT DISTINCT FROM $14
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $15) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $16) OR starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR mu.requested_model = ANY($19::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $12 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $13 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $20 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $21 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -5798,15 +6372,17 @@ exports[`the mixed plan summary, personal 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $16
-      AND meta.created_at < $17
-    WHERE mu.created_at >= $18
-      AND mu.created_at < $19
+      AND meta.created_at >= $24
+      AND meta.created_at < $25
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $26
+      AND mu.created_at < $27
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.kilo_user_id = $20) u
-      WHERE u.user_numeric_id = ANY($21::int[])) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.kilo_user_id = $28) u
+      WHERE u.user_numeric_id = ANY($29::int[])) u
         ",
   },
 ]
@@ -5941,6 +6517,23 @@ exports[`the mixed plan table by day, grouped by feature, auto model and inferen
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -6061,6 +6654,7 @@ exports[`the mixed plan table by day, grouped by feature, auto model and inferen
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $5) AS model,
       left(mu.requested_model, $6) AS requested_model,
@@ -6082,15 +6676,27 @@ exports[`the mixed plan table by day, grouped by feature, auto model and inferen
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $13
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($14::text[])
+          OR mu.model IS NOT DISTINCT FROM $15
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $16) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR starts_with(mu.requested_model, $19) OR mu.requested_model = ANY($20::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $13 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $16 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $21 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $24 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -6099,18 +6705,20 @@ exports[`the mixed plan table by day, grouped by feature, auto model and inferen
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $17
-      AND meta.created_at < $18
-    WHERE mu.created_at >= $19
-      AND mu.created_at < $20
+      AND meta.created_at >= $25
+      AND meta.created_at < $26
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $27
+      AND mu.created_at < $28
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($21::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($22::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NOT NULL AND NOT (u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($23::text[]))))) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($29::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($30::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NOT NULL AND NOT (u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($31::text[]))))) u
       GROUP BY 1, 2, 3, 4, 5
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(CASE l_feature_id.feature WHEN $24 THEN $25 WHEN $26 THEN $27 WHEN $28 THEN $29 WHEN $30 THEN $31 WHEN $32 THEN $33 WHEN $34 THEN $35 WHEN $36 THEN $37 WHEN $38 THEN $39 WHEN $40 THEN $41 WHEN $42 THEN $43 WHEN $44 THEN $45 WHEN $46 THEN $47 WHEN $48 THEN $49 WHEN $50 THEN $51 WHEN $52 THEN $53 WHEN $54 THEN $55 WHEN $56 THEN $57 WHEN $58 THEN $59 WHEN $60 THEN $61 ELSE l_feature_id.feature END, $62) AS "dim_feature", COALESCE(l_auto_model_id.auto_model, $63) AS "dim_autoModel", COALESCE(COALESCE(l_inference_provider_id.usage_provider, agg.t_inference_provider_id), $64) AS "dim_inferenceProvider", 
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(CASE l_feature_id.feature WHEN $32 THEN $33 WHEN $34 THEN $35 WHEN $36 THEN $37 WHEN $38 THEN $39 WHEN $40 THEN $41 WHEN $42 THEN $43 WHEN $44 THEN $45 WHEN $46 THEN $47 WHEN $48 THEN $49 WHEN $50 THEN $51 WHEN $52 THEN $53 WHEN $54 THEN $55 WHEN $56 THEN $57 WHEN $58 THEN $59 WHEN $60 THEN $61 WHEN $62 THEN $63 WHEN $64 THEN $65 WHEN $66 THEN $67 WHEN $68 THEN $69 ELSE l_feature_id.feature END, $70) AS "dim_feature", COALESCE(l_auto_model_id.auto_model, $71) AS "dim_autoModel", COALESCE(COALESCE(l_inference_provider_id.usage_provider, agg.t_inference_provider_id), $72) AS "dim_inferenceProvider", 
               COALESCE(SUM(agg.cost), 0)::float8 AS cost,
               COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
               COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
@@ -6122,7 +6730,7 @@ exports[`the mixed plan table by day, grouped by feature, auto model and inferen
     LEFT JOIN feature l_feature_id ON l_feature_id.feature_id = agg.d_feature_id LEFT JOIN auto_model l_auto_model_id ON l_auto_model_id.auto_model_id = agg.d_auto_model_id LEFT JOIN usage_provider l_inference_provider_id ON l_inference_provider_id.usage_provider_id = agg.d_inference_provider_id
     GROUP BY 1, 2, 3, 4
     ORDER BY 1 DESC, cost DESC
-    LIMIT $65
+    LIMIT $73
   ",
   },
 ]
@@ -6276,6 +6884,23 @@ exports[`the mixed plan table by day, grouped by user, model and project 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -6370,6 +6995,7 @@ exports[`the mixed plan table by day, grouped by user, model and project 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $14) AS model,
       left(mu.requested_model, $15) AS requested_model,
@@ -6391,15 +7017,27 @@ exports[`the mixed plan table by day, grouped by user, model and project 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $22
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($23::text[])
+          OR mu.model IS NOT DISTINCT FROM $24
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $25) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $26) OR starts_with(mu.requested_model, $27) OR starts_with(mu.requested_model, $28) OR mu.requested_model = ANY($29::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $22 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $24 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $25 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $30 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $31 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $32 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $33 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -6408,18 +7046,20 @@ exports[`the mixed plan table by day, grouped by user, model and project 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $26
-      AND meta.created_at < $27
-    WHERE mu.created_at >= $28
-      AND mu.created_at < $29
+      AND meta.created_at >= $34
+      AND meta.created_at < $35
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $36
+      AND mu.created_at < $37
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($30::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($31::int[]) AND u.user_numeric_id IS NOT NULL AND u.user_numeric_id <> ALL($32::int[]) AND u.mode_id IN (SELECT mode_id FROM mode WHERE mode = ANY($33::text[]))) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($38::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($39::int[]) AND u.user_numeric_id IS NOT NULL AND u.user_numeric_id <> ALL($40::int[]) AND u.mode_id IN (SELECT mode_id FROM mode WHERE mode = ANY($41::text[]))) u
       GROUP BY 1, 2, 3, 4, 5, 6
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(l_user_numeric_id.id, $34) AS "dim_user", COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), $35) AS "dim_model", COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $36) AS "dim_project", 
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(l_user_numeric_id.id, $42) AS "dim_user", COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), $43) AS "dim_model", COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $44) AS "dim_project", 
               COALESCE(SUM(agg.cost), 0)::float8 AS cost,
               COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
               COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
@@ -6431,7 +7071,7 @@ exports[`the mixed plan table by day, grouped by user, model and project 1`] = `
     LEFT JOIN kilocode_users l_user_numeric_id ON l_user_numeric_id.user_numeric_id = agg.d_user_numeric_id LEFT JOIN usage_model l_model_id ON l_model_id.usage_model_id = agg.d_model_id LEFT JOIN usage_project l_project_id ON l_project_id.usage_project_id = agg.d_project_id
     GROUP BY 1, 2, 3, 4
     ORDER BY 1 DESC, cost DESC
-    LIMIT $37
+    LIMIT $45
   ",
   },
 ]
@@ -6541,6 +7181,23 @@ exports[`the mixed plan table by hour, ungrouped 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -6617,6 +7274,7 @@ exports[`the mixed plan table by hour, ungrouped 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $4) AS model,
       left(mu.requested_model, $5) AS requested_model,
@@ -6638,15 +7296,27 @@ exports[`the mixed plan table by hour, ungrouped 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $12
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($13::text[])
+          OR mu.model IS NOT DISTINCT FROM $14
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $15) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $16) OR starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR mu.requested_model = ANY($19::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $12 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $13 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $20 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $21 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -6655,15 +7325,17 @@ exports[`the mixed plan table by hour, ungrouped 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $16
-      AND meta.created_at < $17
-    WHERE mu.created_at >= $18
-      AND mu.created_at < $19
+      AND meta.created_at >= $24
+      AND meta.created_at < $25
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $26
+      AND mu.created_at < $27
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($20::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($21::int[]) AND u.user_numeric_id IS NOT NULL) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($28::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($29::int[]) AND u.user_numeric_id IS NOT NULL) u
       GROUP BY 1
     )
     SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS bucket, 
@@ -6678,7 +7350,7 @@ exports[`the mixed plan table by hour, ungrouped 1`] = `
     
     GROUP BY 1
     ORDER BY 1 DESC, cost DESC
-    LIMIT $22
+    LIMIT $30
   ",
   },
 ]
@@ -6810,6 +7482,23 @@ exports[`the mixed plan timeseries by day 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -6885,6 +7574,7 @@ exports[`the mixed plan timeseries by day 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $4) AS model,
       left(mu.requested_model, $5) AS requested_model,
@@ -6906,15 +7596,27 @@ exports[`the mixed plan timeseries by day 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $12
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($13::text[])
+          OR mu.model IS NOT DISTINCT FROM $14
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $15) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $16) OR starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR mu.requested_model = ANY($19::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $12 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $13 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $20 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $21 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -6923,15 +7625,17 @@ exports[`the mixed plan timeseries by day 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $16
-      AND meta.created_at < $17
-    WHERE mu.created_at >= $18
-      AND mu.created_at < $19
+      AND meta.created_at >= $24
+      AND meta.created_at < $25
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $26
+      AND mu.created_at < $27
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($20::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($21::int[]) AND u.user_numeric_id IS NOT NULL) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($28::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($29::int[]) AND u.user_numeric_id IS NOT NULL) u
       GROUP BY 1
     )
     SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, (COALESCE(SUM(agg.cost), 0))::float8 AS value
@@ -7080,6 +7784,23 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -7187,6 +7908,7 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $19) AS model,
       left(mu.requested_model, $20) AS requested_model,
@@ -7208,15 +7930,27 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $27
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($28::text[])
+          OR mu.model IS NOT DISTINCT FROM $29
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $30) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $31) OR starts_with(mu.requested_model, $32) OR starts_with(mu.requested_model, $33) OR mu.requested_model = ANY($34::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $27 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $28 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $29 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $30 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $35 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $36 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $37 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $38 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -7225,22 +7959,24 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $31
-      AND meta.created_at < $32
-    WHERE mu.created_at >= $33
-      AND mu.created_at < $34
+      AND meta.created_at >= $39
+      AND meta.created_at < $40
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $41
+      AND mu.created_at < $42
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($35::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($36::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($37::text[]))) AND (CASE
-      WHEN u.requested_model IS NULL OR starts_with(u.requested_model, $38) OR starts_with(u.requested_model, $39) OR starts_with(u.requested_model, $40) OR u.requested_model = ANY($41::text[])
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($43::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($44::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($45::text[]))) AND (CASE
+      WHEN u.requested_model IS NULL OR starts_with(u.requested_model, $46) OR starts_with(u.requested_model, $47) OR starts_with(u.requested_model, $48) OR u.requested_model = ANY($49::text[])
       THEN COALESCE(u.model, u.requested_model)
       ELSE u.requested_model
-    END) = ANY($42::text[]) AND (u.project IS NULL OR NOT (u.project = ANY($43::text[])))) u
+    END) = ANY($50::text[]) AND (u.project IS NULL OR NOT (u.project = ANY($51::text[])))) u
       GROUP BY 1, 2, 3
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS bucket, COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), $44) AS "dim_model", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS bucket, COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), $52) AS "dim_model", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
     FROM agg
     LEFT JOIN usage_model l_model_id ON l_model_id.usage_model_id = agg.d_model_id
     GROUP BY 1, 2
@@ -7380,6 +8116,23 @@ exports[`the mixed plan timeseries by week, split by provider, market cost 1`] =
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -7459,6 +8212,7 @@ exports[`the mixed plan timeseries by week, split by provider, market cost 1`] =
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $5) AS model,
       left(mu.requested_model, $6) AS requested_model,
@@ -7480,15 +8234,27 @@ exports[`the mixed plan timeseries by week, split by provider, market cost 1`] =
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $13
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($14::text[])
+          OR mu.model IS NOT DISTINCT FROM $15
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $16) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR starts_with(mu.requested_model, $19) OR mu.requested_model = ANY($20::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $13 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $16 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $21 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $24 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -7497,18 +8263,20 @@ exports[`the mixed plan timeseries by week, split by provider, market cost 1`] =
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $17
-      AND meta.created_at < $18
-    WHERE mu.created_at >= $19
-      AND mu.created_at < $20
+      AND meta.created_at >= $25
+      AND meta.created_at < $26
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $27
+      AND mu.created_at < $28
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($21::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($22::int[]) AND u.user_numeric_id IS NOT NULL AND (u.provider IS NOT NULL AND NOT (u.provider = ANY($23::text[])))) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($29::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($30::int[]) AND u.user_numeric_id IS NOT NULL AND (u.provider IS NOT NULL AND NOT (u.provider = ANY($31::text[])))) u
       GROUP BY 1, 2, 3
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(COALESCE(l_provider_id.usage_provider, agg.t_provider_id), $24) AS "dim_provider", COALESCE((COALESCE(SUM(agg.cache_hit_tokens), 0))::float8 / NULLIF(COALESCE(SUM(agg.input_tokens + agg.cache_hit_tokens), 0), 0), 0) AS value
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(COALESCE(l_provider_id.usage_provider, agg.t_provider_id), $32) AS "dim_provider", COALESCE((COALESCE(SUM(agg.cache_hit_tokens), 0))::float8 / NULLIF(COALESCE(SUM(agg.input_tokens + agg.cache_hit_tokens), 0), 0), 0) AS value
     FROM agg
     LEFT JOIN usage_provider l_provider_id ON l_provider_id.usage_provider_id = agg.d_provider_id
     GROUP BY 1, 2
@@ -9359,6 +10127,23 @@ exports[`the sales demo plan benchmark charges 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -9439,6 +10224,7 @@ exports[`the sales demo plan benchmark charges 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $5) AS model,
       left(mu.requested_model, $6) AS requested_model,
@@ -9460,15 +10246,27 @@ exports[`the sales demo plan benchmark charges 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $13
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($14::text[])
+          OR mu.model IS NOT DISTINCT FROM $15
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $16) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR starts_with(mu.requested_model, $19) OR mu.requested_model = ANY($20::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $13 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $16 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $21 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $24 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -9477,16 +10275,18 @@ exports[`the sales demo plan benchmark charges 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-    WHERE mu.created_at >= $17
-      AND mu.created_at < $18
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $25
+      AND mu.created_at < $26
   ) r
     JOIN organizations o ON o.id = r.organization_id AND COALESCE(o.settings->>'is_sales_demo' = 'true', false)
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE r.organization_id = ANY($19::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($20::int[]) AND u.user_numeric_id IS NOT NULL AND u.project LIKE $21) u
+    WHERE r.organization_id = ANY($27::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($28::int[]) AND u.user_numeric_id IS NOT NULL AND u.project LIKE $29) u
       GROUP BY 1, 2
     )
-    SELECT COALESCE(agg.d_project_id, $22) AS "dim_project", COALESCE(agg.d_model_id, $23) AS "dim_model", 
+    SELECT COALESCE(agg.d_project_id, $30) AS "dim_project", COALESCE(agg.d_model_id, $31) AS "dim_model", 
             COALESCE(SUM(agg.cost), 0)::float8 AS cost,
             COALESCE(SUM(agg.request_count), 0)::float8 AS request_count
     FROM agg
@@ -9519,8 +10319,8 @@ exports[`the sales demo plan benchmark charges 1`] = `
           )
           SELECT pool, model, cost, request_count, pool_cost, pool_request_count, pool_rank
           FROM ranked
-          WHERE pool_rank <= $24
-            AND model_rank <= $25
+          WHERE pool_rank <= $32
+            AND model_rank <= $33
           ORDER BY pool_rank, model_rank
         ",
   },
@@ -9598,6 +10398,23 @@ exports[`the sales demo plan breakdown by feature 1`] = `
         1,
         2,
         3,
+      ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
       ],
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -9709,6 +10526,7 @@ exports[`the sales demo plan breakdown by feature 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $1) AS model,
       left(mu.requested_model, $2) AS requested_model,
@@ -9730,15 +10548,27 @@ exports[`the sales demo plan breakdown by feature 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $9
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($10::text[])
+          OR mu.model IS NOT DISTINCT FROM $11
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $12) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $13) OR starts_with(mu.requested_model, $14) OR starts_with(mu.requested_model, $15) OR mu.requested_model = ANY($16::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $9 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $10 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $11 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $12 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $17 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $18 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $19 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $20 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -9747,21 +10577,23 @@ exports[`the sales demo plan breakdown by feature 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-    WHERE mu.created_at >= $13
-      AND mu.created_at < $14
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $21
+      AND mu.created_at < $22
   ) r
     JOIN organizations o ON o.id = r.organization_id AND COALESCE(o.settings->>'is_sales_demo' = 'true', false)
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE r.organization_id = ANY($15::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($16::int[]) AND u.user_numeric_id IS NOT NULL) u
+    WHERE r.organization_id = ANY($23::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($24::int[]) AND u.user_numeric_id IS NOT NULL) u
       GROUP BY 1
     )
-    SELECT COALESCE(CASE l_feature_id.feature WHEN $17 THEN $18 WHEN $19 THEN $20 WHEN $21 THEN $22 WHEN $23 THEN $24 WHEN $25 THEN $26 WHEN $27 THEN $28 WHEN $29 THEN $30 WHEN $31 THEN $32 WHEN $33 THEN $34 WHEN $35 THEN $36 WHEN $37 THEN $38 WHEN $39 THEN $40 WHEN $41 THEN $42 WHEN $43 THEN $44 WHEN $45 THEN $46 WHEN $47 THEN $48 WHEN $49 THEN $50 WHEN $51 THEN $52 WHEN $53 THEN $54 ELSE l_feature_id.feature END, $55) AS "dim_feature", (COALESCE(SUM(agg.request_count), 0))::float8 AS value
+    SELECT COALESCE(CASE l_feature_id.feature WHEN $25 THEN $26 WHEN $27 THEN $28 WHEN $29 THEN $30 WHEN $31 THEN $32 WHEN $33 THEN $34 WHEN $35 THEN $36 WHEN $37 THEN $38 WHEN $39 THEN $40 WHEN $41 THEN $42 WHEN $43 THEN $44 WHEN $45 THEN $46 WHEN $47 THEN $48 WHEN $49 THEN $50 WHEN $51 THEN $52 WHEN $53 THEN $54 WHEN $55 THEN $56 WHEN $57 THEN $58 WHEN $59 THEN $60 WHEN $61 THEN $62 ELSE l_feature_id.feature END, $63) AS "dim_feature", (COALESCE(SUM(agg.request_count), 0))::float8 AS value
     FROM agg
     LEFT JOIN feature l_feature_id ON l_feature_id.feature_id = agg.d_feature_id
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $56
+    LIMIT $64
   ",
   },
 ]
@@ -9840,6 +10672,23 @@ exports[`the sales demo plan breakdown by project, own usage 1`] = `
         1,
         2,
         3,
+      ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
       ],
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -9922,6 +10771,7 @@ exports[`the sales demo plan breakdown by project, own usage 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $1) AS model,
       left(mu.requested_model, $2) AS requested_model,
@@ -9943,15 +10793,27 @@ exports[`the sales demo plan breakdown by project, own usage 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $9
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($10::text[])
+          OR mu.model IS NOT DISTINCT FROM $11
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $12) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $13) OR starts_with(mu.requested_model, $14) OR starts_with(mu.requested_model, $15) OR mu.requested_model = ANY($16::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $9 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $10 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $11 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $12 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $17 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $18 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $19 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $20 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -9960,21 +10822,23 @@ exports[`the sales demo plan breakdown by project, own usage 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-    WHERE mu.created_at >= $13
-      AND mu.created_at < $14
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $21
+      AND mu.created_at < $22
   ) r
     JOIN organizations o ON o.id = r.organization_id AND COALESCE(o.settings->>'is_sales_demo' = 'true', false)
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE r.organization_id = ANY($15::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($16::int[]) AND u.user_numeric_id = ANY($17::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($18::text[])) AND u.inference_provider = ANY($19::text[])) u
+    WHERE r.organization_id = ANY($23::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($24::int[]) AND u.user_numeric_id = ANY($25::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($26::text[])) AND u.inference_provider = ANY($27::text[])) u
       GROUP BY 1
     )
-    SELECT COALESCE(agg.d_project_id, $20) AS "dim_project", (COALESCE(SUM(agg.cost), 0))::float8 AS value
+    SELECT COALESCE(agg.d_project_id, $28) AS "dim_project", (COALESCE(SUM(agg.cost), 0))::float8 AS value
     FROM agg
     
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $21
+    LIMIT $29
   ",
   },
 ]
@@ -10052,6 +10916,23 @@ exports[`the sales demo plan summary, organization-wide 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -10125,6 +11006,7 @@ exports[`the sales demo plan summary, organization-wide 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $1) AS model,
       left(mu.requested_model, $2) AS requested_model,
@@ -10146,15 +11028,27 @@ exports[`the sales demo plan summary, organization-wide 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $9
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($10::text[])
+          OR mu.model IS NOT DISTINCT FROM $11
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $12) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $13) OR starts_with(mu.requested_model, $14) OR starts_with(mu.requested_model, $15) OR mu.requested_model = ANY($16::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $9 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $10 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $11 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $12 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $17 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $18 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $19 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $20 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -10163,13 +11057,15 @@ exports[`the sales demo plan summary, organization-wide 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-    WHERE mu.created_at >= $13
-      AND mu.created_at < $14
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $21
+      AND mu.created_at < $22
   ) r
     JOIN organizations o ON o.id = r.organization_id AND COALESCE(o.settings->>'is_sales_demo' = 'true', false)
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE r.organization_id = ANY($15::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($16::int[]) AND u.user_numeric_id IS NOT NULL) u
+    WHERE r.organization_id = ANY($23::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($24::int[]) AND u.user_numeric_id IS NOT NULL) u
         ",
   },
 ]
@@ -10246,6 +11142,23 @@ exports[`the sales demo plan table by day, grouped by feature, auto model and in
         1,
         2,
         3,
+      ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
       ],
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -10362,6 +11275,7 @@ exports[`the sales demo plan table by day, grouped by feature, auto model and in
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $1) AS model,
       left(mu.requested_model, $2) AS requested_model,
@@ -10383,15 +11297,27 @@ exports[`the sales demo plan table by day, grouped by feature, auto model and in
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $9
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($10::text[])
+          OR mu.model IS NOT DISTINCT FROM $11
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $12) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $13) OR starts_with(mu.requested_model, $14) OR starts_with(mu.requested_model, $15) OR mu.requested_model = ANY($16::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $9 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $10 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $11 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $12 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $17 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $18 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $19 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $20 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -10400,16 +11326,18 @@ exports[`the sales demo plan table by day, grouped by feature, auto model and in
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-    WHERE mu.created_at >= $13
-      AND mu.created_at < $14
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $21
+      AND mu.created_at < $22
   ) r
     JOIN organizations o ON o.id = r.organization_id AND COALESCE(o.settings->>'is_sales_demo' = 'true', false)
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE r.organization_id = ANY($15::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($16::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NOT NULL AND NOT (u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($17::text[]))))) u
+    WHERE r.organization_id = ANY($23::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($24::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NOT NULL AND NOT (u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($25::text[]))))) u
       GROUP BY 1, 2, 3, 4
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(CASE l_feature_id.feature WHEN $18 THEN $19 WHEN $20 THEN $21 WHEN $22 THEN $23 WHEN $24 THEN $25 WHEN $26 THEN $27 WHEN $28 THEN $29 WHEN $30 THEN $31 WHEN $32 THEN $33 WHEN $34 THEN $35 WHEN $36 THEN $37 WHEN $38 THEN $39 WHEN $40 THEN $41 WHEN $42 THEN $43 WHEN $44 THEN $45 WHEN $46 THEN $47 WHEN $48 THEN $49 WHEN $50 THEN $51 WHEN $52 THEN $53 WHEN $54 THEN $55 ELSE l_feature_id.feature END, $56) AS "dim_feature", COALESCE(l_auto_model_id.auto_model, $57) AS "dim_autoModel", COALESCE(agg.d_inference_provider_id, $58) AS "dim_inferenceProvider", 
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(CASE l_feature_id.feature WHEN $26 THEN $27 WHEN $28 THEN $29 WHEN $30 THEN $31 WHEN $32 THEN $33 WHEN $34 THEN $35 WHEN $36 THEN $37 WHEN $38 THEN $39 WHEN $40 THEN $41 WHEN $42 THEN $43 WHEN $44 THEN $45 WHEN $46 THEN $47 WHEN $48 THEN $49 WHEN $50 THEN $51 WHEN $52 THEN $53 WHEN $54 THEN $55 WHEN $56 THEN $57 WHEN $58 THEN $59 WHEN $60 THEN $61 WHEN $62 THEN $63 ELSE l_feature_id.feature END, $64) AS "dim_feature", COALESCE(l_auto_model_id.auto_model, $65) AS "dim_autoModel", COALESCE(agg.d_inference_provider_id, $66) AS "dim_inferenceProvider", 
               COALESCE(SUM(agg.cost), 0)::float8 AS cost,
               COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
               COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
@@ -10421,7 +11349,7 @@ exports[`the sales demo plan table by day, grouped by feature, auto model and in
     LEFT JOIN feature l_feature_id ON l_feature_id.feature_id = agg.d_feature_id LEFT JOIN auto_model l_auto_model_id ON l_auto_model_id.auto_model_id = agg.d_auto_model_id 
     GROUP BY 1, 2, 3, 4
     ORDER BY 1 DESC, cost DESC
-    LIMIT $59
+    LIMIT $67
   ",
   },
 ]
@@ -10508,6 +11436,23 @@ exports[`the sales demo plan table by day, grouped by user, model and project 1`
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -10592,6 +11537,7 @@ exports[`the sales demo plan table by day, grouped by user, model and project 1`
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $5) AS model,
       left(mu.requested_model, $6) AS requested_model,
@@ -10613,15 +11559,27 @@ exports[`the sales demo plan table by day, grouped by user, model and project 1`
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $13
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($14::text[])
+          OR mu.model IS NOT DISTINCT FROM $15
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $16) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR starts_with(mu.requested_model, $19) OR mu.requested_model = ANY($20::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $13 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $16 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $21 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $24 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -10630,16 +11588,18 @@ exports[`the sales demo plan table by day, grouped by user, model and project 1`
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-    WHERE mu.created_at >= $17
-      AND mu.created_at < $18
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $25
+      AND mu.created_at < $26
   ) r
     JOIN organizations o ON o.id = r.organization_id AND COALESCE(o.settings->>'is_sales_demo' = 'true', false)
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE r.organization_id = ANY($19::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($20::int[]) AND u.user_numeric_id IS NOT NULL AND u.user_numeric_id <> ALL($21::int[]) AND u.mode_id IN (SELECT mode_id FROM mode WHERE mode = ANY($22::text[]))) u
+    WHERE r.organization_id = ANY($27::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($28::int[]) AND u.user_numeric_id IS NOT NULL AND u.user_numeric_id <> ALL($29::int[]) AND u.mode_id IN (SELECT mode_id FROM mode WHERE mode = ANY($30::text[]))) u
       GROUP BY 1, 2, 3, 4
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(l_user_numeric_id.id, $23) AS "dim_user", COALESCE(agg.d_model_id, $24) AS "dim_model", COALESCE(agg.d_project_id, $25) AS "dim_project", 
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(l_user_numeric_id.id, $31) AS "dim_user", COALESCE(agg.d_model_id, $32) AS "dim_model", COALESCE(agg.d_project_id, $33) AS "dim_project", 
               COALESCE(SUM(agg.cost), 0)::float8 AS cost,
               COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
               COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
@@ -10651,7 +11611,7 @@ exports[`the sales demo plan table by day, grouped by user, model and project 1`
     LEFT JOIN kilocode_users l_user_numeric_id ON l_user_numeric_id.user_numeric_id = agg.d_user_numeric_id  
     GROUP BY 1, 2, 3, 4
     ORDER BY 1 DESC, cost DESC
-    LIMIT $26
+    LIMIT $34
   ",
   },
 ]
@@ -10729,6 +11689,23 @@ exports[`the sales demo plan table by hour, ungrouped 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -10800,6 +11777,7 @@ exports[`the sales demo plan table by hour, ungrouped 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $1) AS model,
       left(mu.requested_model, $2) AS requested_model,
@@ -10821,15 +11799,27 @@ exports[`the sales demo plan table by hour, ungrouped 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $9
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($10::text[])
+          OR mu.model IS NOT DISTINCT FROM $11
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $12) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $13) OR starts_with(mu.requested_model, $14) OR starts_with(mu.requested_model, $15) OR mu.requested_model = ANY($16::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $9 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $10 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $11 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $12 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $17 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $18 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $19 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $20 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -10838,13 +11828,15 @@ exports[`the sales demo plan table by hour, ungrouped 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-    WHERE mu.created_at >= $13
-      AND mu.created_at < $14
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $21
+      AND mu.created_at < $22
   ) r
     JOIN organizations o ON o.id = r.organization_id AND COALESCE(o.settings->>'is_sales_demo' = 'true', false)
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE r.organization_id = ANY($15::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($16::int[]) AND u.user_numeric_id IS NOT NULL) u
+    WHERE r.organization_id = ANY($23::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($24::int[]) AND u.user_numeric_id IS NOT NULL) u
       GROUP BY 1
     )
     SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS bucket, 
@@ -10859,7 +11851,7 @@ exports[`the sales demo plan table by hour, ungrouped 1`] = `
     
     GROUP BY 1
     ORDER BY 1 DESC, cost DESC
-    LIMIT $17
+    LIMIT $25
   ",
   },
 ]
@@ -10937,6 +11929,23 @@ exports[`the sales demo plan timeseries by day 1`] = `
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -11007,6 +12016,7 @@ exports[`the sales demo plan timeseries by day 1`] = `
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $1) AS model,
       left(mu.requested_model, $2) AS requested_model,
@@ -11028,15 +12038,27 @@ exports[`the sales demo plan timeseries by day 1`] = `
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $9
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($10::text[])
+          OR mu.model IS NOT DISTINCT FROM $11
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $12) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $13) OR starts_with(mu.requested_model, $14) OR starts_with(mu.requested_model, $15) OR mu.requested_model = ANY($16::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $9 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $10 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $11 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $12 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $17 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $18 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $19 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $20 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -11045,13 +12067,15 @@ exports[`the sales demo plan timeseries by day 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-    WHERE mu.created_at >= $13
-      AND mu.created_at < $14
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $21
+      AND mu.created_at < $22
   ) r
     JOIN organizations o ON o.id = r.organization_id AND COALESCE(o.settings->>'is_sales_demo' = 'true', false)
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE r.organization_id = ANY($15::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($16::int[]) AND u.user_numeric_id IS NOT NULL) u
+    WHERE r.organization_id = ANY($23::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($24::int[]) AND u.user_numeric_id IS NOT NULL) u
       GROUP BY 1
     )
     SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, (COALESCE(SUM(agg.cost), 0))::float8 AS value
@@ -11143,6 +12167,23 @@ exports[`the sales demo plan timeseries by hour, split by model, filtered 1`] = 
         1,
         2,
         3,
+      ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
       ],
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -11236,6 +12277,7 @@ exports[`the sales demo plan timeseries by hour, split by model, filtered 1`] = 
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $5) AS model,
       left(mu.requested_model, $6) AS requested_model,
@@ -11257,15 +12299,27 @@ exports[`the sales demo plan timeseries by hour, split by model, filtered 1`] = 
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $13
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($14::text[])
+          OR mu.model IS NOT DISTINCT FROM $15
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $16) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $17) OR starts_with(mu.requested_model, $18) OR starts_with(mu.requested_model, $19) OR mu.requested_model = ANY($20::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $13 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $14 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $15 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $16 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $21 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $23 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $24 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -11274,20 +12328,22 @@ exports[`the sales demo plan timeseries by hour, split by model, filtered 1`] = 
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-    WHERE mu.created_at >= $17
-      AND mu.created_at < $18
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $25
+      AND mu.created_at < $26
   ) r
     JOIN organizations o ON o.id = r.organization_id AND COALESCE(o.settings->>'is_sales_demo' = 'true', false)
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE r.organization_id = ANY($19::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($20::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($21::text[]))) AND (CASE
-      WHEN u.requested_model IS NULL OR starts_with(u.requested_model, $22) OR starts_with(u.requested_model, $23) OR starts_with(u.requested_model, $24) OR u.requested_model = ANY($25::text[])
+    WHERE r.organization_id = ANY($27::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($28::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($29::text[]))) AND (CASE
+      WHEN u.requested_model IS NULL OR starts_with(u.requested_model, $30) OR starts_with(u.requested_model, $31) OR starts_with(u.requested_model, $32) OR u.requested_model = ANY($33::text[])
       THEN COALESCE(u.model, u.requested_model)
       ELSE u.requested_model
-    END) = ANY($26::text[]) AND (u.project IS NULL OR NOT (u.project = ANY($27::text[])))) u
+    END) = ANY($34::text[]) AND (u.project IS NULL OR NOT (u.project = ANY($35::text[])))) u
       GROUP BY 1, 2
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS bucket, COALESCE(agg.d_model_id, $28) AS "dim_model", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS bucket, COALESCE(agg.d_model_id, $36) AS "dim_model", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
     FROM agg
     
     GROUP BY 1, 2
@@ -11370,6 +12426,23 @@ exports[`the sales demo plan timeseries by week, split by provider, market cost 
         2,
         3,
       ],
+      "2026-11-24T00:00:00.000Z",
+      [
+        "chat_completions",
+        "messages",
+        "responses",
+        "generate_content",
+        "fim_completions",
+      ],
+      "auto-routing/classifier",
+      "Auto-routing benchmarks ",
+      "kilo-auto/",
+      "~",
+      "openrouter/",
+      [
+        "typesafe/jev-router",
+        "nvidia/switchyard",
+      ],
       "auto-routing/classifier",
       "auto-routing/classifier",
       "auto-routing/classifier",
@@ -11444,6 +12517,7 @@ exports[`the sales demo plan timeseries by week, split by provider, market cost 
       mu.kilo_user_id,
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
+      meta.created_at AS metadata_created_at,
       meta.api_kind_id,
       left(mu.model, $1) AS model,
       left(mu.requested_model, $2) AS requested_model,
@@ -11465,15 +12539,27 @@ exports[`the sales demo plan timeseries by week, split by provider, market cost 
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
+      CASE
+        WHEN mu.created_at < $9
+          OR ak.api_kind IS NULL
+          OR ak.api_kind <> ALL($10::text[])
+          OR mu.model IS NOT DISTINCT FROM $11
+          THEN NULL
+        WHEN (meta.auto_model_id IS NOT NULL AND COALESCE(btrim(am.auto_model) <> '', true)) THEN false
+        WHEN starts_with(mu.project_id, $12) THEN false
+        WHEN mu.requested_model IS NULL OR mu.requested_model = '' THEN false
+        WHEN starts_with(mu.requested_model, $13) OR starts_with(mu.requested_model, $14) OR starts_with(mu.requested_model, $15) OR mu.requested_model = ANY($16::text[]) THEN false
+        ELSE true
+      END AS is_direct_selection,
       mu.input_tokens,
       mu.output_tokens,
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $9 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $10 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $11 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $12 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $17 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $18 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $19 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $20 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -11482,16 +12568,18 @@ exports[`the sales demo plan timeseries by week, split by provider, market cost 
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-    WHERE mu.created_at >= $13
-      AND mu.created_at < $14
+    LEFT JOIN api_kind ak ON ak.api_kind_id = meta.api_kind_id
+    LEFT JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+    WHERE mu.created_at >= $21
+      AND mu.created_at < $22
   ) r
     JOIN organizations o ON o.id = r.organization_id AND COALESCE(o.settings->>'is_sales_demo' = 'true', false)
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE r.organization_id = ANY($15::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($16::int[]) AND u.user_numeric_id IS NOT NULL AND (u.provider IS NOT NULL AND NOT (u.provider = ANY($17::text[])))) u
+    WHERE r.organization_id = ANY($23::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($24::int[]) AND u.user_numeric_id IS NOT NULL AND (u.provider IS NOT NULL AND NOT (u.provider = ANY($25::text[])))) u
       GROUP BY 1, 2
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(agg.d_provider_id, $18) AS "dim_provider", COALESCE((COALESCE(SUM(agg.cache_hit_tokens), 0))::float8 / NULLIF(COALESCE(SUM(agg.input_tokens + agg.cache_hit_tokens), 0), 0), 0) AS value
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(agg.d_provider_id, $26) AS "dim_provider", COALESCE((COALESCE(SUM(agg.cache_hit_tokens), 0))::float8 / NULLIF(COALESCE(SUM(agg.input_tokens + agg.cache_hit_tokens), 0), 0), 0) AS value
     FROM agg
     
     GROUP BY 1, 2

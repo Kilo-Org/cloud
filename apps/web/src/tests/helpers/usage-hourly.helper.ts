@@ -67,6 +67,10 @@ export type UsageHourlyFixture = {
   latencyCount?: number;
   generationTimeMsSum?: number;
   generationTimeCount?: number;
+  directSelectionRequestCount?: number;
+  directSelectionErrorCount?: number;
+  directSelectionCost?: number;
+  directSelectionMarketCost?: number;
 };
 
 export type RoutingUsageHourlyFixture = UsageHourlyFixture & {
@@ -112,6 +116,10 @@ export async function insertUsageHourly(fixture: UsageHourlyFixture): Promise<vo
     ...(await hourlyFixtureValues(fixture)),
     is_free: fixture.isFree ?? false,
     is_user_byok: fixture.isUserByok ?? false,
+    direct_selection_request_count: fixture.directSelectionRequestCount ?? 0,
+    direct_selection_error_count: fixture.directSelectionErrorCount ?? 0,
+    direct_selection_cost_microdollars: fixture.directSelectionCost ?? 0,
+    direct_selection_market_cost_microdollars: fixture.directSelectionMarketCost ?? 0,
   });
 }
 

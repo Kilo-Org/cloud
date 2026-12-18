@@ -191,6 +191,8 @@ import {
   session_step_up_challenges,
   session_step_up_proofs,
   auto_routing_usage_hourly,
+  usage_daily,
+  usage_hourly,
   web_session_signout_attempts,
 } from '@kilocode/db/schema';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
@@ -243,6 +245,8 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { forceImmediateExpirationRecomputation } from '@kilocode/web-shared/lib/balanceCache';
 import { randomBytes, randomUUID } from 'crypto';
 import { ACCOUNT_ERASURE_LOCK_KEY } from '@kilocode/db/account-erasure-lock';
+import { insertUsageDaily } from '@/tests/helpers/usage-daily.helper';
+import { insertUsageHourly } from '@/tests/helpers/usage-hourly.helper';
 import {
   KiloPassCadence,
   KiloPassIssuanceItemKind,
@@ -4710,6 +4714,70 @@ describe('User', () => {
         expect(before).toEqual({ requests: 6, cost: 2_000 });
       } finally {
         await db.delete(auto_routing_usage_hourly).where(scope);
+      }
+    });
+
+    it("keeps the erased user's direct-selection measures on general hourly and daily usage", async () => {
+      const erased = await insertTestUser();
+      const hour = '2026-11-10T04:00:00.000Z';
+      const day = '2026-11-10';
+      const organizationNumericId = 900_000_000 + Math.floor(Math.random() * 1_000_000);
+      const measures = {
+        userNumericId: erased.user_numeric_id,
+        organizationNumericId,
+        requestCount: 3,
+        cost: 1_000,
+        directSelectionRequestCount: 2,
+        directSelectionErrorCount: 1,
+        directSelectionCost: 700,
+        directSelectionMarketCost: 800,
+      };
+      const columns = {
+        user_numeric_id: usage_hourly.user_numeric_id,
+        direct_selection_request_count: usage_hourly.direct_selection_request_count,
+        direct_selection_error_count: usage_hourly.direct_selection_error_count,
+        direct_selection_cost_microdollars: usage_hourly.direct_selection_cost_microdollars,
+        direct_selection_market_cost_microdollars:
+          usage_hourly.direct_selection_market_cost_microdollars,
+      };
+      const expected = {
+        user_numeric_id: erased.user_numeric_id,
+        direct_selection_request_count: 2,
+        direct_selection_error_count: 1,
+        direct_selection_cost_microdollars: 700,
+        direct_selection_market_cost_microdollars: 800,
+      };
+      await insertUsageHourly({ ...measures, hour });
+      await insertUsageDaily({ ...measures, day });
+      try {
+        await softDeleteUser(erased.id);
+
+        expect(
+          await db
+            .select(columns)
+            .from(usage_hourly)
+            .where(eq(usage_hourly.organization_numeric_id, organizationNumericId))
+        ).toEqual([expected]);
+        expect(
+          await db
+            .select({
+              user_numeric_id: usage_daily.user_numeric_id,
+              direct_selection_request_count: usage_daily.direct_selection_request_count,
+              direct_selection_error_count: usage_daily.direct_selection_error_count,
+              direct_selection_cost_microdollars: usage_daily.direct_selection_cost_microdollars,
+              direct_selection_market_cost_microdollars:
+                usage_daily.direct_selection_market_cost_microdollars,
+            })
+            .from(usage_daily)
+            .where(eq(usage_daily.organization_numeric_id, organizationNumericId))
+        ).toEqual([expected]);
+      } finally {
+        await db
+          .delete(usage_hourly)
+          .where(eq(usage_hourly.organization_numeric_id, organizationNumericId));
+        await db
+          .delete(usage_daily)
+          .where(eq(usage_daily.organization_numeric_id, organizationNumericId));
       }
     });
 

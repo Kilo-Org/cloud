@@ -20,6 +20,7 @@ import { getWorktreeWorkspacePath } from '../../workspace.js';
 import {
   CreateWorktreeChatInput,
   continuedSiblingIntentFingerprint,
+  createContinuedWorkspaceSibling,
   createSessionWorktreeHandlers,
   runSiblingCreate,
   type SiblingCreateRun,
@@ -2321,6 +2322,37 @@ describe('runSiblingCreate clone registration rollback', () => {
       },
       runtimeAuthorizationSeal: 'callback-runtime-seal',
     });
+  });
+
+  it('reuses a provided workspace source without resolving it again', async () => {
+    const { context, db, sourceStub, destinationStub } = fixture();
+    const source = cloneSource();
+    const selectSpy = db.select as unknown as ReturnType<typeof vi.fn>;
+
+    const result = await createContinuedWorkspaceSibling({
+      db,
+      ctx: context,
+      workspaceId: WORKTREE_ID as WorktreeSource['worktreeId'],
+      organizationId: undefined,
+      operationKey: OPERATION_KEY,
+      sourceKiloSessionId: SOURCE_KILO_SESSION_ID,
+      title: 'continued sibling',
+      agent: { mode: 'code', model: 'test-model' },
+      source,
+    });
+
+    expect(selectSpy).not.toHaveBeenCalled();
+    expect(sourceStub.getMetadata).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      cloudAgentSessionId: DESTINATION_WORKSPACE_ID,
+      kiloSessionId: DESTINATION_KILO_SESSION_ID,
+      worktreeId: WORKTREE_ID,
+    });
+    expect(admitOperationMock).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({ intent: 'continue_workspace_session' })
+    );
+    expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledTimes(1);
   });
 
   it('keeps onlyIfEmpty cleanup for a non-clone sibling rejection', async () => {

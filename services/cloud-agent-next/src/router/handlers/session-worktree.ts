@@ -440,7 +440,7 @@ function workspaceIdentityConflict(): TRPCError {
  * organization, placement) is derived from the workspace's roots; the caller
  * cannot override any of it.
  */
-async function loadWorkspaceSource(
+export async function loadWorkspaceSource(
   db: WorkerDb,
   ctx: TRPCContext,
   workspaceId: CloudAgentWorktreeId,
@@ -2059,13 +2059,11 @@ export async function createContinuedWorkspaceSibling(args: {
   sourceKiloSessionId: string;
   title: string;
   agent: SiblingAgentSelection;
+  source?: WorktreeSource;
 }): Promise<WorktreeResult> {
-  const source = await loadWorkspaceSource(
-    args.db,
-    args.ctx,
-    args.workspaceId,
-    args.organizationId
-  );
+  const source =
+    args.source ??
+    (await loadWorkspaceSource(args.db, args.ctx, args.workspaceId, args.organizationId));
   const fingerprint = await continuedSiblingIntentFingerprint({
     workspaceId: args.workspaceId,
     organizationId: args.organizationId,

@@ -56,7 +56,7 @@ import { Limits, modelIdSchema, RepositoryInputSchema, type RepositoryInput } fr
 import { verifyWorkspaceIdentity, workspaceIdForSession } from './hosted-workspace-mutations.js';
 import { assertOrganizationMembership } from './organization-membership.js';
 import { preflightSessionCreation, resolveContinuationMode } from './session-creation-preflight.js';
-import { createContinuedWorkspaceSibling } from './session-worktree.js';
+import { createContinuedWorkspaceSibling, loadWorkspaceSource } from './session-worktree.js';
 import { repositoryInputToSessionRepository } from './session-start.js';
 
 /** Parent ledger identity. */
@@ -639,39 +639,88 @@ async function runContinuationEffects(args: {
   });
 
   // Steps 1..n: clone-only siblings. Each owns its own ledger row and replays it.
-  for (let index = 1; index < plan.sources.length; index += 1) {
-    const source = plan.sources[index];
-    if (!source) continue;
-    const key = await deriveContinuationKey(input.operationKey, index, source.sourceKiloSessionId);
-    let sibling: { cloudAgentSessionId: string; kiloSessionId: string };
+  // Resolve the immutable workspace source once and create every sibling
+  // concurrently, preserving caller order in the recorded destinations.
+  const siblingSources = plan.sources.slice(1);
+  if (siblingSources.length > 0) {
+    const organizationId = args.organizationId ?? undefined;
+    const siblingSteps = await Promise.all(
+      siblingSources.map(async (source, offset) => ({
+        source,
+        key: await deriveContinuationKey(
+          input.operationKey,
+          offset + 1,
+          source.sourceKiloSessionId
+        ),
+      }))
+    );
+    const firstStep = siblingSteps[0];
+    if (!firstStep) throw continuationError('continuation_incomplete', true);
+    let workspaceSource: Awaited<ReturnType<typeof loadWorkspaceSource>>;
     try {
-      sibling = await createContinuedWorkspaceSibling({
-        db,
-        ctx,
-        workspaceId,
-        organizationId: args.organizationId ?? undefined,
-        operationKey: key,
-        sourceKiloSessionId: source.sourceKiloSessionId,
-        title: source.title,
-        agent: source.agent,
-      });
+      workspaceSource = await loadWorkspaceSource(db, ctx, workspaceId, organizationId);
     } catch (error) {
       throw await classifyChildFailure({
         db,
         userId: ctx.userId,
         parentRowId: rowId,
-        childKey: key,
+        childKey: firstStep.key,
         error,
       });
     }
-    destinations.push({
-      sourceKiloSessionId: source.sourceKiloSessionId,
-      kiloSessionId: sibling.kiloSessionId,
-      cloudAgentSessionId: sibling.cloudAgentSessionId,
-      status: 'registered',
-      modeFallback: source.modeFallback,
-    });
-    await recordOperationProgress(db, rowId, { [continuationDestinationsKey]: destinations });
+    const results = await Promise.allSettled(
+      siblingSteps.map(step =>
+        createContinuedWorkspaceSibling({
+          db,
+          ctx,
+          workspaceId,
+          organizationId,
+          source: workspaceSource,
+          operationKey: step.key,
+          sourceKiloSessionId: step.source.sourceKiloSessionId,
+          title: step.source.title,
+          agent: step.source.agent,
+        })
+      )
+    );
+    const created: ContinuationDestination[] = [];
+    let firstFailure: { key: string; error: unknown } | undefined;
+    for (let offset = 0; offset < results.length; offset += 1) {
+      const result = results[offset];
+      const step = siblingSteps[offset];
+      if (!result || !step) continue;
+      if (result.status === 'fulfilled') {
+        created.push({
+          sourceKiloSessionId: step.source.sourceKiloSessionId,
+          kiloSessionId: result.value.kiloSessionId,
+          cloudAgentSessionId: result.value.cloudAgentSessionId,
+          status: 'registered',
+          modeFallback: step.source.modeFallback,
+        });
+      } else if (!firstFailure) {
+        firstFailure = { key: step.key, error: result.reason };
+      }
+    }
+    if (firstFailure) {
+      if (created.length > 0) {
+        destinations.push(...created);
+        try {
+          await recordOperationProgress(db, rowId, {
+            [continuationDestinationsKey]: destinations,
+          });
+        } catch {
+          // Best-effort partial progress; the child ledgers still own idempotency.
+        }
+      }
+      throw await classifyChildFailure({
+        db,
+        userId: ctx.userId,
+        parentRowId: rowId,
+        childKey: firstFailure.key,
+        error: firstFailure.error,
+      });
+    }
+    destinations.push(...created);
   }
 
   const settled = await settleOperation(db, {

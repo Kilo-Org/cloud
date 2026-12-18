@@ -22,6 +22,7 @@ import {
   untilAborted,
   withinBudget,
 } from '@/lib/bounded-service-fetch';
+import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
 import { STS_SESSION_INGEST_ACTIVE_SESSIONS_READ } from '@kilocode/sts-contracts';
 import {
   assertSessionIngestWebDestination,
@@ -537,6 +538,27 @@ async function startPhase<T>(
   }
 }
 
+/**
+ * Whether a credential or secret read failed transiently, so a later attempt may
+ * mint or read it. Walks `cause` chains because the failure can be wrapped.
+ */
+function isRetryableCredentialUnavailable(error: unknown): boolean {
+  if (retryableServiceCredentialFailure(error) !== undefined) return true;
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current instanceof Error && !seen.has(current)) {
+    if (
+      current.name === 'SecretUnavailableError' &&
+      (current as { retryable?: unknown }).retryable === true
+    ) {
+      return true;
+    }
+    seen.add(current);
+    current = current.cause;
+  }
+  return false;
+}
+
 function throwOrgContextFailure(error: unknown): never {
   // A phase that ran out of the answer's budget has not answered at all, so it
   // is retried rather than reported as a defect this control plane is unsure
@@ -757,7 +779,12 @@ export async function listActiveSessions({
         }
         throw new ActiveSessionsReadError(
           stage === 'operation'
-            ? { reason: 'credential_failure', stage }
+            ? {
+                reason: isRetryableCredentialUnavailable(error)
+                  ? 'credential_unavailable'
+                  : 'credential_failure',
+                stage,
+              }
             : { reason: 'transport_failure', stage, upstreamStatus }
         );
       }

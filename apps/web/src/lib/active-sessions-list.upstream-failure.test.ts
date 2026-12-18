@@ -19,6 +19,7 @@ const nonOkResponse = {
 };
 const mockFetchWithinBudget = jest.fn<Promise<unknown>, []>(async () => nonOkResponse);
 const mockBoundedToken = jest.fn<Promise<string>, []>(async () => 'test-token');
+const mockSessionIngestWebRequest = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SESSION_INGEST_WORKER_URL: 'https://session-ingest.test',
@@ -27,6 +28,14 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateBoundedInternalServiceToken: () => mockBoundedToken(),
 }));
+
+jest.mock('@/lib/session-ingest-web-request', () => {
+  const actual = jest.requireActual('@/lib/session-ingest-web-request');
+  return {
+    ...actual,
+    sessionIngestWebRequest: (...args: unknown[]) => mockSessionIngestWebRequest(...args),
+  };
+});
 
 jest.mock('@/lib/bounded-service-fetch', () => ({
   ...jest.requireActual('@/lib/bounded-service-fetch'),
@@ -54,6 +63,11 @@ jest.mock('@/lib/session-associated-pr', () => {
 import { listActiveSessions } from './active-sessions-list';
 import { ServiceFetchTimeoutError } from './bounded-service-fetch';
 import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
+import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
+
+const actualSessionIngestWebRequest = jest.requireActual<
+  typeof import('@/lib/session-ingest-web-request')
+>('@/lib/session-ingest-web-request').sessionIngestWebRequest;
 
 const unavailable = { code: 'SERVICE_UNAVAILABLE', message: 'Session ingest is unavailable' };
 
@@ -64,6 +78,8 @@ beforeEach(() => {
   mockFetchWithinBudget.mockImplementation(async () => nonOkResponse);
   mockBoundedToken.mockClear();
   mockBoundedToken.mockImplementation(async () => 'test-token');
+  mockSessionIngestWebRequest.mockReset();
+  mockSessionIngestWebRequest.mockImplementation(actualSessionIngestWebRequest);
 });
 
 describe('listActiveSessions upstream failure', () => {
@@ -143,6 +159,52 @@ describe('listActiveSessions upstream failure', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('classifies retryable credential mint unavailability as credential_unavailable', async () => {
+    mockSessionIngestWebRequest.mockRejectedValueOnce(
+      new ServiceSenderCredentialError({ kind: 'unavailable', reason: 'mint_failed' })
+    );
+    await expect(listActiveSessions(completeRead)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      failure: { reason: 'credential_unavailable', stage: 'operation' },
+    });
+    expect(mockFetchWithinBudget).not.toHaveBeenCalled();
+  });
+
+  it('classifies retryable secret unavailability in the cause chain as credential_unavailable', async () => {
+    const secretError = Object.assign(new Error('STS did not return a usable bundle'), {
+      name: 'SecretUnavailableError',
+      retryable: true,
+    });
+    mockSessionIngestWebRequest.mockRejectedValueOnce(
+      new Error('request setup failed', { cause: secretError })
+    );
+    await expect(listActiveSessions(completeRead)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      failure: { reason: 'credential_unavailable', stage: 'operation' },
+    });
+  });
+
+  it.each([
+    [
+      'refused credential',
+      new ServiceSenderCredentialError({ kind: 'refused', reason: 'scope_denied' }),
+    ],
+    [
+      'non-retryable secret',
+      Object.assign(new Error('Secret is missing'), {
+        name: 'SecretUnavailableError',
+        retryable: false,
+      }),
+    ],
+    ['unexpected error', new Error('unexpected setup failure')],
+  ])('keeps %s as credential_failure', async (_label, error) => {
+    mockSessionIngestWebRequest.mockRejectedValueOnce(error);
+    await expect(listActiveSessions(completeRead)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      failure: { reason: 'credential_failure', stage: 'operation' },
+    });
   });
 
   it('keeps a stalled response body retryable at the existing deadline', async () => {

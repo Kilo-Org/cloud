@@ -1,7 +1,7 @@
 import 'server-only';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { captureException } from '@sentry/nextjs';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { after } from 'next/server';
 import {
   bot_request_cloud_agent_sessions,
@@ -78,6 +78,9 @@ type MarkBotRequestCloudAgentSessionTerminalParams = {
   kiloSessionId?: string;
   errorMessage?: string;
   terminalAt?: string;
+  finalMessage?: string;
+  resultError?: string;
+  fetchedAt?: string;
 };
 
 type RecordBotRequestCloudAgentSessionResultParams = {
@@ -172,6 +175,11 @@ export async function recordBotRequestCloudAgentSession(
 export async function markBotRequestCloudAgentSessionTerminalStrict(
   params: MarkBotRequestCloudAgentSessionTerminalParams
 ): Promise<boolean> {
+  const resultError = params.resultError ? truncateFinalMessageError(params.resultError) : null;
+  const resultFetchCondition = sql`
+    ${bot_request_cloud_agent_sessions.final_message} IS NULL
+    AND ${bot_request_cloud_agent_sessions.final_message_error} IS NULL
+  `;
   const [row] = await db
     .update(bot_request_cloud_agent_sessions)
     .set({
@@ -180,6 +188,26 @@ export async function markBotRequestCloudAgentSessionTerminalStrict(
       error_message: params.errorMessage ?? null,
       ...(params.executionId !== undefined && { execution_id: params.executionId }),
       ...(params.kiloSessionId !== undefined && { kilo_session_id: params.kiloSessionId }),
+      ...(params.finalMessage !== undefined && {
+        final_message: sql<string>`
+          CASE WHEN ${resultFetchCondition}
+          THEN ${params.finalMessage}::text
+          ELSE ${bot_request_cloud_agent_sessions.final_message}
+          END
+        `,
+        final_message_fetched_at: sql<string | null>`
+          CASE WHEN ${resultFetchCondition}
+          THEN ${params.fetchedAt ?? new Date().toISOString()}::timestamptz
+          ELSE ${bot_request_cloud_agent_sessions.final_message_fetched_at}
+          END
+        `,
+        final_message_error: sql<string | null>`
+          CASE WHEN ${resultFetchCondition}
+          THEN ${resultError}::text
+          ELSE ${bot_request_cloud_agent_sessions.final_message_error}
+          END
+        `,
+      }),
     })
     .where(
       and(

@@ -3564,6 +3564,13 @@
       "when": 1797586737955,
       "tag": "0508_usage_hourly_repairs",
       "breakpoints": true
+    },
+    {
+      "idx": 509,
+      "version": "7",
+      "when": 1797590000000,
+      "tag": "0509_cli_sessions_v2_user_cloud_agent_created_index",
+      "breakpoints": true
     }
   ]
 }

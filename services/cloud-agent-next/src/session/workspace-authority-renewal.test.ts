@@ -21,7 +21,11 @@ vi.mock('../secrets.js', () => ({
   readCloudAgentNextSecret: async () => 'fixture-secret',
 }));
 
-const { renewWorkspaceAuthorityForUserSend } = await import('./workspace-authority-renewal.js');
+const {
+  invalidateAllWorkspaceAuthorityStatuses,
+  invalidateWorkspaceAuthorityStatus,
+  renewWorkspaceAuthorityForUserSend,
+} = await import('./workspace-authority-renewal.js');
 
 const userId = 'oauth/owner';
 const workspaceSessionId = 'workspace_12345678-1234-4234-8234-123456789abc';
@@ -42,6 +46,7 @@ const userAdmission = token({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  invalidateAllWorkspaceAuthorityStatuses();
   describeWorkspace.mockResolvedValue({
     state: 'expired',
     authorizationId: '12345678-1234-4234-8234-123456789abc',
@@ -151,5 +156,102 @@ describe('workspace authority renewal on a user send', () => {
       workspaceSessionId: undefined,
     });
     expect(describeWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('offloads renewal through waitUntil without awaiting describe()', async () => {
+    let finish!: (value: unknown) => void;
+    describeWorkspace.mockReturnValueOnce(
+      new Promise(resolve => {
+        finish = resolve;
+      })
+    );
+    const waitUntil = vi.fn();
+    let settled = false;
+    const renewal = renewWorkspaceAuthorityForUserSend({
+      env,
+      ctx: { waitUntil },
+      userId,
+      authToken: userAdmission,
+      workspaceSessionId,
+    });
+    void renewal.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(true);
+    expect(waitUntil).toHaveBeenCalledOnce();
+    const task = waitUntil.mock.calls[0]?.[0] as Promise<void> | undefined;
+    finish({ state: 'active', authorizationId: 'id', worktreeId: null, organizationId: null });
+    await task;
+  });
+
+  it('caches active workspace descriptions and bounds eviction to 1024 entries', async () => {
+    const active = {
+      state: 'active' as const,
+      authorizationId: 'authorization-1',
+      worktreeId: null,
+      organizationId: null,
+    };
+    describeWorkspace.mockResolvedValue(active);
+    const decodedClaims = jwt.decode(userAdmission);
+    const send = (workspace: string) =>
+      renewWorkspaceAuthorityForUserSend({
+        env,
+        userId,
+        authToken: userAdmission,
+        decodedClaims,
+        workspaceSessionId: workspace,
+      });
+    await send(workspaceSessionId);
+    await send(workspaceSessionId);
+    expect(describeWorkspace).toHaveBeenCalledTimes(1);
+    for (let index = 0; index < 1024; index++) {
+      await send(`workspace_${String(index).padStart(8, '0')}-0000-4000-8000-000000000000`);
+    }
+    await send(workspaceSessionId);
+    expect(describeWorkspace).toHaveBeenCalledTimes(1026);
+  });
+
+  it('invalidates a cached workspace description explicitly', async () => {
+    describeWorkspace.mockResolvedValue({
+      state: 'active',
+      authorizationId: 'authorization-1',
+      worktreeId: null,
+      organizationId: null,
+    });
+    const send = () =>
+      renewWorkspaceAuthorityForUserSend({
+        env,
+        userId,
+        authToken: userAdmission,
+        workspaceSessionId,
+      });
+    await send();
+    await send();
+    expect(describeWorkspace).toHaveBeenCalledTimes(1);
+    invalidateWorkspaceAuthorityStatus(userId, workspaceSessionId);
+    await send();
+    expect(describeWorkspace).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache a transient renewal failure', async () => {
+    createAuthorization.mockRejectedValueOnce(new Error('membership unavailable'));
+    const send = () =>
+      renewWorkspaceAuthorityForUserSend({
+        env,
+        userId,
+        authToken: userAdmission,
+        workspaceSessionId,
+      });
+    await send();
+    describeWorkspace.mockResolvedValue({
+      state: 'active',
+      authorizationId: 'authorization-1',
+      worktreeId: null,
+      organizationId: null,
+    });
+    await send();
+    expect(describeWorkspace).toHaveBeenCalledTimes(2);
   });
 });

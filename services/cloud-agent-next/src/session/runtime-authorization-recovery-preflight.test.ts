@@ -32,8 +32,10 @@ vi.mock('../sandbox-session/session-stub.js', () => ({
 }));
 
 const renewWorkspaceAuthority = vi.hoisted(() => vi.fn(async () => undefined));
+const invalidateWorkspaceAuthorityStatus = vi.hoisted(() => vi.fn());
 vi.mock('./workspace-authority-renewal.js', () => ({
   renewWorkspaceAuthorityForUserSend: renewWorkspaceAuthority,
+  invalidateWorkspaceAuthorityStatus,
 }));
 
 vi.mock('./metadata.js', () => ({
@@ -91,6 +93,7 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
       env: ctx.env,
       userId: 'usr_1',
       authToken: delegatedToken,
+      decodedClaims: expect.objectContaining({ tokenPurpose: 'cloud-agent' }),
       workspaceSessionId: 'workspace_parent',
     });
   });

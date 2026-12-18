@@ -827,6 +827,79 @@ describe('getOrganizationSeatUsage', () => {
       total: 10,
     });
   });
+
+  test('should not run overlapping queries on a transaction client', async () => {
+    const owner = await insertTestUser();
+    const organization = await createOrganization('Test Org', owner.id);
+
+    await db
+      .update(organizations)
+      .set({ seat_count: 5 })
+      .where(sql`${organizations.id} = ${organization.id}`);
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const trackThenable = (query: object): object => {
+      return new Proxy(query, {
+        get(target, prop, receiver) {
+          if (prop === 'then') {
+            return (
+              onFulfilled?: (value: unknown) => unknown,
+              onRejected?: (reason: unknown) => unknown
+            ) => {
+              inFlight += 1;
+              maxInFlight = Math.max(maxInFlight, inFlight);
+              return (target as PromiseLike<unknown>).then(
+                (value) => {
+                  inFlight -= 1;
+                  return onFulfilled ? onFulfilled(value) : value;
+                },
+                (reason) => {
+                  inFlight -= 1;
+                  return onRejected ? onRejected(reason) : Promise.reject(reason);
+                }
+              );
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          if (typeof value !== 'function') return value;
+          return (...args: unknown[]) => {
+            const result: unknown = value.apply(target, args);
+            return result && typeof result === 'object' && 'then' in result
+              ? trackThenable(result)
+              : result;
+          };
+        },
+      });
+    };
+
+    const { result, maxInFlightOnTxn } = await db.transaction(async (tx) => {
+      const trackedTx = new Proxy(tx, {
+        get(target, prop, receiver) {
+          if (prop === 'select') {
+            return (...args: unknown[]) => {
+              const select = Reflect.get(target, 'select', target) as (
+                ...selectArgs: unknown[]
+              ) => object;
+              return trackThenable(select.apply(target, args));
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+
+      const usage = await getOrganizationSeatUsage(
+        organization.id,
+        trackedTx as unknown as Parameters<typeof getOrganizationSeatUsage>[1]
+      );
+      return { result: usage, maxInFlightOnTxn: maxInFlight };
+    });
+
+    expect(result).toEqual({ used: 1, total: 5 });
+    expect(maxInFlightOnTxn).toBe(1);
+  });
 });
 
 describe('getUserOrganizationsWithSeats billing_manager exclusion', () => {

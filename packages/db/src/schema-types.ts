@@ -4498,7 +4498,7 @@ export type CustomLlmDefinition = z.infer<typeof CustomLlmDefinitionSchema>;
 
 export const AutoFreeModelSchema = z.object({
   model: GatewayModelIdSchema,
-  weight: z.number().int().positive(),
+  weight: z.number().int().nonnegative(),
   reasoning: z.object({
     enabled: z.boolean().optional(),
     effort: ReasoningEffortSchema.optional(),

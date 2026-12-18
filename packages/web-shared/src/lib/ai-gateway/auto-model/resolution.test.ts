@@ -782,6 +782,19 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       expect(result.autoFreeStickiness).toEqual({ key: stickyKey, model: result.resolved.model });
     });
 
+    it('falls back for a pinned session when all configured weights are zero', async () => {
+      const model = 'poolside/laguna-s-2.1:free';
+      mockedReadAutoFreeStickyModel.mockResolvedValue(model);
+      mockedGetConfiguredAutoFreeModels.mockResolvedValue([{ model, weight: 0, reasoning: {} }]);
+
+      const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+      expect(result).toMatchObject({
+        kind: 'ok',
+        resolved: { model: 'openrouter/free' },
+        autoFreeStickiness: { key: stickyKey, model: 'openrouter/free' },
+      });
+    });
+
     it('ignores a remembered model the caller is not allowed to use', async () => {
       mockedReadAutoFreeStickyModel.mockResolvedValue('nvidia/nemotron-3-ultra-550b-a55b:free');
       const result = await resolveAutoModel(

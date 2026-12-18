@@ -331,9 +331,7 @@ describe('control-plane child question callback bounds', () => {
     useFakeClock();
     const { callbacks } = createHarness();
     expect(
-      callbacks.persistQuestionCallback(
-        question('x'.repeat(QUESTION_CALLBACK_MAX_ID_LENGTH + 1))
-      )
+      callbacks.persistQuestionCallback(question('x'.repeat(QUESTION_CALLBACK_MAX_ID_LENGTH + 1)))
     ).toBe(false);
     for (let index = 0; index < 4; index++) {
       expect(callbacks.persistQuestionCallback(question(`q-${index}`))).toBe(true);

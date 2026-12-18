@@ -4,7 +4,11 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { createSecret, secretHash } from '../../src/pat/format';
-import { type Leak, revokeLeak } from '../../src/secret-scanning/store';
+import {
+  type Leak,
+  identityStoreLeakRevocation,
+  revokeLeak,
+} from '../../src/secret-scanning/store';
 import { TestDatabase, insertAccount, insertGatePass } from './harness';
 
 /**
@@ -151,6 +155,54 @@ describe('the secret scanning revocation', () => {
 
     expect((await revoke(leak)).status).toBe('already_revoked');
     expect(await leakNotices('botKeyId', keyId)).toHaveLength(1);
+  });
+
+  it('revokes a service-account bot key whose creator account is gone, beside the rest of its batch', async () => {
+    const creatorId = await insertAccount(owner);
+    const gatePassId = await insertGatePass(owner, creatorId, 'bot_key_create');
+    const orphanSecret = createSecret('bot_key');
+    const {
+      rows: [orphan],
+    } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.org_bot_keys
+         (org_id, created_by, name, token_hash, last_four, audience, scope, gate_pass_id,
+          expires_at, bot_user_id)
+       VALUES (gen_random_uuid(), $1, 'bot', $2, 'wxyz', 'gateway', 'gateway:models.read', $3,
+               now() + interval '90 days', 'service-account-bot')
+       RETURNING id`,
+      [creatorId, Buffer.from(await secretHash(orphanSecret)), gatePassId]
+    );
+    if (orphan === undefined) throw new Error('the bot key insert returned no row');
+    // `created_by` keeps no foreign key: the key outlives its creator's account.
+    await owner.query('DELETE FROM uts.accounts WHERE id = $1', [creatorId]);
+    const patSecret = createSecret('pat');
+    const patId = await insertPat(patSecret);
+
+    const outcomes = await identityStoreLeakRevocation(
+      db.url('uts_app_a'),
+      { waitUntil: () => undefined },
+      'development'
+    )([
+      await leakOf('bot_key', orphanSecret),
+      await leakOf('pat', patSecret),
+      await leakOf('pat', createSecret('pat')),
+    ]);
+
+    expect(outcomes.map(outcome => outcome.status)).toEqual(['revoked', 'revoked', 'not_found']);
+    expect(outcomes[0]).toEqual({
+      status: 'revoked',
+      feedEntries: [expect.objectContaining({ kind: 'bot_key', id: orphan.id })],
+      noticeId: null,
+    });
+    const { rows } = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.org_bot_keys WHERE id = $1',
+      [orphan.id]
+    );
+    expect(rows[0]).toEqual({ status: 'revoked' });
+    expect(await auditEvents('ai.kilo.uts.bot_key.revoked', 'botKeyId', orphan.id)).toHaveLength(1);
+    expect(await leakNotices('botKeyId', orphan.id)).toEqual([]);
+    expect(outcomes[1]?.noticeId).not.toBeNull();
+    expect(await leakNotices('patId', patId)).toHaveLength(1);
   });
 
   it('finds nothing for a valid-format credential that was never stored', async () => {

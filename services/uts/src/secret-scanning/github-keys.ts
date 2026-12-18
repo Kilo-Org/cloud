@@ -13,12 +13,14 @@ export const GITHUB_SECRET_SCANNING_KEYS_URL =
 const KEYS_FETCH_TIMEOUT_MS = 5_000;
 const MAX_KEYS_BYTES = 64 * 1024;
 /** A fetched key set serves this long before the next alert refreshes it. */
-const KEYS_TTL_MS = 60 * 60 * 1000;
+export const KEYS_TTL_MS = 60 * 60 * 1000;
 /**
- * An unknown identifier refreshes the set at most this often: a forged identifier never drives
- * more than one GitHub fetch a minute per isolate, and the unauthenticated rate limit holds.
+ * An unknown identifier refreshes a fresh set at most this often: a forged identifier never drives
+ * more than one GitHub fetch per 10 minutes per isolate, and the unauthenticated rate limit holds.
  */
-const UNKNOWN_REFRESH_INTERVAL_MS = 60_000;
+export const UNKNOWN_REFRESH_INTERVAL_MS = 10 * 60_000;
+/** After a failed fetch no request fetches again for this long, so an outage is not hammered. */
+export const FAILURE_BACKOFF_MS = 30_000;
 
 const KeysSchema = z.object({
   public_keys: z
@@ -33,15 +35,27 @@ const KeysSchema = z.object({
 
 export type KeysFetch = (url: string, init: RequestInit) => Promise<Response>;
 
-/** One isolate's key set: plain data, never shared across isolates. */
+/**
+ * One isolate's key set, as plain data only: no request ever waits on another request's fetch,
+ * because a Workers request cannot settle a Promise another request created.
+ */
 export type GithubKeyCache = {
   keys: ReadonlyMap<string, CryptoKey> | null;
+  /** The `ETag` of `keys`, sent as `If-None-Match` so an unchanged set costs no quota. */
+  etag: string | null;
   fetchedAt: number;
-  refreshing: Promise<ReadonlyMap<string, CryptoKey>> | null;
+  failedAt: number;
+  unknownRefreshedAt: number;
 };
 
 export function githubKeyCache(): GithubKeyCache {
-  return { keys: null, fetchedAt: 0, refreshing: null };
+  return {
+    keys: null,
+    etag: null,
+    fetchedAt: Number.NEGATIVE_INFINITY,
+    failedAt: Number.NEGATIVE_INFINITY,
+    unknownRefreshedAt: Number.NEGATIVE_INFINITY,
+  };
 }
 
 export type KeyLookup =
@@ -68,48 +82,56 @@ async function importPem(pem: string): Promise<CryptoKey | null> {
   }
 }
 
-async function fetchKeys(fetcher: KeysFetch): Promise<ReadonlyMap<string, CryptoKey>> {
-  const text = await withTimeoutSignal(KEYS_FETCH_TIMEOUT_MS, async signal => {
+type KeysFetched =
+  | { status: 'not_modified' }
+  | { status: 'keys'; keys: ReadonlyMap<string, CryptoKey>; etag: string | null };
+
+/** One bounded fetch of this request's own; `etag` makes an unchanged set answer `304`. */
+async function fetchKeys(fetcher: KeysFetch, etag: string | null): Promise<KeysFetched> {
+  const read = await withTimeoutSignal(KEYS_FETCH_TIMEOUT_MS, async signal => {
+    const headers: Record<string, string> = {
+      'User-Agent': 'kilo-uts',
+      Accept: 'application/json',
+    };
+    if (etag !== null) headers['If-None-Match'] = etag;
     const response = await fetcher(GITHUB_SECRET_SCANNING_KEYS_URL, {
-      headers: { 'User-Agent': 'kilo-uts', Accept: 'application/json' },
+      headers,
       redirect: 'manual',
       signal,
     });
+    if (response.status === 304 && etag !== null) {
+      void response.body?.cancel().catch(() => undefined);
+      return { status: 'not_modified' } as const;
+    }
     if (response.status !== 200 || response.body === null) {
       void response.body?.cancel().catch(() => undefined);
       throw new Error(`github keys answered ${response.status}`);
     }
-    const read = await readBoundedBody(response.body, MAX_KEYS_BYTES, { signal });
-    if (!read.ok) throw new Error(`github keys body ${read.reason}`);
-    return new TextDecoder().decode(read.bytes);
+    const body = await readBoundedBody(response.body, MAX_KEYS_BYTES, { signal });
+    if (!body.ok) throw new Error(`github keys body ${body.reason}`);
+    return {
+      status: 'body',
+      text: new TextDecoder().decode(body.bytes),
+      etag: response.headers.get('etag'),
+    } as const;
   });
-  const parsed = KeysSchema.parse(JSON.parse(text));
+  if (read.status === 'not_modified') return read;
+  const parsed = KeysSchema.parse(JSON.parse(read.text));
   const keys = new Map<string, CryptoKey>();
   for (const entry of parsed.public_keys) {
     const key = await importPem(entry.key);
     if (key !== null) keys.set(entry.key_identifier, key);
   }
-  return keys;
-}
-
-function refresh(cache: GithubKeyCache, fetcher: KeysFetch, now: number) {
-  cache.refreshing ??= fetchKeys(fetcher)
-    .then(keys => {
-      cache.keys = keys;
-      cache.fetchedAt = now;
-      return keys;
-    })
-    .finally(() => {
-      cache.refreshing = null;
-    });
-  return cache.refreshing;
+  return { status: 'keys', keys, etag: read.etag };
 }
 
 /**
- * The key for `identifier`: from the cached set while it is fresh; otherwise, and once a minute
- * for an identifier the cached set lacks (GitHub rotated), from one coalesced fetch. A failed fetch
- * still serves a key the stale set holds and is `unavailable` otherwise, so an alert is never
- * accepted on a key that was not GitHub's.
+ * The key for `identifier`: from the cached set while it is fresh; otherwise from a fetch this
+ * request makes itself, revalidated by `ETag`. A fresh set that lacks the identifier (GitHub
+ * rotated) refetches at most once per `UNKNOWN_REFRESH_INTERVAL_MS`, and no request fetches for
+ * `FAILURE_BACKOFF_MS` after a failed fetch. Without GitHub's answer a key the stale set holds
+ * still serves, and anything else is `unavailable`: an alert is never accepted on a key that was
+ * not GitHub's.
  */
 export async function githubPublicKey(
   identifier: string,
@@ -120,16 +142,33 @@ export async function githubPublicKey(
   const cached = cache.keys?.get(identifier);
   const fresh = cache.keys !== null && now - cache.fetchedAt < KEYS_TTL_MS;
   if (cached !== undefined && fresh) return { status: 'key', key: cached };
-  if (fresh && now - cache.fetchedAt < UNKNOWN_REFRESH_INTERVAL_MS) return { status: 'unknown' };
+  if (fresh && now - cache.unknownRefreshedAt < UNKNOWN_REFRESH_INTERVAL_MS) {
+    return { status: 'unknown' };
+  }
+  const withoutGithub: KeyLookup =
+    cached === undefined ? { status: 'unavailable' } : { status: 'key', key: cached };
+  if (now - cache.failedAt < FAILURE_BACKOFF_MS) return withoutGithub;
+  // Every fetch counts as the refresh, claimed before it starts, so concurrent forged
+  // identifiers do not each fetch.
+  cache.unknownRefreshedAt = now;
+  let fetched: KeysFetched;
   try {
-    const key = (await refresh(cache, fetcher, now)).get(identifier);
-    return key === undefined ? { status: 'unknown' } : { status: 'key', key };
+    fetched = await fetchKeys(fetcher, cache.keys === null ? null : cache.etag);
   } catch (error) {
+    cache.failedAt = now;
     console.error(
       JSON.stringify({ event: 'uts.secret_scanning.keys_unavailable', error: String(error) })
     );
-    return cached === undefined ? { status: 'unavailable' } : { status: 'key', key: cached };
+    return withoutGithub;
   }
+  if (fetched.status === 'keys') {
+    cache.keys = fetched.keys;
+    cache.etag = fetched.etag;
+  }
+  cache.fetchedAt = now;
+  cache.failedAt = Number.NEGATIVE_INFINITY;
+  const key = cache.keys?.get(identifier);
+  return key === undefined ? { status: 'unknown' } : { status: 'key', key };
 }
 
 /** One DER INTEGER of an ECDSA signature as its 32-byte big-endian value; null if malformed. */

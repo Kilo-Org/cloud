@@ -2,7 +2,7 @@ import { hashSecret, parseBotKey, parsePat, secretReference } from '@kilocode/ve
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { IdentityStoreError, type WaitUntil } from '../db/client';
+import type { WaitUntil } from '../db/client';
 import { hashOfHex } from '../pat/format';
 import { BODY_DEADLINE_MS } from '../request-body';
 import { jsonResponse } from '../responses';
@@ -23,8 +23,9 @@ import type { Leak, LeakOutcome, LeakRevocation } from './store';
  */
 export const GITHUB_SECRET_SCANNING_PATH = '/webhooks/github/secret-scanning';
 
-export const MAX_ALERT_BODY_BYTES = 64 * 1024;
-const MAX_ALERTS = 512;
+/** GitHub batches many matches into one request; a large batch must not be refused whole. */
+export const MAX_ALERT_BODY_BYTES = 1024 * 1024;
+export const MAX_ALERTS = 2048;
 const MAX_KEY_ID_LENGTH = 256;
 const MAX_SIGNATURE_LENGTH = 256;
 /** Requests one network (IPv4 address or IPv6 /48) may send an isolate a minute. */
@@ -158,22 +159,10 @@ export async function handleGithubSecretScanning(
   let outcomes: LeakOutcome[] = [];
   if (leaks.length > 0) {
     if (deps.store === null) return unavailable();
-    try {
-      outcomes = await deps.store.revoke(leaks);
-    } catch (error) {
-      if (!(error instanceof IdentityStoreError)) throw error;
-      console.error(
-        JSON.stringify({
-          event: 'uts.secret_scanning.store_failed',
-          failure: error.failure,
-          sqlState: error.sqlState,
-        })
-      );
-      return unavailable();
-    }
+    outcomes = await deps.store.revoke(leaks);
     const entries: FeedEntry[] = outcomes.flatMap(outcome => outcome.feedEntries);
     // A revocation that committed but reached no feed object is answered 503: GitHub's retry
-    // finds it `already_revoked` and republishes its live entry.
+    // finds it `already_revoked` and republishes its live entry. An empty batch writes nothing.
     if ((await deps.store.publish(entries)) === 'unpublished') return unavailable();
     const deliver = deps.deliverNotice;
     if (deliver !== null) {
@@ -190,6 +179,18 @@ export async function handleGithubSecretScanning(
           })
         );
       }
+    }
+    // The leaks that did commit stand and are published; GitHub's retry of the batch finds them
+    // `already_revoked` and tries the failed ones again.
+    if (outcomes.some(outcome => outcome.status === 'failed')) {
+      console.error(
+        JSON.stringify({
+          event: 'uts.secret_scanning.leaks_failed',
+          failed: outcomes.filter(outcome => outcome.status === 'failed').length,
+          leaks: leaks.length,
+        })
+      );
+      return unavailable();
     }
   }
 

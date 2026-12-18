@@ -1,10 +1,12 @@
 import { Buffer } from 'node:buffer';
 import { createBotKeyString, createPatString, hashSecret } from '@kilocode/verify';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { IdentityStoreError } from '../../src/db/client';
 import type { FeedEntry } from '../../src/revocation/entries';
 import {
+  FAILURE_BACKOFF_MS,
   GITHUB_SECRET_SCANNING_KEYS_URL,
+  KEYS_TTL_MS,
+  UNKNOWN_REFRESH_INTERVAL_MS,
   derToP1363,
   githubKeyCache,
   githubPublicKey,
@@ -13,6 +15,7 @@ import {
 import {
   ALERT_REQUESTS_PER_MINUTE,
   GITHUB_SECRET_SCANNING_PATH,
+  MAX_ALERTS,
   MAX_ALERT_BODY_BYTES,
   type SecretScanningDeps,
   handleGithubSecretScanning,
@@ -75,8 +78,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function keysResponse(entries: { key_identifier: string; key: string }[]): Response {
-  return Response.json({ public_keys: entries.map(entry => ({ ...entry, is_current: true })) });
+function keysResponse(entries: { key_identifier: string; key: string }[], etag?: string): Response {
+  return Response.json(
+    { public_keys: entries.map(entry => ({ ...entry, is_current: true })) },
+    etag === undefined ? {} : { headers: { ETag: etag } }
+  );
 }
 
 describe('the GitHub partner key set', () => {
@@ -108,12 +114,69 @@ describe('the GitHub partner key set', () => {
     const cache = githubKeyCache();
     await githubPublicKey(KEY_ID, cache, fetcher, 0);
     // Inside the refresh interval an unknown identifier answers unknown without a fetch.
-    expect(await githubPublicKey('rotated', cache, fetcher, 30_000)).toEqual({ status: 'unknown' });
+    const inside = UNKNOWN_REFRESH_INTERVAL_MS - 1;
+    expect(await githubPublicKey('rotated', cache, fetcher, inside)).toEqual({ status: 'unknown' });
     expect(fetcher).toHaveBeenCalledTimes(1);
-    expect((await githubPublicKey('rotated', cache, fetcher, 61_000)).status).toBe('key');
+    const after = UNKNOWN_REFRESH_INTERVAL_MS;
+    expect((await githubPublicKey('rotated', cache, fetcher, after)).status).toBe('key');
     expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(await githubPublicKey('forged', cache, fetcher, 62_000)).toEqual({ status: 'unknown' });
+    expect(await githubPublicKey('forged', cache, fetcher, after + 1)).toEqual({
+      status: 'unknown',
+    });
     expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('revalidates a stale set with its ETag and keeps it on 304 Not Modified', async () => {
+    const fetcher = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(keysResponse([{ key_identifier: KEY_ID, key: pem }], '"v1"'))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
+    const cache = githubKeyCache();
+    await githubPublicKey(KEY_ID, cache, fetcher, 0);
+    expect(new Headers(fetcher.mock.calls[0]?.[1].headers).get('if-none-match')).toBeNull();
+    expect((await githubPublicKey(KEY_ID, cache, fetcher, KEYS_TTL_MS)).status).toBe('key');
+    expect(new Headers(fetcher.mock.calls[1]?.[1].headers).get('if-none-match')).toBe('"v1"');
+    // The 304 made the set fresh again: the next lookup fetches nothing.
+    expect((await githubPublicKey(KEY_ID, cache, fetcher, KEYS_TTL_MS + 1)).status).toBe('key');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('holds off fetching after a failure, then fetches again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const fetcher = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(new Response('down', { status: 502 }))
+      .mockResolvedValueOnce(keysResponse([{ key_identifier: KEY_ID, key: pem }]));
+    const cache = githubKeyCache();
+    expect(await githubPublicKey(KEY_ID, cache, fetcher, 0)).toEqual({ status: 'unavailable' });
+    expect(await githubPublicKey(KEY_ID, cache, fetcher, FAILURE_BACKOFF_MS - 1)).toEqual({
+      status: 'unavailable',
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect((await githubPublicKey(KEY_ID, cache, fetcher, FAILURE_BACKOFF_MS)).status).toBe('key');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps no Promise in the isolate cache, so a stalled fetch never blocks another request', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const stalled = Promise.withResolvers<Response>();
+    const fetcher = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockImplementationOnce((_url, init) => {
+        init.signal?.addEventListener('abort', () => stalled.reject(init.signal?.reason));
+        return stalled.promise;
+      })
+      .mockResolvedValueOnce(keysResponse([{ key_identifier: KEY_ID, key: pem }]));
+    const cache = githubKeyCache();
+    const first = githubPublicKey(KEY_ID, cache, fetcher, 0);
+    expect(Object.values(cache).some(value => value instanceof Promise)).toBe(false);
+    // The second request makes its own fetch instead of waiting on the first one's.
+    expect((await githubPublicKey(KEY_ID, cache, fetcher, 1)).status).toBe('key');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    stalled.reject(new Error('dropped'));
+    // The dropped fetch fails on its own; the key the other request cached still serves.
+    expect((await first).status).toBe('unavailable');
+    expect((await githubPublicKey(KEY_ID, cache, fetcher, 2)).status).toBe('key');
   });
 
   it('fails closed as unavailable when GitHub does not answer and nothing is cached', async () => {
@@ -410,7 +473,7 @@ describe('POST /webhooks/github/secret-scanning', () => {
     expect(response.headers.get('retry-after')).not.toBeNull();
   });
 
-  it('answers 503 so GitHub retries when the feed or the identity store fails', async () => {
+  it('answers 503 so GitHub retries when the feed fails', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const body = JSON.stringify([alert(createPatString())]);
     const unpublished = harness({ publish: 'unpublished' });
@@ -418,20 +481,41 @@ describe('POST /webhooks/github/secret-scanning', () => {
       (await handleGithubSecretScanning(await signedRequest(body), unpublished.deps)).status
     ).toBe(503);
     expect(unpublished.background).toEqual([]);
-    const failing = harness({
-      revoke: async () => {
-        throw new IdentityStoreError('retryable', {
-          sqlState: '08006',
-          constraint: undefined,
-          table: undefined,
-          systemCode: undefined,
-        });
-      },
+  });
+
+  it('publishes and notifies the leaks that committed, then answers 503 for the failed ones', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const entry = feedEntry('pat', crypto.randomUUID());
+    const noticeId = crypto.randomUUID();
+    const { deps, published, delivered, background } = harness({
+      revoke: async () => [
+        { status: 'revoked', feedEntries: [entry], noticeId },
+        { status: 'failed', feedEntries: [], noticeId: null },
+      ],
     });
-    expect((await handleGithubSecretScanning(await signedRequest(body), failing.deps)).status).toBe(
-      503
+    const response = await handleGithubSecretScanning(
+      await signedRequest(JSON.stringify([alert(createPatString()), alert(createBotKeyString())])),
+      deps
     );
-    expect(failing.published).toEqual([]);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).not.toBeNull();
+    expect(published).toEqual([[entry]]);
+    await Promise.all(background);
+    expect(delivered).toEqual([noticeId]);
+  });
+
+  it('accepts a large batch up to its alert limit and refuses one alert more', async () => {
+    const alerts = Array.from({ length: MAX_ALERTS }, (_, i) => alert(`kilo_pat_not_real_${i}`));
+    const body = JSON.stringify(alerts);
+    expect(new TextEncoder().encode(body).byteLength).toBeGreaterThan(64 * 1024);
+    const { deps } = harness();
+    const response = await handleGithubSecretScanning(await signedRequest(body), deps);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toHaveLength(MAX_ALERTS);
+    const over = JSON.stringify([...alerts, alert('kilo_pat_one_more')]);
+    expect((await handleGithubSecretScanning(await signedRequest(over), harness().deps)).status).toBe(
+      400
+    );
   });
 
   it('never writes a raw credential to a log, a store call or the answer', async () => {

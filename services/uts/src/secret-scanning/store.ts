@@ -2,8 +2,14 @@ import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import { byteaParameter } from '../bff/session-queries';
-import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
-import { notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
+import {
+  IdentityStoreError,
+  type UtsDb,
+  type WaitUntil,
+  statementFailure,
+  withIdentityStore,
+} from '../db/client';
+import { accounts, notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
 import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
@@ -25,15 +31,27 @@ export type Leak = {
 };
 
 export type LeakOutcome = {
-  status: 'revoked' | 'already_revoked' | 'not_found';
+  /** `failed`: the identity store refused or lost this leak; nothing of it committed. */
+  status: 'revoked' | 'already_revoked' | 'not_found' | 'failed';
   /** The entries the feed must hold: new for `revoked`, still live for `already_revoked`. */
   feedEntries: FeedEntry[];
-  /** The owner's `credential_leaked` notice this revocation wrote; null unless `revoked`. */
+  /**
+   * The owner's `credential_leaked` notice this revocation wrote; null unless `revoked` and the
+   * owner account still exists (a service-account bot key outlives its creator's account).
+   */
   noticeId: string | null;
 };
 
-/** Revokes every leak in one transaction; throws `IdentityStoreError` and commits nothing. */
+/**
+ * Revokes every leak, one outcome per leak in order. Leaks commit in chunks, each leak in its own
+ * savepoint, so one refused leak or one failed chunk never undoes the others; a failed leak
+ * answers `failed`. Throws only on an error that is not the identity store's.
+ */
 export type LeakRevocation = (leaks: readonly Leak[]) => Promise<LeakOutcome[]>;
+
+/** Leaks one transaction revokes at most: a chunk stays far inside its 10-second bound. */
+export const LEAK_CHUNK_SIZE = 50;
+const FAILED: LeakOutcome = { status: 'failed', feedEntries: [], noticeId: null };
 
 const now = sql`now()`;
 const ACTOR = { kind: 'system', id: 'github_secret_scanning' } as const;
@@ -83,9 +101,12 @@ async function recordRevocation(
     leak.kind === 'pat'
       ? { credential: 'pat', patId: row.id }
       : { credential: 'bot_key', botKeyId: row.id, org: row.orgId };
+  // `org_bot_keys.created_by` keeps no foreign key: a creator's deleted account leaves the key,
+  // and the revocation still stands without a notice to nobody.
   const { rows: noticeRows } = await tx.execute<{ id: string }>(sql`
     insert into ${notices} (account_id, kind, audit_event_id, details)
-    values (${row.accountId}, 'credential_leaked', ${eventId}, ${JSON.stringify(details)}::jsonb)
+    select ${row.accountId}, 'credential_leaked', ${eventId}, ${JSON.stringify(details)}::jsonb
+    where exists (select 1 from ${accounts} where id = ${row.accountId})
     returning id
   `);
   return {
@@ -169,18 +190,78 @@ export function secretScanningDeps(
   };
 }
 
-/** The identity-store port: one connection, one transaction for the whole alert batch. */
+/**
+ * One leak inside its own savepoint. The credential lifecycle trigger is deferred to COMMIT, so
+ * the leak checks it here (`SET CONSTRAINTS ... IMMEDIATE` fires its pending checks at once) and
+ * a refusal rolls back this leak alone instead of the whole chunk at COMMIT.
+ */
+async function isolatedLeak(
+  tx: UtsDb,
+  environment: UtsEnvironment,
+  leak: Leak
+): Promise<LeakOutcome> {
+  await tx.execute(sql`SAVEPOINT secret_scanning_leak`);
+  try {
+    const outcome = await revokeLeak(tx, environment, leak);
+    await tx.execute(sql`SET CONSTRAINTS uts.personal_access_tokens_lifecycle_evidence,
+      uts.org_bot_keys_lifecycle_evidence IMMEDIATE`);
+    await tx.execute(sql`SET CONSTRAINTS uts.personal_access_tokens_lifecycle_evidence,
+      uts.org_bot_keys_lifecycle_evidence DEFERRED`);
+    await tx.execute(sql`RELEASE SAVEPOINT secret_scanning_leak`);
+    return outcome;
+  } catch (error) {
+    const failure = statementFailure(error);
+    if (failure?.failure !== 'permanent') throw error;
+    console.error(
+      JSON.stringify({
+        event: 'uts.secret_scanning.leak_refused',
+        kind: leak.kind,
+        sqlState: failure.sqlState,
+        constraint: failure.constraint,
+      })
+    );
+    // Restores the deferred constraint mode too; a lost connection throws here and fails the chunk.
+    await tx.execute(sql`ROLLBACK TO SAVEPOINT secret_scanning_leak`);
+    await tx.execute(sql`RELEASE SAVEPOINT secret_scanning_leak`);
+    return FAILED;
+  }
+}
+
+/** The identity-store port: one connection and one transaction per chunk of leaks. */
 export function identityStoreLeakRevocation(
   connectionString: string,
   context: WaitUntil,
   environment: UtsEnvironment
 ): LeakRevocation {
-  return leaks =>
-    withIdentityStore(connectionString, context, store =>
-      store.transaction(async tx => {
-        const outcomes: LeakOutcome[] = [];
-        for (const leak of leaks) outcomes.push(await revokeLeak(tx, environment, leak));
-        return outcomes;
-      })
-    );
+  return async leaks => {
+    const outcomes: LeakOutcome[] = [];
+    for (let start = 0; start < leaks.length; start += LEAK_CHUNK_SIZE) {
+      const chunk = leaks.slice(start, start + LEAK_CHUNK_SIZE);
+      try {
+        outcomes.push(
+          ...(await withIdentityStore(connectionString, context, store =>
+            store.transaction(async tx => {
+              const chunkOutcomes: LeakOutcome[] = [];
+              for (const leak of chunk) {
+                chunkOutcomes.push(await isolatedLeak(tx, environment, leak));
+              }
+              return chunkOutcomes;
+            })
+          ))
+        );
+      } catch (error) {
+        if (!(error instanceof IdentityStoreError)) throw error;
+        console.error(
+          JSON.stringify({
+            event: 'uts.secret_scanning.chunk_failed',
+            leaks: chunk.length,
+            failure: error.failure,
+            sqlState: error.sqlState,
+          })
+        );
+        outcomes.push(...chunk.map(() => FAILED));
+      }
+    }
+    return outcomes;
+  };
 }

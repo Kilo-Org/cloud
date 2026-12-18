@@ -569,6 +569,14 @@ describe('markdown links', () => {
     expect(userScript.container.querySelector('a')).toBeNull();
     expect(userScript.container.textContent).toContain('Run');
   });
+
+  it('does not emit images for markdown image syntax', () => {
+    const assistant = renderAssistantText('![Tracking](https://evil.example/pixel.png)');
+    expect(assistant.container.querySelector('img')).toBeNull();
+
+    const user = renderUserText('![Tracking](https://evil.example/pixel.png)');
+    expect(user.container.querySelector('img')).toBeNull();
+  });
 });
 
 describe('running tool call rendering', () => {

@@ -46,11 +46,8 @@ type PrecomputedRestrictions = {
 };
 
 /**
- * Changes are judged against the deny list, which is derived from the allow list: it holds every
- * catalog model the organization has seen and that is off the allow list (see
- * `model-allow-list.ts`). A model new to the catalog is on neither list, so it counts as available
- * until this step or the reconcile pass that follows it classifies it, which is how the audit
- * reports it: as added, or with `disable_new_models` as disabled.
+ * Judge changes against recorded denials. An addition that isn't already denied is reported
+ * as added, or with `disable_new_models` as disabled, even before the sync updates a pinned list.
  */
 function precompute(restrictions: ModelRestrictions): PrecomputedRestrictions {
   return {
@@ -106,8 +103,7 @@ function checkAvailability(
  *   current settings AND was NOT accessible before. This naturally handles:
  *     - "new model on existing provider" (e.g. GLM 5.1 under z-ai)
  *     - "existing model newly offered by an allowed provider"
- *     - "brand-new provider" (ignored for allow-list mode orgs; admitted for
- *       legacy deny-list mode orgs whose deny list doesn't cover it)
+ *     - "brand-new provider" (subject to provider restrictions and model denials)
  * - Removals: a model is included when it was accessible under the org's
  *   current settings using the OLD catalog but is no longer accessible now,
  *   distinguishing:

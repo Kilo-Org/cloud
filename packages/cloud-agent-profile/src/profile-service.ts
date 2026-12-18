@@ -17,6 +17,7 @@ import type {
   ProfileDatabase,
   ProfileTransaction,
   ProfileOwner,
+  ProfileMetadata,
   ProfileSummary,
   ProfileResponse,
 } from './types';
@@ -267,10 +268,16 @@ function toProfileSummary(
 }
 
 /**
- * List all profiles for an owner with summary info.
+ * List an owner's profile metadata without counting child collections.
+ *
+ * Callers that render only id, name, description and default flags use this
+ * instead of {@link listProfiles} to avoid the child-table count queries.
  */
-export async function listProfiles(db: WorkerDb, owner: ProfileOwner): Promise<ProfileSummary[]> {
-  const profiles = await db
+export async function listProfileMetadata(
+  db: WorkerDb,
+  owner: ProfileOwner
+): Promise<ProfileMetadata[]> {
+  return await db
     .select({
       id: agent_environment_profiles.id,
       name: agent_environment_profiles.name,
@@ -282,6 +289,13 @@ export async function listProfiles(db: WorkerDb, owner: ProfileOwner): Promise<P
     .from(agent_environment_profiles)
     .where(buildOwnershipCondition(owner))
     .orderBy(agent_environment_profiles.name);
+}
+
+/**
+ * List all profiles for an owner with summary info.
+ */
+export async function listProfiles(db: WorkerDb, owner: ProfileOwner): Promise<ProfileSummary[]> {
+  const profiles = await listProfileMetadata(db, owner);
 
   if (profiles.length === 0) {
     return [];

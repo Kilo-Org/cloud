@@ -41,7 +41,7 @@ vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
 }));
 vi.mock('@kilocode/cloud-agent-profile', async importOriginal => ({
   ...(await importOriginal<typeof CloudAgentProfile>()),
-  listProfiles: vi.fn(async (_db: unknown, owner: { type: string }) => [
+  listProfileMetadata: vi.fn(async (_db: unknown, owner: { type: string }) => [
     {
       id:
         owner.type === 'user'
@@ -64,7 +64,7 @@ const { appRouter } = await import('./router.js');
 const { createTrpcContext } = await import('./trpc-context.js');
 const { handleKiloFacadeRequest } = await import('./kilo-facade/user-kilo-facade.js');
 const { hasOrganizationAccess } = await import('@kilocode/worker-utils');
-const { listProfiles } = await import('@kilocode/cloud-agent-profile');
+const { listProfileMetadata } = await import('@kilocode/cloud-agent-profile');
 
 const fixture = createUtsFixture();
 const userId = 'user-in-two-organizations';
@@ -299,6 +299,6 @@ describe('hosted CLI tenant', () => {
         },
       },
     });
-    expect(listProfiles).toHaveBeenCalledTimes(1);
+    expect(listProfileMetadata).toHaveBeenCalledTimes(1);
   });
 });

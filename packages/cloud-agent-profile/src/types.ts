@@ -143,13 +143,16 @@ export type ProfileResponseWithOwner = ProfileResponse & {
   ownerType: ProfileOwnerType;
 };
 
-export type ProfileSummary = {
+export type ProfileMetadata = {
   id: string;
   name: string;
   description: string | null;
   isDefault: boolean;
   createdAt: string;
   updatedAt: string;
+};
+
+export type ProfileSummary = ProfileMetadata & {
   varCount: number;
   commandCount: number;
   mcpServerCount: number;

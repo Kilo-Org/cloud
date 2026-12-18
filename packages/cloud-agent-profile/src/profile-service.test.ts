@@ -1,10 +1,75 @@
 import { describe, expect, test } from 'vitest';
 import type { WorkerDb } from '@kilocode/db';
-import { applyDefaultProfile } from './profile-service';
+import { agent_environment_profiles } from '@kilocode/db/schema';
+import { applyDefaultProfile, listProfileMetadata, listProfiles } from './profile-service';
 import { createLimitTestDb } from './profile-limit-test-db';
-import type { ProfileOwner } from './types';
+import type { ProfileMetadata, ProfileOwner } from './types';
 
 const OWNER: ProfileOwner = { type: 'user', id: 'user_test' };
+
+function createSelectTestDb(rows: ProfileMetadata[]) {
+  const tables: unknown[] = [];
+  const db = {
+    select() {
+      const query = {
+        from(value: unknown) {
+          tables.push(value);
+          return query;
+        },
+        where() {
+          return query;
+        },
+        orderBy() {
+          return Promise.resolve(rows);
+        },
+        groupBy() {
+          return Promise.resolve([]);
+        },
+      };
+      return query;
+    },
+  } as unknown as WorkerDb;
+  return { db, tables };
+}
+
+describe('profile listing queries', () => {
+  const metadataRow: ProfileMetadata = {
+    id: 'profile-1',
+    name: 'Alpha',
+    description: null,
+    isDefault: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+
+  test('listProfileMetadata reads metadata in one query without child-table counts', async () => {
+    const { db, tables } = createSelectTestDb([metadataRow]);
+
+    await expect(listProfileMetadata(db, OWNER)).resolves.toEqual([metadataRow]);
+
+    expect(tables).toEqual([agent_environment_profiles]);
+  });
+
+  test('listProfiles adds only its child-table count queries to the metadata read', async () => {
+    const { db, tables } = createSelectTestDb([metadataRow]);
+
+    await expect(listProfiles(db, OWNER)).resolves.toEqual([
+      {
+        ...metadataRow,
+        varCount: 0,
+        commandCount: 0,
+        mcpServerCount: 0,
+        skillCount: 0,
+        agentCount: 0,
+        kiloCommandCount: 0,
+        instructionCount: 0,
+      },
+    ]);
+
+    expect(tables).toHaveLength(8);
+    expect(tables.filter(table => table !== agent_environment_profiles)).toHaveLength(7);
+  });
+});
 
 /**
  * The flip takes the caller's open transaction, so every case runs it the way a

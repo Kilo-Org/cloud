@@ -17,6 +17,8 @@ import {
   webMcpCallArgumentsSchema,
 } from './browser-agent-checks';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
+import { createIsolatedWorldCache } from './browser-agent-probes';
+import type { IsolatedWorldCache } from './browser-agent-probes';
 import { MAIN_FRAME_ID, readIsolatedFrames } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedFrameTree } from './browser-agent-isolated-probe';
 import type { AgentFrameInventory } from './browser-agent-frames';
@@ -156,6 +158,12 @@ const ENABLED_CDP_DOMAINS = [
   'DOM.enable',
   'Accessibility.enable',
 ] as const;
+/**
+ * Domains an auto-attached out-of-process iframe child session enables so its
+ * own navigations and execution-context changes arrive to invalidate its cached
+ * probe worlds.
+ */
+const CHILD_SESSION_ENABLED_CDP_DOMAINS = ['Runtime.enable', 'Page.enable', 'DOM.enable'] as const;
 
 const BROWSER_TOOL_SESSION_DISPOSED_ERROR = 'The browser tool session was disposed.';
 /**
@@ -490,6 +498,12 @@ export interface BrowserToolSession {
    * `send` reaches the page through the debugger protocol instead.
    */
   readonly isolatedProbe?: IsolatedAgentProbe | undefined;
+  /**
+   * The tab's per-frame isolated-world cache, shared across caller views and
+   * invalidated on document/frame events. Standalone sessions may omit it; the
+   * probe helpers then keep a WeakMap-backed cache per session object.
+   */
+  readonly probeWorlds?: IsolatedWorldCache | undefined;
   /**
    * One base64 image of the tab's viewport, of the page as it is now, taken
    * without activating the tab. Chrome renders an inactive tab about one frame
@@ -1577,10 +1591,28 @@ export const createBrowserToolSession = ({
   let scriptingRefCount = 0;
   // Console messages pushed since the last main-frame navigation, for `all: false`.
   let consoleMessagesSinceNavigation = 0;
-  // `Runtime.executionContextId` → frame id, so a console entry can be attributed to its frame.
-  const frameIdByExecutionContext = new Map<number, string>();
+  // `(child session, Runtime.executionContextId)` → frame id, so a console entry can be attributed to its frame without colliding across renderers.
+  const frameIdByExecutionContext = new Map<string, string>();
+  const executionContextKey = (sessionId: string | undefined, executionContextId: number): string =>
+    `${sessionId ?? ''}\u0000${String(executionContextId)}`;
+  const clearFrameExecutionContexts = (sessionId: string | undefined): void => {
+    if (sessionId === undefined) {
+      frameIdByExecutionContext.clear();
+      return;
+    }
+
+    const prefix = `${sessionId}\u0000`;
+
+    for (const key of frameIdByExecutionContext.keys()) {
+      if (key.startsWith(prefix)) {
+        frameIdByExecutionContext.delete(key);
+      }
+    }
+  };
   // One isolated world per top-level document for workflow evals; reusing it keeps CDP worlds from accumulating across evals.
   const isolatedWorld: TabIsolatedWorldCache = { executionContextId: undefined };
+  // Per-frame isolated worlds for agent probes, shared by every caller view of this tab.
+  const probeWorlds = createIsolatedWorldCache();
   // Out-of-process iframes auto-attached under this tab, keyed by frame id (for an OOPIF the frame id is the target id). `Page.getFrameTree` omits them, so this map is the tab's only record of them.
   const childFrames = new Map<string, BrowserToolChildFrame>();
   /** Each frame's security origin, as `Page.frameNavigated` reports it: the browser's own inheritance. */
@@ -1637,6 +1669,7 @@ export const createBrowserToolSession = ({
     childFrames.clear();
     frameOrigins.clear();
     isolatedWorld.executionContextId = undefined;
+    probeWorlds.invalidate();
     clearRefs();
     documentNodeId = undefined;
     dialog = undefined;
@@ -1649,6 +1682,7 @@ export const createBrowserToolSession = ({
     consoleMessagesSinceNavigation = 0;
     webMcpDiscovery = undefined;
     isolatedWorld.executionContextId = undefined;
+    probeWorlds.invalidate();
     clearRefs();
   };
 
@@ -1661,7 +1695,10 @@ export const createBrowserToolSession = ({
     }
   };
 
-  const handleConsoleApiCalled = (params: Record<string, unknown> | undefined): void => {
+  const handleConsoleApiCalled = (
+    params: Record<string, unknown> | undefined,
+    sessionId: string | undefined
+  ): void => {
     const parsed = consoleApiCalledParamsSchema.safeParse(params);
 
     if (!parsed.success) {
@@ -1672,7 +1709,7 @@ export const createBrowserToolSession = ({
     const frameId =
       executionContextId === undefined
         ? undefined
-        : frameIdByExecutionContext.get(executionContextId);
+        : frameIdByExecutionContext.get(executionContextKey(sessionId, executionContextId));
 
     pushConsoleMessage({
       ...(frameId === undefined ? {} : { frameId }),
@@ -1682,7 +1719,10 @@ export const createBrowserToolSession = ({
     });
   };
 
-  const handleExecutionContextCreated = (params: Record<string, unknown> | undefined): void => {
+  const handleExecutionContextCreated = (
+    params: Record<string, unknown> | undefined,
+    sessionId: string | undefined
+  ): void => {
     const parsed = executionContextCreatedParamsSchema.safeParse(params);
 
     if (!parsed.success) {
@@ -1692,19 +1732,32 @@ export const createBrowserToolSession = ({
     const frameId = parsed.data.context.auxData?.frameId;
 
     if (frameId !== undefined) {
-      frameIdByExecutionContext.set(parsed.data.context.id, frameId);
+      frameIdByExecutionContext.set(
+        executionContextKey(sessionId, parsed.data.context.id),
+        frameId
+      );
     }
   };
 
-  const handleExecutionContextDestroyed = (params: Record<string, unknown> | undefined): void => {
+  const handleExecutionContextDestroyed = (
+    params: Record<string, unknown> | undefined,
+    sessionId: string | undefined
+  ): void => {
     const parsed = executionContextDestroyedParamsSchema.safeParse(params);
 
     if (parsed.success) {
-      frameIdByExecutionContext.delete(parsed.data.executionContextId);
+      frameIdByExecutionContext.delete(
+        executionContextKey(sessionId, parsed.data.executionContextId)
+      );
 
-      if (isolatedWorld.executionContextId === parsed.data.executionContextId) {
+      if (
+        sessionId === undefined &&
+        isolatedWorld.executionContextId === parsed.data.executionContextId
+      ) {
         isolatedWorld.executionContextId = undefined;
       }
+
+      probeWorlds.invalidateContext(parsed.data.executionContextId, sessionId);
     }
   };
 
@@ -1922,7 +1975,10 @@ export const createBrowserToolSession = ({
   };
 
   // Only a main-frame navigation replaces the document; a subframe navigation leaves the main document's node ids valid and its network boundary untouched.
-  const handleFrameNavigated = (params: Record<string, unknown> | undefined): void => {
+  const handleFrameNavigated = (
+    params: Record<string, unknown> | undefined,
+    sessionId: string | undefined
+  ): void => {
     const parsed = frameNavigatedParamsSchema.safeParse(params);
 
     if (!parsed.success) {
@@ -1936,7 +1992,19 @@ export const createBrowserToolSession = ({
       frameOrigins.set(frame.id, frame.securityOrigin);
     }
 
+    if (sessionId !== undefined) {
+      // A child session's navigation replaces only its own documents; the tab's own document, refs and other sessions' worlds stay valid.
+      probeWorlds.invalidate(undefined, sessionId);
+
+      return;
+    }
+
     if (frame.parentId !== undefined) {
+      // A subframe navigation replaces only that frame's document; the tab's own document and other frames' worlds stay valid.
+      if (frame.id !== undefined) {
+        probeWorlds.invalidate(frame.id);
+      }
+
       return;
     }
 
@@ -1954,6 +2022,30 @@ export const createBrowserToolSession = ({
     invalidateDocument();
   };
 
+  const enableChildSessionDomains = (sessionId: string): void => {
+    const api = debuggerApi;
+
+    if (api === undefined) {
+      return;
+    }
+
+    void (async (): Promise<void> => {
+      for (const method of CHILD_SESSION_ENABLED_CDP_DOMAINS) {
+        if (disposed) {
+          return;
+        }
+
+        try {
+          // eslint-disable-next-line no-await-in-loop -- domains must be enabled in order before events arrive
+          await api.sendCommand({ ...target, sessionId }, method);
+        } catch {
+          // A child that detached before its domains enabled leaves nothing to invalidate.
+          return;
+        }
+      }
+    })();
+  };
+
   // Flattened auto-attach reports every related target: the OOPIFs are the ones typed `iframe`. Their target id is their frame id.
   const handleAttachedToTarget = (params: Record<string, unknown> | undefined): void => {
     const parsed = attachedToTargetParamsSchema.safeParse(params);
@@ -1966,6 +2058,7 @@ export const createBrowserToolSession = ({
       sessionId: parsed.data.sessionId,
       url: parsed.data.targetInfo.url ?? '',
     });
+    enableChildSessionDomains(parsed.data.sessionId);
   };
 
   const handleDetachedFromTarget = (params: Record<string, unknown> | undefined): void => {
@@ -1975,9 +2068,13 @@ export const createBrowserToolSession = ({
       return;
     }
 
+    clearFrameExecutionContexts(parsed.data.sessionId);
+
     if (parsed.data.targetId !== undefined) {
       childFrames.delete(parsed.data.targetId);
       frameOrigins.delete(parsed.data.targetId);
+      // The target's flattened session may hold nested in-process frames too.
+      probeWorlds.invalidate(undefined, parsed.data.sessionId);
       return;
     }
 
@@ -1986,9 +2083,12 @@ export const createBrowserToolSession = ({
       if (frame.sessionId === parsed.data.sessionId) {
         childFrames.delete(frameId);
         frameOrigins.delete(frameId);
+        probeWorlds.invalidate(undefined, parsed.data.sessionId);
         return;
       }
     }
+
+    probeWorlds.invalidate(undefined, parsed.data.sessionId);
   };
 
   const handleEvent: ChromeDebuggerEventListener = (source, method, params) => {
@@ -2003,23 +2103,28 @@ export const createBrowserToolSession = ({
     }
 
     if (method === 'Runtime.consoleAPICalled') {
-      handleConsoleApiCalled(params);
+      handleConsoleApiCalled(params, source.sessionId);
       return;
     }
 
     if (method === 'Runtime.executionContextCreated') {
-      handleExecutionContextCreated(params);
+      handleExecutionContextCreated(params, source.sessionId);
       return;
     }
 
     if (method === 'Runtime.executionContextDestroyed') {
-      handleExecutionContextDestroyed(params);
+      handleExecutionContextDestroyed(params, source.sessionId);
       return;
     }
 
     if (method === 'Runtime.executionContextsCleared') {
-      frameIdByExecutionContext.clear();
-      isolatedWorld.executionContextId = undefined;
+      clearFrameExecutionContexts(source.sessionId);
+
+      if (source.sessionId === undefined) {
+        isolatedWorld.executionContextId = undefined;
+      }
+
+      probeWorlds.invalidate(undefined, source.sessionId);
       return;
     }
 
@@ -2073,7 +2178,7 @@ export const createBrowserToolSession = ({
     }
 
     if (method === 'Page.frameNavigated') {
-      handleFrameNavigated(params);
+      handleFrameNavigated(params, source.sessionId);
       return;
     }
 
@@ -2093,13 +2198,18 @@ export const createBrowserToolSession = ({
 
       if (detached.success) {
         frameOrigins.delete(detached.data.frameId);
+        probeWorlds.invalidate(detached.data.frameId, source.sessionId);
       }
 
       return;
     }
 
     if (method === 'DOM.documentUpdated') {
-      invalidateDocument();
+      if (source.sessionId === undefined) {
+        invalidateDocument();
+      } else {
+        probeWorlds.invalidate(undefined, source.sessionId);
+      }
     }
   };
 
@@ -3973,6 +4083,7 @@ export const createBrowserToolSession = ({
       networkRequests: () => [...networkById.values()],
       networkRequestsSinceLoad,
       pendingDialog: () => dialog,
+      probeWorlds,
       registerRefs: (entries, options) => {
         registerRefs(refs, entries, options);
       },
@@ -4030,6 +4141,7 @@ export const createBrowserToolSession = ({
     networkRequests: () => [...networkById.values()],
     networkRequestsSinceLoad,
     pendingDialog: () => dialog,
+    probeWorlds,
     registerRefs: (entries, options) => {
       registerRefs(defaultRefs, entries, options);
     },

@@ -44,13 +44,15 @@ const FRAME_URL = 'https://pay.example.com/widget';
 interface RecordedGateSend {
   readonly method: string;
   readonly params: Record<string, unknown> | undefined;
+  readonly sessionId?: string;
 }
 
 interface FakeGateSession {
   readonly sends: readonly RecordedGateSend[];
   readonly send: (
     method: string,
-    params?: Record<string, unknown>
+    params?: Record<string, unknown>,
+    sessionId?: string
   ) => Promise<Record<string, unknown> | undefined>;
   readonly resolveTarget: (target: string) => Promise<BrowserToolResolvedTarget | undefined>;
   readonly takeDownloads: () => readonly never[];
@@ -305,8 +307,12 @@ const createSession = (
         ? { backendNodeId: Number(target.slice(1)), kind: 'ref', ref: target }
         : undefined;
     },
-    send: async (method, params) => {
-      sends.push({ method, params });
+    send: async (method, params, sessionId) => {
+      sends.push({
+        method,
+        params,
+        ...(sessionId === undefined ? {} : { sessionId }),
+      });
 
       const handler = handlers[method];
 
@@ -1689,6 +1695,39 @@ describe('script calls', () => {
     expect(result).toMatchObject({ ok: true });
   });
 
+  it('probes a readable out-of-process frame through its child session', async () => {
+    const session = createSession({ presentFieldFrames: ['f1'] });
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map([['f1', 'child-session']]),
+      complete: true,
+      frames: [
+        { id: 'main', origin: 'https://app.example.com', url: MAIN_URL },
+        {
+          id: 'f1',
+          origin: 'https://pay.example.com',
+          parentId: 'main',
+          url: FRAME_URL,
+        },
+      ],
+    };
+
+    const result = await run({
+      readFrames: async () => inventory,
+      session,
+      toolName: 'browser_evaluate',
+    });
+
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.script);
+    const childSends = session.sends.filter(entry => entry.sessionId === 'child-session');
+
+    expect(childSends.map(entry => entry.method)).toStrictEqual([
+      'Page.createIsolatedWorld',
+      'Runtime.evaluate',
+    ]);
+    expect(childSends[0]?.params).toMatchObject({ frameId: 'f1' });
+    expect(childSends[1]?.params).toBeDefined();
+  });
+
   it('fails closed when a readable frame cannot be inspected', async () => {
     const result = await run({
       session: createSession({ fieldProbeFailureFrames: ['main'] }),
@@ -1783,5 +1822,73 @@ describe('script calls', () => {
     );
 
     expect(replay.ok).toBe(false);
+  });
+});
+
+describe('probe caching', () => {
+  const passwordProbe = { fields: [{ kind: 'password' }], paymentFormSubmit: false };
+
+  it('reuses cached isolated worlds and the known main frame id across target preflights', async () => {
+    const session = createSession({
+      frameIdForBackendNode: frameIdForTestNode,
+      probeByObject: { 'obj-12': passwordProbe },
+    });
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map(),
+      complete: true,
+      frames: [
+        { id: 'main', origin: 'https://app.example.com', url: MAIN_URL },
+        {
+          id: 'f1',
+          origin: 'https://pay.example.com',
+          parentId: 'main',
+          url: FRAME_URL,
+        },
+      ],
+    };
+    const args = { target: 'e12' };
+    const first = await run({
+      args,
+      readFrames: async () => inventory,
+      session,
+      toolName: 'browser_click',
+    });
+    const createsAfterFirst = session.sends.filter(
+      entry => entry.method === 'Page.createIsolatedWorld'
+    ).length;
+
+    expect(failureOf(first)).toStrictEqual({
+      items: [
+        {
+          class: 'sensitive',
+          origin: 'https://pay.example.com',
+          reason: SENSITIVE_REASON.password,
+        },
+      ],
+      kind: 'needs_permission',
+    });
+    expect(createsAfterFirst).toBeGreaterThan(0);
+
+    const second = await run({
+      args,
+      readFrames: async () => inventory,
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(failureOf(second)).toStrictEqual({
+      items: [
+        {
+          class: 'sensitive',
+          origin: 'https://pay.example.com',
+          reason: SENSITIVE_REASON.password,
+        },
+      ],
+      kind: 'needs_permission',
+    });
+    expect(session.sends.filter(entry => entry.method === 'Page.createIsolatedWorld')).toHaveLength(
+      createsAfterFirst
+    );
+    expect(session.sends.filter(entry => entry.method === 'Page.getFrameTree')).toStrictEqual([]);
   });
 });

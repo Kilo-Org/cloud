@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, max-classes-per-file, vitest/max-expects -- the page-global fakes below need several instanceof-identity classes in this one test file, and one contract is several assertions */
+/* eslint-disable max-lines, max-classes-per-file, max-params, vitest/max-expects -- the page-global fakes below need several instanceof-identity classes in this one test file, the debugger event fake carries an optional source session, and one contract is several assertions */
 import { describe, expect, it, vi } from 'vitest';
 // eslint-disable-next-line import/no-nodejs-modules -- the snapshot walker runs against a real DOM
 import { JSDOM } from 'jsdom';
@@ -15,6 +15,7 @@ import {
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { STALE_REF_ERROR } from './browser-agent-checks';
+import { frameExecutionContext } from './browser-agent-probes';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import type {
   BrowserScriptingApi,
@@ -76,17 +77,30 @@ const createDebuggerApi = ({
 } = {}): {
   api: ChromeDebuggerApi;
   attachCalls: number[];
-  commands: { method: string; params: Record<string, unknown> | undefined }[];
+  commands: {
+    method: string;
+    params: Record<string, unknown> | undefined;
+    sessionId?: string;
+  }[];
   detachCalls: number[];
   emitDetach: (tabId: number, reason?: string) => void;
-  emitEvent: (tabId: number, method: string, params?: Record<string, unknown>) => void;
+  emitEvent: (
+    tabId: number,
+    method: string,
+    params?: Record<string, unknown>,
+    sessionId?: string
+  ) => void;
   setDocumentNodeId: (nextDocumentNodeId: number) => void;
   setFrameTree: (payload: Record<string, unknown>) => void;
   setVisibilityState: (nextVisibilityState: string) => void;
 } => {
   const attachCalls: number[] = [];
   const detachCalls: number[] = [];
-  const commands: { method: string; params: Record<string, unknown> | undefined }[] = [];
+  const commands: {
+    method: string;
+    params: Record<string, unknown> | undefined;
+    sessionId?: string;
+  }[] = [];
   const detachListeners: ChromeDebuggerDetachListener[] = [];
   const eventListeners: ChromeDebuggerEventListener[] = [];
   let currentDocumentNodeId = documentNodeId;
@@ -125,8 +139,12 @@ const createDebuggerApi = ({
         }
       },
     },
-    sendCommand: async (_target, method, params) => {
-      commands.push({ method, params });
+    sendCommand: async (target, method, params) => {
+      commands.push({
+        method,
+        params,
+        ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
+      });
 
       if (gate !== undefined && method === gate.command) {
         await gate.wait;
@@ -142,6 +160,10 @@ const createDebuggerApi = ({
 
       if (method === 'Page.getFrameTree' && frameTree !== undefined) {
         return frameTree;
+      }
+
+      if (method === 'Page.createIsolatedWorld') {
+        return { executionContextId: 42 };
       }
 
       if (method === 'Page.getLayoutMetrics') {
@@ -186,9 +208,9 @@ const createDebuggerApi = ({
         listener({ tabId }, reason);
       }
     },
-    emitEvent: (tabId, method, params) => {
+    emitEvent: (tabId, method, params, sessionId) => {
       for (const listener of eventListeners) {
-        listener({ tabId }, method, params);
+        listener({ tabId, ...(sessionId === undefined ? {} : { sessionId }) }, method, params);
       }
     },
     setDocumentNodeId: nextDocumentNodeId => {
@@ -765,6 +787,157 @@ describe('browser tool session', () => {
       TAB_TAKEN_ERROR
     );
     expect(debuggerApi.commands).toHaveLength(sentBeforeTakeOver);
+  });
+
+  it('shares the isolated-world cache across caller views and invalidates it on frame events', async () => {
+    const { debuggerApi, session } = createSession();
+    const first = session.bindCaller('panel:panel-1:conversation-1');
+    const second = session.bindCaller('panel:panel-1:conversation-2');
+    const creates = () =>
+      debuggerApi.commands.filter(entry => entry.method === 'Page.createIsolatedWorld').length;
+
+    await expect(frameExecutionContext(first, 'main')).resolves.toBe(42);
+    await expect(frameExecutionContext(second, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(1);
+
+    await expect(frameExecutionContext(first, 'child')).resolves.toBe(42);
+    expect(creates()).toBe(2);
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'child', parentId: 'main', url: 'https://example.com/child' },
+    });
+    await expect(frameExecutionContext(second, 'child')).resolves.toBe(42);
+    expect(creates()).toBe(3);
+
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', url: 'https://example.com/next' },
+    });
+    await expect(frameExecutionContext(first, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(4);
+
+    debuggerApi.emitEvent(7, 'Runtime.executionContextDestroyed', { executionContextId: 42 });
+    await expect(frameExecutionContext(first, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(5);
+
+    debuggerApi.emitEvent(7, 'DOM.documentUpdated');
+    await expect(frameExecutionContext(first, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(6);
+
+    debuggerApi.emitEvent(7, 'Page.frameDetached', { frameId: 'main' });
+    await expect(frameExecutionContext(first, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(7);
+
+    await expect(frameExecutionContext(first, 'nested', 'child-session')).resolves.toBe(42);
+    debuggerApi.emitEvent(7, 'Target.detachedFromTarget', {
+      sessionId: 'child-session',
+      targetId: 'oopif',
+    });
+    await expect(frameExecutionContext(first, 'nested', 'child-session')).resolves.toBe(42);
+    expect(creates()).toBe(9);
+  });
+
+  it('enables page, runtime and DOM events on auto-attached iframe child sessions', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Target.attachedToTarget', {
+      sessionId: 'child-session',
+      targetInfo: { targetId: 'oopif', type: 'iframe', url: 'https://example.com/frame' },
+    });
+    await flushPendingWork();
+
+    expect(
+      debuggerApi.commands
+        .filter(command => command.sessionId === 'child-session')
+        .map(command => command.method)
+    ).toStrictEqual(['Runtime.enable', 'Page.enable', 'DOM.enable']);
+  });
+
+  it('drops a detached child session’s execution-context frame ids', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(
+      7,
+      'Runtime.executionContextCreated',
+      { context: { auxData: { frameId: 'oopif' }, id: 77 } },
+      'child-session'
+    );
+    debuggerApi.emitEvent(
+      7,
+      'Runtime.consoleAPICalled',
+      { args: [{ type: 'string', value: 'while attached' }], executionContextId: 77, type: 'log' },
+      'child-session'
+    );
+    debuggerApi.emitEvent(7, 'Target.detachedFromTarget', {
+      sessionId: 'child-session',
+      targetId: 'oopif',
+    });
+    debuggerApi.emitEvent(
+      7,
+      'Runtime.consoleAPICalled',
+      { args: [{ type: 'string', value: 'after detach' }], executionContextId: 77, type: 'log' },
+      'child-session'
+    );
+
+    expect(session.consoleMessages()).toStrictEqual([
+      { frameId: 'oopif', level: 'log', text: 'while attached' },
+      { level: 'log', text: 'after detach' },
+    ]);
+  });
+
+  it('scopes probe-world invalidation to the session that reported the event', async () => {
+    const { debuggerApi, session } = createSession();
+    const caller = session.bindCaller('panel:panel-1:conversation-1');
+    const creates = () =>
+      debuggerApi.commands.filter(entry => entry.method === 'Page.createIsolatedWorld').length;
+
+    await expect(frameExecutionContext(caller, 'main')).resolves.toBe(42);
+    await expect(frameExecutionContext(caller, 'oopif', 'child-session')).resolves.toBe(42);
+    expect(creates()).toBe(2);
+
+    // A child session's destroyed context must not evict the root entry with the same numeric id.
+    debuggerApi.emitEvent(
+      7,
+      'Runtime.executionContextDestroyed',
+      { executionContextId: 42 },
+      'child-session'
+    );
+    await expect(frameExecutionContext(caller, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(2);
+    await expect(frameExecutionContext(caller, 'oopif', 'child-session')).resolves.toBe(42);
+    expect(creates()).toBe(3);
+
+    // A child session's navigation invalidates only that session's worlds.
+    debuggerApi.emitEvent(
+      7,
+      'Page.frameNavigated',
+      { frame: { id: 'oopif', url: 'https://example.com/next' } },
+      'child-session'
+    );
+    await expect(frameExecutionContext(caller, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(3);
+    await expect(frameExecutionContext(caller, 'oopif', 'child-session')).resolves.toBe(42);
+    expect(creates()).toBe(4);
+
+    // A root session's destroyed context must not evict a child entry with the same numeric id.
+    debuggerApi.emitEvent(7, 'Runtime.executionContextDestroyed', { executionContextId: 42 });
+    await expect(frameExecutionContext(caller, 'oopif', 'child-session')).resolves.toBe(42);
+    expect(creates()).toBe(4);
+    await expect(frameExecutionContext(caller, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(5);
+
+    // A child document update invalidates its session's worlds but leaves the tab's own document and refs intact.
+    session.registerRefs([{ backendNodeId: 1, ref: 'e1' }]);
+    debuggerApi.emitEvent(7, 'DOM.documentUpdated', {}, 'child-session');
+    await expect(session.resolveTarget('e1')).resolves.toStrictEqual({
+      backendNodeId: 1,
+      kind: 'ref',
+      ref: 'e1',
+    });
+    await expect(frameExecutionContext(caller, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(5);
+    await expect(frameExecutionContext(caller, 'oopif', 'child-session')).resolves.toBe(42);
+    expect(creates()).toBe(6);
   });
 
   it('keeps refs across turns and drops every registry on navigation', async () => {

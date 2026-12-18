@@ -1,5 +1,4 @@
 /* eslint-disable max-lines -- The probe expressions are page-side source strings; splitting them from the parsers that read them hurts review. */
-import { z } from 'zod';
 import { SENSITIVE_REASON, sensitiveReasonForField } from './browser-agent-checks';
 import type { BrowserSensitiveField } from './browser-agent-checks';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
@@ -20,15 +19,379 @@ import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
  * page's own DOM, evaluated through the tab's debugger attachment.
  */
 
-type ProbeSession = Pick<BrowserToolPageSession, 'isolatedProbe' | 'send' | 'resolveTarget'>;
+type ProbeSession = Pick<
+  BrowserToolPageSession,
+  'isolatedProbe' | 'probeWorlds' | 'send' | 'resolveTarget'
+>;
 
 const ISOLATED_WORLD_NAME = 'kilo-agent-probe';
 
-const runtimeEvaluateSchema = z.object({
-  result: z.object({ value: z.unknown().optional() }).optional(),
-});
+type PayloadParser<Parsed> = (value: unknown) => Parsed | undefined;
 
-const executionContextSchema = z.object({ executionContextId: z.number().optional() });
+const isNumber = (value: unknown): value is number =>
+  // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates one protocol reply at its boundary
+  typeof value === 'number' && !Number.isNaN(value);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates one protocol reply at its boundary
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isString = (value: unknown): value is string =>
+  // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates one protocol reply at its boundary
+  typeof value === 'string';
+
+const isBoolean = (value: unknown): value is boolean =>
+  // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates one protocol reply at its boundary
+  typeof value === 'boolean';
+
+const isStringArray = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.every(item => isString(item));
+
+const executionContextIdOf = (response: unknown): number | undefined =>
+  isRecord(response) && isNumber(response['executionContextId'])
+    ? response['executionContextId']
+    : undefined;
+
+interface RuntimeEvaluateValue {
+  readonly value: unknown;
+}
+
+/** Reads `result.value` from one `Runtime.evaluate`/`callFunctionOn` reply without a schema allocation. */
+const evaluateValueOf = (response: unknown): RuntimeEvaluateValue | undefined => {
+  if (!isRecord(response)) {
+    return;
+  }
+
+  const { result } = response;
+
+  if (result === undefined) {
+    return { value: undefined };
+  }
+
+  return isRecord(result) ? { value: result['value'] } : undefined;
+};
+
+/** A bounded, TTL-scoped cache of per-frame isolated-world execution contexts. */
+export interface IsolatedWorldCache {
+  /** Returns a live cached context synchronously, refreshing its recency, without creating one. */
+  readonly peek: (frameId: string, sessionId?: string) => number | undefined;
+  /** Creates a context on a cache miss, deduplicating concurrent creations per frame/session. */
+  readonly obtain: (input: {
+    readonly create: () => Promise<number | undefined>;
+    readonly frameId: string;
+    readonly sessionId?: string | undefined;
+  }) => Promise<number | undefined>;
+  /** Returns a cached context or creates one; `cached` says whether an existing world was reused. */
+  readonly resolve: (input: {
+    readonly create: () => Promise<number | undefined>;
+    readonly frameId: string;
+    readonly sessionId?: string | undefined;
+  }) => Promise<{
+    readonly cached: boolean;
+    readonly executionContextId: number | undefined;
+  }>;
+  /** Drops cached entries matching the given frame and/or child session. */
+  readonly invalidate: (frameId?: string, sessionId?: string) => void;
+  /** Drops the cached entry holding `executionContextId` in the given session. */
+  readonly invalidateContext: (executionContextId: number, sessionId?: string) => void;
+  /**
+   * Drops one frame/session entry, used when its context turned out to be stale.
+   * When `executionContextId` is supplied, only evicts if the cached entry still
+   * holds that context id, avoiding evicting a fresh world created by a concurrent retry.
+   */
+  readonly evict: (frameId: string, sessionId?: string, executionContextId?: number) => void;
+  /** Returns the tab's cached main frame id, if still live. */
+  readonly peekMainFrameId: () => string | undefined;
+  /** Remembers the tab's main frame id from a `Page.getFrameTree` reply. */
+  readonly rememberMainFrameId: (frameId: string) => void;
+}
+
+interface CachedWorldEntry {
+  readonly executionContextId: number;
+  readonly expiresAt: number;
+  readonly frameId: string;
+  lastUsed: number;
+  readonly sessionId: string | undefined;
+}
+
+interface InFlightWorldEntry {
+  cancelled: boolean;
+  promise: Promise<number | undefined>;
+  readonly frameId: string;
+  readonly sessionId: string | undefined;
+}
+
+/**
+ * Creates a bounded LRU cache of per-frame isolated worlds. Entries expire after
+ * `ttlMs`, creation failures are never cached, concurrent creations of one
+ * (frame, child session) key share one `Page.createIsolatedWorld` request, and
+ * an invalidation during an in-flight creation prevents the stale context id
+ * from being cached.
+ */
+export const createIsolatedWorldCache = ({
+  maxEntries = 64,
+  now = Date.now,
+  ttlMs = 60_000,
+}: {
+  readonly maxEntries?: number | undefined;
+  readonly now?: (() => number) | undefined;
+  readonly ttlMs?: number | undefined;
+} = {}): IsolatedWorldCache => {
+  const entries = new Map<string, CachedWorldEntry>();
+  const inFlight = new Map<string, InFlightWorldEntry>();
+  let useCounter = 0;
+  // eslint-disable-next-line init-declarations -- filled by the frame-tree probe and cleared by invalidation
+  let mainFrame: { readonly id: string; readonly expiresAt: number } | undefined;
+  const keyOf = (frameId: string, sessionId: string | undefined): string =>
+    sessionId === undefined ? frameId : `${sessionId}\u0000${frameId}`;
+  const matches = (
+    entry: { readonly frameId: string; readonly sessionId: string | undefined },
+    frameId: string | undefined,
+    sessionId: string | undefined
+  ): boolean =>
+    (frameId === undefined || frameId === entry.frameId) &&
+    (sessionId === undefined || sessionId === entry.sessionId);
+
+  const peek = (frameId: string, sessionId: string | undefined): number | undefined => {
+    const key = keyOf(frameId, sessionId);
+    const cached = entries.get(key);
+
+    if (cached === undefined) {
+      return;
+    }
+
+    if (cached.expiresAt <= now()) {
+      entries.delete(key);
+      return;
+    }
+
+    cached.lastUsed = ++useCounter;
+    return cached.executionContextId;
+  };
+
+  const evictOldest = (): void => {
+    let oldestKey = entries.keys().next().value;
+
+    if (oldestKey === undefined) {
+      return;
+    }
+
+    let oldestUse = entries.get(oldestKey)?.lastUsed ?? Infinity;
+
+    for (const [candidateKey, candidate] of entries) {
+      if (candidate.lastUsed < oldestUse) {
+        oldestUse = candidate.lastUsed;
+        oldestKey = candidateKey;
+      }
+    }
+
+    entries.delete(oldestKey);
+  };
+
+  // eslint-disable-next-line require-await -- returns the shared in-flight creation promise
+  const obtain: IsolatedWorldCache['obtain'] = async ({ create, frameId, sessionId }) => {
+    const key = keyOf(frameId, sessionId);
+    const pending = inFlight.get(key);
+
+    if (pending !== undefined) {
+      return pending.promise;
+    }
+
+    const entry: InFlightWorldEntry = {
+      cancelled: false,
+      frameId,
+      // Replaced with the creation promise below before the entry enters `inFlight`.
+      promise: Promise.resolve(0),
+      sessionId,
+    };
+    let settled = false;
+    const promise = (async () => {
+      let executionContextId: number | null = null;
+
+      try {
+        executionContextId = (await create()) ?? null;
+      } catch {
+        executionContextId = null;
+      }
+
+      if (executionContextId !== null && !entry.cancelled) {
+        entries.set(key, {
+          executionContextId,
+          expiresAt: now() + ttlMs,
+          frameId,
+          lastUsed: ++useCounter,
+          sessionId,
+        });
+
+        if (entries.size > maxEntries) {
+          evictOldest();
+        }
+      }
+
+      settled = true;
+
+      if (inFlight.get(key) === entry) {
+        inFlight.delete(key);
+      }
+
+      if (executionContextId === null) {
+        return;
+      }
+
+      return executionContextId;
+    })();
+
+    entry.promise = promise;
+
+    if (!settled) {
+      inFlight.set(key, entry);
+    }
+
+    return promise;
+  };
+
+  return {
+    evict: (frameId, sessionId, executionContextId) => {
+      const key = keyOf(frameId, sessionId);
+
+      if (executionContextId !== undefined) {
+        const current = entries.get(key);
+
+        if (current === undefined || current.executionContextId !== executionContextId) {
+          return;
+        }
+      }
+
+      entries.delete(key);
+    },
+    invalidate: (frameId, sessionId) => {
+      if (
+        (frameId === undefined && sessionId === undefined) ||
+        (frameId !== undefined && mainFrame?.id === frameId)
+      ) {
+        mainFrame = undefined;
+      }
+
+      for (const [key, entry] of entries) {
+        if (matches(entry, frameId, sessionId)) {
+          entries.delete(key);
+        }
+      }
+
+      for (const [key, entry] of inFlight) {
+        if (matches(entry, frameId, sessionId)) {
+          entry.cancelled = true;
+          inFlight.delete(key);
+        }
+      }
+    },
+    invalidateContext: (executionContextId, sessionId) => {
+      for (const [key, entry] of entries) {
+        if (entry.executionContextId === executionContextId && entry.sessionId === sessionId) {
+          entries.delete(key);
+        }
+      }
+    },
+    obtain,
+    peek,
+    peekMainFrameId: () => {
+      if (mainFrame === undefined || mainFrame.expiresAt <= now()) {
+        mainFrame = undefined;
+        return;
+      }
+
+      return mainFrame.id;
+    },
+    rememberMainFrameId: frameId => {
+      mainFrame = { expiresAt: now() + ttlMs, id: frameId };
+    },
+    resolve: async ({ create, frameId, sessionId }) => {
+      const cached = peek(frameId, sessionId);
+
+      if (cached !== undefined) {
+        return { cached: true, executionContextId: cached };
+      }
+
+      return { cached: false, executionContextId: await obtain({ create, frameId, sessionId }) };
+    },
+  };
+};
+
+const fallbackIsolatedWorldCaches = new WeakMap<object, IsolatedWorldCache>();
+
+const isolatedWorldCacheOf = (session: {
+  readonly probeWorlds?: IsolatedWorldCache | undefined;
+}): IsolatedWorldCache => {
+  if (session.probeWorlds !== undefined) {
+    return session.probeWorlds;
+  }
+
+  const existing = fallbackIsolatedWorldCaches.get(session);
+
+  if (existing !== undefined) {
+    return existing;
+  }
+
+  const created = createIsolatedWorldCache();
+
+  fallbackIsolatedWorldCaches.set(session, created);
+
+  return created;
+};
+
+/**
+ * Invalidates the isolated-world cache a standalone session uses. A session
+ * created by `createBrowserToolSession` shares its `probeWorlds` cache and
+ * invalidates it from CDP events; this lets a fake or standalone session do the
+ * same.
+ */
+export const invalidateIsolatedWorldCache = (
+  session: { readonly probeWorlds?: IsolatedWorldCache | undefined },
+  frameId?: string,
+  sessionId?: string
+): void => {
+  session.probeWorlds?.invalidate(frameId, sessionId);
+  fallbackIsolatedWorldCaches.get(session)?.invalidate(frameId, sessionId);
+};
+
+const createFrameWorld = async (
+  session: Pick<BrowserToolPageSession, 'send'>,
+  frameId: string,
+  sessionId: string | undefined
+): Promise<number | undefined> => {
+  try {
+    const response = await session.send(
+      'Page.createIsolatedWorld',
+      {
+        frameId,
+        grantUniveralAccess: false,
+        worldName: ISOLATED_WORLD_NAME,
+      },
+      sessionId
+    );
+
+    return executionContextIdOf(response);
+  } catch {
+    // A failed world creation is not cached and leaves the frame absent.
+    return undefined;
+  }
+};
+
+const obtainFrameWorld = (
+  session: Pick<BrowserToolPageSession, 'send' | 'probeWorlds'>,
+  frameId: string,
+  sessionId?: string
+): Promise<number | undefined> =>
+  isolatedWorldCacheOf(session).obtain({
+    create: () => createFrameWorld(session, frameId, sessionId),
+    frameId,
+    sessionId,
+  });
+
+interface StartedFrameContext {
+  readonly cached: boolean;
+  readonly executionContextId: number | undefined;
+}
 
 /**
  * An isolated-world execution context for one frame. A frame that is gone
@@ -36,27 +399,30 @@ const executionContextSchema = z.object({ executionContextId: z.number().optiona
  * empty rather than failing the tool.
  */
 export const frameExecutionContext = async (
-  session: Pick<BrowserToolPageSession, 'send'>,
-  frameId: string
+  session: Pick<BrowserToolPageSession, 'send' | 'probeWorlds'>,
+  frameId: string,
+  sessionId?: string
 ): Promise<number | undefined> => {
-  try {
-    const parsed = executionContextSchema.safeParse(
-      await session.send('Page.createIsolatedWorld', {
-        frameId,
-        grantUniveralAccess: false,
-        worldName: ISOLATED_WORLD_NAME,
-      })
-    );
+  const cached = isolatedWorldCacheOf(session).peek(frameId, sessionId);
 
-    return parsed.success ? parsed.data.executionContextId : undefined;
-  } catch {
-    return undefined;
+  if (cached !== undefined) {
+    return cached;
   }
+
+  const created = await obtainFrameWorld(session, frameId, sessionId);
+
+  return created;
 };
 
-const frameTreeSchema = z.object({
-  frameTree: z.object({ frame: z.object({ id: z.string() }) }),
-});
+const mainFrameIdOfFrameTree = (response: unknown): string | undefined => {
+  if (!isRecord(response) || !isRecord(response['frameTree'])) {
+    return undefined;
+  }
+
+  const { frame } = response['frameTree'];
+
+  return isRecord(frame) && isString(frame['id']) ? frame['id'] : undefined;
+};
 
 /**
  * The world a target is probed in: the tab's own frame. `DOM.describeNode`
@@ -67,53 +433,111 @@ const frameTreeSchema = z.object({
  * by the gate's grant check, not by this probe.
  */
 const mainFrameId = async (
-  session: Pick<BrowserToolPageSession, 'send'>
+  session: Pick<BrowserToolPageSession, 'probeWorlds' | 'send'>
 ): Promise<string | undefined> => {
-  try {
-    const parsed = frameTreeSchema.safeParse(await session.send('Page.getFrameTree'));
+  const cache = isolatedWorldCacheOf(session);
+  const cached = cache.peekMainFrameId();
 
-    return parsed.success ? parsed.data.frameTree.frame.id : undefined;
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  try {
+    const frameId = mainFrameIdOfFrameTree(await session.send('Page.getFrameTree'));
+
+    if (frameId !== undefined) {
+      cache.rememberMainFrameId(frameId);
+    }
+
+    return frameId;
   } catch {
+    // A failed frame-tree read leaves the frame id unknown for this probe.
     return undefined;
   }
 };
 
-const probeJsonSchema = z.string();
-
 /**
  * Runs one probe expression in an execution context and decodes the JSON
  * string it returns with the probe's own schema, so every caller receives a
- * validated value and no `unknown` leaves this module.
+ * validated value and no `unknown` leaves this module. A cached context whose
+ * CDP call rejects (a navigation raced the invalidation event) is evicted and
+ * retried once in a freshly created world; fresh-context failures and
+ * non-throwing schema failures return `undefined` without a retry.
  */
-const readProbePayloadInContext = async <Parsed>(input: {
-  readonly executionContextId: number;
-  readonly expression: string;
-  readonly schema: z.ZodType<Parsed>;
-  readonly session: Pick<BrowserToolPageSession, 'send'>;
-}): Promise<Parsed | undefined> => {
-  try {
-    const response = runtimeEvaluateSchema.safeParse(
-      await input.session.send('Runtime.evaluate', {
-        awaitPromise: false,
-        contextId: input.executionContextId,
-        expression: input.expression,
-        returnByValue: true,
-      })
-    );
-    const raw = probeJsonSchema.safeParse(
-      response.success ? response.data.result?.value : undefined
-    );
+// eslint-disable-next-line max-params -- explicit session, context, expression, schema, OOPIF session, and stale-context retry inputs stay allocation-free on the hot path
+const readProbePayloadInContext = async <Parsed>(
+  session: Pick<BrowserToolPageSession, 'send'>,
+  executionContextId: number,
+  expression: string,
+  parsePayload: PayloadParser<Parsed>,
+  sessionId: string | undefined,
+  retryCache?: IsolatedWorldCache,
+  retryFrameId?: string
+): Promise<Parsed | undefined> => {
+  let contextId = executionContextId;
 
-    if (!raw.success) {
-      return undefined;
+  // eslint-disable-next-line no-await-in-loop -- a stale cached context is retried once in a fresh world
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      // eslint-disable-next-line no-await-in-loop -- see above
+      const response = await session.send(
+        'Runtime.evaluate',
+        {
+          awaitPromise: false,
+          contextId,
+          expression,
+          returnByValue: true,
+        },
+        sessionId
+      );
+      const evaluated = evaluateValueOf(response);
+
+      if (evaluated === undefined || !isString(evaluated.value)) {
+        return;
+      }
+
+      try {
+        return parsePayload(JSON.parse(evaluated.value));
+      } catch {
+        return;
+      }
+    } catch {
+      if (attempt > 0 || retryCache === undefined || retryFrameId === undefined) {
+        return;
+      }
+
+      retryCache.evict(retryFrameId, sessionId, contextId);
+      const freshContextId =
+        retryCache.peek(retryFrameId, sessionId) ??
+        // eslint-disable-next-line no-await-in-loop -- see above
+        (await obtainFrameWorld(session, retryFrameId, sessionId));
+
+      if (freshContextId === undefined) {
+        return;
+      }
+
+      contextId = freshContextId;
     }
-
-    const parsed = input.schema.safeParse(JSON.parse(raw.data));
-
-    return parsed.success ? parsed.data : undefined;
-  } catch {
-    return undefined;
   }
+
+  return undefined;
+};
+
+// eslint-disable-next-line max-params -- the probe's session, frame, expression, schema, and OOPIF session stay explicit on the hot path
+const readProbePayloadFreshWorld = async <Parsed>(
+  session: Pick<BrowserToolPageSession, 'send' | 'probeWorlds'>,
+  frameId: string,
+  expression: string,
+  schema: PayloadParser<Parsed>,
+  sessionId: string | undefined
+): Promise<Parsed | undefined> => {
+  const executionContextId = await obtainFrameWorld(session, frameId, sessionId);
+
+  if (executionContextId === undefined) {
+    return;
+  }
+
+  return readProbePayloadInContext(session, executionContextId, expression, schema, sessionId);
 };
 
 /**
@@ -121,24 +545,30 @@ const readProbePayloadInContext = async <Parsed>(input: {
  * string it returns with the probe's own schema, so every caller reads a
  * validated payload and no `unknown` leaves this module.
  */
-const readProbePayload = async <Parsed>(input: {
-  readonly expression: string;
-  readonly frameId: string;
-  readonly schema: z.ZodType<Parsed>;
-  readonly session: Pick<BrowserToolPageSession, 'send'>;
-}): Promise<Parsed | undefined> => {
-  const contextId = await frameExecutionContext(input.session, input.frameId);
+// eslint-disable-next-line max-params -- the probe's session, frame, expression, schema, and OOPIF session stay explicit on the hot path
+const readProbePayload = <Parsed>(
+  session: Pick<BrowserToolPageSession, 'send' | 'probeWorlds'>,
+  frameId: string,
+  expression: string,
+  schema: PayloadParser<Parsed>,
+  sessionId: string | undefined
+): Promise<Parsed | undefined> => {
+  const cache = isolatedWorldCacheOf(session);
+  const cachedContextId = cache.peek(frameId, sessionId);
 
-  if (contextId === undefined) {
-    return undefined;
+  if (cachedContextId !== undefined) {
+    return readProbePayloadInContext(
+      session,
+      cachedContextId,
+      expression,
+      schema,
+      sessionId,
+      cache,
+      frameId
+    );
   }
 
-  return readProbePayloadInContext({
-    executionContextId: contextId,
-    expression: input.expression,
-    schema: input.schema,
-    session: input.session,
-  });
+  return readProbePayloadFreshWorld(session, frameId, expression, schema, sessionId);
 };
 
 /**
@@ -277,28 +707,47 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   return JSON.stringify({ hidden: HIDDEN });
 })()`;
 
-const hiddenTextPayloadSchema = z.object({ hidden: z.array(z.string()).optional() });
+interface HiddenTextPayload {
+  readonly hidden?: readonly string[] | undefined;
+}
+
+const parseHiddenTextPayload: PayloadParser<HiddenTextPayload> = value => {
+  if (!isRecord(value)) {
+    return;
+  }
+
+  const { hidden } = value;
+
+  if (hidden === undefined) {
+    return {};
+  }
+
+  return isStringArray(hidden) ? { hidden } : undefined;
+};
 
 /**
  * Which of `candidates` one frame hides, as collapsed strings. No candidate
  * means nothing to ask, so the frame is not probed.
  */
+// eslint-disable-next-line max-params -- session, frame, candidates, and OOPIF session are separate boundary inputs
 export const readFrameHiddenText = async (
-  session: Pick<BrowserToolPageSession, 'send'>,
+  session: Pick<BrowserToolPageSession, 'send' | 'probeWorlds'>,
   frameId: string,
-  candidates: readonly string[]
+  candidates: readonly string[],
+  sessionId?: string
 ): Promise<ReadonlySet<string>> => {
   if (candidates.length === 0) {
     return new Set();
   }
 
   try {
-    const payload = await readProbePayload({
-      expression: hiddenTextProbeExpression(candidates),
-      frameId,
-      schema: hiddenTextPayloadSchema,
+    const payload = await readProbePayload(
       session,
-    });
+      frameId,
+      hiddenTextProbeExpression(candidates),
+      parseHiddenTextPayload,
+      sessionId
+    );
 
     return new Set((payload?.hidden ?? []).filter(text => text !== ''));
   } catch {
@@ -315,19 +764,37 @@ export const SENSITIVE_VALUES_PROBE_EXPRESSION = `(() => {
   return probe('values', '');
 })()`;
 
-const sensitiveValuesPayloadSchema = z.object({ values: z.array(z.string()).optional() });
+interface SensitiveValuesPayload {
+  readonly values?: readonly string[] | undefined;
+}
+
+const parseSensitiveValuesPayload: PayloadParser<SensitiveValuesPayload> = value => {
+  if (!isRecord(value)) {
+    return;
+  }
+
+  const { values } = value;
+
+  if (values === undefined) {
+    return {};
+  }
+
+  return isStringArray(values) ? { values } : undefined;
+};
 
 export const readFrameSensitiveValues = async (
-  session: Pick<BrowserToolPageSession, 'send'>,
-  frameId: string
+  session: Pick<BrowserToolPageSession, 'send' | 'probeWorlds'>,
+  frameId: string,
+  sessionId?: string
 ): Promise<readonly string[]> => {
   try {
-    const payload = await readProbePayload({
-      expression: SENSITIVE_VALUES_PROBE_EXPRESSION,
-      frameId,
-      schema: sensitiveValuesPayloadSchema,
+    const payload = await readProbePayload(
       session,
-    });
+      frameId,
+      SENSITIVE_VALUES_PROBE_EXPRESSION,
+      parseSensitiveValuesPayload,
+      sessionId
+    );
 
     return (payload?.values ?? []).filter(value => value !== '');
   } catch {
@@ -346,37 +813,67 @@ export interface FrameAgentProbes {
  * sensitive-value evaluations, which run concurrently. A frame that cannot be
  * probed yields empty results instead of failing the snapshot.
  */
+// eslint-disable-next-line max-params -- session, frame, candidates, and OOPIF session are separate boundary inputs
 export const readFrameAgentProbes = async (
-  session: Pick<BrowserToolPageSession, 'send'>,
+  session: Pick<BrowserToolPageSession, 'send' | 'probeWorlds'>,
   frameId: string,
-  candidates: readonly string[]
+  candidates: readonly string[],
+  sessionId?: string
 ): Promise<FrameAgentProbes> => {
-  const executionContextId = await frameExecutionContext(session, frameId);
+  const cache = isolatedWorldCacheOf(session);
+  let executionContextId = cache.peek(frameId, sessionId);
+  const retryCache = executionContextId === undefined ? undefined : cache;
 
   if (executionContextId === undefined) {
-    return { hiddenText: new Set(), sensitiveValues: [] };
+    executionContextId = await obtainFrameWorld(session, frameId, sessionId);
+
+    if (executionContextId === undefined) {
+      return { hiddenText: new Set(), sensitiveValues: [] };
+    }
   }
 
-  const [hiddenPayload, sensitivePayload] = await Promise.all([
-    candidates.length === 0
-      ? undefined
-      : readProbePayloadInContext({
-          executionContextId,
-          expression: hiddenTextProbeExpression(candidates),
-          schema: hiddenTextPayloadSchema,
-          session,
-        }),
-    readProbePayloadInContext({
-      executionContextId,
-      expression: SENSITIVE_VALUES_PROBE_EXPRESSION,
-      schema: sensitiveValuesPayloadSchema,
+  const retryFrameId = retryCache === undefined ? undefined : frameId;
+
+  if (candidates.length === 0) {
+    const sensitive = await readProbePayloadInContext(
       session,
-    }),
-  ]);
+      executionContextId,
+      SENSITIVE_VALUES_PROBE_EXPRESSION,
+      parseSensitiveValuesPayload,
+      sessionId,
+      retryCache,
+      retryFrameId
+    );
+
+    return {
+      hiddenText: new Set(),
+      sensitiveValues: (sensitive?.values ?? []).filter(value => value !== ''),
+    };
+  }
+
+  const hiddenPromise = readProbePayloadInContext(
+    session,
+    executionContextId,
+    hiddenTextProbeExpression(candidates),
+    parseHiddenTextPayload,
+    sessionId,
+    retryCache,
+    retryFrameId
+  );
+  const sensitivePromise = readProbePayloadInContext(
+    session,
+    executionContextId,
+    SENSITIVE_VALUES_PROBE_EXPRESSION,
+    parseSensitiveValuesPayload,
+    sessionId,
+    retryCache,
+    retryFrameId
+  );
+  const [hidden, sensitive] = await Promise.all([hiddenPromise, sensitivePromise]);
 
   return {
-    hiddenText: new Set((hiddenPayload?.hidden ?? []).filter(text => text !== '')),
-    sensitiveValues: (sensitivePayload?.values ?? []).filter(value => value !== ''),
+    hiddenText: new Set((hidden?.hidden ?? []).filter(text => text !== '')),
+    sensitiveValues: (sensitive?.values ?? []).filter(value => value !== ''),
   };
 };
 
@@ -437,14 +934,10 @@ interface FocusedEvaluateResult {
   };
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates one debugger reply at its protocol boundary
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 /** Reads the focused evaluation response without allocating a schema parse on every keypress. */
 const parseFocusedEvaluate = (value: unknown): FocusedEvaluateResult | undefined => {
   if (!isRecord(value)) {
-    return undefined;
+    return;
   }
 
   const { exceptionDetails, result } = value;
@@ -454,14 +947,14 @@ const parseFocusedEvaluate = (value: unknown): FocusedEvaluateResult | undefined
   }
 
   if (!isRecord(result)) {
-    return undefined;
+    return;
   }
 
   const { objectId, value: resultValue } = result;
 
   // eslint-disable-next-line anti-slop/no-runtime-typeof -- a debugger objectId is a string when present
   if (objectId !== undefined && typeof objectId !== 'string') {
-    return undefined;
+    return;
   }
 
   return {
@@ -470,17 +963,58 @@ const parseFocusedEvaluate = (value: unknown): FocusedEvaluateResult | undefined
   };
 };
 
-const resolveObjectSchema = z.object({
-  object: z.object({ objectId: z.string().optional() }).optional(),
-});
+const objectIdOf = (response: unknown): string | undefined => {
+  if (!isRecord(response) || !isRecord(response['object'])) {
+    return undefined;
+  }
 
-const sensitiveProbePayloadSchema = z.object({
-  fields: z.array(z.object({ kind: z.enum(['one-time-code', 'password', 'payment']) })),
-  paymentFormSubmit: z.boolean(),
-});
+  const { object } = response;
+
+  if (!isRecord(object) || !isString(object['objectId'])) {
+    return undefined;
+  }
+
+  return object['objectId'];
+};
 
 /** A field the probe positively identified as one of the sensitive kinds. */
 type SensitiveFieldKind = BrowserSensitiveField['kind'];
+
+interface SensitiveProbePayload {
+  readonly fields: readonly { readonly kind: SensitiveFieldKind }[];
+  readonly paymentFormSubmit: boolean;
+}
+
+const SENSITIVE_FIELD_KINDS: ReadonlySet<string> = new Set([
+  'one-time-code',
+  'password',
+  'payment',
+]);
+
+const isSensitiveFieldKind = (value: unknown): value is SensitiveFieldKind =>
+  isString(value) && SENSITIVE_FIELD_KINDS.has(value);
+
+const parseSensitiveProbePayload: PayloadParser<SensitiveProbePayload> = value => {
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value['fields']) ||
+    !isBoolean(value['paymentFormSubmit'])
+  ) {
+    return;
+  }
+
+  const fields: { readonly kind: SensitiveFieldKind }[] = [];
+
+  for (const field of value['fields']) {
+    if (!isRecord(field) || !isSensitiveFieldKind(field['kind'])) {
+      return;
+    }
+
+    fields.push({ kind: field['kind'] });
+  }
+
+  return { fields, paymentFormSubmit: value['paymentFormSubmit'] };
+};
 
 /**
  * The one sensitive-step classification. `plain` is only returned for a fully
@@ -506,17 +1040,17 @@ const classifyField = (kind: SensitiveFieldKind): SensitiveVerdict => ({
 
 /** Classifies a decoded probe payload; anything not fully understood is unknown. */
 const classifyProbePayload = (parsed: unknown): SensitiveVerdict => {
-  const payload = sensitiveProbePayloadSchema.safeParse(parsed);
+  const payload = parseSensitiveProbePayload(parsed);
 
-  if (!payload.success) {
+  if (payload === undefined) {
     return { cause: 'the probe payload did not match its schema', kind: 'unknown' };
   }
 
-  if (payload.data.paymentFormSubmit) {
+  if (payload.paymentFormSubmit) {
     return { kind: 'sensitive', reason: SENSITIVE_REASON.cardFormSubmit };
   }
 
-  const [field] = payload.data.fields ?? [];
+  const [field] = payload.fields;
 
   if (field === undefined) {
     return { kind: 'plain' };
@@ -527,16 +1061,14 @@ const classifyProbePayload = (parsed: unknown): SensitiveVerdict => {
 
 /** Classifies one probe payload; anything not fully understood is unknown. */
 export const classifyProbeValue = (value: unknown): SensitiveVerdict => {
-  const raw = probeJsonSchema.safeParse(value);
-
-  if (!raw.success) {
+  if (!isString(value)) {
     return { cause: 'the probe returned no text', kind: 'unknown' };
   }
 
   let parsed: unknown = undefined;
 
   try {
-    parsed = JSON.parse(raw.data);
+    parsed = JSON.parse(value);
   } catch {
     return { cause: 'the probe returned malformed JSON', kind: 'unknown' };
   }
@@ -562,7 +1094,7 @@ const classifyObject = async (
   objectId: string
 ): Promise<SensitiveVerdict> => {
   try {
-    const response = runtimeEvaluateSchema.safeParse(
+    const response = evaluateValueOf(
       await session.send('Runtime.callFunctionOn', {
         functionDeclaration: SENSITIVE_TARGET_PROBE_FUNCTION,
         objectId,
@@ -570,19 +1102,46 @@ const classifyObject = async (
       })
     );
 
-    return response.success
-      ? classifyProbeValue(response.data.result?.value)
-      : { cause: 'the probe call returned no value', kind: 'unknown' };
+    return response === undefined
+      ? { cause: 'the probe call returned no value', kind: 'unknown' }
+      : classifyProbeValue(response.value);
   } catch {
     return { cause: 'the probe call failed', kind: 'unknown' };
   }
 };
 
-const focusedNodeSchema = z.object({
-  backendNodeId: z.number().optional(),
-  nodeName: z.string().optional(),
-});
-const focusedDescriptionSchema = z.object({ node: focusedNodeSchema.optional() });
+interface FocusedNodeDescription {
+  readonly backendNodeId?: number | undefined;
+  readonly nodeName?: string | undefined;
+}
+
+const focusedNodeOf = (response: unknown): FocusedNodeDescription | undefined => {
+  if (!isRecord(response)) {
+    return;
+  }
+
+  const { node } = response;
+
+  if (node === undefined) {
+    return {};
+  }
+
+  if (!isRecord(node)) {
+    return;
+  }
+
+  const { backendNodeId, nodeName } = node;
+
+  if (backendNodeId !== undefined && !isNumber(backendNodeId)) {
+    return;
+  }
+
+  if (nodeName !== undefined && !isString(nodeName)) {
+    return;
+  }
+
+  return { backendNodeId, nodeName };
+};
 
 /** Classifies a focused frame's node handle and releases it after its last use. */
 const classifyFocusedHandle = async (
@@ -596,17 +1155,14 @@ const classifyFocusedHandle = async (
     }
 
     // Only a frame the page cannot read stays a node handle; anything else held as an object is not the focused element's probe result.
-    const described = focusedDescriptionSchema.safeParse(
-      await session.send('DOM.describeNode', { objectId })
-    );
-    const node = described.success ? described.data.node : undefined;
+    const node = focusedNodeOf(await session.send('DOM.describeNode', { objectId }));
     const nodeName = node?.nodeName?.toUpperCase();
 
     if (nodeName !== 'IFRAME' && nodeName !== 'FRAME') {
       return { cause: 'the focused node is not a readable element or frame', kind: 'unknown' };
     }
 
-    if (node?.backendNodeId === undefined) {
+    if (node === undefined || node.backendNodeId === undefined) {
       return { cause: 'the focused frame has no owner node', kind: 'unknown' };
     }
 
@@ -653,24 +1209,58 @@ export const classifyFocusedElement = async (
 
   try {
     const resolvedFrameId = frameId ?? (await mainFrameId(session));
-    const contextId =
-      resolvedFrameId === undefined
-        ? undefined
-        : await frameExecutionContext(session, resolvedFrameId);
 
-    if (contextId === undefined) {
+    if (resolvedFrameId === undefined) {
       return { cause: 'the main frame has no isolated world', kind: 'unknown' };
     }
 
-    const evaluated = parseFocusedEvaluate(
-      await session.send('Runtime.evaluate', {
-        contextId,
-        expression: FOCUSED_ELEMENT_PROBE_EXPRESSION,
-        returnByValue: false,
-      })
-    );
+    const cache = isolatedWorldCacheOf(session);
+    let contextId = cache.peek(resolvedFrameId);
+    let cached = contextId !== undefined;
 
-    if (evaluated === undefined) {
+    if (contextId === undefined) {
+      contextId = await obtainFrameWorld(session, resolvedFrameId);
+
+      if (contextId === undefined) {
+        return { cause: 'the main frame has no isolated world', kind: 'unknown' };
+      }
+    }
+
+    let evaluated: FocusedEvaluateResult | null = null;
+
+    /* eslint-disable no-await-in-loop -- a stale cached context is retried once in a fresh world */
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        evaluated =
+          parseFocusedEvaluate(
+            await session.send('Runtime.evaluate', {
+              contextId,
+              expression: FOCUSED_ELEMENT_PROBE_EXPRESSION,
+              returnByValue: false,
+            })
+          ) ?? null;
+        break;
+      } catch {
+        if (attempt > 0 || !cached) {
+          return { cause: 'the focused element could not be read', kind: 'unknown' };
+        }
+
+        cache.evict(resolvedFrameId, undefined, contextId);
+        const freshContextId =
+          cache.peek(resolvedFrameId) ?? (await obtainFrameWorld(session, resolvedFrameId));
+
+        if (freshContextId === undefined) {
+          return { cause: 'the main frame has no isolated world', kind: 'unknown' };
+        }
+
+        contextId = freshContextId;
+
+        cached = false;
+      }
+    }
+    /* eslint-enable no-await-in-loop -- a stale cached context is retried once in a fresh world */
+
+    if (evaluated === null) {
       return { cause: 'the focused element could not be read', kind: 'unknown' };
     }
 
@@ -692,27 +1282,49 @@ export const classifyFocusedElement = async (
   }
 };
 
+/** A target already resolved by the caller, so the probe does not resolve it again. */
+export type ClassifiableTarget =
+  | {
+      readonly backendNodeId: number;
+      readonly kind: 'ref';
+      readonly ref: string;
+    }
+  | {
+      readonly frameId?: number | undefined;
+      readonly kind: 'selector';
+      readonly nodeId: number;
+      readonly selector: string;
+    }
+  | {
+      readonly kind: 'ambiguous';
+      readonly matches: number;
+      readonly selector: string;
+    };
+
 /**
  * Classifies one target element. It resolves and probes inside the frame's
  * isolated world, so page script cannot shadow `type`/`getAttribute`; any
  * failure is unknown (sensitive), never plain.
  */
+// eslint-disable-next-line max-params -- session, target, known frame, and already-resolved target stay explicit
 export const classifyTargetElement = async (
   session: ProbeSession,
-  target: string
+  target: string,
+  frameId?: string,
+  resolvedTarget?: ClassifiableTarget
 ): Promise<SensitiveVerdict> => {
   try {
-    const resolved = await session.resolveTarget(target);
-
-    if (resolved === undefined) {
-      return { cause: 'the target did not resolve', kind: 'unknown' };
-    }
-
-    if (resolved.kind === 'ambiguous') {
-      return { cause: 'the selector matches several elements', kind: 'unknown' };
-    }
-
     if (session.isolatedProbe !== undefined) {
+      const resolved = resolvedTarget ?? (await session.resolveTarget(target));
+
+      if (resolved === undefined) {
+        return { cause: 'the target did not resolve', kind: 'unknown' };
+      }
+
+      if (resolved.kind === 'ambiguous') {
+        return { cause: 'the selector matches several elements', kind: 'unknown' };
+      }
+
       // The scripting backend resolves every target to its unique selector in the frame that holds it.
       return resolved.kind === 'selector'
         ? classifyProbePayload(
@@ -725,27 +1337,112 @@ export const classifyTargetElement = async (
         : { cause: 'the target has no selector to probe', kind: 'unknown' };
     }
 
-    const frameId = await mainFrameId(session);
+    const resolvedPromise =
+      resolvedTarget === undefined
+        ? session.resolveTarget(target)
+        : Promise.resolve(resolvedTarget);
+    const cache = isolatedWorldCacheOf(session);
+    let framePromise: Promise<string | undefined> | null = null;
+    let contextId: number | null = null;
+    let cached = false;
+    let contextPromise: Promise<StartedFrameContext | undefined> | null = null;
 
     if (frameId === undefined) {
+      framePromise = mainFrameId(session);
+      contextPromise = (async () => {
+        const readyFrameId = await framePromise;
+
+        if (readyFrameId === undefined) {
+          return;
+        }
+
+        const hit = cache.peek(readyFrameId);
+
+        if (hit !== undefined) {
+          return { cached: true, executionContextId: hit };
+        }
+
+        const created = await obtainFrameWorld(session, readyFrameId);
+
+        return created === undefined ? undefined : { cached: false, executionContextId: created };
+      })();
+    } else {
+      contextId = cache.peek(frameId) ?? null;
+      cached = contextId !== null;
+
+      if (contextId === null) {
+        contextPromise = (async () => {
+          const created = await obtainFrameWorld(session, frameId);
+
+          return created === undefined ? undefined : { cached: false, executionContextId: created };
+        })();
+      }
+    }
+
+    const resolved = await resolvedPromise;
+
+    if (resolved === undefined) {
+      void contextPromise;
+      return { cause: 'the target did not resolve', kind: 'unknown' };
+    }
+
+    if (resolved.kind === 'ambiguous') {
+      void contextPromise;
+      return { cause: 'the selector matches several elements', kind: 'unknown' };
+    }
+
+    const resolvedFrameId = framePromise === null ? frameId : await framePromise;
+
+    if (resolvedFrameId === undefined) {
+      void contextPromise;
       return { cause: 'the target frame could not be read', kind: 'unknown' };
     }
 
-    const executionContextId = await frameExecutionContext(session, frameId);
+    if (contextId === null && contextPromise !== null) {
+      const started = await contextPromise;
+      contextId = started?.executionContextId ?? null;
+      cached = started?.cached === true;
+    }
 
-    if (executionContextId === undefined) {
+    if (contextId === null) {
       return { cause: 'the target frame has no isolated world', kind: 'unknown' };
     }
 
-    const resolvedNode = resolveObjectSchema.safeParse(
-      await session.send(
-        'DOM.resolveNode',
-        resolved.kind === 'ref'
-          ? { backendNodeId: resolved.backendNodeId, executionContextId }
-          : { executionContextId, nodeId: resolved.nodeId }
-      )
-    );
-    const objectId = resolvedNode.success ? resolvedNode.data.object?.objectId : undefined;
+    let objectId: string | undefined = undefined;
+
+    // eslint-disable-next-line no-await-in-loop -- a stale cached context is retried once in a fresh world
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        objectId = objectIdOf(
+          // eslint-disable-next-line no-await-in-loop -- see above
+          await session.send(
+            'DOM.resolveNode',
+            resolved.kind === 'ref'
+              ? { backendNodeId: resolved.backendNodeId, executionContextId: contextId }
+              : { executionContextId: contextId, nodeId: resolved.nodeId }
+          )
+        );
+        break;
+      } catch {
+        if (attempt > 0 || !cached) {
+          return { cause: 'the target could not be resolved to an object', kind: 'unknown' };
+        }
+
+        cache.evict(resolvedFrameId, undefined, contextId);
+        const freshContextId =
+          cache.peek(resolvedFrameId) ??
+          // eslint-disable-next-line no-await-in-loop -- see above
+          (await obtainFrameWorld(session, resolvedFrameId));
+
+        if (freshContextId === undefined) {
+          return { cause: 'the target frame has no isolated world', kind: 'unknown' };
+        }
+
+        contextId = freshContextId;
+
+        cached = false;
+      }
+    }
 
     if (objectId === undefined) {
       return { cause: 'the target could not be resolved to an object', kind: 'unknown' };
@@ -757,28 +1454,42 @@ export const classifyTargetElement = async (
   }
 };
 
-const argumentTextSchema = z.string().min(1);
-
 /** A non-empty argument string, or nothing when the key is absent or not a string. */
 export const argumentStringOf = (
   args: Record<string, unknown>,
   key: string
 ): string | undefined => {
-  const parsed = argumentTextSchema.safeParse(args[key]);
+  const value = args[key];
 
-  return parsed.success ? parsed.data : undefined;
+  return isString(value) && value.length > 0 ? value : undefined;
 };
 
 /** A `browser_fill_form` field as the vendored contract carries it: `target` is the element reference. */
-const fillFormFieldsSchema = z.array(
-  z.object({
-    element: z.string().optional(),
-    name: z.string().optional(),
-    target: z.string().optional(),
-    type: z.string().optional(),
-    value: z.string().optional(),
-  })
-);
+const parseFillFormFields = (value: unknown): readonly Record<string, unknown>[] => {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  const fields: Record<string, unknown>[] = [];
+
+  for (const field of value) {
+    if (!isRecord(field)) {
+      return [];
+    }
+
+    for (const key of ['element', 'name', 'target', 'type', 'value'] as const) {
+      const prop = field[key];
+
+      if (prop !== undefined && !isString(prop)) {
+        return [];
+      }
+    }
+
+    fields.push(field);
+  }
+
+  return fields;
+};
 
 /**
  * The element references a call carries under `keys`, plus each
@@ -798,9 +1509,7 @@ export const targetArgumentsOf = (
     }
   }
 
-  const fields = fillFormFieldsSchema.safeParse(args['fields']);
-
-  for (const field of fields.success ? fields.data : []) {
+  for (const field of parseFillFormFields(args['fields'])) {
     const text = argumentStringOf(field, 'target');
 
     if (text !== undefined) {
@@ -833,10 +1542,28 @@ export const sensitiveTargetsOf = (
     ? targetArgumentsOf(args, ['target', 'ref', 'selector', 'startTarget', 'endTarget'])
     : [];
 
-const sensitiveFieldPresencePayloadSchema = z.object({
-  closed: z.boolean().optional(),
-  present: z.boolean().optional(),
-});
+interface SensitiveFieldPresencePayload {
+  readonly closed?: boolean | undefined;
+  readonly present?: boolean | undefined;
+}
+
+const parseSensitiveFieldPresencePayload: PayloadParser<SensitiveFieldPresencePayload> = value => {
+  if (!isRecord(value)) {
+    return;
+  }
+
+  const { closed, present } = value;
+
+  if (closed !== undefined && !isBoolean(closed)) {
+    return;
+  }
+
+  if (present !== undefined && !isBoolean(present)) {
+    return;
+  }
+
+  return { closed, present };
+};
 
 /**
  * Whether a frame holds any field the sensitive gate protects. `browser_evaluate`
@@ -861,19 +1588,21 @@ export const SENSITIVE_FIELD_PRESENCE_PROBE_EXPRESSION = `(() => {
  * the gate treats as sensitive.
  */
 export const readFrameSensitiveFields = async (
-  session: Pick<BrowserToolPageSession, 'isolatedProbe' | 'send'>,
-  frameId: string
+  session: Pick<BrowserToolPageSession, 'isolatedProbe' | 'probeWorlds' | 'send'>,
+  frameId: string,
+  sessionId?: string
 ): Promise<'absent' | 'present' | 'unknown'> => {
   if (session.isolatedProbe !== undefined) {
     return readIsolatedSensitivePresence(session.isolatedProbe, frameId);
   }
 
-  const payload = await readProbePayload({
-    expression: SENSITIVE_FIELD_PRESENCE_PROBE_EXPRESSION,
-    frameId,
-    schema: sensitiveFieldPresencePayloadSchema,
+  const payload = await readProbePayload(
     session,
-  });
+    frameId,
+    SENSITIVE_FIELD_PRESENCE_PROBE_EXPRESSION,
+    parseSensitiveFieldPresencePayload,
+    sessionId
+  );
 
   if (payload === undefined) {
     return 'unknown';
@@ -897,16 +1626,70 @@ export const SENSITIVE_FIELD_BOXES_PROBE_EXPRESSION = `(() => {
   return probe('field-boxes', '');
 })()`;
 
-const sensitiveBoxesPayloadSchema = z.object({
-  boxes: z
-    .array(
-      // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
-      z.object({ height: z.number(), width: z.number(), x: z.number(), y: z.number() })
-    )
-    .optional(),
-  scrollX: z.number().optional(),
-  scrollY: z.number().optional(),
-});
+interface SensitiveBoxesPayload {
+  readonly boxes?:
+    | readonly {
+        readonly height: number;
+        readonly width: number;
+        // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+        readonly x: number;
+        // eslint-disable-next-line id-length -- see above
+        readonly y: number;
+      }[]
+    | undefined;
+  readonly scrollX?: number | undefined;
+  readonly scrollY?: number | undefined;
+}
+
+const parseSensitiveBoxesPayload: PayloadParser<SensitiveBoxesPayload> = value => {
+  if (!isRecord(value)) {
+    return;
+  }
+
+  const { boxes, scrollX, scrollY } = value;
+
+  if (scrollX !== undefined && !isNumber(scrollX)) {
+    return;
+  }
+
+  if (scrollY !== undefined && !isNumber(scrollY)) {
+    return;
+  }
+
+  if (boxes === undefined) {
+    return { scrollX, scrollY };
+  }
+
+  if (!Array.isArray(boxes)) {
+    return;
+  }
+
+  const parsed: {
+    readonly height: number;
+    readonly width: number;
+    // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+    readonly x: number;
+    // eslint-disable-next-line id-length -- see above
+    readonly y: number;
+  }[] = [];
+
+  for (const box of boxes) {
+    if (
+      !isRecord(box) ||
+      !isNumber(box['height']) ||
+      !isNumber(box['width']) ||
+      !isNumber(box['x']) ||
+      !isNumber(box['y'])
+    ) {
+      return;
+    }
+
+    // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+    parsed.push({ height: box['height'], width: box['width'], x: box['x'], y: box['y'] });
+  }
+
+  return { boxes: parsed, scrollX, scrollY };
+};
 
 export interface FrameSensitiveBoxes {
   /** Viewport-relative boxes of the frame's sensitive fields. */
@@ -924,16 +1707,18 @@ export interface FrameSensitiveBoxes {
 
 /** The sensitive field boxes of one readable frame; empty when the frame is gone. */
 export const readFrameSensitiveBoxes = async (
-  session: Pick<BrowserToolPageSession, 'send'>,
-  frameId: string
+  session: Pick<BrowserToolPageSession, 'send' | 'probeWorlds'>,
+  frameId: string,
+  sessionId?: string
 ): Promise<FrameSensitiveBoxes> => {
   try {
-    const payload = await readProbePayload({
-      expression: SENSITIVE_FIELD_BOXES_PROBE_EXPRESSION,
-      frameId,
-      schema: sensitiveBoxesPayloadSchema,
+    const payload = await readProbePayload(
       session,
-    });
+      frameId,
+      SENSITIVE_FIELD_BOXES_PROBE_EXPRESSION,
+      parseSensitiveBoxesPayload,
+      sessionId
+    );
 
     return {
       boxes: payload?.boxes ?? [],

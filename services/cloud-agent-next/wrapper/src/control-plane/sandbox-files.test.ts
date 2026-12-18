@@ -571,6 +571,45 @@ describe('files', () => {
     }
   });
 
+  it('refuses a nested directory tree above the aggregate entry cap', async () => {
+    const tree = path.join(workspace, 'nested-over');
+    await fs.mkdir(path.join(tree, 'child'), { recursive: true });
+    for (let index = 0; index < 5; index += 1) {
+      await fs.writeFile(path.join(tree, `f-${index}`), 'x');
+      await fs.writeFile(path.join(tree, 'child', `g-${index}`), 'x');
+    }
+    const files = service({ maxTreeEntries: 10 });
+    const result = plain(await files.operate(op({ op: 'remove', path: 'nested-over' })));
+    expect(result).toMatchObject({ ok: false, error: { code: 'permission_denied' } });
+    expect(fsSync.existsSync(tree)).toBe(true);
+  });
+
+  it('removes a nested directory tree at the exact aggregate entry cap', async () => {
+    const tree = path.join(workspace, 'nested-exact');
+    await fs.mkdir(path.join(tree, 'child'), { recursive: true });
+    for (let index = 0; index < 5; index += 1) {
+      await fs.writeFile(path.join(tree, `f-${index}`), 'x');
+    }
+    for (let index = 0; index < 4; index += 1) {
+      await fs.writeFile(path.join(tree, 'child', `g-${index}`), 'x');
+    }
+    const files = service({ maxTreeEntries: 10 });
+    expect(plain(await files.operate(op({ op: 'remove', path: 'nested-exact' }))).ok).toBe(true);
+    expect(fsSync.existsSync(tree)).toBe(false);
+  });
+
+  it('refuses a flat directory above the aggregate entry cap', async () => {
+    const tree = path.join(workspace, 'flat-over');
+    await fs.mkdir(tree);
+    for (let index = 0; index < 11; index += 1) {
+      await fs.writeFile(path.join(tree, `f-${index}`), 'x');
+    }
+    const files = service({ maxTreeEntries: 10 });
+    const result = plain(await files.operate(op({ op: 'remove', path: 'flat-over' })));
+    expect(result).toMatchObject({ ok: false, error: { code: 'permission_denied' } });
+    expect(fsSync.existsSync(tree)).toBe(true);
+  });
+
   it('removes a symlink-heavy directory with one readdir per directory', async () => {
     const tree = path.join(workspace, 'links');
     await fs.mkdir(tree);

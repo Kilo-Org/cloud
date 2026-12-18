@@ -463,6 +463,7 @@ export type SandboxFilesOptions = {
   /** Owner of every created file and directory, when the workload is separate. */
   owner?: { uid: number; gid: number } | null;
   maxBytes?: number;
+  maxTreeEntries?: number;
   maxDepth?: number;
   uploadIdleMs?: number;
   /**
@@ -519,6 +520,10 @@ export class SandboxFiles {
 
   private get maxBytes(): number {
     return Math.min(this.options.maxBytes ?? SANDBOX_FILE_MAX_BYTES, SANDBOX_FILE_MAX_BYTES);
+  }
+
+  private get maxTreeEntries(): number {
+    return Math.min(this.options.maxTreeEntries ?? MAX_TREE_ENTRIES, MAX_TREE_ENTRIES);
   }
 
   private libc(): Libc {
@@ -977,7 +982,8 @@ export class SandboxFiles {
       const leaf = resolved.segments.at(-1) as string;
       const type = this.entryTypeAt(pin.parentFd, leaf);
       if (type === null) throw new SandboxFileError('ENOENT', 'The path does not exist');
-      if (type === 'directory') this.removeTree(pin.parentFd, leaf, 0);
+      if (type === 'directory')
+        this.removeTree(pin.parentFd, leaf, 0, { remaining: this.maxTreeEntries });
       else if (this.libc().unlinkat(pin.parentFd, cstring(leaf), 0) !== 0)
         throw new SandboxFileError('EACCES', 'The path was not removed');
       return ok(requestId, null);
@@ -993,27 +999,33 @@ export class SandboxFiles {
    * `O_DIRECTORY|O_NOFOLLOW`, so a symlink is removed as a link and never
    * traversed.
    */
-  private removeTree(parentFd: number, name: string, depth: number): void {
+  private removeTree(
+    parentFd: number,
+    name: string,
+    depth: number,
+    budget: { remaining: number }
+  ): void {
     if (depth > (this.options.maxDepth ?? 64))
       throw new SandboxFileError('EACCES', 'The directory tree is too deep');
     const dirFd = this.openDirAt(parentFd, name);
     try {
       const children = fs.readdirSync(this.dirFdPath(dirFd), { withFileTypes: true });
-      if (children.length > MAX_TREE_ENTRIES)
-        throw new SandboxFileError('EACCES', 'The directory has too many entries');
+      if (children.length > budget.remaining)
+        throw new SandboxFileError('EACCES', 'The directory tree has too many entries');
+      budget.remaining -= children.length;
       const listedNames = new Set(children.map(child => child.name));
       for (const child of children) {
         // dirent.isDirectory() never follows a symlink; anything else is
         // unlinked directly, and only a failed unlink (a DT_UNKNOWN directory)
         // falls back to classifying the entry with the listing we already have.
         if (child.isDirectory()) {
-          this.removeTree(dirFd, child.name, depth + 1);
+          this.removeTree(dirFd, child.name, depth + 1, budget);
           continue;
         }
         if (this.libc().unlinkat(dirFd, cstring(child.name), 0) === 0) continue;
         const inspected = this.inspectEntryAt(dirFd, child.name, listedNames);
         if (inspected?.type === 'directory') {
-          this.removeTree(dirFd, child.name, depth + 1);
+          this.removeTree(dirFd, child.name, depth + 1, budget);
           continue;
         }
         throw new SandboxFileError('EACCES', 'The path was not removed');

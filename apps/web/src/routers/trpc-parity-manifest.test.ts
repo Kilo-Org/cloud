@@ -164,7 +164,8 @@ function indexServiceSources(serviceName: string, serviceDir: string): ServiceSo
       trpcProcedures: new Set(),
       isPrebuiltExternal:
         Object.hasOwn(PREBUILT_EXTERNAL_WORKERS, serviceName) &&
-        fs.existsSync(path.join(serviceDir, 'source.json')),
+        (fs.existsSync(path.join(serviceDir, 'source.json')) ||
+          fs.existsSync(path.join(serviceDir, 'scripts/build.mjs'))),
     };
   }
 
@@ -220,7 +221,9 @@ function indexServiceSources(serviceName: string, serviceDir: string): ServiceSo
           }
         }
       } else if (rel.startsWith(`router${path.sep}handlers${path.sep}`)) {
-        for (const match of text.matchAll(/^\s{2,4}([a-zA-Z0-9_]+)\s*:\s*(?:protected|public|authenticated|balanced|sandbox|[a-zA-Z0-9_]*Procedure)/gm)) {
+        for (const match of text.matchAll(
+          /^\s{2,4}([a-zA-Z0-9_]+)\s*:\s*(?:[a-zA-Z0-9_]*(?:Procedure|Handler))\b/gm
+        )) {
           if (match[1]) trpcProcedures.add(match[1]);
         }
       }

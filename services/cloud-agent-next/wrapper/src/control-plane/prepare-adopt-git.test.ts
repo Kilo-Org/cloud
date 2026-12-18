@@ -171,6 +171,87 @@ describe('adopting an environment snapshot against a real repository', () => {
     });
   });
 
+  it('transfers only the refs the adopted route needs', async () => {
+    await manager('alloc-image').prepared.prepare(spec());
+
+    git(author, 'checkout', '-q', '-b', 'unrelated');
+    commitFile('unrelated.txt', 'other', 'unrelated commit');
+    git(author, 'push', '-q', 'origin', 'unrelated');
+    git(author, 'tag', 'v1');
+    git(author, 'push', '-q', 'origin', 'v1');
+    git(author, 'checkout', '-q', 'main');
+    const tip = commitFile('README', 'two', 'advance default');
+    git(author, 'push', '-q', 'origin', 'main');
+
+    const restored = manager('alloc-restored');
+    await restored.prepared.prepare(
+      spec({ sessionId: 'ses_b', kilo: { ...spec().kilo!, scopeId: 'scope-2' } })
+    );
+
+    expect(ready(restored.frames)).toMatchObject({ workspace: 'adopted' });
+    expect(git(directory, 'rev-parse', 'HEAD')).toBe(tip);
+    expect(
+      git(directory, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/unrelated')
+    ).toBe('');
+    expect(git(directory, 'tag', '-l', 'v1')).toBe('');
+    expect(restored.gitCalls.some(args => args[0] === 'fetch' && args.includes('--prune'))).toBe(
+      false
+    );
+  });
+
+  it('adopts a snapshot after the remote default branch was renamed', async () => {
+    await manager('alloc-image').prepared.prepare(spec());
+
+    const tip = commitFile('README', 'renamed default', 'rename default commit');
+    git(author, 'push', '-q', 'origin', 'main');
+    git(origin, 'branch', '-m', 'main', 'trunk');
+    git(origin, 'symbolic-ref', 'HEAD', 'refs/heads/trunk');
+
+    const restored = manager('alloc-restored');
+    await restored.prepared.prepare(
+      spec({ sessionId: 'ses_b', kilo: { ...spec().kilo!, scopeId: 'scope-2' } })
+    );
+
+    expect(ready(restored.frames)).toMatchObject({ workspace: 'adopted' });
+    expect(git(directory, 'rev-parse', 'HEAD')).toBe(tip);
+    expect(git(directory, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('session/scope-2');
+    expect(git(directory, 'symbolic-ref', 'refs/remotes/origin/HEAD')).toBe(
+      'refs/remotes/origin/trunk'
+    );
+  });
+
+  it('adopts a branch whose name also names a remote tag', async () => {
+    await manager('alloc-image').prepared.prepare(spec());
+
+    git(author, 'checkout', '-q', '-b', 'collision');
+    const tip = commitFile('collision.txt', 'collision', 'collision commit');
+    git(author, 'push', '-q', 'origin', 'collision');
+    git(author, 'tag', 'collision');
+    git(author, 'push', '-q', 'origin', 'refs/tags/collision');
+
+    const restored = manager('alloc-restored');
+    await restored.prepared.prepare(spec({ branch: 'collision' }));
+
+    expect(ready(restored.frames)).toMatchObject({ workspace: 'adopted' });
+    expect(git(directory, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('collision');
+    expect(git(directory, 'rev-parse', 'HEAD')).toBe(tip);
+  });
+
+  it('reports a tag-only branch name as missing instead of checking out the tag', async () => {
+    await manager('alloc-image').prepared.prepare(spec());
+
+    git(author, 'tag', 'onlytag');
+    git(author, 'push', '-q', 'origin', 'refs/tags/onlytag');
+
+    const restored = manager('alloc-restored');
+    await restored.prepared.prepare(spec({ branch: 'onlytag' }));
+
+    expect(restored.frames.findLast(frame => frame.type === 'session.failed')).toMatchObject({
+      step: 'restore',
+      subtype: 'git_branch_missing',
+    });
+  });
+
   it("gives an existing session the branch it pushed, not the snapshot's stale one", async () => {
     const first = manager('alloc-image');
     await first.prepared.prepare(spec());

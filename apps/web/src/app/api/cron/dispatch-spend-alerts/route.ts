@@ -8,9 +8,8 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 export const maxDuration = 300;
 
 /**
- * One spend-alert sweep tick: re-derive the hourly buckets for the usage delta
- * and decide those scopes (plus any rule still firing). The sweep never walks
- * the owner population, so an idle fleet costs a single empty range scan.
+ * Evaluate enabled accounts and re-arm rules that are still firing. Unconfigured
+ * accounts read their spend on demand when they open settings.
  *
  * Delivery runs in its own cron (`drain-spend-alert-deliveries`) so a slow or
  * killed sweep cannot stop the outbox from draining that tick.

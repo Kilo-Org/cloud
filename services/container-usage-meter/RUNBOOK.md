@@ -47,22 +47,8 @@ Schedule this migration during a low-traffic release window. If partitions have 
 prepare a separate migration that builds each partition index concurrently and attaches it to the parent.
 Do not run a parent partitioned index build concurrently.
 
-Immediately after deploying the web code, rebuild the 720-hour threshold window and anomaly baseline:
-
-```sh
-pnpm --filter web script src/scripts/backfill-compute-spend-alerts.ts
-```
-
-This command sets `IS_SCRIPT=true` and connects through **`POSTGRES_SCRIPT_URL`**, not `POSTGRES_URL`.
-Confirm that target in the web environment before execution. Local verification must set it to this worktree's isolated database.
-The script selects only payers with compute charges in the window. It rebuilds their model and compute totals,
-one payer per statement, releasing bucket locks between payers. It does not deliver alerts. Reruns cannot double count charges.
-The cron remains active. Until the backfill finishes, earlier compute charges are missing from some baselines:
-anomaly alerts can fire from an incomplete baseline, and threshold alerts can arrive late.
-The current sweep can briefly wait on the payer being rebuilt. If this gap is unacceptable,
-do not activate this release until a separate cron pause mechanism is implemented.
-
-Normal sweeps rebuild three hours and cannot repair older buckets. This step applies to existing canary charges too.
+Spend alerts read `compute_usage_charge` directly for the requested payer and window.
+Settled charges, including historical ones, are included on the next read without a backfill.
 
 ## Rollback
 

@@ -5,7 +5,6 @@ import {
   kilocode_users,
   organization_memberships,
   organizations,
-  spend_alert_hourly,
   spend_alert_rule_state,
   spend_alert_rules,
   spend_alert_settings,
@@ -13,6 +12,8 @@ import {
 } from '@kilocode/db/schema';
 import { ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES } from '@kilocode/app-shared/organizations';
 import type { DrizzleTransaction, db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
+import { spendAlertScopeKey, type SpendAlertScope } from './scope';
+import { readSpendTotals } from './spend';
 
 /**
  * Storage unit of every money column in this feature: one US dollar is one
@@ -28,28 +29,13 @@ export const MICRODOLLARS_PER_USD = 1_000_000;
  */
 export const MIN_THRESHOLD_USD = 0.000_001;
 
-/**
- * Minimum number of complete hourly buckets before the p95 anomaly baseline is
- * trusted. Below this the baseline is `null` (the anomaly rule cannot fire).
- * This is the prior-art floor; a scope needs a full day of history first.
- */
-export const BASELINE_MIN_BUCKETS = 24;
-
-/** Trailing window the p95 baseline is computed over. */
-const BASELINE_WINDOW_DAYS = 14;
-
-/** Prefixes of the server-only `spend_alert_*` scope key. */
-const PERSONAL_SCOPE_PREFIX = 'user:';
-const ORGANIZATION_SCOPE_PREFIX = 'org:';
-
-/**
- * The owner a set of spend-alert settings belongs to. Either a user (personal
- * spend) or an organization (organization spend). This is the domain form of
- * the `scope_key` stored on every spend-alert table.
- */
-export type SpendAlertScope =
-  | { type: 'personal'; userId: string }
-  | { type: 'organization'; organizationId: string };
+export {
+  personalScopeKey,
+  organizationScopeKey,
+  spendAlertScopeKey,
+  parseSpendAlertScopeKey,
+  type SpendAlertScope,
+} from './scope';
 
 export type SpendAlertRuleKind = 'threshold' | 'anomaly';
 
@@ -84,7 +70,7 @@ export type SpendAlertSpend = {
   spend7dMicrodollars: number;
   /**
    * p95 of the per-hour spend over the trailing 14 days, excluding the current
-   * partial hour. `null` until the scope has {@link BASELINE_MIN_BUCKETS} buckets.
+   * partial hour. `null` until the scope has 24 populated, complete buckets.
    */
   baselineHourlyMicrodollars: number | null;
 };
@@ -146,40 +132,6 @@ const DEFAULT_RULES: DefaultRulesByKind = {
 };
 
 const RULE_KIND_ORDER: SpendAlertRuleKind[] = ['threshold', 'anomaly'];
-
-/** `user:<kilocode_users.id>` — the personal scope key. */
-export function personalScopeKey(userId: string): string {
-  return `${PERSONAL_SCOPE_PREFIX}${userId}`;
-}
-
-/** `org:<organizations.id>` — the organization scope key. */
-export function organizationScopeKey(organizationId: string): string {
-  return `${ORGANIZATION_SCOPE_PREFIX}${organizationId}`;
-}
-
-/** The stored `scope_key` for a scope. Shared with the sweep. */
-export function spendAlertScopeKey(scope: SpendAlertScope): string {
-  return scope.type === 'personal'
-    ? personalScopeKey(scope.userId)
-    : organizationScopeKey(scope.organizationId);
-}
-
-/**
- * Inverse of {@link personalScopeKey}/{@link organizationScopeKey}. Returns
- * `null` for a key that names neither scope. The sweep reads only scope keys, so
- * this is how it recovers the owner to authorize and to query.
- */
-export function parseSpendAlertScopeKey(key: string): SpendAlertScope | null {
-  if (key.startsWith(PERSONAL_SCOPE_PREFIX)) {
-    const userId = key.slice(PERSONAL_SCOPE_PREFIX.length);
-    return userId === '' ? null : { type: 'personal', userId };
-  }
-  if (key.startsWith(ORGANIZATION_SCOPE_PREFIX)) {
-    const organizationId = key.slice(ORGANIZATION_SCOPE_PREFIX.length);
-    return organizationId === '' ? null : { type: 'organization', organizationId };
-  }
-  return null;
-}
 
 /**
  * The mobile notification category the spend view's push channel agrees with:
@@ -337,62 +289,14 @@ async function readRules(
 }
 
 async function readSpend(tx: DrizzleTransaction, scopeKey: string): Promise<SpendAlertSpend> {
-  const totals = await tx.execute<{
-    spend_24h: string | number | null;
-    spend_7d: string | number | null;
-  }>(
-    sql`
-      SELECT
-        COALESCE(
-          SUM(${spend_alert_hourly.cost_microdollars})
-            FILTER (WHERE ${spend_alert_hourly.hour_start} > now() - interval '24 hours'),
-          0
-        ) AS spend_24h,
-        COALESCE(
-          SUM(${spend_alert_hourly.cost_microdollars})
-            FILTER (WHERE ${spend_alert_hourly.hour_start} > now() - interval '7 days'),
-          0
-        ) AS spend_7d
-      FROM ${spend_alert_hourly}
-      WHERE ${spend_alert_hourly.scope_key} = ${scopeKey}
-    `
-  );
-
-  // The current partial hour is deliberately excluded: it is still filling, and
-  // including it would drag the baseline down every time the sweep reads it.
-  const baseline = await tx.execute<{
-    buckets: string | number;
-    baseline: string | number | null;
-  }>(sql`
-    SELECT
-      COUNT(*) AS buckets,
-      percentile_cont(0.95) WITHIN GROUP (ORDER BY ${spend_alert_hourly.cost_microdollars}) AS baseline
-    FROM ${spend_alert_hourly}
-    WHERE ${spend_alert_hourly.scope_key} = ${scopeKey}
-      AND ${spend_alert_hourly.hour_start} >= now() - interval '${sql.raw(String(BASELINE_WINDOW_DAYS))} days'
-      AND ${spend_alert_hourly.hour_start} < date_trunc('hour', now())
-  `);
-
-  const totalsRow = totals.rows[0];
-  const baselineRow = baseline.rows[0];
-  const buckets = Number(baselineRow?.buckets ?? 0);
-  const baselineMicrodollars =
-    baselineRow?.baseline === null || baselineRow?.baseline === undefined
-      ? null
-      : Math.round(Number(baselineRow.baseline));
-
+  const totals = (await readSpendTotals(tx, [scopeKey], new Date())).get(scopeKey);
   return {
-    spend24hMicrodollars: Number(totalsRow?.spend_24h ?? 0),
-    spend7dMicrodollars: Number(totalsRow?.spend_7d ?? 0),
-    baselineHourlyMicrodollars: buckets >= BASELINE_MIN_BUCKETS ? baselineMicrodollars : null,
+    spend24hMicrodollars: totals?.windowMicrodollars[24] ?? 0,
+    spend7dMicrodollars: totals?.windowMicrodollars[168] ?? 0,
+    baselineHourlyMicrodollars: totals?.baselineHourlyMicrodollars ?? null,
   };
 }
 
-/**
- * The channel choices a scope's stored rules carry, read inside the save
- * transaction before this save overwrites them. Empty for a scope with no
- * settings row, which is the same as no rule asking for push.
- */
 async function readStoredRuleChannels(
   tx: DrizzleTransaction,
   scopeKey: string

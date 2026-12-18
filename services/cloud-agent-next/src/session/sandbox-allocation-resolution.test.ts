@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { WorkerDb } from '@kilocode/db/client';
 import type * as CloudAgentProfileModule from '@kilocode/cloud-agent-profile';
+import {
+  getSandboxAllocationRequest,
+  sandboxSelectionCapabilitiesSchema,
+  type SandboxSelectionCapabilities,
+} from '@kilocode/worker-utils/sandbox-allocation';
 import type { Env } from '../types.js';
 import {
   assertEnvironmentSupportsSandbox,
@@ -69,6 +74,7 @@ function resolve(
     capability?: 'review' | 'remediation';
     environmentAllocation?: string;
     ctx?: { waitUntil(promise: Promise<unknown>): void };
+    capabilities?: SandboxSelectionCapabilities | Promise<SandboxSelectionCapabilities>;
   } = {}
 ) {
   return resolveSavedSandboxAllocation({
@@ -79,6 +85,7 @@ function resolve(
     ...(args.capability ? { capability: args.capability } : {}),
     ...(args.environmentAllocation ? { environmentAllocation: args.environmentAllocation } : {}),
     ...(args.ctx ? { ctx: args.ctx } : {}),
+    ...(args.capabilities ? { capabilities: args.capabilities } : {}),
   });
 }
 
@@ -255,6 +262,26 @@ describe('resolveSavedSandboxAllocation', () => {
       resolve({ env: { CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env })
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
     expect(getBillingPolicy).toHaveBeenCalledTimes(4);
+  });
+
+  it('reuses in-flight capabilities without repeating the billing lookup', async () => {
+    getSandboxAllocationCandidatesMock.mockResolvedValue({
+      contextAllocation: 'cloudflare-containers-standard-4',
+    });
+    const getBillingPolicy = vi.fn().mockRejectedValue(new Error('should not be called'));
+    const capabilities = sandboxSelectionCapabilitiesSchema.parse({
+      enabled: true,
+      defaultDestination: getSandboxAllocationRequest('cloudflare-containers-standard-3'),
+      options: [{ allocation: getSandboxAllocationRequest('cloudflare-containers-standard-4') }],
+    });
+
+    await expect(
+      resolve({
+        env: { CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env,
+        capabilities: Promise.resolve(capabilities),
+      })
+    ).resolves.toBe('cloudflare-containers-standard-4');
+    expect(getBillingPolicy).not.toHaveBeenCalled();
   });
 
   it('reads only the context setting for a Bitbucket repository', async () => {

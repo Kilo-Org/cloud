@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
+import type { WorkerDb } from '@kilocode/db/client';
 import {
   getSandboxAllocationRequest,
   sandboxSelectionCapabilitiesSchema,
@@ -48,24 +49,27 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
       scopedUserId === undefined
         ? input.kilocodeOrganizationId
         : ctx.utsAllocationOffersOrganizationId;
+    // One Postgres client per request, shared by the sequential membership
+    // check and the saved-candidate lookup. Created only when one is needed.
+    let db: WorkerDb | undefined;
+    const requestDb = () => (db ??= getPgDb(ctx.env));
     if (organizationId) {
-      await assertOrganizationMembership(getPgDb(ctx.env), userId, organizationId);
+      await assertOrganizationMembership(requestDb(), userId, organizationId);
     }
     const owner = { userId, orgId: organizationId };
     const capability = input.capability;
-    const capabilities = await getSandboxSelectionCapabilities(ctx.env, owner, {
+    const capabilitiesPromise = getSandboxSelectionCapabilities(ctx.env, owner, {
       ...(input.repositoryType ? { repositoryType: input.repositoryType } : {}),
       ...(capability ? { capability } : {}),
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
     });
     // A review choice never reads Cloud Agent saved settings: the picker only
     // needs the offers, and the review config owns the saved value.
-    if (!capabilities.enabled || !input.repositoryType || capability !== undefined)
-      return capabilities;
+    if (capability !== undefined || !input.repositoryType) return capabilitiesPromise;
 
     const { repositoryType, repositoryFullName } = input;
-    const saved = await resolveSavedSandboxAllocation({
-      db: getPgDb(ctx.env),
+    const savedPromise = resolveSavedSandboxAllocation({
+      db: requestDb(),
       env: ctx.env,
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
       owner,
@@ -73,7 +77,16 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
       ...(repositoryFullName && (repositoryType === 'github' || repositoryType === 'gitlab')
         ? { target: { platform: repositoryType, fullName: repositoryFullName } }
         : {}),
+      capabilities: capabilitiesPromise,
     });
+    // The speculative lookup runs concurrently with capabilities. Mark any
+    // rejection as handled so a failure that this request ignores (capabilities
+    // failed or selection is disabled) never becomes an unhandled rejection;
+    // awaiting the original promise still propagates it when selection is enabled.
+    void savedPromise.catch(() => {});
+    const capabilities = await capabilitiesPromise;
+    if (!capabilities.enabled) return capabilities;
+    const saved = await savedPromise;
     const effectiveDestination: SandboxSelectionCapabilities['effectiveDestination'] = saved
       ? getSandboxAllocationRequest(saved)
       : capabilities.defaultDestination;

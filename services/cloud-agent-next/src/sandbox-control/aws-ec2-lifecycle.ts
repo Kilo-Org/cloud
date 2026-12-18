@@ -899,16 +899,16 @@ export function createAwsEc2Lifecycle(deps: {
         return workspace.admitted ? stop(workspace) : destroy(workspace);
       });
     },
-    retainedDisk() {
-      return serialized(async () => {
-        const workspace = await read();
-        if (!workspace) return undefined;
-        return {
-          generation: workspace.generation,
-          allocationId: workspace.allocation.id,
-          retained: workspace.phase === 'retained',
-        };
-      });
+    async retainedDisk() {
+      // A single atomic key read, like read(), observe() and validateAdmission():
+      // it must not queue behind an in-flight AWS mutation.
+      const workspace = await read();
+      if (!workspace) return undefined;
+      return {
+        generation: workspace.generation,
+        allocationId: workspace.allocation.id,
+        retained: workspace.phase === 'retained',
+      };
     },
     destroy(disk: RetainedWorkspaceTeardown): Promise<RetainedWorkspaceDestroyResult | 'pending'> {
       return serialized(async () => {

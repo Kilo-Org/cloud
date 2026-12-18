@@ -122,15 +122,41 @@ export type WorktreeDeletionBeginInput = {
   retainedGeneration?: string | null;
 };
 
+function deletionJournalState(
+  previous: WorktreeRuntimeDeletionJournal | undefined,
+  requestSessionIds: readonly string[],
+  exclusive: boolean
+) {
+  const sessionIds = [...new Set([...(previous?.sessionIds ?? []), ...requestSessionIds])];
+  const scopedCleanupConfirmed =
+    previous?.resourcesCleaned === true && previous.sessionIds.length === sessionIds.length;
+  return {
+    sessionIds,
+    scopedCleanupConfirmed,
+    replay: scopedCleanupConfirmed && (!exclusive || previous?.destroyed === true),
+  };
+}
+
+/** True when a retried deletion only replays its already-confirmed cleanup. */
+export function worktreeDeletionIsReplay(
+  previous: WorktreeRuntimeDeletionJournal | undefined,
+  requestSessionIds: readonly string[],
+  exclusive: boolean
+): boolean {
+  return deletionJournalState(previous, requestSessionIds, exclusive).replay;
+}
+
 export async function beginWorktreeDeletion(
   input: WorktreeDeletionBeginInput
 ): Promise<WorktreeDeletionPlan> {
   const { request, exclusive, storage, allocation, hasConnection } = input;
   const previous = await loadWorktreeDeletionJournal(storage, request.worktreeId);
-  const sessionIds = [...new Set([...(previous?.sessionIds ?? []), ...request.sessionIds])];
-  const scopedCleanupConfirmed =
-    previous?.resourcesCleaned === true && previous.sessionIds.length === sessionIds.length;
-  if (scopedCleanupConfirmed && (!exclusive || previous.destroyed)) {
+  const { sessionIds, scopedCleanupConfirmed, replay } = deletionJournalState(
+    previous,
+    request.sessionIds,
+    exclusive
+  );
+  if (replay && previous) {
     return {
       action: 'replay',
       journal: previous,

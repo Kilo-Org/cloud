@@ -21,12 +21,23 @@ import * as sandboxAuth from '../v1/auth.js';
 import { V1Failure } from '../v1/errors.js';
 import {
   PREVIEW_ENTER_PATH,
+  PREVIEW_PROXY_LOOKUP_MAX_ENTRIES,
+  PREVIEW_PROXY_LOOKUP_TTL_MS,
   PREVIEW_TICKET_USED_TEXT,
   handlePreviewOpen,
   handlePreviewRequest,
+  invalidatePreviewProxyLookup,
   type PreviewRouteDeps,
   type PreviewSessionStub,
 } from './route.js';
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>(r => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
 
 const SECRET = 'test-secret';
 const SESSION_ID = 'workspace_11111111-1111-4111-8111-111111111111';
@@ -1464,5 +1475,441 @@ describe('preview target from a Sandbox DO on the previous release', () => {
     const response = await handlePreviewRequest(proxyRequest(sessionToken(FENCE)), env, deps);
     expect(response.status).toBe(200);
     expect(coordinatesOf(fetchUpstream)).toEqual(FENCE);
+  });
+});
+
+describe('preview proxy lookup parallelization and coalescing', () => {
+  it('starts session access validation and target resolution concurrently', async () => {
+    const { deps } = fixture();
+    let accessStarted!: () => void;
+    let targetStarted!: () => void;
+    const accessReady = new Promise<void>(resolve => {
+      accessStarted = resolve;
+    });
+    const targetReady = new Promise<void>(resolve => {
+      targetStarted = resolve;
+    });
+    deps.validateAccess = vi.fn(async () => {
+      accessStarted();
+      await targetReady;
+    });
+    const resolvePreviewTarget = vi.fn(async () => {
+      targetStarted();
+      await accessReady;
+      return CONTAINERS_TARGET;
+    });
+    deps.getSessionStub = vi.fn(() => ({ resolvePreviewTarget }));
+    const response = await Promise.race([
+      handlePreviewRequest(proxyRequest(sessionToken()), env, deps),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('access and target resolution were serialized')), 500)
+      ),
+    ]);
+    expect(response.status).toBe(200);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces concurrent access and target lookups for the same deps', async () => {
+    const { deps, validateAccess, resolvePreviewTarget } = fixture();
+    const gate = deferred<void>();
+    validateAccess.mockImplementation(async () => {
+      await gate.promise;
+    });
+    const first = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    const second = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    await Promise.resolve();
+    gate.resolve();
+    const responses = await Promise.all([first, second]);
+    expect(responses.map(response => response.status)).toEqual([200, 200]);
+    expect(validateAccess).toHaveBeenCalledTimes(1);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses a successful lookup across sequential requests within the TTL', async () => {
+    const { deps, validateAccess, resolvePreviewTarget } = fixture();
+    for (let i = 0; i < 3; i += 1) {
+      const response = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+      expect(response.status).toBe(200);
+    }
+    expect(validateAccess).toHaveBeenCalledTimes(1);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('bypasses the TTL cache for WebSocket upgrades', async () => {
+    const { deps, resolvePreviewTarget } = fixture();
+    const http = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    expect(http.status).toBe(200);
+    const ws = await handlePreviewRequest(
+      new Request(`${ORIGIN}/ws`, {
+        headers: {
+          Cookie: `${PREVIEW_COOKIE_NAME}=${sessionToken()}`,
+          Origin: ORIGIN,
+          Upgrade: 'websocket',
+        },
+      }),
+      env,
+      deps
+    );
+    expect(ws.status).toBe(200);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-resolves live on a cached allocation-fence mismatch and still fails closed on stale cookies', async () => {
+    const { deps, resolvePreviewTarget } = fixture();
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    const replacement: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: { ...FENCE, allocationRef: 'allocation-ref-2' },
+    };
+    resolvePreviewTarget.mockResolvedValue(replacement);
+    const refreshed = await handlePreviewRequest(
+      proxyRequest(sessionToken({ allocationRef: 'allocation-ref-2' })),
+      env,
+      deps
+    );
+    expect(refreshed.status).toBe(200);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
+
+    const stale = await handlePreviewRequest(
+      proxyRequest(sessionToken({ allocationRef: 'stale-allocation' })),
+      env,
+      deps
+    );
+    expect(stale.status).toBe(401);
+    await expect(stale.text()).resolves.toBe(PREVIEW_SESSION_MISSING_TEXT);
+  });
+
+  it('drops cached lookups when invalidated explicitly or after an upstream 503', async () => {
+    const { deps, resolvePreviewTarget, fetchUpstream } = fixture();
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    invalidatePreviewProxyLookup(SESSION_ID, deps);
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
+
+    fetchUpstream.mockResolvedValueOnce(new Response('unavailable', { status: 503 }));
+    const unavailable = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    expect(unavailable.status).toBe(503);
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(3);
+  });
+
+  it('coalesces concurrent credential revalidations but never TTL-caches them', async () => {
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: 'allocation-1',
+    };
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+    try {
+      const { deps } = fixture({ workspaceTarget: target });
+      const token = workspaceToken({ allocationGeneration: 'allocation-1', credential });
+      const gate = deferred<void>();
+      proof.mockImplementationOnce(async () => {
+        await gate.promise;
+        return true;
+      });
+      const first = handlePreviewRequest(workspaceProxyRequest(token), env, deps);
+      const second = handlePreviewRequest(workspaceProxyRequest(token), env, deps);
+      await Promise.resolve();
+      gate.resolve();
+      const responses = await Promise.all([first, second]);
+      expect(responses.map(response => response.status)).toEqual([200, 200]);
+      expect(proof).toHaveBeenCalledTimes(1);
+
+      const sequential = await handlePreviewRequest(workspaceProxyRequest(token), env, deps);
+      expect(sequential.status).toBe(200);
+      expect(proof).toHaveBeenCalledTimes(2);
+    } finally {
+      proof.mockRestore();
+    }
+  });
+
+  it('coalesces concurrent UTS session verifications without caching them', async () => {
+    const { deps } = fixture();
+    const gate = deferred<void>();
+    const verify = vi
+      .spyOn(utsLocalCredentials, 'requestUtsLocalCredential')
+      .mockImplementation(async () => {
+        await gate.promise;
+        return {
+          status: 'ok',
+          body: {
+            provider: FENCE.provider,
+            logicalSandboxId: FENCE.logicalSandboxId,
+            allocationRef: FENCE.allocationRef,
+            userId: 'user-1',
+            targetId: SESSION_ID,
+            host: HOST,
+            port: PORT,
+            expiresAt: Math.floor(Date.now() / 1000) + 60,
+          },
+        };
+      });
+    const selected = { ...env, ENVIRONMENT: 'production' };
+    const request = () =>
+      new Request(`https://${HOST}/page`, {
+        headers: { Cookie: `${PREVIEW_HOST_COOKIE_NAME}=kilo_pvs_${'a'.repeat(43)}` },
+      });
+    try {
+      const first = handlePreviewRequest(request(), selected, deps);
+      const second = handlePreviewRequest(request(), selected, deps);
+      await Promise.resolve();
+      gate.resolve();
+      const responses = await Promise.all([first, second]);
+      expect(responses.map(response => response.status)).toEqual([200, 200]);
+      expect(verify).toHaveBeenCalledTimes(1);
+
+      const sequential = await handlePreviewRequest(request(), selected, deps);
+      expect(sequential.status).toBe(200);
+      expect(verify).toHaveBeenCalledTimes(2);
+    } finally {
+      verify.mockRestore();
+    }
+  });
+
+  it('does not join a stale in-flight lookup after invalidation', async () => {
+    const { deps, validateAccess } = fixture();
+    const gate = deferred<void>();
+    const started = deferred<void>();
+    validateAccess.mockImplementationOnce(async () => {
+      started.resolve();
+      await gate.promise;
+    });
+    const first = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    await started.promise;
+    invalidatePreviewProxyLookup(SESSION_ID, deps);
+    const second = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    gate.resolve();
+    const responses = await Promise.all([first, second]);
+    expect(responses.map(response => response.status)).toEqual([200, 200]);
+    expect(validateAccess).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not invalidate cached lookups for unauthenticated entry requests', async () => {
+    const { deps, validateAccess } = fixture();
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    const rejected = await handlePreviewRequest(
+      new Request(`${ORIGIN}${PREVIEW_ENTER_PATH}`, { method: 'HEAD' }),
+      env,
+      deps
+    );
+    expect(rejected.status).toBe(405);
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs access and target checks together and prefers access errors', async () => {
+    const { deps, fetchUpstream } = fixture();
+    let accessStarted!: () => void;
+    let targetStarted!: () => void;
+    const accessReady = new Promise<void>(resolve => {
+      accessStarted = resolve;
+    });
+    const targetReady = new Promise<void>(resolve => {
+      targetStarted = resolve;
+    });
+    deps.validateAccess = vi.fn(async () => {
+      accessStarted();
+      await targetReady;
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'denied' });
+    });
+    const resolvePreviewTarget = vi.fn(async () => {
+      targetStarted();
+      await accessReady;
+      throw new Error('target down');
+    });
+    deps.getSessionStub = vi.fn(() => ({ resolvePreviewTarget }));
+    const response = await Promise.race([
+      handlePreviewRequest(proxyRequest(sessionToken()), env, deps),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('access and target resolution were serialized')), 500)
+      ),
+    ]);
+    expect(response.status).toBe(403);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
+  it('awaits in-flight lookups on credential failure and never caches them', async () => {
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(false);
+    const { deps, validateAccess, resolvePreviewTarget } = fixture();
+    const token = sessionToken({ credential });
+    const started = deferred<void>();
+    const gate = deferred<void>();
+    resolvePreviewTarget.mockImplementationOnce(async () => {
+      started.resolve();
+      await gate.promise;
+      return CONTAINERS_TARGET;
+    });
+    try {
+      proof.mockRejectedValueOnce(new Error('auth down'));
+      const first = handlePreviewRequest(proxyRequest(token), env, deps);
+      await started.promise;
+      let settled = false;
+      void first.then(() => {
+        settled = true;
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(settled).toBe(false);
+      gate.resolve();
+      expect((await first).status).toBe(503);
+
+      proof.mockResolvedValue(true);
+      const second = await handlePreviewRequest(proxyRequest(token), env, deps);
+      expect(second.status).toBe(200);
+      expect(validateAccess).toHaveBeenCalledTimes(2);
+      expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
+    } finally {
+      proof.mockRestore();
+    }
+  });
+
+  it('revalidates credentials concurrently and prefers credential denial over access errors', async () => {
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential');
+    const { deps, fetchUpstream } = fixture();
+    let accessStarted!: () => void;
+    let credentialStarted!: () => void;
+    const accessReady = new Promise<void>(resolve => {
+      accessStarted = resolve;
+    });
+    const credentialReady = new Promise<void>(resolve => {
+      credentialStarted = resolve;
+    });
+    proof.mockImplementation(async () => {
+      credentialStarted();
+      await accessReady;
+      return false;
+    });
+    deps.validateAccess = vi.fn(async () => {
+      accessStarted();
+      await credentialReady;
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'denied' });
+    });
+    try {
+      const response = await Promise.race([
+        handlePreviewRequest(proxyRequest(sessionToken({ credential })), env, deps),
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error('credential revalidation and lookup were serialized')),
+            500
+          )
+        ),
+      ]);
+      expect(response.status).toBe(401);
+      expect(fetchUpstream).not.toHaveBeenCalled();
+    } finally {
+      proof.mockRestore();
+    }
+  });
+
+  it('bounds per-target invalidation epochs and keeps invalidation effective after overflow', async () => {
+    const { deps, validateAccess } = fixture();
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 1; i += 1) {
+      invalidatePreviewProxyLookup(`overflow_target_${i}`);
+    }
+    // Overflowing the epoch map resets it under a new global epoch, so the
+    // previously cached lookup must not be reused.
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(2);
+    invalidatePreviewProxyLookup(SESSION_ID);
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(3);
+  });
+
+  it('invalidates only the requested target when deps are omitted', async () => {
+    const { deps, validateAccess, resolvePreviewTarget } = fixture();
+    const hex2 = '33333333333343338333333333333333';
+    const session2 = 'workspace_33333333-3333-4333-8333-333333333333';
+    const token2 = sessionToken({ cloudAgentSessionId: session2 });
+    const request2 = () =>
+      new Request(`http://p${PORT}-${hex2}.${SUFFIX}/page`, {
+        headers: { Cookie: `${PREVIEW_COOKIE_NAME}=${token2}` },
+      });
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect((await handlePreviewRequest(request2(), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(2);
+
+    invalidatePreviewProxyLookup(SESSION_ID);
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect((await handlePreviewRequest(request2(), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(3);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(3);
+  });
+
+  it('expires cached lookups after the lookup TTL', async () => {
+    const start = Date.now();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const { deps, validateAccess } = fixture();
+      expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(
+        200
+      );
+      now.mockReturnValue(start + PREVIEW_PROXY_LOOKUP_TTL_MS - 1);
+      expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(
+        200
+      );
+      expect(validateAccess).toHaveBeenCalledTimes(1);
+      now.mockReturnValue(start + PREVIEW_PROXY_LOOKUP_TTL_MS);
+      expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(
+        200
+      );
+      expect(validateAccess).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('bounds the lookup cache with LRU eviction', async () => {
+    const { deps, validateAccess, resolvePreviewTarget } = fixture();
+    const request = (index: number) => {
+      const hex = `${index.toString(16).padStart(8, '0')}000040008000${index
+        .toString(16)
+        .padStart(12, '0')}`;
+      const sessionId = `workspace_${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(
+        12,
+        16
+      )}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+      const token = sessionToken({ cloudAgentSessionId: sessionId });
+      return new Request(`http://p${PORT}-${hex}.${SUFFIX}/page`, {
+        headers: { Cookie: `${PREVIEW_COOKIE_NAME}=${token}` },
+      });
+    };
+    for (let i = 1; i <= PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 1; i += 1) {
+      expect((await handlePreviewRequest(request(i), env, deps)).status).toBe(200);
+    }
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 1);
+
+    expect((await handlePreviewRequest(request(1), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 2);
+
+    expect(
+      (await handlePreviewRequest(request(PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 1), env, deps)).status
+    ).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 2);
+  });
+
+  it('invalidates cached lookups after a successful entry', async () => {
+    const { deps, validateAccess, resolvePreviewTarget } = fixture();
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect((await handlePreviewRequest(entryRequest(entryTicket()), env, deps)).status).toBe(303);
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(3);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(3);
   });
 });

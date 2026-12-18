@@ -215,6 +215,28 @@ describe('remote MCP server connection', () => {
     expect(new Date(result.lastConnectedAt!).getTime()).toBeGreaterThanOrEqual(before);
   });
 
+  it('truncates oversized cached tool descriptions on connect', async () => {
+    mocks.connect.mockResolvedValueOnce();
+    mocks.listTools.mockResolvedValueOnce({
+      tools: [
+        {
+          description: 'x'.repeat(2049),
+          inputSchema: { type: 'object' },
+          name: 'verbose_tool',
+        },
+      ],
+    });
+    mocks.close.mockResolvedValueOnce();
+
+    const result = await connectRemoteMcpServer({
+      fetch: noopFetch,
+      server: baseServer(),
+    });
+
+    expect(result.cachedTools).toHaveLength(1);
+    expect(result.cachedTools[0]?.description).toHaveLength(2048);
+  });
+
   it('maps StreamableHTTPError code 401 to needs_auth with a credentials message', async () => {
     const { StreamableHTTPError } =
       await import('@modelcontextprotocol/sdk/client/streamableHttp.js');

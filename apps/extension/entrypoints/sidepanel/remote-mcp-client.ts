@@ -18,10 +18,12 @@ import type {
   RemoteMcpStore,
 } from '../../src/shared/remote-mcp';
 import {
-  normalizeRemoteMcpStore,
+  boundCachedTools,
   REMOTE_MCP_STORAGE_KEY,
+  updateRemoteMcpServerStatus,
   updateRemoteMcpStore,
   upsertRemoteMcpServer,
+  withoutRemoteMcpServerIf,
 } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '../../src/shared/remote-mcp-tools';
@@ -168,17 +170,10 @@ interface SessionKey {
   readonly accountGeneration: number;
   readonly auth: string;
   readonly fetch: FetchLike;
+  readonly server: RemoteMcpServer;
   readonly serverId: string;
   readonly storageArea: RemoteMcpStorageArea | undefined;
   readonly url: string;
-}
-
-interface IdleSession {
-  readonly client: Client;
-  readonly key: SessionKey;
-  lastUsedAt: number;
-  lastUsedSeq: number;
-  timer: ReturnType<typeof setTimeout> | undefined;
 }
 
 interface InvalidationToken {
@@ -186,13 +181,47 @@ interface InvalidationToken {
   readonly server: number;
 }
 
-const idleSessions = new Map<string, IdleSession>();
+interface SessionEntry {
+  readonly key: SessionKey;
+  readonly keyId: string;
+  readonly token: InvalidationToken;
+  client: Client | undefined;
+  connectAbort: AbortController | undefined;
+  connectPromise: Promise<void> | undefined;
+  inFlight: number;
+  lastUsedAt: number;
+  lastUsedSeq: number;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  discarded: boolean;
+  closed: boolean;
+}
+
+interface AcquiredSession {
+  readonly client: Client;
+  readonly entry: SessionEntry;
+  readonly reused: boolean;
+}
+
+const sessions = new Map<string, SessionEntry>();
 const serverEpochs = new Map<string, number>();
+const objectIds = new WeakMap<object, number>();
+let nextObjectId = 0;
 let poolEpoch = 0;
 let poolAccountGeneration = accountScopeGeneration();
 let useCounter = 0;
 
-const clearIdleTimer = (entry: IdleSession): void => {
+// oxlint-disable-next-line anti-slop/no-object-parameters -- WeakMap keys are opaque object references; this gives each fetch/storage instance a stable id.
+const objectId = (value: object): number => {
+  const existing = objectIds.get(value);
+  if (existing !== undefined) {
+    return existing;
+  }
+  nextObjectId += 1;
+  objectIds.set(value, nextObjectId);
+  return nextObjectId;
+};
+
+const clearEntryTimer = (entry: SessionEntry): void => {
   if (entry.timer !== undefined) {
     clearTimeout(entry.timer);
     entry.timer = undefined;
@@ -212,20 +241,29 @@ const closeClientSafely = async (client: Client): Promise<void> => {
   }
 };
 
-const removeIdleSession = (serverId: string, close: boolean): void => {
-  const entry = idleSessions.get(serverId);
-  if (entry === undefined) {
-    return;
+const removeSessionEntry = (entry: SessionEntry, close: boolean): void => {
+  entry.closed = true;
+  clearEntryTimer(entry);
+  const { connectAbort } = entry;
+  entry.connectAbort = undefined;
+  connectAbort?.abort();
+  if (sessions.get(entry.keyId) === entry) {
+    sessions.delete(entry.keyId);
   }
-  idleSessions.delete(serverId);
-  clearIdleTimer(entry);
-  if (close) {
-    void closeClientSafely(entry.client);
+  const { client } = entry;
+  entry.client = undefined;
+  if (client !== undefined) {
+    delete client.onclose;
+    if (close) {
+      void closeClientSafely(client);
+    }
   }
 };
 
 const bumpPoolEpoch = (): void => {
   poolEpoch += 1;
+  // Old tokens carry the previous global epoch, so per-server epochs can be discarded.
+  serverEpochs.clear();
 };
 
 const syncAccountScope = (): void => {
@@ -235,15 +273,19 @@ const syncAccountScope = (): void => {
   }
   poolAccountGeneration = generation;
   bumpPoolEpoch();
-  for (const serverId of idleSessions.keys()) {
-    removeIdleSession(serverId, true);
+  for (const entry of sessions.values()) {
+    removeSessionEntry(entry, true);
   }
 };
 
 const purgeExpiredIdleSessions = (now: number): void => {
-  for (const [serverId, entry] of idleSessions) {
-    if (now - entry.lastUsedAt >= SESSION_IDLE_TTL_MS) {
-      removeIdleSession(serverId, true);
+  for (const entry of sessions.values()) {
+    if (
+      entry.inFlight === 0 &&
+      entry.client !== undefined &&
+      now - entry.lastUsedAt >= SESSION_IDLE_TTL_MS
+    ) {
+      removeSessionEntry(entry, true);
     }
   }
 };
@@ -252,28 +294,32 @@ export const invalidateRemoteMcpSession = (serverId: string): void => {
   syncAccountScope();
   serverEpochs.set(serverId, (serverEpochs.get(serverId) ?? 0) + 1);
   invalidateRemoteMcpOAuthStateCache(serverId);
-  removeIdleSession(serverId, true);
+  for (const entry of sessions.values()) {
+    if (entry.key.serverId === serverId) {
+      removeSessionEntry(entry, true);
+    }
+  }
 };
 
 export const clearRemoteMcpSessionPool = (): void => {
   bumpPoolEpoch();
   poolAccountGeneration = accountScopeGeneration();
   invalidateRemoteMcpOAuthStateCache();
-  for (const serverId of idleSessions.keys()) {
-    removeIdleSession(serverId, true);
+  for (const entry of sessions.values()) {
+    removeSessionEntry(entry, true);
   }
 };
 
 const authFingerprint = (auth: RemoteMcpAuth): string => {
   switch (auth.type) {
     case 'bearer': {
-      return `bearer:${auth.token ?? ''}`;
+      return JSON.stringify(['bearer', auth.token ?? null]);
     }
     case 'header': {
-      return `header:${auth.headerName}:${auth.headerValue ?? ''}`;
+      return JSON.stringify(['header', auth.headerName, auth.headerValue ?? null]);
     }
     case 'oauth': {
-      return `oauth:${JSON.stringify(auth.oauth ?? null)}`;
+      return JSON.stringify(['oauth', auth.oauth ?? null]);
     }
     case 'none': {
       return 'none';
@@ -289,18 +335,29 @@ const makeSessionKey = (
   accountGeneration: accountScopeGeneration(),
   auth: authFingerprint(server.auth),
   fetch: fetchFn,
+  server,
   serverId: server.id,
   storageArea,
   url: server.url,
 });
 
-const matchesSessionKey = (entry: IdleSession, key: SessionKey): boolean =>
-  entry.key.accountGeneration === key.accountGeneration &&
-  entry.key.auth === key.auth &&
-  entry.key.fetch === key.fetch &&
-  entry.key.serverId === key.serverId &&
-  entry.key.storageArea === key.storageArea &&
-  entry.key.url === key.url;
+const makeSessionKeyId = (key: SessionKey): string =>
+  JSON.stringify([
+    key.accountGeneration,
+    key.serverId,
+    key.url,
+    key.auth,
+    objectId(key.fetch),
+    key.storageArea === undefined ? 0 : objectId(key.storageArea),
+  ]);
+
+const matchesSessionKey = (entryKey: SessionKey, key: SessionKey): boolean =>
+  entryKey.accountGeneration === key.accountGeneration &&
+  entryKey.auth === key.auth &&
+  entryKey.fetch === key.fetch &&
+  entryKey.serverId === key.serverId &&
+  entryKey.storageArea === key.storageArea &&
+  entryKey.url === key.url;
 
 const invalidationToken = (serverId: string): InvalidationToken => ({
   global: poolEpoch,
@@ -312,73 +369,254 @@ const isTokenCurrent = (serverId: string, key: SessionKey, token: InvalidationTo
   token.server === (serverEpochs.get(serverId) ?? 0) &&
   key.accountGeneration === accountScopeGeneration();
 
-const checkoutIdleSession = (key: SessionKey): Client | undefined => {
-  syncAccountScope();
-  purgeExpiredIdleSessions(Date.now());
-  const entry = idleSessions.get(key.serverId);
-  if (entry === undefined) {
-    return undefined;
-  }
-  if (!matchesSessionKey(entry, key)) {
-    removeIdleSession(key.serverId, true);
-    return undefined;
-  }
-  idleSessions.delete(key.serverId);
-  clearIdleTimer(entry);
-  delete entry.client.onclose;
-  return entry.client;
-};
-
 const unrefTimer = (timer: ReturnType<typeof setTimeout>): void => {
   // Browser timers are numeric with no unref hook; Node timers expose one.
   timer.unref?.();
 };
 
-const scheduleIdleExpiry = (serverId: string, entry: IdleSession): void => {
+const scheduleIdleExpiry = (entry: SessionEntry): void => {
+  clearEntryTimer(entry);
   entry.timer = setTimeout(() => {
-    if (idleSessions.get(serverId) === entry) {
-      removeIdleSession(serverId, true);
+    if (sessions.get(entry.keyId) === entry && entry.inFlight === 0) {
+      removeSessionEntry(entry, true);
     }
   }, SESSION_IDLE_TTL_MS);
   unrefTimer(entry.timer);
 };
 
-const releaseIdleSession = (client: Client, key: SessionKey, token: InvalidationToken): void => {
-  syncAccountScope();
-  if (!isTokenCurrent(key.serverId, key, token)) {
-    void closeClientSafely(client);
+const evictIdleSessions = (): void => {
+  const idle: SessionEntry[] = [];
+  for (const entry of sessions.values()) {
+    if (!entry.closed && entry.inFlight === 0 && entry.client !== undefined) {
+      idle.push(entry);
+    }
+  }
+  if (idle.length <= MAX_IDLE_SESSIONS) {
     return;
   }
-  removeIdleSession(key.serverId, true);
-  while (idleSessions.size >= MAX_IDLE_SESSIONS) {
-    let oldestId: string | undefined = undefined;
-    let oldestSeq = Number.POSITIVE_INFINITY;
-    for (const [serverId, entry] of idleSessions) {
-      if (entry.lastUsedSeq < oldestSeq) {
-        oldestId = serverId;
-        oldestSeq = entry.lastUsedSeq;
-      }
-    }
-    if (oldestId === undefined) {
-      break;
-    }
-    removeIdleSession(oldestId, true);
+  const oldest = idle.toSorted((left, right) => left.lastUsedSeq - right.lastUsedSeq);
+  for (const entry of oldest.slice(0, idle.length - MAX_IDLE_SESSIONS)) {
+    removeSessionEntry(entry, true);
   }
-  const entry: IdleSession = {
-    client,
-    key,
-    lastUsedAt: Date.now(),
-    lastUsedSeq: (useCounter += 1),
-    timer: undefined,
-  };
-  idleSessions.set(key.serverId, entry);
+};
+
+const markEntryIdle = (entry: SessionEntry): void => {
+  const { client } = entry;
+  if (client === undefined) {
+    return;
+  }
+  entry.lastUsedAt = Date.now();
+  entry.lastUsedSeq = useCounter += 1;
   // eslint-disable-next-line unicorn/prefer-add-event-listener -- the MCP Client exposes onclose as a callback property, not an EventTarget.
   client.onclose = () => {
-    if (idleSessions.get(key.serverId) === entry) {
-      removeIdleSession(key.serverId, true);
+    if (sessions.get(entry.keyId) === entry) {
+      removeSessionEntry(entry, true);
     }
   };
-  scheduleIdleExpiry(key.serverId, entry);
+  scheduleIdleExpiry(entry);
+  evictIdleSessions();
+};
+
+const releaseSession = (entry: SessionEntry, reusable: boolean): void => {
+  syncAccountScope();
+  if (entry.closed) {
+    return;
+  }
+  entry.inFlight = Math.max(0, entry.inFlight - 1);
+  if (entry.inFlight > 0) {
+    return;
+  }
+  if (!reusable || entry.discarded || !isTokenCurrent(entry.key.serverId, entry.key, entry.token)) {
+    removeSessionEntry(entry, true);
+    return;
+  }
+  markEntryIdle(entry);
+};
+
+const discardSession = (entry: SessionEntry): void => {
+  if (entry.closed) {
+    return;
+  }
+  entry.discarded = true;
+  entry.inFlight = Math.max(0, entry.inFlight - 1);
+  if (sessions.get(entry.keyId) === entry) {
+    sessions.delete(entry.keyId);
+  }
+  clearEntryTimer(entry);
+  if (entry.inFlight === 0) {
+    removeSessionEntry(entry, true);
+  }
+};
+
+// oxlint-disable-next-line anti-slop/no-unknown-returns -- AbortSignal.reason is an arbitrary abort value forwarded to Promise.reject.
+const abortReason = (signal: AbortSignal): unknown =>
+  signal.reason === undefined ? new Error('The operation was aborted') : signal.reason;
+
+const awaitWithAbort = <Value>(
+  promise: Promise<Value>,
+  signal: AbortSignal | undefined
+): Promise<Value> => {
+  if (signal === undefined) {
+    return promise;
+  }
+  // eslint-disable-next-line promise/avoid-new -- bridge an abort signal onto an existing promise without leaking listeners
+  return new Promise<Value>((resolve, reject) => {
+    const onAbort = (): void => {
+      // eslint-disable-next-line typescript/prefer-promise-reject-errors -- forward the AbortSignal's exact abort reason
+      reject(abortReason(signal));
+    };
+    if (signal.aborted) {
+      // oxlint-disable-next-line promise/prefer-await-to-then -- swallow the abandoned promise's rejection on abort
+      void promise.catch(() => {});
+      // eslint-disable-next-line typescript/prefer-promise-reject-errors -- forward the AbortSignal's exact abort reason
+      reject(abortReason(signal));
+    } else {
+      signal.addEventListener('abort', onAbort, { once: true });
+      // oxlint-disable-next-line promise/prefer-await-to-then -- settle the outer promise from the shared inner promise
+      void promise.then(
+        // oxlint-disable-next-line promise/always-return -- the outer promise settles through resolve/reject, not this callback's return value
+        value => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        // oxlint-disable-next-line promise/prefer-await-to-callbacks -- the rejection handler settles the outer promise from the shared inner promise
+        (error: unknown) => {
+          signal.removeEventListener('abort', onAbort);
+          // eslint-disable-next-line typescript/prefer-promise-reject-errors -- propagate the shared connect failure unchanged
+          reject(error);
+        }
+      );
+    }
+  });
+};
+
+const detachWaiter = (entry: SessionEntry): void => {
+  if (entry.closed) {
+    return;
+  }
+  entry.inFlight = Math.max(0, entry.inFlight - 1);
+  if (entry.inFlight > 0) {
+    return;
+  }
+  if (entry.connectPromise !== undefined) {
+    entry.connectAbort?.abort();
+    removeSessionEntry(entry, true);
+    return;
+  }
+  if (
+    !entry.discarded &&
+    entry.client !== undefined &&
+    isTokenCurrent(entry.key.serverId, entry.key, entry.token)
+  ) {
+    markEntryIdle(entry);
+    return;
+  }
+  removeSessionEntry(entry, true);
+};
+
+const startEntryConnect = (entry: SessionEntry): void => {
+  const { key } = entry;
+  const client = makeClient();
+  const connectAbort = new AbortController();
+  entry.connectAbort = connectAbort;
+  const connectSignal = AbortSignal.any([
+    connectAbort.signal,
+    AbortSignal.timeout(CONNECT_TIMEOUT_MS),
+  ]);
+  let clientClosed = false;
+  const closeOwnedClient = async (): Promise<void> => {
+    if (clientClosed) {
+      return;
+    }
+    clientClosed = true;
+    await closeClientSafely(client);
+  };
+  const connectPromise = (async () => {
+    try {
+      await connectToolClient({
+        client,
+        combined: connectSignal,
+        fetchFn: key.fetch,
+        server: key.server,
+        storageArea: key.storageArea,
+      });
+      if (
+        entry.closed ||
+        sessions.get(entry.keyId) !== entry ||
+        !isTokenCurrent(key.serverId, key, entry.token)
+      ) {
+        throw new Error('Remote MCP session was invalidated while connecting.');
+      }
+      entry.client = client;
+    } catch (error) {
+      if (sessions.get(entry.keyId) === entry) {
+        removeSessionEntry(entry, false);
+      }
+      await closeOwnedClient();
+      throw error;
+    } finally {
+      entry.connectPromise = undefined;
+      entry.connectAbort = undefined;
+    }
+  })();
+  entry.connectPromise = connectPromise;
+};
+
+const acquireSession = async (
+  key: SessionKey,
+  signal: AbortSignal | undefined
+): Promise<AcquiredSession> => {
+  syncAccountScope();
+  purgeExpiredIdleSessions(Date.now());
+  const keyId = makeSessionKeyId(key);
+  let entry = sessions.get(keyId);
+  if (entry !== undefined && (entry.closed || !matchesSessionKey(entry.key, key))) {
+    removeSessionEntry(entry, true);
+    entry = undefined;
+  }
+  if (entry === undefined) {
+    entry = {
+      client: undefined,
+      closed: false,
+      connectAbort: undefined,
+      connectPromise: undefined,
+      discarded: false,
+      inFlight: 0,
+      key,
+      keyId,
+      lastUsedAt: Date.now(),
+      lastUsedSeq: 0,
+      timer: undefined,
+      token: invalidationToken(key.serverId),
+    };
+    sessions.set(keyId, entry);
+  }
+  const reused = entry.client !== undefined;
+  entry.inFlight += 1;
+  clearEntryTimer(entry);
+  if (entry.client !== undefined) {
+    delete entry.client.onclose;
+    return { client: entry.client, entry, reused };
+  }
+  if (entry.connectPromise === undefined) {
+    startEntryConnect(entry);
+  }
+  const { connectPromise } = entry;
+  if (connectPromise === undefined) {
+    detachWaiter(entry);
+    throw new Error('Remote MCP session failed to start connecting.');
+  }
+  try {
+    await awaitWithAbort(connectPromise, signal);
+  } catch (error) {
+    detachWaiter(entry);
+    throw error;
+  }
+  if (entry.closed || entry.client === undefined) {
+    detachWaiter(entry);
+    throw new Error('Remote MCP session was invalidated while connecting.');
+  }
+  return { client: entry.client, entry, reused };
 };
 
 /*
@@ -459,7 +697,7 @@ export const connectRemoteMcpServer = async ({
 
     return {
       ...server,
-      cachedTools,
+      cachedTools: boundCachedTools(cachedTools),
       lastConnectedAt: new Date().toISOString(),
       lastError: undefined,
       status: 'connected',
@@ -567,24 +805,15 @@ const createRefreshStorageArea = ({
   readonly storageArea: RemoteMcpStorageArea;
 }): RemoteMcpStorageArea => {
   const serverKey = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
-  const hideReconfiguredServer = (raw: unknown) => {
-    if (raw === undefined || raw === null) {
-      return raw;
-    }
-    const store = normalizeRemoteMcpStore(raw);
-    const current = store.servers.find(entry => entry.id === server.id);
-    if (
-      current === undefined ||
-      (current.url === server.url && hasSameNonOAuthCredentials(current.auth, server.auth))
-    ) {
-      return raw;
-    }
-    return {
-      servers: store.servers
-        .filter(entry => entry.id !== server.id)
-        .map(({ cachedTools: _cachedTools, ...record }) => record),
-    };
-  };
+  const hideReconfiguredServer = (raw: unknown) =>
+    raw === undefined || raw === null
+      ? raw
+      : withoutRemoteMcpServerIf(
+          raw,
+          server.id,
+          current =>
+            current.url !== server.url || !hasSameNonOAuthCredentials(current.auth, server.auth)
+        );
   return {
     getItem: async key => {
       if (accountScopeGeneration() !== generation) {
@@ -727,20 +956,9 @@ const persistNeedsAuth = async (
     return;
   }
 
-  await updateRemoteMcpStore(storageArea, store => {
-    const freshServer = store.servers.find(found => found.id === serverId);
-    if (freshServer === undefined) {
-      return { result: undefined, store };
-    }
-
-    return {
-      result: undefined,
-      store: upsertRemoteMcpServer(store, {
-        ...freshServer,
-        lastError: message,
-        status: 'needs_auth',
-      }),
-    };
+  await updateRemoteMcpServerStatus(storageArea, serverId, {
+    lastError: message,
+    status: 'needs_auth',
   });
 };
 
@@ -794,36 +1012,29 @@ export const callRemoteMcpTool = async ({
   const combined = combineSignal(signal, CONNECT_TIMEOUT_MS);
   syncAccountScope();
   const key = makeSessionKey(server, fetchFn, storageArea);
-  const token = invalidationToken(server.id);
-  let client = checkoutIdleSession(key);
-  let reused = client !== undefined;
+  let entry: SessionEntry | undefined = undefined;
+
+  // oxlint-disable-next-line anti-slop/no-unknown-returns -- CallToolResultSchema parses the SDK's compatibility-shaped result right below.
+  const invoke = (client: Client): Promise<unknown> =>
+    client.callTool({ arguments: args, name: route.remoteToolName }, CallToolResultSchema, {
+      signal: combined,
+    });
 
   try {
-    if (client === undefined) {
-      client = makeClient();
-      await connectToolClient({ client, combined, fetchFn, server, storageArea });
-    }
-
+    let acquired = await acquireSession(key, combined);
+    ({ entry } = acquired);
     let result: unknown = undefined;
     try {
-      result = await client.callTool(
-        { arguments: args, name: route.remoteToolName },
-        CallToolResultSchema,
-        { signal: combined }
-      );
+      result = await invoke(acquired.client);
     } catch (error) {
-      if (!reused || !shouldReconnectOnStaleSession(error, combined)) {
+      if (!acquired.reused || !shouldReconnectOnStaleSession(error, combined)) {
         throw error;
       }
-      await closeClientSafely(client);
-      client = makeClient();
-      reused = false;
-      await connectToolClient({ client, combined, fetchFn, server, storageArea });
-      result = await client.callTool(
-        { arguments: args, name: route.remoteToolName },
-        CallToolResultSchema,
-        { signal: combined }
-      );
+      discardSession(acquired.entry);
+      entry = undefined;
+      acquired = await acquireSession(key, combined);
+      ({ entry } = acquired);
+      result = await invoke(acquired.client);
     }
 
     /*
@@ -832,12 +1043,13 @@ export const callRemoteMcpTool = async ({
      * typed CallToolResult so callers never hand-inspect an unknown.
      */
     const parsed = CallToolResultSchema.parse(result);
-    releaseIdleSession(client, key, token);
-    client = undefined;
+    releaseSession(acquired.entry, true);
+    entry = undefined;
     return parsed;
   } catch (error) {
     const described = describeConnectFailure(error);
     if (described.needsAuth) {
+      invalidateRemoteMcpSession(server.id);
       // The user-facing tool result must not depend on whether the status write lands.
       await persistNeedsAuth(storageArea, server.id, described.message).catch(() => {});
     }
@@ -847,8 +1059,8 @@ export const callRemoteMcpTool = async ({
       isError: true,
     };
   } finally {
-    if (client !== undefined) {
-      await closeClientSafely(client);
+    if (entry !== undefined) {
+      discardSession(entry);
     }
   }
 };

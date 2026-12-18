@@ -134,10 +134,14 @@ afterEach(async () => {
   await i18n.changeLanguage('en');
 });
 
-async function mountIdleAuth(start: StartFn, onSignInStart?: () => void): Promise<R> {
+async function mountIdleAuth(
+  start: StartFn,
+  onSignInStart?: () => void,
+  props: Partial<Parameters<typeof IdleAuth>[0]> = {}
+): Promise<R> {
   const ref: { current: R | undefined } = { current: undefined };
   await act(async () => {
-    ref.current = TestRenderer.create(createElement(IdleAuth, { start, onSignInStart }));
+    ref.current = TestRenderer.create(createElement(IdleAuth, { ...props, start, onSignInStart }));
     await Promise.resolve();
   });
   const r = ref.current;
@@ -298,11 +302,11 @@ async function compiledNumber(classes: string, property: string): Promise<number
   return undefined;
 }
 
-/** A Button that keeps the default (brand-filled) variant is a primary action. */
+/** A Button that uses the default (brand-filled) variant is a primary action. */
 function filledPrimaryLabels(root: I): (string | undefined)[] {
   return root
     .findAll(n => typeof n.type === 'string' && (n.type as string) === 'Button')
-    .filter(b => b.props.variant === undefined)
+    .filter(b => b.props.variant === undefined || b.props.variant === 'default')
     .map(b => b.props.accessibilityLabel as string | undefined);
 }
 
@@ -351,7 +355,9 @@ describe('IdleAuth provider chrome parity', () => {
     // Apple's HIG mark replaces the native chrome, drawn inside the button.
     expect(apple.findByType('AppleLogo')).toBeTruthy();
 
-    expect(filledPrimaryLabels(renderer.root)).toEqual(['Continue with email']);
+    // The empty email form keeps Continue neutral so these usable provider
+    // controls stay the primary visual weight on the screen.
+    expect(filledPrimaryLabels(renderer.root)).toEqual([]);
 
     act(() => {
       renderer.unmount();
@@ -414,14 +420,15 @@ describe('IdleAuth provider chrome parity', () => {
     });
   });
 
-  it('keeps one filled primary action without Apple sign-in', async () => {
+  it('keeps the empty Continue composed without Apple sign-in', async () => {
     providers.appleAvailable = false;
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
 
     expect(() => findButton(renderer.root, 'Sign in with Apple')).toThrow(
       'button "Sign in with Apple" not found'
     );
-    expect(filledPrimaryLabels(renderer.root)).toEqual(['Continue with email']);
+    expect(filledPrimaryLabels(renderer.root)).toEqual([]);
+    expect(findButton(renderer.root, 'Continue with email').props.variant).toBe('secondary');
 
     act(() => {
       renderer.unmount();
@@ -740,6 +747,86 @@ describe('IdleAuth new-attempt notification', () => {
     });
 
     expect(onSignInStart).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+});
+
+describe('IdleAuth email continue emphasis', () => {
+  beforeEach(() => {
+    ssoRecovery.value = null;
+    nativeAuth.busy = undefined;
+    passkeySupport.supported = false;
+    providers.appleAvailable = false;
+    providers.googleConfigured = false;
+  });
+
+  it('keeps Continue secondary while empty or whitespace, then promotes for an address', async () => {
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+    const field = renderer.root.findByType('FormField');
+
+    // The field stays uncontrolled: the ref owns the value, and `hasEmail` only
+    // derives the button's emphasis.
+    expect(field.props.value).toBeUndefined();
+    expect(field.props.defaultValue).toBeUndefined();
+
+    const empty = findButton(renderer.root, 'Continue with email');
+    expect(empty.props.variant).toBe('secondary');
+    expect(empty.props.size).toBe('lg');
+    expect(empty.props.disabled).toBe(false);
+
+    act(() => {
+      (field.props.onChangeText as (value: string) => void)('   ');
+    });
+    const whitespace = findButton(renderer.root, 'Continue with email');
+    expect(whitespace.props.variant).toBe('secondary');
+    expect(whitespace.props.size).toBe('lg');
+
+    act(() => {
+      (field.props.onChangeText as (value: string) => void)('user@example.com');
+    });
+    const populated = findButton(renderer.root, 'Continue with email');
+    expect(populated.props.variant).toBe('default');
+    expect(populated.props.size).toBe('lg');
+
+    act(() => {
+      (field.props.onChangeText as (value: string) => void)('');
+    });
+    const cleared = findButton(renderer.root, 'Continue with email');
+    expect(cleared.props.variant).toBe('secondary');
+    expect(cleared.props.size).toBe('lg');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('promotes Continue when an email draft is restored into the field', async () => {
+    const renderer = await mountIdleAuth(vi.fn<StartFn>(), undefined, {
+      initialEmail: 'draft@example.com',
+    });
+
+    const field = renderer.root.findByType('FormField');
+    expect(field.props.value).toBeUndefined();
+    expect(field.props.defaultValue).toBe('draft@example.com');
+    expect(findButton(renderer.root, 'Continue with email').props.variant).toBe('default');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('keeps Continue primary while an OTP send is in flight even with an empty field', async () => {
+    nativeAuth.busy = 'otp-send';
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+
+    const button = findButton(renderer.root, 'Continue with email');
+    expect(button.props.variant).toBe('default');
+    expect(button.props.size).toBe('lg');
+    expect(button.props.disabled).toBe(true);
+    expect(button.props.loading).toBe(true);
 
     act(() => {
       renderer.unmount();

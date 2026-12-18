@@ -127,6 +127,9 @@ export function IdleAuth({
   const [appleAvailable, setAppleAvailable] = useState(false);
   const [browserAuthStarting, setBrowserAuthStarting] = useState(false);
   const emailRef = useRef(initialEmail);
+  // Derived emphasis only: the field stays uncontrolled, so this boolean tracks
+  // whether it holds non-whitespace text without owning its value.
+  const [hasEmail, setHasEmail] = useState(/\S/.test(initialEmail));
   const browserAuthStartingRef = useRef(false);
 
   const reportBelowFieldHeight = useCallback(
@@ -480,6 +483,7 @@ export function IdleAuth({
           }}
           onChangeText={value => {
             emailRef.current = value;
+            setHasEmail(/\S/.test(value));
             // Clear the validation message as soon as the user starts fixing it.
             clearEmailError();
             beginLoginEmail(value);
@@ -504,6 +508,11 @@ export function IdleAuth({
           }}
         >
           <Button
+            // While the field is empty the provider controls above are the
+            // immediately usable actions, so Continue stays neutral until an
+            // address is entered (or a send is already in flight) and then
+            // promotes in place without changing its size.
+            variant={hasEmail || busy === 'otp-send' ? 'default' : 'secondary'}
             size="lg"
             disabled={authBusy}
             loading={busy === 'otp-send'}

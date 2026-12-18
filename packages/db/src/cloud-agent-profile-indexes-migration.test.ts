@@ -22,6 +22,7 @@ import * as schema from './schema';
 const MIGRATION_TAG = '0518_cloud_agent_profile_activity_and_repo_binding_indexes';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 const PROFILE_ACTIVITY_INDEX = 'IDX_cli_sessions_v2_profile_activity';
+const LEGACY_PROFILE_INDEX = 'IDX_cli_sessions_v2_profile_id';
 const USER_REPO_INDEX = 'IDX_agent_env_profile_repo_bindings_user_repo';
 const ORG_REPO_INDEX = 'IDX_agent_env_profile_repo_bindings_org_repo';
 const BINDING_PROFILE_INDEX = 'IDX_agent_env_profile_repo_bindings_profile_id';
@@ -114,9 +115,10 @@ type BindingRow = {
 /**
  * Deterministic structural work model for `getProfile`'s
  * `max(coalesce(last_activity_at, created_at))` aggregation. With the partial
- * composite index the max is one index seek per profile; without it PostgreSQL
- * reads every row for the profile through the single-column profile index and
- * heap-fetches each row to evaluate the coalesce.
+ * composite index the max is one index seek plus one heap fetch; with the
+ * legacy single-column profile_id index PostgreSQL scans the profile's index
+ * entries and heap-fetches each row to evaluate the coalesce; with neither it
+ * scans every non-null profile row in the table.
  */
 function profileActivityWork(
   indexes: Map<string, DeclaredIndex>,
@@ -133,6 +135,15 @@ function profileActivityWork(
   if (hasIndex) return 2;
 
   const profileRows = rows.filter(row => row.profile_id === profileId);
+  const hasLegacyIndex = [...indexes.values()].some(
+    index =>
+      index.concurrently === true &&
+      index.where === null &&
+      index.columns.length === 1 &&
+      index.columns[0]?.name === 'profile_id'
+  );
+  if (hasLegacyIndex) return profileRows.length * 2;
+
   return rows.filter(row => row.profile_id !== null).length + profileRows.length;
 }
 
@@ -230,7 +241,7 @@ describe('cloud agent profile activity and repo binding indexes', () => {
     const sessionIndexes = indexDefinitions(schema.cli_sessions_v2);
     expect([...sessionIndexes.keys()]).toEqual([
       'IDX_cli_sessions_v2_parent_session_id_kilo_user_id',
-      'IDX_cli_sessions_v2_profile_id',
+      LEGACY_PROFILE_INDEX,
       PROFILE_ACTIVITY_INDEX,
       'UQ_cli_sessions_v2_public_id',
       'UQ_cli_sessions_v2_cloud_agent_session_id',
@@ -248,7 +259,7 @@ describe('cloud agent profile activity and repo binding indexes', () => {
       'IDX_cli_sessions_v2_standalone_organization',
       'IDX_cli_sessions_v2_standalone_user',
     ]);
-    expect(sessionIndexes.get('IDX_cli_sessions_v2_profile_id')).toEqual({
+    expect(sessionIndexes.get(LEGACY_PROFILE_INDEX)).toEqual({
       columns: [{ name: 'profile_id', order: 'asc', nulls: 'last' }],
       unique: false,
       concurrently: true,
@@ -315,6 +326,16 @@ describe('cloud agent profile activity and repo binding indexes', () => {
     const currentSnapshot = readSnapshot(entry.idx);
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
     expect(
+      currentSnapshot.tables['public.cli_sessions_v2']?.indexes[LEGACY_PROFILE_INDEX]
+    ).toEqual({
+      name: LEGACY_PROFILE_INDEX,
+      columns: [{ expression: 'profile_id', isExpression: false, asc: true, nulls: 'last' }],
+      isUnique: false,
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+    expect(
       currentSnapshot.tables['public.cli_sessions_v2']?.indexes[PROFILE_ACTIVITY_INDEX]
     ).toEqual({
       name: PROFILE_ACTIVITY_INDEX,
@@ -375,9 +396,9 @@ describe('cloud agent profile activity and repo binding indexes', () => {
     const journal = JSON.parse(
       fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
     ) as { entries: { idx: number; tag: string }[] };
+    expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
     const latest = journal.entries.at(-1);
     if (!latest) throw new Error('journal is empty');
-    expect(latest.tag).toBe(MIGRATION_TAG);
 
     const snapshotPath = path.join(
       migrationsDir,
@@ -443,11 +464,25 @@ describe('cloud agent profile activity and repo binding indexes', () => {
 
     const indexes = indexDefinitions(schema.cli_sessions_v2);
     const indexed = profileActivityWork(indexes, rows, 'profile-a');
+    const legacyIndexes = new Map<string, DeclaredIndex>([
+      [
+        LEGACY_PROFILE_INDEX,
+        {
+          columns: [{ name: 'profile_id', order: 'asc', nulls: 'last' }],
+          unique: false,
+          concurrently: true,
+          where: null,
+        },
+      ],
+    ]);
+    const legacy = profileActivityWork(legacyIndexes, rows, 'profile-a');
     const unindexed = profileActivityWork(new Map(), rows, 'profile-a');
 
     expect(indexes.get(PROFILE_ACTIVITY_INDEX)?.concurrently).toBe(true);
+    expect(indexes.has(LEGACY_PROFILE_INDEX)).toBe(true);
     expect(indexed).toBe(2);
-    expect(indexed).toBeLessThan(unindexed / 100);
+    expect(legacy).toBe(50 + 50);
+    expect(indexed).toBeLessThan(legacy / 10);
     expect(unindexed).toBe(10050 + 50);
   });
 

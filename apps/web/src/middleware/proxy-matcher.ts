@@ -27,10 +27,11 @@ export const PROXY_MATCHER = [
   // the proxy (and its admin edge guard) instead of skipping it as an asset.
   // The AI Gateway / M2M / S2S exclusions are repeated here so the catch-all
   // cannot re-include a path the `/api` entry above excludes.
-  '/((?!_next/static|_next/image|favicon.ico|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/avatars(?:/[^%]*)?$|api/gateway(?:/[^%]*)?$|api/openrouter(?:/[^%]*)?$|api/fim/completions/?$|api/organizations/[^/%]+/models(?:/validate)?/?$|api/internal(?:/[^%]*)?$|api/cron(?:/[^%]*)?$|api/webhooks(?:/[^%]*)?$|api/stripe/webhook/?$|api/up/?$|api/chat/webhooks(?:/[^%]*)?$|api/discord/gateway/?$|api/kilo-pass/(?:apple|play)/notifications/?$|api/auth/apple-notifications/?$|api/code-reviews/up/?$|api/models/(?:up|live)/?$|api/cloud-agent/dispatch-health/?$|discord/webhook/?$).*)',
+  '/((?!_next/(?:static|image)(?:/[^%]*)?$|favicon.ico|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/avatars(?:/[^%]*)?$|api/gateway(?:/[^%]*)?$|api/openrouter(?:/[^%]*)?$|api/fim/completions/?$|api/organizations/[^/%]+/models(?:/validate)?/?$|api/internal(?:/[^%]*)?$|api/cron(?:/[^%]*)?$|api/webhooks(?:/[^%]*)?$|api/stripe/webhook/?$|api/up/?$|api/chat/webhooks(?:/[^%]*)?$|api/discord/gateway/?$|api/kilo-pass/(?:apple|play)/notifications/?$|api/auth/apple-notifications/?$|api/code-reviews/up/?$|api/models/(?:up|live)/?$|api/cloud-agent/dispatch-health/?$|discord/webhook/?$).*)',
 ] as const;
 
 const ASSET_SUFFIX = /\.(?:svg|png|jpg|jpeg|gif|webp)$/;
+const NEXT_ASSET_PATH = /^\/_next\/(?:static|image)(?:\/[^%]*)?$/;
 
 const API_PREFIX_EXCLUSIONS = [
   '/api/avatars',
@@ -82,9 +83,6 @@ export function proxyMatcherMatches(pathname: string): boolean {
   if (isProxyExcludedApiPath(cleanPath)) return false;
   if (cleanPath === '/api' || cleanPath.startsWith('/api/')) return true;
   if (cleanPath === '/admin' || cleanPath.startsWith('/admin/')) return true;
-  if (cleanPath.startsWith('/_next/static') || cleanPath.startsWith('/_next/image')) return false;
-  return (
-    cleanPath !== '/favicon.ico' &&
-    (cleanPath.includes('%') || !ASSET_SUFFIX.test(cleanPath))
-  );
+  if (NEXT_ASSET_PATH.test(cleanPath)) return false;
+  return cleanPath !== '/favicon.ico' && (cleanPath.includes('%') || !ASSET_SUFFIX.test(cleanPath));
 }

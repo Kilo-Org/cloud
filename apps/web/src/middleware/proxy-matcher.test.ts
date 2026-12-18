@@ -35,7 +35,9 @@ const MATCHER_CASES = [
   ['/foo%20bar.png', true],
   ['/favicon.ico', false],
   ['/_next/static/chunk.js', false],
+  ['/_next/static/%2e%2e/%2e%2e/admin/users', true],
   ['/_next/image?url=%2Flogo.png', false],
+  ['/_next/image/%2e%2e/%2e%2e/admin/users', true],
   // Public avatar asset route (owns its own CSP and avoids Set-Cookie / generic app CSP).
   ['/api/avatars', false],
   ['/api/avatars/', false],

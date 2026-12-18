@@ -3889,7 +3889,8 @@
     "signInTimedOut": "Wa'adin shiga ya ƙare. Sake gwadawa.",
     "tooManySignInAttempts": "An yi ƙoƙarin shiga da yawa. Jira ɗan lokaci ka sake gwadawa.",
     "emailLinkSent": "Mun aika maka da hanyar haɗi ta shiga zuwa imel ɗinka. Buɗe ta don shiga, ko kuma yi amfani da '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Lambobin shiga ba su samuwa na ɗan lokaci ga wannan imel ɗin. Yi amfani da hanyar haɗi ta shiga da ke cikin akwatin saƙonka ko kuma '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Lambobin shiga ba su samuwa na ɗan lokaci ga wannan imel ɗin. Yi amfani da hanyar haɗi ta shiga da ke cikin akwatin saƙonka ko kuma '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Akwai shiga masu aiki da yawa. Fita daga wata na'ura a kilo.ai/account/sessions kuma ka sake gwadawa bayan kimanin mintuna 20."
   },
   "models": {
     "auto": {

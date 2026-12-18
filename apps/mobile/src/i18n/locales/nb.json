@@ -3889,7 +3889,8 @@
     "signInTimedOut": "Tiden for pålogging er utløpt. Prøv igjen.",
     "tooManySignInAttempts": "For mange påloggingsforsøk. Vent og prøv igjen.",
     "emailLinkSent": "Vi har sendt en påloggingslenke til e-posten din. Åpne den for å logge på, eller bruk «$t(login.moreSignInOptions)».",
-    "emailCodesStopped": "Påloggingskoder er midlertidig utilgjengelige for denne e-postadressen. Bruk påloggingslenken i innboksen din eller «$t(login.moreSignInOptions)»."
+    "emailCodesStopped": "Påloggingskoder er midlertidig utilgjengelige for denne e-postadressen. Bruk påloggingslenken i innboksen din eller «$t(login.moreSignInOptions)».",
+    "grantLimit": "For mange aktive pålogginger. Logg av en enhet på kilo.ai/account/sessions og prøv igjen om ca. 20 minutter."
   },
   "models": {
     "auto": {

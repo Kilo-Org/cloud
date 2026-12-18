@@ -3959,7 +3959,8 @@
     "signInTimedOut": "Pierakstīšanās laiks ir beidzies. Mēģini vēlreiz.",
     "tooManySignInAttempts": "Pārāk daudz pierakstīšanās mēģinājumu. Uzgaidi un mēģini vēlreiz.",
     "emailLinkSent": "Mēs nosūtījām pierakstīšanās saiti uz tavu e-pastu. Atver to, lai pierakstītos, vai izmanto “$t(login.moreSignInOptions)”.",
-    "emailCodesStopped": "Pierakstīšanās kodi šim e-pastam īslaicīgi nav pieejami. Izmanto pierakstīšanās saiti savā iesūtnē vai “$t(login.moreSignInOptions)”."
+    "emailCodesStopped": "Pierakstīšanās kodi šim e-pastam īslaicīgi nav pieejami. Izmanto pierakstīšanās saiti savā iesūtnē vai “$t(login.moreSignInOptions)”.",
+    "grantLimit": "Pārāk daudz aktīvu pierakstīšanos. Izraksties no kādas ierīces vietnē kilo.ai/account/sessions un mēģini vēlreiz pēc aptuveni 20 minūtēm."
   },
   "models": {
     "auto": {

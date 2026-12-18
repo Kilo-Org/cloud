@@ -3889,7 +3889,8 @@
     "signInTimedOut": "Oturum açma işlemi zaman aşımına uğradı. Lütfen tekrar dene.",
     "tooManySignInAttempts": "Çok fazla oturum açma denemesi yapıldı. Lütfen biraz bekle ve tekrar dene.",
     "emailLinkSent": "E-postana bir oturum açma bağlantısı gönderdik. Oturum açmak için bağlantıyı aç ya da '$t(login.moreSignInOptions)' seçeneğini kullan.",
-    "emailCodesStopped": "Bu e-posta için oturum açma kodları geçici olarak kullanılamıyor. Gelen kutundaki oturum açma bağlantısını ya da '$t(login.moreSignInOptions)' seçeneğini kullan."
+    "emailCodesStopped": "Bu e-posta için oturum açma kodları geçici olarak kullanılamıyor. Gelen kutundaki oturum açma bağlantısını ya da '$t(login.moreSignInOptions)' seçeneğini kullan.",
+    "grantLimit": "Çok fazla aktif oturum var. kilo.ai/account/sessions adresinden bir cihazdaki oturumu kapat ve yaklaşık 20 dakika sonra tekrar dene."
   },
   "models": {
     "auto": {

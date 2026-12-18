@@ -3959,7 +3959,8 @@
     "signInTimedOut": "Vrijeme za prijavu je isteklo. Pokušaj ponovno.",
     "tooManySignInAttempts": "Previše pokušaja prijave. Pričekaj i pokušaj ponovno.",
     "emailLinkSent": "Poslali smo poveznicu za prijavu na tvoju e-poštu. Otvori ju za prijavu ili odaberi „$t(login.moreSignInOptions)”.",
-    "emailCodesStopped": "Kodovi za prijavu privremeno nisu dostupni za ovu e-poštu. Upotrijebi poveznicu za prijavu u svom pretincu ili odaberi „$t(login.moreSignInOptions)”."
+    "emailCodesStopped": "Kodovi za prijavu privremeno nisu dostupni za ovu e-poštu. Upotrijebi poveznicu za prijavu u svom pretincu ili odaberi „$t(login.moreSignInOptions)”.",
+    "grantLimit": "Previše aktivnih prijava. Odjavi se s uređaja na kilo.ai/account/sessions i pokušaj ponovno za otprilike 20 minuta."
   },
   "models": {
     "auto": {

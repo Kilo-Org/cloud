@@ -209,6 +209,7 @@ export const UTS_NATIVE_SIGNIN_ERRORS = [
   'invalid_scope',
   'invalid_target',
   'invalid_grant',
+  'grant_limit',
   'link_required',
   'sso_required',
   'email_unverified',

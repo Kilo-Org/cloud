@@ -4029,7 +4029,8 @@
     "signInTimedOut": "Čas na prihlásenie vypršal. Skús to znova.",
     "tooManySignInAttempts": "Príliš veľa pokusov o prihlásenie. Chvíľu počkaj a skús to znova.",
     "emailLinkSent": "Poslali sme ti odkaz na prihlásenie na tvoj e-mail. Otvor ho a prihlás sa, alebo použi „$t(login.moreSignInOptions)“.",
-    "emailCodesStopped": "Prihlasovacie kódy sú pre tento e-mail dočasne nedostupné. Použi odkaz na prihlásenie v schránke alebo „$t(login.moreSignInOptions)“."
+    "emailCodesStopped": "Prihlasovacie kódy sú pre tento e-mail dočasne nedostupné. Použi odkaz na prihlásenie v schránke alebo „$t(login.moreSignInOptions)“.",
+    "grantLimit": "Príliš veľa aktívnych prihlásení. Odhlás sa zo zariadenia na kilo.ai/account/sessions a skús to znova približne o 20 minút."
   },
   "models": {
     "auto": {

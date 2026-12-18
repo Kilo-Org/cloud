@@ -3832,7 +3832,8 @@
     "signInTimedOut": "Àkókò ìwọlé ti parí. Jọ̀wọ́ tún gbìyànjú.",
     "tooManySignInAttempts": "Ìgbìyànjú ìwọlé ti pọ̀ jù. Jọ̀wọ́ dúró, kí o sì gbìyànjú lẹ́ẹ̀kan sí i.",
     "emailLinkSent": "A fi ìjápọ̀ ìwọlé ránṣẹ́ sí ímeèlì rẹ. Ṣí i láti wọlé, tàbí lo '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Kóòdù ìwọlé kò sí fún ímeèlì yìí lọ́wọ́lọ́wọ́. Lo ìjápọ̀ ìwọlé tó wà nínú àpótí ìwé rẹ tàbí '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Kóòdù ìwọlé kò sí fún ímeèlì yìí lọ́wọ́lọ́wọ́. Lo ìjápọ̀ ìwọlé tó wà nínú àpótí ìwé rẹ tàbí '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Àwọn ìwọlé tó ń ṣiṣẹ́ ti pọ̀ jù. Jáde kúrò nínú ẹ̀rọ kan ní kilo.ai/account/sessions kí o sì gbìyànjú lẹ́ẹ̀kan sí i ní nǹkan bí ìṣẹ́jú 20."
   },
   "models": {
     "auto": {

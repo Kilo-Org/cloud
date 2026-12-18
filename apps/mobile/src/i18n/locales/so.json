@@ -3889,7 +3889,8 @@
     "signInTimedOut": "Waqtigii loo qabtay soo gelitaanka wuu dhammaaday. Fadlan mar kale isku day.",
     "tooManySignInAttempts": "Isku dayo soo gelitaan oo aad u badan. Fadlan sug oo mar kale isku day.",
     "emailLinkSent": "Waxaan link soo gelitaan ugu dirnay iimaylkaaga. Fur si aad uga soo gasho, ama isticmaal '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Koodhadhka soo gelitaan hadda lama heli karo iimaylkan. Isticmaal linkiga soo gelitaanka ee sanduuqaaga iimaylka ama '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Koodhadhka soo gelitaan hadda lama heli karo iimaylkan. Isticmaal linkiga soo gelitaanka ee sanduuqaaga iimaylka ama '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Soo gelitaanno firfircoon oo aad u badan. Ka bax qalab adigoo tagaya kilo.ai/account/sessions oo mar kale isku day qiyaastii 20 daqiiqo ka dib."
   },
   "models": {
     "auto": {

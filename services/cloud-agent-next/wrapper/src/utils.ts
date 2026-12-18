@@ -401,7 +401,10 @@ export async function mapWithConcurrency<T, R>(
   run: (item: T, index: number, signal: AbortSignal) => Promise<R>,
   signal?: AbortSignal
 ): Promise<R[]> {
-  if (items.length === 0) return [];
+  if (items.length === 0) {
+    signal?.throwIfAborted();
+    return [];
+  }
   const controller = new AbortController();
   const abortFromParent = (): void => controller.abort(signal?.reason);
   if (signal !== undefined) {

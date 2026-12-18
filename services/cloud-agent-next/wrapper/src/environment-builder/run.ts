@@ -25,7 +25,12 @@ import {
 } from '../control/git-credentials.js';
 import { WrapperBootstrapError } from '../bootstrap-error.js';
 import { createSecretRedactor } from '../redact-output.js';
-import { mapWithConcurrency, type ExecResult, type ProcessOptions } from '../utils.js';
+import {
+  isTimeoutTermination,
+  mapWithConcurrency,
+  type ExecResult,
+  type ProcessOptions,
+} from '../utils.js';
 import {
   LOCAL_GIT_TIMEOUT_MS,
   type RepositoryPreparation,
@@ -145,6 +150,22 @@ function setupFailureReason(error: unknown): EnvironmentBuildRunnerFailure {
 /** Raised when a cloned target has no valid default-branch detection. */
 class DefaultBranchResolutionError extends Error {}
 
+/** A clone failure with a safe detail naming the repository when it is known. */
+class TargetCloneError extends Error {
+  constructor(readonly detail: string) {
+    super(detail);
+  }
+}
+
+const ENVIRONMENT_BUILD_FAILURE_DETAIL_MAX_LENGTH = 200;
+
+function cloneFailureDetail(repoFullName: string | undefined, detail: string): string {
+  const named = repoFullName === undefined ? detail : `${repoFullName}: ${detail}`;
+  return named.length > ENVIRONMENT_BUILD_FAILURE_DETAIL_MAX_LENGTH
+    ? `${named.slice(0, ENVIRONMENT_BUILD_FAILURE_DETAIL_MAX_LENGTH - 1)}…`
+    : named;
+}
+
 /** At most this many target repositories clone, clean up or stamp at once. */
 export const ENVIRONMENT_BUILD_CONCURRENCY = 4;
 
@@ -157,6 +178,14 @@ type BuildTarget = {
   /** Present only for a V2 build. */
   repoFullName: string | undefined;
 };
+
+/** Prefix subsequent progress lines with the repository when the build is V2. */
+function targetProgressLine(target: BuildTarget, detail: string | undefined): string {
+  if (target.repoFullName === undefined) return detail ?? 'Cloning the default branch';
+  return detail === undefined
+    ? `Cloning ${target.repoFullName}`
+    : `${target.repoFullName}: ${detail}`;
+}
 
 /** Run one build. Never throws: every outcome is a result the coordinator records. */
 export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<EnvironmentBuildResult> {
@@ -243,42 +272,54 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
       targets,
       ENVIRONMENT_BUILD_CONCURRENCY,
       async (target, _index, targetSignal) => {
-        await repository.cloneRepository({
-          git: { url: target.url, token: target.token, platform: target.platform },
-          directory: target.directory,
-          env,
-          redact,
-          signal: targetSignal,
-          onProgress: detail =>
-            reporter.line(detail ?? `Cloning ${target.repoFullName ?? 'the default branch'}`),
-        });
-        targetSignal.throwIfAborted();
-        // One invocation resolves both the pinned commit and the default branch.
-        const headResult = await deps.runGit(['rev-parse', 'HEAD', '--abbrev-ref', 'HEAD'], {
-          cwd: target.directory,
-          env,
-          inheritEnv: false,
-          timeoutMs: LOCAL_GIT_TIMEOUT_MS,
-          signal: targetSignal,
-        });
-        targetSignal.throwIfAborted();
-        const [commit = '', branch = ''] =
-          headResult.exitCode === 0 ? headResult.stdout.trim().split(/\r?\n/) : [];
-        const resolvedCommit = commit.trim();
-        const resolvedBranch = branch.trim();
-        if (
-          !/^[0-9a-f]{40}$/.test(resolvedCommit) ||
-          resolvedBranch.length === 0 ||
-          resolvedBranch === 'HEAD'
-        ) {
-          throw new DefaultBranchResolutionError('default branch could not be resolved');
+        try {
+          await repository.cloneRepository({
+            git: { url: target.url, token: target.token, platform: target.platform },
+            directory: target.directory,
+            env,
+            redact,
+            signal: targetSignal,
+            onProgress: detail => reporter.line(targetProgressLine(target, detail)),
+          });
+          targetSignal.throwIfAborted();
+          // One invocation resolves both the pinned commit and the default branch.
+          const headResult = await deps.runGit(['rev-parse', 'HEAD', '--abbrev-ref', 'HEAD'], {
+            cwd: target.directory,
+            env,
+            inheritEnv: false,
+            timeoutMs: LOCAL_GIT_TIMEOUT_MS,
+            signal: targetSignal,
+          });
+          targetSignal.throwIfAborted();
+          if (isTimeoutTermination(headResult)) {
+            throw new DefaultBranchResolutionError('reading the repository commit timed out');
+          }
+          const [commit = '', branch = ''] =
+            headResult.exitCode === 0 ? headResult.stdout.trim().split(/\r?\n/) : [];
+          const resolvedCommit = commit.trim();
+          const resolvedBranch = branch.trim();
+          if (
+            !/^[0-9a-f]{40}$/.test(resolvedCommit) ||
+            resolvedBranch.length === 0 ||
+            resolvedBranch === 'HEAD'
+          ) {
+            throw new DefaultBranchResolutionError('default branch could not be resolved');
+          }
+          return {
+            directory: target.directory,
+            repoFullName: target.repoFullName,
+            commit: resolvedCommit,
+            branch: resolvedBranch,
+          };
+        } catch (error) {
+          const aborted =
+            error === targetSignal.reason ||
+            (error instanceof Error && error.name === 'AbortError');
+          if (target.repoFullName === undefined || aborted) throw error;
+          const detail =
+            error instanceof DefaultBranchResolutionError ? error.message : 'clone failed';
+          throw new TargetCloneError(cloneFailureDetail(target.repoFullName, detail));
         }
-        return {
-          directory: target.directory,
-          repoFullName: target.repoFullName,
-          commit: resolvedCommit,
-          branch: resolvedBranch,
-        };
       },
       signal
     );
@@ -371,7 +412,11 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
       return failure(
         'clone',
         'clone_failed',
-        error instanceof DefaultBranchResolutionError ? error.message : undefined
+        error instanceof TargetCloneError
+          ? error.detail
+          : error instanceof DefaultBranchResolutionError
+            ? error.message
+            : undefined
       );
     if (step === 'setup') return failure('setup', setupFailureReason(error));
     return failure('cleanup', 'cleanup_failed', 'cleanup did not complete');

@@ -94,8 +94,10 @@ function repositoryCredentialRecord(credential: RepositoryCredential & { token: 
  * One repository of a V2 build: the same fields as a host record. The record is
  * qualified by the path of `url`, which is the path Git sends back when
  * `credential.useHttpPath` is true, with its case as the clone URL has it.
- * Only the environment builder writes these, because it holds a real token for
- * each repository; a session writes one record for each host.
+ * The environment builder and a multi-root session reconciliation write these,
+ * because each holds a real token for every repository of the route; the
+ * reconciliation keeps its path-qualified set in a private `SESSION_HOME` so
+ * the shared directory home's pathless host records stay installed.
  */
 export type GitCredentialSetEntry = {
   url: string;

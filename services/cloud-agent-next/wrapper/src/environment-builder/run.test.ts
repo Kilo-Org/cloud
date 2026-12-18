@@ -141,6 +141,8 @@ function harness(
     runGit?: typeof git;
     /** Real HTTPS remote URL to the local repository that stands in for it. */
     remotes?: Record<string, string>;
+    /** Progress details emitted for each target before it clones. */
+    cloneProgress?: readonly string[];
   } = {}
 ) {
   const lines: string[] = [];
@@ -165,29 +167,30 @@ function harness(
       ),
     log: () => undefined,
   });
-  const runRepository = options.remotes
-    ? {
-        ...repository,
-        cloneRepository: (cloneInput: Parameters<typeof repository.cloneRepository>[0]) => {
-          const remote = cloneInput.git;
-          return repository.cloneRepository({
-            ...cloneInput,
-            git: remote && { ...remote, url: options.remotes?.[remote.url] ?? remote.url },
-          });
-        },
+  const cloneRepository: typeof repository.cloneRepository = options.remotes
+    ? cloneInput => {
+        const remote = cloneInput.git;
+        return repository.cloneRepository({
+          ...cloneInput,
+          git: remote && { ...remote, url: options.remotes?.[remote.url] ?? remote.url },
+        });
       }
     : options.onClone
-      ? {
-          ...repository,
-          cloneRepository: async (cloneInput: Parameters<typeof repository.cloneRepository>[0]) => {
-            await options.onClone?.(directoryHome(directory, homeRoot));
-            return repository.cloneRepository({
-              ...cloneInput,
-              git: { ...cloneInput.git, url: pathToFileURL(origin).toString() },
-            });
-          },
+      ? async cloneInput => {
+          await options.onClone?.(directoryHome(directory, homeRoot));
+          return repository.cloneRepository({
+            ...cloneInput,
+            git: { ...cloneInput.git, url: pathToFileURL(origin).toString() },
+          });
         }
-      : repository;
+      : cloneInput => repository.cloneRepository(cloneInput);
+  const runRepository = {
+    ...repository,
+    cloneRepository: async (cloneInput: Parameters<typeof repository.cloneRepository>[0]) => {
+      for (const detail of options.cloneProgress ?? []) cloneInput.onProgress?.(detail);
+      await cloneRepository(cloneInput);
+    },
+  };
   const run = (input: EnvironmentBuildInput, signal = new AbortController().signal) =>
     runEnvironmentBuild({
       input: underTempRoot(input),
@@ -455,6 +458,89 @@ describe('environment build run', () => {
         () => false
       )
     ).toBe(false);
+  });
+
+  it('reports a rev-parse timeout as a clone timeout instead of an unresolved default branch', async () => {
+    const h = harness({
+      runGit: (args, options) =>
+        args[0] === 'rev-parse'
+          ? Promise.resolve({
+              exitCode: 124,
+              stdout: '',
+              stderr: '',
+              terminationReason: 'timeout',
+            })
+          : git(args, options),
+    });
+
+    expect(await h.run(buildInput({ commands: ['touch setup-ran'] }))).toEqual({
+      outcome: 'failed',
+      step: 'clone',
+      reason: 'clone_failed',
+      detail: 'reading the repository commit timed out',
+    });
+    expect(await readWorkspaceStamp(directory)).toBeNull();
+    expect(
+      await fs.access(path.join(directory, 'setup-ran')).then(
+        () => true,
+        () => false
+      )
+    ).toBe(false);
+  });
+
+  it('names the failing repository in a V2 default-branch detail and clone progress lines', async () => {
+    const second = await secondOrigin();
+    const input = v2Input('/workspace', [
+      {
+        url: pathToFileURL(origin).toString(),
+        directory: '/workspace/one',
+        repoFullName: 'acme/one',
+      },
+      { url: second.url, directory: '/workspace/two', repoFullName: 'acme/two' },
+    ]);
+    const h = harness({
+      cloneProgress: [
+        'Cloning repository... Receiving objects: 45%',
+        'Retrying clone (attempt 2 of 3)',
+      ],
+      runGit: (args, options) =>
+        args[0] === 'rev-parse' && options?.cwd === path.join(root, 'workspace', 'two')
+          ? Promise.resolve({ stdout: `${second.tip}\nHEAD\n`, stderr: '', exitCode: 0 })
+          : git(args, options),
+    });
+
+    expect(await h.run(input)).toEqual({
+      outcome: 'failed',
+      step: 'clone',
+      reason: 'clone_failed',
+      detail: 'acme/two: default branch could not be resolved',
+    });
+    for (const repository of ['acme/one', 'acme/two']) {
+      expect(h.lines).toContain(`${repository}: Cloning repository... Receiving objects: 45%`);
+      expect(h.lines).toContain(`${repository}: Retrying clone (attempt 2 of 3)`);
+    }
+  });
+
+  it('names the failing repository when a V2 clone fails before default-branch resolution', async () => {
+    const input = v2Input('/workspace', [
+      {
+        url: pathToFileURL(origin).toString(),
+        directory: '/workspace/one',
+        repoFullName: 'acme/one',
+      },
+      {
+        url: pathToFileURL(path.join(root, 'missing.git')).toString(),
+        directory: '/workspace/two',
+        repoFullName: 'acme/two',
+      },
+    ]);
+
+    expect(await harness().run(input)).toEqual({
+      outcome: 'failed',
+      step: 'clone',
+      reason: 'clone_failed',
+      detail: 'acme/two: clone failed',
+    });
   });
 
   it('passes the build signal and a bounded timeout to each target rev-parse', async () => {

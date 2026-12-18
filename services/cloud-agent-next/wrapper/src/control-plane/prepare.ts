@@ -8,6 +8,7 @@ import {
   withRuntimeProfileEnvironment,
 } from './runtime-profile.js';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import {
   CONTROL_PLANE_COMMAND_FAILURES_MAX,
@@ -637,12 +638,15 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       home,
       workload.home
     );
+    const sessionHome = options.env?.SESSION_HOME;
     const isolated = {
       remoteUrl: credentialFreeGitUrl(repo.url),
       remoteConfig: managedGitHubPreparationGitArgs(root.spec, 'fetch'),
-      remoteEnv: writeRootCredential
-        ? cloneEnv
-        : { ...cloneEnv, ...MULTI_MEMBER_GIT_CREDENTIAL_ENV },
+      remoteEnv: {
+        ...cloneEnv,
+        ...(writeRootCredential ? {} : MULTI_MEMBER_GIT_CREDENTIAL_ENV),
+        ...(sessionHome === undefined ? {} : { SESSION_HOME: sessionHome }),
+      },
       options,
       workloadGid: workload.gid,
       runRemote: (remoteArgs: string[], remoteOptions: ProcessOptions) =>
@@ -1412,19 +1416,18 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     // second repository must not wait past it for its own full allowance.
     const restoreBudget = createStepBudget(timers.restoreMs);
     const cloneBudget = createStepBudget(timers.cloneMs);
-    // Concurrent roots of one route must not overwrite the single credential
-    // record with each other's pathless host record. Install one path-qualified
-    // record per repository, ask Git for the request path, and let the host set
-    // be restored after reconciliation.
+    // Concurrent roots of one route must not overwrite the single pathless
+    // credential record with each other's root. Install one path-qualified
+    // record per repository in a private SESSION_HOME for the reconcile
+    // processes, ask Git for the request path there, and leave the shared
+    // home's pathless host set installed for sibling sessions throughout.
     const multiRootCredentials = roots.length > 1;
-    const reconcileEnv = multiRootCredentials
-      ? { ...env, ...MULTI_MEMBER_GIT_CREDENTIAL_ENV }
-      : env;
-    const writeRootCredential = !multiRootCredentials;
+    let reconcileHome: string | undefined;
     if (multiRootCredentials) {
       try {
+        reconcileHome = await fs.mkdtemp(path.join(os.tmpdir(), 'kilo-reconcile-home-'));
         await writeGitCredentialRecordSet({
-          home,
+          home: reconcileHome,
           entries: roots.flatMap(root => {
             const rootGit = root.spec.git;
             return rootGit?.token === undefined
@@ -1439,6 +1442,10 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           }),
         });
       } catch {
+        if (reconcileHome !== undefined) {
+          await fs.rm(reconcileHome, { recursive: true, force: true }).catch(() => undefined);
+        }
+        setStep('clone');
         throw new WrapperBootstrapError({
           code: 'WORKSPACE_SETUP_FAILED',
           message: 'Git credential setup failed',
@@ -1446,6 +1453,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         });
       }
     }
+    const reconcileEnv =
+      reconcileHome === undefined
+        ? env
+        : { ...env, SESSION_HOME: reconcileHome, ...MULTI_MEMBER_GIT_CREDENTIAL_ENV };
+    const writeRootCredential = !multiRootCredentials;
     let reconciled: Awaited<ReturnType<typeof reconcileRoots>>;
     // Other roots can finish while one fails; the failing operation's step wins
     // and no later success may overwrite it.
@@ -1541,9 +1553,10 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         },
         signal
       );
-    } catch (error) {
-      if (multiRootCredentials) await writeHostCredentialRecords().catch(() => undefined);
-      throw error;
+    } finally {
+      if (reconcileHome !== undefined) {
+        await fs.rm(reconcileHome, { recursive: true, force: true }).catch(() => undefined);
+      }
     }
     signal.throwIfAborted();
     log(

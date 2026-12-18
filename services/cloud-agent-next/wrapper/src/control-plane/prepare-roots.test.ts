@@ -126,7 +126,12 @@ function rootsHarness(
   const frames: ControlPlaneWrapperFrame[] = [];
   const logs: string[] = [];
   const gitCalls: GitCall[] = [];
-  const cloneCredentialRecords: Array<{ url: string; body: string }> = [];
+  const cloneCredentialRecords: Array<{
+    url: string;
+    body: string;
+    sessionHome: string | undefined;
+    sharedBody: string;
+  }> = [];
   const setups: Array<{ command: string; directory: string }> = [];
   const repos = new Set(options.repos ?? []);
   const stamps = new Map(Object.entries(options.stamps ?? {}));
@@ -169,9 +174,15 @@ function rootsHarness(
         useHttpPath: gitOptions?.env?.GIT_CONFIG_VALUE_1,
       });
       if (args.includes('clone')) {
+        const sessionHome = gitOptions?.env?.SESSION_HOME;
+        const credentialHome = sessionHome ?? directoryHome(CWD, '/tmp/roots-test/home');
         cloneCredentialRecords.push({
           url: args.at(-2) ?? '',
-          body: await fs.readFile(credentialFile, 'utf8').catch(() => ''),
+          sessionHome,
+          body: await fs
+            .readFile(path.join(credentialHome, CONTROL_GIT_CREDENTIAL_RECORD_PATH), 'utf8')
+            .catch(() => ''),
+          sharedBody: await fs.readFile(credentialFile, 'utf8').catch(() => ''),
         });
         await delay(options.cloneDelayMs?.(args.at(-2) ?? ''), gitOptions?.signal);
         const failure = options.failClone?.(args.at(-2) ?? '');
@@ -587,8 +598,9 @@ describe('preparing a route with several git roots', () => {
     });
 
     // The launch repository and the second repository share one host. Concurrent
-    // clones read one path-qualified record set, so each repository matches its
-    // own path and token and no clone overwrites another's record.
+    // clones read one path-qualified record set from a private SESSION_HOME, so
+    // each repository matches its own path and token and no clone overwrites
+    // another's record. The shared home keeps its pathless host record intact.
     expect(harness.cloneCredentialRecords).toHaveLength(2);
     const expectedRecords = [
       [
@@ -606,12 +618,26 @@ describe('preparing a route with several git roots', () => {
         'password=web-token',
       ],
     ];
+    const sessionHomes = new Set<string>();
     for (const record of harness.cloneCredentialRecords) {
       const blocks = record.body
         .trim()
         .split(/\n\n+/)
         .map(block => block.split('\n'));
       expect(blocks).toEqual(expectedRecords);
+      expect(record.sharedBody).toContain('password=launch-token');
+      expect(record.sharedBody).not.toContain('path=');
+      expect(record.sessionHome).toBeDefined();
+      if (record.sessionHome !== undefined) sessionHomes.add(record.sessionHome);
+    }
+    expect(sessionHomes.size).toBe(1);
+    for (const sessionHome of sessionHomes) {
+      expect(
+        await fs.access(sessionHome).then(
+          () => true,
+          () => false
+        )
+      ).toBe(false);
     }
     const cloneCalls = harness.gitCalls.filter(call => call.args.includes('clone'));
     expect(cloneCalls).toHaveLength(2);
@@ -620,10 +646,67 @@ describe('preparing a route with several git roots', () => {
       expect(call.useHttpPath).toBe('true');
     }
 
-    // After reconciliation the pathless host record set is restored for setup.
+    // After reconciliation the pathless host record set remains for setup.
     const finalRecord = await fs.readFile(harness.credentialFile, 'utf8');
     expect(finalRecord).toContain('password=launch-token');
     expect(finalRecord).not.toContain('path=');
+  });
+
+  it('keeps the shared pathless host record and clears the private credential home when reconciliation fails', async () => {
+    const harness = rootsHarness({
+      failClone: url =>
+        url === WEB_URL
+          ? { stdout: '', stderr: 'fatal: repository not found', exitCode: 128 }
+          : undefined,
+    });
+    const spec = rootSpec({
+      git: { url: API_URL, token: 'launch-token', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec, {
+      sessionId: spec.sessionId,
+      git: { token: 'launch-token', platform: 'github' },
+      gitCredentials: [{ url: WEB_URL, token: 'web-token', platform: 'github' }],
+      kilo: { token: 'kilo-token' },
+    });
+
+    expect(failure(harness.frames)).toMatchObject({ step: 'clone' });
+    const shared = await fs.readFile(harness.credentialFile, 'utf8');
+    expect(shared).toContain('password=launch-token');
+    expect(shared).not.toContain('path=');
+    const sessionHomes = new Set(
+      harness.cloneCredentialRecords.flatMap(record =>
+        record.sessionHome === undefined ? [] : [record.sessionHome]
+      )
+    );
+    expect(sessionHomes.size).toBeGreaterThan(0);
+    for (const sessionHome of sessionHomes) {
+      expect(
+        await fs.access(sessionHome).then(
+          () => true,
+          () => false
+        )
+      ).toBe(false);
+    }
+  });
+
+  it('records the clone step when multi-root credential setup fails', async () => {
+    const harness = rootsHarness();
+    const roots = rootSpec().roots ?? [];
+    const [apiRoot, webRoot] = roots;
+    if (apiRoot === undefined || webRoot === undefined) throw new Error('missing roots');
+    const spec = rootSpec({
+      git: { url: API_URL, token: 'launch-token', platform: 'github' },
+      roots: [{ ...apiRoot, git: { url: 'https://github.com', platform: 'github' } }, webRoot],
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(failure(harness.frames)).toMatchObject({
+      reason: 'workspace_setup_failed',
+      step: 'clone',
+    });
+    expect(harness.clones()).toEqual([]);
   });
 
   it('keeps the launch record when only the offered credential carries the token', async () => {

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
-import { NextRequest, type NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { Client, Events, GatewayIntentBits } from 'discord.js';
 import type * as DiscordJS from 'discord.js';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
@@ -61,7 +61,7 @@ async function until(condition: () => boolean) {
 }
 
 const clients: FixtureClient[] = [];
-const requests: Array<Promise<NextResponse>> = [];
+const requests: Array<Promise<Response>> = [];
 const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 const originalFetch = global.fetch;
 const originalSecretReader = globalThis.__kilocodeServerSecretRead;

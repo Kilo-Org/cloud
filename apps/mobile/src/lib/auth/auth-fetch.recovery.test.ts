@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { postAuth } from '@/lib/auth/auth-fetch';
-import { type AdmissionPayload, clearAttestKeyOnRefusal, getAdmission } from '@/lib/auth/admission';
+import {
+  type AdmissionPayload,
+  clearAttestKeyOnRefusal,
+  getAdmission,
+  persistAttestKey,
+} from '@/lib/auth/admission';
 import { ADMISSION_RECOVERY_FAILED } from '@/lib/auth/auth-error-messages';
 import { type AuthTerminalRoute, resetAuthTerminalReports } from '@/lib/auth/auth-response-class';
 import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
@@ -17,6 +22,7 @@ vi.mock('@/lib/config', () => ({
 vi.mock('@/lib/auth/admission', () => ({
   clearAttestKeyOnRefusal: vi.fn(),
   getAdmission: vi.fn(),
+  persistAttestKey: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -97,6 +103,7 @@ describe('postAuth unknown-key recovery', () => {
     expect(clearAttestKeyOnRefusal).toHaveBeenCalledWith('ADMISSION_REQUIRED');
     const retryBody: unknown = JSON.parse(z.string().parse(fetchSpy.mock.calls[1]?.[1]?.body));
     expect(retryBody).toEqual({ ...tokenBodyWithProof, admission: freshAttestation });
+    expect(persistAttestKey).toHaveBeenCalledExactlyOnceWith('fresh-key-id');
   });
 
   it('retries at most once: a second refusal is final', async () => {
@@ -111,6 +118,7 @@ describe('postAuth unknown-key recovery', () => {
     expect(result).toMatchObject({ ok: false, errorCode: 'ADMISSION_REQUIRED', httpStatus: 403 });
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(mockGetAdmission).toHaveBeenCalledTimes(1);
+    expect(persistAttestKey).not.toHaveBeenCalled();
   });
 
   it.each<[string, AuthTerminalRoute, unknown]>([
@@ -194,6 +202,7 @@ describe('postAuth unknown-key recovery', () => {
 
     expect(result).toEqual(unrepairableRetryableRefusal);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(persistAttestKey).not.toHaveBeenCalled();
     // The terminal 403 the client could not repair is still filed, once — and
     // no second event rides along with the synthesized failure.
     expect(events.map(event => event.fingerprint)).toEqual([

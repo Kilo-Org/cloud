@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { API_BASE_URL } from '@/lib/config';
-import { clearAttestKeyOnRefusal, getAdmission } from '@/lib/auth/admission';
+import { clearAttestKeyOnRefusal, getAdmission, persistAttestKey } from '@/lib/auth/admission';
 import { ADMISSION_RECOVERY_FAILED } from '@/lib/auth/auth-error-messages';
 import {
   type AuthTerminalRoute,
@@ -36,6 +36,36 @@ const retryableAssertionBodySchema = z.looseObject({
 const appleProofBodySchema = z.object({
   admission: z.object({ platform: z.literal('ios') }),
 });
+
+/**
+ * A token POST that carried a fresh iOS attestation: the request whose 2xx
+ * answer means the server has persisted the key. Assertions reuse a stored
+ * key, and Android carries no key id.
+ */
+const persistentAttestationBodySchema = z.object({
+  admission: z.object({
+    platform: z.literal('ios'),
+    kind: z.literal('attestation'),
+    keyId: z.string().min(1),
+  }),
+});
+
+/**
+ * Persist the attested key id after the token route stored it server-side.
+ * A local storage failure must never fail an auth request the server already
+ * accepted, so it is swallowed.
+ */
+async function persistTokenAttestKey(body: unknown): Promise<void> {
+  const parsed = persistentAttestationBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return;
+  }
+  try {
+    await persistAttestKey(parsed.data.admission.keyId);
+  } catch {
+    // The key remains usable if the server stored it; a later launch re-attests.
+  }
+}
 
 /**
  * Upper bound on every auth POST. A hung request must reject so the caller's
@@ -152,6 +182,10 @@ async function sendAuthAttempt(
             ? parsed.recovery
             : undefined,
       };
+    }
+
+    if (isTokenRoute) {
+      await persistTokenAttestKey(body);
     }
 
     return { ok: true, data: json };

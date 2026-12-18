@@ -18,13 +18,17 @@ export type ActiveSessionsReadFailure =
   | { reason: 'credential_failure' | 'credential_unavailable'; stage: 'operation' };
 
 export class ActiveSessionsReadError extends TRPCError {
-  constructor(readonly failure: ActiveSessionsReadFailure) {
+  constructor(
+    readonly failure: ActiveSessionsReadFailure,
+    cause?: unknown
+  ) {
     super({
       code:
         failure.reason === 'read_deadline' || failure.reason === 'credential_unavailable'
           ? 'SERVICE_UNAVAILABLE'
           : 'INTERNAL_SERVER_ERROR',
       message: `Failed to fetch active sessions: ${failure.reason} (${failure.stage})`,
+      ...(cause === undefined ? {} : { cause }),
     });
   }
 }

@@ -547,11 +547,14 @@ function isRetryableCredentialUnavailable(error: unknown): boolean {
   const seen = new Set<unknown>();
   let current: unknown = error;
   while (current instanceof Error && !seen.has(current)) {
-    if (
-      current.name === 'SecretUnavailableError' &&
-      (current as { retryable?: unknown }).retryable === true
-    ) {
-      return true;
+    if (current.name === 'SecretUnavailableError') {
+      const secret = current as { retryable?: unknown; reason?: unknown };
+      if (
+        secret.retryable === true ||
+        (secret.retryable === undefined && secret.reason === 'unavailable')
+      ) {
+        return true;
+      }
     }
     seen.add(current);
     current = current.cause;
@@ -777,16 +780,18 @@ export async function listActiveSessions({
         ) {
           throw new ActiveSessionsReadError({ reason: 'invalid_json', stage, upstreamStatus });
         }
-        throw new ActiveSessionsReadError(
-          stage === 'operation'
-            ? {
-                reason: isRetryableCredentialUnavailable(error)
-                  ? 'credential_unavailable'
-                  : 'credential_failure',
-                stage,
-              }
-            : { reason: 'transport_failure', stage, upstreamStatus }
-        );
+        if (stage === 'operation') {
+          throw new ActiveSessionsReadError(
+            {
+              reason: isRetryableCredentialUnavailable(error)
+                ? 'credential_unavailable'
+                : 'credential_failure',
+              stage,
+            },
+            error
+          );
+        }
+        throw new ActiveSessionsReadError({ reason: 'transport_failure', stage, upstreamStatus });
       }
       if (error instanceof ServiceFetchTimeoutError) {
         console.warn({

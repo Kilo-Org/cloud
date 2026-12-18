@@ -377,7 +377,8 @@ export async function assertHumanEmailEligibleForOrganizationSso(
 ): Promise<void> {
   if (input.isBot) return;
   const policy =
-    input.policy ?? (await resolveEffectiveOrganizationSsoPolicy(input.organizationId, tx as DrizzleTransaction));
+    input.policy ??
+    (await resolveEffectiveOrganizationSsoPolicy(input.organizationId, tx as DrizzleTransaction));
   if (policy.status === 'misconfigured') {
     throw new Error('Organization SSO configuration is invalid. Contact support.');
   }
@@ -458,6 +459,9 @@ export function formatIneligibleHumanMembersMessage(
 ): string {
   const domainsText = allowedDomains.map(domain => `@${domain}`).join(', ');
   const sample = summary.sampleEmails.join(', ');
-  const more = summary.count > summary.sampleEmails.length ? `, +${summary.count - summary.sampleEmails.length} more` : '';
+  const more =
+    summary.count > summary.sampleEmails.length
+      ? `, +${summary.count - summary.sampleEmails.length} more`
+      : '';
   return `Cannot apply SSO domain policy (${domainsText}) while ${summary.count} non-bot member(s) have emails outside those domains (${sample}${more}). Add their domain to SSO or remove those members first.`;
 }

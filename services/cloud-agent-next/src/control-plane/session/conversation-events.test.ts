@@ -28,9 +28,11 @@ const source = {
 async function fixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
+  const statements: { sql: string; params: SQLInputValue[] }[] = [];
   const storage = {
     sql: {
       exec(query: string, ...params: SQLInputValue[]) {
+        statements.push({ sql: query, params });
         const statement = sqlite.prepare(query);
         const columns = statement.columns();
         const rows = statement.all(...params);
@@ -64,6 +66,8 @@ async function fixture() {
   });
   return {
     queries,
+    sqlite,
+    statements,
     publish: (event: SandboxControlSessionEventInput, seed = false, onBuffered?: () => void) =>
       persistSessionEvent({ sessionId, queries, partText, event, seed, onBuffered }),
   };
@@ -305,6 +309,102 @@ it('fills recent activity past removed messages from legacy history', async () =
   expect(
     queries.getRecentAssistantAnswersForUserMessage(sessionId, kiloSessionId, userMessageId)
   ).toEqual(['1', '2', '3', '4', '5'].map(text => ({ text, tools: [] })));
+});
+
+it('reconstructs v1 answers through indexed batched queries without N+1 part lookups', async () => {
+  const { queries, publish, sqlite, statements } = await fixture();
+  for (let index = 1; index <= 5; index++) {
+    const messageID = `msg_regression_${index}`;
+    publish({
+      type: 'message.updated',
+      timestamp: new Date(index).toISOString(),
+      properties: {
+        info: {
+          id: messageID,
+          role: 'assistant',
+          sessionID: kiloSessionId,
+          parentID: userMessageId,
+          time: { created: index },
+        },
+      },
+    });
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: `prt_${index}_a`,
+          messageID,
+          sessionID: kiloSessionId,
+          type: 'text',
+          text: `${index}`,
+        },
+      },
+    });
+    if (index % 2 === 0) {
+      publish({
+        type: 'message.part.updated',
+        properties: {
+          part: {
+            id: `prt_${index}_b`,
+            messageID,
+            sessionID: kiloSessionId,
+            type: 'text',
+            text: `${index}!`,
+          },
+        },
+      });
+      publish({
+        type: 'message.part.removed',
+        properties: { messageID, sessionID: kiloSessionId, partID: `prt_${index}_a` },
+      });
+    }
+  }
+
+  statements.length = 0;
+  const answers = queries.getRecentAssistantAnswersForUserMessage(
+    sessionId,
+    kiloSessionId,
+    userMessageId
+  );
+  expect(answers).toEqual([
+    { text: '1', tools: [] },
+    { text: '2!', tools: [] },
+    { text: '3', tools: [] },
+    { text: '4!', tools: [] },
+    { text: '5', tools: [] },
+  ]);
+
+  const selects = statements.filter(statement => /^\s*SELECT/i.test(statement.sql));
+  const partSelects = selects.filter(
+    statement =>
+      statement.sql.includes('message.part.updated') ||
+      statement.sql.includes('message.part.removed')
+  );
+  expect(partSelects).toHaveLength(1);
+  expect(partSelects[0]?.sql).toContain("stream_event_type = 'kilocode'");
+  expect(partSelects[0]?.sql).toContain(
+    "json_extract(payload, '$.event') = 'message.part.removed'"
+  );
+  const messageRemovalSelects = selects.filter(statement =>
+    statement.sql.includes("'message.removed'")
+  );
+  expect(messageRemovalSelects.length).toBeGreaterThan(0);
+  for (const statement of messageRemovalSelects) {
+    expect(statement.sql).toContain("'kilocode'");
+    expect(statement.sql).not.toMatch(/stream_event_type"\s*=\s*\?/);
+  }
+  expect(selects.length).toBeLessThanOrEqual(3);
+
+  for (const statement of selects) {
+    const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).all(...statement.params);
+    const details = plan.map(row => String(row.detail));
+    expect(details.some(detail => detail.includes('SCAN events'))).toBe(false);
+    expect(details.some(detail => detail.includes('idx_events_type'))).toBe(false);
+    if (statement.sql === partSelects[0]?.sql) {
+      expect(details.some(detail => detail.includes('events_entity_id_unique'))).toBe(true);
+      expect(details.some(detail => detail.includes('idx_events_kilocode_removals'))).toBe(true);
+    }
+  }
 });
 
 it('does not inherit a callback parent from another Kilo session', async () => {

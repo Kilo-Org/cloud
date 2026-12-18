@@ -71,6 +71,13 @@
       "when": 1796331453310,
       "tag": "0009_cloud_wakeups",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797000000000,
+      "tag": "0010_events_kilocode_removals_index",
+      "breakpoints": true
     }
   ]
 }

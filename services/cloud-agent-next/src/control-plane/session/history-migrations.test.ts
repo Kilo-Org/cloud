@@ -15,11 +15,19 @@ import {
   sessionCostTotals,
 } from './sqlite-schema.js';
 
+const indexSchema = z
+  .object({
+    name: z.string(),
+    columns: z.array(z.unknown()),
+    isUnique: z.boolean(),
+    where: z.string().optional(),
+  })
+  .passthrough();
 const tableSchema = z
   .object({
     name: z.string(),
     columns: z.record(z.string(), z.unknown()),
-    indexes: z.record(z.string(), z.unknown()),
+    indexes: z.record(z.string(), indexSchema),
   })
   .passthrough();
 const snapshotSchema = z.object({
@@ -27,7 +35,18 @@ const snapshotSchema = z.object({
   prevId: z.string(),
   tables: z.record(z.string(), tableSchema),
 });
-const snapshots = ['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009'].map(
+const snapshots = [
+  '0001',
+  '0002',
+  '0003',
+  '0004',
+  '0005',
+  '0006',
+  '0007',
+  '0008',
+  '0009',
+  '0010',
+].map(
   version =>
     snapshotSchema.parse(
       JSON.parse(
@@ -41,6 +60,7 @@ describe('restored history migration bundle', () => {
     const baseline = snapshots[0];
     for (let index = 1; index < snapshots.length; index += 1)
       expect(snapshots[index].prevId).toBe(snapshots[index - 1].id);
+    expect(snapshots.at(-1)?.prevId).toBe('ccca5a73-b369-4993-8b81-c47d308fa91b');
     // Only the history migrations (0003–0005) must preserve the original message schema.
     for (const snapshot of snapshots.slice(2, 5)) {
       expect(snapshot.tables.control_plane_messages).toEqual(
@@ -100,6 +120,7 @@ describe('restored history migration bundle', () => {
       '0007_session_cost_totals',
       '0008_message_settlement',
       '0009_cloud_wakeups',
+      '0010_events_kilocode_removals_index',
     ]);
     expect(Object.keys(migrations.migrations)).toEqual([
       'm0000',
@@ -112,6 +133,7 @@ describe('restored history migration bundle', () => {
       'm0007',
       'm0008',
       'm0009',
+      'm0010',
     ]);
     expect(migrations.migrations.m0003).toContain('UPDATE `events` SET `mutation_cursor` = `id`');
     expect(migrations.migrations.m0003).toContain('coalesce(max(`mutation_cursor`), 0)');
@@ -140,6 +162,31 @@ describe('restored history migration bundle', () => {
     });
     expect(migrations.migrations.m0005).toContain(
       `CREATE INDEX \`${name}\` ON \`history_import\` (\`kilo_session_id\`,\`timestamp\`,\`entity_id\`)`
+    );
+  });
+
+  it('indexes kilocode message and part removals through one partial index', () => {
+    const name = 'idx_events_kilocode_removals';
+    const table = getTableConfig(events);
+    const index = table.indexes.find(candidate => candidate.config.name === name);
+    expect(index).toBeDefined();
+    expect(index?.config.columns).toHaveLength(3);
+    expect(index?.config.columns[0]).toBe(events.session_id);
+    expect(index?.config.unique).toBe(false);
+
+    const final = snapshots.at(-1);
+    expect(final?.tables.events.indexes[name]).toMatchObject({
+      name,
+      isUnique: false,
+    });
+    expect(final?.tables.events.indexes[name]?.where).toContain(
+      `"events"."stream_event_type" = 'kilocode'`
+    );
+    expect(migrations.migrations.m0010).toContain(
+      `CREATE INDEX \`${name}\` ON \`events\` (\`session_id\`,json_extract(\`payload\`, '$.event'),json_extract(\`payload\`, '$.properties.messageID'))`
+    );
+    expect(migrations.migrations.m0010).toContain(
+      `WHERE "events"."stream_event_type" = 'kilocode'`
     );
   });
 

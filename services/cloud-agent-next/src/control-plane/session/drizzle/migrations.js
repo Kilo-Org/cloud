@@ -9,6 +9,7 @@ import m0006 from './0006_confused_shiva.sql';
 import m0007 from './0007_session_cost_totals.sql';
 import m0008 from './0008_message_settlement.sql';
 import m0009 from './0009_cloud_wakeups.sql';
+import m0010 from './0010_events_kilocode_removals_index.sql';
 
 export default {
   journal,
@@ -23,5 +24,6 @@ export default {
     m0007,
     m0008,
     m0009,
+    m0010,
   },
 };

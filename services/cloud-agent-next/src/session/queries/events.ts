@@ -172,19 +172,164 @@ function buildConditions(filters: Omit<EventQueryFilters, 'limit'>): SQL[] {
   return conditions;
 }
 
-function parseJsonPayload<T>(payload: string, schema: z.ZodType<T>): T | null {
+function parseJsonValue(payload: string): unknown {
   try {
-    const raw: unknown = JSON.parse(payload);
-    const parsed = schema.safeParse(raw);
-    return parsed.success ? parsed.data : null;
+    return JSON.parse(payload);
   } catch {
     return null;
   }
 }
 
-function parseStoredEventRow(row: unknown): StoredEvent | null {
-  const parsed = storedEventRowSchema.safeParse(row);
+function parsePayload<T>(raw: unknown, schema: z.ZodType<T>): T | null {
+  const parsed = schema.safeParse(raw);
   return parsed.success ? parsed.data : null;
+}
+
+function parseJsonPayload<T>(payload: string, schema: z.ZodType<T>): T | null {
+  return parsePayload(parseJsonValue(payload), schema);
+}
+
+const storedPartEventRowSchema = storedEventRowSchema.extend({
+  entity_id: z.string().nullable(),
+});
+
+// Each message contributes five bound parameters (session id, prefix bounds, and
+// removal message id); keep every UNION ALL well below SQLite's 100-parameter cap.
+const V1_PART_QUERY_MESSAGE_LIMIT = 16;
+const partRowColumns =
+  'id, execution_id, session_id, stream_event_type, payload, timestamp, entity_id';
+
+/**
+ * Reads the current parts for a batch of v1 assistant messages in one query per
+ * chunk. Updated parts use the entity_id prefix range, and removals use the
+ * partial removal index; both branches are replayed in event order.
+ */
+function readV1AssistantPartsByMessageIds(
+  sessionId: string,
+  rawSql: SqlStorage,
+  messageIds: readonly string[]
+): Map<string, AssistantMessagePart[]> {
+  const partsByMessageId = new Map<string, Map<string, AssistantMessagePart>>();
+  for (const messageId of messageIds) {
+    if (!partsByMessageId.has(messageId)) partsByMessageId.set(messageId, new Map());
+  }
+  const requestedMessageIds = [...partsByMessageId.keys()];
+
+  for (
+    let start = 0;
+    start < requestedMessageIds.length;
+    start += V1_PART_QUERY_MESSAGE_LIMIT
+  ) {
+    const chunk = requestedMessageIds.slice(start, start + V1_PART_QUERY_MESSAGE_LIMIT);
+    const selects: string[] = [];
+    const params: string[] = [];
+
+    for (const messageId of chunk) {
+      const partPrefix = `part/${messageId}/`;
+      const upperBound = prefixUpperBound(partPrefix);
+      selects.push(
+        `SELECT ${partRowColumns} FROM events
+         WHERE session_id = ?
+           AND +stream_event_type = 'kilocode'
+           AND entity_id >= ?
+           ${upperBound === null ? '' : 'AND entity_id < ?'}
+           AND json_extract(payload, '$.event') = 'message.part.updated'`
+      );
+      params.push(sessionId, partPrefix);
+      if (upperBound !== null) params.push(upperBound);
+
+      selects.push(
+        `SELECT ${partRowColumns} FROM events
+         WHERE session_id = ?
+           AND stream_event_type = 'kilocode'
+           AND json_extract(payload, '$.event') = 'message.part.removed'
+           AND json_extract(payload, '$.properties.messageID') = ?`
+      );
+      params.push(sessionId, messageId);
+    }
+
+    const query = `${selects.join(' UNION ALL ')} ORDER BY timestamp ASC, id ASC`;
+    for (const rawPartRow of rawSql.exec(query, ...params)) {
+      const parsedRow = storedPartEventRowSchema.safeParse(rawPartRow);
+      if (!parsedRow.success) continue;
+      const partRow = parsedRow.data;
+      const rawPayload = parseJsonValue(partRow.payload);
+
+      const updatedPartPayload = parsePayload(rawPayload, assistantMessagePartUpdatedPayloadSchema);
+      if (updatedPartPayload) {
+        const part = updatedPartPayload.properties.part;
+        if (!partsByMessageId.has(part.messageID)) continue;
+        if (
+          partRow.entity_id === null ||
+          !partRow.entity_id.startsWith(`part/${part.messageID}/`)
+        ) {
+          continue;
+        }
+        partsByMessageId.get(part.messageID)?.set(part.id, part);
+        continue;
+      }
+
+      const removedPartPayload = parsePayload(
+        rawPayload,
+        assistantMessagePartRemovedPayloadSchema
+      );
+      if (removedPartPayload) {
+        partsByMessageId
+          .get(removedPartPayload.properties.messageID)
+          ?.delete(removedPartPayload.properties.partID);
+      }
+    }
+  }
+
+  return new Map(
+    [...partsByMessageId.entries()].map(([messageId, partsById]) => [
+      messageId,
+      [...partsById.values()].sort((a, b) => a.id.localeCompare(b.id)),
+    ])
+  );
+}
+
+/** Reconstructs callback answers, fetching v1 parts for the whole batch once. */
+function readAssistantAnswers(
+  sessionId: string,
+  rawSql: SqlStorage,
+  messageRows: readonly StoredEvent[]
+): AssistantAnswer[] {
+  const parsedRows: Array<{ answer: AssistantAnswer } | { messageId: string } | null> = [];
+  const messageIds: string[] = [];
+  const seenMessageIds = new Set<string>();
+
+  for (const messageRow of messageRows) {
+    const rawPayload = parseJsonValue(messageRow.payload);
+    const conversation = parsePayload(rawPayload, conversationMessagePayloadSchema);
+    if (conversation) {
+      parsedRows.push({ answer: readKilo2Answer(conversation.properties.message) });
+      continue;
+    }
+    const messagePayload = parsePayload(rawPayload, assistantMessageUpdatedPayloadSchema);
+    if (!messagePayload) {
+      parsedRows.push(null);
+      continue;
+    }
+    const messageId = messagePayload.properties.info.id;
+    parsedRows.push({ messageId });
+    if (!seenMessageIds.has(messageId)) {
+      seenMessageIds.add(messageId);
+      messageIds.push(messageId);
+    }
+  }
+
+  const partsByMessageId =
+    messageIds.length === 0
+      ? new Map<string, AssistantMessagePart[]>()
+      : readV1AssistantPartsByMessageIds(sessionId, rawSql, messageIds);
+
+  return parsedRows.flatMap(parsedRow => {
+    if (parsedRow === null) return [];
+    if ('answer' in parsedRow) return [parsedRow.answer];
+    const parts = partsByMessageId.get(parsedRow.messageId);
+    return parts ? [readV1Answer(parts)] : [];
+  });
 }
 
 /** Reads a callback answer from the native message, without a display projection. */
@@ -193,72 +338,7 @@ function readAssistantAnswer(
   rawSql: SqlStorage,
   messageRow: StoredEvent
 ): AssistantAnswer | null {
-  const conversation = parseJsonPayload(messageRow.payload, conversationMessagePayloadSchema);
-  if (conversation) return readKilo2Answer(conversation.properties.message);
-  const parts = readV1AssistantParts(sessionId, rawSql, messageRow);
-  return parts ? readV1Answer(parts) : null;
-}
-
-/** The current parts of a v1 assistant message row, in part id order. */
-function readV1AssistantParts(
-  sessionId: string,
-  rawSql: SqlStorage,
-  messageRow: StoredEvent
-): AssistantMessagePart[] | null {
-  const messagePayload = parseJsonPayload(messageRow.payload, assistantMessageUpdatedPayloadSchema);
-  if (!messagePayload) return null;
-
-  const messageId = messagePayload.properties.info.id;
-  const partPrefix = `part/${messageId}/`;
-  const partsById = new Map<string, AssistantMessagePart>();
-
-  for (const rawPartRow of rawSql.exec(
-    `
-    SELECT id, execution_id, session_id, stream_event_type, payload, timestamp
-    FROM events
-    WHERE session_id = ?
-      AND stream_event_type = 'kilocode'
-      AND (
-        (
-          entity_id IS NOT NULL
-          AND substr(entity_id, 1, ?) = ?
-          AND json_extract(payload, '$.event') = 'message.part.updated'
-        )
-        OR (
-          json_extract(payload, '$.event') = 'message.part.removed'
-          AND json_extract(payload, '$.properties.messageID') = ?
-        )
-      )
-    ORDER BY timestamp ASC, id ASC
-    `,
-    sessionId,
-    partPrefix.length,
-    partPrefix,
-    messageId
-  )) {
-    const partRow = parseStoredEventRow(rawPartRow);
-    if (!partRow) continue;
-
-    const updatedPartPayload = parseJsonPayload(
-      partRow.payload,
-      assistantMessagePartUpdatedPayloadSchema
-    );
-    if (updatedPartPayload?.properties.part.messageID === messageId) {
-      const part = updatedPartPayload.properties.part;
-      partsById.set(part.id, part);
-      continue;
-    }
-
-    const removedPartPayload = parseJsonPayload(
-      partRow.payload,
-      assistantMessagePartRemovedPayloadSchema
-    );
-    if (removedPartPayload?.properties.messageID === messageId) {
-      partsById.delete(removedPartPayload.properties.partID);
-    }
-  }
-
-  return [...partsById.values()].sort((a, b) => a.id.localeCompare(b.id));
+  return readAssistantAnswers(sessionId, rawSql, [messageRow])[0] ?? null;
 }
 
 /**
@@ -549,8 +629,9 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
         .where(
           and(
             eq(events.session_id, sessionId),
-            eq(events.stream_event_type, 'kilocode'),
-            eq(sql<string>`json_extract(${events.payload}, '$.event')`, 'message.removed'),
+            // Literal SQL lets SQLite match the partial idx_events_kilocode_removals index.
+            sql`${events.stream_event_type} = 'kilocode'`,
+            sql`json_extract(${events.payload}, '$.event') = 'message.removed'`,
             eq(
               sql<string>`json_extract(${events.payload}, '$.properties.sessionID')`,
               kiloSessionId
@@ -582,10 +663,7 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
         .orderBy(desc(events.entity_id))
         .limit(CALLBACK_ACTIVITY_MESSAGE_LIMIT)
         .all();
-      return rows.reverse().flatMap(row => {
-        const answer = readAssistantAnswer(sessionId, rawSql, row);
-        return answer ? [answer] : [];
-      });
+      return readAssistantAnswers(sessionId, rawSql, rows.reverse());
     },
 
     // Uses toSQL() + raw exec() for true lazy cursor-based iteration.

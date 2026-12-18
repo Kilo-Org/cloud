@@ -25,7 +25,11 @@ import {
 import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '../../src/shared/remote-mcp-tools';
 import type { RemoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
-import { AUTH_INCOMPLETE_MESSAGE, createRemoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
+import {
+  AUTH_INCOMPLETE_MESSAGE,
+  createRemoteMcpOAuthProvider,
+  invalidateRemoteMcpOAuthStateCache,
+} from './remote-mcp-oauth-provider';
 
 type FetchLike = typeof fetch;
 
@@ -246,12 +250,14 @@ const purgeExpiredIdleSessions = (now: number): void => {
 export const invalidateRemoteMcpSession = (serverId: string): void => {
   syncAccountScope();
   serverEpochs.set(serverId, (serverEpochs.get(serverId) ?? 0) + 1);
+  invalidateRemoteMcpOAuthStateCache(serverId);
   removeIdleSession(serverId, true);
 };
 
 export const clearRemoteMcpSessionPool = (): void => {
   bumpPoolEpoch();
   poolAccountGeneration = accountScopeGeneration();
+  invalidateRemoteMcpOAuthStateCache();
   for (const serverId of idleSessions.keys()) {
     removeIdleSession(serverId, true);
   }

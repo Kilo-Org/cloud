@@ -1579,6 +1579,7 @@ function signingInStore(passkey: {
       signCount: 0n,
       userHandle: passkey.userHandle,
       transports: [],
+      backupEligible: true,
     }),
     completeSignIn: async () => ({
       outcome: 'signed_in',
@@ -1605,6 +1606,7 @@ describe('native passkey sign-in', () => {
         signCount: 0n,
         userHandle: assertion.userHandle,
         transports: [],
+        backupEligible: true,
       }),
       completeSignIn: async () => ({
         outcome: 'signed_in',

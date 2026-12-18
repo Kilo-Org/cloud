@@ -129,6 +129,17 @@ function rethrowDrizzleError(error: unknown): never {
   throw error;
 }
 
+/**
+ * The identity-store failure behind an error a statement threw inside a transaction (where the
+ * handle still throws Drizzle's error), for a caller that rolls back to a savepoint; null for an
+ * error that is not a statement's.
+ */
+export function statementFailure(error: unknown): IdentityStoreError | null {
+  if (error instanceof IdentityStoreError) return error;
+  if (error instanceof DrizzleQueryError) return toIdentityStoreError(error.cause);
+  return null;
+}
+
 export type UtsDb = Omit<NodePgDatabase, 'transaction'>;
 
 export function createUtsDb(client: pg.Client): UtsDb {

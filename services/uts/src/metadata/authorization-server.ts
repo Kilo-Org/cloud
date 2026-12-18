@@ -1,5 +1,6 @@
 import {
   type AuthorizationServerMetadata,
+  OIDC_PROMPT_VALUES,
   OIDC_WIRE_SCOPES,
   type OpenIdProviderMetadata,
   UTS_ACR_VALUES,
@@ -130,10 +131,12 @@ export function authorizationServerMetadata(
  * `openid` and `email` scopes release. UTS takes no request objects and no `claims` parameter;
  * `request_uri_parameter_supported` defaults to true when omitted, so all three are published as
  * false. A `request_uri` from the pushed authorization request endpoint is accepted regardless
- * (RFC 9126 section 4). `end_session_endpoint` is RP-Initiated Logout 1.0
- * (src/oauth/end-session.ts). Back-Channel Logout stays advertised as unsupported until a client
- * can register its `backchannel_logout_uri` and ID Tokens carry `sid`; until then no session end
- * sends a Logout Token (src/oauth/backchannel-logout.ts holds only the signing and delivery).
+ * (RFC 9126 section 4). `prompt_values_supported` lists every `prompt` value `/authorize` honors,
+ * `create` included (Initiating User Registration via OpenID Connect 1.0 section 4.2).
+ * `end_session_endpoint` is RP-Initiated Logout 1.0 (src/oauth/end-session.ts). Back-Channel
+ * Logout stays advertised as unsupported until a client can register its `backchannel_logout_uri`
+ * and ID Tokens carry `sid`; until then no session end sends a Logout Token
+ * (src/oauth/backchannel-logout.ts holds only the signing and delivery).
  */
 export function openIdProviderMetadata(
   config: UtsConfig,
@@ -153,7 +156,7 @@ export function openIdProviderMetadata(
       'iat',
       'auth_time',
       'amr',
-      ...(config.emitAcrClaim === true ? ['acr'] : []),
+      'acr',
       'nonce',
       'at_hash',
       'email',
@@ -162,6 +165,7 @@ export function openIdProviderMetadata(
     request_parameter_supported: false,
     request_uri_parameter_supported: false,
     claims_parameter_supported: false,
+    prompt_values_supported: [...OIDC_PROMPT_VALUES],
     end_session_endpoint: `${config.endpoints.issuer}${UTS_END_SESSION_PATH}`,
     backchannel_logout_supported: false,
     backchannel_logout_session_supported: false,

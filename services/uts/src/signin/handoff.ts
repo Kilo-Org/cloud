@@ -520,10 +520,12 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       namedPostRejected ||
       (pending.ssoConnectionId !== undefined && choice === null);
     // Exactly one `mode=signup` asks for the create wording; anything else is dropped, before any
-    // return path is built, so an invalid or repeated value never reaches it.
+    // return path is built, so an invalid or repeated value never reaches it. An OIDC
+    // `prompt=create` asks for the same page and keeps asking from its own return path.
     const modes = url.searchParams.getAll(UTS_SIGNIN_MODE_PARAM);
-    const signUpMode = modes.length === 1 && modes[0] === UTS_SIGNIN_MODE_SIGNUP;
-    if (!signUpMode) url.searchParams.delete(UTS_SIGNIN_MODE_PARAM);
+    const requestedSignUp = modes.length === 1 && modes[0] === UTS_SIGNIN_MODE_SIGNUP;
+    if (!requestedSignUp) url.searchParams.delete(UTS_SIGNIN_MODE_PARAM);
+    const signUpMode = requestedSignUp || pending.oidc?.promptCreate === true;
     const reuse =
       ordinaryOnly || ((cardPost || forceConfirm) && choice !== null)
         ? false

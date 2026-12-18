@@ -123,9 +123,6 @@
     // logged (`uts.grant.personal_domain_sso_mismatch`) until the cohort is reviewed; a
     // reviewed deploy flips this to `enforce` to refuse them (src/grants/personal-sso.ts).
     "UTS_PERSONAL_DOMAIN_SSO_MODE": "observe",
-    // RFC 9470: emit the `acr` claim in minted user tokens and OIDC discovery now that all live
-    // verifiers (kilocode-app, kilocode-ai-gateway, Workers, mobile, extension) accept `acr`.
-    "UTS_EMIT_ACR_CLAIM": "on",
   },
   "durable_objects": {
     "bindings": [

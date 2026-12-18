@@ -4,7 +4,10 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
+import {
+  getUserFromSessionForCredentialIssuance,
+  type GetAuthResponse,
+} from '@kilocode/web-shared/lib/user/server';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import type { ClaudeBillingOwner } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
@@ -77,14 +80,21 @@ async function resolveOwner(
 }
 
 export async function GET(request: NextRequest) {
+  if (request.headers.has('authorization')) {
+    return NextResponse.json(
+      { error: 'Authorization header is not allowed' },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
   const returnPath =
     validateReturnPath(request.nextUrl.searchParams.get('return') ?? '/byok') ?? '/byok';
   // The standard authorized session: an existing account whose recorded session
   // pepper still matches, that a block and the domain blacklist admit. A refused
   // person is reported before any billing write or upstream authorization push.
-  const auth = await getUserFromAuth({
-    adminOnly: false,
+  const auth = await getUserFromSessionForCredentialIssuance({
+    requestHeaders: request.headers,
   });
+  if (auth.sessionCheckUnavailable) return auth.authFailedResponse;
   if (auth.authFailedResponse || !auth.user) {
     if (auth.authorizationRefused) {
       return outcomeRedirect(returnPath, requestedOwner(request), 'forbidden');

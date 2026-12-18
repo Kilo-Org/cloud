@@ -279,6 +279,7 @@ const createSession = (
         },
       };
     },
+    'Runtime.releaseObject': () => ({}),
   };
 
   return {

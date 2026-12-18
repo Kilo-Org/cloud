@@ -128,6 +128,7 @@ export const noticeKind = uts.enum('notice_kind', [
   'suspicious_sign_in',
   'sign_in_code_stopped',
   'bot_key_flagged',
+  'credential_leaked',
 ]);
 export const revocationKind = uts.enum('revocation_kind', [
   'subject',

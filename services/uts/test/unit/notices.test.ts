@@ -227,6 +227,24 @@ describe('notice kinds', () => {
     );
   });
 
+  it('tells the owner which kind of leaked credential was revoked, and nothing about the value', () => {
+    expect(renderNotice('credential_leaked', { credential: 'pat' }, CREATED_AT)).toEqual({
+      title: 'Leaked personal access token revoked',
+      text: [
+        'GitHub secret scanning found a personal access token of your Kilo account in public content, so Kilo revoked it. Create a new token and remove the old one from where it was published.',
+        'Time: 2026-11-26 14:05 UTC',
+      ].join('\n'),
+    });
+    const bot = renderNotice(
+      'credential_leaked',
+      { credential: 'bot_key', botKeyId: 'kilo_bot_secret', org: 'evil.example' },
+      CREATED_AT
+    );
+    expect(bot.title).toBe('Leaked organization bot key revoked');
+    expect(bot.text).not.toContain('kilo_bot_secret');
+    expect(bot.text).not.toContain('evil');
+  });
+
   it('refuses text that reads as a link', () => {
     for (const text of [
       'see https://x',

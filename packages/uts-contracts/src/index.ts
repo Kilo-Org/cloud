@@ -23,6 +23,7 @@ export * from './native-signin';
 export * from './oauth';
 export * from './org-pending-interactions';
 export * from './orgs';
+export * from './passkey-aaguid';
 export * from './preview-session';
 export * from './read-capped';
 export * from './revocation';

@@ -104,16 +104,15 @@ const EnvVarsSchema = z
      */
     UTS_EMIT_SSO_ORG_CLAIM: z.enum(['on', 'off']).optional(),
     /**
-     * Emits the sign-in's level as the `acr` claim of access and ID tokens. Off unless `on`, so a
-     * rollout never hands a verifier built on an older `@kilocode/uts-contracts` a claim it would
-     * refuse.
-     */
-    UTS_EMIT_ACR_CLAIM: z.enum(['on', 'off']).optional(),
-    /**
      * RFC 9449 section 8 server nonces. `expand` (the default) issues `DPoP-Nonce` and checks a
      * proof's nonce only when it carries one; `strict` also refuses a proof without one.
      */
     UTS_DPOP_NONCE_MODE: z.enum(['expand', 'strict']).optional(),
+    /**
+     * `on` admits only a device-bound passkey (created without the backup-eligible flag) to a
+     * passkey step-up. Absent or `off` (the default) admits every passkey of the account.
+     */
+    UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY: z.enum(['on', 'off']).optional(),
     CLOUDFLARE_API_BASE_URL: OriginSchema.optional(),
     LOGIN_ROTATION_PERIOD_SECONDS: z
       .string()
@@ -209,15 +208,15 @@ export type UtsConfig = {
    */
   emitSsoOrgClaim?: true;
   /**
-   * Emits the `acr` claim (RFC 9068, OIDC Core) on access and ID tokens minted from a grant.
-   * Absent keeps it off, so the deploy order cannot hand an older verifier a claim it refuses.
-   */
-  emitAcrClaim?: true;
-  /**
    * Refuses a first-party DPoP proof without a server nonce (src/oauth/dpop-nonce.ts). Absent
    * issues nonces where the key is readable and checks only the nonces proofs carry.
    */
   dpopNonceStrict?: true;
+  /**
+   * Admits only device-bound passkeys to every passkey step-up (src/signin/passkey/hardware.ts).
+   * Absent admits every passkey of the account, synced or not.
+   */
+  stepUpRequireHardwarePasskey?: true;
   /** Who may mint a `/v1` sandbox PAT; absent or empty admits nobody. */
   sandboxV1EnabledIds?: SandboxV1Allowlist;
   patLookupConnections?: number;
@@ -263,10 +262,10 @@ export type Env = {
   LOGIN_ROTATION?: string;
   /** `on` emits the `sso_org` access-token claim; absent or `off` keeps it out. */
   UTS_EMIT_SSO_ORG_CLAIM?: string;
-  /** `on` emits the `acr` access- and ID-token claim; absent or `off` keeps it out. */
-  UTS_EMIT_ACR_CLAIM?: string;
   /** `strict` refuses a DPoP proof without a server nonce; absent or `expand` admits it. */
   UTS_DPOP_NONCE_MODE?: string;
+  /** `on` admits only device-bound passkeys to a step-up; absent or `off` admits every passkey. */
+  UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY?: string;
   /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
   UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
   /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
@@ -411,8 +410,10 @@ export function readConfig(env: Env): UtsConfig {
       : { accountImportCanaryId: vars.UTS_ACCOUNT_IMPORT_CANARY_ID }),
     staffAccountIds: new Set(vars.UTS_STAFF_ACCOUNT_IDS ?? []),
     ...(vars.UTS_EMIT_SSO_ORG_CLAIM === 'on' ? { emitSsoOrgClaim: true as const } : {}),
-    ...(vars.UTS_EMIT_ACR_CLAIM === 'on' ? { emitAcrClaim: true as const } : {}),
     ...(vars.UTS_DPOP_NONCE_MODE === 'strict' ? { dpopNonceStrict: true as const } : {}),
+    ...(vars.UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY === 'on'
+      ? { stepUpRequireHardwarePasskey: true as const }
+      : {}),
     sandboxV1EnabledIds: readSandboxV1Allowlist(vars.SANDBOX_V1_ENABLED_IDS),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:

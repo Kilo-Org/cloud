@@ -154,6 +154,8 @@ describe('sign-in hand-off', () => {
     expect(result.response.headers.get('X-Frame-Options')).toBe('DENY');
     // `no-referrer` would make the browser send `Origin: null` with the pages' own form posts.
     expect(result.response.headers.get('Referrer-Policy')).toBe('same-origin');
+    // A page of another origin that opened the sign-in page keeps no handle to it.
+    expect(result.response.headers.get('Cross-Origin-Opener-Policy')).toBe('same-origin');
     expect(await result.response.text()).toContain('Sign in with a passkey');
     expect(store.calls).toEqual([]);
   });
@@ -495,6 +497,55 @@ describe('sign-in hand-off', () => {
     expect(seen).toHaveLength(1);
   });
 
+  it('shows an OIDC prompt=create request the create page over a live session, then hands the new sign-in to consent', async () => {
+    const freshAfterMs = Date.now() - 1_000;
+    let live: BrowserSession = { ...session(0), authTime: new Date(freshAfterMs - 60_000) };
+    const consented: string[] = [];
+    const consent: ConsentStep = async (_request, _next, signedIn) => {
+      consented.push(signedIn.sessionId);
+      return { status: 'denied' };
+    };
+    const handoff = signInHandoff(fakeSignIn({ readSession: async () => live }).deps, consent);
+    const oidcPending = (promptCreate: boolean): PendingAuthorization => ({
+      ...pending(),
+      client: {
+        kind: 'third_party',
+        clientId: 'https://client.example.com/metadata',
+        name: 'Example',
+        redirectKind: 'https',
+      },
+      redirectUri: 'https://client.example.com/callback',
+      oidc: {
+        promptNone: false,
+        ...(promptCreate ? { promptCreate: true as const } : {}),
+        nonce: null,
+        freshAfterMs,
+      },
+    });
+    const createUrl = `${authorizeUrl}?scope=openid&prompt=create`;
+
+    const created = await handoff(withCookie(createUrl), oidcPending(true));
+    if (created.status !== 'interaction') throw new Error('expected the create page');
+    const html = (await created.response.text()).replaceAll('&amp;', '&');
+    expect(html).toContain('<h1 id="page-title">Create your Kilo account</h1>');
+    // The sign-in returns to the same request, so it reaches the hand-off as prompt=create again.
+    expect(html).toContain('data-return-to="/authorize?scope=openid&prompt=create"');
+    expect(consented).toEqual([]);
+
+    const login = await handoff(
+      withCookie(`${authorizeUrl}?scope=openid&prompt=login`),
+      oidcPending(false)
+    );
+    if (login.status !== 'interaction') throw new Error('expected the sign-in page');
+    const loginHtml = await login.response.text();
+    expect(loginHtml).toContain('<h1 id="page-title">Sign in or create an account</h1>');
+    expect(loginHtml).not.toContain('Create your Kilo account');
+
+    live = { ...session(0), authTime: new Date(freshAfterMs + 1) };
+    expect(await handoff(withCookie(createUrl), oidcPending(true))).toEqual({ status: 'denied' });
+    expect(consented).toEqual([live.sessionId]);
+  });
+
   it('answers 503 with Retry-After when the session read fails and a retry can succeed', async () => {
     const store = fakeSignIn({
       readSession: async () => {
@@ -588,7 +639,7 @@ describe('passkey ceremonies', () => {
       createChallenge: async () => ({
         outcome: 'created',
         registration: { accountEmail: 'user@example.com', userHandle: handle },
-        passkeys: [{ credentialId: existing, transports: ['internal'] }],
+        passkeys: [{ credentialId: existing, transports: ['internal'], backupEligible: true }],
       }),
     });
     expect(
@@ -717,6 +768,7 @@ describe('passkey ceremonies', () => {
         signCount: 0n,
         userHandle,
         transports: [],
+        backupEligible: true,
       }),
       recordPasskeyFailure: async () => undefined,
     });

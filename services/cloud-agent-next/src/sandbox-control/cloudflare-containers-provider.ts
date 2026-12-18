@@ -316,11 +316,9 @@ export function createCloudflareContainersProviderAdapter(deps: {
         logLease('invalid_reference', { requestedLeaseMs: ms });
         return;
       }
-      await deps.getContainer(deps.logicalSandboxId).ensureLeaseAtLeast(
-        ref,
-        ms,
-        deps.credentialTarget
-      );
+      await deps
+        .getContainer(deps.logicalSandboxId)
+        .ensureLeaseAtLeast(ref, ms, deps.credentialTarget);
       logLease('activity_timeout_renewal', { requestedLeaseMs: ms });
     },
     async renewConnectedLease(ref, ms) {

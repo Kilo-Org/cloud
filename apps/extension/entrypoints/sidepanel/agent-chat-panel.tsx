@@ -21,6 +21,7 @@ import {
   shouldSendQueuedMessage,
 } from './agent-message-queue';
 import {
+  createConversationErrorEvent,
   createToolResult,
   createUserMessage,
   createWorkflowToolCall,
@@ -78,7 +79,7 @@ import { BrowserTabTakeOverCard } from './browser-tab-takeover-card';
 import type { BrowserCaller } from '@/src/shared/browser-caller';
 import { AUTO_COMPACT_RATIO, getContextRatio } from '@/src/shared/context-usage';
 import { addSessionCost } from '@/src/shared/session-cost';
-import { getActiveTabId, useTabDebugger } from './use-tab-debugger';
+import { fetchTabDebuggerSnapshot, getActiveTabId, useTabDebugger } from './use-tab-debugger';
 import { retryStartEvents, withRetryOnlyOnLatestError } from './agent-conversation-events';
 import { ConversationList } from './conversation-list';
 import { ConversationTabs } from './conversation-tabs';
@@ -97,6 +98,7 @@ import { requestApproval } from './pending-approval';
 import { workflowRunRequestAtom } from './workflow-settings-state';
 import { activeConversationIdAtom, conversationModeAtom } from './settings-dialog-state';
 import { sanitizeTabContextText, sanitizeTabContextUrl } from '@/src/shared/tab-context-sanitize';
+import type { InspectableTab } from '@/src/shared/tab-debugger';
 import { maxAgentToolRounds } from '@/src/shared/agent-tool-round-limit';
 import { getConversationEmptyHint } from '@/src/shared/agent-conversation-tabs';
 import { getDefaultGatewayModelId } from '@/src/shared/default-gateway-model';
@@ -133,6 +135,8 @@ const panelId = readPanelId();
 interface ConversationRunState {
   readonly abort: AbortController;
   readonly selectedTabId: number;
+  readonly selectedTabTitle: string;
+  readonly selectedTabUrl: string;
   readonly token: number;
 }
 
@@ -180,6 +184,52 @@ export const getInitialInspectableTabId = ({
     activeTab?.id ??
     inspectableTabs[0]?.id
   );
+};
+
+export interface WorkflowRunTabTarget {
+  readonly selectedTab: InspectableTab;
+  readonly selectedTabId: number;
+}
+
+export const resolveWorkflowRunTab = ({
+  activeTabId,
+  inspectableTabs,
+  selectedTabId,
+}: {
+  readonly activeTabId: number | undefined;
+  readonly inspectableTabs: readonly InspectableTab[];
+  readonly selectedTabId: number | undefined;
+}): WorkflowRunTabTarget | undefined => {
+  const runSelectedTabId =
+    selectedTabId === undefined
+      ? getInitialInspectableTabId({ activeTabId, inspectableTabs })
+      : getSelectedInspectableTabId({ inspectableTabs, selectedTabId });
+  const selectedTab = inspectableTabs.find(tab => tab.id === runSelectedTabId);
+
+  if (runSelectedTabId === undefined || selectedTab === undefined) {
+    return undefined;
+  }
+
+  return { selectedTab, selectedTabId: runSelectedTabId };
+};
+
+/**
+ * Resolves the workflow-run tab from a fresh snapshot. Rejects when the
+ * snapshot cannot be fetched so callers can tell a transient failure apart
+ * from a target tab that is no longer open (which resolves to `undefined`).
+ */
+export const resolveFreshWorkflowRunTab = async ({
+  selectedTabId,
+}: {
+  readonly selectedTabId: number | undefined;
+}): Promise<WorkflowRunTabTarget | undefined> => {
+  const snapshot = await fetchTabDebuggerSnapshot();
+
+  return resolveWorkflowRunTab({
+    activeTabId: snapshot.activeTabId,
+    inspectableTabs: snapshot.tabs,
+    selectedTabId,
+  });
 };
 
 export const formatSystemEnvironment = ({
@@ -317,7 +367,9 @@ export const AgentChatPanel = ({
   const [pendingCreateDefaultConversationId, setPendingCreateDefaultConversationId] = useState<
     string | undefined
   >();
-  const { activeTabId, inspectableTabs, isLoadingTabs, tabDebuggerError } = useTabDebugger();
+  const { activeTabId, inspectableTabs, isLoadingTabs, tabDebuggerError } = useTabDebugger({
+    enabled: isVisible || runningConversationIds.length > 0,
+  });
   const inspectableTabsRef = useRef(inspectableTabs);
   const isCreateDefaultInFlightRef = useRef(false);
   const { modelLoadError, modelOptions, refetchModels } = useGatewayModels({
@@ -720,7 +772,7 @@ export const AgentChatPanel = ({
     readonly currentRunHasUsage: () => boolean;
   }
 
-  const createRunState = (conversationId: string, runSelectedTabId: number): RunState => {
+  const createRunState = (conversationId: string, runTab: WorkflowRunTabTarget): RunState => {
     const abort = new AbortController();
     const runToken = (runTokenRef.current += 1);
     const isCurrentRun = (): boolean =>
@@ -756,7 +808,9 @@ export const AgentChatPanel = ({
 
     runStatesRef.current.set(conversationId, {
       abort,
-      selectedTabId: runSelectedTabId,
+      selectedTabId: runTab.selectedTabId,
+      selectedTabTitle: runTab.selectedTab.title,
+      selectedTabUrl: runTab.selectedTab.url,
       token: runToken,
     });
     setRunningConversationIds(currentIds =>
@@ -811,7 +865,6 @@ export const AgentChatPanel = ({
       return;
     }
     const runSelectedTabId = runStateEntry.selectedTabId;
-    const runSelectedTab = inspectableTabs.find(tab => tab.id === runSelectedTabId);
     const browserCaller: BrowserCaller = {
       conversationId,
       kind: 'panel',
@@ -893,8 +946,8 @@ export const AgentChatPanel = ({
           requestApproval: (kind, draft) =>
             requestApproval(storage, kind, draft, runState.abort.signal),
           selectedTabId: runSelectedTabId,
-          selectedTabTitle: runSelectedTab?.title ?? '',
-          selectedTabUrl: runSelectedTab?.url ?? '',
+          selectedTabTitle: runStateEntry.selectedTabTitle,
+          selectedTabUrl: runStateEntry.selectedTabUrl,
           signal: runState.abort.signal,
           storage,
         },
@@ -976,7 +1029,10 @@ export const AgentChatPanel = ({
 
     appendEvents(conversationId, [userEvent]);
 
-    const runState = createRunState(conversationId, runSelectedTabId);
+    const runState = createRunState(conversationId, {
+      selectedTab: runSelectedTab,
+      selectedTabId: runSelectedTabId,
+    });
 
     void startTurn(conversationId, conversationWithUserMessage, runState);
   };
@@ -1027,6 +1083,7 @@ export const AgentChatPanel = ({
       inspectableTabs,
       selectedTabId: conversation?.selectedTabId,
     });
+    const runSelectedTab = inspectableTabs.find(tab => tab.id === runSelectedTabId);
 
     /*
      * A retry is a gateway path like a first send, so it uses the same catalog
@@ -1036,6 +1093,7 @@ export const AgentChatPanel = ({
     if (
       conversation === undefined ||
       runSelectedTabId === undefined ||
+      runSelectedTab === undefined ||
       !isModelInCatalog(conversation.model ?? '') ||
       store.get(runningConversationIdsAtom).includes(conversationId) ||
       store.get(compactingConversationIdsAtom).includes(conversationId)
@@ -1052,7 +1110,14 @@ export const AgentChatPanel = ({
     setConversationStore(currentStore =>
       updateStoredConversationEvents(currentStore, conversationId, () => retryEvents)
     );
-    void startTurn(conversationId, retryEvents, createRunState(conversationId, runSelectedTabId));
+    void startTurn(
+      conversationId,
+      retryEvents,
+      createRunState(conversationId, {
+        selectedTab: runSelectedTab,
+        selectedTabId: runSelectedTabId,
+      })
+    );
   };
 
   const retryError = (event: ConversationErrorEvent): void => {
@@ -1076,23 +1141,55 @@ export const AgentChatPanel = ({
       // Clear the request first so a re-render cannot double-fire.
       getDefaultStore().set(workflowRunRequestAtom, undefined);
 
-      const conversation = conversationStoreRef.current.conversations.find(
+      const initialConversation = conversationStoreRef.current.conversations.find(
         candidate => candidate.id === activeConversationId
+      );
+      if (initialConversation === undefined) {
+        return;
+      }
+      const conversationId = initialConversation.id;
+
+      /*
+       * The hidden panel detaches tab tracking in Agents mode, so its cached
+       * tab list can be empty or stale. Resolve the target from a fresh
+       * snapshot; snapshot failures are surfaced below instead of dropping
+       * the run silently.
+       */
+      // eslint-disable-next-line init-declarations -- assigned in try block before any use; catch path returns.
+      let runTab: WorkflowRunTabTarget | undefined;
+      try {
+        runTab = await resolveFreshWorkflowRunTab({
+          selectedTabId: initialConversation.selectedTabId,
+        });
+      } catch {
+        if (
+          conversationStoreRef.current.conversations.some(
+            candidate => candidate.id === conversationId
+          )
+        ) {
+          appendEvents(conversationId, [
+            createConversationErrorEvent({
+              detail:
+                'Kilo could not read the current browser tabs. Open Workflows and run it again.',
+              title: "Couldn't start the workflow.",
+            }),
+          ]);
+        }
+        return;
+      }
+
+      if (runTab === undefined) {
+        return;
+      }
+
+      const conversation = conversationStoreRef.current.conversations.find(
+        candidate => candidate.id === conversationId
       );
       if (conversation === undefined) {
         return;
       }
-      const conversationId = conversation.id;
       const runModel = conversation.model ?? '';
-      const runSelectedTabId = getSelectedInspectableTabId({
-        inspectableTabs,
-        selectedTabId: conversation.selectedTabId,
-      });
-      const runSelectedTab = inspectableTabs.find(tab => tab.id === runSelectedTabId);
-
-      if (runSelectedTabId === undefined || runSelectedTab === undefined) {
-        return;
-      }
+      const { selectedTab: runSelectedTab, selectedTabId: runSelectedTabId } = runTab;
 
       // Preflight gates match run button disabled states — fail silently.
       const isCompactingNow = store.get(compactingConversationIdsAtom).includes(conversationId);
@@ -1107,7 +1204,7 @@ export const AgentChatPanel = ({
         return;
       }
 
-      const runState = createRunState(conversationId, runSelectedTabId);
+      const runState = createRunState(conversationId, runTab);
 
       // Clean up the run state whenever the runner exits before calling startTurn.
       const cleanupUnstartedRun = (): void => {
@@ -1228,7 +1325,6 @@ export const AgentChatPanel = ({
   }, [
     workflowRunRequest,
     activeConversationId,
-    inspectableTabs,
     isConversationStoreLoaded,
     modelOptions,
     store,

@@ -338,4 +338,180 @@ describe('scoped worktree capture', () => {
       content: { status: 'unavailable', reason: 'unsupported' },
     });
   });
+
+  it('runs independent read-only git commands concurrently', async () => {
+    await writeFile(join(directory, 'same.txt'), 'working\n');
+    const active = { initial: 0, diff: 0, final: 0 };
+    const maxActive = { initial: 0, diff: 0, final: 0 };
+    let callIndex = 0;
+    let lsFilesIndex = -1;
+    const injectedGit: typeof runGit = async (args, options) => {
+      const index = callIndex++;
+      let group: keyof typeof active | undefined;
+      if (args.includes('ls-files')) {
+        lsFilesIndex = index;
+        group = 'diff';
+      } else if (
+        args.includes('--raw') &&
+        args.includes('--numstat') &&
+        !args.includes('--patch')
+      ) {
+        group = 'diff';
+      } else if (
+        args.includes('rev-parse') ||
+        args.includes('symbolic-ref') ||
+        args.includes('check-ref-format')
+      ) {
+        group = lsFilesIndex >= 0 && index > lsFilesIndex ? 'final' : 'initial';
+      }
+      if (group) {
+        active[group] += 1;
+        maxActive[group] = Math.max(maxActive[group], active[group]);
+      }
+      await Promise.resolve();
+      try {
+        return await runGit(args, options);
+      } finally {
+        if (group) active[group] -= 1;
+      }
+    };
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(snapshot.summary.files).toHaveLength(1);
+    expect(maxActive.initial).toBeGreaterThanOrEqual(2);
+    expect(maxActive.diff).toBeGreaterThanOrEqual(2);
+    expect(maxActive.final).toBeGreaterThanOrEqual(2);
+  });
+
+  it('skips redundant git calls and reuses display diffs for recovery when HEAD is the base', async () => {
+    await writeFile(join(directory, 'same.txt'), 'working\n');
+    let mergeBaseCalls = 0;
+    let committedDiffCalls = 0;
+    let singleRefDiffCalls = 0;
+    let patchCalls = 0;
+    const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('merge-base')) mergeBaseCalls += 1;
+      if (args.includes('--raw') && args.includes('--numstat') && !args.includes('--patch')) {
+        const refs = args.slice(args.indexOf('-z') + 1, args.indexOf('--'));
+        if (refs.length === 2) committedDiffCalls += 1;
+        else if (refs.length === 1) singleRefDiffCalls += 1;
+      }
+      if (args.includes('--patch')) patchCalls += 1;
+      return runGit(args, options);
+    };
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(mergeBaseCalls).toBe(0);
+    expect(committedDiffCalls).toBe(0);
+    expect(singleRefDiffCalls).toBe(1);
+    expect(patchCalls).toBe(1);
+    expect(snapshot.recovery?.files).toEqual([
+      {
+        path: 'same.txt',
+        status: 'modified',
+        patch: expect.stringContaining('-base\n+working\n'),
+      },
+    ]);
+  });
+
+  it('does not reuse display records whose diff failed inconsistently', async () => {
+    await writeFile(join(directory, 'same.txt'), 'working\n');
+    let hashCalls = 0;
+    const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('hash-object')) {
+        hashCalls += 1;
+        if (hashCalls === 1) {
+          const stdout = `${'0'.repeat(40)}\n`;
+          return { stdout, stderr: '', exitCode: 0, stdoutBytes: Buffer.from(stdout) };
+        }
+      }
+      return runGit(args, options);
+    };
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(snapshot.files[0]?.diff).toEqual({ status: 'omitted', reason: 'inconsistent' });
+    expect(hashCalls).toBe(2);
+    expect(snapshot.recovery?.files).toEqual([
+      {
+        path: 'same.txt',
+        status: 'modified',
+        patch: expect.stringContaining('-base\n+working\n'),
+      },
+    ]);
+  });
+
+  it('skips committed and combined diffs when the base branch is ahead of HEAD', async () => {
+    git('checkout', '-q', '-b', 'ahead');
+    await commit('ahead\n');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git('checkout', '-q', 'main');
+    const head = git('rev-parse', 'HEAD');
+    await writeFile(join(directory, 'same.txt'), 'working\n');
+    let mergeBaseCalls = 0;
+    let committedDiffCalls = 0;
+    let singleRefDiffCalls = 0;
+    let patchCalls = 0;
+    const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('merge-base')) mergeBaseCalls += 1;
+      if (args.includes('--raw') && args.includes('--numstat') && !args.includes('--patch')) {
+        const refs = args.slice(args.indexOf('-z') + 1, args.indexOf('--'));
+        if (refs.length === 2) committedDiffCalls += 1;
+        else if (refs.length === 1) singleRefDiffCalls += 1;
+      }
+      if (args.includes('--patch')) patchCalls += 1;
+      return runGit(args, options);
+    };
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(mergeBaseCalls).toBe(1);
+    expect(committedDiffCalls).toBe(0);
+    expect(singleRefDiffCalls).toBe(1);
+    expect(patchCalls).toBe(1);
+    expect(snapshot.summary.comparison.mergeBase).toBe(head);
+    expect(snapshot.summary.files.map(file => file.scope)).toEqual(['uncommitted']);
+    expect(snapshot.recovery?.files).toEqual([
+      {
+        path: 'same.txt',
+        status: 'modified',
+        patch: expect.stringContaining('-base\n+working\n'),
+      },
+    ]);
+  });
+
+  it('falls back to a second recovery pass when display diffs exhaust the budget', async () => {
+    await writeFile(join(directory, 'same.txt'), 'working\n');
+    const startedAt = Date.now();
+    let exhaustNextClockRead = false;
+    let displayPatchCalls = 0;
+    const clock = spyOn(Date, 'now').mockImplementation(() => {
+      if (!exhaustNextClockRead) return startedAt;
+      exhaustNextClockRead = false;
+      return startedAt + 19_000;
+    });
+    const injectedGit: typeof runGit = async (args, options) => {
+      const result = await runGit(args, options);
+      if (args.includes('--patch') && args.includes('--diff-filter=AMD')) {
+        displayPatchCalls += 1;
+        if (displayPatchCalls === 1) exhaustNextClockRead = true;
+      }
+      return result;
+    };
+    try {
+      const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+      expect(displayPatchCalls).toBe(2);
+      expect(snapshot.files[0]?.diff).toEqual({
+        status: 'omitted',
+        reason: 'budget_exhausted',
+      });
+      expect(snapshot.recovery?.files).toEqual([
+        {
+          path: 'same.txt',
+          status: 'modified',
+          patch: expect.stringContaining('-base\n+working\n'),
+        },
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });

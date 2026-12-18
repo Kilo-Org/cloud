@@ -10,7 +10,6 @@ import {
 } from './providers/gateway-endpoint-pricing';
 import { getRawOpenRouterModels, pickerModelPricing } from './providers/openrouter';
 import { getPreferredProviderOrderConfig } from './providers/preferred-provider-order-config';
-import { applyPricingTiers } from './custom-pricing.constants';
 import {
   enforceRequestCostLimit as enforceRequestCostLimitDecision,
   SYSTEM_ONE_MAX_OUTPUT_TOKENS,
@@ -121,14 +120,10 @@ function mockFreeCatalogModel() {
     data: [catalogModel(FREE_MODEL_ID, { prompt: '0', completion: '0' })],
   });
 }
-test('a tier without a separate reasoning price counts the output rate only once', () => {
-  const pricing = applyPricingTiers({ prompt: '0', completion: '0', internal_reasoning: '0' }, [
-    {
-      start_context_length: 0,
-      input: 1,
-      output: 2,
-    },
-  ]);
+
+// Admission reads raw endpoint surcharges, not the effective rates shown in custom model lists.
+test.each([undefined, '0'])('counts completion once for a reasoning surcharge of %s', rate => {
+  const pricing = { prompt: '0.000001', completion: '0.000002', internal_reasoning: rate };
   expect(textPricingRates(pricing).outputRate).toBe(0.000002);
 });
 

@@ -19,9 +19,14 @@ import { useTRPC } from '@/lib/trpc/utils';
 
 type ReferralProduct = 'kiloclaw' | 'kilo_pass';
 
+type ReferralCursor = { createdAt: string; id: string };
+
+const REFERRAL_PAGE_SIZE = 50;
+
 type InvestigationResult = {
   product: ReferralProduct;
   productLabel: string;
+  nextCursor: ReferralCursor | null;
   referrer: { id: string; email: string | null; name: string | null };
   participantRegistrations: Array<{
     id: string;
@@ -385,12 +390,20 @@ export function ImpactReferralsInvestigation() {
   const [product, setProduct] = useState<ReferralProduct>('kilo_pass');
   const [submittedSearch, setSubmittedSearch] = useState<string | null>(null);
   const [submittedProduct, setSubmittedProduct] = useState<ReferralProduct>('kilo_pass');
+  const [cursors, setCursors] = useState<(ReferralCursor | undefined)[]>([undefined]);
+  const cursor = cursors.at(-1);
   const query = useQuery(
     trpc.admin.impactReferrals.investigateReferrer.queryOptions(
-      { search: submittedSearch ?? '', product: submittedProduct },
+      {
+        search: submittedSearch ?? '',
+        product: submittedProduct,
+        limit: REFERRAL_PAGE_SIZE,
+        cursor,
+      },
       { enabled: submittedSearch !== null }
     )
   );
+  const nextCursor = query.data?.nextCursor ?? null;
 
   return (
     <div className="space-y-6">
@@ -411,6 +424,7 @@ export function ImpactReferralsInvestigation() {
               if (trimmedSearch) {
                 setSubmittedSearch(trimmedSearch);
                 setSubmittedProduct(product);
+                setCursors([undefined]);
               }
             }}
           >
@@ -458,7 +472,33 @@ export function ImpactReferralsInvestigation() {
           </CardContent>
         </Card>
       ) : null}
-      {query.data ? <ImpactReferralsInvestigationResults result={query.data} /> : null}
+      {query.data ? (
+        <>
+          <ImpactReferralsInvestigationResults result={query.data} />
+          {nextCursor || cursors.length > 1 ? (
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setCursors(current => current.slice(0, -1))}
+                disabled={cursors.length <= 1 || query.isFetching}
+              >
+                Previous
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  if (nextCursor) setCursors(current => [...current, nextCursor]);
+                }}
+                disabled={!nextCursor || query.isFetching}
+              >
+                Next
+              </Button>
+            </div>
+          ) : null}
+        </>
+      ) : null}
     </div>
   );
 }

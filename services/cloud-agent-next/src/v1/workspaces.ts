@@ -32,6 +32,7 @@ import type { V1Auth } from './auth.js';
 import type { V1Provider, V1Size, V1WorkspaceRow } from './admission.js';
 import {
   assertWorkspaceEntitled,
+  loadWorkspaceDeletionForOwner,
   loadWorkspaceForOwner,
   sandboxWorkspaceFields,
   uncachedRead,
@@ -191,6 +192,46 @@ export async function requireSandbox(
     row,
     control,
     sandboxId,
+    status: statusFromRuntime(summary.runtime),
+    runtime: summary.runtime,
+    summaryUnavailable: summary.unavailable,
+  };
+}
+
+/**
+ * Re-reads readiness through the existing authorized handle. The caller already verified ownership,
+ * so only the durable deletion intent and the Durable Object summary are read: no full ownership
+ * row, worktree id parsing or stub lookup is repeated while a wake is in progress. The lightweight
+ * deletion read catches worktree deletions that started in Postgres and never tombstoned the DO.
+ */
+export async function refreshSandbox(
+  env: Env,
+  auth: Pick<V1Auth, 'principal' | 'factory'>,
+  handle: SandboxHandle
+): Promise<SandboxHandle> {
+  const deletion = await loadWorkspaceDeletionForOwner(env, auth.principal, handle.row.worktreeId);
+  if (deletion === null || deletion.deletionCompletedAt !== null) {
+    throw notFound('No such sandbox');
+  }
+  const deleting = deletion.deletionStartedAt !== null;
+  if (!auth.factory && deleting) {
+    throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
+  }
+  const summary = await readSummary(handle.control, handle.row);
+  if (auth.factory) {
+    if (summary.unavailable) {
+      throw unavailable('workspace_unavailable', 'The workspace is unavailable', 2);
+    }
+    assertFactorySandbox(auth.factory, summary.runtime?.workspace?.spec);
+    if (deleting) {
+      throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
+    }
+  }
+  if (summary.runtime?.workspace?.desiredState === 'deleted') {
+    throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
+  }
+  return {
+    ...handle,
     status: statusFromRuntime(summary.runtime),
     runtime: summary.runtime,
     summaryUnavailable: summary.unavailable,

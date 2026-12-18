@@ -435,6 +435,33 @@ export async function loadWorkspaceForOwner(env: Env, principal: V1Principal, wo
 }
 
 /**
+ * Reads only the durable deletion intent for the exact owner and tenant. Worktree deletions
+ * started outside `/v1` record `deletion_started_at` in Postgres and clean up through the Sandbox
+ * Control DO without tombstoning the workspace spec, so readiness refreshes must read this row.
+ * `NOW()` bypasses a cached Hyperdrive read, as with the ownership read.
+ */
+export async function loadWorkspaceDeletionForOwner(
+  env: Env,
+  principal: V1Principal,
+  worktreeId: string
+): Promise<{ deletionStartedAt: string | null; deletionCompletedAt: string | null } | null> {
+  const [row] = await getPgDb(env)
+    .select({
+      deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
+      deletionCompletedAt: cloud_agent_worktrees.deletion_completed_at,
+      ...uncachedRead,
+    })
+    .from(cloud_agent_worktrees)
+    .where(and(sandboxOwnerScope(principal), eq(cloud_agent_worktrees.worktree_id, worktreeId)))
+    .limit(1);
+  if (row === undefined) return null;
+  return {
+    deletionStartedAt: row.deletionStartedAt,
+    deletionCompletedAt: row.deletionCompletedAt,
+  };
+}
+
+/**
  * Validates environment and profile references in the caller's own tenant before the request is
  * deferred or claimed. A reference outside the caller's tenant is a definitive refusal, so a
  * foreign ID never reaches the ledger or a later PR's environment-backed execution.

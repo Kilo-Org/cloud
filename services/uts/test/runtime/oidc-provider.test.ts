@@ -697,7 +697,9 @@ describe('OIDC authorization code flow', () => {
     const cookie = first.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
     expect(cookie).toContain('__Host-uts_oidc_reauth=');
 
-    const createdGrants = fakeGrants();
+    const createdGrants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+    });
     const second = await call(
       new Request(url, { headers: { Cookie: cookie } }),
       withReauthKey(
@@ -1090,7 +1092,7 @@ describe('RFC 9470 acr_values at /authorize', () => {
       algorithms: ['EdDSA'],
     });
     expect(payload.acr).toBe(UTS_ACR_AAL2);
-    expect(payload.amr).toEqual(['passkey']);
+    expect(payload.amr).toEqual(['mfa', 'pop', 'user']);
   });
 });
 

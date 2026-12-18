@@ -130,13 +130,7 @@ function jsonStringBytes(value: string): number {
     const code = value.charCodeAt(index);
     if (code === 0x22 || code === 0x5c) {
       bytes += 2;
-    } else if (
-      code === 0x08 ||
-      code === 0x09 ||
-      code === 0x0a ||
-      code === 0x0c ||
-      code === 0x0d
-    ) {
+    } else if (code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d) {
       bytes += 2;
     } else if (code < 0x20) {
       bytes += 6;
@@ -471,11 +465,7 @@ export function createSandboxNotificationDispatcher(options: {
       const parent = (index - 1) >> 1;
       const current = heap[index];
       const above = heap[parent];
-      if (
-        current === undefined ||
-        above === undefined ||
-        above.deadlineAt <= current.deadlineAt
-      )
+      if (current === undefined || above === undefined || above.deadlineAt <= current.deadlineAt)
         break;
       heapSwap(parent, index);
       index = parent;

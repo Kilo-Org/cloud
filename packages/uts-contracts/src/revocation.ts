@@ -399,9 +399,9 @@ export type FeedReaderBinding = {
   lists?(listHashes: readonly string[], auth?: string): Promise<unknown>;
   /**
    * `options.incompleteSigners` also names the signers whose keys the set carries no fresh
-   * answer for. A reader asks for it only when it treats such a key as unavailable (503): a feed
-   * Worker of an earlier release parses the answer strictly and would refuse a field it does not
-   * know, so the default answer never carries it.
+   * answer for. A reader asks for it only when it treats such a key as unavailable (503): a
+   * verifier of an earlier release parses the answer strictly and would refuse a field it does not
+   * know, so the feed Worker never carries it in the default answer.
    */
   bootstrap(options?: { incompleteSigners?: boolean }, auth?: string): Promise<unknown>;
   /** `options.incompleteSigners` as for `bootstrap`. */

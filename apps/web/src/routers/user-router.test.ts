@@ -29,6 +29,8 @@ import {
   user_avatars,
   user_notification_preferences,
   user_push_tokens,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
@@ -4031,6 +4033,48 @@ describe('user router - passkeys', () => {
       .from(passkey_credentials)
       .where(eq(passkey_credentials.id, row.id));
     expect(stored).toHaveLength(0);
+  });
+
+  it('removes a passkey with a removal grant while authority writers are fenced', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: 'on',
+      UTS_WEB_AUTHORITY_HOLD: 'on',
+    });
+    try {
+      const row = await insertPasskey(owner.id, 'Native removal');
+      const deviceSessionId = await insertNativeSession(owner.id);
+      const caller = await createNativeCallerForUser(owner.id, deviceSessionId);
+      const grant = await mintGrant(deviceSessionId, 'remove');
+
+      await expect(
+        caller.user.deletePasskey({ id: row.id, managementAuthorization: grant })
+      ).resolves.toEqual({ success: true });
+
+      const stored = await db
+        .select()
+        .from(passkey_credentials)
+        .where(eq(passkey_credentials.id, row.id));
+      expect(stored).toHaveLength(0);
+      const effects = await db
+        .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, owner.id));
+      expect(effects).toContainEqual({
+        kind: 'credential-removal',
+        body: expect.objectContaining({
+          credential: { kind: 'passkey', credential_id: row.credential_id },
+        }),
+      });
+    } finally {
+      env.restore();
+      await db
+        .delete(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, owner.id));
+      await db
+        .delete(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, owner.id));
+    }
   });
 
   it('refuses a grant replayed from another session of the same account', async () => {

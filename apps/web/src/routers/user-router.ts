@@ -987,7 +987,7 @@ async function runWithPasskeyManagement(
   }
   const authorization = params.authorization;
 
-  const granted = await db.transaction(async tx => {
+  const granted = await withWebAuthorityWriter(async tx => {
     const spent = await consumePasskeyManagementAuthorization({
       token: authorization,
       userId: ctx.user.id,

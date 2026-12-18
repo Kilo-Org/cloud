@@ -801,7 +801,8 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
  */
 export const INTERNAL_ONLY_WORKERS: Readonly<Record<string, string>> = {
   'audit-relay': 'Internal audit log ingestion relay.',
-  'auto-routing': 'Internal STS-authenticated routing decision, preview, classify, and admin worker.',
+  'auto-routing':
+    'Internal STS-authenticated routing decision, preview, classify, and admin worker.',
   'auto-routing-benchmark': 'Internal offline benchmark worker for auto-routing evaluation.',
   'code-review-infra': 'Internal code review infrastructure runner.',
   'gmail-push': 'Inbound Google Pub/Sub Gmail push webhook receiver.',

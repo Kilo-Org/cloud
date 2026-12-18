@@ -1790,6 +1790,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       await this.ctx.storage.deleteAll();
       await this.ctx.storage.put(GENERATION_KEY, GENERATION);
       await migrate(this.db, migrations);
+      this.botRuntime.invalidate();
       return;
     }
     await migrate(this.db, migrations);
@@ -7187,6 +7188,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   private clearSessionInMemoryState(): void {
     this.chatEventWaiters.wake('deleted');
+    this.botRuntime.invalidate();
     this.registration = null;
     this.metadata = null;
     this.wipeLocator = null;

@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { trpcServer } from '@hono/trpc-server';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createUtsFixture, FIXTURE_REVOKED_SESSION } from '@kilocode/worker-uts-auth/testing';
 import { UTS_ACCESS_TOKEN_TYPE_URN } from '@kilocode/uts-contracts';
@@ -17,6 +17,7 @@ import {
   botDependencyUnavailable,
   registerDiscordRunStream,
   type BotGrantBinding,
+  type BotReservation,
 } from '../bot-work-grant.js';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import { createBotSessionRuntime } from './bot-session-runtime.js';
@@ -195,6 +196,15 @@ const active = {
 };
 const streamReference = '53814ec0-4315-4b05-ad4c-0478f0b2c422';
 let admittedPurpose: 'slack-bot' | 'github-bot' | 'discord-bot' = 'slack-bot';
+let runtimeIssueStarted: (() => void) | undefined;
+let runtimeIssueGate: Promise<void> | undefined;
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(r => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
 const stored = new Map<string, unknown>();
 const doCtx = {
   id: { name: sessionDoName(subject, sessionId) },
@@ -306,6 +316,8 @@ beforeAll(() => {
         session_deadline: reservation.deadline,
       });
       if (active.failFirstIssue && active.issues === 1) return new Response(null, { status: 503 });
+      runtimeIssueStarted?.();
+      if (runtimeIssueGate) await runtimeIssueGate;
     } else {
       expect(url.pathname).toBe('/internal/delegations/renew');
       expect(authorization).toBe('Bearer fixture-uts:delegation-renew');
@@ -577,5 +589,337 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     const response = await request('prepareSession', await launchToken(), prepareBody);
     expect(response.status).toBe(403);
     expect(stored.size).toBe(0);
+  });
+});
+
+function botReservation(now: number): BotReservation {
+  return {
+    binding: {
+      grantId,
+      subject,
+      target: installation,
+      organizationId: org,
+      purpose: 'slack-bot',
+    },
+    sessionId,
+    deadline: now + 3600,
+    kiloSessionId: 'kilo-session-fixture',
+    initialMessageId: 'initial-message-fixture',
+    intentFingerprint: 'a'.repeat(64),
+  };
+}
+
+function botLease(now: number, expiresAt = now + 3600) {
+  return {
+    delegationId: launchId,
+    token: 'leased-token',
+    expiresAt,
+    state: 'active' as const,
+  };
+}
+
+function createCacheRuntime() {
+  const data = new Map<string, unknown>();
+  const get = vi.fn(async (key: string) => data.get(key));
+  const put = vi.fn(async (key: string, value: unknown) => {
+    data.set(key, value);
+  });
+  const remove = vi.fn(async (key: string) => data.delete(key));
+  const ctx = {
+    id: { name: sessionDoName(subject, sessionId) },
+    waitUntil() {},
+    storage: { get, put, delete: remove },
+  } as unknown as DurableObjectState;
+  return { runtime: createBotSessionRuntime(ctx, env, sessionId), data, get };
+}
+
+describe('bot session runtime cache', () => {
+  beforeEach(() => {
+    active.current = true;
+    active.authorizationStatus = 204;
+    active.wrongRuntimeTarget = false;
+    active.renewals = 0;
+    active.issues = 0;
+    active.failFirstIssue = false;
+    active.revokes = 0;
+    active.revokeStatus = 204;
+    runtimeIssueStarted = undefined;
+    runtimeIssueGate = undefined;
+  });
+
+  it('hydrates once and serves warm reads without storage calls', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const { runtime, data, get } = createCacheRuntime();
+    const reservation = botReservation(now);
+    const lease = botLease(now);
+    data.set('bot_runtime_reservation', reservation);
+    data.set('bot_runtime_lease', lease);
+
+    await expect(runtime.read()).resolves.toEqual({ reservation, lease });
+    get.mockClear();
+    await expect(runtime.read()).resolves.toEqual({ reservation, lease });
+    await expect(runtime.getToken()).resolves.toBe('leased-token');
+    await expect(runtime.matches(reservation.binding)).resolves.toBe(true);
+    await expect(runtime.reservation()).resolves.toEqual(reservation);
+    await expect(runtime.isStopped()).resolves.toBe(false);
+    await expect(runtime.hasReservation()).resolves.toBe(true);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('coalesces concurrent initial hydrations into one storage read batch', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const { runtime, data, get } = createCacheRuntime();
+    const reservation = botReservation(now);
+    const lease = botLease(now);
+    data.set('bot_runtime_reservation', reservation);
+    data.set('bot_runtime_lease', lease);
+
+    const [state, storedReservation, hasReservation] = await Promise.all([
+      runtime.read(),
+      runtime.reservation(),
+      runtime.hasReservation(),
+    ]);
+    expect(state).toEqual({ reservation, lease });
+    expect(storedReservation).toEqual(reservation);
+    expect(hasReservation).toBe(true);
+    expect(get).toHaveBeenCalledTimes(3);
+  });
+
+  it('writes reserve results through to the cache', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const { runtime, data, get } = createCacheRuntime();
+    const reservation = botReservation(now);
+    stored.set('bot_runtime_reservation', reservation);
+
+    const result = await runtime.reserve(reservation, 'launch-token-fixture', false);
+    stored.clear();
+    expect(result.kind).toBe('issued');
+    if (result.kind !== 'issued') return;
+    expect(data.get('bot_runtime_lease')).toMatchObject({
+      token: result.token,
+      state: 'active',
+    });
+    get.mockClear();
+    const state = await runtime.read();
+    expect(state?.reservation).toEqual(reservation);
+    expect(state?.lease.token).toBe(result.token);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('writes renewed leases through so the same wake does not re-read or re-renew', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const { runtime, data, get } = createCacheRuntime();
+    const reservation = botReservation(now);
+    const lease = botLease(now, now + 30);
+    data.set('bot_runtime_reservation', reservation);
+    data.set('bot_runtime_lease', lease);
+
+    const token = await runtime.getToken();
+    expect(token).toEqual(expect.any(String));
+    expect(active.renewals).toBe(1);
+    expect(data.get('bot_runtime_lease')).toMatchObject({ token, state: 'active' });
+    get.mockClear();
+    await expect(runtime.getToken()).resolves.toBe(token);
+    expect(active.renewals).toBe(1);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('writes stop transitions through while reading stop keys directly', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const { runtime, data, get } = createCacheRuntime();
+    const reservation = botReservation(now);
+    data.set('bot_runtime_reservation', reservation);
+    data.set('bot_runtime_lease', botLease(now));
+    await expect(runtime.read()).resolves.not.toBeNull();
+    get.mockClear();
+
+    const cancelLocalWork = vi.fn(async () => true);
+    await expect(runtime.stop(cancelLocalWork)).resolves.toBe('confirmed');
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(data.has('bot_runtime_lease')).toBe(false);
+    expect(data.get('bot_runtime_stop')).toBe('revoked');
+
+    get.mockClear();
+    await expect(runtime.read()).resolves.toBeNull();
+    await expect(runtime.isStopped()).resolves.toBe(true);
+    await expect(runtime.reservation()).resolves.toEqual(reservation);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('rehydrates after the cache TTL expires', async () => {
+    const nowMs = Date.now();
+    const now = Math.floor(nowMs / 1000);
+    const { runtime, data, get } = createCacheRuntime();
+    data.set('bot_runtime_reservation', botReservation(now));
+    data.set('bot_runtime_lease', botLease(now));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(nowMs);
+    try {
+      await runtime.read();
+      expect(get).toHaveBeenCalledTimes(3);
+      get.mockClear();
+      clock.mockReturnValue(nowMs + 60_000);
+      await runtime.read();
+      expect(get).toHaveBeenCalledTimes(3);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('invalidates cached state explicitly', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const { runtime, data, get } = createCacheRuntime();
+    data.set('bot_runtime_reservation', botReservation(now));
+    data.set('bot_runtime_lease', botLease(now));
+    await runtime.read();
+    expect(get).toHaveBeenCalledTimes(3);
+    get.mockClear();
+
+    data.delete('bot_runtime_reservation');
+    runtime.invalidate();
+    await expect(runtime.read()).resolves.toBeNull();
+    await expect(runtime.hasReservation()).resolves.toBe(false);
+    expect(get).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not seed a stopped snapshot when stop() runs during an in-flight reserve()', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const { runtime, data } = createCacheRuntime();
+    const reservation = botReservation(now);
+    stored.set('bot_runtime_reservation', reservation);
+    const issueStarted = deferred();
+    const issueRelease = deferred();
+    runtimeIssueStarted = issueStarted.resolve;
+    runtimeIssueGate = issueRelease.promise;
+
+    const pendingReserve = runtime.reserve(reservation, 'launch-token-fixture', false);
+    try {
+      await issueStarted.promise;
+      await expect(runtime.stop(async () => true)).resolves.toBe('confirmed');
+    } finally {
+      stored.clear();
+      issueRelease.resolve();
+      runtimeIssueStarted = undefined;
+      runtimeIssueGate = undefined;
+    }
+    await expect(pendingReserve).resolves.toMatchObject({ kind: 'issued' });
+    expect(data.get('bot_runtime_stop')).toBe('revoked');
+    await expect(runtime.isStopped()).resolves.toBe(true);
+    await expect(runtime.read()).resolves.toBeNull();
+    await expect(runtime.getToken()).rejects.toThrow('revoked');
+  });
+
+  it('does not resurrect state when invalidate() runs during an in-flight reserve()', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const { runtime, data } = createCacheRuntime();
+    const reservation = botReservation(now);
+    stored.set('bot_runtime_reservation', reservation);
+    const issueStarted = deferred();
+    const issueRelease = deferred();
+    runtimeIssueStarted = issueStarted.resolve;
+    runtimeIssueGate = issueRelease.promise;
+
+    const pendingReserve = runtime.reserve(reservation, 'launch-token-fixture', false);
+    try {
+      await issueStarted.promise;
+      data.clear();
+      runtime.invalidate();
+    } finally {
+      stored.clear();
+      issueRelease.resolve();
+      runtimeIssueStarted = undefined;
+      runtimeIssueGate = undefined;
+    }
+    await expect(pendingReserve).resolves.toMatchObject({ kind: 'issued' });
+    await expect(runtime.hasReservation()).resolves.toBe(false);
+    await expect(runtime.reservation()).resolves.toBeNull();
+    await expect(runtime.read()).resolves.toBeNull();
+  });
+
+  it('does not let an in-flight hydration overwrite a concurrent stop()', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const { runtime, data, get } = createCacheRuntime();
+    const reservation = botReservation(now);
+    const lease = botLease(now);
+    data.set('bot_runtime_reservation', reservation);
+    data.set('bot_runtime_lease', lease);
+    const hydrationStarted = deferred();
+    const hydrationRelease = deferred();
+    let gated = 3;
+    get.mockImplementation(async (key: string) => {
+      if (gated > 0) {
+        gated--;
+        if (gated === 2) hydrationStarted.resolve();
+        const value = data.get(key);
+        await hydrationRelease.promise;
+        return value;
+      }
+      return data.get(key);
+    });
+
+    const pendingRead = runtime.read();
+    try {
+      await hydrationStarted.promise;
+      await expect(runtime.stop(async () => true)).resolves.toBe('confirmed');
+    } finally {
+      hydrationRelease.resolve();
+    }
+    await expect(pendingRead).resolves.toBeNull();
+    await expect(runtime.isStopped()).resolves.toBe(true);
+    await expect(runtime.reservation()).resolves.toEqual(reservation);
+  });
+
+  it('does not resurrect invalidated state from an in-flight hydration', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const { runtime, data, get } = createCacheRuntime();
+    const reservation = botReservation(now);
+    const lease = botLease(now);
+    data.set('bot_runtime_reservation', reservation);
+    data.set('bot_runtime_lease', lease);
+    const hydrationStarted = deferred();
+    const hydrationRelease = deferred();
+    let gated = 3;
+    get.mockImplementation(async (key: string) => {
+      if (gated > 0) {
+        gated--;
+        if (gated === 2) hydrationStarted.resolve();
+        const value = data.get(key);
+        await hydrationRelease.promise;
+        return value;
+      }
+      return data.get(key);
+    });
+
+    const pendingRead = runtime.read();
+    try {
+      await hydrationStarted.promise;
+      data.clear();
+      runtime.invalidate();
+    } finally {
+      hydrationRelease.resolve();
+    }
+    await expect(pendingRead).resolves.toBeNull();
+    await expect(runtime.hasReservation()).resolves.toBe(false);
+    await expect(runtime.reservation()).resolves.toBeNull();
+  });
+
+  it('preserves malformed and mismatched reservation semantics', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const lease = botLease(now);
+    const malformed = createCacheRuntime();
+    malformed.data.set('bot_runtime_reservation', { malformed: true });
+    malformed.data.set('bot_runtime_lease', lease);
+    await expect(malformed.runtime.hasReservation()).resolves.toBe(true);
+    await expect(malformed.runtime.reservation()).resolves.toBeNull();
+    await expect(malformed.runtime.read()).resolves.toBeNull();
+
+    const mismatched = createCacheRuntime();
+    mismatched.data.set('bot_runtime_reservation', {
+      ...botReservation(now),
+      sessionId: otherSessionId,
+    });
+    mismatched.data.set('bot_runtime_lease', lease);
+    await expect(mismatched.runtime.hasReservation()).resolves.toBe(true);
+    await expect(mismatched.runtime.reservation()).resolves.toBeNull();
+    await expect(mismatched.runtime.read()).resolves.toBeNull();
   });
 });

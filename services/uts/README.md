@@ -191,8 +191,10 @@ only it writes entries. Each one:
 - every 5 seconds (alarm) reads, as the app login, the entries revoked in the last 20 minutes,
   or every live entry after a restart or a gap over 15 minutes (`src/revocation/store.ts`), drops
   expired entries, and rotates its feed key. While the environment binds no identity store the
-  alarm runs hourly and only rotates the key; loading moves such an alarm back to now once the
-  store is bound;
+  alarm runs hourly and only rotates the key; once the store is bound, loading starts the first
+  backfill and moves an alarm set farther out into the regular interval. A cold head waits for
+  that first backfill within its RPC budget and otherwise stays fail-closed as `unavailable`,
+  logging `uts_feed.head.startup_wait_timed_out`;
 - signs a head (`typ: kilo-feed-head+jwt`, `{iat, list_hash}`) with its own Ed25519 key, kept in
   its KV storage with the signer's 30-day rotation and published next key (`uts-feed-<n>-<thumbprint>`).
   `iat` is the start of its last good backfill, so every revocation committed before it is in the

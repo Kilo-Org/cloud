@@ -49,15 +49,16 @@ const KEY_STATE = 'feed-key-state';
  * Worker serves no head over 20 seconds old, and a backfill that hangs is given up only after 10
  * seconds (5 for the connect), so the period covers a late tick, two runs and that timeout:
  * `0.75 + 5 + 5 + 6 ≈ 16.75 < 20`. A 7-second period reaches 20.75 and the feed answers 503. A
- * publish moves the alarm to the next second (`FeedLedger.backfillWantedAt`), and a restart runs
- * the first backfill at once.
+ * publish moves the alarm to the next second (`FeedLedger.backfillWantedAt`), and a restart
+ * starts the first backfill during load.
  */
 export const FEED_ALARM_INTERVAL_MS = 5 * 1000;
 
 /**
  * The alarm period while the environment binds no identity store: there is nothing to backfill,
- * so the alarm only rotates the feed key, which changes once in 30 days. Loading moves an alarm
- * this far out back to now once the store is bound (`#load`).
+ * so the alarm only rotates the feed key, which changes once in 30 days. Loading starts the first
+ * backfill and moves an alarm farther out than this interval into the regular interval once the
+ * store is bound (`#load`).
  */
 export const FEED_UNBOUND_ALARM_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -69,6 +70,15 @@ export function feedAlarmIntervalMs(binding: IdentityStoreBinding): number {
 /** A backfill gives up after this long, connecting included (design 3, "Revocation feed"). */
 export const FEED_BACKFILL_DEADLINE_MS = 10 * 1000;
 const FEED_BACKFILL_CONNECT_TIMEOUT_MS = 5 * 1000;
+
+/**
+ * Total time a cold head may spend authorizing and waiting for the backfill started on object
+ * load. FeedReads gives a head at most `FEED_HEAD_OBJECT_CALL_DEADLINE_MS` (1.1 s) after a
+ * bundle mint that can take 500 ms, while the whole head call has 1.35 s, so 600 ms leaves room
+ * for cold object load and RPC overhead. A slower backfill leaves the head fail-closed as
+ * `unavailable`, logged as `uts_feed.head.startup_wait_timed_out`.
+ */
+export const HEAD_BACKFILL_WAIT_MS = 600;
 
 export type FeedPublicKeysResult =
   | ({ status: 'ok' } & FeedPublicKeys)
@@ -133,6 +143,8 @@ export class UtsFeedDO extends DurableObject<Env> {
   #phase: Phase = { status: 'loading' };
   readonly #ledger = new FeedLedger();
   #unboundLogged = false;
+  /** The first backfill started on load; a cold head may wait for it within its RPC budget. */
+  #initialBackfill: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -191,12 +203,34 @@ export class UtsFeedDO extends DurableObject<Env> {
    * every release sends, so an oversized list never breaks the wire schema or the head.
    */
   async head(options?: FeedHeadOptions, auth?: string): Promise<FeedReadsHead> {
+    const startedAt = Date.now();
     const gate = await this.#checkAuth('head', auth);
     if (gate.mode === 'misconfigured') return { status: 'misconfigured' };
     if (gate.mode === 'refused') return { status: 'refused' };
     if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured' };
+    if (!this.#ledger.vouches(Date.now()) && this.#initialBackfill !== null) {
+      const remainingMs = HEAD_BACKFILL_WAIT_MS - (Date.now() - startedAt);
+      let timedOut = remainingMs <= 0;
+      if (!timedOut) {
+        const waited = Promise.withResolvers<'timeout'>();
+        const timer = setTimeout(() => waited.resolve('timeout'), remainingMs);
+        try {
+          timedOut = (await Promise.race([this.#initialBackfill, waited.promise])) === 'timeout';
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      if (timedOut && !this.#ledger.vouches(Date.now())) {
+        console.error(
+          JSON.stringify({
+            event: 'uts_feed.head.startup_wait_timed_out',
+            elapsedMs: Date.now() - startedAt,
+          })
+        );
+      }
+    }
     const answer = await this.#ledger.head(
       { kid: phase.state.current.kid, signingKey: phase.signingKey },
       Date.now()
@@ -397,13 +431,22 @@ export class UtsFeedDO extends DurableObject<Env> {
       await this.#commit(id.index, state);
       this.ctx.waitUntil(this.#logBootstrap(id.index, state));
     }
-    // The first run starts at once, so a restarted object backfills before its first head. An
-    // alarm set an hour out while the store was unbound also moves to now, so the deploy that
-    // binds the store does not wait for it.
+    // Start the first backfill outside the load gate: a restarted object holds no ledger, and
+    // relying on a due alarm to backfill first lets an incoming head answer unavailable while
+    // both feed objects restart together on a deploy. The backfill runs in the background so
+    // publicKeys, list reads and publication stay available; head waits for it only within
+    // HEAD_BACKFILL_WAIT_MS. An alarm set an hour out while the store was unbound also moves
+    // into the regular interval, so the deploy that binds the store does not wait for it.
+    const interval = feedAlarmIntervalMs(identityStoreBinding(this.env));
     const alarm = await this.ctx.storage.getAlarm();
-    if (alarm === null || alarm > now + feedAlarmIntervalMs(identityStoreBinding(this.env))) {
-      await this.ctx.storage.setAlarm(now);
+    if (alarm === null || alarm > now + interval) {
+      await this.ctx.storage.setAlarm(now + interval);
     }
+    this.#initialBackfill = this.#backfill(Date.now()).catch(error => {
+      console.error(
+        JSON.stringify({ event: 'uts.feed.backfill_failed', read: 'all', error: String(error) })
+      );
+    });
   }
 
   async #logBootstrap(feed: number, state: SignerState): Promise<void> {

@@ -1587,6 +1587,92 @@ async function assertPrimaryMailboxAvailable(
   }
 }
 
+type LockedDirectoryOrganization = {
+  id: string;
+  parent: string | null;
+  directoryId: string | null;
+  directoryGroupId: string | null;
+  deletedAt: string | null;
+};
+
+class DirectoryGroupParentChangedError extends Error {
+  constructor(readonly nextGroup: { id: string; parent: string | null }) {
+    super('Directory group parent changed before hierarchy locks were acquired');
+    this.name = 'DirectoryGroupParentChangedError';
+  }
+}
+
+async function withDirectoryGroupParentRetry<T>(
+  initialGroup: { id: string; parent: string | null },
+  run: (knownGroup: { id: string; parent: string | null }) => Promise<T>
+): Promise<T> {
+  let knownGroup = initialGroup;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await run(knownGroup);
+    } catch (error) {
+      if (error instanceof DirectoryGroupParentChangedError && attempt < 2) {
+        knownGroup = error.nextGroup;
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new Error('Directory group parent changed while acquiring hierarchy locks');
+}
+
+/**
+ * Locks a directory group and its current parent in ascending id order. A
+ * concurrent reparent can commit between the initial read and the lock wait;
+ * when that happens, throw so the caller rolls back the transaction (releasing
+ * held locks) and retries in a fresh transaction with strict ascending order.
+ */
+async function lockDirectoryGroupAndParent(
+  tx: DrizzleTransaction,
+  knownGroup: { id: string; parent: string | null }
+): Promise<{
+  lockedGroup: LockedDirectoryOrganization | undefined;
+  lockedParent: LockedDirectoryOrganization | undefined;
+}> {
+  const ids = [knownGroup.id, knownGroup.parent].filter((id): id is string => id !== null).sort();
+  await lockOrganizationHierarchyMutations(tx, ids);
+  const lockedRows = await tx
+    .select({
+      id: organizations.id,
+      parent: organizations.parent_organization_id,
+      directoryId: organizations.directory_id,
+      directoryGroupId: organizations.directory_group_id,
+      deletedAt: organizations.deleted_at,
+    })
+    .from(organizations)
+    .where(inArray(organizations.id, ids))
+    .orderBy(organizations.id)
+    .for('update');
+  const lockedById = new Map(lockedRows.map(row => [row.id, row]));
+  const lockedGroup = lockedById.get(knownGroup.id);
+  const currentParentId = lockedGroup?.parent ?? null;
+  if (currentParentId && !ids.includes(currentParentId)) {
+    throw new DirectoryGroupParentChangedError({ id: knownGroup.id, parent: currentParentId });
+  }
+  return {
+    lockedGroup,
+    lockedParent: currentParentId ? lockedById.get(currentParentId) : undefined,
+  };
+}
+
+function parentOwnsDirectory(
+  group: LockedDirectoryOrganization,
+  parent: LockedDirectoryOrganization | undefined
+): parent is LockedDirectoryOrganization {
+  return (
+    group.directoryId !== null &&
+    parent !== undefined &&
+    parent.deletedAt === null &&
+    parent.parent === null &&
+    parent.directoryId === group.directoryId
+  );
+}
+
 /**
  * Add a directory user to the sub-organization its group maps to, and to that
  * sub-organization's parent.
@@ -1602,68 +1688,105 @@ async function assertPrimaryMailboxAvailable(
 export async function addDirectoryMembership(
   input: DirectoryMembership
 ): Promise<DirectoryMembershipResult> {
-  const groupRows = await db
-    .select({ id: organizations.id, parent: organizations.parent_organization_id })
-    .from(organizations)
-    .where(and(eq(organizations.directory_group_id, input.directoryGroupId), liveOrganization))
-    .limit(1);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await withWebAuthorityWriter(async tx => {
+        const groupRows = await tx
+          .select({ id: organizations.id, parent: organizations.parent_organization_id })
+          .from(organizations)
+          .where(
+            and(eq(organizations.directory_group_id, input.directoryGroupId), liveOrganization)
+          )
+          .limit(1);
 
-  const group = groupRows.at(0);
-  if (!group) {
-    throw new DirectorySyncConflictError(
-      'sub_organization_not_found',
-      `No live sub-organization is bound to directory group ${input.directoryGroupId}`
-    );
-  }
+        const group = groupRows.at(0);
+        if (!group) {
+          throw new DirectorySyncConflictError(
+            'sub_organization_not_found',
+            `No live sub-organization is bound to directory group ${input.directoryGroupId}`
+          );
+        }
 
-  const userRows = await db
-    .select({ id: kilocode_users.id })
-    .from(kilocode_users)
-    .where(eq(kilocode_users.external_id, input.externalId))
-    .limit(1);
+        const { lockedGroup, lockedParent } = await lockDirectoryGroupAndParent(tx, group);
+        if (
+          !lockedGroup ||
+          lockedGroup.deletedAt !== null ||
+          lockedGroup.directoryGroupId === null
+        ) {
+          throw new DirectorySyncConflictError(
+            'sub_organization_not_found',
+            `No live sub-organization is bound to directory group ${input.directoryGroupId}`
+          );
+        }
+        if (
+          lockedGroup.directoryGroupId !== input.directoryGroupId ||
+          !lockedGroup.parent ||
+          !parentOwnsDirectory(lockedGroup, lockedParent)
+        ) {
+          throw new DirectorySyncConflictError(
+            'sub_organization_bound_to_other_directory',
+            `Sub-organization ${group.id} is not bound to the directory owned by its parent organization`
+          );
+        }
+        const parentOrganizationId = lockedGroup.parent;
 
-  const user = userRows.at(0);
-  if (!user) {
-    throw new DirectorySyncConflictError(
-      'user_not_found',
-      `No user is bound to directory user ${input.externalId}`
-    );
-  }
+        const userRows = await tx
+          .select({ id: kilocode_users.id })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.external_id, input.externalId))
+          .limit(1);
 
-  const targets = group.parent === null ? [group.id] : [group.parent, group.id];
+        const user = userRows.at(0);
+        if (!user) {
+          throw new DirectorySyncConflictError(
+            'user_not_found',
+            `No user is bound to directory user ${input.externalId}`
+          );
+        }
 
-  const cleared = await db
-    .delete(organization_membership_removals)
-    .where(
-      and(
-        inArray(organization_membership_removals.organization_id, targets),
-        eq(organization_membership_removals.kilo_user_id, user.id)
-      )
-    );
+        const targets = [parentOrganizationId, lockedGroup.id];
 
-  let created = false;
-  try {
-    for (const organizationId of targets) {
-      const added = await addUserToOrganization(organizationId, user.id, 'member');
-      created = created || added;
+        const cleared = await tx
+          .delete(organization_membership_removals)
+          .where(
+            and(
+              inArray(organization_membership_removals.organization_id, targets),
+              eq(organization_membership_removals.kilo_user_id, user.id)
+            )
+          );
+
+        let created = false;
+        try {
+          for (const organizationId of targets) {
+            const added = await addUserToOrganization(organizationId, user.id, 'member', tx);
+            created = created || added;
+          }
+        } catch (error) {
+          if (
+            error instanceof OrganizationSsoDomainMismatchError ||
+            error instanceof OrganizationSsoMisconfiguredError
+          ) {
+            throw new DirectorySyncConflictError('domain_not_captured', error.message);
+          }
+          throw error;
+        }
+
+        return {
+          organizationId: lockedGroup.id,
+          parentOrganizationId,
+          kiloUserId: user.id,
+          created,
+          clearedRemovalTombstone: (cleared.rowCount ?? 0) > 0,
+        };
+      });
+    } catch (error) {
+      if (error instanceof DirectoryGroupParentChangedError && attempt < 2) {
+        continue;
+      }
+      throw error;
     }
-  } catch (error) {
-    if (
-      error instanceof OrganizationSsoDomainMismatchError ||
-      error instanceof OrganizationSsoMisconfiguredError
-    ) {
-      throw new DirectorySyncConflictError('domain_not_captured', error.message);
-    }
-    throw error;
   }
-
-  return {
-    organizationId: group.id,
-    parentOrganizationId: group.parent,
-    kiloUserId: user.id,
-    created,
-    clearedRemovalTombstone: (cleared.rowCount ?? 0) > 0,
-  };
+  throw new Error('Directory group parent changed while acquiring hierarchy locks');
 }
 
 /**
@@ -1697,7 +1820,11 @@ export async function removeDirectoryMembership(
   input: DirectoryMembership
 ): Promise<DirectoryMembershipRemovalResult> {
   const groupRows = await db
-    .select({ id: organizations.id, parent: organizations.parent_organization_id })
+    .select({
+      id: organizations.id,
+      parent: organizations.parent_organization_id,
+      directoryId: organizations.directory_id,
+    })
     .from(organizations)
     .where(and(eq(organizations.directory_group_id, input.directoryGroupId), liveOrganization))
     .limit(1);
@@ -1721,33 +1848,298 @@ export async function removeDirectoryMembership(
 
   const user = userRows.at(0);
   if (!user) {
+    let parentOrganizationId: string | null = null;
+    if (group.parent !== null && group.directoryId !== null) {
+      const [owner] = await db
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(and(eq(organizations.id, group.parent), directoryOwner(group.directoryId)))
+        .limit(1);
+      parentOrganizationId = owner?.id ?? null;
+    }
+
     return {
       organizationId: group.id,
-      parentOrganizationId: group.parent,
+      parentOrganizationId,
       kiloUserId: null,
       removed: false,
       revokedParentMembership: false,
     };
   }
 
-  // `removedBy` is left undefined: the actor is the identity provider, and the
-  // column holds a Kilo user id, so there is no honest value. The helper falls
-  // back to the removed user's own id for the group-policy revision bump, and
-  // the tombstone records `removed_by` as null — which is what "not removed by
-  // a Kilo user" should look like.
-  const { rowCount } = await removeUserFromOrganization(group.id, user.id);
+  const held = await requiresWebAuthorityHold(user.id);
+  let outcome: DirectoryMembershipRemovalOutcome;
+  if (held) {
+    outcome = await withDirectoryGroupParentRetry(group, async knownGroup => {
+      let heldContext: RemovalLockContext | null | undefined;
+      let applyContext: RemovalLockContext | null = null;
+      const heldResult = await runHeldWebAuthorityMutation<DirectoryMembershipRemovalOutcome>({
+        subject: user.id,
+        async plan(tx) {
+          const context = await lockDirectoryMembershipRemoval(tx, input, knownGroup, user.id);
+          heldContext = context;
+          applyContext = null;
+          if (!context) return null;
+          const effects: UserAuthorityEvent[] = [];
+          if (context.groupMembershipExists) {
+            effects.push(
+              await membershipRemovedEvent(
+                tx,
+                organizationMembershipRemoval(context.groupId, user.id)
+              )
+            );
+          }
+          if (context.parentWillBeRevoked && context.parentOrganizationId !== null) {
+            effects.push(
+              await membershipRemovedEvent(
+                tx,
+                organizationMembershipRemoval(context.parentOrganizationId, user.id)
+              )
+            );
+          }
+          if (effects.length === 0) return null;
+          applyContext = context;
+          return {
+            mutation: [
+              'scim-membership-removed',
+              input.directoryGroupId,
+              input.externalId,
+              context.groupId,
+              context.parentOrganizationId,
+              context.groupMembershipExists,
+              context.parentWillBeRevoked,
+            ],
+            effects,
+          };
+        },
+        async apply(tx) {
+          const planned = applyContext;
+          if (!planned) throw new WebAuthorityHoldUnavailable();
+          // Re-acquire and re-validate the hierarchy locks in the transaction that
+          // applies the hold, rather than trusting a context from another plan.
+          let context: RemovalLockContext | null;
+          try {
+            context = await lockDirectoryMembershipRemoval(tx, input, knownGroup, user.id);
+          } catch (error) {
+            if (error instanceof DirectoryGroupParentChangedError) {
+              throw new WebAuthorityHoldUnavailable();
+            }
+            throw error;
+          }
+          if (
+            !context ||
+            context.groupId !== planned.groupId ||
+            context.parentOrganizationId !== planned.parentOrganizationId ||
+            context.directoryId !== planned.directoryId ||
+            context.groupMembershipExists !== planned.groupMembershipExists ||
+            context.parentWillBeRevoked !== planned.parentWillBeRevoked
+          ) {
+            throw new WebAuthorityHoldUnavailable();
+          }
+          const value = await applyLockedDirectoryMembershipRemoval(tx, context, user.id, true);
+          return { value, effects: value.effects };
+        },
+      });
+      if (heldResult) return heldResult;
+      if (heldContext) {
+        return {
+          organizationId: heldContext.groupId,
+          parentOrganizationId: heldContext.parentOrganizationId,
+          kiloUserId: user.id,
+          removed: false,
+          revokedParentMembership: false,
+          destroyedByOrganization: [],
+          effects: [],
+        };
+      }
+      return emptyDirectoryMembershipRemovalOutcome();
+    });
+  } else {
+    outcome = await withDirectoryGroupParentRetry(group, knownGroup =>
+      withWebAuthorityWriter(async tx => {
+        const context = await lockDirectoryMembershipRemoval(tx, input, knownGroup, user.id);
+        if (!context) return emptyDirectoryMembershipRemovalOutcome();
+        return applyLockedDirectoryMembershipRemoval(tx, context, user.id, false);
+      })
+    );
+  }
 
-  const revokedParentMembership =
-    group.parent === null ? false : await revokeParentWhenLastGroupLeft(group.parent, user.id);
+  // Side effects that must not run inside the transaction: session access
+  // invalidation and worker teardown for every organization whose membership
+  // was actually deleted.
+  for (const { organizationId, destroyedInstances } of outcome.destroyedByOrganization) {
+    await invalidateMemberSessionAccess(organizationId, user.id);
+    await cleanupRemovedMemberInstances(user.id, organizationId, destroyedInstances);
+  }
 
   return {
-    organizationId: group.id,
-    parentOrganizationId: group.parent,
-    kiloUserId: user.id,
-    // A replayed removal finds no membership and reports no change, which is
-    // what makes the route idempotent.
-    removed: rowCount > 0,
+    organizationId: outcome.organizationId,
+    parentOrganizationId: outcome.parentOrganizationId,
+    kiloUserId: outcome.kiloUserId,
+    removed: outcome.removed,
+    revokedParentMembership: outcome.revokedParentMembership,
+  };
+}
+
+type RemovalLockContext = {
+  groupId: string;
+  parentOrganizationId: string | null;
+  directoryId: string | null;
+  groupMembershipExists: boolean;
+  parentWillBeRevoked: boolean;
+};
+
+type DirectoryMembershipRemovalOutcome = DirectoryMembershipRemovalResult & {
+  destroyedByOrganization: Array<{
+    organizationId: string;
+    destroyedInstances: readonly RemovedMemberInstance[];
+  }>;
+  effects: readonly UserAuthorityEvent[];
+};
+
+function emptyDirectoryMembershipRemovalOutcome(): DirectoryMembershipRemovalOutcome {
+  return {
+    organizationId: null,
+    parentOrganizationId: null,
+    kiloUserId: null,
+    removed: false,
+    revokedParentMembership: false,
+    destroyedByOrganization: [],
+    effects: [],
+  };
+}
+
+/**
+ * Locks the group and its parent in ascending id order and decides, from the
+ * locked rows only, whether the parent is the directory owner permitted to be
+ * mutated. Revalidates the requested group binding on the locked row so a
+ * concurrent unbind/rebind cannot authorize the old group's event.
+ */
+async function lockDirectoryMembershipRemoval(
+  tx: DrizzleTransaction,
+  input: DirectoryMembership,
+  knownGroup: { id: string; parent: string | null },
+  userId: string
+): Promise<RemovalLockContext | null> {
+  const { lockedGroup, lockedParent } = await lockDirectoryGroupAndParent(tx, knownGroup);
+  if (
+    !lockedGroup ||
+    lockedGroup.deletedAt !== null ||
+    lockedGroup.directoryGroupId !== input.directoryGroupId
+  ) {
+    return null;
+  }
+
+  const ownedParent = parentOwnsDirectory(lockedGroup, lockedParent) ? lockedParent : undefined;
+
+  await lockOrganizationMembershipMutation(tx, lockedGroup.id, userId);
+  if (ownedParent) await lockOrganizationMembershipMutation(tx, ownedParent.id, userId);
+
+  const [groupMembership] = await tx
+    .select({ userId: organization_memberships.kilo_user_id })
+    .from(organization_memberships)
+    .where(
+      and(
+        eq(organization_memberships.organization_id, lockedGroup.id),
+        eq(organization_memberships.kilo_user_id, userId)
+      )
+    )
+    .limit(1);
+
+  let parentWillBeRevoked = false;
+  if (ownedParent && lockedGroup.directoryId !== null) {
+    const remaining = await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .innerJoin(
+        organization_memberships,
+        eq(organization_memberships.organization_id, organizations.id)
+      )
+      .where(
+        and(
+          eq(organizations.parent_organization_id, ownedParent.id),
+          eq(organizations.directory_id, lockedGroup.directoryId),
+          isNotNull(organizations.directory_group_id),
+          liveOrganization,
+          eq(organization_memberships.kilo_user_id, userId),
+          ne(organizations.id, lockedGroup.id)
+        )
+      )
+      .limit(1);
+    if (remaining.length === 0) {
+      const [parentMembership] = await tx
+        .select({ userId: organization_memberships.kilo_user_id })
+        .from(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, ownedParent.id),
+            eq(organization_memberships.kilo_user_id, userId)
+          )
+        )
+        .limit(1);
+      parentWillBeRevoked = parentMembership !== undefined;
+    }
+  }
+
+  return {
+    groupId: lockedGroup.id,
+    parentOrganizationId: ownedParent?.id ?? null,
+    directoryId: lockedGroup.directoryId,
+    groupMembershipExists: groupMembership !== undefined,
+    parentWillBeRevoked,
+  };
+}
+
+async function applyLockedDirectoryMembershipRemoval(
+  tx: DrizzleTransaction,
+  context: RemovalLockContext,
+  userId: string,
+  held: boolean
+): Promise<DirectoryMembershipRemovalOutcome> {
+  const groupRemoval = await removeUserFromOrganization(
+    context.groupId,
+    userId,
+    undefined,
+    tx,
+    held
+  );
+
+  let revokedParentMembership = false;
+  let parentRemoval: Awaited<ReturnType<typeof removeUserFromOrganization>> | undefined;
+  if (context.parentOrganizationId !== null && context.directoryId !== null) {
+    const parentResult = await revokeParentWhenLastGroupLeft(
+      tx,
+      context.parentOrganizationId,
+      context.directoryId,
+      userId,
+      held
+    );
+    parentRemoval = parentResult.removal;
+    revokedParentMembership = parentResult.revoked;
+  }
+
+  const destroyedByOrganization: DirectoryMembershipRemovalOutcome['destroyedByOrganization'] = [];
+  if (groupRemoval.rowCount > 0) {
+    destroyedByOrganization.push({
+      organizationId: context.groupId,
+      destroyedInstances: groupRemoval.destroyedInstances,
+    });
+  }
+  if (parentRemoval && parentRemoval.rowCount > 0 && context.parentOrganizationId !== null) {
+    destroyedByOrganization.push({
+      organizationId: context.parentOrganizationId,
+      destroyedInstances: parentRemoval.destroyedInstances,
+    });
+  }
+
+  return {
+    organizationId: context.groupId,
+    parentOrganizationId: context.parentOrganizationId,
+    kiloUserId: userId,
+    removed: groupRemoval.rowCount > 0,
     revokedParentMembership,
+    destroyedByOrganization,
+    effects: [...groupRemoval.effects, ...(parentRemoval?.effects ?? [])],
   };
 }
 
@@ -1763,10 +2155,27 @@ export async function removeDirectoryMembership(
  * reports no rows and this answers false.
  */
 async function revokeParentWhenLastGroupLeft(
+  tx: DrizzleTransaction,
   parentOrganizationId: string,
-  kiloUserId: string
-): Promise<boolean> {
-  const remaining = await db
+  directoryId: string,
+  kiloUserId: string,
+  held: boolean
+): Promise<{
+  revoked: boolean;
+  removal: Awaited<ReturnType<typeof removeUserFromOrganization>>;
+}> {
+  const emptyRemoval = { rowCount: 0, effects: [], destroyedInstances: [] };
+  // The caller locked the group and its owned parent FOR UPDATE in ascending id
+  // order, so this recheck reads that held lock without taking a new one out
+  // of hierarchy order.
+  const [owner] = await tx
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(and(eq(organizations.id, parentOrganizationId), directoryOwner(directoryId)))
+    .limit(1);
+  if (!owner) return { revoked: false, removal: emptyRemoval };
+
+  const remaining = await tx
     .select({ id: organizations.id })
     .from(organizations)
     .innerJoin(
@@ -1776,6 +2185,7 @@ async function revokeParentWhenLastGroupLeft(
     .where(
       and(
         eq(organizations.parent_organization_id, parentOrganizationId),
+        eq(organizations.directory_id, directoryId),
         isNotNull(organizations.directory_group_id),
         liveOrganization,
         eq(organization_memberships.kilo_user_id, kiloUserId)
@@ -1783,10 +2193,16 @@ async function revokeParentWhenLastGroupLeft(
     )
     .limit(1);
 
-  if (remaining.length > 0) return false;
+  if (remaining.length > 0) return { revoked: false, removal: emptyRemoval };
 
-  const { rowCount } = await removeUserFromOrganization(parentOrganizationId, kiloUserId);
-  return rowCount > 0;
+  const removal = await removeUserFromOrganization(
+    parentOrganizationId,
+    kiloUserId,
+    undefined,
+    tx,
+    held
+  );
+  return { revoked: removal.rowCount > 0, removal };
 }
 
 /**
@@ -1888,12 +2304,13 @@ export async function revokeAllDirectoryMemberships(
     ].sort();
     if (ids.length === 0) return { current: [], groups: [], parents: [] };
     await lockOrganizationHierarchyMutations(tx, ids);
-    await tx
-      .select({ id: organizations.id })
+    const lockedRows = await tx
+      .select({ id: organizations.id, directoryId: organizations.directory_id })
       .from(organizations)
       .where(inArray(organizations.id, ids))
       .orderBy(organizations.id)
       .for('update');
+    const lockedDirectoryIds = new Map(lockedRows.map(row => [row.id, row.directoryId]));
     for (const id of ids) await lockOrganizationMembershipMutation(tx, id, user.id);
 
     const current = await readMemberships(tx);
@@ -1906,7 +2323,12 @@ export async function revokeAllDirectoryMemberships(
     for (const row of current) {
       if (row.directoryGroupId !== null) {
         groups.add(row.id);
-        if (row.parent !== null) candidateParents.add(row.parent);
+        if (row.parent !== null) {
+          const parentDirectoryId = lockedDirectoryIds.get(row.parent);
+          if (parentDirectoryId === null || parentDirectoryId === input.directoryId) {
+            candidateParents.add(row.parent);
+          }
+        }
       }
       if (row.parent === null) candidateParents.add(row.id);
     }

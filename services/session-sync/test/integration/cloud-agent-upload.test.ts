@@ -213,6 +213,7 @@ describe('Cloud Agent upload-only access', () => {
       event: 'session_sync_cloud_agent_upload_authorization_retry',
       operation: 'cloud-agent-upload',
       retryable: 'ownership_unproven',
+      durationMs: expect.any(Number),
     });
     expect(error).not.toHaveBeenCalled();
     expect((await client(personal(f.userID)).state(foreign)).status).toBe(404);

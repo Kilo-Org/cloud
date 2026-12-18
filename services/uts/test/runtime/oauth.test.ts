@@ -2238,6 +2238,7 @@ describe('mint Worker wiring', () => {
         'authorization_code',
         'refresh_token',
         'urn:ietf:params:oauth:grant-type:token-exchange',
+        'urn:ietf:params:oauth:grant-type:jwt-bearer',
       ],
       response_types_supported: ['code'],
       code_challenge_methods_supported: ['S256'],
@@ -2265,6 +2266,7 @@ describe('mint Worker wiring', () => {
         'refresh_token',
         'urn:ietf:params:oauth:grant-type:device_code',
         'urn:ietf:params:oauth:grant-type:token-exchange',
+        'urn:ietf:params:oauth:grant-type:jwt-bearer',
       ],
     });
   });
@@ -2282,6 +2284,7 @@ describe('mint Worker wiring', () => {
         'authorization_code',
         'refresh_token',
         'urn:ietf:params:oauth:grant-type:token-exchange',
+        'urn:ietf:params:oauth:grant-type:jwt-bearer',
       ]);
       expect(errors.mock.calls).toEqual([]);
       expect(
@@ -2461,7 +2464,12 @@ describe('token endpoint: refused grants', () => {
     ]) {
       expect(tokenErrorKeepsRefusalSlot(400, error)).toBe(true);
     }
-    for (const error of ['authorization_pending', 'slow_down', 'temporarily_unavailable']) {
+    for (const error of [
+      'authorization_pending',
+      'slow_down',
+      'temporarily_unavailable',
+      'use_dpop_nonce',
+    ]) {
       expect(tokenErrorKeepsRefusalSlot(400, error)).toBe(false);
     }
     expect(tokenErrorKeepsRefusalSlot(200, undefined)).toBe(false);

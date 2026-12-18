@@ -19,7 +19,17 @@ import { readConfig, type Env, type UtsConfig } from '../env';
 import { admitFeedRpcCaller } from '../feed-rpc-auth';
 import type { UtsFeedDO } from './UtsFeedDO';
 
-const FEED_OBJECT_CALL_DEADLINE_MS = 800;
+/** Let a cold or cross-region head object use most of the feed Worker's 1.4 s head window. */
+export const FEED_HEAD_OBJECT_CALL_DEADLINE_MS = 1_100;
+
+/**
+ * Total budget for minting the DO RPC bundle plus calling the head object, kept under the feed
+ * Worker's 1.4 s head timeout (`FEED_HEAD_TIMEOUT_MS`) so a cold 500 ms mint cannot overrun it.
+ */
+export const FEED_HEAD_TOTAL_CALL_DEADLINE_MS = 1_350;
+
+/** Per-object call budget for list and lists reads after the DO RPC bundle mint. */
+export const FEED_OBJECT_CALL_DEADLINE_MS = 800;
 
 type Refused = { status: 'refused' };
 
@@ -54,6 +64,8 @@ export async function feedCall<
   const index = UtsFeedIndexSchema.safeParse(feed);
   if (!index.success) return { status: 'misconfigured' };
   try {
+    const headTotalDeadlineAt =
+      method === 'head' ? Date.now() + FEED_HEAD_TOTAL_CALL_DEADLINE_MS : undefined;
     const auth = doRpcAuthParam(
       await mintDoRpcAuth(env, config, ctx, {
         class: UTS_FEED_DO_CLASS,
@@ -62,7 +74,12 @@ export async function feedCall<
       })
     );
     if (auth === 'unavailable') return { status: 'unavailable' };
-    const deadlineAt = Date.now() + FEED_OBJECT_CALL_DEADLINE_MS;
+    const now = Date.now();
+    const deadlineAt =
+      headTotalDeadlineAt !== undefined
+        ? Math.min(now + FEED_HEAD_OBJECT_CALL_DEADLINE_MS, headTotalDeadlineAt)
+        : now + FEED_OBJECT_CALL_DEADLINE_MS;
+    if (deadlineAt <= now) return { status: 'unavailable' };
     return await withCallScope({ deadlineAt }, async () => {
       const stub = getFeedStub(env, config, index.data, {
         retry: stubRetryForDeadline(deadlineAt),

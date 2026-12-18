@@ -768,8 +768,15 @@
     {
       "idx": 109,
       "version": "7",
-      "when": 1797547534871,
-      "tag": "0109_factory_workflow_binding",
+      "when": 1797518600012,
+      "tag": "0109_workspace_grant_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1797552191589,
+      "tag": "0110_factory_workflow_binding",
       "breakpoints": true
     }
   ]

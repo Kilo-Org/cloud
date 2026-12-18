@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  AutomationRuntimeSourceSchema,
   BOT_LAUNCH_PURPOSES,
   BotRuntimeLinkSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -38,7 +39,15 @@ const state = vi.hoisted(() => ({
   active: true,
   revoked: false,
   binding: null as { accountId: string; orgId: string | null } | null,
+  bindingCalls: [] as string[][],
+  bindingImpl: null as
+    | ((
+        ids: readonly string[]
+      ) => Promise<Map<string, { accountId: string; orgId: string | null }>>)
+    | null,
   orgAuthority: null as unknown,
+  resolveCalls: [] as { accountId: string; orgId: string | null }[],
+  resolveImpl: null as ((accountId: string, orgId: string | null) => Promise<unknown>) | null,
   botSource: null as Record<string, unknown> | null,
   automationPurpose: null as string | null,
   audit: [] as Record<string, unknown>[],
@@ -132,12 +141,24 @@ vi.mock('../../src/db/client', async importOriginal => {
 
 vi.mock('../../src/sso-authority/prefetch', () => ({
   workflowGrantBinding: async () => state.binding,
+  workflowGrantBindings: async (_db: unknown, ids: readonly string[]) => {
+    state.bindingCalls.push([...ids]);
+    if (state.bindingImpl !== null) return state.bindingImpl(ids);
+    const bindings = new Map<string, { accountId: string; orgId: string | null }>();
+    if (state.binding !== null) {
+      for (const id of ids) bindings.set(id.toLowerCase(), state.binding);
+    }
+    return bindings;
+  },
   botLeaseGrant: async () => null,
 }));
 
 vi.mock('../../src/sso-authority/ports', async importOriginal => ({
   ...(await importOriginal<typeof PortsModule>()),
-  resolveOrgAuthorityOrNull: async () => state.orgAuthority,
+  resolveOrgAuthorityOrNull: async (_ports: unknown, accountId: string, orgId: string | null) => {
+    state.resolveCalls.push({ accountId, orgId });
+    return state.resolveImpl === null ? state.orgAuthority : state.resolveImpl(accountId, orgId);
+  },
 }));
 
 vi.mock('../../src/exchange/bot-runtime-authority', async importOriginal => ({
@@ -173,7 +194,11 @@ beforeEach(() => {
   state.active = true;
   state.revoked = false;
   state.binding = null;
+  state.bindingCalls.length = 0;
+  state.bindingImpl = null;
   state.orgAuthority = null;
+  state.resolveCalls.length = 0;
+  state.resolveImpl = null;
   state.botSource = null;
   state.automationPurpose = null;
   state.audit.length = 0;
@@ -297,6 +322,150 @@ describe('botRuntimeDelegations.register', () => {
     expect(result).toEqual({ status: 'invalid_grant' });
     expect(state.queries).toEqual([]);
     expect(state.audit).toEqual([]);
+  });
+});
+
+describe('botRuntimeDelegations automation authority prefetch', () => {
+  function automationStore() {
+    return botRuntimeDelegations(
+      'postgres://unused',
+      context,
+      {} as Parameters<typeof botRuntimeDelegations>[2]
+    );
+  }
+
+  async function registerAutomation(
+    store: ReturnType<typeof automationStore>,
+    source: ReturnType<typeof AutomationRuntimeSourceSchema.parse>
+  ) {
+    state.active = false;
+    return store.register({
+      environment,
+      id: randomUUID(),
+      link: source,
+      scope: source.scope,
+      issuedAt: new Date(1_800_000_000 * 1000),
+      kid: 'launch-kid',
+      deadline: new Date(1_800_000_300 * 1000),
+      pepper,
+    });
+  }
+
+  function reviewSource(overrides: { subject?: string } = {}) {
+    return AutomationRuntimeSourceSchema.parse({
+      scope: 'cloud-agent-next:review-session.start',
+      grantId: randomUUID(),
+      subject: overrides.subject ?? 'account-1',
+      organizationId: randomUUID(),
+      rootGrantId: randomUUID(),
+      target: `review-attempt:${randomUUID()}`,
+    });
+  }
+
+  it('batches grant bindings and starts the principal lookup before the binding read resolves', async () => {
+    const store = automationStore();
+    const source = reviewSource();
+    await Promise.resolve();
+    expect(source.organizationId).not.toBeNull();
+    expect('rootGrantId' in source).toBe(true);
+    const org = source.organizationId!;
+    const rootGrantId = 'rootGrantId' in source ? source.rootGrantId : '';
+    const owner = 'owner-account';
+    const rootOwner = 'root-account';
+    let releaseBindings!: () => void;
+    const bindingsGate = new Promise<void>(resolve => {
+      releaseBindings = resolve;
+    });
+    state.bindingImpl = async () => {
+      await bindingsGate;
+      return new Map([
+        [source.grantId.toLowerCase(), { accountId: owner, orgId: org }],
+        [rootGrantId.toLowerCase(), { accountId: rootOwner, orgId: org }],
+      ]);
+    };
+    state.resolveImpl = async () => ({ kind: 'not_member' });
+
+    const pending = registerAutomation(store, source);
+    expect(state.bindingCalls).toEqual([[source.grantId, rootGrantId]]);
+    expect(state.resolveCalls).toEqual([{ accountId: source.subject, orgId: org }]);
+    releaseBindings();
+    await pending;
+
+    expect(state.resolveCalls.map(call => call.accountId).sort()).toEqual(
+      [owner, source.subject, rootOwner].sort()
+    );
+  });
+
+  it('resolves independent org, principal and root authorities concurrently', async () => {
+    const store = automationStore();
+    const source = reviewSource();
+    if (!('rootGrantId' in source) || source.organizationId === null) {
+      throw new Error('expected an org-scoped review source');
+    }
+    const org = source.organizationId;
+    const rootGrantId = source.rootGrantId;
+    const owner = 'owner-account';
+    const rootOwner = 'root-account';
+    state.bindingImpl = async () =>
+      new Map([
+        [source.grantId.toLowerCase(), { accountId: owner, orgId: org }],
+        [rootGrantId.toLowerCase(), { accountId: rootOwner, orgId: org }],
+      ]);
+    const releases: Array<() => void> = [];
+    state.resolveImpl = () =>
+      new Promise(resolve => {
+        releases.push(() => resolve({ kind: 'not_member' }));
+      });
+
+    const pending = registerAutomation(store, source);
+    try {
+      for (let i = 0; i < 10 && state.resolveCalls.length < 3; i += 1) {
+        await Promise.resolve();
+      }
+      expect(state.resolveCalls.map(call => call.accountId).sort()).toEqual(
+        [owner, source.subject, rootOwner].sort()
+      );
+    } finally {
+      for (const release of releases) release();
+      await pending;
+    }
+  });
+
+  it('deduplicates identical account and organization authority resolutions', async () => {
+    const store = automationStore();
+    const source = reviewSource({ subject: 'shared-account' });
+    if (!('rootGrantId' in source) || source.organizationId === null) {
+      throw new Error('expected an org-scoped review source');
+    }
+    const org = source.organizationId;
+    const rootGrantId = source.rootGrantId;
+    state.bindingImpl = async () =>
+      new Map([
+        [source.grantId.toLowerCase(), { accountId: source.subject, orgId: org }],
+        [rootGrantId.toLowerCase(), { accountId: source.subject, orgId: org }],
+      ]);
+    state.resolveImpl = async () => ({ kind: 'not_member' });
+
+    await registerAutomation(store, source);
+
+    expect(state.resolveCalls).toEqual([{ accountId: source.subject, orgId: org }]);
+  });
+
+  it('skips binding and authority reads for a personal source without a root grant', async () => {
+    const store = automationStore();
+    const source = AutomationRuntimeSourceSchema.parse({
+      scope: 'cloud-agent-next:webhook.personal.execute',
+      grantId: randomUUID(),
+      subject: 'user-1',
+      organizationId: null,
+      target: 'user/user-1/trigger',
+      requestId: randomUUID(),
+    });
+
+    await registerAutomation(store, source);
+
+    expect(state.bindingCalls).toEqual([]);
+    expect(state.resolveCalls).toEqual([]);
   });
 });
 

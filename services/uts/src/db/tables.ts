@@ -2943,6 +2943,8 @@ export const worktreeRuntimeGrants = uts.table(
       'btree',
       sql`((destination ->> 'destinationSessionId'::text))`
     ),
+    index('worktree_runtime_grants_browser_session_idx').using('btree', table.browserSessionId),
+    index('worktree_runtime_grants_account_org_idx').using('btree', table.accountId, table.orgId),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],
@@ -2983,6 +2985,8 @@ export const workspaceSidebarGrants = uts.table(
     endedAt: timestamp('ended_at', { withTimezone: true, mode: 'string' }),
   },
   table => [
+    index('workspace_sidebar_grants_browser_session_idx').using('btree', table.browserSessionId),
+    index('workspace_sidebar_grants_account_org_idx').using('btree', table.accountId, table.orgId),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],

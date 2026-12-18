@@ -244,7 +244,8 @@ moves its expiry later. The route logs `uts.keys.revoke_kid` on each removal,
 `uts.keys.revoke_kid.unpublished` when the immediate publish did not confirm, and
 `uts.keys.revoke_kid.record_failed`/`signer_failed` when a step failed. The feed Worker reads heads and lists through the `FeedReads`
 entrypoint (including one batched `lists(hashes)` call for a sharded refresh's changed shard
-lists), which answers only the feed Worker's `props.caller` and gives each object call 800 ms.
+lists), which answers only the feed Worker's `props.caller` and gives each head object call
+1.1 s and each list object call 800 ms.
 Without an `IDENTITY_STORE` binding no backfill runs, so the objects
 sign no head and the feed answers `unavailable`.
 
@@ -1754,9 +1755,12 @@ The account stays active only when that method remains and its domain does not r
 otherwise it is quarantined for staff recovery (`409 refused credential_recovery_required`). An
 account already in recovery stays quarantined. An account Web never copied keeps its methods and
 is quarantined. An account UTS does not hold gets a tombstone: older snapshots are stale and the
-next newer one imports. A reset older than the account's status, email or copy version leaves the
-methods alone and answers `already_applied` after the revocation. A failed read of the domain
-policy, where it decides the outcome, answers `503` and writes nothing.
+next newer one imports. A reset older than the account's copy version leaves the methods alone and
+answers `already_applied` after the revocation. A newer status or email version does not make it
+stale: a block, unblock or mailbox effect carries no method set, and Web's drain sends an access
+block ahead of an older reset still waiting to be delivered. A reset that arrives after a mailbox
+move names the old address, so it removes every method and quarantines the account. A failed read
+of the domain policy, where it decides the outcome, answers `503` and writes nothing.
 
 **Before enabling migration beyond the canary:** Do not admit migrated traffic solely because
 an import succeeded or an outbox is drained. An asynchronous event cannot protect requests in

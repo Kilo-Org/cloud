@@ -59,6 +59,7 @@ import {
   completeStepUp,
   createChallenge,
   readAssertion,
+  readPasskeySignal,
   recordPasskeyFailure,
   registerPasskey,
 } from './passkey/store';
@@ -233,8 +234,24 @@ export type RegistrationInput = {
   name: string;
 };
 
+/**
+ * The passkeys of one WebAuthn user handle, both in base64url as the Level 3 signal methods take
+ * them (`userId`, `allAcceptedCredentialIds`).
+ */
+export type PasskeyUser = { userId: string; credentialIds: string[] };
+
+/**
+ * What the passkey page tells the browser's passkey provider through the WebAuthn Level 3 signals:
+ * the account's address and its passkeys for the relying party, by user handle. `accepted` holds
+ * only where this store is the account's passkey authority (an account Web does not manage): the
+ * provider hides every passkey of a user handle that the accepted list omits, so a mirrored list
+ * that lags Web must never send it.
+ */
+export type PasskeySignal = { name: string; users: PasskeyUser[]; accepted: boolean };
+
 export type RegistrationResult =
-  | { outcome: 'registered'; passkeyId: string }
+  // `accepted`: every passkey the account now holds for the registration's relying party.
+  | { outcome: 'registered'; passkeyId: string; accepted: PasskeyUser[] }
   | {
       outcome:
         | 'no_session'
@@ -474,6 +491,8 @@ export type SignInStore = {
     reason: string
   ): Promise<void>;
   registerPasskey(input: RegistrationInput): Promise<RegistrationResult>;
+  /** The passkey page's signal of `accountId`'s passkeys for `rpId`; null without the account. */
+  readPasskeySignal(accountId: string, rpId: string): Promise<PasskeySignal | null>;
   createDeviceCode(input: DeviceCodeInput): Promise<DeviceCodeCreated>;
   /** The device entry page's live session and sign-in state, in one store read. */
   readDeviceEntrySession(
@@ -678,6 +697,8 @@ export function identityStoreSignIn(
       const sessionSso = await sessionSsoFor(input.sessionTokenHash);
       return store.transaction(tx => registerPasskey(tx, input, sessionSso));
     },
+    readPasskeySignal: (accountId, rpId) =>
+      store.drizzle(db => readPasskeySignal(db, accountId, rpId)),
 
     createDeviceCode: input => store.transaction(tx => createDeviceCode(tx, input)),
     readDeviceEntrySession: async (sessionTokenHash, rpId) => {

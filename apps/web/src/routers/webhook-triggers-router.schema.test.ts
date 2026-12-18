@@ -5,7 +5,7 @@ import * as z from 'zod';
 import type { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { organization_audit_logs, type User } from '@kilocode/db/schema';
 import type { CloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
-import type { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import type * as OrganizationsUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
 import type { adminWebhookTriggersRouter as AdminWebhookTriggersRouter } from './admin-webhook-triggers-router';
 import type { getWebhookRequestLogs } from '@/lib/webhook-request-logs';
 import { webhookTriggerModeSchema } from '@/lib/webhook-trigger-validation';
@@ -33,7 +33,8 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 
-const mockEnsureOrganizationAccess = jest.fn<typeof ensureOrganizationAccess>();
+const mockEnsureOrganizationAccess =
+  jest.fn<typeof OrganizationsUtilsModule.ensureOrganizationAccess>();
 const mockGetWebhookRequestLogs = jest.fn<typeof getWebhookRequestLogs>();
 jest.mock('@/lib/webhook-request-logs', () => ({
   getWebhookRequestLogs: mockGetWebhookRequestLogs,
@@ -154,9 +155,9 @@ jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
-  const actual = jest.requireActual<
-    typeof import('@kilocode/web-shared/routers/organizations/utils')
-  >('@kilocode/web-shared/routers/organizations/utils');
+  const actual = jest.requireActual<typeof OrganizationsUtilsModule>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
   return {
     ...actual,
     ensureOrganizationAccess: mockEnsureOrganizationAccess,

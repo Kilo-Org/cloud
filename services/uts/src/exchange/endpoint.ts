@@ -58,10 +58,15 @@ import type { PepperProof, RuntimeDelegations } from './delegations';
  *    (`invalid_grant`); then the subject limit;
  * 4. the delegation: the subject's scope lists the requested scope in `delegatesTo`
  *    (`invalid_scope`), and the registry allows the subject's client that scope (`invalid_grant`);
- * 5. the lifetime: min(now + 300 s, subject `exp`), and `invalid_grant` when under 30 s are left;
- * 6. one SQL statement: the grant (consent family or first-party grant), the consent, the subject
- *    and key revocations, and the `token.exchanged` audit row;
- *    Cloud Agent Next also records the delegation for later renewal, capped at its deadline.
+ * 5. the lifetime: min(300 s, the scope's `maxLifetimeSeconds`, the subject's remaining lifetime,
+ *    and the time to a renewable session's deadline capped at 24 h), and `invalid_grant` when
+ *    under 30 s of subject lifetime are left;
+ * 6. the store, after a pre-transaction binding and authority lookup: a PostgreSQL transaction
+ *    that takes the shared subject lock, locks the grant or consent family row (`FOR UPDATE`) and
+ *    checks its authority, consent, and scope delegation, then runs a separate post-lock subject
+ *    and key revocation check and writes the audit row (`token.exchanged` or a throttled refusal);
+ *    a renewable Cloud Agent Next exchange also verifies its pepper and inserts the
+ *    `runtime_delegations` lease for later renewal.
  * 7. one signer call for the one token.
  *
  * A pre-store refusal makes no SQL statement and no signer call; a store refusal writes at most one
@@ -145,6 +150,11 @@ function one(params: Params, name: string): string | null {
  * Step 3: the subject token, verified like any UTS token by UTS itself. Its audience must be
  * `audience`, the resource the calling workload serves (`kilo-mcp` for Kilo MCP), so a workload
  * exchanges only tokens issued to itself, and its scope must belong to that audience.
+ *
+ * Anti-chaining: the default `kind` (`'direct'`) rejects already-delegated tokens
+ * (`claims.act !== undefined`). `kind = 'work_launch'` deliberately bypasses that check for
+ * delegated work-launch/proof tokens; callers using it must enforce their own actor, scope, and
+ * target bindings and must not use it on the direct RFC 8693 exchange path.
  */
 export async function verifySubject(
   token: string,
@@ -366,7 +376,7 @@ export async function handleTokenExchange(
   // The one `exp` of the issued token: stored-deadline check and signer both use it.
   const expiresAt = nowSeconds + lifetime;
 
-  // 6. The statement.
+  // 6. The store transaction.
   const input: DelegatedExchangeInput = {
     environment: config.environment,
     clientKind: client.kind,

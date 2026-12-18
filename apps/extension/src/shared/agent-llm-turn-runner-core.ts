@@ -334,9 +334,6 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
         getGatewayChatCompletion(
           nextEvents,
           delta => {
-            if (pendingThinkingUpdate) {
-              flushPendingUpdates();
-            }
             if (resetStreamedTextOnNextDelta) {
               resetStreamedTextOnNextDelta = false;
               streamedText = '';
@@ -358,9 +355,6 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
             scheduleStreamFlush();
           },
           delta => {
-            if (pendingContentUpdate) {
-              flushPendingUpdates();
-            }
             if (resetThinkingTextOnNextDelta) {
               resetThinkingTextOnNextDelta = false;
               streamedThinkingText = '';

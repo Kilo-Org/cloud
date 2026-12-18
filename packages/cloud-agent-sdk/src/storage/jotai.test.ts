@@ -60,6 +60,23 @@ describe('createJotaiStorage', () => {
       expect(s.getMessageInfo('msg-1')?.role).toBe('assistant');
     });
 
+    test('structurally identical message update publishes nothing', () => {
+      s.upsertMessage(makeMsg('msg-1'));
+      const messages = store.get(s.atoms.messages);
+      const revision = store.get(s.atoms.messagesRevision);
+      const messageCb = jest.fn();
+      const idsCb = jest.fn();
+      s.subscribe('message:msg-1', messageCb);
+      s.subscribe('messageIds', idsCb);
+
+      s.upsertMessage(makeMsg('msg-1'));
+
+      expect(store.get(s.atoms.messages)).toBe(messages);
+      expect(store.get(s.atoms.messagesRevision)).toBe(revision);
+      expect(messageCb).not.toHaveBeenCalled();
+      expect(idsCb).not.toHaveBeenCalled();
+    });
+
     test('messages are sorted by ID', () => {
       s.upsertMessage(makeMsg('c'));
       s.upsertMessage(makeMsg('a'));
@@ -121,6 +138,20 @@ describe('createJotaiStorage', () => {
       const parts = s.getParts('msg-1');
       expect(parts).toHaveLength(1);
       expect(parts[0]).toEqual(expect.objectContaining({ id: 'prt-real', text: 'hello' }));
+    });
+
+    test('structurally identical part update publishes nothing', () => {
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hello'));
+      const before = s.getParts('msg-1');
+      const revision = store.get(s.atoms.partsRevision);
+      const cb = jest.fn();
+      s.subscribe('parts:msg-1', cb);
+
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hello'));
+
+      expect(store.get(s.atoms.partsRevision)).toBe(revision);
+      expect(cb).not.toHaveBeenCalled();
+      expect(s.getParts('msg-1')).toBe(before);
     });
 
     test('forgets ordering evidence under the message bucket when the part is deleted', () => {

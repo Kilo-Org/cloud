@@ -2,6 +2,8 @@ import {
   worktreeChangesSnapshotSchema,
   worktreeFileIdentity,
   worktreeFileRecordSchema,
+  type GetWorktreeChangesOutput,
+  type GetWorktreeFileOutput,
   type WorktreeChangesSnapshot,
   type WorktreeFileRecord,
   type WorktreeRecovery,
@@ -9,6 +11,8 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
   createWorktreeChanges,
+  readWorktreeFile,
+  readWorktreeSnapshot,
   WORKTREE_CHANGES_KEY,
   WORKTREE_FILE_PREFIX,
   WORKTREE_RECOVERY_KEY,
@@ -154,7 +158,31 @@ export function createSharedWorktreeChanges(deps: {
     });
   }
 
+  /** Passive snapshot read with no writes, subscriber registration or migration side effects. */
+  function readSnapshot(worktreeId: string): GetWorktreeChangesOutput {
+    const prefix = `worktree_changes/${worktreeId}/`;
+    return {
+      snapshot: readWorktreeSnapshot({
+        kv: { get: key => deps.storage.kv.get(`${prefix}${key}`) },
+      }),
+    };
+  }
+
+  /** Passive single-file read confined to the snapshot key and the requested file's key. */
+  function readFile(worktreeId: string, query: unknown): GetWorktreeFileOutput {
+    const prefix = `worktree_changes/${worktreeId}/`;
+    return readWorktreeFile(
+      {
+        kv: { get: key => deps.storage.kv.get(`${prefix}${key}`) },
+        transactionSync: callback => deps.storage.transactionSync(callback),
+      },
+      query
+    );
+  }
+
   return {
+    readSnapshot,
+    readFile,
     get: (input: SharedWorktreeChangesInput) => manager(input).get(),
     getFile: (input: SharedWorktreeChangesInput, query: unknown) => manager(input).getFile(query),
     savedStates: (input: SharedWorktreeChangesInput) => manager(input).savedStates(),

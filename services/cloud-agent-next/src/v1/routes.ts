@@ -382,7 +382,11 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       await assertWorkspaceEntitled(c.env, auth.principal, workspace);
       return json(
         changesCaptureSchema.parse(
-          await readChangesCapture(c.env, auth, handle.row.worktreeId, workspace)
+          await readChangesCapture(
+            handle.control,
+            handle.row.worktreeId,
+            workspace
+          )
         )
       );
     },
@@ -395,7 +399,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const handle = await requireSandbox(c.env, auth, id);
       const workspace = handle.runtime?.workspace ?? null;
       await assertWorkspaceEntitled(c.env, auth.principal, workspace);
-      return await readChangeFile(c.env, auth, handle.row.worktreeId, workspace, query);
+      return await readChangeFile(handle.control, handle.row.worktreeId, workspace, query);
     },
 
     'GET /v1/sandboxes/:id/audit': async c => {

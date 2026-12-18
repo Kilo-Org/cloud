@@ -410,7 +410,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.prototype.getWorkspaceArtifact,
       this.prototype.previewTarget,
       this.prototype.getAcceptedHandleIssuerLocator,
-      this.prototype.workspaceNetworkSecretPins
+      this.prototype.workspaceNetworkSecretPins,
+      this.prototype.getV1WorktreeChanges,
+      this.prototype.getV1WorktreeFile
     );
     /* oxlint-enable typescript/unbound-method */
   }
@@ -1292,6 +1294,33 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initialized;
     this.subscribeToWorktreeChanges(input.context);
     return this.worktreeChanges.recovery(input);
+  }
+
+  /**
+   * Worker -> Sandbox DO: passive /v1 change metadata read directly from the owning
+   * SandboxControlV2. It never registers a subscriber, writes KV or migrates legacy data.
+   */
+  async getV1WorktreeChanges(worktreeId: string): Promise<GetWorktreeChangesOutput> {
+    await this.initialized;
+    const workspace = readWorkspaceSpec(this.db);
+    if (workspace !== null && workspace.workspaceId !== worktreeId) return { snapshot: null };
+    return this.worktreeChanges.readSnapshot(worktreeId);
+  }
+
+  /**
+   * Worker -> Sandbox DO: passive /v1 single changed-file read directly from the owning
+   * SandboxControlV2. Only the snapshot and the requested file's KV record are read.
+   */
+  async getV1WorktreeFile(
+    worktreeId: string,
+    query: unknown
+  ): Promise<GetWorktreeFileOutput> {
+    await this.initialized;
+    const workspace = readWorkspaceSpec(this.db);
+    if (workspace !== null && workspace.workspaceId !== worktreeId) {
+      return { status: 'not_captured' };
+    }
+    return this.worktreeChanges.readFile(worktreeId, query);
   }
 
   async reserveWorkspaceArtifactUpload(

@@ -7,6 +7,8 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
   createWorktreeChanges,
+  readWorktreeFile,
+  readWorktreeSnapshot,
   WORKTREE_CHANGES_KEY,
   WORKTREE_FILE_PREFIX,
   WORKTREE_RECOVERY_KEY,
@@ -366,5 +368,44 @@ describe('saved workspace change states', () => {
     expect(saved?.files).toHaveLength(files.length);
     expect(saved?.recovery?.files).toHaveLength(files.length);
     expect(kvReads() - before).toBe(files.length + 2);
+  });
+});
+
+describe('passive worktree readers', () => {
+  it('reads only the snapshot and the requested file record without writing KV', async () => {
+    const { manager, values } = fixture();
+    await manager.refresh();
+    const reads: string[] = [];
+    const write = () => {
+      throw new Error('Passive read wrote KV');
+    };
+    const storage = {
+      kv: {
+        get: (key: string) => {
+          reads.push(key);
+          return values.get(key);
+        },
+        put: write,
+        delete: write,
+      },
+      transactionSync: <T,>(callback: () => T) => callback(),
+    };
+
+    expect(readWorktreeSnapshot(storage)?.revision).toBe(1);
+    expect(reads).toEqual([WORKTREE_CHANGES_KEY]);
+
+    reads.length = 0;
+    expect(
+      readWorktreeFile(storage, {
+        path: 'same.txt',
+        scope: 'uncommitted',
+        expectedRevision: 1,
+      })
+    ).toMatchObject({ status: 'available', file: { scope: 'uncommitted' } });
+    expect(reads).toEqual([
+      WORKTREE_CHANGES_KEY,
+      `${WORKTREE_FILE_PREFIX}${worktreeFileIdentity({ path: 'same.txt', scope: 'uncommitted' })}`,
+    ]);
+    expect(values.size).toBe(3);
   });
 });

@@ -17,6 +17,8 @@ export type V1WorkspaceSummary = {
 export type V1WorkspaceControl = Pick<
   SandboxControlV2,
   | 'getV1WorkspaceSummary'
+  | 'getV1WorktreeChanges'
+  | 'getV1WorktreeFile'
   | 'patchV1WorkspaceSpec'
   | 'adoptWorkspace'
   | 'claimFactoryChat'

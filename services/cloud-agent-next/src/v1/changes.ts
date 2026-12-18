@@ -1,11 +1,7 @@
 import type { WorktreeChangesFile } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
-import type { SessionStub } from '../sandbox-session/session-stub.js';
-import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
-import type { Env } from '../types.js';
-import type { V1Auth } from './auth.js';
+import type { V1WorkspaceControl } from './workspace-peer.js';
 import { V1Failure, notFound, unavailable } from './errors.js';
-import { listWorkspaceChats } from './workspaces.js';
 
 /** The capture scope a changed file is listed under; a file read must name it exactly. */
 type WorktreeChangesScope = NonNullable<WorktreeChangesFile['scope']>;
@@ -44,50 +40,28 @@ function assertHasRepository(workspace: WorkspaceSpecRecord | null): void {
   if (workspace?.spec.mode === 'blank') throw noRepository();
 }
 
-/**
- * The first root session of the worktree whose shared capture exists. Any root reads the same
- * durable capture, and a sibling that has not reported yet is skipped instead of read as empty.
- * A root without a cloud session id cannot serve a capture and is never asked. A Durable Object
- * failure is kept and rethrown, so an outage stays a retryable 5xx instead of "not captured".
- */
-async function captureSession(
-  env: Env,
-  auth: V1Auth,
-  worktreeId: string
-): Promise<{
-  stub: SessionStub;
-  states: Awaited<ReturnType<SessionStub['getWorktreeChangeStates']>>;
-} | null> {
-  let lastError: unknown;
-  for (const chat of await listWorkspaceChats(env, auth, worktreeId)) {
-    if (chat.cloudAgentSessionId === '') continue;
-    try {
-      const stub = getSandboxSessionStub(env, auth.principal.userId, chat.cloudAgentSessionId);
-      const states = await stub.getWorktreeChangeStates();
-      if (states.snapshot != null) return { stub, states };
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  if (lastError !== undefined) {
-    throw unavailable('changes_unavailable', 'The workspace changes are unavailable', 2);
-  }
-  return null;
+function changesUnavailable(): V1Failure {
+  return unavailable('changes_unavailable', 'The workspace changes are unavailable', 2);
 }
 
 /**
  * The captured revision and the identity of every file in it; never the live workspace and never
  * file bytes. The caller reads one file by the exact path, scope and file revision returned here.
+ * The already-authorized SandboxControlV2 owns the capture, so this is one passive RPC with no
+ * Postgres query, SessionDO hop or KV write.
  */
 export async function readChangesCapture(
-  env: Env,
-  auth: V1Auth,
+  control: Pick<V1WorkspaceControl, 'getV1WorktreeChanges'>,
   worktreeId: string,
   workspace: WorkspaceSpecRecord | null
 ): Promise<ChangesCapture> {
   assertHasRepository(workspace);
-  const capture = await captureSession(env, auth, worktreeId);
-  const snapshot = capture?.states.snapshot ?? null;
+  let snapshot: Awaited<ReturnType<V1WorkspaceControl['getV1WorktreeChanges']>>['snapshot'];
+  try {
+    ({ snapshot } = await control.getV1WorktreeChanges(worktreeId));
+  } catch {
+    throw changesUnavailable();
+  }
   if (snapshot === null) throw notCaptured();
   return {
     revision: snapshot.revision,
@@ -103,23 +77,25 @@ export async function readChangesCapture(
 /**
  * One changed file's bytes from the exact captured (path, scope, revision) tuple the caller names.
  * A missing capture answers 409 rather than reading the live workspace, so the ETag and the bytes
- * cannot diverge.
+ * cannot diverge. The SandboxControlV2 file RPC reads the snapshot and this file's record together.
  */
 export async function readChangeFile(
-  env: Env,
-  auth: V1Auth,
+  control: Pick<V1WorkspaceControl, 'getV1WorktreeFile'>,
   worktreeId: string,
   workspace: WorkspaceSpecRecord | null,
   query: { path: string; scope?: WorktreeChangesScope; revision: number }
 ): Promise<Response> {
   assertHasRepository(workspace);
-  const capture = await captureSession(env, auth, worktreeId);
-  if (capture === null) throw notCaptured();
-  const result = await capture.stub.getWorktreeFile({
-    path: query.path,
-    ...(query.scope === undefined ? {} : { scope: query.scope }),
-    expectedRevision: query.revision,
-  });
+  let result: Awaited<ReturnType<V1WorkspaceControl['getV1WorktreeFile']>>;
+  try {
+    result = await control.getV1WorktreeFile(worktreeId, {
+      path: query.path,
+      ...(query.scope === undefined ? {} : { scope: query.scope }),
+      expectedRevision: query.revision,
+    });
+  } catch {
+    throw changesUnavailable();
+  }
   switch (result.status) {
     case 'available':
     case 'omitted': {

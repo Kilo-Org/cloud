@@ -337,6 +337,15 @@ a:hover { color: var(--link-hover); }
 }
 .consent-option:hover { background: var(--accent); }
 .consent-option input { flex: none; inline-size: 1rem; block-size: 1rem; margin: 0; accent-color: var(--primary); }
+.consent-permissions {
+  display: grid;
+  gap: 0.75rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.consent-permissions legend { padding: 0; font-size: 0.75rem; font-weight: 500; line-height: 1.4; }
 .app-list { display: grid; gap: 1rem; }
 .app-list ul { padding-inline-start: 1rem; }
 .app-list button { justify-self: start; }

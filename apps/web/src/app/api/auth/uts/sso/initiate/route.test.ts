@@ -197,6 +197,49 @@ describe('a signed-out browser', () => {
     expect(response.headers.getSetCookie()).toContain('kilo-web-authority-new=credential; Path=/');
   });
 
+  test('recovers an ended start binding even while another tab holds a live reservation', async () => {
+    authorityRead.mockResolvedValue({ kind: 'ended', authority: ENDED });
+    reservationLive.mockReturnValue(true);
+    recover.mockResolvedValue({
+      authority: AUTHORITY,
+      setCookies: ['kilo-web-authority-new=credential; Path=/'],
+    });
+    const response = await GET(initiate());
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.pathname).toBe('/authorize');
+    expect(reservationLive).not.toHaveBeenCalled();
+    expect(recover).toHaveBeenCalledWith(
+      { kind: 'ended', authority: ENDED },
+      null,
+      false,
+      location.searchParams.get('state')
+    );
+    expect(store).not.toHaveBeenCalled();
+  });
+
+  test('answers 503 when the ended binding recovery is refused', async () => {
+    authorityRead.mockResolvedValue({ kind: 'ended', authority: ENDED });
+    staleCookies.mockReturnValue(['kilo-web-authority-old=; Path=/; Max-Age=0']);
+    recover.mockResolvedValue(undefined);
+    const response = await GET(initiate());
+    expect(response.status).toBe(503);
+    expect(response.headers.getSetCookie()).toContain('kilo-web-authority-old=; Path=/; Max-Age=0');
+    expect(store).not.toHaveBeenCalled();
+  });
+
+  test('starts a cookie-less unbound browser without parsing stale cookies', async () => {
+    authorityRead.mockResolvedValue({ kind: 'unbound' });
+    const response = await GET(initiate());
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.origin).toBe(ISSUER);
+    expect(authorityRead).toHaveBeenCalled();
+    expect(staleCookies).not.toHaveBeenCalled();
+    expect(binding).toHaveBeenCalledWith(false, location.searchParams.get('state'), 600);
+    expect(store).not.toHaveBeenCalled();
+  });
+
   test('mints a browser binding and starts the same request when the browser is unbound', async () => {
     authorityRead.mockResolvedValue({ kind: 'unbound' });
     const response = await GET(initiate());
@@ -246,16 +289,73 @@ describe('a signed-out browser', () => {
     expect(store).toHaveBeenCalled();
   });
 
+  test('reuses a missing-credential authority snapshot and stores under it', async () => {
+    state.mockResolvedValue({
+      state: { status: 'signed_out' },
+      authorityRead: { kind: 'missing_credential', authority: AUTHORITY },
+    });
+    const response = await GET(initiate(undefined, { headers: { cookie: 'kilo-web-session=a' } }));
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(authorityRead).not.toHaveBeenCalled();
+    expect(store).toHaveBeenCalledWith(
+      location.searchParams.get('state'),
+      AUTHORITY,
+      { kind: 'uts_start' },
+      600
+    );
+  });
+
+  test('starts under a missing-credential authority even with a live reservation', async () => {
+    state.mockResolvedValue({
+      state: { status: 'signed_out' },
+      authorityRead: { kind: 'missing_credential', authority: AUTHORITY },
+    });
+    reservationLive.mockReturnValue(true);
+    const response = await GET(initiate(undefined, { headers: { cookie: 'kilo-web-session=a' } }));
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(recover).not.toHaveBeenCalled();
+    expect(binding).not.toHaveBeenCalled();
+    expect(store).toHaveBeenCalledWith(
+      location.searchParams.get('state'),
+      AUTHORITY,
+      { kind: 'uts_start' },
+      600
+    );
+  });
+
   test('runs no session check without a UTS or NextAuth session cookie', async () => {
     await GET(initiate(undefined, { headers: { cookie: 'kilo-web-binding-x=only-binding' } }));
     expect(state).not.toHaveBeenCalled();
     expect(authorityRead).toHaveBeenCalled();
   });
 
+  test('checks the session state for a scoped authority cookie alone', async () => {
+    signedIn('uts');
+    const cookie = `kilo-web-authority-${AUTHORITY.generation}=credential`;
+    const response = await GET(initiate(undefined, { headers: { cookie } }));
+    expect(state).toHaveBeenCalled();
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(`${APP}/`);
+    expect(store).not.toHaveBeenCalled();
+  });
+
   test('never starts a transaction while another tab holds a live reservation', async () => {
     reservationLive.mockReturnValue(true);
     const response = await GET(initiate());
     expect(response.status).toBe(503);
+    expect(store).not.toHaveBeenCalled();
+  });
+
+  test('mints a fresh binding even while a reservation is live', async () => {
+    authorityRead.mockResolvedValue({ kind: 'unbound' });
+    reservationLive.mockReturnValue(true);
+    const response = await GET(initiate());
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(reservationLive).not.toHaveBeenCalled();
+    expect(binding).toHaveBeenCalledWith(false, location.searchParams.get('state'), 600);
     expect(store).not.toHaveBeenCalled();
   });
 

@@ -21,7 +21,6 @@ import {
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
-  type BrowserAuthority,
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/user/server';
@@ -148,16 +147,27 @@ export async function GET(request: NextRequest): Promise<Response> {
     const selected = authorityRead ?? (await readBrowserAuthority(cookieHeader, secure));
     if (selected.kind === 'unavailable') return startUnavailable([], retryHref, setup.appOrigin);
     // Computed before any early answer, so a stray authority cookie whose binding is gone is
-    // expired on every response, not only when a new binding is minted.
-    expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
-    // An unbound browser mints its binding row, continuation and cookie in one CTE below, after
-    // the sign-in transaction exists: the admitted arrival already carries the app origin, so no
-    // second hop is needed, and the cookie is emitted only after the atomic insert succeeds.
-    const freshBinding = selected.kind === 'unbound' || selected.kind === 'stale';
-    const authority: BrowserAuthority | undefined =
-      selected.kind !== 'unbound' && selected.kind !== 'stale' && selected.kind !== 'unavailable'
-        ? selected.authority
-        : undefined;
+    // expired on every response, not only when a new binding is minted. A cookie-less browser
+    // presents nothing stale to expire.
+    if (cookieHeader !== null || selected.kind !== 'unbound') {
+      expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
+    }
+    // An unbound browser mints its binding row, continuation and cookie in one CTE, after the
+    // sign-in transaction exists: the admitted arrival already carries the app origin, so no
+    // second hop is needed, the cookie is emitted only after the atomic insert succeeds, and there
+    // is no authority row yet whose live reservation could belong to another tab.
+    if (selected.kind === 'unbound' || selected.kind === 'stale') {
+      const started = startBrowserSignIn(setup, null, undefined, connectionId);
+      const created = await createBrowserBindingWithContinuation(secure, started.state, 600);
+      expiryCookies = [...expiryCookies, created.cookie];
+      await registerSignupJa4(request, started.location, setup);
+      return browserSessionResponse({
+        status: 303,
+        location: started.location,
+        setCookies: [started.setCookie, ...expiryCookies],
+      });
+    }
+    const authority = selected.authority;
     const recovering: Extract<BrowserAuthorityRead, { kind: 'recoverable' | 'ended' }> | null =
       selected.kind === 'recoverable'
         ? selected
@@ -165,11 +175,10 @@ export async function GET(request: NextRequest): Promise<Response> {
           ? selected
           : null;
     // Another tab's live sign-in for this browser owns the generation; start nothing for it.
+    // A missing credential has no generation of its own to protect.
     if (
-      !freshBinding &&
       recovering === null &&
       selected.kind !== 'missing_credential' &&
-      authority !== undefined &&
       browserReservationIsLive(authority)
     ) {
       return startUnavailable(expiryCookies, retryHref, setup.appOrigin);
@@ -188,12 +197,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       if (recovered === undefined)
         return startUnavailable(expiryCookies, retryHref, setup.appOrigin);
       expiryCookies = recovered.setCookies;
-    } else if (freshBinding) {
-      const created = await createBrowserBindingWithContinuation(secure, started.state, 600);
-      expiryCookies = [...expiryCookies, created.cookie];
     } else {
-      // Entered only on the established-authority condition above, so the row is present.
-      if (authority === undefined) throw new Error('Browser authority is unavailable');
       // The callback consumes this continuation and publishes the browser session under it.
       await storeBrowserContinuation(started.state, authority, { kind: 'uts_start' }, 600);
     }

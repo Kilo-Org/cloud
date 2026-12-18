@@ -393,7 +393,10 @@ describe('OIDC authorization code flow', () => {
   it('puts RFC 8176 values in the ID Token, omits amr when none applies, and keeps the UTS methods on access tokens', async () => {
     for (const [methods, expected] of [
       [['email_code', 'sso'], ['otp']],
-      [['email_link', 'passkey', 'device_grant'], ['mfa', 'otp', 'pop', 'user']],
+      [
+        ['email_link', 'passkey', 'device_grant'],
+        ['mfa', 'otp', 'pop', 'user'],
+      ],
       [['oauth'], undefined],
       [['legacy_session', 'sso'], undefined],
     ] as const) {

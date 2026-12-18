@@ -3,7 +3,9 @@ import { storage } from '#imports';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
+import type { z } from 'zod';
 import { conversationEventsSchema, storedConversationsSchema } from './agent-conversation-schemas';
+import type { conversationEventSchema } from './agent-conversation-schemas';
 import { accountScopeGeneration, scopedStoreKey } from '@/src/shared/account-scope';
 import { toPersistedConversationEvents } from '@/src/shared/agent-conversation-persistence';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
@@ -72,13 +74,13 @@ const toMigratedBrowserArguments = (
   }
 };
 
-const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] | undefined => {
-  const parsed = conversationEventsSchema.safeParse(value);
-  if (!parsed.success) {
-    return undefined;
-  }
+type StoredConversationEvent = z.infer<typeof conversationEventSchema>;
+
+const normalizeParsedConversationEvents = (
+  parsedEvents: readonly StoredConversationEvent[]
+): AgentConversationEvent[] => {
   const events: AgentConversationEvent[] = [];
-  for (const event of parsed.data) {
+  for (const event of parsedEvents) {
     switch (event.type) {
       case 'message': {
         events.push({
@@ -245,6 +247,15 @@ const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] |
   return events;
 };
 
+const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] | undefined => {
+  const parsed = conversationEventsSchema.safeParse(value);
+  if (!parsed.success) {
+    return undefined;
+  }
+
+  return normalizeParsedConversationEvents(parsed.data);
+};
+
 export const normalizeStoredConversationStore = (
   value: unknown
 ): StoredAgentConversationStore | undefined => {
@@ -256,7 +267,7 @@ export const normalizeStoredConversationStore = (
     store: {
       activeConversationId: parsed.data.activeConversationId,
       conversations: parsed.data.conversations.map(conversation => ({
-        events: normalizeConversationEvents(conversation.events) ?? [],
+        events: normalizeParsedConversationEvents(conversation.events),
         id: conversation.id,
         ...(conversation.mode === undefined ? {} : { mode: conversation.mode }),
         ...(conversation.model === undefined ? {} : { model: conversation.model }),
@@ -305,6 +316,9 @@ const loadStoredConversationStore = async (
   const storedConversations = normalizeStoredConversationStore(await storage.getItem(storeKey));
   if (accountScopeGeneration() !== generation) {
     return emptyLoadedConversationStore(createDefaultEvents);
+  }
+  if (storedConversations !== undefined) {
+    return { hasLegacyStore: false, store: storedConversations };
   }
   const legacyValue = await storage.getItem(legacyKey);
   if (accountScopeGeneration() !== generation) {

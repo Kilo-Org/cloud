@@ -130,6 +130,39 @@ describe('useStoredAgentConversations persistence', () => {
     expect(mockRemoveItem).toHaveBeenCalledTimes(1);
   });
 
+  it('skips reading the legacy key when the stored conversation store is valid', async () => {
+    const storedStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [],
+          id: 'conversation-1',
+          title: 'Stored chat',
+          updatedAt: '2026-07-01T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+    mockGetItem.mockImplementation((key: string) =>
+      Promise.resolve(
+        key === conversationKey
+          ? storedStore
+          : [{ id: 'legacy', role: 'user', text: 'hi', type: 'message' }]
+      )
+    );
+    mockSetItem.mockResolvedValue(undefined);
+    mockRemoveItem.mockResolvedValue(undefined);
+
+    renderHook();
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalled();
+    });
+    expect(mockGetItem).toHaveBeenCalledTimes(1);
+    expect(mockGetItem).toHaveBeenCalledWith(conversationKey);
+    expect(mockGetItem).not.toHaveBeenCalledWith(legacyKey);
+    expect(mockRemoveItem).not.toHaveBeenCalled();
+  });
+
   it('never removes a legacy key that did not exist', async () => {
     mockGetItem.mockResolvedValue(undefined);
     mockSetItem.mockResolvedValue(undefined);

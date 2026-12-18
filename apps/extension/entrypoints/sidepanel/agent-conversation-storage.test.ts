@@ -761,6 +761,33 @@ describe('web MCP tool-call persistence round-trip', () => {
   });
 });
 
+describe('single-pass event validation', () => {
+  it('validates stored conversation events once with the store schema', () => {
+    const safeParse = vi.spyOn(conversationEventsSchema, 'safeParse');
+    const store: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [{ id: 'ev-1', role: 'user', text: 'hello', type: 'message' }],
+          id: 'conversation-1',
+          title: 'Single pass',
+          updatedAt: '2026-07-01T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+
+    try {
+      const reloaded = normalizeStoredConversationStore(store);
+
+      expect(reloaded?.conversations[0]?.events).toStrictEqual(store.conversations[0]?.events);
+      expect(safeParse).not.toHaveBeenCalled();
+    } finally {
+      safeParse.mockRestore();
+    }
+  });
+});
+
 describe('error event persistence round-trip', () => {
   it('keeps the notice, its server reason and its retry through a persist -> reload cycle', () => {
     const errorEvent = createConversationErrorEvent({

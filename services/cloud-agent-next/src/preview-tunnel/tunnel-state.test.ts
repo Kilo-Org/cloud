@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PREVIEW_TUNNEL_DATA_MAX_BYTES } from '../shared/preview-tunnel-protocol.js';
 import { AckWait, PREVIEW_TUNNEL_RECENT_IDS, RecentIds, TunnelState } from './tunnel-state.js';
 
 afterEach(() => {
@@ -37,6 +38,25 @@ describe('TunnelState.sendEncoded', () => {
     const bytes = new Uint8Array([3, 0, 0, 0, 1]);
     expect(state.sendEncoded(bytes)).toBe(true);
     expect(sent).toEqual([bytes]);
+  });
+});
+
+describe('TunnelState.send', () => {
+  it('returns false when a frame cannot be encoded', () => {
+    const sent: Array<string | Uint8Array> = [];
+    const socket = {
+      send(data: string | Uint8Array) {
+        sent.push(data);
+      },
+    } as unknown as WebSocket;
+    const state = new TunnelState(socket, 1);
+    const frame = {
+      type: 'data',
+      stream: 1,
+      bytes: new Uint8Array(PREVIEW_TUNNEL_DATA_MAX_BYTES + 1),
+    } as const;
+    expect(state.send(frame)).toBe(false);
+    expect(sent).toEqual([]);
   });
 });
 

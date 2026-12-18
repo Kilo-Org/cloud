@@ -136,7 +136,7 @@ describe('preview tunnel frame codec', () => {
     expect(violation(decodeWorkerTunnelFrame(raw(1, 1, json(open))))).toBe(1008);
   });
 
-  it('validates open payloads exactly as the strict schemas do', () => {
+  it('validates plain open payloads as the strict schemas do', () => {
     const opens: unknown[] = [
       { port: 5173, method: 'GET', path: '/', headers: [] },
       { port: 3000, method: 'POST', path: '/a?b=1', headers: [['x', 'y']] },
@@ -166,7 +166,7 @@ describe('preview tunnel frame codec', () => {
     }
   });
 
-  it('validates WebSocket open payloads exactly as the strict schemas do', () => {
+  it('validates plain WebSocket open payloads as the strict schemas do', () => {
     const opens: unknown[] = [
       { port: 5173, path: '/hmr', headers: [], protocols: ['vite-hmr'] },
       { port: 5173, path: '/hmr', headers: [], protocols: [] },
@@ -184,6 +184,21 @@ describe('preview tunnel frame codec', () => {
       const result = decodeWorkerTunnelFrame(raw(7, 1, json(open)));
       expect(isValidPreviewTunnelWebSocketOpen(open)).toBe(result.ok);
     }
+  });
+
+  it('rejects open payloads that are not plain JSON objects and arrays', () => {
+    const valid = { port: 5173, method: 'GET', path: '/', headers: [] };
+    const nonEnumerable = { ...valid };
+    Object.defineProperty(nonEnumerable, 'port', { value: 5173, enumerable: false });
+    expect(isValidPreviewTunnelOpen(nonEnumerable)).toBe(false);
+    expect(isValidPreviewTunnelOpen({ ...valid, toJSON: () => valid })).toBe(false);
+    expect(isValidPreviewTunnelOpen({ ...valid, port: Object(5173) })).toBe(false);
+    expect(
+      isValidPreviewTunnelOpen({
+        ...valid,
+        headers: Object.assign([['x', 'y']], { toJSON: () => valid }),
+      })
+    ).toBe(false);
   });
 
   it('stamps a stream id into an encoded frame header without re-encoding', () => {

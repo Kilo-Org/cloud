@@ -226,7 +226,8 @@ export class RequestBodyPipeline {
   private activeSink: RequestBodySink | null = null;
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private sinkWaiters: Array<() => void> = [];
-  private replay: Uint8Array[] = [];
+  /** Coalesced bytes sent before the first acknowledgement, capped at one window. */
+  private replay: Uint8Array | null = null;
   private replayBytes = 0;
   private buffering = true;
   private endSent = false;
@@ -247,19 +248,18 @@ export class RequestBodyPipeline {
       void this.pump();
       return;
     }
-    const parts = this.replay;
+    const replay = this.replay;
+    const replayBytes = this.replayBytes;
     const endSent = this.endSent;
-    this.replay = [];
-    this.replayBytes = 0;
+    this.clearReplay();
     this.buffering = false;
     this.activeSink = sink;
-    void this.replayAndAttach(sink, parts, endSent);
+    void this.replayAndAttach(sink, replay, replayBytes, endSent);
   }
 
   acknowledged(): void {
     this.buffering = false;
-    this.replay = [];
-    this.replayBytes = 0;
+    this.clearReplay();
   }
 
   detach(): void {
@@ -272,8 +272,7 @@ export class RequestBodyPipeline {
     this.aborted = true;
     this.sink = null;
     this.activeSink = null;
-    this.replay = [];
-    this.replayBytes = 0;
+    this.clearReplay();
     this.wakeSinkWaiters();
     const reader = this.reader;
     if (reader !== null) void reader.cancel().catch(() => undefined);
@@ -322,6 +321,7 @@ export class RequestBodyPipeline {
     const sink = this.activeSink ?? this.sink;
     this.sink = null;
     this.activeSink = null;
+    this.clearReplay();
     sink?.failRequestBody();
     await reader.cancel(error).catch(() => undefined);
     this.wakeSinkWaiters();
@@ -333,6 +333,7 @@ export class RequestBodyPipeline {
     const target = sink ?? this.activeSink ?? this.sink;
     this.sink = null;
     this.activeSink = null;
+    this.clearReplay();
     target?.failRequestBody();
     const reader = this.reader;
     if (reader !== null) void reader.cancel().catch(() => undefined);
@@ -341,14 +342,21 @@ export class RequestBodyPipeline {
 
   private async replayAndAttach(
     sink: RequestBodySink,
-    parts: Uint8Array[],
+    replay: Uint8Array | null,
+    replayBytes: number,
     endSent: boolean
   ): Promise<void> {
     try {
-      for (const part of parts) {
-        await sink.takeRequestCredit(part.byteLength);
-        if (this.aborted || this.errored || this.activeSink !== sink) return;
-        if (!sink.sendRequestData(part)) throw streamClosed();
+      if (replay !== null) {
+        for (let offset = 0; offset < replayBytes; offset += PREVIEW_TUNNEL_DATA_MAX_BYTES) {
+          const part = replay.subarray(
+            offset,
+            Math.min(offset + PREVIEW_TUNNEL_DATA_MAX_BYTES, replayBytes)
+          );
+          await sink.takeRequestCredit(part.byteLength);
+          if (this.aborted || this.errored || this.activeSink !== sink) return;
+          if (!sink.sendRequestData(part)) throw streamClosed();
+        }
       }
       if (endSent) {
         if (this.aborted || this.errored || this.activeSink !== sink) return;
@@ -406,12 +414,26 @@ export class RequestBodyPipeline {
 
   private remember(part: Uint8Array): void {
     if (!this.buffering) return;
-    if (this.replayBytes + part.byteLength > PREVIEW_TUNNEL_WINDOW_BYTES) return;
-    // Keep replay storage bounded even when a chunk is a view into a larger buffer.
-    const kept =
-      part.byteOffset === 0 && part.byteLength === part.buffer.byteLength ? part : part.slice();
-    this.replay.push(kept);
-    this.replayBytes += kept.byteLength;
+    const total = this.replayBytes + part.byteLength;
+    if (total > PREVIEW_TUNNEL_WINDOW_BYTES) return;
+    let buffer = this.replay;
+    if (buffer === null || buffer.byteLength < total) {
+      const capacity = Math.min(
+        PREVIEW_TUNNEL_WINDOW_BYTES,
+        Math.max(total, (buffer?.byteLength ?? 0) * 2)
+      );
+      const next = new Uint8Array(capacity);
+      if (buffer !== null) next.set(buffer.subarray(0, this.replayBytes));
+      this.replay = next;
+      buffer = next;
+    }
+    buffer.set(part, this.replayBytes);
+    this.replayBytes = total;
+  }
+
+  private clearReplay(): void {
+    this.replay = null;
+    this.replayBytes = 0;
   }
 
   private wakeSinkWaiters(): void {

@@ -128,8 +128,23 @@ const pathSchema = z.string().min(1).startsWith('/');
 const OPEN_KEYS = ['port', 'method', 'path', 'headers'] as const;
 const WS_OPEN_KEYS = ['port', 'path', 'headers', 'protocols'] as const;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+function hasCallableToJSON(value: object): boolean {
+  return typeof (value as { toJSON?: unknown }).toJSON === 'function';
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  return !hasCallableToJSON(value);
+}
+
+function isPlainArray(value: unknown): value is unknown[] {
+  return (
+    Array.isArray(value) &&
+    Object.getPrototypeOf(value) === Array.prototype &&
+    !hasCallableToJSON(value)
+  );
 }
 
 function jsonOmits(value: unknown): boolean {
@@ -139,7 +154,9 @@ function jsonOmits(value: unknown): boolean {
 /** Required keys are present and the only extra keys are the ones JSON would omit. */
 function hasSchemaKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
   for (const key of keys) {
-    if (!Object.prototype.hasOwnProperty.call(value, key) || jsonOmits(value[key])) return false;
+    if (!Object.prototype.propertyIsEnumerable.call(value, key) || jsonOmits(value[key])) {
+      return false;
+    }
   }
   for (const key of Object.keys(value)) {
     if (!jsonOmits(value[key]) && !keys.includes(key)) return false;
@@ -161,18 +178,23 @@ function isValidPath(value: unknown): boolean {
 }
 
 function isValidHeaderList(value: unknown): boolean {
-  if (!Array.isArray(value)) return false;
+  if (!isPlainArray(value)) return false;
   for (let index = 0; index < value.length; index += 1) {
     const entry: unknown = value[index];
-    if (!Array.isArray(entry) || entry.length !== 2) return false;
+    if (!isPlainArray(entry) || entry.length !== 2) return false;
     if (typeof entry[0] !== 'string' || typeof entry[1] !== 'string') return false;
   }
   return true;
 }
 
-/** Validates an open payload without the encode/decode round trip of `openSchema`. */
+/**
+ * Validates an open payload without the encode/decode round trip of `openSchema`.
+ * The payload must be built from plain objects and arrays of primitives; values
+ * that rely on `toJSON`, boxed primitives, getters or non-enumerable properties
+ * are outside this contract.
+ */
 export function isValidPreviewTunnelOpen(value: unknown): value is PreviewTunnelOpen {
-  if (!isRecord(value) || !hasSchemaKeys(value, OPEN_KEYS)) return false;
+  if (!isPlainRecord(value) || !hasSchemaKeys(value, OPEN_KEYS)) return false;
   return (
     isValidPort(value.port) &&
     typeof value.method === 'string' &&
@@ -182,13 +204,16 @@ export function isValidPreviewTunnelOpen(value: unknown): value is PreviewTunnel
   );
 }
 
-/** Validates a WebSocket open payload without the encode/decode round trip of `wsOpenSchema`. */
+/**
+ * Validates a WebSocket open payload without the encode/decode round trip of
+ * `wsOpenSchema`, under the same plain-object contract as `isValidPreviewTunnelOpen`.
+ */
 export function isValidPreviewTunnelWebSocketOpen(
   value: unknown
 ): value is PreviewTunnelWebSocketOpen {
-  if (!isRecord(value) || !hasSchemaKeys(value, WS_OPEN_KEYS)) return false;
+  if (!isPlainRecord(value) || !hasSchemaKeys(value, WS_OPEN_KEYS)) return false;
   const protocols = value.protocols;
-  if (!Array.isArray(protocols) || protocols.length > 32) return false;
+  if (!isPlainArray(protocols) || protocols.length > 32) return false;
   for (let index = 0; index < protocols.length; index += 1) {
     if (typeof protocols[index] !== 'string') return false;
   }

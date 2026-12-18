@@ -197,11 +197,14 @@ describe('RequestBodyPipeline', () => {
   it('replays one window and continues the remaining body on a retried tunnel', async () => {
     const firstPort = fakePort();
     const first = new HttpTunnelStream(1, firstPort.port, 'POST');
+    const chunks = [1, 2, 3, 4].map(fill =>
+      new Uint8Array(PREVIEW_TUNNEL_DATA_MAX_BYTES).fill(fill)
+    );
     const tail = new Uint8Array([9]);
-    const pipeline = new RequestBodyPipeline(bodyOf(chunk, chunk, chunk, chunk, tail));
+    const pipeline = new RequestBodyPipeline(bodyOf(...chunks, tail));
     pipeline.attach(first);
     await flush();
-    expect(firstPort.sent.map(frame => frame.type)).toEqual(['data', 'data', 'data', 'data']);
+    expect(firstPort.sent).toEqual(chunks.map(bytes => ({ type: 'data', stream: 1, bytes })));
 
     pipeline.detach();
     first.fail();
@@ -209,13 +212,80 @@ describe('RequestBodyPipeline', () => {
     const second = new HttpTunnelStream(2, secondPort.port, 'POST');
     pipeline.attach(second);
     await flush();
-    expect(secondPort.sent).toHaveLength(4);
-    expect(secondPort.sent.every(frame => frame.type === 'data')).toBe(true);
+    expect(secondPort.sent).toEqual(chunks.map(bytes => ({ type: 'data', stream: 2, bytes })));
 
     second.onFrame({ type: 'credit', stream: 2, bytes: 1 });
     await flush();
-    expect(secondPort.sent.at(-2)).toEqual({ type: 'data', stream: 2, bytes: tail });
-    expect(secondPort.sent.at(-1)).toEqual({ type: 'end', stream: 2 });
+    expect(secondPort.sent).toEqual([
+      ...chunks.map(bytes => ({ type: 'data', stream: 2, bytes })),
+      { type: 'data', stream: 2, bytes: tail },
+      { type: 'end', stream: 2 },
+    ]);
+  });
+
+  it('coalesces replayed body parts into bounded frames', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(source) {
+        for (let value = 0; value < 100; value += 1) {
+          source.enqueue(new Uint8Array([value]));
+        }
+      },
+    });
+    const firstPort = fakePort();
+    const first = new HttpTunnelStream(1, firstPort.port, 'POST');
+    const pipeline = new RequestBodyPipeline(body);
+    pipeline.attach(first);
+    await flush();
+    expect(firstPort.sent).toHaveLength(100);
+    expect(firstPort.sent.every(frame => frame.type === 'data')).toBe(true);
+
+    pipeline.detach();
+    first.fail();
+    const secondPort = fakePort();
+    const second = new HttpTunnelStream(2, secondPort.port, 'POST');
+    pipeline.attach(second);
+    await flush();
+    const expected = Uint8Array.from({ length: 100 }, (_, index) => index);
+    expect(secondPort.sent).toEqual([{ type: 'data', stream: 2, bytes: expected }]);
+    pipeline.abort();
+  });
+
+  it('splits coalesced replay data into frames at the data bound', async () => {
+    const parts = [new Uint8Array(40_000).fill(1), new Uint8Array(40_000).fill(2)];
+    const body = new ReadableStream<Uint8Array>({
+      start(source) {
+        for (const part of parts) source.enqueue(part);
+      },
+    });
+    const firstPort = fakePort();
+    const first = new HttpTunnelStream(1, firstPort.port, 'POST');
+    const pipeline = new RequestBodyPipeline(body);
+    pipeline.attach(first);
+    await flush();
+    expect(firstPort.sent).toHaveLength(2);
+
+    pipeline.detach();
+    first.fail();
+    const secondPort = fakePort();
+    const second = new HttpTunnelStream(2, secondPort.port, 'POST');
+    pipeline.attach(second);
+    await flush();
+    const combined = new Uint8Array(80_000);
+    combined.set(parts[0]!, 0);
+    combined.set(parts[1]!, 40_000);
+    expect(secondPort.sent).toEqual([
+      {
+        type: 'data',
+        stream: 2,
+        bytes: combined.subarray(0, PREVIEW_TUNNEL_DATA_MAX_BYTES),
+      },
+      {
+        type: 'data',
+        stream: 2,
+        bytes: combined.subarray(PREVIEW_TUNNEL_DATA_MAX_BYTES),
+      },
+    ]);
+    pipeline.abort();
   });
 
   it('sends end on the retried stream when detach races a bodyless end', async () => {

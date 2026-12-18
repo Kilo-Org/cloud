@@ -34,16 +34,84 @@ export interface ScreenshotMaskInput {
 /** A masked data URL, or the reason no data URL may be returned. */
 export type ScreenshotMaskResult = { dataUrl: string; ok: true } | { error: string; ok: false };
 
-const encodeBase64 = (bytes: Uint8Array): string => {
-  // Well under String.fromCodePoint's and the engine's spread argument limits.
-  const chunkSize = 0x80_00;
-  const chunks: string[] = [];
+const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const PREFIX_CODES = Uint8Array.from(
+  PNG_DATA_URL_PREFIX,
+  character => character.codePointAt(0) ?? 0
+);
+const PAD_CODE = '='.codePointAt(0) ?? 0;
+const base64Code = (index: number): number => BASE64_ALPHABET.codePointAt(index) ?? 0;
 
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    chunks.push(String.fromCodePoint(...bytes.subarray(offset, offset + chunkSize)));
+const encodePngBytesAsDataUrl = (bytes: Uint8Array): string => {
+  const encodedLength = Math.ceil(bytes.length / 3) * 4;
+  const output = new Uint8Array(PREFIX_CODES.length + encodedLength);
+  output.set(PREFIX_CODES);
+  let cursor = PREFIX_CODES.length;
+
+  for (let offset = 0; offset < bytes.length; offset += 3) {
+    const remaining = bytes.length - offset;
+    const first = bytes[offset] ?? 0;
+    const second = bytes[offset + 1] ?? 0;
+    const third = bytes[offset + 2] ?? 0;
+
+    output[cursor++] = base64Code(first >> 2);
+    output[cursor++] = base64Code(((first & 3) << 4) | (second >> 4));
+    output[cursor++] = remaining > 1 ? base64Code(((second & 15) << 2) | (third >> 6)) : PAD_CODE;
+    output[cursor++] = remaining > 2 ? base64Code(third & 63) : PAD_CODE;
   }
 
-  return btoa(chunks.join(''));
+  return new TextDecoder('ascii').decode(output);
+};
+
+const readBlobAsPngDataUrl = (blob: Blob): Promise<string> =>
+  // oxlint-disable-next-line promise/avoid-new -- FileReader reports completion only through events.
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener(
+      'load',
+      () => {
+        const { result } = reader;
+        // oxlint-disable-next-line anti-slop/no-runtime-typeof -- FileReader reports string | ArrayBuffer | null at the DOM boundary.
+        if (typeof result !== 'string' || !result.startsWith(PNG_DATA_URL_PREFIX)) {
+          reject(new Error('FileReader returned an invalid PNG data URL.'));
+          return;
+        }
+
+        resolve(result);
+      },
+      { once: true }
+    );
+    reader.addEventListener(
+      'error',
+      () => {
+        reject(reader.error ?? new Error('FileReader failed.'));
+      },
+      { once: true }
+    );
+    reader.addEventListener(
+      'abort',
+      () => {
+        reject(new Error('FileReader aborted.'));
+      },
+      { once: true }
+    );
+    reader.readAsDataURL(blob);
+  });
+
+const encodePngBlobAsDataUrl = async (blob: Blob): Promise<string> => {
+  const pngBlob = blob.type === 'image/png' ? blob : blob.slice(0, blob.size, 'image/png');
+
+  if (pngBlob.size === 0) {
+    return PNG_DATA_URL_PREFIX;
+  }
+
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Node test runtimes expose no FileReader global.
+  if (typeof FileReader === 'function') {
+    return readBlobAsPngDataUrl(pngBlob);
+  }
+
+  return encodePngBytesAsDataUrl(new Uint8Array(await pngBlob.arrayBuffer()));
 };
 
 const paintMaskBox = (
@@ -105,9 +173,8 @@ const maskScreenshotPngWithCanvas = async (input: ScreenshotMaskInput): Promise<
     }
 
     const masked = await canvas.convertToBlob({ type: 'image/png' });
-    const bytes = new Uint8Array(await masked.arrayBuffer());
 
-    return `data:image/png;base64,${encodeBase64(bytes)}`;
+    return await encodePngBlobAsDataUrl(masked);
   } finally {
     bitmap.close();
   }

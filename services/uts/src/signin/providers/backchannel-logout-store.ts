@@ -230,13 +230,10 @@ export async function applyBackchannelLogout(
   const expiresAtIso = new Date(
     (token.exp + LOGOUT_TOKEN_CLOCK_TOLERANCE_SECONDS) * 1000
   ).toISOString();
-  await tx.insert(backchannelLogoutTokens).values({
-    issuer: token.issuer,
-    clientId: token.clientId,
-    jti: token.jti,
-    expiresAt: expiresAtIso,
-    feedEntries,
-  });
+  await tx.execute(sql`
+    INSERT INTO ${backchannelLogoutTokens} (issuer, client_id, jti, expires_at, feed_entries)
+    VALUES (${token.issuer}, ${token.clientId}, ${token.jti}, ${expiresAtIso}::timestamptz, ${JSON.stringify(feedEntries)}::jsonb)
+  `);
 
   return {
     outcome: 'applied',

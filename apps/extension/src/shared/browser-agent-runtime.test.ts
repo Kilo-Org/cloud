@@ -2370,7 +2370,10 @@ describe('agent browser calls', () => {
     });
 
     // A call on another tab is not refused for a stop that happened on the first tab.
-    await expect(clickOn(otherTab)).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    await expect(clickOn(otherTab)).resolves.toMatchObject({
+      kind: 'result',
+      result: { ok: true },
+    });
 
     const refused = await clickOn(TAB_ID);
 
@@ -2548,6 +2551,93 @@ describe('agent browser calls', () => {
     expect(cdp.commands()).not.toContain('Fetch.disable');
   });
 
+  it('settles on the answers present when the poll ends without chasing new pauses', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    const releaseFirst = Promise.withResolvers<void>();
+    const secondStarted = Promise.withResolvers<void>();
+    const releaseSecond = Promise.withResolvers<void>();
+
+    cdp.setHandlers({
+      'Fetch.failRequest': async params => {
+        const requestId = params?.['requestId'];
+
+        if (requestId === 'drain-1') {
+          await releaseFirst.promise;
+          cdp.emit('Fetch.requestPaused', {
+            documentURL: `${MAIN_ORIGIN}/second.txt`,
+            requestId: 'drain-2',
+            responseHeaders: [
+              { name: 'Content-Disposition', value: 'attachment; filename="second.txt"' },
+              { name: 'Content-Type', value: 'text/plain' },
+            ],
+            responseStatusCode: 200,
+          });
+
+          return {};
+        }
+
+        if (requestId === 'drain-2') {
+          secondStarted.resolve();
+          await releaseSecond.promise;
+
+          return {};
+        }
+
+        return {};
+      },
+      'Page.navigate': () => {
+        cdp.emit('Fetch.requestPaused', {
+          documentURL: `${MAIN_ORIGIN}/first.txt`,
+          requestId: 'drain-1',
+          responseHeaders: [
+            { name: 'Content-Disposition', value: 'attachment; filename="first.txt"' },
+            { name: 'Content-Type', value: 'text/plain' },
+          ],
+          responseStatusCode: 200,
+        });
+
+        return { errorText: 'net::ERR_ABORTED' };
+      },
+    });
+
+    vi.useFakeTimers();
+
+    try {
+      const call = runtime.runTool({
+        agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+        arguments: { url: `${MAIN_ORIGIN}/first.txt` },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_navigate',
+      });
+      let settled = false;
+      void (async (): Promise<void> => {
+        await call;
+        settled = true;
+      })();
+
+      // Let the settle take its snapshot of pending answers, which still holds the first request open.
+      await vi.advanceTimersByTimeAsync(INTERCEPT_POLL_MS * 3);
+      expect(settled).toBe(false);
+
+      releaseFirst.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await secondStarted.promise;
+
+      // The second pause arrived while the snapshot answer was settling: the call must not wait for it.
+      await vi.advanceTimersByTimeAsync(INTERCEPT_WAIT_MS);
+      expect(settled).toBe(true);
+
+      releaseSecond.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(call).resolves.toMatchObject({ kind: 'needs_permission' });
+    } finally {
+      releaseFirst.resolve();
+      releaseSecond.resolve();
+      vi.useRealTimers();
+    }
+  });
+
   it('serializes a new session arm after the previous session disarm finishes', async () => {
     const innerLeases = createTabLeaseRegistry({});
     const secondAcquireReached = Promise.withResolvers<void>();
@@ -2663,6 +2753,100 @@ describe('agent browser calls', () => {
           .map(command => command.params?.['requestId'])
       ).toContain('reattach-1');
     });
+  });
+
+  it('retries arming the interceptor when Fetch.enable loses its attachment', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    let enables = 0;
+
+    cdp.setHandlers({
+      'Fetch.enable': () => {
+        enables += 1;
+
+        if (enables === 1) {
+          cdp.emitDetach('canceled_by_user');
+          throw new Error('debugger detached');
+        }
+
+        return {};
+      },
+      'Page.navigate': () => {
+        cdp.emit('Fetch.requestPaused', {
+          documentURL: `${MAIN_ORIGIN}/retry.txt`,
+          requestId: 'retry-1',
+          responseHeaders: [
+            { name: 'Content-Disposition', value: 'attachment; filename="retry.txt"' },
+            { name: 'Content-Type', value: 'text/plain' },
+          ],
+          responseStatusCode: 200,
+        });
+
+        return { errorText: 'net::ERR_ABORTED' };
+      },
+    });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/retry.txt` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    // The second attachment armed the guard before the action ran, so the response was still failed.
+    expect(outcome).toMatchObject({
+      afterAction: true,
+      items: [{ class: 'sensitive', origin: MAIN_ORIGIN, reason: SENSITIVE_REASON.download }],
+      kind: 'needs_permission',
+    });
+    expect(cdp.sent().filter(command => command.method === 'Fetch.enable')).toHaveLength(2);
+    expect(cdp.commands()).not.toContain('Fetch.disable');
+  });
+
+  it('releases a stale interceptor without reattaching the debugger', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    const click = () =>
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant] },
+        arguments: { target: '#pay' },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      });
+
+    await expect(click()).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    const attachesBefore = cdp.sent().filter(command => command.method === 'Page.enable').length;
+
+    // A stop left for the next call is refused before the tool runs, so the call needs no attachment of its own.
+    cdp.emit('Fetch.requestPaused', {
+      documentURL: `${MAIN_ORIGIN}/queued.txt`,
+      requestId: 'queued-stop',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'attachment; filename="queued.txt"' },
+        { name: 'Content-Type', value: 'text/plain' },
+      ],
+      responseStatusCode: 200,
+    });
+    await vi.waitFor(() => {
+      expect(cdp.commands()).toContain('Fetch.failRequest');
+    });
+
+    cdp.emitDetach('canceled_by_user');
+
+    const refused = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+
+    expect(refused).toMatchObject({ kind: 'needs_permission' });
+    // Releasing the detached interceptor must not send Fetch.disable through send(), which attaches first.
+    expect(cdp.commands()).not.toContain('Fetch.disable');
+    expect(cdp.sent().filter(command => command.method === 'Page.enable')).toHaveLength(
+      attachesBefore
+    );
   });
 
   it('disarms the interceptor on session close and panel takeover', async () => {

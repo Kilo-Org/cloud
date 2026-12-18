@@ -983,6 +983,7 @@ interface ResponseInterceptor {
  */
 const armResponseInterceptor = async (
   session: BrowserToolSession,
+  generation: number,
   onStopped: (stop: InterceptedStop) => void
 ): Promise<ResponseInterceptor | undefined> => {
   if (session.backend !== 'debugger') {
@@ -1065,15 +1066,16 @@ const armResponseInterceptor = async (
         // From here nothing new is paused; every answer already sent is awaited before interception is released.
         stopWatching();
 
-        while (answers.size > 0) {
-          // eslint-disable-next-line no-await-in-loop -- a pause registered while the previous answers were settling is awaited too
-          await Promise.all(answers.values());
-        }
+        await Promise.all(answers.values());
 
-        try {
-          await session.send('Fetch.disable');
-        } catch {
-          // A target that is gone has nothing left to release.
+        // The attachment that armed Fetch is gone or was replaced. Disabling it now would only reattach the debugger
+        // For a domain the new attachment does not have enabled.
+        if (session.isAttached() && session.attachmentGeneration() === generation) {
+          try {
+            await session.send('Fetch.disable');
+          } catch {
+            // A target that is gone has nothing left to release.
+          }
         }
       })();
 
@@ -1105,13 +1107,11 @@ const armResponseInterceptor = async (
         await after(INTERCEPT_POLL_MS);
       }
 
-      // The requests were recorded as answered before their CDP answers resolved: wait for them so a call never
-      // Returns before its Fetch.continueResponse or Fetch.failRequest has been sent. Interception stays armed.
-      // A request paused while the previous answers were settling is awaited too: the map can grow until it empties.
-      while (answers.size > 0) {
-        // eslint-disable-next-line no-await-in-loop -- wait for the current answers, then check for newly paused ones
-        await Promise.all(answers.values());
-      }
+      // The requests were recorded as answered before their CDP answers resolved. Wait for the snapshot present now
+      // So the call cannot return before its Fetch.continueResponse or Fetch.failRequest has been sent.
+      // Interception stays armed: a response paused after this snapshot is answered by the listener without holding
+      // The call.
+      await Promise.all(answers.values());
     },
   };
 };
@@ -1810,11 +1810,7 @@ export const createBrowserRuntime = ({
   /** Session handles that ended: no call can report for one again, so a lingering guard must not open a record for it. */
   const closedSessions = new Set<string>();
 
-  const noteInterceptedStop = (
-    tabId: number,
-    session: string,
-    stop: InterceptedStop
-  ): void => {
+  const noteInterceptedStop = (tabId: number, session: string, stop: InterceptedStop): void => {
     if (closedSessions.has(session)) {
       return;
     }
@@ -2015,15 +2011,17 @@ export const createBrowserRuntime = ({
 
         const generation = session.attachmentGeneration();
         // eslint-disable-next-line no-await-in-loop -- one arm attempt per debugger attachment
-        const interceptor = await armResponseInterceptor(session, stop => {
+        const interceptor = await armResponseInterceptor(session, generation, stop => {
           noteInterceptedStop(tabId, owner, stop);
         });
 
         if (interceptor === undefined) {
-          return undefined;
-        }
-
-        if (session.attachmentGeneration() === generation) {
+          // A detach while Fetch.enable was in flight rejected the arm instead of installing a stale domain. Retry
+          // On the new attachment while the session is live, so the tool never runs without the pause guard.
+          if (closedSessions.has(owner) || session.attachmentGeneration() === generation) {
+            return undefined;
+          }
+        } else if (session.attachmentGeneration() === generation) {
           if (closedSessions.has(owner)) {
             // eslint-disable-next-line no-await-in-loop -- release the interceptor an arm just installed for a closed session
             await interceptor.disarm();
@@ -2034,11 +2032,11 @@ export const createBrowserRuntime = ({
           responseInterceptors.set(tabId, { generation, interceptor, owner });
 
           return interceptor;
+        } else {
+          // The debugger detached while Fetch.enable was in flight: release the stale interceptor and arm again.
+          // eslint-disable-next-line no-await-in-loop -- release the stale interceptor before the next arm attempt
+          await interceptor.disarm();
         }
-
-        // The debugger detached while Fetch.enable was in flight: release this interceptor and arm on the new attachment.
-        // eslint-disable-next-line no-await-in-loop -- release the stale interceptor before the next arm attempt
-        await interceptor.disarm();
       }
 
       return undefined;
@@ -4669,10 +4667,7 @@ export const createBrowserRuntime = ({
           // The optional permission no approval could be redeemed for a guard that does not exist, so the text asks
           // For the grant instead of offering a token nobody could spend. Each stop keeps its own origin and its
           // File is named, falling back to the preflight origin only when the pause carried no URL.
-          return interceptedRefusal(
-            intercepted.stopped,
-            preflight?.ok ? preflight.origin : ''
-          );
+          return interceptedRefusal(intercepted.stopped, preflight?.ok ? preflight.origin : '');
         }
 
         if (agentContext !== undefined) {

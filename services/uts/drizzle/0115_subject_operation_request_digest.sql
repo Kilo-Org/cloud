@@ -1,7 +1,9 @@
 SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 -- Acquire ACCESS EXCLUSIVE on subject_operations with bounded NOWAIT retries so live authority
--- receipts never queue behind DDL. A nullable plain bytea column is a metadata-only change.
+-- receipts never queue behind DDL. Plain `bytea` + NOT VALID check avoids PG 17's full-table
+-- rewrite on `ADD COLUMN ... uts.sha256` (a constrained domain rewrites the heap even when
+-- nullable); 0116 validates the 32-byte check under SHARE UPDATE EXCLUSIVE and grants access.
 DO $$
 DECLARE
   attempt integer := 0;
@@ -23,6 +25,5 @@ $$;
 --> statement-breakpoint
 SET LOCAL lock_timeout = '5s';
 --> statement-breakpoint
-ALTER TABLE "uts"."subject_operations" ADD COLUMN "request_digest" bytea;
---> statement-breakpoint
-GRANT SELECT (request_digest), INSERT (request_digest) ON uts.subject_operations TO uts_app;
+ALTER TABLE "uts"."subject_operations" ADD COLUMN "request_digest" bytea;--> statement-breakpoint
+ALTER TABLE "uts"."subject_operations" ADD CONSTRAINT "subject_operations_request_digest_check" CHECK (((request_digest IS NULL) OR (octet_length(request_digest) = 32))) NOT VALID;

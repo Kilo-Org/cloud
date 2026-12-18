@@ -4,8 +4,15 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { createGitLabOAuthState } from '@/lib/integrations/platforms/gitlab/oauth-state';
 import { exchangeGitLabOAuthCode } from '@/lib/integrations/platforms/gitlab/adapter';
 import { getGitLabOAuthCredentials } from '@/lib/integrations/platforms/gitlab/oauth-credentials';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { captureException } from '@sentry/nextjs';
+import { TRPCError } from '@trpc/server';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  assertOrganizationSso: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   instanceUrlChanged: jest.fn(),
@@ -35,6 +42,9 @@ jest.mock('@sentry/nextjs', () => ({
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedExchangeGitLabOAuthCode = jest.mocked(exchangeGitLabOAuthCode);
 const mockedGetGitLabOAuthCredentials = jest.mocked(getGitLabOAuthCredentials);
+const mockedAssertOrganizationSso = jest.mocked(assertOrganizationSso);
+const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
+const mockedCaptureException = jest.mocked(captureException);
 
 const USER_ID = '034489e8-19e0-4479-9d69-2edad719e847';
 const OTHER_USER_ID = 'c00b91a1-6959-4b04-9ef8-e8d37b340f4a';
@@ -216,6 +226,71 @@ describe('GET /api/integrations/gitlab/callback', () => {
         clientSecret: 'self-hosted-secret',
       }
     );
+  });
+
+  test('enforces organization SSO before exchanging the code and redirects sso_required', async () => {
+    const order: string[] = [];
+    mockedEnsureMemberOrganizationAccess.mockImplementationOnce(async () => {
+      order.push('role');
+      return 'owner';
+    });
+    mockedAssertOrganizationSso.mockImplementationOnce(async () => {
+      order.push('sso');
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    });
+    const organizationId = '9a1f56f0-6a52-4c1f-9f5d-0b0f7f2e6ad4';
+    const state = await createGitLabOAuthState(
+      { owner: { type: 'org', id: organizationId } },
+      USER_ID
+    );
+
+    const response = await callGitLabCallback(
+      makeRequest(
+        `/api/integrations/gitlab/callback?code=anything&state=${encodeURIComponent(state)}`
+      )
+    );
+
+    expect(order).toEqual(['role', 'sso']);
+    expect(mockedAssertOrganizationSso).toHaveBeenCalledWith(
+      { browserSso: {} },
+      organizationId.toLowerCase()
+    );
+    expectRedirectLocation(
+      response,
+      `/organizations/${organizationId}/integrations/gitlab?error=sso_required`
+    );
+    expect(mockedExchangeGitLabOAuthCode).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('fails closed on an organization callback when the SSO policy lookup is unavailable', async () => {
+    mockedAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      })
+    );
+    const organizationId = '9a1f56f0-6a52-4c1f-9f5d-0b0f7f2e6ad4';
+    const state = await createGitLabOAuthState(
+      { owner: { type: 'org', id: organizationId } },
+      USER_ID
+    );
+
+    const response = await callGitLabCallback(
+      makeRequest(
+        `/api/integrations/gitlab/callback?code=anything&state=${encodeURIComponent(state)}`
+      )
+    );
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${organizationId}/integrations/gitlab?error=connection_failed`
+    );
+    expect(mockedExchangeGitLabOAuthCode).not.toHaveBeenCalled();
+    expect(mockedCaptureException).toHaveBeenCalled();
   });
 
   test('refuses an organization-scoped bearer token completing a personal flow', async () => {

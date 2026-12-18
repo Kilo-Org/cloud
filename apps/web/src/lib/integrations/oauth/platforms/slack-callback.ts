@@ -16,6 +16,7 @@ import { getBot } from '@/lib/bot';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   appendIntegrationOAuthRedirectQuery,
+  assertOAuthOrganizationSso,
   buildIntegrationOAuthRedirectPath,
   buildIntegrationOAuthRedirectPathFromState,
   oauthCallbackRedirectPath,
@@ -147,6 +148,9 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
     // organization management authority, not just membership.
     if (owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_MANAGE_ROLES);
+      if (actor.status === 'web_session') {
+        await assertOAuthOrganizationSso(actor.auth, owner.id);
+      }
     } else {
       // For user-owned integrations, verify it's the same user
       if (user.id !== owner.id) {

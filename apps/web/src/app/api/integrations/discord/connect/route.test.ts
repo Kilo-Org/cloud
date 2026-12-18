@@ -7,8 +7,13 @@ import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/org
 import { getDiscordOAuthUrl } from '@/lib/integrations/discord-service';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { beginProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { captureException } from '@sentry/nextjs';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  assertOrganizationSso: jest.fn(),
+}));
 jest.mock('@/lib/integrations/discord-service', () => ({
   getDiscordOAuthUrl: jest.fn(),
 }));
@@ -28,6 +33,8 @@ const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
 const mockedGetDiscordOAuthUrl = jest.mocked(getDiscordOAuthUrl);
 const mockedBeginProviderOAuthAttempt = jest.mocked(beginProviderOAuthAttempt);
+const mockedAssertOrganizationSso = jest.mocked(assertOrganizationSso);
+const mockedCaptureException = jest.mocked(captureException);
 
 const USER_ID = '034489e8-19e0-4479-9d69-2edad719e847';
 const ORGANIZATION_ID = '9a1f56f0-6a52-4c1f-9f5d-0b0f7f2e6ad4';
@@ -86,6 +93,59 @@ describe('GET /api/integrations/discord/connect', () => {
         provider: 'discord',
       })
     );
+  });
+
+  test('enforces organization SSO after the role check and before creating state or attempts', async () => {
+    const order: string[] = [];
+    mockedEnsureMemberOrganizationAccess.mockImplementationOnce(async () => {
+      order.push('role');
+      return 'billing_manager';
+    });
+    mockedAssertOrganizationSso.mockImplementationOnce(async () => {
+      order.push('sso');
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    });
+
+    const response = await callDiscordConnect(
+      makeRequest(
+        `/api/integrations/discord/connect?organizationId=${ORGANIZATION_ID.toUpperCase()}`
+      )
+    );
+
+    expect(order).toEqual(['role', 'sso']);
+    expect(mockedAssertOrganizationSso).toHaveBeenCalledWith(
+      { browserSso: {} },
+      ORGANIZATION_ID.toLowerCase()
+    );
+    expect(`${redirectUrl(response).pathname}${redirectUrl(response).search}`).toBe(
+      `/organizations/${ORGANIZATION_ID.toUpperCase()}/integrations/discord?error=sso_required`
+    );
+    expect(mockedGetDiscordOAuthUrl).not.toHaveBeenCalled();
+    expect(mockedBeginProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('fails closed when the organization SSO policy lookup is unavailable', async () => {
+    mockedAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      })
+    );
+
+    const response = await callDiscordConnect(
+      makeRequest(`/api/integrations/discord/connect?organizationId=${ORGANIZATION_ID}`)
+    );
+
+    expect(`${redirectUrl(response).pathname}${redirectUrl(response).search}`).toBe(
+      `/organizations/${ORGANIZATION_ID}/integrations/discord?error=oauth_init_failed`
+    );
+    expect(mockedGetDiscordOAuthUrl).not.toHaveBeenCalled();
+    expect(mockedBeginProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedCaptureException).toHaveBeenCalled();
   });
 
   test('refuses an organization state for a member without the integration role', async () => {

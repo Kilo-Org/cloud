@@ -6,8 +6,17 @@ import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/org
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getDoltHubOAuthUrl } from '@/lib/integrations/dolthub-service';
 import { handlePlatformOAuthConnect } from '@/lib/integrations/oauth/routes';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { captureException } from '@sentry/nextjs';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  assertOrganizationSso: jest.fn(),
+}));
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
+  captureException: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: jest.fn(),
@@ -19,6 +28,8 @@ jest.mock('@/lib/integrations/dolthub-service', () => ({
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
 const mockedGetDoltHubOAuthUrl = jest.mocked(getDoltHubOAuthUrl);
+const mockedAssertOrganizationSso = jest.mocked(assertOrganizationSso);
+const mockedCaptureException = jest.mocked(captureException);
 
 const USER_ID = 'e0c2bd2a-4d1e-4c33-9a2f-6f0f2f3a5b11';
 const ORGANIZATION_ID = 'org-fixture-for-connect-route-test';
@@ -118,6 +129,63 @@ describe('DoltHub OAuth connect route owner authorization', () => {
 
     expect(response.headers.get('location')).toContain(AUTHORIZE_URL);
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalled();
+  });
+
+  test('enforces organization SSO after the role check and rejects a non-SSO session with sso_required', async () => {
+    const order: string[] = [];
+    mockedEnsureMemberOrganizationAccess.mockImplementationOnce(async () => {
+      order.push('role');
+      return 'owner';
+    });
+    mockedAssertOrganizationSso.mockImplementationOnce(async () => {
+      order.push('sso');
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    });
+
+    const response = await handlePlatformOAuthConnect(
+      connectRequest(`?organizationId=${ORGANIZATION_ID.toUpperCase()}`),
+      'dolthub'
+    );
+
+    expect(order).toEqual(['role', 'sso']);
+    expect(mockedAssertOrganizationSso).toHaveBeenCalledWith(
+      { browserSso: {} },
+      ORGANIZATION_ID.toLowerCase()
+    );
+    expect(redirectPath(response)).toBe(
+      `/organizations/${ORGANIZATION_ID.toUpperCase()}/integrations/dolthub?error=sso_required`
+    );
+    expect(mockedGetDoltHubOAuthUrl).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('fails closed with oauth_init_failed when the organization SSO policy lookup is unavailable', async () => {
+    mockedAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      })
+    );
+
+    const response = await handlePlatformOAuthConnect(
+      connectRequest(`?organizationId=${ORGANIZATION_ID}`),
+      'dolthub'
+    );
+
+    expect(redirectPath(response)).toBe(
+      `/organizations/${ORGANIZATION_ID}/integrations/dolthub?error=oauth_init_failed`
+    );
+    expect(mockedGetDoltHubOAuthUrl).not.toHaveBeenCalled();
+    expect(mockedCaptureException).toHaveBeenCalled();
+  });
+
+  test('a personal connect never consults organization SSO policy', async () => {
+    await handlePlatformOAuthConnect(connectRequest(), 'dolthub');
+
+    expect(mockedAssertOrganizationSso).not.toHaveBeenCalled();
   });
 
   test('refuses a personal-scope-only bearer token targeting an organization', async () => {

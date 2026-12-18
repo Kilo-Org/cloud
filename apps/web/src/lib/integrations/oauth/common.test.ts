@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
+import { TRPCError } from '@trpc/server';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type * as UserServer from '@kilocode/web-shared/lib/user/server';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -26,6 +27,10 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
 jest.mock('@kilocode/web-shared/lib/organizations/trial-middleware', () => ({
   requireActiveSubscriptionOrTrial: jest.fn(),
 }));
+const mockAssertOrganizationSso = jest.fn<(...args: unknown[]) => Promise<void>>();
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  assertOrganizationSso: (...args: unknown[]) => mockAssertOrganizationSso(...args),
+}));
 
 // This repo's transform does not hoist `jest.mock` above the static imports, so
 // the mocked modules and the module under test are required here, after the
@@ -46,7 +51,9 @@ const { bindAppShellSession } =
   jest.requireActual<typeof AppShellSession>('@/lib/app-shell/session');
 const { createSignedToken } = jest.requireActual<typeof SignedToken>('@/lib/signed-token');
 const {
+  assertOAuthOrganizationSso,
   buildInteractiveOrganizationSsoContext,
+  organizationAccessDenialErrorCode,
   resolveOAuthCallbackActor,
   signedOrganizationScopeMismatchResponse,
 } = jest.requireActual<typeof CommonModule>('./common');
@@ -261,6 +268,70 @@ describe('buildInteractiveOrganizationSsoContext', () => {
       utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_workos_1' },
       signedOrganizationId: 'org_1',
     });
+  });
+});
+
+describe('assertOAuthOrganizationSso', () => {
+  test('enforces the live policy against the lowercased organization id with the interactive context', async () => {
+    const auth = {
+      ssoSourceOrganizationId: 'org_1',
+      browserSessionSsoOrganization: 'org_workos_1',
+      userBearerFamily: 'uts',
+      utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_workos_1' },
+      signedOrganizationId: 'org_1',
+    };
+
+    await assertOAuthOrganizationSso(auth as never, 'ORG-Case-123');
+
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      {
+        userBearerFamily: 'uts',
+        utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_workos_1' },
+        signedOrganizationId: 'org_1',
+      },
+      'org-case-123'
+    );
+  });
+
+  test('never consults organization SSO policy for a personal flow', async () => {
+    await assertOAuthOrganizationSso({} as never, null);
+    await assertOAuthOrganizationSso({} as never, undefined);
+    await assertOAuthOrganizationSso({} as never, '');
+
+    expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
+  });
+});
+
+describe('organizationAccessDenialErrorCode', () => {
+  test('maps an SSO policy refusal to sso_required', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      })
+    );
+
+    const error = await assertOAuthOrganizationSso({} as never, 'org_1').catch(err => err);
+
+    expect(organizationAccessDenialErrorCode(error)).toBe('sso_required');
+  });
+
+  test('does not map an unrelated FORBIDDEN error to sso_required', () => {
+    const error = new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'An active subscription or trial is required',
+    });
+
+    expect(organizationAccessDenialErrorCode(error)).toBeNull();
+  });
+
+  test('leaves an SSO policy lookup outage unmapped so routes fail closed', () => {
+    const error = new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
+
+    expect(organizationAccessDenialErrorCode(error)).toBeNull();
   });
 });
 

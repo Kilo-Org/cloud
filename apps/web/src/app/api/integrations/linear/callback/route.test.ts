@@ -680,6 +680,7 @@ async function createOrgProviderState() {
 describe('GET /api/integrations/linear/callback organization authority', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockSsoPolicy = { status: 'not_required', organizationId: 'org_1' };
     mockConsumeProviderOAuthAttempt.mockResolvedValue(true);
     mockCancelProviderOAuthAttempt.mockResolvedValue(true);
     mockedVerifyLinearBotLinkState.mockResolvedValue(null);
@@ -710,6 +711,50 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
       setInstallation: jest.fn(async () => undefined),
       deleteInstallation: jest.fn(async () => undefined),
     } as never);
+  });
+
+  test('enforces organization SSO before consuming the attempt and reports sso_required without Sentry', async () => {
+    mockSsoPolicy = REQUIRED_SSO_POLICY;
+    const state = await createOAuthState(
+      `org_${ORGANIZATION_ID.toUpperCase()}`,
+      USER_ID,
+      undefined,
+      { provider: 'linear', purpose: 'provider_install' }
+    );
+
+    const response = await callLinearCallback(
+      makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+    );
+
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      { browserSso: {} },
+      ORGANIZATION_ID.toLowerCase()
+    );
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID.toUpperCase()}/integrations/linear?error=sso_required`
+    );
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertLinearInstallation).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('fails closed as installation_failed when the organization SSO policy lookup is unavailable', async () => {
+    mockSsoPolicy = 'error';
+    const state = await createOrgProviderState();
+
+    const response = await callLinearCallback(
+      makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+    );
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/linear?error=installation_failed`
+    );
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+    expect(mockedCaptureException).toHaveBeenCalled();
   });
 
   test('requires the organization integration role to complete an organization install', async () => {

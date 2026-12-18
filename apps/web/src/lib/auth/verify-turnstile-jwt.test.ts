@@ -127,12 +127,10 @@ describe('verifyTurnstileJWT', () => {
         'base64url'
       );
       const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-      const sig = createHmac('sha256', testSecret)
-        .update(`${header}.${body}`)
-        .digest('base64url');
-      await expect(
-        verifyPurposeJwt('turnstile-jwt', `${header}.${body}.${sig}`)
-      ).rejects.toThrow('jwt key id required');
+      const sig = createHmac('sha256', testSecret).update(`${header}.${body}`).digest('base64url');
+      await expect(verifyPurposeJwt('turnstile-jwt', `${header}.${body}.${sig}`)).rejects.toThrow(
+        'jwt key id required'
+      );
     }
   );
 

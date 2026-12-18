@@ -86,10 +86,12 @@ const offering = (layers: Layer.Layer<SubagentContext>, extra: Partial<SubagentO
     ],
   });
 
-/**
- * One parent round in which the subagent takes two rounds of its own: it calls
- * its own tool, reads what the tool said, and only then answers.
- */
+/** Reports what a subagent finished with, into the list a test reads. */
+const reporting = (reports: SubagentReport[]) => ({
+  onFinished: (report: SubagentReport) => Effect.sync(() => void reports.push(report)),
+});
+
+/** One parent round where it calls its own tool, reads the result, then answers. */
 const twoRounds = () => {
   const reports: SubagentReport[] = [];
   const sub = under([
@@ -100,10 +102,7 @@ const twoRounds = () => {
   const ran = runWith({
     options,
     store: store.layer,
-    tools: offering(sub.layers, {
-      tools: ['look'],
-      onFinished: report => Effect.sync(() => void reports.push(report)),
-    }),
+    tools: offering(sub.layers, { tools: ['look'], ...reporting(reports) }),
     replies: [{ deltas: [], calls: [call], stop: 'tools' }, { deltas: ['nine, it says'] }],
     use: session =>
       Effect.gen(function* () {
@@ -148,9 +147,7 @@ it('counts the subagent’s tokens against the subagent, and hands them over', a
 
   const { value } = await runWith({
     options,
-    tools: offering(sub.layers, {
-      onFinished: report => Effect.sync(() => void reports.push(report)),
-    }),
+    tools: offering(sub.layers, reporting(reports)),
     replies: [
       { deltas: [], calls: [call], stop: 'tools', usage: { inputTokens: 11, outputTokens: 2 } },
       { deltas: ['nine, it says'], usage: { inputTokens: 12, outputTokens: 3 } },
@@ -177,9 +174,7 @@ it('hands the model a failed result when the subagent fails', async () => {
 
   const { value } = await runWith({
     options,
-    tools: offering(sub.layers, {
-      onFinished: report => Effect.sync(() => void reports.push(report)),
-    }),
+    tools: offering(sub.layers, reporting(reports)),
     replies: [{ deltas: [], calls: [call], stop: 'tools' }, { deltas: ['I will do it myself'] }],
     use: session => Stream.runCollect(session.ask('how many files?')),
   });
@@ -209,10 +204,7 @@ it('hands over the tokens already spent when a later subagent round fails', asyn
 
   const { value } = await runWith({
     options,
-    tools: offering(sub.layers, {
-      tools: ['look'],
-      onFinished: report => Effect.sync(() => void reports.push(report)),
-    }),
+    tools: offering(sub.layers, { tools: ['look'], ...reporting(reports) }),
     replies: [{ deltas: [], calls: [call], stop: 'tools' }, { deltas: ['I will do it myself'] }],
     use: session => Stream.runCollect(session.ask('how many files?')),
   });
@@ -240,7 +232,7 @@ it('hands over the tokens already spent when the subagent is interrupted', async
       system: 'You count things.',
       model: 'claude-haiku-4-5',
       tools: ['look'],
-      onFinished: report => Effect.sync(() => void reports.push(report)),
+      ...reporting(reports),
     },
     sub.layers
   );
@@ -249,7 +241,9 @@ it('hands over the tokens already spent when the subagent is interrupted', async
   await Effect.runPromise(
     Effect.gen(function* () {
       const running = yield* Effect.forkChild(tool.run(plainCall));
-      yield* Effect.sleep('10 millis');
+      while (sub.model.calls.length < 2) {
+        yield* Effect.yieldNow;
+      }
       yield* Fiber.interrupt(running);
     })
   );
@@ -268,9 +262,7 @@ it('refuses a task it cannot read, without opening a session', async () => {
 
   const { value } = await runWith({
     options,
-    tools: offering(sub.layers, {
-      onFinished: report => Effect.sync(() => void reports.push(report)),
-    }),
+    tools: offering(sub.layers, reporting(reports)),
     replies: [
       { deltas: [], calls: [{ ...call, arguments: '{"job":"count","wait":true}' }], stop: 'tools' },
       { deltas: ['I will do it myself'] },

@@ -137,9 +137,7 @@ describe('resolveSsoDiscoveryWorkosOrganization', () => {
   it('drops an in-flight result invalidated before it resolves', async () => {
     const stale = deferred<WorkosOrganization>();
     const fresh = deferred<WorkosOrganization>();
-    mockGetWorkOSOrganization
-      .mockReturnValueOnce(stale.promise)
-      .mockReturnValueOnce(fresh.promise);
+    mockGetWorkOSOrganization.mockReturnValueOnce(stale.promise).mockReturnValueOnce(fresh.promise);
 
     const staleLookup = resolveSsoDiscoveryWorkosOrganization('example.com');
     await Promise.resolve();

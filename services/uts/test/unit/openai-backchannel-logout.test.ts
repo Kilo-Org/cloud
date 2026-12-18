@@ -134,7 +134,13 @@ function makeDeps(overrides: Partial<BackchannelLogoutDeps> = {}) {
     browserSessions: 1,
     deviceGrants: 0,
     feedEntries: [
-      { kind: 'session', id: 'sess-1', revoked_at: NOW * 1000, expires_at: (NOW + 1200) * 1000 },
+      {
+        kind: 'session',
+        id: 'sess-1',
+        revokedBefore: null,
+        revokedAt: NOW * 1000,
+        expiresAt: (NOW + 1200) * 1000,
+      },
     ],
   };
 
@@ -417,7 +423,13 @@ describe('handleOpenAiBackchannelLogout', () => {
     setApplyResult({
       outcome: 'replayed',
       feedEntries: [
-        { kind: 'session', id: 'sess-1', revoked_at: NOW * 1000, expires_at: (NOW + 1200) * 1000 },
+        {
+          kind: 'session',
+          id: 'sess-1',
+          revokedBefore: null,
+          revokedAt: NOW * 1000,
+          expiresAt: (NOW + 1200) * 1000,
+        },
       ],
     });
     const token = await signLogoutToken();

@@ -94,6 +94,8 @@ async function mintNativeDeviceFromBrowser(accountId: string, browserSessionId: 
   const rawCode = randomBytes(32).toString('base64url');
   const codeHash = sha256(rawCode);
   const dpopJkt = randomBytes(32);
+  const redirectUri = 'http://127.0.0.1:8787/callback';
+  const codeChallenge = randomBytes(32).toString('base64url');
   const issued = await store.transaction(tx =>
     issueCode(
       tx,
@@ -107,14 +109,13 @@ async function mintNativeDeviceFromBrowser(accountId: string, browserSessionId: 
         },
         accountId,
         browserSessionId,
-        redirectUri: 'http://127.0.0.1:8787/callback',
+        redirectUri,
         audiences: ['kilo-api'],
         scopes: ['kilo-api:user.read'],
         orgId: null,
-        codeChallenge: randomBytes(32).toString('base64url'),
+        codeChallenge,
         authTime: new Date(),
         amr: ['oauth'],
-        consentId: null,
       },
       null,
       null
@@ -130,6 +131,8 @@ async function mintNativeDeviceFromBrowser(accountId: string, browserSessionId: 
         environment,
         codeHash,
         clientId: 'kilo-cli',
+        redirectUri,
+        codeChallenge,
         grantId,
         refreshTokenHash: sha256(randomUUID()),
         scopes: null,
@@ -190,7 +193,6 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
           codeChallenge: randomBytes(32).toString('base64url'),
           authTime: new Date(),
           amr: ['oauth'],
-          consentId: null,
         },
         null,
         null

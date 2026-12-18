@@ -622,7 +622,7 @@ export async function exchangeCode(
       ? code.selectedSsoOrganization
       : code.browserSessionId === null
         ? null
-        : await browserSessionSsoOrganization(tx, code.browserSessionId);
+        : (await browserSessionOrigin(tx, code.browserSessionId)).ssoOrganizationId;
     await createThirdPartyFamily(tx, {
       refreshable: activeConsent.refreshToken,
       id: grantId,

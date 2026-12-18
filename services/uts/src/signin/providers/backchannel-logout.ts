@@ -186,7 +186,7 @@ async function fetchJwksDocument(
   let response: Response;
   try {
     response = await fetchWithTimeout(
-      fetcher,
+      (input, init) => fetcher(String(input), init ?? {}),
       jwksUrl,
       {
         method: 'GET',

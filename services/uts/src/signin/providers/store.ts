@@ -372,8 +372,8 @@ export type PendingSignUp = {
   imageUrl: string | null;
   returnTo: string;
   vercelJa4: string | null;
-  providerIssuer: string | null;
-  providerSid: string | null;
+  providerIssuer?: string | null;
+  providerSid?: string | null;
 };
 
 export type CompleteSignUpInput = {

@@ -680,6 +680,7 @@ async function createOrgProviderState() {
 describe('GET /api/integrations/linear/callback organization authority', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockSsoPolicy = { status: 'not_required', organizationId: 'org_1' };
     mockConsumeProviderOAuthAttempt.mockResolvedValue(true);
     mockCancelProviderOAuthAttempt.mockResolvedValue(true);
     mockedVerifyLinearBotLinkState.mockResolvedValue(null);
@@ -733,6 +734,65 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
     expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
     expect(mockedUpsertLinearInstallation).not.toHaveBeenCalled();
     expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization install when the live SSO policy denies the caller', async () => {
+    mockSsoPolicy = REQUIRED_SSO_POLICY;
+    const state = await createOrgProviderState();
+
+    const response = await callLinearCallback(
+      makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+    );
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/linear?error=sso_required`
+    );
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, ORGANIZATION_ID);
+    expect(mockedEnsureMemberOrganizationAccess.mock.invocationCallOrder[0]).toBeLessThan(
+      mockAssertOrganizationSso.mock.invocationCallOrder[0]!
+    );
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertLinearInstallation).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('checks organization SSO before cancelling a pending attempt on a provider error callback', async () => {
+    mockSsoPolicy = REQUIRED_SSO_POLICY;
+    const state = await createOrgProviderState();
+
+    const response = await callLinearCallback(
+      makeRequest(
+        `/api/integrations/linear/callback?error=access_denied&state=${encodeURIComponent(state)}`
+      )
+    );
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/linear?error=sso_required`
+    );
+    expect(mockCancelProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('fails closed when the organization SSO policy lookup is unavailable', async () => {
+    mockSsoPolicy = 'error';
+    const state = await createOrgProviderState();
+
+    const response = await callLinearCallback(
+      makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+    );
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/linear?error=installation_failed`
+    );
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+    expect(mockedCaptureException).toHaveBeenCalled();
   });
 
   test('reports a lost organization membership with its own error code', async () => {

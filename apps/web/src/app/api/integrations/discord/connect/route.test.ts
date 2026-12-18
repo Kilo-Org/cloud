@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
+import { captureException } from '@sentry/nextjs';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getDiscordOAuthUrl } from '@/lib/integrations/discord-service';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { beginProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
@@ -18,14 +20,19 @@ jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  assertOrganizationSso: jest.fn(async () => undefined),
+}));
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
+const mockedAssertOrganizationSso = jest.mocked(assertOrganizationSso);
 const mockedGetDiscordOAuthUrl = jest.mocked(getDiscordOAuthUrl);
 const mockedBeginProviderOAuthAttempt = jest.mocked(beginProviderOAuthAttempt);
+const mockedCaptureException = jest.mocked(captureException);
 
 const USER_ID = '034489e8-19e0-4479-9d69-2edad719e847';
 const ORGANIZATION_ID = '9a1f56f0-6a52-4c1f-9f5d-0b0f7f2e6ad4';
@@ -53,6 +60,7 @@ describe('GET /api/integrations/discord/connect', () => {
       authFailedResponse: null,
     } as never);
     mockedEnsureMemberOrganizationAccess.mockResolvedValue('billing_manager');
+    mockedAssertOrganizationSso.mockResolvedValue(undefined);
     mockedGetDiscordOAuthUrl.mockReturnValue(
       'https://discord.com/oauth2/authorize?client_id=test&state=signed'
     );
@@ -109,9 +117,50 @@ describe('GET /api/integrations/discord/connect', () => {
     await callDiscordConnect(makeRequest('/api/integrations/discord/connect'));
 
     expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedAssertOrganizationSso).not.toHaveBeenCalled();
     const state = mockedGetDiscordOAuthUrl.mock.calls[0]?.[0];
     expect(await verifyOAuthState(state ?? null)).toEqual(
       expect.objectContaining({ owner: `user_${USER_ID}`, userId: USER_ID })
     );
+  });
+
+  test('refuses an organization connect when its live SSO policy denies the caller', async () => {
+    mockedAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    const response = await callDiscordConnect(
+      makeRequest(`/api/integrations/discord/connect?organizationId=${ORGANIZATION_ID}`)
+    );
+
+    expect(`${redirectUrl(response).pathname}${redirectUrl(response).search}`).toBe(
+      `/organizations/${ORGANIZATION_ID}/integrations/discord?error=sso_required`
+    );
+    expect(mockedAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, ORGANIZATION_ID);
+    expect(mockedEnsureMemberOrganizationAccess.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedAssertOrganizationSso.mock.invocationCallOrder[0]!
+    );
+    expect(mockedGetDiscordOAuthUrl).not.toHaveBeenCalled();
+    expect(mockedBeginProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('fails closed with oauth_init_failed when the SSO policy lookup is unavailable', async () => {
+    mockedAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      })
+    );
+
+    const response = await callDiscordConnect(
+      makeRequest(`/api/integrations/discord/connect?organizationId=${ORGANIZATION_ID}`)
+    );
+
+    expect(`${redirectUrl(response).pathname}${redirectUrl(response).search}`).toBe(
+      `/organizations/${ORGANIZATION_ID}/integrations/discord?error=oauth_init_failed`
+    );
+    expect(mockedGetDiscordOAuthUrl).not.toHaveBeenCalled();
+    expect(mockedCaptureException).toHaveBeenCalled();
   });
 });

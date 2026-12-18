@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
+import { captureException } from '@sentry/nextjs';
 import { NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { createGitLabOAuthState } from '@/lib/integrations/platforms/gitlab/oauth-state';
 import { exchangeGitLabOAuthCode } from '@/lib/integrations/platforms/gitlab/adapter';
 import { getGitLabOAuthCredentials } from '@/lib/integrations/platforms/gitlab/oauth-credentials';
@@ -12,6 +16,9 @@ jest.mock('@/lib/integrations/gitlab-service', () => ({
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  assertOrganizationSso: jest.fn(async () => undefined),
 }));
 jest.mock('@/lib/agent-config/db/agent-configs', () => ({
   resetCodeReviewConfigForOwner: jest.fn(),
@@ -31,11 +38,15 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
+const mockedAssertOrganizationSso = jest.mocked(assertOrganizationSso);
 const mockedExchangeGitLabOAuthCode = jest.mocked(exchangeGitLabOAuthCode);
 const mockedGetGitLabOAuthCredentials = jest.mocked(getGitLabOAuthCredentials);
+const mockedCaptureException = jest.mocked(captureException);
 
 const USER_ID = '034489e8-19e0-4479-9d69-2edad719e847';
 const OTHER_USER_ID = 'c00b91a1-6959-4b04-9ef8-e8d37b340f4a';
+const ORGANIZATION_ID = '7e3011af-e99d-444f-8171-54c2225b87dc';
 
 function makeRequest(pathWithQuery: string) {
   return new NextRequest(`http://localhost:3000${pathWithQuery}`);
@@ -60,6 +71,8 @@ describe('GET /api/integrations/gitlab/callback', () => {
       user: { id: USER_ID },
       authFailedResponse: null,
     } as never);
+    mockedEnsureMemberOrganizationAccess.mockResolvedValue('owner');
+    mockedAssertOrganizationSso.mockResolvedValue(undefined);
     mockedGetGitLabOAuthCredentials.mockResolvedValue(null);
   });
 
@@ -214,5 +227,90 @@ describe('GET /api/integrations/gitlab/callback', () => {
         clientSecret: 'self-hosted-secret',
       }
     );
+  });
+
+  test('refuses an organization callback when the live SSO policy denies the caller', async () => {
+    mockedAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+    const state = await createGitLabOAuthState(
+      { owner: { type: 'org', id: ORGANIZATION_ID } },
+      USER_ID
+    );
+
+    const response = await callGitLabCallback(
+      makeRequest(
+        `/api/integrations/gitlab/callback?code=anything&state=${encodeURIComponent(state)}`
+      )
+    );
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/gitlab?error=sso_required`
+    );
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID,
+      expect.anything()
+    );
+    expect(mockedAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, ORGANIZATION_ID);
+    expect(mockedEnsureMemberOrganizationAccess.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedAssertOrganizationSso.mock.invocationCallOrder[0]!
+    );
+    expect(mockedExchangeGitLabOAuthCode).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('fails closed when the organization SSO policy lookup is unavailable', async () => {
+    mockedAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      })
+    );
+    const state = await createGitLabOAuthState(
+      { owner: { type: 'org', id: ORGANIZATION_ID } },
+      USER_ID
+    );
+
+    const response = await callGitLabCallback(
+      makeRequest(
+        `/api/integrations/gitlab/callback?code=anything&state=${encodeURIComponent(state)}`
+      )
+    );
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/gitlab?error=connection_failed`
+    );
+    expect(mockedExchangeGitLabOAuthCode).not.toHaveBeenCalled();
+    expect(mockedCaptureException).toHaveBeenCalled();
+  });
+
+  test('checks membership before organization SSO policy', async () => {
+    mockedEnsureMemberOrganizationAccess.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have the required organizational role to access this feature',
+      })
+    );
+    const state = await createGitLabOAuthState(
+      { owner: { type: 'org', id: ORGANIZATION_ID } },
+      USER_ID
+    );
+
+    const response = await callGitLabCallback(
+      makeRequest(
+        `/api/integrations/gitlab/callback?code=anything&state=${encodeURIComponent(state)}`
+      )
+    );
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/gitlab?error=permission_required`
+    );
+    expect(mockedAssertOrganizationSso).not.toHaveBeenCalled();
+    expect(mockedExchangeGitLabOAuthCode).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
   });
 });

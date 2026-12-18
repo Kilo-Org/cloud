@@ -3,20 +3,43 @@ import { TRPCError } from '@trpc/server';
 import { NextRequest } from 'next/server';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getDoltHubOAuthUrl } from '@/lib/integrations/dolthub-service';
-import { handlePlatformOAuthConnect } from '@/lib/integrations/oauth/routes';
+import {
+  handlePlatformOAuthConnect,
+  handlePlatformOAuthConnectForAppShell,
+} from '@/lib/integrations/oauth/routes';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  assertOrganizationSso: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/trial-middleware', () => ({
+  requireActiveSubscriptionOrTrial: jest.fn(),
+}));
 jest.mock('@/lib/integrations/dolthub-service', () => ({
   getDoltHubOAuthUrl: jest.fn(),
+}));
+jest.mock('@/lib/integrations/discord-service', () => ({
+  getDiscordOAuthUrl: jest.fn(),
+}));
+jest.mock('@/lib/integrations/linear-service', () => ({
+  getLinearOAuthUrl: jest.fn(),
+}));
+jest.mock('@/lib/integrations/slack-service', () => ({
+  getSlackOAuthUrl: jest.fn(),
+}));
+jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
+  beginProviderOAuthAttempt: jest.fn(async () => undefined),
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
+const mockedAssertOrganizationSso = jest.mocked(assertOrganizationSso);
 const mockedGetDoltHubOAuthUrl = jest.mocked(getDoltHubOAuthUrl);
 
 const USER_ID = 'e0c2bd2a-4d1e-4c33-9a2f-6f0f2f3a5b11';
@@ -42,6 +65,7 @@ describe('DoltHub OAuth connect route owner authorization', () => {
       authFailedResponse: null,
     } as never);
     mockedEnsureMemberOrganizationAccess.mockResolvedValue('owner');
+    mockedAssertOrganizationSso.mockResolvedValue(undefined);
     mockedGetDoltHubOAuthUrl.mockReturnValue(AUTHORIZE_URL);
   });
 
@@ -81,6 +105,78 @@ describe('DoltHub OAuth connect route owner authorization', () => {
     const response = await handlePlatformOAuthConnect(connectRequest(), 'dolthub');
 
     expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedAssertOrganizationSso).not.toHaveBeenCalled();
     expect(response.headers.get('location')).toContain(AUTHORIZE_URL);
+  });
+
+  test('refuses an organization connect when its live SSO policy denies the caller', async () => {
+    mockedAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      })
+    );
+
+    const response = await handlePlatformOAuthConnect(
+      connectRequest(`?organizationId=${ORGANIZATION_ID}`),
+      'dolthub'
+    );
+
+    expect(mockedAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, ORGANIZATION_ID);
+    expect(redirectPath(response)).toBe(
+      `/organizations/${ORGANIZATION_ID}/integrations/dolthub?error=sso_required`
+    );
+    expect(response.headers.get('location')).not.toContain(AUTHORIZE_URL);
+  });
+
+  test('lowercases the organization id passed to the SSO policy check', async () => {
+    await handlePlatformOAuthConnect(
+      connectRequest(`?organizationId=${ORGANIZATION_ID.toUpperCase()}`),
+      'dolthub'
+    );
+
+    expect(mockedAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, ORGANIZATION_ID);
+  });
+
+  test.each(['discord', 'dolthub', 'linear', 'slack'])(
+    'refuses an organization %s connect when its live SSO policy denies the caller',
+    async platform => {
+      mockedAssertOrganizationSso.mockRejectedValueOnce(
+        new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+      );
+
+      const response = await handlePlatformOAuthConnect(
+        connectRequest(`?organizationId=${ORGANIZATION_ID}`),
+        platform
+      );
+
+      expect(mockedAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, ORGANIZATION_ID);
+      expect(redirectPath(response)).toBe(
+        `/organizations/${ORGANIZATION_ID}/integrations/${platform}?error=sso_required`
+      );
+    }
+  );
+
+  test('app-shell connect forwards verified browser SSO provenance to the policy check', async () => {
+    mockedAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    await expect(
+      handlePlatformOAuthConnectForAppShell(
+        connectRequest(`?organizationId=${ORGANIZATION_ID.toUpperCase()}`),
+        'slack',
+        {
+          user: { id: USER_ID } as never,
+          session: { userId: USER_ID, webSessionBinding: null, utsSessionId: null },
+          browserSso: { ssoOrganizationId: 'org-source' },
+        }
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(mockedAssertOrganizationSso).toHaveBeenCalledWith(
+      { browserSso: { ssoOrganizationId: 'org-source' } },
+      ORGANIZATION_ID
+    );
   });
 });

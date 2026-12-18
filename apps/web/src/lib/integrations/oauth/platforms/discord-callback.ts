@@ -20,6 +20,8 @@ import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspace-installation-lock';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import {
+  assertOAuthOrganizationSso,
+  buildCallbackActorOrganizationSsoContext,
   oauthCallbackRedirectPath,
   resolveOAuthCallbackActor,
 } from '@/lib/integrations/oauth/common';
@@ -58,10 +60,16 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
       );
     }
     const user = actor.user;
+    const organizationSsoContext = buildCallbackActorOrganizationSsoContext(actor);
 
     // Handle OAuth errors from Discord
     if (error) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'discord' });
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'discord',
+        organizationSsoContext,
+      });
       captureMessage('Discord OAuth error', {
         level: 'warning',
         tags: { endpoint: 'discord/callback', source: 'discord_oauth' },
@@ -82,7 +90,12 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
 
     // Validate code is present
     if (!code) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'discord' });
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'discord',
+        organizationSsoContext,
+      });
       captureMessage('Discord callback missing code', {
         level: 'warning',
         tags: { endpoint: 'discord/callback', source: 'discord_oauth' },
@@ -144,6 +157,7 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
     // organization role that governs the integration, not just membership.
     if (owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      await assertOAuthOrganizationSso(organizationSsoContext, owner.id);
     } else {
       // For user-owned integrations, verify it's the same user
       if (user.id !== owner.id) {

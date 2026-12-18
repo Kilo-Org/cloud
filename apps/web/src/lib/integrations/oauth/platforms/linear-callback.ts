@@ -2,7 +2,6 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
-import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
@@ -23,6 +22,8 @@ import {
 } from '@/lib/integrations/linear-service';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import {
+  assertOAuthOrganizationSso,
+  buildCallbackActorOrganizationSsoContext,
   buildInteractiveOrganizationSsoContext,
   oauthCallbackRedirectPath,
   resolveOAuthCallbackActor,
@@ -154,7 +155,7 @@ async function handleLinearBotLinkCallback(
 
   if (integration.owned_by_organization_id) {
     try {
-      await assertOrganizationSso(
+      await assertOAuthOrganizationSso(
         buildInteractiveOrganizationSsoContext(auth),
         integration.owned_by_organization_id
       );
@@ -240,6 +241,7 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
       );
     }
     const user = actor.user;
+    const organizationSsoContext = buildCallbackActorOrganizationSsoContext(actor);
 
     // Bot-link branch: dispatch on the discriminator-bearing state shape
     // BEFORE running install-flow logic. The two HMACs are over different
@@ -279,7 +281,12 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     }
 
     if (error) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'linear' });
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'linear',
+        organizationSsoContext,
+      });
       captureMessage('Linear OAuth error', {
         level: 'warning',
         tags: { endpoint: 'linear/callback', source: 'linear_oauth' },
@@ -299,7 +306,12 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     }
 
     if (!code) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'linear' });
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'linear',
+        organizationSsoContext,
+      });
       captureMessage('Linear callback missing code', {
         level: 'warning',
         tags: { endpoint: 'linear/callback', source: 'linear_oauth' },
@@ -358,6 +370,7 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     // completion requires the organization role that governs the integration.
     if (owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      await assertOAuthOrganizationSso(organizationSsoContext, owner.id);
     } else if (user.id !== owner.id) {
       return NextResponse.redirect(
         new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)

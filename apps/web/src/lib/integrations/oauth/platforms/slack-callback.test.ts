@@ -1,7 +1,9 @@
 process.env.NEXTAUTH_SECRET ||= 'test-nextauth-secret';
 
 const mockEnsureMemberOrganizationAccess = jest.fn();
+const mockAssertOrganizationSso = jest.fn();
 const mockConsumeProviderOAuthAttempt = jest.fn();
+const mockCancelProviderOAuthAttempt = jest.fn();
 const mockUpsertSlackInstallation = jest.fn();
 const mockExchangeSlackOAuthCode = jest.fn();
 const mockCaptureException = jest.fn();
@@ -11,6 +13,9 @@ jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: (...args: unknown[]) =>
     mockEnsureMemberOrganizationAccess(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  assertOrganizationSso: (...args: unknown[]) => mockAssertOrganizationSso(...args),
 }));
 jest.mock('@sentry/nextjs', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
@@ -32,7 +37,7 @@ jest.mock('@/lib/slack-bot/model-allow-list', () => ({
 }));
 jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
   beginProviderOAuthAttempt: jest.fn(),
-  cancelProviderOAuthAttempt: jest.fn(),
+  cancelProviderOAuthAttempt: (...args: unknown[]) => mockCancelProviderOAuthAttempt(...args),
   consumeProviderOAuthAttempt: (...args: unknown[]) => mockConsumeProviderOAuthAttempt(...args),
 }));
 jest.mock('@/lib/integrations/slack-service', () => {
@@ -113,7 +118,9 @@ describe('handleSlackOAuthCallback organization authority', () => {
       authFailedResponse: null,
     } as never);
     mockEnsureMemberOrganizationAccess.mockResolvedValue('owner');
+    mockAssertOrganizationSso.mockResolvedValue(undefined);
     mockConsumeProviderOAuthAttempt.mockResolvedValue(true);
+    mockCancelProviderOAuthAttempt.mockResolvedValue(true);
     mockUpsertSlackInstallation.mockResolvedValue({ id: 'integration-1' });
     mockExchangeSlackOAuthCode.mockResolvedValue({ installationId: 'T123', installation });
   });
@@ -170,6 +177,73 @@ describe('handleSlackOAuthCallback organization authority', () => {
       'installed'
     );
     expect(mockEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
+  });
+
+  it('refuses an organization completion when the live SSO policy denies the caller', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    const { response } = await callCallback(`org_${ORGANIZATION_ID}`);
+
+    expect(new URL(response.headers.get('location') ?? '').searchParams.get('error')).toBe(
+      'sso_required'
+    );
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, ORGANIZATION_ID);
+    expect(mockEnsureMemberOrganizationAccess.mock.invocationCallOrder[0]).toBeLessThan(
+      mockAssertOrganizationSso.mock.invocationCallOrder[0]!
+    );
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockExchangeSlackOAuthCode).not.toHaveBeenCalled();
+    expect(mockUpsertSlackInstallation).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it.each(['provider error', 'missing code'])(
+    'checks organization SSO before cancelling a pending attempt on a %s callback',
+    async kind => {
+      mockAssertOrganizationSso.mockRejectedValueOnce(
+        new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+      );
+      const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+        provider: 'slack',
+        purpose: 'provider_install',
+      });
+      const query =
+        kind === 'provider error'
+          ? `error=access_denied&state=${encodeURIComponent(state)}`
+          : `state=${encodeURIComponent(state)}`;
+
+      const response = await handleSlackOAuthCallback(makeCallbackRequest(query));
+
+      expect(new URL(response.headers.get('location') ?? '').searchParams.get('error')).toBe(
+        'sso_required'
+      );
+      expect(mockCancelProviderOAuthAttempt).not.toHaveBeenCalled();
+      expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+      expect(mockExchangeSlackOAuthCode).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    }
+  );
+
+  it('fails closed when the organization SSO policy lookup is unavailable', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      })
+    );
+
+    const { response } = await callCallback(`org_${ORGANIZATION_ID}`);
+
+    expect(new URL(response.headers.get('location') ?? '').searchParams.get('error')).toBe(
+      'installation_failed'
+    );
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockExchangeSlackOAuthCode).not.toHaveBeenCalled();
+    expect(mockUpsertSlackInstallation).not.toHaveBeenCalled();
+    expect(mockCaptureException).toHaveBeenCalled();
   });
 });
 
@@ -181,7 +255,9 @@ describe('handleSlackOAuthCallback diagnostics', () => {
       authFailedResponse: null,
     } as never);
     mockEnsureMemberOrganizationAccess.mockResolvedValue('owner');
+    mockAssertOrganizationSso.mockResolvedValue(undefined);
     mockConsumeProviderOAuthAttempt.mockResolvedValue(true);
+    mockCancelProviderOAuthAttempt.mockResolvedValue(true);
     mockUpsertSlackInstallation.mockResolvedValue({ id: 'integration-1' });
     mockExchangeSlackOAuthCode.mockResolvedValue({ installationId: 'T123', installation });
   });

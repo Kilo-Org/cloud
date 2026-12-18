@@ -16,6 +16,8 @@ import { getBot } from '@/lib/bot';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   appendIntegrationOAuthRedirectQuery,
+  assertOAuthOrganizationSso,
+  buildCallbackActorOrganizationSsoContext,
   buildIntegrationOAuthRedirectPath,
   buildIntegrationOAuthRedirectPathFromState,
   oauthCallbackRedirectPath,
@@ -53,10 +55,16 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       );
     }
     const user = actor.user;
+    const organizationSsoContext = buildCallbackActorOrganizationSsoContext(actor);
 
     // Handle OAuth errors from Slack
     if (error) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'slack' });
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'slack',
+        organizationSsoContext,
+      });
       captureMessage('Slack OAuth error', {
         level: 'warning',
         tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
@@ -77,7 +85,12 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
     // Validate code is present
     if (!code) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'slack' });
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'slack',
+        organizationSsoContext,
+      });
       captureMessage('Slack callback missing code', {
         level: 'warning',
         tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
@@ -137,6 +150,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
     // organization management authority, not just membership.
     if (owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_MANAGE_ROLES);
+      await assertOAuthOrganizationSso(organizationSsoContext, owner.id);
     } else {
       // For user-owned integrations, verify it's the same user
       if (user.id !== owner.id) {

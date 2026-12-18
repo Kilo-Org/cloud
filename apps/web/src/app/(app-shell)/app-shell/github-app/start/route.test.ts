@@ -44,6 +44,7 @@ beforeEach(() => {
   mockReadShell.mockResolvedValue({
     user: shellUser('user-1'),
     session: bindAppShellSession('user-1', null),
+    browserSso: {},
   });
   mockBeginInstall.mockResolvedValue({ token: 'install-state', appType: 'standard' });
   mockBuildInstallUrl.mockReturnValue(
@@ -81,6 +82,7 @@ describe('GET /app-shell/github-app/start', () => {
     mockReadShell.mockResolvedValue({
       user: { ...shellUser('user-1'), web_session_pepper: 'pepper-1' },
       session,
+      browserSso: {},
     });
 
     const response = await GET(startRequest());

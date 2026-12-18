@@ -5,7 +5,10 @@ import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
-import type { InteractiveOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  assertOrganizationSso,
+  type InteractiveOrganizationSsoContext,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { User } from '@kilocode/db/schema';
@@ -13,7 +16,11 @@ import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organ
 import { createOAuthState, verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { APP_SHELL_PREFIX, buildAppShellIntegrationPath } from '@/lib/app-shell/shell-paths';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
-import { loadAppShellUser, type AppShellSession } from '@/lib/app-shell/session';
+import {
+  loadAppShellUser,
+  type AppShellBrowserSso,
+  type AppShellSession,
+} from '@/lib/app-shell/session';
 import {
   APP_SHELL_FLOW_COOKIE,
   appShellFlowCookieOptions,
@@ -36,11 +43,25 @@ import type { OAuthConnectPlatform, StandardOAuthPlatform } from '@/lib/integrat
  * Returns null when the error is not an expected access denial.
  */
 export function organizationAccessDenialErrorCode(error: unknown): string | null {
-  if (!(error instanceof TRPCError) || error.code !== 'UNAUTHORIZED') return null;
+  if (!(error instanceof TRPCError)) return null;
+  if (error.code === 'FORBIDDEN') {
+    return error.message.startsWith('This organization requires SSO sign-in')
+      ? 'sso_required'
+      : null;
+  }
+  if (error.code !== 'UNAUTHORIZED') return null;
   if (error.message === 'You do not have access to this organization') {
     return 'organization_access_required';
   }
   return 'permission_required';
+}
+
+export async function assertOAuthOrganizationSso(
+  context: InteractiveOrganizationSsoContext,
+  organizationId: string | null | undefined
+): Promise<void> {
+  if (!organizationId) return;
+  await assertOrganizationSso(context, organizationId.toLowerCase());
 }
 
 type AuthenticatedOAuthUser = User;
@@ -66,6 +87,8 @@ export type StartStatefulOAuthConnectOptions = HandleStatefulOAuthConnectOptions
   user: AuthenticatedOAuthUser;
   /** Present only when the attempt was started with a validated shell session. */
   shellSession?: AppShellSession;
+  /** Credential provenance used to enforce an organization's live SSO policy. */
+  organizationSsoContext: InteractiveOrganizationSsoContext;
 };
 
 function ownerToOAuthStateOwner(owner: Owner): string {
@@ -96,14 +119,17 @@ export async function cancelMissingCodeProviderOAuthAttempt(input: {
   state: string | null;
   user: AuthenticatedOAuthUser;
   provider: ReservedOAuthProvider;
+  organizationSsoContext?: InteractiveOrganizationSsoContext;
 }): Promise<boolean> {
   const verified = await verifyOAuthState(input.state);
   if (!input.state || !verified || verified.purpose !== 'provider_install') return false;
   if (verified.userId !== input.user.id) return false;
   const owner = parseOAuthStateOwner(verified.owner);
   if (!owner) return false;
-  if (owner.type === 'org') await ensureMemberOrganizationAccess(input.user, owner.id);
-  else if (owner.id !== input.user.id) return false;
+  if (owner.type === 'org') {
+    await ensureMemberOrganizationAccess(input.user, owner.id);
+    await assertOAuthOrganizationSso(input.organizationSsoContext ?? { browserSso: {} }, owner.id);
+  } else if (owner.id !== input.user.id) return false;
   return cancelProviderOAuthAttempt({
     actorUserId: input.user.id,
     owner,
@@ -217,11 +243,15 @@ export async function handleStatefulPlatformOAuthConnect(
   options: HandleStatefulOAuthConnectOptions
 ): Promise<Response> {
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
+    const auth = await getUserFromAuth({ adminOnly: false });
+    if (auth.authFailedResponse) {
       return redirectToSignInForOAuthConnect(request);
     }
-    return await startStatefulOAuthConnect(request, { ...options, user });
+    return await startStatefulOAuthConnect(request, {
+      ...options,
+      user: auth.user,
+      organizationSsoContext: buildInteractiveOrganizationSsoContext(auth),
+    });
   } catch (error) {
     return oauthConnectFailure(request, options.platform, error, options.source);
   }
@@ -243,12 +273,16 @@ export async function startStatefulOAuthConnect(
     buildOAuthUrl,
     organizationRoles,
     requireActiveOrganizationSubscription,
+    organizationSsoContext = { browserSso: {} },
   } = options;
   const organizationId = request.nextUrl.searchParams.get('organizationId');
   const { owner } = await resolveOAuthConnectOwner(request, user, {
     organizationRoles,
     requireActiveOrganizationSubscription,
   });
+  if (owner.type === 'org') {
+    await assertOAuthOrganizationSso(organizationSsoContext, owner.id);
+  }
   const returnToParam = request.nextUrl.searchParams.get('returnTo');
   const returnTo = shellSession
     ? buildAppShellIntegrationPath(platform, organizationId ?? undefined)
@@ -404,8 +438,16 @@ export function buildInteractiveOrganizationSsoContext(
 
 export type OAuthCallbackActor =
   | { status: 'web_session'; user: AuthenticatedOAuthUser; auth: AuthenticatedOAuthResponse }
-  | { status: 'app_shell'; user: AuthenticatedOAuthUser }
+  | { status: 'app_shell'; user: AuthenticatedOAuthUser; browserSso: AppShellBrowserSso }
   | { status: 'unauthenticated' };
+
+export function buildCallbackActorOrganizationSsoContext(
+  actor: Exclude<OAuthCallbackActor, { status: 'unauthenticated' }>
+): InteractiveOrganizationSsoContext {
+  return actor.status === 'web_session'
+    ? buildInteractiveOrganizationSsoContext(actor.auth)
+    : { browserSso: actor.browserSso ?? {} };
+}
 
 /**
  * Who is completing this OAuth callback.
@@ -432,7 +474,7 @@ export async function resolveOAuthCallbackActor(input: {
     cookieHeader: input.request.headers.get('cookie'),
   });
   return lookup.status === 'active'
-    ? { status: 'app_shell', user: lookup.user }
+    ? { status: 'app_shell', user: lookup.user, browserSso: lookup.browserSso }
     : { status: 'unauthenticated' };
 }
 

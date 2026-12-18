@@ -1,14 +1,19 @@
 import crypto from 'node:crypto';
 import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
 import { NextRequest, NextResponse } from 'next/server';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type * as UserServer from '@kilocode/web-shared/lib/user/server';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 import type * as DomainGates from '@kilocode/web-shared/lib/user/domain-gates';
+import type * as OrganizationUtils from '@kilocode/web-shared/routers/organizations/utils';
+import type * as SsoPolicy from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import type * as ProviderOAuthAttempts from '@/lib/integrations/provider-oauth-attempts';
 import type * as AppShellFlow from '@/lib/integrations/oauth/app-shell-flow';
 import type * as AppShellSession from '@/lib/app-shell/session';
 import type * as CommonModule from './common';
 import type * as SignedToken from '@/lib/signed-token';
+import { createOAuthState } from '@/lib/integrations/oauth-state';
 import { shellUser } from '@/tests/helpers/shell-user.helper';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
@@ -25,6 +30,13 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
 jest.mock('@kilocode/web-shared/lib/organizations/trial-middleware', () => ({
   requireActiveSubscriptionOrTrial: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  assertOrganizationSso: jest.fn(),
+}));
+jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
+  beginProviderOAuthAttempt: jest.fn(),
+  cancelProviderOAuthAttempt: jest.fn(),
+}));
 
 // This repo's transform does not hoist `jest.mock` above the static imports, so
 // the mocked modules and the module under test are required here, after the
@@ -38,18 +50,36 @@ const { findUserById } = jest.requireMock<typeof FindUserById>(
 const { isUserBlacklistedByDomain } = jest.requireMock<typeof DomainGates>(
   '@kilocode/web-shared/lib/user/domain-gates'
 );
+const { ensureMemberOrganizationAccess } = jest.requireMock<typeof OrganizationUtils>(
+  '@kilocode/web-shared/routers/organizations/utils'
+);
+const { assertOrganizationSso } = jest.requireMock<typeof SsoPolicy>(
+  '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+);
+const { cancelProviderOAuthAttempt } = jest.requireMock<typeof ProviderOAuthAttempts>(
+  '@/lib/integrations/provider-oauth-attempts'
+);
 const { createAppShellFlowToken } = jest.requireActual<typeof AppShellFlow>(
   '@/lib/integrations/oauth/app-shell-flow'
 );
 const { bindAppShellSession } =
   jest.requireActual<typeof AppShellSession>('@/lib/app-shell/session');
 const { createSignedToken } = jest.requireActual<typeof SignedToken>('@/lib/signed-token');
-const { buildInteractiveOrganizationSsoContext, resolveOAuthCallbackActor } =
-  jest.requireActual<typeof CommonModule>('./common');
+const {
+  assertOAuthOrganizationSso,
+  buildCallbackActorOrganizationSsoContext,
+  buildInteractiveOrganizationSsoContext,
+  cancelMissingCodeProviderOAuthAttempt,
+  organizationAccessDenialErrorCode,
+  resolveOAuthCallbackActor,
+} = jest.requireActual<typeof CommonModule>('./common');
 
 const mockGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockFindUserById = jest.mocked(findUserById);
 const mockIsUserBlacklistedByDomain = jest.mocked(isUserBlacklistedByDomain);
+const mockEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
+const mockAssertOrganizationSso = jest.mocked(assertOrganizationSso);
+const mockCancelProviderOAuthAttempt = jest.mocked(cancelProviderOAuthAttempt);
 
 const USER_ID = 'user-1';
 const RAW_STATE = 'signed-state-for-this-attempt';
@@ -257,5 +287,157 @@ describe('buildInteractiveOrganizationSsoContext', () => {
       utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_workos_1' },
       signedOrganizationId: 'org_1',
     });
+  });
+});
+
+describe('buildCallbackActorOrganizationSsoContext', () => {
+  test('forwards verified browser SSO provenance for an app-shell actor', () => {
+    expect(
+      buildCallbackActorOrganizationSsoContext({
+        status: 'app_shell',
+        user: shellUser(USER_ID),
+        browserSso: { ssoOrganizationId: 'org_1', workosOrganizationId: 'org_workos_1' },
+      })
+    ).toEqual({
+      browserSso: { ssoOrganizationId: 'org_1', workosOrganizationId: 'org_workos_1' },
+    });
+  });
+
+  test('fails closed with an empty browserSso context for a legacy shell actor', () => {
+    expect(
+      buildCallbackActorOrganizationSsoContext({
+        status: 'app_shell',
+        user: shellUser(USER_ID),
+        browserSso: {},
+      })
+    ).toEqual({ browserSso: {} });
+  });
+});
+
+describe('resolveOAuthCallbackActor app-shell SSO provenance', () => {
+  test('forwards scoped UTS browser SSO provenance into the app-shell actor', async () => {
+    const user = shellUser(USER_ID);
+    const mockScoped = jest.mocked(readScopedUtsBrowserSession);
+    mockScoped.mockResolvedValue({
+      status: 'active',
+      user,
+      userId: USER_ID,
+      sessionId: 'original-session',
+      ssoSourceOrganizationId: 'org_1',
+      browserSessionSsoOrganization: 'org_workos_1',
+    });
+
+    const actor = await resolveOAuthCallbackActor({
+      request: callbackRequest(await flowCookie(null, 'original-session')),
+      rawState: RAW_STATE,
+      verified: VERIFIED,
+    });
+
+    expect(actor).toMatchObject({
+      status: 'app_shell',
+      browserSso: { ssoOrganizationId: 'org_1', workosOrganizationId: 'org_workos_1' },
+    });
+    if (actor.status === 'unauthenticated') throw new Error('expected active actor');
+    expect(buildCallbackActorOrganizationSsoContext(actor)).toEqual({
+      browserSso: { ssoOrganizationId: 'org_1', workosOrganizationId: 'org_workos_1' },
+    });
+  });
+});
+
+describe('organizationAccessDenialErrorCode', () => {
+  test('maps an organization SSO denial to sso_required', () => {
+    expect(
+      organizationAccessDenialErrorCode(
+        new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+      )
+    ).toBe('sso_required');
+  });
+
+  test('does not misclassify another FORBIDDEN TRPCError as an SSO denial', () => {
+    expect(
+      organizationAccessDenialErrorCode(
+        new TRPCError({ code: 'FORBIDDEN', message: 'Billing role required' })
+      )
+    ).toBeNull();
+  });
+
+  test('returns null for an SSO policy lookup outage', () => {
+    expect(
+      organizationAccessDenialErrorCode(
+        new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Organization SSO policy is unavailable',
+        })
+      )
+    ).toBeNull();
+  });
+});
+
+describe('assertOAuthOrganizationSso', () => {
+  test('checks the live SSO policy with the lowercased organization id', async () => {
+    const context = { browserSso: { ssoOrganizationId: 'org_1' } };
+    mockAssertOrganizationSso.mockResolvedValue(undefined);
+
+    await assertOAuthOrganizationSso(context, 'ORG-UPPER');
+
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(context, 'org-upper');
+  });
+
+  test('does not consult SSO policy for a personal owner', async () => {
+    await assertOAuthOrganizationSso({ browserSso: {} }, null);
+
+    expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
+  });
+});
+
+describe('cancelMissingCodeProviderOAuthAttempt', () => {
+  const ORGANIZATION_ID = 'org-fixture-for-cancel-check';
+
+  test('checks organization SSO before cancelling an organization attempt', async () => {
+    mockEnsureMemberOrganizationAccess.mockResolvedValue('owner');
+    mockAssertOrganizationSso.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+      provider: 'slack',
+      purpose: 'provider_install',
+    });
+
+    await expect(
+      cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user: { id: USER_ID } as never,
+        provider: 'slack',
+        organizationSsoContext: { browserSso: {} },
+      })
+    ).rejects.toThrow('This organization requires SSO sign-in');
+
+    expect(mockEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID
+    );
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, ORGANIZATION_ID);
+    expect(mockCancelProviderOAuthAttempt).not.toHaveBeenCalled();
+  });
+
+  test('cancels a personal attempt without consulting organization SSO', async () => {
+    mockCancelProviderOAuthAttempt.mockResolvedValue(true);
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+      provider: 'slack',
+      purpose: 'provider_install',
+    });
+
+    await expect(
+      cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user: { id: USER_ID } as never,
+        provider: 'slack',
+        organizationSsoContext: { browserSso: {} },
+      })
+    ).resolves.toBe(true);
+
+    expect(mockEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
+    expect(mockCancelProviderOAuthAttempt).toHaveBeenCalledTimes(1);
   });
 });

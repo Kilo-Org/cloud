@@ -118,12 +118,16 @@ export async function handlePlatformOAuthConnect(
 export async function handlePlatformOAuthConnectForAppShell(
   request: NextRequest,
   platform: string,
-  { user, session }: ActiveAppShellSession
+  { user, session, browserSso }: ActiveAppShellSession
 ): Promise<Response> {
   if (platform === PLATFORM.GITLAB) {
     return (
       await import('@/lib/integrations/oauth/platforms/gitlab-connect')
-    ).startGitLabOAuthConnect(request, { user, shellSession: session });
+    ).startGitLabOAuthConnect(request, {
+      user,
+      shellSession: session,
+      organizationSsoContext: { browserSso: browserSso ?? {} },
+    });
   }
 
   if (!isStatefulOAuthConnectPlatform(platform)) {
@@ -143,6 +147,7 @@ export async function handlePlatformOAuthConnectForAppShell(
     buildOAuthUrl,
     user,
     shellSession: session,
+    organizationSsoContext: { browserSso: browserSso ?? {} },
   });
 }
 
@@ -150,12 +155,16 @@ export async function handlePlatformOAuthConnectForAppShell(
 export async function handlePlatformOAuthConnectPostForAppShell(
   request: NextRequest,
   platform: string,
-  { user, session }: ActiveAppShellSession
+  { user, session, browserSso }: ActiveAppShellSession
 ): Promise<Response> {
   if (platform === PLATFORM.GITLAB) {
     return (
       await import('@/lib/integrations/oauth/platforms/gitlab-connect')
-    ).startGitLabOAuthConnectPost(request, { user, shellSession: session });
+    ).startGitLabOAuthConnectPost(request, {
+      user,
+      shellSession: session,
+      organizationSsoContext: { browserSso: browserSso ?? {} },
+    });
   }
   return unsupportedOAuthRoute(platform, 'connect');
 }

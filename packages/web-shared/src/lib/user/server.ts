@@ -786,7 +786,14 @@ async function resolveScopedBrowserSession(
 }
 
 export type ScopedUtsBrowserSession =
-  | { status: 'active'; user: User; userId: string; sessionId: string }
+  | {
+      status: 'active';
+      user: User;
+      userId: string;
+      sessionId: string;
+      ssoSourceOrganizationId?: string;
+      browserSessionSsoOrganization?: string;
+    }
   | RestrictedUtsBrowserSession;
 
 /** Resolves only the current scoped UTS authority, never a bearer or a fallback cookie. */
@@ -796,8 +803,18 @@ export async function readScopedUtsBrowserSession(
   const resolved = await resolveScopedBrowserSession({ adminOnly: false }, cookieHeader, true);
   if (resolved?.status === 'refused') return resolved.restrictedSession ?? null;
   if (resolved?.status !== 'signed_in' || resolved.family !== 'uts') return null;
-  const { user, webSessionId } = resolved.auth;
-  return webSessionId ? { status: 'active', user, userId: user.id, sessionId: webSessionId } : null;
+  const { user, webSessionId, ssoSourceOrganizationId, browserSessionSsoOrganization } =
+    resolved.auth;
+  return webSessionId
+    ? {
+        status: 'active',
+        user,
+        userId: user.id,
+        sessionId: webSessionId,
+        ...(ssoSourceOrganizationId !== undefined && { ssoSourceOrganizationId }),
+        ...(browserSessionSsoOrganization !== undefined && { browserSessionSsoOrganization }),
+      }
+    : null;
 }
 
 /** Checks the exact published UTS generation without letting a DBSC refresh extend its idle life. */

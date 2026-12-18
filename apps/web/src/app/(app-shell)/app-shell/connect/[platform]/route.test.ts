@@ -49,6 +49,7 @@ beforeEach(() => {
   mockReadShell.mockResolvedValue({
     user: shellUser('user-1'),
     session: { userId: 'user-1', webSessionBinding: null, utsSessionId: 'uts-session' },
+    browserSso: {},
   });
 });
 
@@ -97,5 +98,23 @@ describe('GET /app-shell/connect/[platform]', () => {
 
     expect(response.status).toBe(404);
     expect(mockConnect).not.toHaveBeenCalled();
+  });
+
+  test('forwards verified browser SSO provenance from the shell session', async () => {
+    const browserSso = { ssoOrganizationId: 'org-source' };
+    mockReadShell.mockResolvedValue({
+      user: shellUser('user-1'),
+      session: { userId: 'user-1', webSessionBinding: null, utsSessionId: 'uts-session' },
+      browserSso,
+    });
+    mockConnect.mockResolvedValue(new Response(null, { status: 302 }));
+
+    await GET(connectRequest(), routeContext('slack'));
+
+    expect(mockConnect).toHaveBeenCalledWith(expect.anything(), 'slack', {
+      user: shellUser('user-1'),
+      session: { userId: 'user-1', webSessionBinding: null, utsSessionId: 'uts-session' },
+      browserSso,
+    });
   });
 });

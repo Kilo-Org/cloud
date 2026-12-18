@@ -6,6 +6,9 @@ import type { Owner } from '@/lib/integrations/core/types';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   appendIntegrationOAuthRedirectQuery,
+  assertOAuthOrganizationSso,
+  buildInteractiveOrganizationSsoContext,
+  organizationAccessDenialErrorCode,
   parseOAuthStateOwner,
 } from '@/lib/integrations/oauth/common';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
@@ -52,12 +55,17 @@ function redirectWithStatus(
 
 // Storing an organization credential is membership-only: OAuth state and staff
 // grants never stand in for an owner or billing membership.
-async function authorizeOwner(owner: Owner, user: User): Promise<void> {
+async function authorizeOwner(
+  owner: Owner,
+  user: User,
+  organizationSsoContext: Parameters<typeof assertOAuthOrganizationSso>[0]
+): Promise<void> {
   if (owner.type === 'user') {
     if (owner.id !== user.id) throw new Error('OAuth owner mismatch');
     return;
   }
   await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+  await assertOAuthOrganizationSso(organizationSsoContext, owner.id);
 }
 
 export async function handleBitbucketOAuthCallback(request: NextRequest): Promise<Response> {
@@ -66,17 +74,12 @@ export async function handleBitbucketOAuthCallback(request: NextRequest): Promis
   let callbackPhase: CallbackPhase = 'authenticate';
 
   try {
-    const {
-      user,
-      authFailedResponse,
-      scopedUtsBrowserSession,
-      utsBrowserSession,
-      webSessionId,
-      webSessionPepper,
-    } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
+    const auth = await getUserFromAuth({ adminOnly: false });
+    if (auth.authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
     }
+    const { user, scopedUtsBrowserSession, utsBrowserSession, webSessionId, webSessionPepper } =
+      auth;
     // The response runs in this request's `after()`: capture the verified UTS browser authority
     // (the handle and pepper binding, never a token) so the prime mints its own scope later.
     // `scopedUtsBrowserSession` is the verified scoped bit; a bare UTS family cookie during the
@@ -119,9 +122,16 @@ export async function handleBitbucketOAuthCallback(request: NextRequest): Promis
     }
     callbackPhase = 'authorize_owner';
     try {
-      await authorizeOwner(owner, user);
-    } catch {
-      return redirectWithStatus(verifiedState, 'error', 'unauthorized');
+      await authorizeOwner(owner, user, buildInteractiveOrganizationSsoContext(auth));
+    } catch (error) {
+      const denialCode = organizationAccessDenialErrorCode(error);
+      if (denialCode === 'sso_required') {
+        return redirectWithStatus(verifiedState, 'error', denialCode);
+      }
+      if (denialCode || (error instanceof Error && error.message === 'OAuth owner mismatch')) {
+        return redirectWithStatus(verifiedState, 'error', 'unauthorized');
+      }
+      throw error;
     }
 
     if (searchParams.get('error')) {

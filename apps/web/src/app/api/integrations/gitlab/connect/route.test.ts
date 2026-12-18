@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
+import { captureException } from '@sentry/nextjs';
 import { NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { buildGitLabOAuthUrl } from '@/lib/integrations/platforms/gitlab/adapter';
 import { createGitLabOAuthState } from '@/lib/integrations/platforms/gitlab/oauth-state';
 import { storeGitLabOAuthCredentials } from '@/lib/integrations/platforms/gitlab/oauth-credentials';
@@ -8,6 +12,9 @@ import { storeGitLabOAuthCredentials } from '@/lib/integrations/platforms/gitlab
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  assertOrganizationSso: jest.fn(async () => undefined),
 }));
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   buildGitLabOAuthUrl: jest.fn(),
@@ -24,9 +31,12 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
+const mockedAssertOrganizationSso = jest.mocked(assertOrganizationSso);
 const mockedBuildGitLabOAuthUrl = jest.mocked(buildGitLabOAuthUrl);
 const mockedCreateGitLabOAuthState = jest.mocked(createGitLabOAuthState);
 const mockedStoreGitLabOAuthCredentials = jest.mocked(storeGitLabOAuthCredentials);
+const mockedCaptureException = jest.mocked(captureException);
 
 const USER_ID = '034489e8-19e0-4479-9d69-2edad719e847';
 
@@ -66,6 +76,8 @@ describe('GET /api/integrations/gitlab/connect', () => {
       user: { id: USER_ID },
       authFailedResponse: null,
     } as never);
+    mockedEnsureMemberOrganizationAccess.mockResolvedValue('owner');
+    mockedAssertOrganizationSso.mockResolvedValue(undefined);
     mockedCreateGitLabOAuthState.mockResolvedValue('signed-gitlab-state');
     mockedStoreGitLabOAuthCredentials.mockResolvedValue('cached-credentials-ref');
     mockedBuildGitLabOAuthUrl.mockReturnValue('https://gitlab.com/oauth/authorize?state=signed');
@@ -300,6 +312,105 @@ describe('GET /api/integrations/gitlab/connect', () => {
 
     expect(overLongOrganizationId.status).toBe(400);
     expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization GET connect when the live SSO policy denies the caller', async () => {
+    mockedAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    const response = await callGitLabConnect(
+      makeRequest('/api/integrations/gitlab/connect?organizationId=org-gitlab-123')
+    );
+
+    expectRedirectLocation(
+      response,
+      '/organizations/org-gitlab-123/integrations/gitlab?error=sso_required'
+    );
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      'org-gitlab-123',
+      expect.anything()
+    );
+    expect(mockedAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, 'org-gitlab-123');
+    expect(mockedEnsureMemberOrganizationAccess.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedAssertOrganizationSso.mock.invocationCallOrder[0]!
+    );
+    expect(mockedStoreGitLabOAuthCredentials).not.toHaveBeenCalled();
+    expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
+    expect(mockedBuildGitLabOAuthUrl).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization POST connect with HTTP 403 and writes no credentials or state', async () => {
+    mockedAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    const response = await callGitLabConnectPost(
+      makeJsonRequest('/api/integrations/gitlab/connect', {
+        organizationId: 'org-gitlab-123',
+        instanceUrl: 'https://gitlab.example.com',
+        clientId: 'client-id',
+        clientSecret: 'client-secret',
+      })
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'sso_required' });
+    expect(mockedAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, 'org-gitlab-123');
+    expect(mockedStoreGitLabOAuthCredentials).not.toHaveBeenCalled();
+    expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
+    expect(mockedBuildGitLabOAuthUrl).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('fails closed with HTTP 500 when the organization SSO policy lookup is unavailable', async () => {
+    mockedAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      })
+    );
+
+    const response = await callGitLabConnectPost(
+      makeJsonRequest('/api/integrations/gitlab/connect', {
+        organizationId: 'org-gitlab-123',
+        instanceUrl: 'https://gitlab.example.com',
+        clientId: 'client-id',
+        clientSecret: 'client-secret',
+      })
+    );
+
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({ error: 'oauth_init_failed' });
+    expect(mockedStoreGitLabOAuthCredentials).not.toHaveBeenCalled();
+    expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
+    expect(mockedCaptureException).toHaveBeenCalled();
+  });
+
+  test('does not misclassify another FORBIDDEN error as an SSO denial', async () => {
+    mockedEnsureMemberOrganizationAccess.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Billing role required' })
+    );
+
+    const response = await callGitLabConnect(
+      makeRequest('/api/integrations/gitlab/connect?organizationId=org-gitlab-123')
+    );
+
+    expectRedirectLocation(
+      response,
+      '/organizations/org-gitlab-123/integrations/gitlab?error=oauth_init_failed'
+    );
+    expect(mockedAssertOrganizationSso).not.toHaveBeenCalled();
+    expect(mockedCaptureException).toHaveBeenCalled();
+  });
+
+  test('does not consult organization SSO policy for a personal connect', async () => {
+    await callGitLabConnect(makeRequest('/api/integrations/gitlab/connect'));
+
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedAssertOrganizationSso).not.toHaveBeenCalled();
   });
 
   test('accepts field values that reach the configured bounds', async () => {

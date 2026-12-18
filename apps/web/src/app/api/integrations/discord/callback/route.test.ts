@@ -9,6 +9,7 @@ import { NextRequest } from 'next/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
 import {
   DiscordGuildAlreadyConnectedError,
@@ -19,7 +20,10 @@ import {
   upsertDiscordInstallation,
 } from '@/lib/integrations/discord-service';
 import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspace-installation-lock';
-import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
+import {
+  cancelProviderOAuthAttempt,
+  consumeProviderOAuthAttempt,
+} from '@/lib/integrations/provider-oauth-attempts';
 import { handleDiscordOAuthCallback } from '@/lib/integrations/oauth/platforms/discord-callback';
 import { createSignedToken } from '@/lib/signed-token';
 
@@ -61,6 +65,9 @@ jest.mock('@/lib/bot', () => ({
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  assertOrganizationSso: jest.fn(async () => undefined),
+}));
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
   captureMessage: jest.fn(),
@@ -73,7 +80,9 @@ const mockedUpsertDiscordInstallation = jest.mocked(upsertDiscordInstallation);
 const mockedReleasePreviousDiscordGuild = jest.mocked(releasePreviousDiscordGuild);
 const mockedProbeBotInGuild = jest.mocked(probeBotInGuild);
 const mockedDiscardDiscordGuildRows = jest.mocked(discardDiscordGuildRows);
+const mockedAssertOrganizationSso = jest.mocked(assertOrganizationSso);
 const mockedConsumeProviderOAuthAttempt = jest.mocked(consumeProviderOAuthAttempt);
+const mockedCancelProviderOAuthAttempt = jest.mocked(cancelProviderOAuthAttempt);
 const mockedWithWorkspaceInstallationLock = jest.mocked(withWorkspaceInstallationLock);
 const mockedCaptureMessage = jest.mocked(captureMessage);
 const mockedCaptureException = jest.mocked(captureException);
@@ -128,6 +137,7 @@ describe('handleDiscordOAuthCallback', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockedEnsureMemberOrganizationAccess.mockResolvedValue('billing_manager');
+    mockedAssertOrganizationSso.mockResolvedValue(undefined);
     mockedGetUserFromAuth.mockResolvedValue({
       user: { id: USER_ID },
       authFailedResponse: null,
@@ -653,6 +663,83 @@ describe('handleDiscordOAuthCallback', () => {
         .where(eq(admin_action_audit_logs.actor_id, admin.id));
       await db.delete(kilocode_users).where(eq(kilocode_users.id, admin.id));
     }
+  });
+
+  test('refuses an organization install when the live SSO policy denies the caller', async () => {
+    mockedAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+      provider: 'discord',
+      purpose: 'provider_install',
+    });
+
+    const response = await callDiscordCallback(makeRequest(state));
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/discord?error=sso_required`
+    );
+    expect(mockedAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, ORGANIZATION_ID);
+    expect(mockedEnsureMemberOrganizationAccess.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedAssertOrganizationSso.mock.invocationCallOrder[0]!
+    );
+    expect(mockedConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeDiscordCode).not.toHaveBeenCalled();
+    expect(mockedUpsertDiscordInstallation).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test.each(['provider error', 'missing code'])(
+    'checks organization SSO before cancelling a pending attempt on a %s callback',
+    async kind => {
+      mockedAssertOrganizationSso.mockRejectedValueOnce(
+        new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+      );
+      const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+        provider: 'discord',
+        purpose: 'provider_install',
+      });
+      const query =
+        kind === 'provider error'
+          ? `error=access_denied&state=${encodeURIComponent(state)}`
+          : `state=${encodeURIComponent(state)}`;
+
+      const response = await callDiscordCallback(makeCallbackRequest(query));
+
+      expectRedirectLocation(
+        response,
+        `/organizations/${ORGANIZATION_ID}/integrations/discord?error=sso_required`
+      );
+      expect(mockedCancelProviderOAuthAttempt).not.toHaveBeenCalled();
+      expect(mockedConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+      expect(mockedExchangeDiscordCode).not.toHaveBeenCalled();
+      expect(mockedCaptureException).not.toHaveBeenCalled();
+    }
+  );
+
+  test('fails closed when the organization SSO policy lookup is unavailable', async () => {
+    mockedAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      })
+    );
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+      provider: 'discord',
+      purpose: 'provider_install',
+    });
+
+    const response = await callDiscordCallback(makeRequest(state));
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/discord?error=installation_failed`
+    );
+    expect(mockedConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeDiscordCode).not.toHaveBeenCalled();
+    expect(mockedUpsertDiscordInstallation).not.toHaveBeenCalled();
+    expect(mockedCaptureException).toHaveBeenCalled();
   });
 
   test('completes an organization install by a Kilo admin holding the role as an ordinary member write', async () => {

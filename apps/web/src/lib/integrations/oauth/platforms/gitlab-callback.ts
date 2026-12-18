@@ -20,6 +20,8 @@ import {
 import { getGitLabOAuthCredentials } from '@/lib/integrations/platforms/gitlab/oauth-credentials';
 import {
   appendIntegrationOAuthRedirectQuery,
+  assertOAuthOrganizationSso,
+  buildCallbackActorOrganizationSsoContext,
   oauthCallbackRedirectPath,
   organizationAccessDenialErrorCode,
   resolveOAuthCallbackActor,
@@ -90,6 +92,7 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
       return NextResponse.redirect(new URL(oauthCallbackRedirectPath(request, '/'), APP_URL));
     }
     const user = actor.user;
+    const organizationSsoContext = buildCallbackActorOrganizationSsoContext(actor);
 
     if (!verifiedState) {
       captureMessage('GitLab callback invalid or tampered state signature', {
@@ -122,6 +125,7 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
       // asked for, and refuses before exchanging a code or writing a row when
       // the caller's role changed in between.
       await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      await assertOAuthOrganizationSso(organizationSsoContext, owner.id);
     } else if (user.id !== owner.id) {
       return NextResponse.redirect(
         new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)

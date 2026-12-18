@@ -41,7 +41,7 @@ beforeEach(() => {
   jest.mocked(readScopedUtsBrowserSession).mockReset();
   jest.mocked(readScopedUtsBrowserSession).mockResolvedValue(null);
   mockLoadUser.mockReset();
-  mockLoadUser.mockResolvedValue({ status: 'active', user: shellUser('user-1') });
+  mockLoadUser.mockResolvedValue({ status: 'active', user: shellUser('user-1'), browserSso: {} });
 });
 
 function handoffRequest(token?: string, origin = 'https://kilo.example'): NextRequest {

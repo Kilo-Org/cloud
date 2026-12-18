@@ -7,7 +7,10 @@ import type { Owner } from '@/lib/integrations/core/types';
 import { buildBitbucketOAuthUrl } from '@/lib/integrations/platforms/bitbucket/adapter';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
 import {
+  assertOAuthOrganizationSso,
   buildIntegrationOAuthConnectErrorPath,
+  buildInteractiveOrganizationSsoContext,
+  organizationAccessDenialErrorCode,
   redirectToSignInForOAuthConnect,
 } from '@/lib/integrations/oauth/common';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
@@ -25,16 +28,18 @@ export async function handleBitbucketOAuthConnect(request: NextRequest): Promise
   const organizationId = request.nextUrl.searchParams.get('organizationId');
 
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
+    const auth = await getUserFromAuth({ adminOnly: false });
+    if (auth.authFailedResponse) {
       return redirectToSignInForOAuthConnect(request, detailPath(organizationId));
     }
+    const { user } = auth;
 
     const owner: Owner = organizationId
       ? { type: 'org', id: organizationId }
       : { type: 'user', id: user.id };
     if (owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      await assertOAuthOrganizationSso(buildInteractiveOrganizationSsoContext(auth), owner.id);
     }
 
     const returnToParam = request.nextUrl.searchParams.get('returnTo');
@@ -49,16 +54,19 @@ export async function handleBitbucketOAuthConnect(request: NextRequest): Promise
     );
     return NextResponse.redirect(buildBitbucketOAuthUrl(state));
   } catch (error) {
-    captureException(error, {
-      tags: { endpoint: 'bitbucket/connect', source: 'bitbucket_oauth' },
-      extra: { hasOrganizationId: Boolean(organizationId) },
-    });
+    const denialCode = organizationAccessDenialErrorCode(error);
+    if (!denialCode) {
+      captureException(error, {
+        tags: { endpoint: 'bitbucket/connect', source: 'bitbucket_oauth' },
+        extra: { hasOrganizationId: Boolean(organizationId) },
+      });
+    }
     return NextResponse.redirect(
       new URL(
         buildIntegrationOAuthConnectErrorPath(
           PLATFORM.BITBUCKET,
           organizationId,
-          'oauth_init_failed'
+          denialCode ?? 'oauth_init_failed'
         ),
         APP_URL
       )

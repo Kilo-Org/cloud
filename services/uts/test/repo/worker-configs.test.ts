@@ -1243,4 +1243,20 @@ describe('the UTS configs themselves', () => {
       )
     ).toEqual([]);
   });
+
+  it('binds PLAY_INTEGRITY_GCP federated credential only on production uts and never in dev or test configs', () => {
+    const prod = configAt(MINT_CONFIG).config as { federated_credentials?: unknown[] };
+    const dev = configAt(MINT_DEV_CONFIG).config as { federated_credentials?: unknown[] };
+    const test = configAt(MINT_TEST_CONFIG).config as { federated_credentials?: unknown[] };
+    expect(prod.federated_credentials).toContainEqual({
+      binding: 'PLAY_INTEGRITY_GCP',
+      provider: 'gcp',
+      workload_identity_provider:
+        'projects/477580011579/locations/global/workloadIdentityPools/workers/providers/cloudflare',
+      service_account: 'kilo-uts-integrity@kilo-app-integrity.iam.gserviceaccount.com',
+      scopes: ['https://www.googleapis.com/auth/playintegrity'],
+    });
+    expect(dev.federated_credentials ?? []).toEqual([]);
+    expect(test.federated_credentials ?? []).toEqual([]);
+  });
 });

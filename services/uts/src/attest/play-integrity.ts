@@ -36,6 +36,15 @@ export const ServiceAccountKeySchema = z
   }));
 export type ServiceAccountKey = z.output<typeof ServiceAccountKeySchema>;
 
+/** Cloudflare Workers `federated_credentials` (`provider: "gcp"`) binding shape. */
+export type PlayIntegrityFederatedBinding = {
+  fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+};
+
+export type PlayIntegrityAuth =
+  | { kind: 'federated'; binding: PlayIntegrityFederatedBinding }
+  | { kind: 'service_account_key'; key: ServiceAccountKey };
+
 const PLAY_INTEGRITY_SCOPE = 'https://www.googleapis.com/auth/playintegrity';
 /** Each Google call is given up after this long. */
 const GOOGLE_CALL_TIMEOUT_MS = 4_000;
@@ -221,9 +230,9 @@ export function clearAccessTokens(): void {
   quotaUntil.clear();
 }
 
-/** The decode port for one service account and package. */
+/** The decode port for one Play Integrity credential (GCP WIF binding or service-account key) and package. */
 export function playIntegrityDecoder(deps: {
-  key: ServiceAccountKey;
+  auth: PlayIntegrityAuth;
   packageName: string;
   endpoints: PlayIntegrityEndpoints;
   fetcher: typeof fetch;
@@ -235,26 +244,35 @@ export function playIntegrityDecoder(deps: {
     if (waitUntil !== undefined && waitUntil > deps.now()) {
       return { status: 'unavailable', reason: 'quota' };
     }
-    let token: string;
-    try {
-      token = await accessToken(deps.key, deps.endpoints, deps.fetcher, deps.now);
-    } catch (error) {
-      console.error(
-        JSON.stringify({
-          event: 'uts.attestation.google_token_failed',
-          error: error instanceof Error ? error.name : 'unknown',
-        })
-      );
-      return { status: 'unavailable', reason: 'credential' };
+    let token: string | null = null;
+    if (deps.auth.kind === 'service_account_key') {
+      try {
+        token = await accessToken(deps.auth.key, deps.endpoints, deps.fetcher, deps.now);
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            event: 'uts.attestation.google_token_failed',
+            error: error instanceof Error ? error.name : 'unknown',
+          })
+        );
+        return { status: 'unavailable', reason: 'credential' };
+      }
     }
+    const headers: Record<string, string> =
+      token === null
+        ? { 'Content-Type': 'application/json' }
+        : { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+    const { auth } = deps;
+    const transport: typeof fetch =
+      auth.kind === 'federated' ? (input, init) => auth.binding.fetch(input, init) : deps.fetcher;
     let response: Response;
     try {
       response = await fetchWithTimeout(
-        deps.fetcher,
+        transport,
         url,
         {
           method: 'POST',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ integrityToken }),
           // A redirect must never re-POST the bearer-headed body to another origin. Workerd
           // rejects the error redirect mode before sending, so `manual` surfaces a redirect
@@ -264,12 +282,23 @@ export function playIntegrityDecoder(deps: {
         GOOGLE_CALL_TIMEOUT_MS
       );
     } catch (error) {
+      const federatedCode =
+        auth.kind === 'federated' && error instanceof Error
+          ? (/^(gcp_[a-z0-9_]+)/.exec(error.message)?.[1] ?? null)
+          : null;
       console.error(
         JSON.stringify({
           event: 'uts.attestation.play_decode_failed',
           error: error instanceof Error ? error.name : 'unknown',
+          ...(federatedCode !== null ? { code: federatedCode } : {}),
         })
       );
+      if (
+        federatedCode !== null &&
+        (federatedCode.endsWith('_denied') || federatedCode === 'gcp_identity_provider_invalid')
+      ) {
+        return { status: 'unavailable', reason: 'credential' };
+      }
       return { status: 'unavailable', reason: 'upstream' };
     }
     // Every non-200 answer is decided by its status alone: cancel the unread body before
@@ -291,7 +320,9 @@ export function playIntegrityDecoder(deps: {
         JSON.stringify({ event: 'uts.attestation.play_decode_status', status: response.status })
       );
       if (response.status === 401 || response.status === 403) {
-        dropAccessToken(deps.key, deps.endpoints, token);
+        if (deps.auth.kind === 'service_account_key' && token !== null) {
+          dropAccessToken(deps.auth.key, deps.endpoints, token);
+        }
         return { status: 'unavailable', reason: 'credential' };
       }
       if (response.status === 429) {

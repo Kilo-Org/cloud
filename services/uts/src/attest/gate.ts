@@ -23,7 +23,12 @@ import {
   attestationPolicy,
   readAttestationConfig,
 } from './config';
-import { type PlayDecode, checkPlayVerdict, playIntegrityDecoder } from './play-integrity';
+import {
+  type PlayDecode,
+  type PlayIntegrityFederatedBinding,
+  checkPlayVerdict,
+  playIntegrityDecoder,
+} from './play-integrity';
 import type { AttestationAccess, SettleInput } from './store';
 
 /**
@@ -80,17 +85,25 @@ type IsolatePolicy =
  * The policy and its decode port, per isolate, for the raw attestation values they came from: the
  * config (a JSON key file and a digest list) is parsed once, not per request.
  */
-let isolatePolicy: { key: string; policy: IsolatePolicy } | null = null;
+let isolatePolicy: {
+  key: string;
+  binding: PlayIntegrityFederatedBinding | null;
+  policy: IsolatePolicy;
+} | null = null;
 
 function policyOf(env: AttestEnv, secrets: UtsSecrets, environment: UtsEnvironment): IsolatePolicy {
+  const binding =
+    typeof env.PLAY_INTEGRITY_GCP?.fetch === 'function' ? env.PLAY_INTEGRITY_GCP : null;
   const key = JSON.stringify([
     environment,
     ...ATTEST_VAR_NAMES.map(name => env[name] ?? null),
-    secrets.status === 'read'
-      ? (secrets.values.ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY ?? null)
-      : { unavailable: true },
+    binding !== null
+      ? { federated: true }
+      : secrets.status === 'read'
+        ? (secrets.values.ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY ?? null)
+        : { unavailable: true },
   ]);
-  if (isolatePolicy?.key === key) return isolatePolicy.policy;
+  if (isolatePolicy?.key === key && isolatePolicy.binding === binding) return isolatePolicy.policy;
   const policy = attestationPolicy(readAttestationConfig(env, secrets, environment), environment);
   let resolved: IsolatePolicy;
   if (policy.kind === 'verified') {
@@ -99,7 +112,7 @@ function policyOf(env: AttestEnv, secrets: UtsSecrets, environment: UtsEnvironme
       kind: 'verified',
       settings: policy.settings,
       decode: playIntegrityDecoder({
-        key: play.key,
+        auth: play.auth,
         packageName: play.expectation.packageName,
         endpoints: play.endpoints,
         fetcher: (url, init) => fetch(url, init),
@@ -109,7 +122,7 @@ function policyOf(env: AttestEnv, secrets: UtsSecrets, environment: UtsEnvironme
   } else {
     resolved = policy;
   }
-  isolatePolicy = { key, policy: resolved };
+  isolatePolicy = { key, binding, policy: resolved };
   return resolved;
 }
 

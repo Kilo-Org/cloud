@@ -462,8 +462,11 @@ where the environment's attestation config is complete (`src/attest/config.ts`);
 refuses it at `/authorize` with `unauthorized_client` and logs `uts.attestation.misconfigured`
 with the names (never the values) of what is missing. The vars are the switch: development with
 none of them set serves it without attestation, for the local tests, whatever the bundle holds.
-With a var set and no usable STS bundle (Deploys, "Runtime secrets") the client is still sent to
-sign in and its code exchange answers 503 with `Retry-After` until the key can be read.
+Production authenticates to Google Play Integrity through the `PLAY_INTEGRITY_GCP` Cloudflare
+`federated_credentials` (`provider: "gcp"`) binding without needing an STS secret. When that
+binding is absent (local stand-ins or non-federated environments) and a var is set with no usable
+STS bundle (Deploys, "Runtime secrets"), the client is still sent to sign in and its code exchange
+answers 503 with `Retry-After` until the key can be read.
 
 | Name | Kind | Value |
 |---|---|---|
@@ -471,8 +474,9 @@ sign in and its code exchange answers 503 with `Retry-After` until the key can b
 | `ATTEST_APPLE_BUNDLE_ID` | var | the iOS bundle id; with the team id it is the App ID whose SHA-256 is the RP ID hash |
 | `ATTEST_PLAY_INTEGRITY_PACKAGE_NAME` | var | the Android package name |
 | `ATTEST_PLAY_INTEGRITY_CERT_DIGESTS` | var | comma-separated SHA-256 digests of the accepted app signing certificates (Play Console hex, with or without colons, or base64url) |
-| `ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY` | runtime secret | the JSON key of a Google service account allowed to call `decodeIntegrityToken` in the Cloud project linked to the app |
-| `ATTEST_DEV_ENDPOINTS` | development only | a stand-in App Attest root and Play Integrity origin on loopback; set anywhere else it refuses the client |
+| `PLAY_INTEGRITY_GCP` | federated credential binding (production) | Cloudflare GCP Workload Identity Federation binding impersonating `kilo-uts-integrity@kilo-app-integrity.iam.gserviceaccount.com` with scope `https://www.googleapis.com/auth/playintegrity` |
+| `ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY` | runtime secret (non-federated fallback / dev stand-in) | the JSON key of a Google service account allowed to call `decodeIntegrityToken` in the Cloud project linked to the app; unused when `PLAY_INTEGRITY_GCP` is bound |
+| `ATTEST_DEV_ENDPOINTS` | development only | a stand-in App Attest root and Play Integrity origin on loopback; refused outside development or whenever `PLAY_INTEGRITY_GCP` is bound |
 
 The Apple App Attestation Root CA is pinned in code (`APPLE_APP_ATTEST_ROOT`, checked by its
 SHA-256). Google's token endpoint and API URLs are fixed; the key file's `token_uri` is ignored.

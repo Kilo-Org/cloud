@@ -928,6 +928,11 @@ const evaluateResolvedPreflight = async (
     requiredOrigins.add(origin);
   }
 
+  // Firefox's isolated screenshots always capture the full viewport, so a child-frame target still exposes the tab's top document.
+  if (input.toolName === 'browser_take_screenshot' && input.session.isolatedProbe !== undefined) {
+    requiredOrigins.add(mainOrigin);
+  }
+
   const missing = [...requiredOrigins].filter(
     required => !isOriginGranted(input.authorized, grantClass, required)
   );

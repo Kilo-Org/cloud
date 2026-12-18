@@ -72,7 +72,14 @@ const boxSchema = z.object({
 });
 const boxesPayloadSchema = z.object({
   fields: z.array(boxSchema),
-  owners: z.array(z.object({ box: boxSchema, frameId: z.number().nullable() })),
+  owners: z.array(
+    z.object({
+      box: boxSchema,
+      contentBox: boxSchema,
+      frameId: z.number().nullable(),
+      transformed: z.boolean(),
+    })
+  ),
 });
 const capturedScreenshotSchema = z.object({ dataUrl: z.string() }).loose();
 
@@ -230,25 +237,77 @@ const translate = (box: ScreenshotBox, offset: { left: number; top: number }): S
   width: box.width,
 });
 
+const MASK_GEOMETRY_ERROR =
+  'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.';
+
+interface MaskRect {
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+}
+
+const rectOfBox = (box: ScreenshotBox): MaskRect => ({
+  bottom: box.top + box.height,
+  left: box.left,
+  right: box.left + box.width,
+  top: box.top,
+});
+
+const intersectRect = (outer: MaskRect | undefined, inner: MaskRect): MaskRect =>
+  outer === undefined
+    ? inner
+    : {
+        bottom: Math.min(outer.bottom, inner.bottom),
+        left: Math.max(outer.left, inner.left),
+        right: Math.min(outer.right, inner.right),
+        top: Math.max(outer.top, inner.top),
+      };
+
+const clipBox = (box: ScreenshotBox, clip: MaskRect | undefined): ScreenshotBox | undefined => {
+  if (clip === undefined) {
+    return box;
+  }
+
+  const left = Math.max(box.left, clip.left);
+  const top = Math.max(box.top, clip.top);
+  const right = Math.min(box.left + box.width, clip.right);
+  const bottom = Math.min(box.top + box.height, clip.bottom);
+  const width = right - left;
+  const height = bottom - top;
+
+  return width > 0 && height > 0 ? { height, left, top, width } : undefined;
+};
+
+interface FrameMask {
+  readonly boxes: readonly ScreenshotBox[];
+  readonly hasHidden: boolean;
+}
+
 /**
  * The viewport regions an agent's screenshot must black out: every frame
  * element whose document is not readable (or was never seen), and every
- * sensitive field in a readable frame. A readable frame that answered no
- * geometry fails the whole capture closed.
+ * sensitive field in a readable frame. Child-frame geometry is translated by
+ * the enclosing content boxes and clipped to them; a transformed readable
+ * owner whose subtree hides anything is masked whole. The main frame must be
+ * present and readable, and a readable frame that answered no geometry fails
+ * the whole capture closed.
  */
 export const readIsolatedScreenshotMask = async (
   probe: IsolatedAgentProbe,
   frames: readonly IsolatedAgentFrame[],
   readableOrigins: readonly string[]
 ): Promise<{ readonly boxes: readonly ScreenshotBox[] } | { readonly error: string }> => {
+  const mainFrame = frames.find(frame => frame.parentId === undefined);
+  const isReadableOrigin = (origin: string): boolean =>
+    readableOrigins.some(pattern => originPatternMatches(pattern, origin));
+
+  if (mainFrame === undefined || !isReadableOrigin(mainFrame.origin)) {
+    return { error: MASK_GEOMETRY_ERROR };
+  }
+
   const readable = new Set(
-    frames
-      .filter(
-        frame =>
-          frame.parentId === undefined ||
-          readableOrigins.some(pattern => originPatternMatches(pattern, frame.origin))
-      )
-      .map(frame => frame.id)
+    frames.filter(frame => isReadableOrigin(frame.origin)).map(frame => frame.id)
   );
   const frameIds = new Set<number>([MAIN_FRAME_ID]);
 
@@ -269,38 +328,72 @@ export const readIsolatedScreenshotMask = async (
       reports.set(String(frameId), payload);
     }
   }
-  const boxes: ScreenshotBox[] = [];
-  const pending = [{ id: String(MAIN_FRAME_ID), offset: { left: 0, top: 0 } }];
 
-  for (let next = pending.shift(); next !== undefined; next = pending.shift()) {
-    const report = reports.get(next.id);
+  const walk = (
+    id: string,
+    offset: { readonly left: number; readonly top: number },
+    clip?: MaskRect
+  ): FrameMask | { readonly error: string } => {
+    const report = reports.get(id);
 
     if (report === undefined) {
-      return {
-        error:
-          'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.',
-      };
+      return { error: MASK_GEOMETRY_ERROR };
     }
 
-    const { offset } = next;
+    const fieldBoxes: ScreenshotBox[] = [];
+    const directBoxes: ScreenshotBox[] = [];
+    const childBoxes: ScreenshotBox[] = [];
+    let hasHidden = report.fields.length > 0;
+    const pushClipped = (box: ScreenshotBox, target: ScreenshotBox[]): void => {
+      const clipped = clipBox(box, clip);
 
-    boxes.push(...report.fields.map(box => translate(box, offset)));
+      if (clipped !== undefined) {
+        target.push(clipped);
+      }
+    };
+
+    for (const field of report.fields) {
+      pushClipped(translate(field, offset), fieldBoxes);
+    }
 
     for (const owner of report.owners) {
       const childId = owner.frameId === null ? undefined : String(owner.frameId);
+      const ownerBox = translate(owner.box, offset);
 
-      if (childId !== undefined && readable.has(childId)) {
-        pending.push({
-          id: childId,
-          offset: { left: offset.left + owner.box.left, top: offset.top + owner.box.top },
-        });
+      if (childId === undefined || !readable.has(childId)) {
+        hasHidden = true;
+        pushClipped(ownerBox, directBoxes);
       } else {
-        boxes.push(translate(owner.box, offset));
+        const contentBox = translate(owner.contentBox, offset);
+        const child = walk(
+          childId,
+          {
+            left: offset.left + owner.contentBox.left,
+            top: offset.top + owner.contentBox.top,
+          },
+          intersectRect(clip, rectOfBox(contentBox))
+        );
+
+        if ('error' in child) {
+          return child;
+        }
+
+        hasHidden ||= child.hasHidden;
+
+        if (!owner.transformed) {
+          childBoxes.push(...child.boxes);
+        } else if (child.hasHidden) {
+          pushClipped(ownerBox, directBoxes);
+        }
       }
     }
-  }
 
-  return { boxes };
+    return { boxes: [...fieldBoxes, ...directBoxes, ...childBoxes], hasHidden };
+  };
+
+  const masked = walk(String(MAIN_FRAME_ID), { left: 0, top: 0 });
+
+  return 'error' in masked ? masked : { boxes: masked.boxes };
 };
 
 /**

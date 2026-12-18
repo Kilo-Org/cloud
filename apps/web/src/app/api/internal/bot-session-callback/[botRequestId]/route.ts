@@ -19,14 +19,10 @@ import { captureException } from '@sentry/nextjs';
 import { getBot } from '@/lib/bot';
 import { MAX_ITERATIONS } from '@/lib/bot/constants';
 import {
-  claimBotRequestCloudAgentSessionGroupContinuation,
   getBotRequestCloudAgentSession,
-  getBotRequestCloudAgentSessionGroupReadiness,
+  tryClaimBotRequestCloudAgentSessionGroupContinuation,
 } from '@/lib/bot/cloud-agent-session-groups';
-import {
-  markBotRequestCloudAgentSessionTerminalStrict,
-  recordBotRequestCloudAgentSessionResultStrict,
-} from '@/lib/bot/request-logging';
+import { markBotRequestCloudAgentSessionTerminalStrict } from '@/lib/bot/request-logging';
 import { parseBotCallbackStep } from '@/lib/bot/step-budget';
 import { escapeClosingTag, truncate } from '@/lib/bot/platforms/shared';
 import { runBotAgent, type BotAgentMessageLike } from '@/lib/bot/agent-runner';
@@ -176,17 +172,6 @@ async function postBotThreadMessage(params: {
   });
 }
 
-async function startBotThreadTyping(params: {
-  thread: Thread;
-  platformIntegration: PlatformIntegration;
-}): Promise<void> {
-  const platform = await getBotPlatform(params.thread.adapter);
-  await platform.withAuthContext({
-    platformIntegration: params.platformIntegration,
-    fn: async () => await params.thread.startTyping('Processing Cloud Agent result...'),
-  });
-}
-
 class BotCallbackAccessRevokedError extends Error {
   constructor() {
     super('Bot callback requester no longer has access');
@@ -268,38 +253,11 @@ function formatFailureMessage(payload: ExecutionCallbackPayload): string {
   return `Cloud Agent session failed: ${payload.errorMessage ?? 'unknown error'}`;
 }
 
-type TrackedGroupReadiness =
-  | { status: 'untracked' }
-  | { status: 'waiting'; sessions: BotRequestCloudAgentSession[] }
-  | { status: 'already-claimed'; sessions: BotRequestCloudAgentSession[] }
-  | { status: 'claimed'; sessions: BotRequestCloudAgentSession[] };
-
 type CloudAgentResultForPrompt = {
   session: BotRequestCloudAgentSession;
   finalMessage: string;
   missingSummary: boolean;
 };
-
-async function getTrackedGroupReadiness(params: {
-  botRequestId: string;
-  cloudAgentSessionId: string;
-}): Promise<TrackedGroupReadiness> {
-  const readiness = await getBotRequestCloudAgentSessionGroupReadiness(params);
-  if (readiness.status === 'untracked') {
-    return { status: 'untracked' };
-  }
-
-  if (readiness.status === 'waiting-for-terminal' || readiness.status === 'waiting-for-result') {
-    return { status: 'waiting', sessions: readiness.sessions };
-  }
-
-  const claimed = await claimBotRequestCloudAgentSessionGroupContinuation(params);
-  if (!claimed) {
-    return { status: 'already-claimed', sessions: readiness.sessions };
-  }
-
-  return { status: 'claimed', sessions: readiness.sessions };
-}
 
 function getSessionTargetLabel(session: BotRequestCloudAgentSession): string {
   return session.github_repo ?? session.gitlab_project ?? 'unknown repository';
@@ -379,31 +337,6 @@ function formatMissingSummaryEvidence(payload: ExecutionCallbackPayload): string
     : `${notice}\nNo partial activity evidence was provided.`;
 }
 
-async function persistTrackedCompletedSessionResult(params: {
-  botRequestId: string;
-  cloudAgentSessionId: string;
-  finalMessage: string;
-  resultError?: string;
-}): Promise<void> {
-  const updated = await recordBotRequestCloudAgentSessionResultStrict({
-    botRequestId: params.botRequestId,
-    cloudAgentSessionId: params.cloudAgentSessionId,
-    finalMessage: params.finalMessage,
-    resultError: params.resultError,
-  });
-  if (!updated) {
-    throw new Error(
-      `Failed to record final response for Cloud Agent session ${params.cloudAgentSessionId}.`
-    );
-  }
-
-  logCallback('Persisted final message for tracked Cloud Agent session', {
-    botRequestId: params.botRequestId,
-    cloudAgentSessionId: params.cloudAgentSessionId,
-    missingSummary: params.resultError === MISSING_FINAL_SUMMARY,
-  });
-}
-
 function getStoredCompletedSessionResults(
   sessions: BotRequestCloudAgentSession[]
 ): CloudAgentResultForPrompt[] {
@@ -434,7 +367,8 @@ async function handleCompletedCallback(
   platformIntegration: PlatformIntegration,
   thread: Thread,
   completedStepCount: number,
-  trackedCallbackSession: BotRequestCloudAgentSession | undefined
+  trackedCallbackSession: BotRequestCloudAgentSession | undefined,
+  trackedGroupSessions: BotRequestCloudAgentSession[] | undefined
 ): Promise<boolean> {
   logCallback('Handling completed callback', {
     botRequestId,
@@ -451,73 +385,11 @@ async function handleCompletedCallback(
 
   if (trackedCallbackSession) {
     expectedCloudAgentSessionId = undefined;
-    if (!trackedCallbackSession.final_message && !trackedCallbackSession.final_message_error) {
-      try {
-        const finalMessage = getFinalMessageFromCallbackPayload(payload);
-        await persistTrackedCompletedSessionResult({
-          botRequestId,
-          cloudAgentSessionId: payload.cloudAgentSessionId,
-          finalMessage: finalMessage ?? formatMissingSummaryEvidence(payload),
-          resultError: finalMessage ? undefined : MISSING_FINAL_SUMMARY,
-        });
-      } catch {
-        captureException(new Error('Failed to persist Cloud Agent callback result.'), {
-          tags: {
-            source: 'bot-session-callback-api',
-            op: 'persist-tracked-session-result',
-          },
-          extra: {
-            botRequestId,
-            cloudAgentSessionId: payload.cloudAgentSessionId,
-          },
-        });
-        return await failBotRequestForCallbackProcessingError({
-          botRequestId,
-          platformIntegration,
-          thread,
-          startedAt,
-          errorMessage: 'Cloud Agent callback processing failed while saving session state.',
-          logMessage: 'Failed to persist tracked Cloud Agent session result',
-        });
-      }
-    }
+    const sessions = trackedGroupSessions ?? [];
 
-    const readiness = await getTrackedGroupReadiness({
-      botRequestId,
-      cloudAgentSessionId: payload.cloudAgentSessionId,
-    });
-
-    if (readiness.status === 'waiting') {
-      logCallback('Waiting for sibling Cloud Agent callbacks before continuing bot request', {
-        botRequestId,
-        callbackCloudAgentSessionId: payload.cloudAgentSessionId,
-        sessionStatuses: readiness.sessions.map(session => ({
-          cloudAgentSessionId: session.cloud_agent_session_id,
-          status: session.status,
-        })),
-      });
-      return false;
-    }
-
-    if (readiness.status === 'already-claimed') {
-      logCallback('Skipping callback because Cloud Agent session group was already claimed', {
-        botRequestId,
-        callbackCloudAgentSessionId: payload.cloudAgentSessionId,
-      });
-      return false;
-    }
-
-    if (readiness.status === 'untracked') {
-      throw new Error(
-        `Cloud Agent callback session ${payload.cloudAgentSessionId} is no longer tracked for bot request ${botRequestId}`
-      );
-    }
-
-    await startBotThreadTyping({ thread, platformIntegration });
-
-    const failedSessions = readiness.sessions.filter(session => session.status !== 'completed');
+    const failedSessions = sessions.filter(session => session.status !== 'completed');
     if (failedSessions.length > 0) {
-      const errorMessage = formatTerminalGroupFailureMessage(readiness.sessions);
+      const errorMessage = formatTerminalGroupFailureMessage(sessions);
       const updated = await failBotRequest({
         botRequestId,
         errorMessage,
@@ -542,7 +414,7 @@ async function handleCompletedCallback(
 
     let results: CloudAgentResultForPrompt[];
     try {
-      results = getStoredCompletedSessionResults(readiness.sessions);
+      results = getStoredCompletedSessionResults(sessions);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       const updated = await failBotRequest({
@@ -726,7 +598,8 @@ async function handleFailedCallback(
   requestRow: NonNullable<Awaited<ReturnType<typeof getBotRequest>>>,
   platformIntegration: PlatformIntegration,
   thread: Thread,
-  trackedCallbackSession: BotRequestCloudAgentSession | undefined
+  trackedCallbackSession: BotRequestCloudAgentSession | undefined,
+  trackedGroupSessions: BotRequestCloudAgentSession[] | undefined
 ): Promise<boolean> {
   let errorMessage = formatFailureMessage(payload);
   let expectedCloudAgentSessionId: string | undefined = payload.cloudAgentSessionId;
@@ -739,41 +612,7 @@ async function handleFailedCallback(
 
   if (trackedCallbackSession) {
     expectedCloudAgentSessionId = undefined;
-    const readiness = await getTrackedGroupReadiness({
-      botRequestId,
-      cloudAgentSessionId: payload.cloudAgentSessionId,
-    });
-
-    if (readiness.status === 'waiting') {
-      logCallback('Waiting for sibling Cloud Agent callbacks before failing bot request', {
-        botRequestId,
-        callbackCloudAgentSessionId: payload.cloudAgentSessionId,
-        sessionStatuses: readiness.sessions.map(session => ({
-          cloudAgentSessionId: session.cloud_agent_session_id,
-          status: session.status,
-        })),
-      });
-      return false;
-    }
-
-    if (readiness.status === 'already-claimed') {
-      logCallback(
-        'Skipping failed callback because Cloud Agent session group was already claimed',
-        {
-          botRequestId,
-          callbackCloudAgentSessionId: payload.cloudAgentSessionId,
-        }
-      );
-      return false;
-    }
-
-    if (readiness.status === 'untracked') {
-      throw new Error(
-        `Cloud Agent callback session ${payload.cloudAgentSessionId} is no longer tracked for bot request ${botRequestId}`
-      );
-    }
-
-    errorMessage = formatTerminalGroupFailureMessage(readiness.sessions);
+    errorMessage = formatTerminalGroupFailureMessage(trackedGroupSessions ?? []);
   }
 
   const updated = await failBotRequest({
@@ -856,7 +695,13 @@ export async function POST(
       callbackStepCount,
     });
 
-    const requestRow = await getBotRequest(botRequestId);
+    const [requestRow, trackedCallbackSession] = await Promise.all([
+      getBotRequest(botRequestId),
+      getBotRequestCloudAgentSession({
+        botRequestId,
+        cloudAgentSessionId: callbackSessionId,
+      }),
+    ]);
     if (!requestRow) {
       logCallback('Bot request not found for callback', { botRequestId });
       return NextResponse.json({ error: 'Bot request not found' }, { status: 404 });
@@ -892,10 +737,6 @@ export async function POST(
       completedStepCount,
     });
 
-    const trackedCallbackSession = await getBotRequestCloudAgentSession({
-      botRequestId,
-      cloudAgentSessionId: callbackSessionId,
-    });
     const isLegacyCallback = requestRow.cloud_agent_session_id === callbackSessionId;
     if (
       admission.credential === 'sts' &&
@@ -940,7 +781,21 @@ export async function POST(
         completedStepCount,
       });
       try {
+        let trackedGroupSessions: BotRequestCloudAgentSession[] | undefined;
         if (trackedCallbackSession) {
+          const shouldPersistCompletedResult =
+            payload.status === 'completed' &&
+            !trackedCallbackSession.final_message &&
+            !trackedCallbackSession.final_message_error;
+          const finalMessage = shouldPersistCompletedResult
+            ? getFinalMessageFromCallbackPayload(payload)
+            : null;
+          const resultFields = shouldPersistCompletedResult
+            ? {
+                finalMessage: finalMessage ?? formatMissingSummaryEvidence(payload),
+                resultError: finalMessage ? undefined : MISSING_FINAL_SUMMARY,
+              }
+            : undefined;
           try {
             const updated = await markBotRequestCloudAgentSessionTerminalStrict({
               botRequestId,
@@ -952,6 +807,7 @@ export async function POST(
                 childSessionStatus === 'failed' && payload.status !== 'failed'
                   ? `Unknown callback status: ${payload.status}`
                   : payload.errorMessage,
+              ...resultFields,
             });
             if (!updated) {
               throw new Error(
@@ -959,6 +815,55 @@ export async function POST(
               );
             }
           } catch (error) {
+            if (resultFields) {
+              captureException(new Error('Failed to persist Cloud Agent callback result.'), {
+                tags: {
+                  source: 'bot-session-callback-api',
+                  op: 'persist-tracked-session-result',
+                },
+                extra: {
+                  botRequestId,
+                  cloudAgentSessionId: callbackSessionId,
+                },
+              });
+              let platformIntegration: PlatformIntegration | undefined;
+              let thread: Thread | undefined;
+              if (requestRow.platform_integration_id) {
+                try {
+                  platformIntegration = await getPlatformIntegrationById(
+                    requestRow.platform_integration_id
+                  );
+                  const bot = await getBot(platformIntegration.platform);
+                  await bot.initialize();
+                  thread = bot.thread(requestRow.platform_thread_id);
+                } catch {
+                  // Failure notification is best-effort; still mark the request failed below.
+                }
+              }
+              if (platformIntegration && thread) {
+                await failBotRequestForCallbackProcessingError({
+                  botRequestId,
+                  platformIntegration,
+                  thread,
+                  startedAt,
+                  errorMessage:
+                    'Cloud Agent callback processing failed while saving session state.',
+                  logMessage: 'Failed to persist tracked Cloud Agent session result',
+                });
+              } else {
+                const updated = await failBotRequest({
+                  botRequestId,
+                  errorMessage:
+                    'Cloud Agent callback processing failed while saving session state.',
+                  responseTimeMs: Date.now() - startedAt,
+                });
+                logCallback('Failed to persist tracked Cloud Agent session result', {
+                  botRequestId,
+                  updated: Boolean(updated),
+                });
+              }
+              return;
+            }
             captureException(error, {
               tags: { source: 'bot-session-callback-api', op: 'mark-tracked-session-terminal' },
               extra: {
@@ -983,6 +888,48 @@ export async function POST(
             responseTimeMs: Date.now() - startedAt,
           });
           return;
+        }
+
+        if (trackedCallbackSession) {
+          const continuation = await tryClaimBotRequestCloudAgentSessionGroupContinuation({
+            botRequestId,
+            cloudAgentSessionId: callbackSessionId,
+            spawnGroupId: trackedCallbackSession.spawn_group_id,
+          });
+          if (continuation.status === 'waiting') {
+            logCallback(
+              payload.status === 'completed'
+                ? 'Waiting for sibling Cloud Agent callbacks before continuing bot request'
+                : 'Waiting for sibling Cloud Agent callbacks before failing bot request',
+              {
+                botRequestId,
+                callbackCloudAgentSessionId: callbackSessionId,
+                sessionStatuses: continuation.sessions.map(session => ({
+                  cloudAgentSessionId: session.cloud_agent_session_id,
+                  status: session.status,
+                })),
+              }
+            );
+            return;
+          }
+          if (continuation.status === 'already-claimed') {
+            logCallback(
+              payload.status === 'completed'
+                ? 'Skipping callback because Cloud Agent session group was already claimed'
+                : 'Skipping failed callback because Cloud Agent session group was already claimed',
+              {
+                botRequestId,
+                callbackCloudAgentSessionId: callbackSessionId,
+              }
+            );
+            return;
+          }
+          if (continuation.status === 'untracked') {
+            throw new Error(
+              `Cloud Agent callback session ${callbackSessionId} is no longer tracked for bot request ${botRequestId}`
+            );
+          }
+          trackedGroupSessions = continuation.sessions;
         }
 
         let platformIntegration: PlatformIntegration;
@@ -1034,7 +981,8 @@ export async function POST(
               platformIntegration,
               thread,
               completedStepCount,
-              trackedCallbackSession
+              trackedCallbackSession,
+              trackedGroupSessions
             );
             return;
           }
@@ -1047,7 +995,8 @@ export async function POST(
               requestRow,
               platformIntegration,
               thread,
-              trackedCallbackSession
+              trackedCallbackSession,
+              trackedGroupSessions
             );
             return;
           }
@@ -1063,7 +1012,8 @@ export async function POST(
             requestRow,
             platformIntegration,
             thread,
-            trackedCallbackSession
+            trackedCallbackSession,
+            trackedGroupSessions
           );
           logCallback('Stored failure for unknown callback status', {
             botRequestId,

@@ -1,6 +1,7 @@
 import { KILO_API_AUDIENCE, KILO_API_PROFILE_READ_SCOPE } from '@kilocode/uts-contracts';
 import { beforeEach, expect, it, vi } from 'vitest';
 
+import { MobileUtsError } from './uts-error';
 import { requestUtsTokens } from './uts-protocol';
 
 const mocks = vi.hoisted(() => ({
@@ -78,6 +79,30 @@ it('stops after one retry when the issuer refuses the fresh nonce too', async ()
 
   expect(mocks.fetch).toHaveBeenCalledTimes(2);
   expect(provedNonces()).toStrictEqual([undefined, 'nonce-1']);
+});
+
+it.each([
+  ['an empty body', ''],
+  ['a non-JSON HTML gateway page', '<html><body>502 Bad Gateway</body></html>'],
+])('rejects a non-OK response with %s as a server_error', async (_label, body) => {
+  mocks.fetch.mockResolvedValueOnce(new Response(body, { status: 502 }));
+
+  const error = await requestUtsTokens(JS_KEY, refreshForm()).catch((caught: unknown) => caught);
+
+  expect(error).toBeInstanceOf(MobileUtsError);
+  expect(error).toMatchObject({ code: 'server_error' });
+});
+
+it.each([
+  ['an empty body', ''],
+  ['a non-JSON body', '<html><body>Unexpected page</body></html>'],
+])('rejects an OK response with %s as an invalid_response', async (_label, body) => {
+  mocks.fetch.mockResolvedValueOnce(new Response(body, { status: 200 }));
+
+  const error = await requestUtsTokens(JS_KEY, refreshForm()).catch((caught: unknown) => caught);
+
+  expect(error).toBeInstanceOf(MobileUtsError);
+  expect(error).toMatchObject({ code: 'invalid_response' });
 });
 
 it('answers a use_dpop_nonce refusal once with a fresh native widget key proof naming its nonce', async () => {

@@ -9,7 +9,7 @@ import {
   type GitLabWebhook,
   updateProjectWebhook,
 } from './adapter';
-import { syncWebhooksForRepositories } from './webhook-sync';
+import { GITLAB_WEBHOOK_SYNC_CONCURRENCY, syncWebhooksForRepositories } from './webhook-sync';
 
 jest.mock('./adapter', () => ({
   ...jest.requireActual('./adapter'),
@@ -195,6 +195,99 @@ describe('syncWebhooksForRepositories', () => {
       },
     ]);
     expect(updatedWebhooks).toEqual({});
+  });
+
+  it('bounds concurrent webhook creates and preserves deterministic ordering', async () => {
+    const concurrency = GITLAB_WEBHOOK_SYNC_CONCURRENCY;
+    expect(concurrency).toBeGreaterThan(1);
+    const count = concurrency * 2;
+    const ids = Array.from({ length: count }, (_, index) => index + 1);
+    let inFlight = 0;
+    let peak = 0;
+    const pending: Array<() => void> = [];
+    mockCreateProjectWebhook.mockImplementation((_accessToken, projectId) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      return new Promise<GitLabWebhook>(resolve => {
+        pending.push(() => {
+          inFlight -= 1;
+          resolve(makeWebhook(1000 + projectId, projectId));
+        });
+      });
+    });
+
+    const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+    const syncPromise = syncWebhooksForRepositories('token', webhook, ids, [], {});
+    await flush();
+    expect(pending).toHaveLength(concurrency);
+    expect(peak).toBe(concurrency);
+
+    let released = 0;
+    while (released < count) {
+      await flush();
+      const batch = pending.splice(0).reverse();
+      for (const resolve of batch) resolve();
+      released += batch.length;
+    }
+
+    const { result } = await syncPromise;
+    expect(peak).toBe(concurrency);
+    expect(result.created).toEqual(ids.map(projectId => ({ projectId, hookId: 1000 + projectId })));
+    expect(result.errors).toEqual([]);
+  });
+
+  it('bounds concurrent webhook deletes and preserves deterministic ordering', async () => {
+    const concurrency = GITLAB_WEBHOOK_SYNC_CONCURRENCY;
+    const count = concurrency * 2;
+    const ids = Array.from({ length: count }, (_, index) => index + 1);
+    const configured = Object.fromEntries(
+      ids.map(projectId => [
+        String(projectId),
+        { hook_id: 500 + projectId, created_at: '2026-01-01T00:00:00.000Z' },
+      ])
+    );
+    let inFlight = 0;
+    let peak = 0;
+    const pending: Array<() => void> = [];
+    mockDeleteProjectWebhook.mockImplementation((_accessToken, _projectId) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      return new Promise<void>(resolve => {
+        pending.push(() => {
+          inFlight -= 1;
+          resolve();
+        });
+      });
+    });
+
+    const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+    const syncPromise = syncWebhooksForRepositories('token', webhook, [], ids, configured);
+    await flush();
+    expect(pending).toHaveLength(concurrency);
+    expect(peak).toBe(concurrency);
+
+    let released = 0;
+    while (released < count) {
+      await flush();
+      const batch = pending.splice(0).reverse();
+      for (const resolve of batch) resolve();
+      released += batch.length;
+    }
+
+    const { result, updatedWebhooks } = await syncPromise;
+    expect(peak).toBe(concurrency);
+    expect(result.deleted).toEqual(ids.map(projectId => ({ projectId, hookId: 500 + projectId })));
+    expect(result.errors).toEqual([]);
+    expect(updatedWebhooks).toEqual({});
+  });
+
+  it('deduplicates duplicate selected repository ids before creating webhooks', async () => {
+    mockCreateProjectWebhook.mockResolvedValueOnce(makeWebhook(9001, 123));
+
+    const { result } = await syncWebhooksForRepositories('token', webhook, [123, 123], [], {});
+
+    expect(mockCreateProjectWebhook).toHaveBeenCalledTimes(1);
+    expect(result.created).toEqual([{ projectId: 123, hookId: 9001 }]);
   });
 
   it('keeps Maintainer-role guidance when GitLab refuses the role', async () => {

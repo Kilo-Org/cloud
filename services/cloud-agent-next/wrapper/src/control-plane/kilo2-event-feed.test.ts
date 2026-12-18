@@ -1205,6 +1205,280 @@ it('restricts step starts to their message and emits each pending permission onc
   }
 });
 
+it('reuses cached session metadata and invalidates it on lifecycle events', async () => {
+  const directory = '/workspace';
+  const events: KiloFeedEvent[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let sessionReads = 0;
+  const frame = (type: string, data: Record<string, unknown> = {}) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_${type}`, type, data, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(frame('server.connected'));
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (url.pathname.endsWith('/message'))
+        return Response.json({ data: [], cursor: { next: null } });
+      sessionReads += 1;
+      return Response.json({
+        data: {
+          id: url.pathname.split('/').at(-1),
+          title: `title-${sessionReads}`,
+          location: { directory },
+          time: { created: 0, updated: sessionReads },
+        },
+      });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    onEvent: event => events.push(event),
+    onFailure() {},
+  });
+  async function waitFor(predicate: () => boolean) {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error('Native event did not arrive');
+  }
+  const sourceCount = () => events.filter(event => event.type === 'conversation.source').length;
+  try {
+    await feed.open();
+    const sessionID = 'ses_cached';
+    controller?.enqueue(frame('session.step.started', { sessionID, assistantMessageID: 'msg_a' }));
+    await waitFor(() => sourceCount() === 1);
+    expect(sessionReads).toBe(1);
+
+    controller?.enqueue(frame('session.step.ended', { sessionID }));
+    await waitFor(() => sourceCount() === 2);
+    controller?.enqueue(frame('session.execution.updated', { sessionID }));
+    await waitFor(() => sourceCount() === 3);
+    expect(sessionReads).toBe(1);
+
+    controller?.enqueue(frame('session.execution.started', { sessionID }));
+    await waitFor(() => sourceCount() === 4);
+    expect(sessionReads).toBe(2);
+
+    controller?.enqueue(frame('session.renamed', { sessionID }));
+    await waitFor(() => events.some(event => event.type === 'session.updated'));
+    expect(sessionReads).toBe(3);
+    expect(events.find(event => event.type === 'session.updated')?.properties.info).toMatchObject({
+      title: 'title-3',
+    });
+
+    controller?.enqueue(frame('session.updated', { sessionID }));
+    await waitFor(() => sourceCount() === 6);
+    expect(sessionReads).toBe(4);
+    controller?.enqueue(frame('session.created', { sessionID }));
+    await waitFor(() => events.some(event => event.type === 'session.created'));
+    expect(sessionReads).toBe(5);
+
+    controller?.enqueue(frame('session.deleted', { sessionID }));
+    await waitFor(() => events.some(event => event.type === 'session.deleted'));
+    expect(sessionReads).toBe(5);
+    controller?.enqueue(
+      frame('session.retry.scheduled', {
+        sessionID,
+        attempt: 1,
+        at: 20,
+        error: { message: 'retry' },
+      })
+    );
+    await waitFor(() =>
+      events.some(
+        event =>
+          event.type === 'session.status' &&
+          (event.properties.status as { type?: string } | undefined)?.type === 'retry'
+      )
+    );
+    expect(sessionReads).toBe(6);
+    expect(sourceCount()).toBe(8);
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('fetches session metadata and messages concurrently while preserving event order', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_concurrent';
+  const events: KiloFeedEvent[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let sessionSawMessageRequest = false;
+  const messageRequested = Promise.withResolvers<void>();
+  const frame = (type: string, data: Record<string, unknown> = {}) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_${type}`, type, data, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(request) {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(frame('server.connected'));
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (pathname.endsWith('/message')) {
+        messageRequested.resolve();
+        return Response.json({
+          data: [
+            {
+              id: 'msg_answer',
+              type: 'assistant',
+              time: { created: 2, completed: 3 },
+              content: [{ type: 'text', text: 'hello' }],
+            },
+          ],
+          cursor: { next: null },
+        });
+      }
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      sessionSawMessageRequest = await Promise.race([
+        messageRequested.promise.then(() => true),
+        new Promise<boolean>(resolve => {
+          timeout = setTimeout(() => resolve(false), 500);
+        }),
+      ]);
+      clearTimeout(timeout);
+      return Response.json({
+        data: { id: sessionID, location: { directory }, time: { created: 0, updated: 20 } },
+      });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    onEvent: event => events.push(event),
+    onFailure() {},
+  });
+  async function waitFor(predicate: () => boolean) {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error('Native event did not arrive');
+  }
+  try {
+    await feed.open();
+    controller?.enqueue(frame('session.step.ended', { sessionID }));
+    await waitFor(() => events.some(event => event.type === 'conversation.message.updated'));
+    expect(sessionSawMessageRequest).toBe(true);
+    const sourceIndex = events.findIndex(event => event.type === 'conversation.source');
+    const messageIndex = events.findIndex(event => event.type === 'conversation.message.updated');
+    expect(sourceIndex).toBeGreaterThanOrEqual(0);
+    expect(sourceIndex).toBeLessThan(messageIndex);
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('bounds cached sessions with LRU eviction and a finite TTL', async () => {
+  const directory = '/workspace';
+  const events: KiloFeedEvent[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let sessionReads = 0;
+  const frame = (sessionID: string) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_${sessionID}`, type: 'session.retry.scheduled', data: { sessionID, attempt: 1, at: 20, error: { message: 'retry' } }, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ id: 'evt_connected', type: 'server.connected', data: {}, created: 1 })}\n\n`
+                )
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      sessionReads += 1;
+      return Response.json({
+        data: {
+          id: url.pathname.split('/').at(-1),
+          location: { directory },
+          time: { created: 0, updated: sessionReads },
+        },
+      });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    onEvent: event => events.push(event),
+    onFailure() {},
+  });
+  async function waitFor(predicate: () => boolean, attempts = 400) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error('Native event did not arrive');
+  }
+  const retryCount = () => events.filter(event => event.type === 'session.status').length;
+  const originalNow = Date.now;
+  let epoch = 100_000;
+  try {
+    await feed.open();
+    Date.now = () => epoch;
+    for (let index = 0; index < 256; index++) controller?.enqueue(frame(`ses_${index}`));
+    await waitFor(() => retryCount() === 256);
+    expect(sessionReads).toBe(256);
+
+    controller?.enqueue(frame('ses_0'));
+    await waitFor(() => retryCount() === 257);
+    expect(sessionReads).toBe(256);
+    controller?.enqueue(frame('ses_256'));
+    await waitFor(() => retryCount() === 258);
+    expect(sessionReads).toBe(257);
+    controller?.enqueue(frame('ses_0'));
+    await waitFor(() => retryCount() === 259);
+    expect(sessionReads).toBe(257);
+    controller?.enqueue(frame('ses_1'));
+    await waitFor(() => retryCount() === 260);
+    expect(sessionReads).toBe(258);
+
+    epoch += 30_001;
+    controller?.enqueue(frame('ses_0'));
+    await waitFor(() => retryCount() === 261);
+    expect(sessionReads).toBe(259);
+  } finally {
+    Date.now = originalNow;
+    feed.close();
+    await native.stop(true);
+  }
+});
+
 function sseStream(chunks: (string | Uint8Array)[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
   return new ReadableStream<Uint8Array>({

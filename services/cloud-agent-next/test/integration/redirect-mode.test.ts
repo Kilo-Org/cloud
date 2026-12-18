@@ -1,3 +1,4 @@
+import 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
 // Workerd does not implement `redirect: 'error'`: the option is rejected before

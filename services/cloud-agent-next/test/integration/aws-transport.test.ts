@@ -1,3 +1,4 @@
+import 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { AwsRequestError, createAwsClient } from '@kilocode/worker-utils/aws-client';
 

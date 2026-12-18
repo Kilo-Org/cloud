@@ -483,7 +483,12 @@ export class AwsStackProxy extends DurableObject<Env> {
       type: 'renew',
       freshForMs: AWS_STACK_PROXY_FRESHNESS_MS,
     });
-    if (sent) await this.ctx.storage.put(KEYS.freshSentAt, Date.now());
+    // A fast first heartbeat can share the millisecond the snapshot was sent.
+    // Keep its freshness stamp strictly after connectedAt so releaseHealth
+    // observes the acknowledged heartbeat instead of the snapshot alone.
+    if (sent) {
+      await this.ctx.storage.put(KEYS.freshSentAt, Math.max(Date.now(), link.snapshotAt + 1));
+    }
   }
 
   /** The proxy names a sandbox and allocation; only a matching grant row authorizes the request. */

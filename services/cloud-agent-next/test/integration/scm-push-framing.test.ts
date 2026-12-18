@@ -1,3 +1,4 @@
+import 'cloudflare:test';
 import { expect, inject, it } from 'vitest';
 import type { ResolvedScmCapability } from '../../src/scm-broker/authorization.js';
 import { forwardResolvedScmCapability } from '../../src/scm-broker/managed-forwarding.js';

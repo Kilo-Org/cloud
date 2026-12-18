@@ -668,6 +668,27 @@ describe('AWS stack proxy DO', () => {
     expect(await proxy.status()).toEqual({ connected: false });
   });
 
+  it('reports a fresh link when the first heartbeat shares the snapshot millisecond', async () => {
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    await link.prove(3);
+    const snapshotAt = await runInDurableObject(proxy, (_instance, ctx) =>
+      ctx.storage.get<number>('fresh-sent-at')
+    );
+    if (snapshotAt === undefined) throw new Error('Expected the snapshot freshness stamp');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(snapshotAt);
+    try {
+      link.send({ type: 'heartbeat' });
+      await link.next('renew');
+      await expect(proxy.releaseHealth(stack.accountId, stack.region)).resolves.toMatchObject({
+        protocol: 3,
+        heartbeat: snapshotAt + 1,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('refuses a late allocation grant after disconnect and only a new installation re-authorizes', async () => {
     const sandbox = grant();
     expect(await proxy.configure(stack)).toBe(true);

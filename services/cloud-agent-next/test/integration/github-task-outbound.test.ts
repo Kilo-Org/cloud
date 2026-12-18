@@ -1,3 +1,4 @@
+import 'cloudflare:test';
 import { GITHUB_LFS_CONTENT_TYPE } from '@kilocode/worker-utils/github-task-lfs';
 import type { GitHubTaskGrant } from '@kilocode/worker-utils/github-task-grant';
 import { GITHUB_TASK_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';

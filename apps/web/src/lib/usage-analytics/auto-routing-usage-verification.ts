@@ -10,13 +10,13 @@ import {
   AUTO_ROUTING_USAGE_CAPTURE_START,
   MAX_BACKFILL_DAYS,
   parseRoutingHour,
+  settledRoutingEnd,
 } from '@/lib/auto-routing-usage-hourly-rollup';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { isAutoRoutingUsageCohort } from '@/lib/usage-analytics/auto-routing-usage-cohort';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 import {
   HOUR_BUDGET_MS,
-  HOUR_SETTLE_MS,
   MIN_HOUR_START_BUDGET_MS,
   SLICE_MS,
   SLICE_WORK_MEM,
@@ -184,7 +184,7 @@ export async function verifyAutoRoutingUsageHours({
 }) {
   const startMs = parseRoutingHour(start);
   const endMs = parseRoutingHour(end);
-  const latestEnd = Math.floor((now.getTime() - HOUR_SETTLE_MS) / HOUR_MS) * HOUR_MS;
+  const latestEnd = settledRoutingEnd(now);
   if (
     startMs < Date.parse(AUTO_ROUTING_USAGE_CAPTURE_START) ||
     endMs > latestEnd ||

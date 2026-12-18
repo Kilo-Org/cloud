@@ -4100,7 +4100,7 @@
     "tooManySignInAttempts": "An iomarca iarrachtaí sínithe isteach. Fan agus bain triail as arís le do thoil.",
     "emailLinkSent": "Sheolamar nasc sínithe isteach chuig do ríomhphost. Oscail é chun síniú isteach, nó úsáid '$t(login.moreSignInOptions)'.",
     "emailCodesStopped": "Níl cóid sínithe isteach ar fáil go sealadach don ríomhphost seo. Úsáid an nasc sínithe isteach i do bhosca isteach nó '$t(login.moreSignInOptions)'.",
-    "grantLimit": "An iomarca sínithe isteach gníomhacha. Sínigh amach as gléas ag kilo.ai/account/sessions agus bain triail as arís i gceann thart ar 20 nóiméad."
+    "grantLimit": "An iomarca sínithe isteach gníomhacha. Sínigh amach as gléas ag app.kilo.ai/account/sessions agus bain triail as arís i gceann thart ar 20 nóiméad."
   },
   "models": {
     "auto": {

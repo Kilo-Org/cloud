@@ -4004,7 +4004,7 @@
     "tooManySignInAttempts": "Too many sign-in attempts. Please wait and try again.",
     "emailLinkSent": "We sent a sign-in link to your email. Open it to sign in, or use '$t(login.moreSignInOptions)'.",
     "emailCodesStopped": "Sign-in codes are temporarily unavailable for this email. Use the sign-in link in your inbox or '$t(login.moreSignInOptions)'.",
-    "grantLimit": "Too many active sign-ins. Sign out of a device at kilo.ai/account/sessions and try again in about 20 minutes."
+    "grantLimit": "Too many active sign-ins. Sign out of a device at app.kilo.ai/account/sessions and try again in about 20 minutes."
   },
   "models": {
     "auto": {

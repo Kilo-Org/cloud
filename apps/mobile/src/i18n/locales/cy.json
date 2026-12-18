@@ -4170,7 +4170,7 @@
     "tooManySignInAttempts": "Rydych wedi ceisio mewngofnodi gormod o weithiau. Arhoswch a rhowch gynnig eto.",
     "emailLinkSent": "Rydym wedi anfon dolen fewngofnodi i'ch e-bost. Agorwch hi i fewngofnodi, neu defnyddiwch '$t(login.moreSignInOptions)'.",
     "emailCodesStopped": "Nid yw codau mewngofnodi ar gael dros dro ar gyfer yr e-bost hwn. Defnyddiwch y ddolen fewngofnodi yn eich mewnflwch neu '$t(login.moreSignInOptions)'.",
-    "grantLimit": "Gormod o fewngofnodiadau gweithredol. Allgofnodwch o ddyfais yn kilo.ai/account/sessions a rhowch gynnig eto mewn tua 20 munud."
+    "grantLimit": "Gormod o fewngofnodiadau gweithredol. Allgofnodwch o ddyfais yn app.kilo.ai/account/sessions a rhowch gynnig eto mewn tua 20 munud."
   },
   "models": {
     "auto": {

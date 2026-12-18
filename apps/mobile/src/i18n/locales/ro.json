@@ -3960,7 +3960,7 @@
     "tooManySignInAttempts": "Prea multe încercări de autentificare. Așteaptă și încearcă din nou.",
     "emailLinkSent": "Ți-am trimis un link de autentificare pe e-mail. Deschide-l pentru a te autentifica sau folosește „$t(login.moreSignInOptions)”.",
     "emailCodesStopped": "Codurile de autentificare sunt temporar indisponibile pentru acest e-mail. Folosește linkul de autentificare din inbox sau „$t(login.moreSignInOptions)”.",
-    "grantLimit": "Prea multe autentificări active. Deconectează-te de pe un dispozitiv la kilo.ai/account/sessions și încearcă din nou peste aproximativ 20 de minute."
+    "grantLimit": "Prea multe autentificări active. Deconectează-te de pe un dispozitiv la app.kilo.ai/account/sessions și încearcă din nou peste aproximativ 20 de minute."
   },
   "models": {
     "auto": {

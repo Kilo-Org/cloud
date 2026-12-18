@@ -3890,7 +3890,7 @@
     "tooManySignInAttempts": "Twòp tantativ koneksyon. Tanpri tann epi eseye ankò.",
     "emailLinkSent": "Nou voye yon lyen koneksyon nan imèl ou. Louvri l pou w konekte, oswa itilize '$t(login.moreSignInOptions)'.",
     "emailCodesStopped": "Kòd koneksyon yo pa disponib tanporèman pou imèl sa a. Itilize lyen koneksyon ki nan bwat resepsyon ou oswa '$t(login.moreSignInOptions)'.",
-    "grantLimit": "Twòp koneksyon aktif. Dekonekte sou yon aparèy nan kilo.ai/account/sessions epi eseye ankò nan anviwon 20 minit."
+    "grantLimit": "Twòp koneksyon aktif. Dekonekte sou yon aparèy nan app.kilo.ai/account/sessions epi eseye ankò nan anviwon 20 minit."
   },
   "models": {
     "auto": {

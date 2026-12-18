@@ -3831,7 +3831,7 @@
     "tooManySignInAttempts": "Mgbalị nbanye karịrị akarị. Biko chere ma nwaa ọzọ.",
     "emailLinkSent": "Anyị ezigara gị njikọ nbanye na email gị. Mepee ya ka ịbanye, ma ọ bụ jiri '$t(login.moreSignInOptions)'.",
     "emailCodesStopped": "Koodu nbanye adịghị adị nwa oge maka email a. Jiri njikọ nbanye dị na inbox gị ma ọ bụ jiri '$t(login.moreSignInOptions)'.",
-    "grantLimit": "Nbanye na-arụ ọrụ karịrị akarị. Pụọ na otu ngwaọrụ na kilo.ai/account/sessions ma nwaa ọzọ n'ihe dị ka nkeji 20."
+    "grantLimit": "Nbanye na-arụ ọrụ karịrị akarị. Pụọ na otu ngwaọrụ na app.kilo.ai/account/sessions ma nwaa ọzọ n'ihe dị ka nkeji 20."
   },
   "models": {
     "auto": {

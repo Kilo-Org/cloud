@@ -3827,7 +3827,7 @@
     "tooManySignInAttempts": "登入嘗試次數過多。請稍候再試。",
     "emailLinkSent": "我們已將登入連結寄到你的電子郵件。開啟連結即可登入，或使用「$t(login.moreSignInOptions)」。",
     "emailCodesStopped": "此電子郵件地址暫時無法使用驗證碼登入。請使用收件匣中的登入連結，或使用「$t(login.moreSignInOptions)」。",
-    "grantLimit": "有效登入次數過多。請前往 kilo.ai/account/sessions 登出一部裝置，並在約 20 分鐘後再試。"
+    "grantLimit": "有效登入次數過多。請前往 app.kilo.ai/account/sessions 登出一部裝置，並在約 20 分鐘後再試。"
   },
   "models": {
     "auto": {

@@ -3890,7 +3890,7 @@
     "tooManySignInAttempts": "Liiga palju sisselogimiskatseid. Oota hetk ja proovi uuesti.",
     "emailLinkSent": "Saatsime sinu e-postile sisselogimislingi. Ava see, et sisse logida, või kasuta valikut „$t(login.moreSignInOptions)“.",
     "emailCodesStopped": "Sisselogimiskoodid pole sellele e-postile ajutiselt saadaval. Kasuta oma postkastis olevat sisselogimislinki või valikut „$t(login.moreSignInOptions)“.",
-    "grantLimit": "Liiga palju aktiivseid sisselogimisi. Logi ühest seadmest välja aadressil kilo.ai/account/sessions ja proovi umbes 20 minuti pärast uuesti."
+    "grantLimit": "Liiga palju aktiivseid sisselogimisi. Logi ühest seadmest välja aadressil app.kilo.ai/account/sessions ja proovi umbes 20 minuti pärast uuesti."
   },
   "models": {
     "auto": {

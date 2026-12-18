@@ -3960,7 +3960,7 @@
     "tooManySignInAttempts": "Previše pokušaja prijave. Sačekaj pa pokušaj ponovo.",
     "emailLinkSent": "Poslali smo ti link za prijavu na tvoj email. Otvori ga da se prijaviš ili koristi „$t(login.moreSignInOptions)“.",
     "emailCodesStopped": "Kodovi za prijavu su privremeno nedostupni za ovaj email. Koristi link za prijavu u svom inboxu ili „$t(login.moreSignInOptions)“.",
-    "grantLimit": "Previše aktivnih prijava. Odjavi se s uređaja na kilo.ai/account/sessions i pokušaj ponovo za otprilike 20 minuta."
+    "grantLimit": "Previše aktivnih prijava. Odjavi se s uređaja na app.kilo.ai/account/sessions i pokušaj ponovo za otprilike 20 minuta."
   },
   "models": {
     "auto": {

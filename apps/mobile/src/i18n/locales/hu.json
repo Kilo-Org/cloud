@@ -3890,7 +3890,7 @@
     "tooManySignInAttempts": "Túl sok bejelentkezési kísérlet történt. Várj egy kicsit, majd próbáld újra.",
     "emailLinkSent": "Elküldtük a bejelentkezési linket az e-mail-címedre. Nyisd meg a bejelentkezéshez, vagy válaszd ezt: „$t(login.moreSignInOptions)”.",
     "emailCodesStopped": "A bejelentkezési kódok átmenetileg nem elérhetők ehhez az e-mail-címhez. Használd a beérkező leveleidben lévő bejelentkezési linket, vagy válaszd ezt: „$t(login.moreSignInOptions)”.",
-    "grantLimit": "Túl sok aktív bejelentkezés. Jelentkezz ki egy eszközről a kilo.ai/account/sessions oldalon, és próbáld újra körülbelül 20 perc múlva."
+    "grantLimit": "Túl sok aktív bejelentkezés. Jelentkezz ki egy eszközről a app.kilo.ai/account/sessions oldalon, és próbáld újra körülbelül 20 perc múlva."
   },
   "models": {
     "auto": {

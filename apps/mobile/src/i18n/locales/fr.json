@@ -3960,7 +3960,7 @@
     "tooManySignInAttempts": "Trop de tentatives de connexion. Veuillez patienter et réessayer.",
     "emailLinkSent": "Nous avons envoyé un lien de connexion à votre adresse e-mail. Ouvrez-le pour vous connecter ou utilisez « $t(login.moreSignInOptions) ».",
     "emailCodesStopped": "Les codes de connexion sont temporairement indisponibles pour cette adresse e-mail. Utilisez le lien de connexion dans votre boîte de réception ou « $t(login.moreSignInOptions) ».",
-    "grantLimit": "Trop de connexions actives. Déconnectez-vous d'un appareil sur kilo.ai/account/sessions et réessayez dans environ 20 minutes."
+    "grantLimit": "Trop de connexions actives. Déconnectez-vous d'un appareil sur app.kilo.ai/account/sessions et réessayez dans environ 20 minutes."
   },
   "models": {
     "auto": {

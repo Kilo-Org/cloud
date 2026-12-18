@@ -201,7 +201,8 @@ export const UtsNativeTokenResponseSchema = z.strictObject({
  * (codes are stopped for the address: use the emailed link or the browser sign-in),
  * `invalid_scope`/`invalid_target`/`invalid_request`/`invalid_client`/`invalid_grant` (the request
  * cannot succeed as sent), `method_unavailable` (the method is off in this environment), and
- * `temporarily_unavailable` (retry with `Retry-After`).
+ * `grant_limit` (the account hit its active grant cap), and `temporarily_unavailable` (retry with
+ * `Retry-After`).
  */
 export const UTS_NATIVE_SIGNIN_ERRORS = [
   'invalid_request',

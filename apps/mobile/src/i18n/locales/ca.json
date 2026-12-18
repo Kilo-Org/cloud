@@ -3960,7 +3960,7 @@
     "tooManySignInAttempts": "Has fet massa intents d'inici de sessió. Espera un moment i torna-ho a provar.",
     "emailLinkSent": "T'hem enviat un enllaç d'inici de sessió al teu correu electrònic. Obre'l per iniciar la sessió o utilitza «$t(login.moreSignInOptions)».",
     "emailCodesStopped": "Els codis d'inici de sessió no estan disponibles temporalment per a aquest correu electrònic. Utilitza l'enllaç d'inici de sessió de la teva bústia de correu o «$t(login.moreSignInOptions)».",
-    "grantLimit": "Massa sessions actives. Tanca la sessió en un dispositiu a kilo.ai/account/sessions i torna-ho a provar d'aquí a uns 20 minuts."
+    "grantLimit": "Massa sessions actives. Tanca la sessió en un dispositiu a app.kilo.ai/account/sessions i torna-ho a provar d'aquí a uns 20 minuts."
   },
   "models": {
     "auto": {

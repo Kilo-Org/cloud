@@ -3890,7 +3890,7 @@
     "tooManySignInAttempts": "Yaalii seensaa baay'etu godhame. Xiqqoo eegiitii irra deebi'ii yaali.",
     "emailLinkSent": "Ergaa seensa linkii teessoo imeelii keetti ergineerra. Seenuuf isa bani, ykn '$t(login.moreSignInOptions)' fayyadami.",
     "emailCodesStopped": "Koodoonni seensaa yeroof teessoo imeelii kanaaf hin argaman. Linkii seensaa sanduuqa kee keessa jiru fayyadami ykn '$t(login.moreSignInOptions)' fayyadami.",
-    "grantLimit": "Seensawwan hojii irra jiran baay'eetu jiru. kilo.ai/account/sessions irratti meeshaa tokko irraa bahiitii naannoo daqiiqaa 20 booda irra deebi'ii yaali."
+    "grantLimit": "Seensawwan hojii irra jiran baay'eetu jiru. app.kilo.ai/account/sessions irratti meeshaa tokko irraa bahiitii naannoo daqiiqaa 20 booda irra deebi'ii yaali."
   },
   "models": {
     "auto": {

@@ -3890,7 +3890,7 @@
     "tooManySignInAttempts": "For mange loginforsøg. Vent lidt, og prøv igen.",
     "emailLinkSent": "Vi har sendt et loginlink til din e-mail. Åbn det for at logge ind, eller brug '$t(login.moreSignInOptions)'.",
     "emailCodesStopped": "Loginkoder er midlertidigt utilgængelige for denne e-mail. Brug loginlinket i din indbakke, eller vælg '$t(login.moreSignInOptions)'.",
-    "grantLimit": "For mange aktive logins. Log ud af en enhed på kilo.ai/account/sessions, og prøv igen om ca. 20 minutter."
+    "grantLimit": "For mange aktive logins. Log ud af en enhed på app.kilo.ai/account/sessions, og prøv igen om ca. 20 minutter."
   },
   "models": {
     "auto": {

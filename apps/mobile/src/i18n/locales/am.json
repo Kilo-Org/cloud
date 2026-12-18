@@ -3890,7 +3890,7 @@
     "tooManySignInAttempts": "በጣም ብዙ የመግቢያ ሙከራዎች ተደርገዋል። ትንሽ ጠብቅና እንደገና ሞክር።",
     "emailLinkSent": "የመግቢያ አገናኝ ወደ ኢሜይልህ ልከናል። ለመግባት ክፈተው፣ ወይም '$t(login.moreSignInOptions)'ን ተጠቀም።",
     "emailCodesStopped": "የመግቢያ ኮዶች ለዚህ ኢሜይል ለጊዜው አይገኙም። በመግቢያ ሳጥንህ ውስጥ ያለውን የመግቢያ አገናኝ ተጠቀም ወይም '$t(login.moreSignInOptions)'ን ተጠቀም።",
-    "grantLimit": "በጣም ብዙ ንቁ መግቢያዎች አሉ። በ kilo.ai/account/sessions ላይ ከአንድ መሣሪያ ውጣና ከ20 ደቂቃ ገደማ በኋላ እንደገና ሞክር።"
+    "grantLimit": "በጣም ብዙ ንቁ መግቢያዎች አሉ። በ app.kilo.ai/account/sessions ላይ ከአንድ መሣሪያ ውጣና ከ20 ደቂቃ ገደማ በኋላ እንደገና ሞክር።"
   },
   "models": {
     "auto": {

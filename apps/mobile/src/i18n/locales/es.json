@@ -3960,7 +3960,7 @@
     "tooManySignInAttempts": "Demasiados intentos de inicio de sesión. Espera e inténtalo de nuevo.",
     "emailLinkSent": "Te enviamos un enlace de inicio de sesión a tu correo electrónico. Ábrelo para iniciar sesión o usa «$t(login.moreSignInOptions)».",
     "emailCodesStopped": "Los códigos de inicio de sesión no están disponibles temporalmente para este correo electrónico. Usa el enlace de inicio de sesión de tu bandeja de entrada o «$t(login.moreSignInOptions)».",
-    "grantLimit": "Demasiados inicios de sesión activos. Cierra sesión en un dispositivo en kilo.ai/account/sessions e inténtalo de nuevo en unos 20 minutos."
+    "grantLimit": "Demasiados inicios de sesión activos. Cierra sesión en un dispositivo en app.kilo.ai/account/sessions e inténtalo de nuevo en unos 20 minutos."
   },
   "models": {
     "auto": {

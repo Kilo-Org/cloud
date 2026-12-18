@@ -3960,7 +3960,7 @@
     "tooManySignInAttempts": "יותר מדי ניסיונות התחברות. המתן ונסה שוב.",
     "emailLinkSent": "שלחנו לך קישור התחברות לכתובת האימייל שלך. פתח אותו כדי להתחבר, או השתמש ב-'$t(login.moreSignInOptions)'.",
     "emailCodesStopped": "קודי ההתחברות אינם זמינים באופן זמני עבור כתובת אימייל זו. השתמש בקישור ההתחברות שבתיבת הדואר שלך או ב-'$t(login.moreSignInOptions)'.",
-    "grantLimit": "יותר מדי התחברויות פעילות. התנתק ממכשיר בכתובת kilo.ai/account/sessions ונסה שוב בעוד כ-20 דקות."
+    "grantLimit": "יותר מדי התחברויות פעילות. התנתק ממכשיר בכתובת app.kilo.ai/account/sessions ונסה שוב בעוד כ-20 דקות."
   },
   "models": {
     "auto": {

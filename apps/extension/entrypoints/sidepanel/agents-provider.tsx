@@ -1,6 +1,8 @@
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { createContext, useContext, useEffect, useRef } from 'react';
 import type { JSX, ReactNode } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
+import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { createBrowserLifecycleHooks, createUserWebConnection } from '@kilocode/cloud-agent-sdk';
 import type { SessionManager, UserWebConnection } from '@kilocode/cloud-agent-sdk';
 import type { ExtensionUtsScope } from '@/src/shared/uts-scopes';
@@ -9,6 +11,10 @@ import { getSessionIngestWsUrl } from '@/src/shared/cloud-agent-config';
 import { createExtensionTrpcClient } from '@/src/shared/extension-trpc-client';
 import type { ExtensionTrpcClient } from '@/src/shared/extension-trpc-client';
 import { createExtensionAgentSessionManager } from '@/src/shared/extension-agent-session-manager';
+import {
+  activeSessionsQueryKey,
+  sessionHistoryQueryKey,
+} from '@/src/shared/side-panel-query-options';
 
 export interface ExtensionAgentsContextValue {
   readonly manager: SessionManager;
@@ -20,6 +26,47 @@ export interface ExtensionAgentsContextValue {
 }
 
 const ExtensionAgentsContext = createContext<ExtensionAgentsContextValue | null>(null);
+
+const CACHED_AGENTS_QUERY_MAX_AGE_MS = 30_000;
+
+type CachedActiveSessions = Awaited<
+  ReturnType<ExtensionTrpcClient['activeSessions']['list']['query']>
+>;
+
+interface CachedSessionHistoryRow {
+  readonly session_id: string;
+  readonly cloud_agent_session_id?: string | null;
+}
+
+interface CachedSessionHistoryPage {
+  readonly cliSessions?: readonly CachedSessionHistoryRow[];
+}
+
+interface CachedSessionHistory {
+  readonly pages?: readonly CachedSessionHistoryPage[];
+}
+
+function readFreshQueryData<T>(
+  queryClient: QueryClient | undefined,
+  queryKey: QueryKey,
+  maxAgeMs: number,
+  freshSince?: number
+): T | undefined {
+  if (queryClient === undefined) {
+    return undefined;
+  }
+  const state = queryClient.getQueryState(queryKey);
+  if (
+    state === undefined ||
+    state.status !== 'success' ||
+    state.isInvalidated ||
+    Date.now() - state.dataUpdatedAt > maxAgeMs ||
+    (freshSince !== undefined && state.dataUpdatedAt < freshSince)
+  ) {
+    return undefined;
+  }
+  return queryClient.getQueryData<T>(queryKey);
+}
 
 export const useExtensionAgents = (): ExtensionAgentsContextValue => {
   const value = useContext(ExtensionAgentsContext);
@@ -43,6 +90,10 @@ export const ExtensionAgentsProvider = ({
 }): JSX.Element => {
   const { apiBaseUrl } = credential;
   const sessionIngestWsUrl = getSessionIngestWsUrl();
+  const queryClient = useContext(QueryClientContext);
+  const queryScope = { organizationId, token: credential.identity };
+  const activeSessionsKey = activeSessionsQueryKey(queryScope);
+  const sessionHistoryKey = sessionHistoryQueryKey(queryScope);
 
   // Create-once via lazy useRef — matching web's CloudAgentProvider pattern.
   const ref = useRef<ExtensionAgentsContextValue | null>(null);
@@ -65,6 +116,30 @@ export const ExtensionAgentsProvider = ({
       apiBaseUrl,
       getToken,
       organizationId,
+      readCachedActiveSessions: (_organizationId, options) =>
+        readFreshQueryData<CachedActiveSessions>(
+          queryClient,
+          activeSessionsKey,
+          CACHED_AGENTS_QUERY_MAX_AGE_MS,
+          options?.freshSince
+        ),
+      readCachedCloudSessionId: kiloSessionId => {
+        const history = readFreshQueryData<CachedSessionHistory>(
+          queryClient,
+          sessionHistoryKey,
+          CACHED_AGENTS_QUERY_MAX_AGE_MS
+        );
+        if (history === undefined) {
+          return undefined;
+        }
+        for (const page of history.pages ?? []) {
+          const row = page.cliSessions?.find(session => session.session_id === kiloSessionId);
+          if (row !== undefined) {
+            return row.cloud_agent_session_id ?? null;
+          }
+        }
+        return undefined;
+      },
       store,
       trpcClient,
       userWebConnection,

@@ -27,10 +27,13 @@ const SPAWNED_NOT_FOUND_MAX_ATTEMPTS = 8;
 /**
  * Safety cap for the running-session history retry. The retry normally ends
  * when the persisted page carries messages or the session stops running (see
- * `ACTIVE_HISTORY_RECHECK_INTERVAL`); this bound only limits how long a
- * genuinely long-running turn can hold the initial history read open.
+ * `ACTIVE_HISTORY_RECHECK_INTERVAL`); this budget bounds how long a genuinely
+ * long-running turn can hold the initial history read open while exponential
+ * backoff keeps the read count low.
  */
 const ACTIVE_HISTORY_MAX_RETRIES = 120;
+const ACTIVE_HISTORY_MAX_WAIT_MS =
+  ACTIVE_HISTORY_MAX_RETRIES * FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS;
 /** Re-verify the session is still running every N retry reads. */
 const ACTIVE_HISTORY_RECHECK_INTERVAL = 5;
 /**
@@ -40,14 +43,33 @@ const ACTIVE_HISTORY_RECHECK_INTERVAL = 5;
  * page.
  */
 const ACTIVE_HISTORY_END_GRACE_READS = 5;
+const ACTIVE_HISTORY_END_GRACE_WAIT_MS =
+  ACTIVE_HISTORY_END_GRACE_READS * FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS;
 /**
  * Bound for the not-yet-listed liveness probe. A running session can miss
  * its own row in `activeSessions.list` while the row registers or while the
  * active-sessions read model refreshes. A one-shot miss would latch an empty
  * page for a session that is actually running, so the gate re-checks liveness
- * for this many reads before treating the session as inactive.
+ * for this window before treating the session as inactive.
  */
 const ACTIVE_HISTORY_LIVENESS_GRACE_READS = 3;
+const ACTIVE_HISTORY_LIVENESS_GRACE_WAIT_MS =
+  ACTIVE_HISTORY_LIVENESS_GRACE_READS * FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS;
+/** Cap for the polling backoff so long-running turns still poll at a bounded cadence. */
+const POLLING_BACKOFF_MAX_MS = 8000;
+/** TTL/entry bounds for the per-manager session discovery caches. */
+const SESSION_DETAILS_CACHE_TTL_MS = 30_000;
+const SESSION_DETAILS_CACHE_MAX_ENTRIES = 32;
+const ACTIVE_SESSIONS_CACHE_TTL_MS = 30_000;
+const ACTIVE_SESSIONS_CACHE_MAX_ENTRIES = 8;
+const RESOLVED_SESSION_CACHE_TTL_MS = 30_000;
+const RESOLVED_SESSION_CACHE_MAX_ENTRIES = 64;
+const SESSION_INVALIDATION_EVENTS = [
+  'session.created',
+  'session.updated',
+  'session.status.updated',
+  'session.deleted',
+] as const;
 
 const skipBatchOptions = { context: { skipBatch: true } } as const;
 
@@ -62,6 +84,51 @@ type ActiveSessionsResult = Awaited<ReturnType<TrpcClient['activeSessions']['lis
 
 const stringSchema = z.string();
 
+function pollingBackoffDelayMs(attempt: number): number {
+  const exponent = Math.min(attempt, 10);
+  return Math.min(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS * 2 ** exponent, POLLING_BACKOFF_MAX_MS);
+}
+
+interface ExpiringEntry {
+  readonly expiresAt: number;
+}
+
+function readFreshCacheEntry<K, V extends ExpiringEntry>(cache: Map<K, V>, key: K): V | undefined {
+  const entry = cache.get(key);
+  if (entry === undefined) {
+    return undefined;
+  }
+  if (entry.expiresAt <= Date.now()) {
+    cache.delete(key);
+    return undefined;
+  }
+  return entry;
+}
+
+function setBoundedCacheEntry<K, V>(cache: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > maxEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) {
+      cache.delete(oldest);
+    }
+  }
+}
+
+interface SessionDetailsCacheEntry extends ExpiringEntry {
+  readonly value: SessionWithRuntimeState;
+  readonly source: 'resolve' | 'fetch';
+}
+
+interface ActiveSessionsCacheEntry extends ExpiringEntry {
+  readonly value: ActiveSessionsResult;
+}
+
+interface ResolvedSessionCacheEntry extends ExpiringEntry {
+  readonly result: ResolvedSession;
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return value instanceof Object;
 }
@@ -69,6 +136,10 @@ function isObject(value: unknown): value is Record<string, unknown> {
 function asString(value: unknown): string | undefined {
   const result = stringSchema.safeParse(value);
   return result.success ? result.data : undefined;
+}
+
+function isPromiseLike(value: unknown): value is Promise<unknown> {
+  return value instanceof Object && 'then' in value;
 }
 
 /**
@@ -195,22 +266,26 @@ function pageHistory(result: SessionMessagesPageResult): KiloSdkMessageHistory |
 async function readActiveHistoryWithRetry(
   initialResult: SessionMessagesPageResult,
   {
-    fetchActiveSessions,
-    isSessionWorking,
+    checkSessionWorking,
     queryPage,
     signal,
   }: {
     queryPage: () => Promise<SessionMessagesPageResult>;
-    fetchActiveSessions: () => Promise<ActiveSessionsResult>;
-    isSessionWorking: (active: ActiveSessionsResult) => boolean;
+    checkSessionWorking: () => Promise<boolean>;
     signal?: AbortSignal | undefined;
   }
 ): Promise<SessionMessagesPageResult> {
   let result = initialResult;
-  for (let attempt = 0; attempt < ACTIVE_HISTORY_MAX_RETRIES; attempt += 1) {
+  let elapsedMs = 0;
+  for (let attempt = 0; elapsedMs < ACTIVE_HISTORY_MAX_WAIT_MS; attempt += 1) {
     signal?.throwIfAborted();
-    // eslint-disable-next-line no-await-in-loop -- retry persistence after a fixed delay
-    await defaultFetchSessionSleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS, signal);
+    const delayMs = Math.min(
+      pollingBackoffDelayMs(attempt),
+      ACTIVE_HISTORY_MAX_WAIT_MS - elapsedMs
+    );
+    // eslint-disable-next-line no-await-in-loop -- retry persistence after a backoff delay
+    await defaultFetchSessionSleep(delayMs, signal);
+    elapsedMs += delayMs;
     signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- retries must observe ordered history
     result = await queryPage();
@@ -220,9 +295,9 @@ async function readActiveHistoryWithRetry(
     }
     if ((attempt + 1) % ACTIVE_HISTORY_RECHECK_INTERVAL === 0) {
       // eslint-disable-next-line no-await-in-loop -- ordered liveness recheck between retries
-      const current = await fetchActiveSessions();
+      const working = await checkSessionWorking();
       signal?.throwIfAborted();
-      if (!isSessionWorking(current)) {
+      if (!working) {
         return readPageInEndGraceWindow(result, queryPage, signal);
       }
     }
@@ -242,10 +317,16 @@ async function readPageInEndGraceWindow(
   signal?: AbortSignal
 ): Promise<SessionMessagesPageResult> {
   let result = initialResult;
-  for (let grace = 0; grace < ACTIVE_HISTORY_END_GRACE_READS; grace += 1) {
+  let elapsedMs = 0;
+  for (let attempt = 0; elapsedMs < ACTIVE_HISTORY_END_GRACE_WAIT_MS; attempt += 1) {
     signal?.throwIfAborted();
+    const delayMs = Math.min(
+      pollingBackoffDelayMs(attempt),
+      ACTIVE_HISTORY_END_GRACE_WAIT_MS - elapsedMs
+    );
     // eslint-disable-next-line no-await-in-loop -- bounded grace reads after turn end
-    await defaultFetchSessionSleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS, signal);
+    await defaultFetchSessionSleep(delayMs, signal);
+    elapsedMs += delayMs;
     signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- bounded grace reads after turn end
     result = await queryPage();
@@ -265,32 +346,36 @@ async function readPageInEndGraceWindow(
  * the active-sessions read model refreshes or while the CLI batches
  * session-ingest until the turn completes. A one-shot idle or missing read
  * would latch an empty transcript that later persistence can never fill. This
- * bounded probe re-checks `activeSessions.list` for a fixed number of reads:
- * the session becomes busy → run the full active-history retry; the session
- * stays stably idle (or stays absent) for the whole window → resolve the empty
- * page. A rejected liveness read leaves the working state unknown, so the
- * empty page resolves without the probe. It re-reads liveness only; the
- * history page is not re-read here, so an inactive session still resolves its
- * empty page without a page retry.
+ * bounded probe re-checks single-session liveness for the grace window: the
+ * session becomes busy → run the full active-history retry; the session stays
+ * stably idle (or stays absent) for the whole window → resolve the empty page.
+ * A rejected liveness read leaves the working state unknown, so the empty page
+ * resolves without the probe. It re-reads liveness only; the history page is
+ * not re-read here, so an inactive session still resolves its empty page
+ * without a page retry.
  */
 async function readActiveHistoryWithLivenessGrace(
   initialResult: SessionMessagesPageResult,
   {
-    fetchActiveSessions,
-    isSessionWorking,
+    checkSessionWorking,
     queryPage,
     signal,
   }: {
-    fetchActiveSessions: () => Promise<ActiveSessionsResult>;
-    isSessionWorking: (active: ActiveSessionsResult) => boolean;
+    checkSessionWorking: () => Promise<boolean>;
     queryPage: () => Promise<SessionMessagesPageResult>;
     signal?: AbortSignal | undefined;
   }
 ): Promise<SessionMessagesPageResult> {
-  for (let attempt = 0; attempt < ACTIVE_HISTORY_LIVENESS_GRACE_READS; attempt += 1) {
+  let elapsedMs = 0;
+  for (let attempt = 0; elapsedMs < ACTIVE_HISTORY_LIVENESS_GRACE_WAIT_MS; attempt += 1) {
     signal?.throwIfAborted();
+    const delayMs = Math.min(
+      pollingBackoffDelayMs(attempt),
+      ACTIVE_HISTORY_LIVENESS_GRACE_WAIT_MS - elapsedMs
+    );
     // eslint-disable-next-line no-await-in-loop -- bounded liveness re-reads before latching empty
-    await defaultFetchSessionSleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS, signal);
+    await defaultFetchSessionSleep(delayMs, signal);
+    elapsedMs += delayMs;
     signal?.throwIfAborted();
     /*
      * A rejected grace liveness read leaves the session's working state
@@ -299,20 +384,19 @@ async function readActiveHistoryWithLivenessGrace(
      * rejection block the transcript.
      */
     // eslint-disable-next-line no-await-in-loop -- bounded liveness re-reads before latching empty
-    const current = await fetchActiveSessions().catch((error: unknown) => {
+    const working = await checkSessionWorking().catch((error: unknown) => {
       if (signal?.aborted === true) {
         throw error;
       }
       return null;
     });
     signal?.throwIfAborted();
-    if (current === null) {
+    if (working === null) {
       return initialResult;
     }
-    if (isSessionWorking(current)) {
+    if (working) {
       return readActiveHistoryWithRetry(initialResult, {
-        fetchActiveSessions,
-        isSessionWorking,
+        checkSessionWorking,
         queryPage,
         signal,
       });
@@ -349,6 +433,36 @@ function pinPageToSession(
   };
 }
 
+type CloudSessionLivenessRow = {
+  readonly cloud_agent_session_id?: string | null;
+  readonly status?: string | null;
+  readonly latest_run_status?: string | null;
+};
+
+/**
+ * Only these lifecycle states mean a single session is actively working.
+ * `cli_sessions_v2.get` returns rows in any terminal state, so treating every
+ * non-`idle` status as working would keep polling an empty page for a
+ * completed/failed/stopped session until the retry budget expires.
+ */
+const ACTIVE_CLI_SESSION_STATUSES = new Set(['busy', 'retry', 'question', 'permission']);
+const ACTIVE_CLOUD_RUN_STATUSES = new Set(['queued', 'accepted']);
+
+function isCloudSessionWorking(row: CloudSessionLivenessRow): boolean {
+  if (
+    row.status !== null &&
+    row.status !== undefined &&
+    ACTIVE_CLI_SESSION_STATUSES.has(row.status)
+  ) {
+    return true;
+  }
+  return (
+    row.latest_run_status !== null &&
+    row.latest_run_status !== undefined &&
+    ACTIVE_CLOUD_RUN_STATUSES.has(row.latest_run_status)
+  );
+}
+
 /**
  * Adapt `cliSessionsV2.getSessionMessagesPage` result to the SDK's
  * `SessionSnapshotPageOutcome` union. Extension-owned; mirrors the mobile
@@ -382,6 +496,11 @@ async function fetchExtensionSessionSnapshotPage(
     cursor?: string;
     organizationId: string | null;
     signal?: AbortSignal | undefined;
+    readCloudAgentSessionHint?: () =>
+      | Promise<string | null | undefined>
+      | string
+      | null
+      | undefined;
   }
 ): Promise<SessionSnapshotPageOutcome | null> {
   const { signal } = options;
@@ -395,17 +514,63 @@ async function fetchExtensionSessionSnapshotPage(
       ? trpcClient.cliSessionsV2.getSessionMessagesPage.query(input)
       : trpcClient.cliSessionsV2.getSessionMessagesPage.query(input, { signal });
   };
-  const fetchActiveSessions = (): Promise<ActiveSessionsResult> => {
-    const input = {
-      includeCloudAgentSessions: true,
-      organizationId: options.organizationId,
-    };
+  const queryCloudLivenessRow = (): Promise<CloudSessionLivenessRow> => {
+    const input = { session_id: kiloSessionId };
     return signal === undefined
-      ? trpcClient.activeSessions.list.query(input)
-      : trpcClient.activeSessions.list.query(input, { signal });
+      ? trpcClient.cliSessionsV2.get.query(input)
+      : trpcClient.cliSessionsV2.get.query(input, { signal });
   };
-  const isSessionWorking = (active: ActiveSessionsResult): boolean =>
-    active.sessions.some(session => session.id === kiloSessionId && session.status !== 'idle');
+  /*
+   * Resolve the session's liveness transport once per snapshot read. A
+   * WebSocket session event can clear the manager caches mid-poll, and a deep
+   * link / spawned session may open without any cached identity at all, so
+   * re-reading the hint per probe could silently fall through to the CLI-only
+   * active-sessions roster for a running Cloud Agent session and stop recovery
+   * early. When identity is unknown, probe the targeted single-session row
+   * once — it carries `cloud_agent_session_id` alongside the liveness fields.
+   */
+  let livenessMode: 'cloud' | 'cli' | undefined;
+  let pendingCloudRow: CloudSessionLivenessRow | undefined;
+  const checkSessionWorking = async (): Promise<boolean> => {
+    if (livenessMode === undefined) {
+      const rawHint = options.readCloudAgentSessionHint?.();
+      const cloudAgentSessionHint = isPromiseLike(rawHint) ? await rawHint : rawHint;
+      if (
+        cloudAgentSessionHint !== undefined &&
+        cloudAgentSessionHint !== null &&
+        cloudAgentSessionHint !== ''
+      ) {
+        livenessMode = 'cloud';
+      } else if (cloudAgentSessionHint === null) {
+        livenessMode = 'cli';
+      } else {
+        const row = await queryCloudLivenessRow();
+        if (
+          row.cloud_agent_session_id !== null &&
+          row.cloud_agent_session_id !== undefined &&
+          row.cloud_agent_session_id !== ''
+        ) {
+          pendingCloudRow = row;
+          livenessMode = 'cloud';
+        } else {
+          livenessMode = 'cli';
+        }
+      }
+    }
+    if (livenessMode === 'cloud') {
+      const row = pendingCloudRow ?? (await queryCloudLivenessRow());
+      pendingCloudRow = undefined;
+      return isCloudSessionWorking(row);
+    }
+    const input = { organizationId: options.organizationId };
+    const active =
+      signal === undefined
+        ? await trpcClient.activeSessions.list.query(input)
+        : await trpcClient.activeSessions.list.query(input, { signal });
+    return active.sessions.some(
+      session => session.id === kiloSessionId && session.status !== 'idle'
+    );
+  };
 
   let result = await queryPage();
   signal?.throwIfAborted();
@@ -434,15 +599,15 @@ async function fetchExtensionSessionSnapshotPage(
      * running.
      *
      * A session that is not confirmed working gets the bounded liveness
-     * probe: it re-checks `activeSessions.list` for a fixed number of reads
-     * and runs the bounded history recovery when the session becomes busy; a
+     * probe: it re-checks single-session liveness over the grace window and
+     * runs the bounded history recovery when the session becomes busy; a
      * stably idle or absent session resolves the empty page when the window
      * expires. A rejected liveness read leaves the working state unknown, so
      * the empty page is resolved without the probe.
      */
-    let active: ActiveSessionsResult | null = null;
+    let working: boolean | null = null;
     try {
-      active = await fetchActiveSessions();
+      working = await checkSessionWorking();
     } catch (error) {
       if (signal?.aborted === true) {
         throw error;
@@ -457,18 +622,16 @@ async function fetchExtensionSessionSnapshotPage(
        */
     }
     signal?.throwIfAborted();
-    if (active !== null && !isSessionWorking(active)) {
+    if (working === false) {
       result = await readActiveHistoryWithLivenessGrace(result, {
-        fetchActiveSessions,
-        isSessionWorking,
+        checkSessionWorking,
         queryPage,
         signal,
       });
       signal?.throwIfAborted();
-    } else if (active !== null && isSessionWorking(active)) {
+    } else if (working === true) {
       result = await readActiveHistoryWithRetry(result, {
-        fetchActiveSessions,
-        isSessionWorking,
+        checkSessionWorking,
         queryPage,
         signal,
       });
@@ -534,6 +697,18 @@ interface CreateExtensionAgentSessionManagerOptions {
   /** Kilo API base URL (injected so tests can provide a test origin). */
   apiBaseUrl: string;
   userWebConnection: UserWebConnection;
+  /**
+   * Optional fresh React Query readers wired by the sidepanel provider. Cached
+   * identities only choose a transport/avoid redundant reads; `fetchSession`
+   * and `fetchSnapshotPage` remain authoritative.
+   */
+  readCachedCloudSessionId?: (
+    kiloSessionId: KiloSessionId
+  ) => string | null | undefined | Promise<string | null | undefined>;
+  readCachedActiveSessions?: (
+    organizationId: string | null,
+    options?: { readonly freshSince?: number }
+  ) => ActiveSessionsResult | null | undefined | Promise<ActiveSessionsResult | null | undefined>;
 }
 
 /**
@@ -553,8 +728,127 @@ export function createExtensionAgentSessionManager({
   getToken,
   apiBaseUrl,
   userWebConnection,
+  readCachedCloudSessionId,
+  readCachedActiveSessions,
 }: Readonly<CreateExtensionAgentSessionManagerOptions>): SessionManager {
-  return createSessionManager({
+  const sessionDetailsCache = new Map<KiloSessionId, SessionDetailsCacheEntry>();
+  const activeSessionsCache = new Map<string, ActiveSessionsCacheEntry>();
+  const resolvedSessionCache = new Map<KiloSessionId, ResolvedSessionCacheEntry>();
+  const eventUnsubscribers: (() => void)[] = [];
+  const activeSessionsCacheKey = organizationId ?? '__personal__';
+  let externalCacheInvalidatedAt = 0;
+
+  const clearCaches = (): void => {
+    sessionDetailsCache.clear();
+    activeSessionsCache.clear();
+    resolvedSessionCache.clear();
+    externalCacheInvalidatedAt = Date.now();
+  };
+
+  const rememberResolvedSession = (kiloSessionId: KiloSessionId, result: ResolvedSession): void => {
+    setBoundedCacheEntry(
+      resolvedSessionCache,
+      kiloSessionId,
+      { expiresAt: Date.now() + RESOLVED_SESSION_CACHE_TTL_MS, result },
+      RESOLVED_SESSION_CACHE_MAX_ENTRIES
+    );
+  };
+
+  const readCachedCloudSessionHint = async (
+    kiloSessionId: KiloSessionId
+  ): Promise<string | null | undefined> => {
+    const resolved = readFreshCacheEntry(resolvedSessionCache, kiloSessionId);
+    if (resolved !== undefined) {
+      return resolved.result.type === 'cloud-agent' ? resolved.result.cloudAgentSessionId : null;
+    }
+    const details = readFreshCacheEntry(sessionDetailsCache, kiloSessionId);
+    if (details !== undefined) {
+      const cloudAgentSessionId = details.value.cloud_agent_session_id;
+      return cloudAgentSessionId === null || cloudAgentSessionId === ''
+        ? null
+        : cloudAgentSessionId;
+    }
+    if (readCachedCloudSessionId !== undefined) {
+      return readCachedCloudSessionId(kiloSessionId);
+    }
+    return undefined;
+  };
+
+  const readSessionDetailsForResolve = (
+    kiloSessionId: KiloSessionId
+  ): SessionWithRuntimeState | undefined => {
+    const entry = readFreshCacheEntry(sessionDetailsCache, kiloSessionId);
+    if (entry === undefined) {
+      return undefined;
+    }
+    if (entry.source === 'fetch') {
+      sessionDetailsCache.delete(kiloSessionId);
+    }
+    return entry.value;
+  };
+
+  const takeSessionDetailsForFetch = (
+    kiloSessionId: KiloSessionId
+  ): SessionWithRuntimeState | undefined => {
+    const entry = readFreshCacheEntry(sessionDetailsCache, kiloSessionId);
+    if (entry === undefined || entry.source !== 'resolve') {
+      return undefined;
+    }
+    sessionDetailsCache.delete(kiloSessionId);
+    return entry.value;
+  };
+
+  const fetchActiveSessionsForResolution = async (): Promise<ActiveSessionsResult> => {
+    if (readCachedActiveSessions !== undefined) {
+      // A session event clears the manager caches; the external React Query
+      // entry may not have been invalidated yet, so require data refreshed
+      // after that event instead of trusting an up-to-30s-old entry.
+      const rawCachedActiveSessions = readCachedActiveSessions(
+        organizationId,
+        externalCacheInvalidatedAt === 0 ? undefined : { freshSince: externalCacheInvalidatedAt }
+      );
+      const cached = isPromiseLike(rawCachedActiveSessions)
+        ? await rawCachedActiveSessions
+        : rawCachedActiveSessions;
+      if (cached !== undefined && cached !== null) {
+        return cached;
+      }
+    }
+    const cachedEntry = readFreshCacheEntry(activeSessionsCache, activeSessionsCacheKey);
+    if (cachedEntry !== undefined) {
+      return cachedEntry.value;
+    }
+    try {
+      const input = { organizationId } as { organizationId: string | null };
+      const active = await trpcClient.activeSessions.list.query(input);
+      setBoundedCacheEntry(
+        activeSessionsCache,
+        activeSessionsCacheKey,
+        { expiresAt: Date.now() + ACTIVE_SESSIONS_CACHE_TTL_MS, value: active },
+        ACTIVE_SESSIONS_CACHE_MAX_ENTRIES
+      );
+      return active;
+    } catch (error) {
+      activeSessionsCache.clear();
+      throw error;
+    }
+  };
+
+  const subscribeToSessionInvalidation = (): void => {
+    if (typeof userWebConnection.onSessionEvent !== 'function') {
+      return;
+    }
+    for (const event of SESSION_INVALIDATION_EVENTS) {
+      // Call through the connection so the method keeps its receiver.
+      const unsubscribe = userWebConnection.onSessionEvent(event, clearCaches);
+      if (unsubscribe !== undefined) {
+        eventUnsubscribers.push(unsubscribe);
+      }
+    }
+  };
+  subscribeToSessionInvalidation();
+
+  const manager = createSessionManager({
     api: {
       answer: async payload => {
         const input = {
@@ -650,9 +944,30 @@ export function createExtensionAgentSessionManager({
           }),
 
     fetchSession: async (kiloSessionId: KiloSessionId): Promise<FetchedSessionData> => {
-      const sessionResult = await fetchSessionWithNotFoundRetry(kiloSessionId, {
-        query: id => trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: id }),
-      });
+      const cachedSessionResult = takeSessionDetailsForFetch(kiloSessionId);
+      let sessionResult: SessionWithRuntimeState;
+      if (cachedSessionResult !== undefined) {
+        sessionResult = cachedSessionResult;
+      } else {
+        try {
+          sessionResult = await fetchSessionWithNotFoundRetry(kiloSessionId, {
+            query: id => trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: id }),
+          });
+        } catch (error) {
+          sessionDetailsCache.delete(kiloSessionId);
+          throw error;
+        }
+        setBoundedCacheEntry(
+          sessionDetailsCache,
+          kiloSessionId,
+          {
+            expiresAt: Date.now() + SESSION_DETAILS_CACHE_TTL_MS,
+            source: 'fetch',
+            value: sessionResult,
+          },
+          SESSION_DETAILS_CACHE_MAX_ENTRIES
+        );
+      }
       const rs = sessionResult.runtimeState;
       return {
         // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC output type differs from SDK type
@@ -690,6 +1005,7 @@ export function createExtensionAgentSessionManager({
       fetchExtensionSessionSnapshotPage(trpcClient, kiloSessionId, {
         ...options,
         organizationId,
+        readCloudAgentSessionHint: () => readCachedCloudSessionHint(kiloSessionId),
       }),
 
     getTicket: async (
@@ -772,32 +1088,84 @@ export function createExtensionAgentSessionManager({
     },
 
     resolveSession: async (kiloSessionId: KiloSessionId): Promise<ResolvedSession> => {
-      // CliSessionsV2.get first. A failed query propagates — it must NOT
-      // Be silently classified as read-only.
-      const session = await trpcClient.cliSessionsV2.get.query({ session_id: kiloSessionId });
-      if (session.cloud_agent_session_id !== null && session.cloud_agent_session_id !== '') {
-        return {
+      const rawCachedCloudSessionId =
+        readCachedCloudSessionId === undefined
+          ? undefined
+          : readCachedCloudSessionId(kiloSessionId);
+      const cachedCloudAgentSessionId = isPromiseLike(rawCachedCloudSessionId)
+        ? await rawCachedCloudSessionId
+        : rawCachedCloudSessionId;
+      if (
+        cachedCloudAgentSessionId !== undefined &&
+        cachedCloudAgentSessionId !== null &&
+        cachedCloudAgentSessionId !== ''
+      ) {
+        const resolved: ResolvedSession = {
           // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated branded string
-          cloudAgentSessionId: session.cloud_agent_session_id as CloudAgentSessionId,
+          cloudAgentSessionId: cachedCloudAgentSessionId as CloudAgentSessionId,
           kiloSessionId,
           type: 'cloud-agent',
         };
+        rememberResolvedSession(kiloSessionId, resolved);
+        return resolved;
       }
 
-      // Same-org activeSessions.list
-      const listInput = organizationId === null ? { organizationId: null } : { organizationId };
-      const active = await trpcClient.activeSessions.list.query(
-        listInput as { organizationId: string | null }
-      );
-      const activeSession = active.sessions.find(item => item.id === kiloSessionId);
-      if (!activeSession) {
-        return { kiloSessionId, type: 'read-only' };
+      // A fresh React Query history entry proves a non-cloud session; skip
+      // the identity read and let the authoritative fetchSession read metadata.
+      const knownNonCloud = cachedCloudAgentSessionId === null;
+      let session = knownNonCloud ? undefined : readSessionDetailsForResolve(kiloSessionId);
+      if (!knownNonCloud && session === undefined) {
+        try {
+          session = await trpcClient.cliSessionsV2.getWithRuntimeState.query({
+            session_id: kiloSessionId,
+          });
+        } catch (error) {
+          sessionDetailsCache.delete(kiloSessionId);
+          resolvedSessionCache.delete(kiloSessionId);
+          throw error;
+        }
+        setBoundedCacheEntry(
+          sessionDetailsCache,
+          kiloSessionId,
+          {
+            expiresAt: Date.now() + SESSION_DETAILS_CACHE_TTL_MS,
+            source: 'resolve',
+            value: session,
+          },
+          SESSION_DETAILS_CACHE_MAX_ENTRIES
+        );
       }
-      return {
-        kiloSessionId,
-        type: 'remote',
-        ...(activeSession.capabilities ? { capabilities: activeSession.capabilities } : {}),
-      };
+      if (session !== undefined) {
+        const cloudAgentSessionId = session.cloud_agent_session_id;
+        if (cloudAgentSessionId !== null && cloudAgentSessionId !== '') {
+          const resolved: ResolvedSession = {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated branded string
+            cloudAgentSessionId: cloudAgentSessionId as CloudAgentSessionId,
+            kiloSessionId,
+            type: 'cloud-agent',
+          };
+          rememberResolvedSession(kiloSessionId, resolved);
+          return resolved;
+        }
+      }
+
+      let active: ActiveSessionsResult;
+      try {
+        active = await fetchActiveSessionsForResolution();
+      } catch (error) {
+        resolvedSessionCache.delete(kiloSessionId);
+        throw error;
+      }
+      const activeSession = active.sessions.find(item => item.id === kiloSessionId);
+      const resolved: ResolvedSession = !activeSession
+        ? { kiloSessionId, type: 'read-only' }
+        : {
+            kiloSessionId,
+            type: 'remote',
+            ...(activeSession.capabilities ? { capabilities: activeSession.capabilities } : {}),
+          };
+      rememberResolvedSession(kiloSessionId, resolved);
+      return resolved;
     },
 
     spawnedSessionOpen: { graceMs: 20_000, maxAttempts: 13, retryDelayMs: 1500 },
@@ -805,4 +1173,15 @@ export function createExtensionAgentSessionManager({
     userWebConnection,
     websocketBaseUrl: getCloudAgentWsUrl(),
   });
+
+  const destroyManager = manager.destroy;
+  manager.destroy = () => {
+    clearCaches();
+    for (const unsubscribe of eventUnsubscribers) {
+      unsubscribe();
+    }
+    eventUnsubscribers.length = 0;
+    destroyManager.call(manager);
+  };
+  return manager;
 }

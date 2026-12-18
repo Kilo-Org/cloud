@@ -31,6 +31,7 @@ export type BulkBlockResponse = CustomResult<
   {
     error: string;
     foundIds: string[];
+    forbiddenSuperadmin?: boolean;
     batchFailure?: {
       code: 'batch_outcome_unknown';
       committedCount: number;
@@ -66,6 +67,7 @@ export async function bulkBlockUsers(
       blocked_at: kilocode_users.blocked_at,
       blocked_reason: kilocode_users.blocked_reason,
       google_user_email: kilocode_users.google_user_email,
+      is_super_admin: kilocode_users.is_super_admin,
     })
     .from(kilocode_users)
     .where(
@@ -78,11 +80,24 @@ export async function bulkBlockUsers(
   const existingSet = new Set<string>();
   let alreadyBlockedCount = 0;
   const valid: string[] = [];
+  let hasSuperadminTarget = false;
   for (const row of existing) {
     existingSet.add(row.id);
     existingSet.add(row.google_user_email);
+    if (row.is_super_admin) {
+      hasSuperadminTarget = true;
+      continue;
+    }
     if (isBlockedAccount(row)) alreadyBlockedCount++;
     else valid.push(row.id);
+  }
+  if (hasSuperadminTarget) {
+    return {
+      success: false,
+      error: 'Cannot bulk-block superadmin accounts',
+      foundIds: valid,
+      forbiddenSuperadmin: true,
+    };
   }
   const missing = idsOrEmails.filter(id => !existingSet.has(id));
 
@@ -100,7 +115,7 @@ export async function bulkBlockUsers(
     let updatedIds: string[];
     try {
       const result = await blockUsersAndCloseSockets({
-        where: inArray(kilocode_users.id, batch),
+        where: sql`${inArray(kilocode_users.id, batch)} AND ${eq(kilocode_users.is_super_admin, false)}`,
         reason,
         blockedByKiloUserId,
         blockedAt,

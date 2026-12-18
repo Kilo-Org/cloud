@@ -201,6 +201,38 @@ describe('AWS stack proxy DO', () => {
     }
   });
 
+  it('reports a heartbeat received in the same millisecond as the snapshot', async () => {
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const { nonce } = await link.next('challenge');
+      link.send({
+        type: 'proof',
+        protocolVersion: 3,
+        proxyVersion: 'fixture',
+        proof: await createAwsStackProxyProof({
+          credentials,
+          region: stack.region,
+          nonce,
+          now: () => now,
+        }),
+      });
+      await link.next('snapshot');
+      expect(await proxy.releaseHealth(stack.accountId, stack.region)).toBeNull();
+      link.send({ type: 'heartbeat' });
+      await link.next('renew');
+      expect(await proxy.releaseHealth(stack.accountId, stack.region)).toMatchObject({
+        protocol: 3,
+        version: 'fixture',
+        heartbeat: expect.any(Number),
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('refuses a link before setup records the stack', async () => {
     const response = await proxy.fetch('https://worker.test/link', {
       headers: { Upgrade: 'websocket' },

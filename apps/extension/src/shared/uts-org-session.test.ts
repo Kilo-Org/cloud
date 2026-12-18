@@ -1,4 +1,4 @@
-/* eslint-disable jest/no-hooks, promise/prefer-await-to-callbacks, require-await, typescript/no-unsafe-type-assertion, typescript/require-await, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-describe-function-title, vitest/require-top-level-describe -- The fixture mocks stand in for the store modules and each test drives one retirement pass. */
+/* eslint-disable jest/no-hooks, promise/prefer-await-to-callbacks, require-await, typescript/no-unsafe-type-assertion, typescript/require-await, unicorn/no-useless-undefined, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-describe-function-title, vitest/require-top-level-describe -- The fixture mocks stand in for the store modules and each test drives one retirement pass. */
 import { UTS_REFRESH_TOKEN_PREFIX } from '@kilocode/uts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MintedTokens, authorize, generateDeviceKey, mintTokens } from './uts-auth-wire';

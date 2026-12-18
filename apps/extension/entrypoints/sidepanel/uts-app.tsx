@@ -394,9 +394,9 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           return false;
         }
         /* Remote organization retirement starts once the stores lock is released. */
-        const subject = active.subject ?? null;
-        if (subject !== null) {
-          pendingOrgRevocations.current.add(subject);
+        const signoutSubject = active.subject ?? null;
+        if (signoutSubject !== null) {
+          pendingOrgRevocations.current.add(signoutSubject);
         }
         update(
           revoked.kind === 'signedOut'

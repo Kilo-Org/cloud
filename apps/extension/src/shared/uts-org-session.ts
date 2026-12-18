@@ -276,17 +276,16 @@ export async function signInUtsOrg(
             recordIdentity
           )) {
             /* A background pass owns this record; its revocation will delete or preserve it. */
-            if (revocationsInFlight.has(revocationFlightKey(target.environment, key))) {
-              continue;
-            }
-            try {
-              // eslint-disable-next-line no-await-in-loop -- records are retired one at a time
-              await revokeGrant(target, record.refreshToken);
-              // eslint-disable-next-line no-await-in-loop -- the live record is deleted with its key
-              await deleteOrgRecord(target.environment, key);
-            } catch {
-              /* Keep the durable record for another attempt; it must not abort the new authorization. */
-              break;
+            if (!revocationsInFlight.has(revocationFlightKey(target.environment, key))) {
+              try {
+                // eslint-disable-next-line no-await-in-loop -- records are retired one at a time
+                await revokeGrant(target, record.refreshToken);
+                // eslint-disable-next-line no-await-in-loop -- the live record is deleted with its key
+                await deleteOrgRecord(target.environment, key);
+              } catch {
+                /* Keep the durable record for another attempt; it must not abort the new authorization. */
+                break;
+              }
             }
           }
           const existing = await readOrgSession(target.environment, accountId, organizationId);
@@ -464,11 +463,10 @@ export async function revokeRetiredUtsOrgSessions(
       const liveKey = orgRecordKey(accountId, record.organizationId);
       if (record.kind === 'revoking' && key.startsWith(`${liveKey}:revoking:`)) {
         const flightKey = revocationFlightKey(target.environment, key);
-        if (revocationsInFlight.has(flightKey)) {
-          continue;
+        if (!revocationsInFlight.has(flightKey)) {
+          revocationsInFlight.add(flightKey);
+          retired.push({ flightKey, key, refreshToken: record.refreshToken });
         }
-        revocationsInFlight.add(flightKey);
-        retired.push({ flightKey, key, refreshToken: record.refreshToken });
       }
     }
   });

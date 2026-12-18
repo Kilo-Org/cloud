@@ -10,7 +10,13 @@ import { decodeJwt } from 'jose';
 import { createClient } from '../../../../packages/sandbox-sdk/src/index.js';
 import { createPatString } from '@kilocode/verify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { authenticateV1, revalidatePreviewCredential } from '../../src/v1/auth.js';
+import {
+  authenticateV1,
+  invalidatePreviewOrgAccessCache,
+  PREVIEW_ORG_ACCESS_CACHE_MAX_ENTRIES,
+  PREVIEW_ORG_ACCESS_CACHE_TTL_MS,
+  revalidatePreviewCredential,
+} from '../../src/v1/auth.js';
 import type * as ChatsModule from '../../src/v1/chats.js';
 import type { V1RouteId } from '../../src/v1/scopes.js';
 import { registerV1Routes } from '../../src/v1/routes.js';
@@ -153,6 +159,14 @@ const request = (bearer: string, org?: string, ip = true) =>
     },
   });
 
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>(r => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
 function admit(bearer: string, org?: string, route: V1RouteId = 'POST /v1/sandboxes') {
   return authenticateV1(env, request(bearer, org), route, ctx);
 }
@@ -190,6 +204,7 @@ const interactive = (org?: string, exp?: number) =>
 beforeEach(async () => {
   interactiveSession = crypto.randomUUID();
   records.clear();
+  invalidatePreviewOrgAccessCache();
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.billing.mockResolvedValue('paid');
   mocks.balance.mockResolvedValue({ success: true });
@@ -284,6 +299,430 @@ it.each(['UTS', 'organization PAT'] as const)(
     });
   }
 );
+
+const HTTP_PREVIEW_OPTIONS = { refreshFeed: false, cacheOrgAccess: true } as const;
+
+function clearFeedCalls() {
+  fixture.calls.head = 0;
+  fixture.calls.list = 0;
+  fixture.calls.bootstrap = 0;
+  fixture.calls.jwks = 0;
+}
+
+it.each(['UTS', 'organization PAT'] as const)(
+  'revalidates %s preview subresources against the held feed and caches admitted org access',
+  async kind => {
+    const bearer =
+      kind === 'UTS'
+        ? await interactive(ORG_ID)
+        : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+    const auth = await admit(bearer, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    clearFeedCalls();
+    mocks.access.mockClear();
+    for (let i = 0; i < 3; i += 1) {
+      expect(
+        await revalidatePreviewCredential(
+          env,
+          auth.principal,
+          auth.previewCredential,
+          ctx,
+          HTTP_PREVIEW_OPTIONS
+        )
+      ).toBe(true);
+    }
+    expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
+    expect(mocks.access).toHaveBeenCalledTimes(1);
+  }
+);
+
+it.each(['UTS', 'organization PAT'] as const)(
+  'keeps strict live feed refresh and org queries for direct %s preview revalidation',
+  async kind => {
+    const bearer =
+      kind === 'UTS'
+        ? await interactive(ORG_ID)
+        : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+    const auth = await admit(bearer, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    expect(
+      await revalidatePreviewCredential(
+        env,
+        auth.principal,
+        auth.previewCredential,
+        ctx,
+        HTTP_PREVIEW_OPTIONS
+      )
+    ).toBe(true);
+    clearFeedCalls();
+    mocks.access.mockClear();
+    expect(await revalidatePreviewCredential(env, auth.principal, auth.previewCredential)).toBe(
+      true
+    );
+    expect(fixture.calls.head).toBeGreaterThan(0);
+    expect(mocks.access).toHaveBeenCalledTimes(1);
+
+    clearFeedCalls();
+    mocks.access.mockClear();
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        refreshFeed: true,
+        cacheOrgAccess: false,
+      })
+    ).toBe(true);
+    expect(fixture.calls.head).toBeGreaterThan(0);
+    expect(mocks.access).toHaveBeenCalledTimes(1);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'denies a revoked %s preview subresource from the held feed without a feed RPC',
+  async kind => {
+    const revokedSid = crypto.randomUUID();
+    const revokedPat = kind === 'PAT' ? await personalAccessToken() : undefined;
+    const revokedBearer =
+      revokedPat !== undefined
+        ? revokedPat.token
+        : await fixture.mint({
+            sub: USER,
+            sid: revokedSid,
+            aud: 'cloud-agent-next',
+            scope: SANDBOX_V1_SCOPES.use,
+          });
+    const auth = await admit(revokedBearer);
+    if (!auth) throw new Error('Missing authorization');
+    const refresher = await admit(
+      kind === 'PAT' ? (await personalAccessToken()).token : await interactive()
+    );
+    if (!refresher) throw new Error('Missing refresh authorization');
+    // The feed only adopts a changed list under a signed head from a later second.
+    await new Promise(resolve => setTimeout(resolve, 1_100));
+    if (revokedPat !== undefined) await fixture.setRevokedPats([revokedPat.patId]);
+    else await fixture.setRevokedSessions([revokedSid]);
+    expect(await refresher.revalidate()).toBe(true);
+    clearFeedCalls();
+    mocks.access.mockClear();
+    expect(
+      await revalidatePreviewCredential(
+        env,
+        auth.principal,
+        auth.previewCredential,
+        ctx,
+        HTTP_PREVIEW_OPTIONS
+      )
+    ).toBe(false);
+    expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
+    expect(mocks.access).not.toHaveBeenCalled();
+  }
+);
+
+it('never caches org denials or unavailable policy reads and evicts an admitted entry on denial', async () => {
+  const auth = await admit(await interactive(ORG_ID), ORG_ID);
+  if (!auth) throw new Error('Missing authorization');
+  mocks.access.mockClear();
+  expect(
+    await revalidatePreviewCredential(
+      env,
+      auth.principal,
+      auth.previewCredential,
+      ctx,
+      HTTP_PREVIEW_OPTIONS
+    )
+  ).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(1);
+
+  mocks.access.mockResolvedValueOnce('sso_required');
+  await expect(
+    revalidatePreviewCredential(env, auth.principal, auth.previewCredential)
+  ).rejects.toMatchObject({ status: 403, code: 'sso_required' });
+  expect(mocks.access).toHaveBeenCalledTimes(2);
+
+  mocks.access.mockResolvedValue('sso_required');
+  await expect(
+    revalidatePreviewCredential(
+      env,
+      auth.principal,
+      auth.previewCredential,
+      ctx,
+      HTTP_PREVIEW_OPTIONS
+    )
+  ).rejects.toMatchObject({ status: 403, code: 'sso_required' });
+  expect(mocks.access).toHaveBeenCalledTimes(3);
+  await expect(
+    revalidatePreviewCredential(
+      env,
+      auth.principal,
+      auth.previewCredential,
+      ctx,
+      HTTP_PREVIEW_OPTIONS
+    )
+  ).rejects.toMatchObject({ status: 403, code: 'sso_required' });
+  expect(mocks.access).toHaveBeenCalledTimes(4);
+
+  mocks.access.mockRejectedValue(new Error('database unavailable'));
+  for (let i = 0; i < 2; i += 1) {
+    await expect(
+      revalidatePreviewCredential(
+        env,
+        auth.principal,
+        auth.previewCredential,
+        ctx,
+        HTTP_PREVIEW_OPTIONS
+      )
+    ).rejects.toMatchObject({ status: 503 });
+  }
+  expect(mocks.access).toHaveBeenCalledTimes(6);
+});
+
+it('separates cached org access by proof and canonicalizes organization ids', async () => {
+  const auth = await admit(await interactive(ORG_ID), ORG_ID);
+  if (!auth) throw new Error('Missing authorization');
+  const credential = auth.previewCredential;
+  if (credential.kind !== 'access_token') throw new Error('Expected interactive credential');
+  mocks.access.mockClear();
+  expect(
+    await revalidatePreviewCredential(
+      env,
+      { ...auth.principal, orgId: ORG_ID.toUpperCase() },
+      credential,
+      ctx,
+      HTTP_PREVIEW_OPTIONS
+    )
+  ).toBe(true);
+  expect(
+    await revalidatePreviewCredential(env, auth.principal, credential, ctx, HTTP_PREVIEW_OPTIONS)
+  ).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(1);
+
+  mocks.access.mockResolvedValueOnce('sso_required');
+  await expect(
+    revalidatePreviewCredential(
+      env,
+      auth.principal,
+      { ...credential, amr: [] },
+      ctx,
+      HTTP_PREVIEW_OPTIONS
+    )
+  ).rejects.toMatchObject({ status: 403, code: 'sso_required' });
+  expect(mocks.access).toHaveBeenCalledTimes(2);
+});
+
+it('expires cached org access at the TTL and credential expiry bounds', async () => {
+  const start = 1_700_000_000_000;
+  const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+  try {
+    const auth = await admit(await interactive(ORG_ID), ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    mocks.access.mockClear();
+    expect(
+      await revalidatePreviewCredential(
+        env,
+        auth.principal,
+        auth.previewCredential,
+        ctx,
+        HTTP_PREVIEW_OPTIONS
+      )
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(1);
+    now.mockReturnValue(start + PREVIEW_ORG_ACCESS_CACHE_TTL_MS - 1);
+    expect(
+      await revalidatePreviewCredential(
+        env,
+        auth.principal,
+        auth.previewCredential,
+        ctx,
+        HTTP_PREVIEW_OPTIONS
+      )
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(1);
+    now.mockReturnValue(start + PREVIEW_ORG_ACCESS_CACHE_TTL_MS);
+    expect(
+      await revalidatePreviewCredential(
+        env,
+        auth.principal,
+        auth.previewCredential,
+        ctx,
+        HTTP_PREVIEW_OPTIONS
+      )
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(2);
+
+    now.mockReturnValue(start);
+    const soon = await personalAccessToken({
+      org: ORG_ID,
+      ssoOrg: 'workos-own',
+      expiresAt: Math.floor(start / 1000) + 2,
+    });
+    const short = await admit(soon.token, ORG_ID);
+    if (!short) throw new Error('Missing authorization');
+    mocks.access.mockClear();
+    expect(
+      await revalidatePreviewCredential(
+        env,
+        short.principal,
+        short.previewCredential,
+        ctx,
+        HTTP_PREVIEW_OPTIONS
+      )
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(1);
+    now.mockReturnValue(start + PREVIEW_ORG_ACCESS_CACHE_TTL_MS - 1);
+    expect(
+      await revalidatePreviewCredential(
+        env,
+        short.principal,
+        short.previewCredential,
+        ctx,
+        HTTP_PREVIEW_OPTIONS
+      )
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(1);
+    now.mockReturnValue(start + PREVIEW_ORG_ACCESS_CACHE_TTL_MS);
+    expect(
+      await revalidatePreviewCredential(
+        env,
+        short.principal,
+        short.previewCredential,
+        ctx,
+        HTTP_PREVIEW_OPTIONS
+      )
+    ).toBe(false);
+    expect(mocks.access).toHaveBeenCalledTimes(1);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it('bounds the preview org access cache with LRU eviction', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  try {
+    const auth = await admit(await interactive(ORG_ID), ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    mocks.access.mockClear();
+    const org = (index: number) =>
+      `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`;
+    for (let i = 0; i < PREVIEW_ORG_ACCESS_CACHE_MAX_ENTRIES; i += 1) {
+      expect(
+        await revalidatePreviewCredential(
+          env,
+          { ...auth.principal, orgId: org(i) },
+          auth.previewCredential,
+          ctx,
+          HTTP_PREVIEW_OPTIONS
+        )
+      ).toBe(true);
+    }
+    expect(mocks.access).toHaveBeenCalledTimes(PREVIEW_ORG_ACCESS_CACHE_MAX_ENTRIES);
+
+    expect(
+      await revalidatePreviewCredential(
+        env,
+        { ...auth.principal, orgId: org(PREVIEW_ORG_ACCESS_CACHE_MAX_ENTRIES) },
+        auth.previewCredential,
+        ctx,
+        HTTP_PREVIEW_OPTIONS
+      )
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(PREVIEW_ORG_ACCESS_CACHE_MAX_ENTRIES + 1);
+    expect(
+      await revalidatePreviewCredential(
+        env,
+        { ...auth.principal, orgId: org(0) },
+        auth.previewCredential,
+        ctx,
+        HTTP_PREVIEW_OPTIONS
+      )
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(PREVIEW_ORG_ACCESS_CACHE_MAX_ENTRIES + 2);
+    expect(
+      await revalidatePreviewCredential(
+        env,
+        { ...auth.principal, orgId: org(PREVIEW_ORG_ACCESS_CACHE_MAX_ENTRIES) },
+        auth.previewCredential,
+        ctx,
+        HTTP_PREVIEW_OPTIONS
+      )
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(PREVIEW_ORG_ACCESS_CACHE_MAX_ENTRIES + 2);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it('coalesces concurrent preview org reads and fences stale in-flight write-backs on invalidation', async () => {
+  const auth = await admit(await interactive(ORG_ID), ORG_ID);
+  if (!auth) throw new Error('Missing authorization');
+  mocks.access.mockClear();
+  const started = deferred<void>();
+  const gate = deferred<void>();
+  mocks.access.mockImplementationOnce(async () => {
+    started.resolve();
+    await gate.promise;
+    return 'admitted';
+  });
+  const first = revalidatePreviewCredential(
+    env,
+    auth.principal,
+    auth.previewCredential,
+    ctx,
+    HTTP_PREVIEW_OPTIONS
+  );
+  const second = revalidatePreviewCredential(
+    env,
+    auth.principal,
+    auth.previewCredential,
+    ctx,
+    HTTP_PREVIEW_OPTIONS
+  );
+  await started.promise;
+  await new Promise(resolve => setTimeout(resolve, 0));
+  gate.resolve();
+  expect(await Promise.all([first, second])).toEqual([true, true]);
+  expect(mocks.access).toHaveBeenCalledTimes(1);
+
+  mocks.access.mockClear();
+  invalidatePreviewOrgAccessCache();
+  const startedStale = deferred<void>();
+  const gateStale = deferred<void>();
+  mocks.access.mockImplementationOnce(async () => {
+    startedStale.resolve();
+    await gateStale.promise;
+    return 'admitted';
+  });
+  const stale = revalidatePreviewCredential(
+    env,
+    auth.principal,
+    auth.previewCredential,
+    ctx,
+    HTTP_PREVIEW_OPTIONS
+  );
+  await startedStale.promise;
+  invalidatePreviewOrgAccessCache();
+  mocks.access.mockResolvedValueOnce('sso_required');
+  await expect(
+    revalidatePreviewCredential(
+      env,
+      auth.principal,
+      auth.previewCredential,
+      ctx,
+      HTTP_PREVIEW_OPTIONS
+    )
+  ).rejects.toMatchObject({ status: 403, code: 'sso_required' });
+  gateStale.resolve();
+  expect(await stale).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(2);
+
+  expect(
+    await revalidatePreviewCredential(
+      env,
+      auth.principal,
+      auth.previewCredential,
+      ctx,
+      HTTP_PREVIEW_OPTIONS
+    )
+  ).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(3);
+});
 
 it('refuses a personal PAT when an organization header is sent', async () => {
   const { token } = await personalAccessToken({ org: null });

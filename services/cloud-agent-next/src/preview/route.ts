@@ -1,4 +1,4 @@
-import { revalidatePreviewCredential } from '../v1/auth.js';
+import { invalidatePreviewOrgAccessCache, revalidatePreviewCredential } from '../v1/auth.js';
 import { V1Failure } from '../v1/errors.js';
 import { TRPCError } from '@trpc/server';
 import { PreviewTicketTargetSchema, UTS_PREVIEW_SESSION_PREFIX } from '@kilocode/uts-contracts';
@@ -221,6 +221,7 @@ function previewLookupState(deps: PreviewRouteDeps): PreviewLookupState {
  * already-in-flight lookup from writing stale data back into the cache.
  */
 export function invalidatePreviewProxyLookup(targetId?: string, deps?: PreviewRouteDeps): void {
+  if (targetId === undefined) invalidatePreviewOrgAccessCache();
   if (deps === undefined) {
     if (targetId === undefined) {
       previewLookupGlobalEpoch += 1;
@@ -401,11 +402,16 @@ async function resolveProxyAccessAndTarget(
   return { ...(await inflight.promise), fromCache: false };
 }
 
-function credentialLookupKey(claims: PreviewEntryClaims | PreviewClaims, env: Env): string {
+function credentialLookupKey(
+  claims: PreviewEntryClaims | PreviewClaims,
+  env: Env,
+  websocket: boolean
+): string {
   return JSON.stringify({
     userId: claims.userId,
     organizationId: claims.organizationId ?? null,
     credential: claims.credential,
+    websocket,
     hostSuffix: env.PREVIEW_HOST_SUFFIX,
     environment: env.ENVIRONMENT,
   });
@@ -415,12 +421,13 @@ function revalidatePreviewCredentialCoalesced(
   claims: PreviewEntryClaims | PreviewClaims,
   env: Env,
   deps: PreviewRouteDeps,
+  websocket: boolean,
   ctx?: SecretsExecutionContext
 ): Promise<CredentialOutcome> {
   const credential = claims.credential;
   if (credential === undefined) return Promise.resolve({ status: 'ok' });
   const state = previewLookupState(deps);
-  const key = credentialLookupKey(claims, env);
+  const key = credentialLookupKey(claims, env, websocket);
   const existing = state.credentialInflight.get(key);
   if (existing !== undefined) return existing;
   const created = (async (): Promise<CredentialOutcome> => {
@@ -432,7 +439,10 @@ function revalidatePreviewCredentialCoalesced(
           orgId: claims.organizationId ?? null,
         },
         credential,
-        ctx
+        ctx,
+        websocket
+          ? { refreshFeed: true, cacheOrgAccess: false }
+          : { refreshFeed: false, cacheOrgAccess: true }
       );
       return valid ? { status: 'ok' } : { status: 'denied' };
     } catch (error) {
@@ -813,6 +823,7 @@ async function handleEntry(
     sessionToken = result.value.credential;
   }
   invalidatePreviewProxyLookup(previewTargetId(match) ?? undefined, deps);
+  invalidatePreviewOrgAccessCache();
   const cookie = [
     `${previewCookieName(url.protocol === 'https:')}=${sessionToken}`,
     'HttpOnly',
@@ -1009,7 +1020,7 @@ async function handleProxy(
           kid: claims.credential.kid,
         };
       }
-      credentialOutcome = revalidatePreviewCredentialCoalesced(claims, env, deps, ctx);
+      credentialOutcome = revalidatePreviewCredentialCoalesced(claims, env, deps, websocket, ctx);
     }
   }
 
@@ -1018,6 +1029,7 @@ async function handleProxy(
   if (credentialOutcome !== null) {
     const outcome = await credentialOutcome;
     if (outcome.status !== 'ok') {
+      invalidatePreviewOrgAccessCache();
       invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
       await lookupPromise.catch(() => {});
       if (outcome.status === 'denied') return fixed(401, PREVIEW_SESSION_MISSING_TEXT);

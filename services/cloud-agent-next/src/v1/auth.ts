@@ -71,6 +71,162 @@ type GateEnv = UserBearerEnv & {
   factory?: FactoryGrant;
 };
 
+/** Bound the preview org membership + SSO cache; only admitted decisions are retained. */
+export const PREVIEW_ORG_ACCESS_CACHE_MAX_ENTRIES = 256;
+export const PREVIEW_ORG_ACCESS_CACHE_TTL_MS = 2_000;
+
+export type RevalidatePreviewCredentialOptions = {
+  /** Refetch the UTS revocation feed before deciding. Defaults to a live refresh. */
+  refreshFeed?: boolean;
+  /**
+   * Reuse a short-lived admitted organization membership + SSO decision. Defaults to a live read
+   * for every call.
+   */
+  cacheOrgAccess?: boolean;
+};
+
+type CachedPreviewOrgAccess = {
+  expiresAtMs: number;
+  epoch: number;
+};
+
+type PreviewOrgAccessInflight = {
+  promise: Promise<UtsAuthOrgDecision>;
+  epoch: number;
+};
+
+const previewOrgAccessCache = new Map<string, CachedPreviewOrgAccess>();
+const previewOrgAccessInflight = new Map<string, PreviewOrgAccessInflight>();
+let previewOrgAccessEpoch = 0;
+
+/** Drops cached preview org access decisions and fences stale in-flight write-backs. */
+export function invalidatePreviewOrgAccessCache(): void {
+  previewOrgAccessEpoch += 1;
+  previewOrgAccessCache.clear();
+  previewOrgAccessInflight.clear();
+}
+
+function previewOrgAccessKey(
+  env: Env,
+  userId: string,
+  orgId: string,
+  proof: UtsAuthOrgProof
+): string {
+  const common = [env.ENVIRONMENT, env.HYPERDRIVE.connectionString, userId, orgId.toLowerCase()];
+  if (proof.kind === 'interactive') {
+    return JSON.stringify([
+      ...common,
+      proof.kind,
+      proof.amr ?? null,
+      proof.tokenOrganizationId,
+      proof.ssoOrganizationId,
+    ]);
+  }
+  if (proof.kind === 'pat') {
+    return JSON.stringify([
+      ...common,
+      proof.kind,
+      proof.tokenOrganizationId,
+      proof.ssoOrganizationId,
+    ]);
+  }
+  return JSON.stringify([
+    ...common,
+    proof.kind,
+    proof.grantId,
+    proof.workload,
+    proof.tokenOrganizationId,
+  ]);
+}
+
+function readCachedPreviewOrgAccess(
+  key: string,
+  now: number,
+  credentialExpiresAtMs: number
+): boolean {
+  const entry = previewOrgAccessCache.get(key);
+  if (entry === undefined) return false;
+  const validUntil = Math.min(entry.expiresAtMs, credentialExpiresAtMs);
+  if (entry.epoch !== previewOrgAccessEpoch || validUntil <= now) {
+    previewOrgAccessCache.delete(key);
+    return false;
+  }
+  // Refresh the LRU position.
+  previewOrgAccessCache.delete(key);
+  previewOrgAccessCache.set(key, entry);
+  return true;
+}
+
+function writeCachedPreviewOrgAccess(
+  key: string,
+  expiresAtMs: number,
+  capturedEpoch: number
+): void {
+  if (capturedEpoch !== previewOrgAccessEpoch) return;
+  const now = Date.now();
+  if (expiresAtMs <= now) return;
+  for (const [cachedKey, entry] of previewOrgAccessCache) {
+    if (entry.epoch !== previewOrgAccessEpoch || entry.expiresAtMs <= now) {
+      previewOrgAccessCache.delete(cachedKey);
+    }
+  }
+  previewOrgAccessCache.delete(key);
+  while (previewOrgAccessCache.size >= PREVIEW_ORG_ACCESS_CACHE_MAX_ENTRIES) {
+    const oldest = previewOrgAccessCache.keys().next().value;
+    if (oldest === undefined) break;
+    previewOrgAccessCache.delete(oldest);
+  }
+  previewOrgAccessCache.set(key, { expiresAtMs, epoch: capturedEpoch });
+}
+
+async function readPreviewOrgAccessCached(
+  gateEnv: GateEnv,
+  key: string,
+  input: { userId: string; orgId: string; proof: UtsAuthOrgProof },
+  credentialExpiresAtMs: number
+): Promise<UtsAuthOrgDecision> {
+  if (readCachedPreviewOrgAccess(key, Date.now(), credentialExpiresAtMs)) return 'admitted';
+  let inflight = previewOrgAccessInflight.get(key);
+  if (inflight !== undefined && inflight.epoch !== previewOrgAccessEpoch) {
+    previewOrgAccessInflight.delete(key);
+    inflight = undefined;
+  }
+  if (inflight === undefined) {
+    const epoch = previewOrgAccessEpoch;
+    const promise = authorizeOrganization(gateEnv, input).then(decision => {
+      if (decision === 'admitted') {
+        const expiresAtMs = Math.min(
+          Date.now() + PREVIEW_ORG_ACCESS_CACHE_TTL_MS,
+          credentialExpiresAtMs
+        );
+        writeCachedPreviewOrgAccess(key, expiresAtMs, epoch);
+      } else {
+        previewOrgAccessCache.delete(key);
+      }
+      return decision;
+    });
+    const created: PreviewOrgAccessInflight = { promise, epoch };
+    previewOrgAccessInflight.set(key, created);
+    promise
+      .finally(() => {
+        if (previewOrgAccessInflight.get(key) === created) previewOrgAccessInflight.delete(key);
+      })
+      .catch(() => {});
+    inflight = created;
+  }
+  return inflight.promise;
+}
+
+async function readPreviewOrgAccessLive(
+  gateEnv: GateEnv,
+  key: string,
+  input: { userId: string; orgId: string; proof: UtsAuthOrgProof }
+): Promise<UtsAuthOrgDecision> {
+  const decision = await authorizeOrganization(gateEnv, input);
+  if (decision !== 'admitted') previewOrgAccessCache.delete(key);
+  return decision;
+}
+
 function logRefusal(routeId: V1RouteId, reason: string, extra: Record<string, unknown> = {}): void {
   logControlDiagnostic(
     'cloud_agent_sandbox_v1_auth_refused',
@@ -509,8 +665,11 @@ export async function revalidatePreviewCredential(
   env: Env,
   principal: V1Principal,
   credential: V1Auth['previewCredential'],
-  ctx?: HonoExecutionContext
+  ctx?: HonoExecutionContext,
+  options: RevalidatePreviewCredentialOptions = {}
 ): Promise<boolean> {
+  const refreshFeed = options.refreshFeed ?? true;
+  const cacheOrgAccess = options.cacheOrgAccess ?? false;
   if (
     credential.kind === 'workflow' ||
     utsEnvironment(env) === null ||
@@ -523,19 +682,20 @@ export async function revalidatePreviewCredential(
   }
   const gateEnv = gateEnvOf(env, ctx);
   const waitUntil = waitFor(ctx);
+  const feed = refreshFeed ? 'refresh' : undefined;
   const checked =
     credential.kind === 'pat'
       ? await v1AuthGate.checkPatRecord(
           { sub: principal.userId, patId: credential.patId },
           gateEnv,
           waitUntil,
-          'refresh'
+          feed
         )
       : await v1AuthGate.checkTokenRecord(
           { sub: principal.userId, ...credential },
           gateEnv,
           waitUntil,
-          'refresh'
+          feed
         );
   if (!checked.ok && checked.status === 503) {
     throw authenticationUnavailable();
@@ -555,11 +715,11 @@ export async function revalidatePreviewCredential(
             tokenOrganizationId: credential.org ?? null,
             ssoOrganizationId: credential.sso_org ?? null,
           };
-    const orgDecision = await authorizeOrganization(gateEnv, {
-      userId: principal.userId,
-      orgId: principal.orgId,
-      proof,
-    });
+    const orgInput = { userId: principal.userId, orgId: principal.orgId, proof };
+    const key = previewOrgAccessKey(env, principal.userId, principal.orgId, proof);
+    const orgDecision = cacheOrgAccess
+      ? await readPreviewOrgAccessCached(gateEnv, key, orgInput, credential.exp * 1000)
+      : await readPreviewOrgAccessLive(gateEnv, key, orgInput);
     if (orgDecision === 'unavailable') {
       throw new V1Failure(
         503,

@@ -372,15 +372,33 @@ export class PreviewTunnel extends DurableObject<Env> {
   }
 
   private async proxyHttp(request: Request, target: OpenTarget): Promise<Response> {
+    const expiryHeader = request.headers.get(PREVIEW_MARKER_EXPIRES_HEADER);
+    const expiresAtMs = expiryHeader === null ? undefined : Number(expiryHeader);
+    if (
+      expiresAtMs !== undefined &&
+      (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now())
+    ) {
+      return new Response('Preview session expired', { status: 401 });
+    }
+    const expired = () => expiresAtMs !== undefined && expiresAtMs <= Date.now();
     const method = request.method;
     const prepared = prepareOpenFrame({ type: 'open', stream: 0, open: { ...target, method } });
     if (!prepared.ok) return previewTunnelFailureResponse(prepared.failure);
-    if (!(await this.httpSlots.acquire())) return previewTunnelFailureResponse('busy');
+    const acquired = await this.httpSlots.acquire();
+    if (expired()) {
+      if (acquired) this.httpSlots.release();
+      return new Response('Preview session expired', { status: 401 });
+    }
+    if (!acquired) return previewTunnelFailureResponse('busy');
     let release: (() => void) | null = () => this.httpSlots.release();
     try {
       const pipeline = new RequestBodyPipeline(request.body);
       const opened = await this.openStream(
-        tunnel => new HttpTunnelStream(this.nextHttpStreamId(tunnel), tunnel, method),
+        tunnel =>
+          new HttpTunnelStream(this.nextHttpStreamId(tunnel), tunnel, method, {
+            expiresAtMs,
+            onExpired: () => pipeline.abort(),
+          }),
         prepared.encoded,
         {
           attach: stream => pipeline.attach(stream),
@@ -389,13 +407,18 @@ export class PreviewTunnel extends DurableObject<Env> {
           abort: () => pipeline.abort(),
         }
       );
-      if (!opened.ok) return previewTunnelFailureResponse(opened.failure);
+      if (!opened.ok) {
+        if (expired()) return new Response('Preview session expired', { status: 401 });
+        return previewTunnelFailureResponse(opened.failure);
+      }
       const stream = opened.stream;
       stream.adoptSlot(release);
       release = null;
       stream.startHeadBackstop(this.limits.headBackstopMs);
       const head = await stream.headResult();
-      return head.ok ? head.response : previewTunnelFailureResponse(head.failure);
+      if (head.ok) return head.response;
+      if (expired()) return new Response('Preview session expired', { status: 401 });
+      return previewTunnelFailureResponse(head.failure);
     } finally {
       release?.();
     }

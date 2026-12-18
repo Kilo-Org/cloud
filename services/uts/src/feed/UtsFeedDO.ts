@@ -49,15 +49,16 @@ const KEY_STATE = 'feed-key-state';
  * Worker serves no head over 20 seconds old, and a backfill that hangs is given up only after 10
  * seconds (5 for the connect), so the period covers a late tick, two runs and that timeout:
  * `0.75 + 5 + 5 + 6 ≈ 16.75 < 20`. A 7-second period reaches 20.75 and the feed answers 503. A
- * publish moves the alarm to the next second (`FeedLedger.backfillWantedAt`), and a restart runs
- * the first backfill at once.
+ * publish moves the alarm to the next second (`FeedLedger.backfillWantedAt`), and a restart
+ * starts the first backfill during load.
  */
 export const FEED_ALARM_INTERVAL_MS = 5 * 1000;
 
 /**
  * The alarm period while the environment binds no identity store: there is nothing to backfill,
- * so the alarm only rotates the feed key, which changes once in 30 days. Loading moves an alarm
- * this far out back to now once the store is bound (`#load`).
+ * so the alarm only rotates the feed key, which changes once in 30 days. Loading starts the first
+ * backfill and moves an alarm farther out than this interval into the regular interval once the
+ * store is bound (`#load`).
  */
 export const FEED_UNBOUND_ALARM_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -71,12 +72,13 @@ export const FEED_BACKFILL_DEADLINE_MS = 10 * 1000;
 const FEED_BACKFILL_CONNECT_TIMEOUT_MS = 5 * 1000;
 
 /**
- * How long a head RPC may wait for the backfill started on object load. FeedReads gives a head
- * at most `FEED_HEAD_OBJECT_CALL_DEADLINE_MS` (1.1 s) after a bundle mint that can take 500 ms,
- * while the whole head call has 1.35 s, so 800 ms fits both remaining budgets and leaves room
- * for the RPC. A slower backfill leaves the head fail-closed as `unavailable`.
+ * Total time a cold head may spend authorizing and waiting for the backfill started on object
+ * load. FeedReads gives a head at most `FEED_HEAD_OBJECT_CALL_DEADLINE_MS` (1.1 s) after a
+ * bundle mint that can take 500 ms, while the whole head call has 1.35 s, so 600 ms leaves room
+ * for cold object load and RPC overhead. A slower backfill leaves the head fail-closed as
+ * `unavailable`, logged as `uts_feed.head.startup_wait_timed_out`.
  */
-export const HEAD_BACKFILL_WAIT_MS = 800;
+export const HEAD_BACKFILL_WAIT_MS = 600;
 
 export type FeedPublicKeysResult =
   | ({ status: 'ok' } & FeedPublicKeys)
@@ -201,6 +203,7 @@ export class UtsFeedDO extends DurableObject<Env> {
    * every release sends, so an oversized list never breaks the wire schema or the head.
    */
   async head(options?: FeedHeadOptions, auth?: string): Promise<FeedReadsHead> {
+    const startedAt = Date.now();
     const gate = await this.#checkAuth('head', auth);
     if (gate.mode === 'misconfigured') return { status: 'misconfigured' };
     if (gate.mode === 'refused') return { status: 'refused' };
@@ -208,12 +211,24 @@ export class UtsFeedDO extends DurableObject<Env> {
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured' };
     if (!this.#ledger.vouches(Date.now()) && this.#initialBackfill !== null) {
-      const waited = Promise.withResolvers<'timeout'>();
-      const timer = setTimeout(() => waited.resolve('timeout'), HEAD_BACKFILL_WAIT_MS);
-      try {
-        await Promise.race([this.#initialBackfill, waited.promise]);
-      } finally {
-        clearTimeout(timer);
+      const remainingMs = HEAD_BACKFILL_WAIT_MS - (Date.now() - startedAt);
+      let timedOut = remainingMs <= 0;
+      if (!timedOut) {
+        const waited = Promise.withResolvers<'timeout'>();
+        const timer = setTimeout(() => waited.resolve('timeout'), remainingMs);
+        try {
+          timedOut = (await Promise.race([this.#initialBackfill, waited.promise])) === 'timeout';
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      if (timedOut && !this.#ledger.vouches(Date.now())) {
+        console.error(
+          JSON.stringify({
+            event: 'uts_feed.head.startup_wait_timed_out',
+            elapsedMs: Date.now() - startedAt,
+          })
+        );
       }
     }
     const answer = await this.#ledger.head(

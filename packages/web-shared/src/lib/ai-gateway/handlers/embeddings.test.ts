@@ -223,7 +223,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     jest.resetAllMocks();
     jest
       .mocked(withOpenRouterTrainingPolicy)
-      .mockImplementation(async (_, preferences) => preferences);
+      .mockImplementation(async (_provider, _model, preferences) => preferences);
     globalThis.fetch = mockedFetch;
     setUserAuth();
     mockedResolveModelDecision.mockResolvedValue(allowedModelDecision);
@@ -714,16 +714,19 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
 
   it('enforces a mixed-model restriction even when both caller and organization allow collection', async () => {
     setUserAuth({ data_collection: 'allow' });
-    jest.mocked(withOpenRouterTrainingPolicy).mockImplementationOnce(async (_, preferences) => ({
-      ...preferences,
-      data_collection: 'deny',
-    }));
+    jest
+      .mocked(withOpenRouterTrainingPolicy)
+      .mockImplementationOnce(async (_provider, _model, preferences) => ({
+        ...preferences,
+        data_collection: 'deny',
+      }));
     const { handleEmbeddingsRequest } = await import('./embeddings');
     const response = await handleEmbeddingsRequest(
       makeRequest({ provider: { data_collection: 'allow', zdr: true, sort: 'latency' } })
     );
     expect(response.status).toBe(200);
     expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith(
+      'openrouter',
       model,
       expect.objectContaining({ data_collection: 'allow' })
     );

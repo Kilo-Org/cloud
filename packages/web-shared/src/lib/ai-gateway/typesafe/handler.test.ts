@@ -453,7 +453,7 @@ describe('handleSystemOneRequest', () => {
     jest.resetAllMocks();
     jest
       .mocked(withOpenRouterTrainingPolicy)
-      .mockImplementation(async (_, preferences) => preferences);
+      .mockImplementation(async (_provider, _model, preferences) => preferences);
     // The OAuth-discovery challenge asks the transport for its deployment; unconfigured here.
     jest
       .mocked(utsEnvironmentTransport)
@@ -715,16 +715,22 @@ describe('handleSystemOneRequest', () => {
   );
 
   it('applies the training restriction to the resolved OpenRouter model', async () => {
-    jest.mocked(withOpenRouterTrainingPolicy).mockImplementationOnce(async (_, preferences) => ({
-      ...preferences,
-      data_collection: 'deny',
-    }));
+    jest
+      .mocked(withOpenRouterTrainingPolicy)
+      .mockImplementationOnce(async (_provider, _model, preferences) => ({
+        ...preferences,
+        data_collection: 'deny',
+      }));
     const provider = { data_collection: 'allow', zdr: true } as const;
     const response = await handleSystemOneRequest(
       makeRequest({ ...requestBody, model: SYSTEM_ONE_ALIAS, provider })
     );
     expect(response.status).toBe(200);
-    expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith(TYPESAFE_MODEL, provider);
+    expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith(
+      'openrouter',
+      TYPESAFE_MODEL,
+      provider
+    );
     expect(upstreamRequest().body.provider).toEqual({ data_collection: 'deny', zdr: true });
   });
 

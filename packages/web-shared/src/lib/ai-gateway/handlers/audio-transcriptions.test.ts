@@ -227,7 +227,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     jest.resetAllMocks();
     jest
       .mocked(withOpenRouterTrainingPolicy)
-      .mockImplementation(async (_, preferences) => preferences);
+      .mockImplementation(async (_provider, _model, preferences) => preferences);
     jest.mocked(getCustomPricingConfig).mockResolvedValue(EMPTY_CUSTOM_PRICING_CONFIG);
     globalThis.fetch = mockedFetch;
     mockedIsFreeModel.mockResolvedValue(false);
@@ -1430,7 +1430,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       ) as never
     );
     expect(response.status).toBe(200);
-    expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith(model, undefined);
+    expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith('openrouter', model, undefined);
     const form = mockedFetch.mock.calls[0][1]?.body as FormData;
     expect(form.get('provider')).toBe(JSON.stringify({ data_collection: 'deny' }));
   });

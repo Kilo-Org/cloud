@@ -276,7 +276,8 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 // These fixtures have no mixed endpoints. An empty readDb would simulate a policy outage.
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy', () => ({
-  withOpenRouterTrainingPolicy: async (_model: string, preferences: unknown) => preferences,
+  withOpenRouterTrainingPolicy: async (_provider: string, _model: string, preferences: unknown) =>
+    preferences,
 }));
 jest.mock('@kilocode/worker-utils/organization-membership', () => ({
   hasEffectiveOrganizationAccess: jest.fn(async () => true),

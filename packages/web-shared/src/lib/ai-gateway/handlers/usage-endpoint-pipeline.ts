@@ -402,10 +402,11 @@ export async function handleUsageEndpointRequest<Body>(
     // Always set the hashed identifier for upstream abuse attribution / safety scoping.
     safetyIdentifier: generateProviderSpecificHash(principalKiloUserId, provider),
     requestProvider: parsed.requestProvider,
-    providerOverrides:
-      provider.type === 'openrouter'
-        ? await withOpenRouterTrainingPolicy(requestedModelLowerCased, organizationProvider)
-        : organizationProvider,
+    providerOverrides: await withOpenRouterTrainingPolicy(
+      provider.type,
+      requestedModelLowerCased,
+      organizationProvider
+    ),
     organizationSettings,
     dataRegion,
   });

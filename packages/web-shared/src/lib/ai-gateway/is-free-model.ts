@@ -1,4 +1,5 @@
 import { KILO_AUTO_FREE_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { isOpenRouterFreeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   isLocalFakeDeterministicModel,
   isLocalFakeLlmEnabled,
@@ -13,8 +14,7 @@ function matchesFreeModelIdRules(model: string): boolean {
     ((isLocalFakeDeterministicModel(model) || isLocalFakeTranscriptionModel(model)) &&
       isLocalFakeLlmEnabled()) ||
     model === KILO_AUTO_FREE_MODEL.id ||
-    model === 'openrouter/free' ||
-    model.endsWith(':free') ||
+    isOpenRouterFreeModelId(model) ||
     model.endsWith('-free') ||
     model.startsWith('stealth/')
   );

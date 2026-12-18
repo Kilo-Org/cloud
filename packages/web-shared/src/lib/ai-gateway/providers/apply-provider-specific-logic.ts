@@ -435,12 +435,14 @@ export async function applyProviderSpecificLogic({
 
   applyReasoningDetailsTransform(provider, requestToMutate);
 
-  // Match the managed route, not the hostname. A custom LLM can point at OpenRouter, but
-  // its admin's extra_body.provider.data_collection takes precedence over catalog defaults.
   const { body } = requestToMutate;
-  if (provider.type === 'openrouter' && typeof body.model === 'string') {
-    const preferences = await withOpenRouterTrainingPolicy(body.model, body.provider);
-    if (preferences) body.provider = preferences;
+  if (typeof body.model === 'string') {
+    const preferences = await withOpenRouterTrainingPolicy(
+      provider.type,
+      body.model,
+      body.provider
+    );
+    if (preferences !== body.provider) body.provider = preferences;
   }
 
   if (isMuse) {

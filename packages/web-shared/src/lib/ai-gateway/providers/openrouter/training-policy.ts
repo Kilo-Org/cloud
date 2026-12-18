@@ -1,5 +1,7 @@
 import { modelsByProvider } from '@kilocode/db/schema';
 import { OpenRouterTrainingRestrictions } from '@kilocode/db/schema-types';
+import { isOpenRouterFreeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -39,14 +41,18 @@ const getRestrictedOpenRouterModels = createCachedFetch<ReadonlySet<string> | nu
 /** Apply after model rewrites and provider selection, including on retries and user gateway keys.
  * A cold or stale fallback must not send an unrestricted request for a model we advertise as safe. */
 export async function withOpenRouterTrainingPolicy(
+  providerType: ProviderType,
   model: string,
   preferences: OpenRouterProviderConfig | undefined
 ): Promise<OpenRouterProviderConfig | undefined> {
-  if (preferences?.data_collection === 'deny') return preferences;
+  // Match the managed route, not the hostname. For custom LLMs the admin's
+  // extra_body.provider.data_collection takes precedence. If there's enough demand for
+  // a Contributor endpoint, offer it as an opt-in public custom LLM with its own model ID.
+  if (providerType !== 'openrouter' || preferences?.data_collection === 'deny') return preferences;
   const restricted = await getRestrictedOpenRouterModels();
   const id = model.trim().toLowerCase();
   // Free offerings never qualify for a relaxed training warning. On a read failure, keep
   // their existing preferences rather than making training-only free routes unreachable.
-  const deny = restricted?.has(id) ?? !(id.endsWith(':free') || id === 'openrouter/free');
+  const deny = restricted?.has(id) ?? !isOpenRouterFreeModelId(id);
   return deny ? { ...preferences, data_collection: 'deny' } : preferences;
 }

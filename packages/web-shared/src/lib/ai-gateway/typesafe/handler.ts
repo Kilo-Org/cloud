@@ -313,10 +313,11 @@ export async function handleSystemOneRequest(request: NextRequest) {
     requestedPolicy
   );
   if (dataCollectionRejected) return dataCollectionRejected;
-  const providerPolicy =
-    route.provider.type === 'openrouter'
-      ? await withOpenRouterTrainingPolicy(resolvedModel, requestedPolicy)
-      : requestedPolicy;
+  const providerPolicy = await withOpenRouterTrainingPolicy(
+    route.provider.type,
+    resolvedModel,
+    requestedPolicy
+  );
 
   // Resolved before bouncer decides: a request no eligible provider can serve never reaches the
   // provider, so it owes no decide and no usage row.

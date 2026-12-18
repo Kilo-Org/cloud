@@ -3,7 +3,11 @@ import {
   credit_transactions as creditTransactionsTable,
   kilocode_users,
 } from '@kilocode/db/schema';
-import { computeNextExpirationAmount, processLocalExpirations } from './creditExpiration';
+import {
+  computeNextExpirationAmount,
+  processLocalExpirations,
+  processUserExpirationsBatch,
+} from './creditExpiration';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
@@ -927,6 +931,174 @@ describe('processLocalExpirations', () => {
     const balance =
       (updatedUser!.total_microdollars_acquired - updatedUser!.microdollars_used) / 1_000_000;
     expect(balance).toBe(2); // $2 balance
+  });
+});
+
+describe('processUserExpirationsBatch', () => {
+  const insertUser = async (userData: Partial<typeof kilocode_users.$inferInsert> = {}) => {
+    const [insertedUser] = await db
+      .insert(kilocode_users)
+      .values(defineTestUserInsert(userData))
+      .returning();
+    return insertedUser;
+  };
+
+  afterEach(async () => {
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(creditTransactionsTable);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(kilocode_users);
+  });
+
+  it('batches personal expirations across users and ignores organization or closed lots', async () => {
+    const expiry = '2024-01-10T00:00:00Z';
+    const personalUser = await insertUser({
+      microdollars_used: 300,
+      total_microdollars_acquired: 1000,
+      next_credit_expiration_at: expiry,
+    });
+    const oauthUser = await insertUser({
+      id: 'oauth/non-uuid-user',
+      microdollars_used: 0,
+      total_microdollars_acquired: 2000,
+      next_credit_expiration_at: expiry,
+    });
+    const voidedLotId = randomUUID();
+    await db.insert(creditTransactionsTable).values([
+      {
+        kilo_user_id: personalUser.id,
+        amount_microdollars: 1000,
+        is_free: true,
+        expiry_date: expiry,
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+        description: 'Personal lot',
+      },
+      {
+        kilo_user_id: personalUser.id,
+        organization_id: randomUUID(),
+        amount_microdollars: 1000,
+        is_free: true,
+        expiry_date: expiry,
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+        description: 'Organization lot',
+      },
+      {
+        id: voidedLotId,
+        kilo_user_id: personalUser.id,
+        amount_microdollars: 1000,
+        is_free: true,
+        expiry_date: expiry,
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+        description: 'Voided lot',
+      },
+      {
+        kilo_user_id: personalUser.id,
+        amount_microdollars: -1000,
+        is_free: true,
+        credit_category: 'orb_credit_voided',
+        original_transaction_id: voidedLotId,
+      },
+      {
+        kilo_user_id: oauthUser.id,
+        amount_microdollars: 2000,
+        is_free: true,
+        expiry_date: expiry,
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+        description: 'OAuth user lot',
+      },
+    ]);
+
+    const now = new Date('2024-01-15');
+    const states = await processUserExpirationsBatch(
+      [personalUser, oauthUser].map(user => ({
+        id: user.id,
+        microdollars_used: user.microdollars_used,
+        total_microdollars_acquired: user.total_microdollars_acquired,
+        next_credit_expiration_at: user.next_credit_expiration_at,
+      })),
+      now
+    );
+
+    expect(states.get(personalUser.id)).toEqual({
+      microdollars_used: 300,
+      total_microdollars_acquired: 300,
+      next_credit_expiration_at: null,
+    });
+    expect(states.get(oauthUser.id)).toEqual({
+      microdollars_used: 0,
+      total_microdollars_acquired: 0,
+      next_credit_expiration_at: null,
+    });
+
+    const expired = await db
+      .select()
+      .from(creditTransactionsTable)
+      .where(eq(creditTransactionsTable.credit_category, 'credits_expired'));
+    expect(expired).toHaveLength(2);
+    expect(expired.find(row => row.kilo_user_id === personalUser.id)).toMatchObject({
+      amount_microdollars: -700,
+      organization_id: null,
+    });
+    expect(expired.find(row => row.kilo_user_id === oauthUser.id)).toMatchObject({
+      amount_microdollars: -2000,
+      organization_id: null,
+    });
+
+    const updatedPersonal = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, personalUser.id),
+    });
+    expect(updatedPersonal).toMatchObject({
+      total_microdollars_acquired: 300,
+      microdollars_used: 300,
+      next_credit_expiration_at: null,
+    });
+  });
+
+  it('retries with fresh state when a snapshot loses an optimistic concurrency race', async () => {
+    const expiry = '2024-01-10T00:00:00Z';
+    const user = await insertUser({
+      microdollars_used: 500,
+      total_microdollars_acquired: 1000,
+      next_credit_expiration_at: expiry,
+    });
+    await db.insert(creditTransactionsTable).values({
+      kilo_user_id: user.id,
+      amount_microdollars: 1000,
+      is_free: true,
+      expiry_date: expiry,
+      expiration_baseline_microdollars_used: 0,
+      original_baseline_microdollars_used: 0,
+      description: 'Test credits',
+    });
+
+    const now = new Date('2024-01-15');
+    const states = await processUserExpirationsBatch(
+      [
+        {
+          id: user.id,
+          microdollars_used: 0,
+          total_microdollars_acquired: 1000,
+          next_credit_expiration_at: expiry,
+        },
+      ],
+      now
+    );
+
+    expect(states.get(user.id)).toEqual({
+      microdollars_used: 500,
+      total_microdollars_acquired: 500,
+      next_credit_expiration_at: null,
+    });
+    const expired = await db
+      .select()
+      .from(creditTransactionsTable)
+      .where(eq(creditTransactionsTable.credit_category, 'credits_expired'));
+    expect(expired).toHaveLength(1);
+    expect(expired[0].amount_microdollars).toBe(-500);
   });
 });
 

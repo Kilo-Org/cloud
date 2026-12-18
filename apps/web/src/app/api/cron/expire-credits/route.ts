@@ -8,6 +8,7 @@ import {
   processLocalExpirations,
   processOrganizationExpirations,
   processOrganizationExpirationsBatch,
+  processUserExpirationsBatch,
 } from '@kilocode/web-shared/lib/creditExpiration';
 import {
   buildScheduledJobFailureEvent,
@@ -45,21 +46,33 @@ export async function GET(request: Request) {
         const users = await db
           .select({
             id: kilocode_users.id,
+            microdollars_used: kilocode_users.microdollars_used,
+            total_microdollars_acquired: kilocode_users.total_microdollars_acquired,
+            next_credit_expiration_at: kilocode_users.next_credit_expiration_at,
           })
           .from(kilocode_users)
           .where(lte(kilocode_users.next_credit_expiration_at, cutoffDate))
           .orderBy(asc(kilocode_users.next_credit_expiration_at), asc(kilocode_users.id))
           .limit(BATCH_SIZE + 1);
-        for (const user of users.slice(0, BATCH_SIZE)) {
+        const owners = users.slice(0, BATCH_SIZE);
+        if (owners.length > 0) {
           try {
-            await processLocalExpirations(user.id, now);
-            usersProcessed++;
-          } catch (error) {
-            usersFailed++;
-            captureException(error, {
-              tags: { source: 'expire_credits_cron' },
-              extra: { kilo_user_id: user.id },
-            });
+            await processUserExpirationsBatch(owners, now);
+            usersProcessed += owners.length;
+          } catch (batchError) {
+            captureException(batchError, { tags: { source: 'expire_credits_cron' } });
+            for (const owner of owners) {
+              try {
+                await processLocalExpirations(owner.id, now);
+                usersProcessed++;
+              } catch (error) {
+                usersFailed++;
+                captureException(error, {
+                  tags: { source: 'expire_credits_cron' },
+                  extra: { kilo_user_id: owner.id },
+                });
+              }
+            }
           }
         }
         hasMoreUsers = users.length > BATCH_SIZE;

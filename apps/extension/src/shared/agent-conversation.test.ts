@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the grouped-transcript ordering and performance cases belong with the event suite they exercise. */
 import { describe, expect, it, vi } from 'vitest';
 import {
   createAssistantMessage,
@@ -307,8 +308,8 @@ describe('agent conversation events', () => {
       value: 'first',
     });
     const secondResult = createToolResult({
-      ok: false,
       error: 'duplicate',
+      ok: false,
       toolCallId: toolCall.id,
     });
 
@@ -352,6 +353,7 @@ describe('agent conversation events', () => {
     const callCount = 200;
     let accessCount = 0;
     const events: AgentConversationEvent[] = [];
+    const expected: GroupedConversationItem[] = [];
 
     for (let index = 0; index < callCount; index += 1) {
       const toolCall = createToolCall({
@@ -365,24 +367,22 @@ describe('agent conversation events', () => {
         value: index,
       });
       events.push(toolCall, toolResult);
+      expected.push({ result: toolResult, toolCall, type: 'tool-exchange' });
     }
 
     const instrumented = events.map(
-      (event) =>
+      event =>
         new Proxy(event, {
           get(target, property, receiver) {
             accessCount += 1;
-            return Reflect.get(target, property, receiver);
+            return Reflect.get(target, property, receiver) as unknown;
           },
         })
     );
 
     const grouped = groupConversationEvents(instrumented);
 
-    expect(grouped).toHaveLength(callCount);
-    expect(
-      grouped.every((item) => item.type === 'tool-exchange' && item.result !== undefined)
-    ).toBe(true);
+    expect(grouped).toStrictEqual(expected);
     expect(accessCount).toBeLessThan(events.length * 20);
   });
 });

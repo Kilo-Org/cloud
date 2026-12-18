@@ -69,6 +69,13 @@ export class WebSocketTunnelStream implements TunnelStream {
     this.end({ ok: false, failure: 'unavailable' });
   }
 
+  /** Ends the stream at its deadline, resetting the wrapper before it accepts. */
+  cancel(): void {
+    if (this.done) return;
+    this.tunnel.send({ type: 'reset', stream: this.id, code: 'cancelled' });
+    this.end({ ok: false, failure: 'unavailable' });
+  }
+
   private onAccept(protocol: string): void {
     if (this.done) return;
     if (protocol !== '' && !this.options.offered.includes(protocol)) {

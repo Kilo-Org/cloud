@@ -41,6 +41,22 @@ import { recordOperation, repeatedOperation } from './operation-receipts';
 import type { OperationInput, OperationRow } from './store';
 
 type Reason = NonNullable<typeof personalAccessTokens.$inferSelect.revokeReason>;
+
+/**
+ * The OpenID Shared Signals receiver (src/ssf/) ends a subject's sessions under its own workload
+ * and reason. The `/internal/` routes admit the `web` workload alone, so no HTTPS caller can name
+ * this workload, and the reason is in no `UTS_SUBJECT_OPERATIONS` list, so no outbox can send it.
+ */
+export const SSF_SIGNAL = { workload: 'ssf', reason: 'ssf_signal', actor: 'system:ssf' } as const;
+
+function operationAllowed({ workload, operation, reason }: OperationInput): boolean {
+  if (workload !== SSF_SIGNAL.workload) return reasonAllowed(operation, reason);
+  return (
+    reason === SSF_SIGNAL.reason &&
+    (operation === 'end-browser-sessions' || operation === 'end-device-sessions')
+  );
+}
+
 const now = sql`now()`;
 const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
 
@@ -582,12 +598,14 @@ async function applyUnheld(
       classUid = 3002;
       activityId = 2;
       const browserReason =
-        reason === 'sign_out' ||
-        reason === 'workos_relink' ||
-        reason === 'scim_mailbox_move' ||
-        reason === 'apple_consent_revoked'
-          ? reason
-          : 'staff_signout';
+        reason === SSF_SIGNAL.reason
+          ? 'session_ended'
+          : reason === 'sign_out' ||
+              reason === 'workos_relink' ||
+              reason === 'scim_mailbox_move' ||
+              reason === 'apple_consent_revoked'
+            ? reason
+            : 'staff_signout';
       const count = await endBrowserSessionsOf(tx, subject, browserReason, feedMode);
       counts = { browserSessions: count };
       changed = count > 0;
@@ -597,7 +615,12 @@ async function applyUnheld(
       event = 'device_sessions.ended';
       classUid = 3002;
       activityId = 2;
-      const ended = await endDeviceGrantsOf(tx, subject, 'apple_consent_revoked', feedMode);
+      const ended = await endDeviceGrantsOf(
+        tx,
+        subject,
+        reason === SSF_SIGNAL.reason ? 'session_ended' : 'apple_consent_revoked',
+        feedMode
+      );
       counts = ended;
       changed = ended.deviceGrants > 0 || ended.deviceCodes > 0 || ended.authorizationCodes > 0;
       break;
@@ -646,7 +669,7 @@ export async function applySubjectOperation(
   input: OperationInput,
   feedMode: FeedMode = 'credential'
 ): Promise<OperationRow> {
-  if (!reasonAllowed(input.operation, input.reason)) rejectAuthorityEffect('22023');
+  if (!operationAllowed(input)) rejectAuthorityEffect('22023');
   // A generic web account-deleted revoke never deletes a reserved UTS-native or bot account:
   // those identities are provisioned and retired by their own flows, not by a Web mirror.
   if (

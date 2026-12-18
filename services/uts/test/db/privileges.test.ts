@@ -2506,6 +2506,14 @@ describe('Wave 2 Apple code revocation', () => {
     expect(await codeExists(owner, code)).toBe(false);
   });
 
+  it('commits an issued native code deletion with its SSF signal device-session evidence', async () => {
+    const owner = await db.connectAsOwner();
+    const subject = await insertAccount(owner);
+    const code = await insertCode(owner, subject, 'native');
+    await deleteCode(code, { subject, reason: 'ssf_signal' });
+    expect(await codeExists(owner, code)).toBe(false);
+  });
+
   it('still lets a code an hour past expiry go without evidence', async () => {
     const owner = await db.connectAsOwner();
     const subject = await insertAccount(owner);

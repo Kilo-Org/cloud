@@ -47,12 +47,13 @@ export function emailDomainMatchesBlacklist(
  * callers a small domain list for the indexed `email_domain` lookups that follow.
  */
 export async function findBlacklistedEmailDomains(
-  domains: string[]
+  domains: string[],
+  fromDb: Pick<typeof db, 'select'> = db
 ): Promise<BlacklistedEmailDomain[]> {
   const blacklist = new Set(domains.map(domain => domain.toLowerCase().trim()).filter(Boolean));
   if (blacklist.size === 0) return [];
 
-  const rows = await db
+  const rows = await fromDb
     .select({
       email_domain: kilocode_users.email_domain,
       count: sql<number>`count(*)`.mapWith(Number),

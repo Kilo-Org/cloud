@@ -518,7 +518,9 @@ describe('stream delta coalescing', () => {
       const appended: AgentConversationEvent[] = [];
       const assistantUpdates: { id: string; text: string }[] = [];
       const thinkingUpdates: { id: string; text: string }[] = [];
-      const send = (payload: string) => stream.controller?.enqueue(encoder.encode(payload));
+      const send = (payload: string): void => {
+        stream.controller?.enqueue(encoder.encode(payload));
+      };
       const run = runLlmTurn({
         ...baseOptions(fetch, events => appended.push(...events)),
         updateAssistantMessage: (id, text) => assistantUpdates.push({ id, text }),
@@ -539,10 +541,17 @@ describe('stream delta coalescing', () => {
         (event): event is Extract<AgentConversationEvent, { type: 'thinking' }> =>
           event.type === 'thinking'
       );
-      expect(assistantEvent?.text).toBe('C1');
-      expect(thinkingEvent?.text).toBe('R1');
-      expect(assistantUpdates).toStrictEqual([]);
-      expect(thinkingUpdates).toStrictEqual([]);
+      expect({
+        assistantText: assistantEvent?.text,
+        assistantUpdates,
+        thinkingText: thinkingEvent?.text,
+        thinkingUpdates,
+      }).toStrictEqual({
+        assistantText: 'C1',
+        assistantUpdates: [],
+        thinkingText: 'R1',
+        thinkingUpdates: [],
+      });
 
       // Repeated mixed and alternating deltas neither flush early nor move the deadline.
       send('data: {"choices":[{"delta":{"reasoning":"R3","content":"C3"}}]}\n\n');
@@ -552,18 +561,18 @@ describe('stream delta coalescing', () => {
       await vi.advanceTimersByTimeAsync(30);
       send('data: {"choices":[{"delta":{"reasoning":"R5","content":"C5"}}]}\n\n');
       await vi.advanceTimersByTimeAsync(0);
-      expect(assistantUpdates).toStrictEqual([]);
-      expect(thinkingUpdates).toStrictEqual([]);
+      expect([assistantUpdates, thinkingUpdates]).toStrictEqual([[], []]);
 
       await vi.advanceTimersByTimeAsync(20);
-      expect(assistantUpdates).toStrictEqual([{ id: assistantEvent?.id, text: 'C1C2C3C4C5' }]);
-      expect(thinkingUpdates).toStrictEqual([{ id: thinkingEvent?.id, text: 'R1R2R3R4R5' }]);
+      expect([assistantUpdates, thinkingUpdates]).toStrictEqual([
+        [{ id: assistantEvent?.id, text: 'C1C2C3C4C5' }],
+        [{ id: thinkingEvent?.id, text: 'R1R2R3R4R5' }],
+      ]);
 
       // A second mixed tail is published once at the stream boundary without another interval.
       send('data: {"choices":[{"delta":{"reasoning":"R6","content":"C6"}}]}\n\n');
       await vi.advanceTimersByTimeAsync(0);
-      expect(assistantUpdates).toHaveLength(1);
-      expect(thinkingUpdates).toHaveLength(1);
+      expect([assistantUpdates.length, thinkingUpdates.length]).toStrictEqual([1, 1]);
 
       send('data: {"choices":[{"finish_reason":"stop"}]}\n\n');
       send('data: [DONE]\n\n');
@@ -571,15 +580,21 @@ describe('stream delta coalescing', () => {
       await vi.advanceTimersByTimeAsync(0);
       await run;
 
-      expect(assistantUpdates).toStrictEqual([
-        { id: assistantEvent?.id, text: 'C1C2C3C4C5' },
-        { id: assistantEvent?.id, text: 'C1C2C3C4C5C6' },
-      ]);
-      expect(thinkingUpdates).toStrictEqual([
-        { id: thinkingEvent?.id, text: 'R1R2R3R4R5' },
-        { id: thinkingEvent?.id, text: 'R1R2R3R4R5R6' },
-      ]);
-      expect(vi.getTimerCount()).toBe(0);
+      expect({
+        assistantUpdates,
+        thinkingUpdates,
+        timerCount: vi.getTimerCount(),
+      }).toStrictEqual({
+        assistantUpdates: [
+          { id: assistantEvent?.id, text: 'C1C2C3C4C5' },
+          { id: assistantEvent?.id, text: 'C1C2C3C4C5C6' },
+        ],
+        thinkingUpdates: [
+          { id: thinkingEvent?.id, text: 'R1R2R3R4R5' },
+          { id: thinkingEvent?.id, text: 'R1R2R3R4R5R6' },
+        ],
+        timerCount: 0,
+      });
     } finally {
       vi.useRealTimers();
     }
@@ -790,8 +805,10 @@ describe('stream delta coalescing', () => {
       });
 
       await vi.advanceTimersByTimeAsync(0);
-      expect(updates.map(update => update.text)).toStrictEqual(['Half way']);
-      expect(thinkingUpdates.map(update => update.text)).toStrictEqual(['Considering']);
+      expect([
+        updates.map(update => update.text),
+        thinkingUpdates.map(update => update.text),
+      ]).toStrictEqual([['Half way'], ['Considering']]);
 
       await vi.advanceTimersByTimeAsync(1000);
       await vi.advanceTimersByTimeAsync(0);

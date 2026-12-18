@@ -144,23 +144,140 @@ function liveRootRouterProcedureTypes(): Map<string, string> {
   return result;
 }
 
+/** Strip block and line comments while keeping string literals intact. */
+function stripJsComments(source: string): string {
+  return source.replace(
+    /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+    match => (match.startsWith('/*') || match.startsWith('//') ? '' : match)
+  );
+}
+
+function resolveLocalModule(fromFile: string, specifier: string): string | undefined {
+  if (!specifier.startsWith('.')) return undefined;
+  const cleaned = specifier.replace(/\.(?:js|mjs|ts|tsx)$/, '');
+  const base = path.resolve(path.dirname(fromFile), cleaned);
+  for (const candidate of [`${base}.ts`, `${base}.tsx`, path.join(base, 'index.ts')]) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+function extractFileHttpRegistrations(code: string): Set<string> {
+  const registrations = new Set<string>();
+  for (const match of code.matchAll(/\.(get|post|put|patch|delete|all)\(\s*['"]([^'"]+)['"]/g)) {
+    const method = match[1]?.toUpperCase();
+    const routePath = match[2];
+    if (method && routePath) {
+      registrations.add(`${method} ${routePath}`);
+    }
+  }
+  for (const match of code.matchAll(/\.(get|post|put|patch|delete|all)\(\s*([A-Z][A-Z0-9_]+)\s*,/g)) {
+    const method = match[1]?.toUpperCase();
+    const constName = match[2];
+    const resolved = constName ? AUTO_ROUTING_CONSTANTS[constName] : undefined;
+    if (method && resolved) {
+      registrations.add(`${method} ${resolved}`);
+    }
+  }
+  // Method-aware pathname === '/...' checks (used by raw fetch workers like kilo-mcp).
+  for (const match of code.matchAll(/pathname\s*===\s*['"]([^'"]+)['"]/g)) {
+    const routePath = match[1];
+    const idx = match.index ?? 0;
+    if (!routePath) continue;
+    const windowText = code.slice(Math.max(0, idx - 160), Math.min(code.length, idx + 220));
+    const methodMatches = [
+      ...windowText.matchAll(/\bmethod\s*===\s*['"](GET|POST|PUT|PATCH|DELETE)['"]/g),
+    ];
+    if (methodMatches.length > 0) {
+      for (const m of methodMatches) {
+        if (m[1]) registrations.add(`${m[1]} ${routePath}`);
+      }
+    } else if (/!==\s*['"]POST['"]/.test(windowText)) {
+      registrations.add(`POST ${routePath}`);
+    } else if (/!==\s*['"]GET['"]/.test(windowText)) {
+      registrations.add(`GET ${routePath}`);
+    }
+  }
+  return registrations;
+}
+
+function parseRelativeImports(filePath: string, code: string): Map<string, string> {
+  const imports = new Map<string, string>();
+  for (const match of code.matchAll(/import\s+(?:type\s+)?([\s\S]*?)\s+from\s+['"]([^'"]+)['"]/g)) {
+    const clause = match[1]?.trim();
+    const spec = match[2];
+    if (!clause || !spec) continue;
+    const resolved = resolveLocalModule(filePath, spec);
+    if (!resolved) continue;
+    // Named imports: { a, b as c }
+    const named = /\{([\s\S]*?)\}/.exec(clause)?.[1];
+    if (named) {
+      for (const part of named.split(',')) {
+        const cleaned = part.trim().replace(/^type\s+/, '');
+        if (!cleaned) continue;
+        const asParts = cleaned.split(/\s+as\s+/);
+        const localName = (asParts[1] ?? asParts[0])?.trim();
+        if (localName) imports.set(localName, resolved);
+      }
+    }
+    // Default import
+    const defaultIdent = /^([A-Za-z_$][A-Za-z0-9_$]*)/.exec(clause)?.[1];
+    if (defaultIdent && defaultIdent !== 'type') {
+      imports.set(defaultIdent, resolved);
+    }
+  }
+  return imports;
+}
+
 type ServiceSourceIndex = {
-  /** Exact method+path registrations discovered via Hono `.get/.post/...` or pathname switches. */
+  /** Exact method+path registrations resolved with real per-router mount prefixes. */
   readonly httpRegistrations: ReadonlySet<string>;
-  /** Mounted Hono sub-router prefixes (e.g. `app.route('/api', ...)`). */
-  readonly mountPrefixes: readonly string[];
-  /** Exact tRPC procedure keys registered on the worker's router (for `cloud-agent-next`). */
+  /** Exact tRPC procedure keys registered directly or via spread factories on `appRouter`. */
   readonly trpcProcedures: ReadonlySet<string>;
-  /** Whether the service is a prebuilt external worker with `source.json` and no `src/`. */
+  /** Whether the service is a prebuilt external worker with no `src/` directory. */
   readonly isPrebuiltExternal: boolean;
 };
+
+function joinMountPath(prefix: string, subPath: string): string {
+  const cleanPrefix = prefix === '/' ? '' : prefix.replace(/\/$/, '');
+  if (subPath === '/') return cleanPrefix || '/';
+  return `${cleanPrefix}${subPath.startsWith('/') ? subPath : `/${subPath}`}`;
+}
+
+function indexCloudAgentNextTrpcRouter(srcRoot: string): Set<string> {
+  const routerPath = path.join(srcRoot, 'router.ts');
+  const procedures = new Set<string>();
+  if (!fs.existsSync(routerPath)) return procedures;
+  const routerCode = stripJsComments(fs.readFileSync(routerPath, 'utf8'));
+  const imports = parseRelativeImports(routerPath, routerCode);
+  const block = /export const appRouter = router\(\{([\s\S]*?)\}\);/.exec(routerCode)?.[1] ?? '';
+
+  for (const line of block.split('\n')) {
+    const trimmed = line.trim().replace(/,$/, '');
+    if (/^[a-zA-Z0-9_]+$/.test(trimmed)) {
+      procedures.add(trimmed);
+      continue;
+    }
+    // Only index handler files whose factory is actually spread into appRouter.
+    const spreadFactory = /^\.\.\.([a-zA-Z0-9_]+)\(\)$/.exec(trimmed)?.[1];
+    if (!spreadFactory) continue;
+    const targetFile = imports.get(spreadFactory);
+    if (!targetFile || !fs.existsSync(targetFile)) continue;
+    const handlerCode = stripJsComments(fs.readFileSync(targetFile, 'utf8'));
+    for (const m of handlerCode.matchAll(
+      /^\s{2,4}([a-zA-Z0-9_]+)\s*:\s*(?:[a-zA-Z0-9_]*(?:Procedure|Handler))\b/gm
+    )) {
+      if (m[1]) procedures.add(m[1]);
+    }
+  }
+  return procedures;
+}
 
 function indexServiceSources(serviceName: string, serviceDir: string): ServiceSourceIndex {
   const srcRoot = path.join(serviceDir, 'src');
   if (!fs.existsSync(srcRoot)) {
     return {
       httpRegistrations: new Set(),
-      mountPrefixes: [],
       trpcProcedures: new Set(),
       isPrebuiltExternal:
         Object.hasOwn(PREBUILT_EXTERNAL_WORKERS, serviceName) &&
@@ -169,77 +286,58 @@ function indexServiceSources(serviceName: string, serviceDir: string): ServiceSo
     };
   }
 
-  const httpRegistrations = new Set<string>();
-  const mountPrefixes = new Set<string>();
-  const trpcProcedures = new Set<string>();
+  const fileCodeMap = new Map<string, string>();
+  const fileRegsMap = new Map<string, Set<string>>();
 
   for (const entry of fs.readdirSync(srcRoot, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || !/\.(?:ts|tsx|js|mjs)$/.test(entry.name)) continue;
     if (/\.test\./.test(entry.name)) continue;
-    const text = fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8');
+    const fullPath = path.join(entry.parentPath, entry.name);
+    if (fullPath.split(path.sep).includes('__tests__')) continue;
+    const stripped = stripJsComments(fs.readFileSync(fullPath, 'utf8'));
+    fileCodeMap.set(fullPath, stripped);
+    fileRegsMap.set(fullPath, extractFileHttpRegistrations(stripped));
+  }
 
-    // Exact Hono literal route registrations: .get('/path', ...)
-    for (const match of text.matchAll(/\.(get|post|put|patch|delete|all)\(\s*['"]([^'"]+)['"]/g)) {
-      const method = match[1]?.toUpperCase();
-      const routePath = match[2];
-      if (method && routePath) {
-        httpRegistrations.add(`${method} ${routePath}`);
-      }
-    }
+  // Collect direct registrations plus mount-scoped registrations via explicit `app.route(prefix, importedRouter)`.
+  const httpRegistrations = new Set<string>();
+  const mountedFiles = new Set<string>();
 
-    // Exact Hono constant-backed route registrations (e.g. app.post(CUSTOM_ROUTER_DECIDE_PATH, ...))
-    for (const match of text.matchAll(
-      /\.(get|post|put|patch|delete|all)\(\s*([A-Z][A-Z0-9_]+)\s*,/g
+  for (const [filePath, code] of fileCodeMap.entries()) {
+    const imports = parseRelativeImports(filePath, code);
+    for (const match of code.matchAll(
+      /\.route\(\s*['"]([^'"]+)['"]\s*,\s*([A-Za-z_$][A-Za-z0-9_$]*)(?:\(\))?\s*\)/g
     )) {
-      const method = match[1]?.toUpperCase();
-      const constName = match[2];
-      const resolved = constName ? AUTO_ROUTING_CONSTANTS[constName] : undefined;
-      if (method && resolved) {
-        httpRegistrations.add(`${method} ${resolved}`);
-      }
-    }
-
-    // Exact Hono sub-router mount prefixes: .route('/api', ...)
-    for (const match of text.matchAll(/\.route\(\s*['"]([^'"]+)['"]/g)) {
-      const prefix = match[1];
-      if (prefix && prefix !== '/') {
-        mountPrefixes.add(prefix.endsWith('/') ? prefix.slice(0, -1) : prefix);
-      }
-    }
-
-    // Direct/handler tRPC procedure names for workers with their own tRPC router (cloud-agent-next).
-    if (serviceName === 'cloud-agent-next') {
-      const rel = path.relative(srcRoot, path.join(entry.parentPath, entry.name));
-      if (rel === 'router.ts') {
-        const block = /export const appRouter = router\(\{([\s\S]*?)\}\);/.exec(text)?.[1] ?? '';
-        for (const line of block.split('\n')) {
-          const trimmed = line.trim().replace(/,$/, '');
-          if (/^[a-zA-Z0-9_]+$/.test(trimmed)) {
-            trpcProcedures.add(trimmed);
-          }
-        }
-      } else if (rel.startsWith(`router${path.sep}handlers${path.sep}`)) {
-        for (const match of text.matchAll(
-          /^\s{2,4}([a-zA-Z0-9_]+)\s*:\s*(?:[a-zA-Z0-9_]*(?:Procedure|Handler))\b/gm
-        )) {
-          if (match[1]) trpcProcedures.add(match[1]);
-        }
-      }
-    }
-
-    // Custom fetch pathname handlers (e.g. kilo-mcp `/mcp` or raw Request switch handlers).
-    for (const match of text.matchAll(/pathname\s*===\s*['"]([^'"]+)['"]/g)) {
-      if (match[1]) {
-        for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'ALL']) {
-          httpRegistrations.add(`${method} ${match[1]}`);
-        }
+      const mountPrefix = match[1];
+      const routerSym = match[2];
+      if (!mountPrefix || !routerSym) continue;
+      const targetFile = imports.get(routerSym);
+      if (!targetFile) continue;
+      mountedFiles.add(targetFile);
+      const subRegs = fileRegsMap.get(targetFile);
+      if (!subRegs) continue;
+      for (const reg of subRegs) {
+        const idx = reg.indexOf(' ');
+        if (idx === -1) continue;
+        const method = reg.slice(0, idx);
+        const subPath = reg.slice(idx + 1);
+        httpRegistrations.add(`${method} ${joinMountPath(mountPrefix, subPath)}`);
       }
     }
   }
 
+  for (const [filePath, regs] of fileRegsMap.entries()) {
+    if (mountedFiles.has(filePath)) continue;
+    for (const reg of regs) {
+      httpRegistrations.add(reg);
+    }
+  }
+
+  const trpcProcedures =
+    serviceName === 'cloud-agent-next' ? indexCloudAgentNextTrpcRouter(srcRoot) : new Set<string>();
+
   return {
     httpRegistrations,
-    mountPrefixes: [...mountPrefixes],
     trpcProcedures,
     isPrebuiltExternal: false,
   };
@@ -250,26 +348,9 @@ function workerRouteExistsInIndex(index: ServiceSourceIndex, routeSpec: string):
     return true;
   }
   if (routeSpec.startsWith('trpc:')) {
-    const procName = routeSpec.slice('trpc:'.length);
-    return index.trpcProcedures.has(procName);
+    return index.trpcProcedures.has(routeSpec.slice('trpc:'.length));
   }
-  if (index.httpRegistrations.has(routeSpec)) {
-    return true;
-  }
-  const spaceIndex = routeSpec.indexOf(' ');
-  if (spaceIndex === -1) return false;
-  const method = routeSpec.slice(0, spaceIndex);
-  const fullPath = routeSpec.slice(spaceIndex + 1);
-  // Check verified mounted sub-router prefix + exact sub-route registration.
-  for (const mountPrefix of index.mountPrefixes) {
-    if (fullPath.startsWith(`${mountPrefix}/`)) {
-      const subPath = fullPath.slice(mountPrefix.length);
-      if (index.httpRegistrations.has(`${method} ${subPath}`)) {
-        return true;
-      }
-    }
-  }
-  return false;
+  return index.httpRegistrations.has(routeSpec);
 }
 
 describe('tRPC parity manifest', () => {
@@ -389,7 +470,7 @@ describe('tRPC parity manifest', () => {
     });
   });
 
-  test('WORKER_API_TRPC_PARITY entries reference live unguarded MCP procedures, exact worker route registrations, and forbid new pending groups', () => {
+  test('WORKER_API_TRPC_PARITY entries reference live unguarded MCP procedures, exact mount-scoped worker route registrations, and forbid new pending groups', () => {
     const invalidProcedures: string[] = [];
     const denylistedProcedures: string[] = [];
     const guardedProcedures: string[] = [];

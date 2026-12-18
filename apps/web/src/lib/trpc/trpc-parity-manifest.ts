@@ -758,7 +758,6 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
       'POST /api/session/:sessionId/title',
       'POST /api/session/:sessionId/unshare',
       'GET /api/sessions/active',
-      'GET /api/sessions/active/scoped',
       'GET /api/instances/active',
     ],
     status: 'covered',
@@ -772,9 +771,16 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
       'cliSessionsV2.getSessionDiff',
       'cliSessionsV2.unshare',
       'activeSessions.list',
-      'activeSessions.scopedRoster',
       'activeSessions.listInstances',
     ],
+  },
+  'session-ingest/scoped-roster-browser-only': {
+    service: 'session-ingest',
+    routes: ['GET /api/sessions/active/scoped'],
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Requires an interactive scoped UTS browser session (activeSessions.scopedRoster rejects non-interactive and delegated MCP callers).',
   },
   'session-ingest/share-guarded': {
     service: 'session-ingest',

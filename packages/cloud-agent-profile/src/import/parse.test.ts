@@ -958,6 +958,23 @@ describe('instruction glob import limits', () => {
     expect(preview.config.instructions).toEqual([{ name: 'style', content: 'Directory body' }]);
   });
 
+  test('skips instruction globs when unreadable entry paths are over the import limit', () => {
+    const glob = `rules/${'*a'.repeat(15)}*.md`;
+    const files: Record<string, string | Uint8Array> = {
+      'kilo.json': JSON.stringify({ instructions: Array.from({ length: 32 }, () => glob) }),
+    };
+    for (let index = 0; index < 999; index += 1) {
+      files[`rules/${'a'.repeat(80)}-${index}.md`] = new Uint8Array([0xff, 0xfe, 0x00, 0x01]);
+    }
+
+    const preview = parseFiles(files);
+    expect(preview.issues).toContainEqual(
+      expect.objectContaining({ code: 'instruction-globs-exceeded', field: 'instructions' })
+    );
+    expect(issueCodes(preview)).not.toContain('unreadable-entry');
+    expect(preview.config.instructions).toEqual([]);
+  });
+
   test('parses an archive whose instruction glob spans many directories', () => {
     const deepPath = Array.from({ length: 40 }, (_, index) => `d${index}`).join('/');
     const glob = `${'**/'.repeat(12)}NEVER-EXIST.md`;

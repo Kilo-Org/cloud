@@ -57,6 +57,21 @@ jest.mock('@kilocode/worker-utils/organization-sso', () => {
   };
 });
 
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const actual = jest.requireActual<
+    typeof import('@kilocode/web-shared/lib/organizations/organization-sso-policy')
+  >('@kilocode/web-shared/lib/organizations/organization-sso-policy');
+  return {
+    ...actual,
+    resolveEffectiveOrganizationSsoPolicy: (
+      ...args: Parameters<typeof actual.resolveEffectiveOrganizationSsoPolicy>
+    ) =>
+      mockSsoUnavailable
+        ? Promise.reject(new Error('database unavailable'))
+        : actual.resolveEffectiveOrganizationSsoPolicy(...args),
+  };
+});
+
 /** A browser-session sign-in; the staff admission refuses any other credential. */
 function sessionAuth(user: User): typeof getUserFromAuth {
   return async () => ({
@@ -64,6 +79,20 @@ function sessionAuth(user: User): typeof getUserFromAuth {
     authFailedResponse: null,
     credential: 'session',
     webSessionId: 'test-web-session',
+  });
+}
+
+/** A browser-session sign-in carrying verified SSO provenance. */
+function browserAuth(
+  user: User,
+  provenance: { ssoSourceOrganizationId?: string; browserSessionSsoOrganization?: string } = {}
+): typeof getUserFromAuth {
+  return async () => ({
+    user,
+    authFailedResponse: null,
+    credential: 'session',
+    webSessionId: 'test-web-session',
+    ...provenance,
   });
 }
 
@@ -613,6 +642,143 @@ describe('getAuthorizedOrgContext', () => {
         expect(result.success).toBe(false);
         if (!result.success) {
           expect(result.nextResponse.status).toBe(503);
+          expect(result.nextResponse.headers.get('retry-after')).toBe('5');
+          await expect(result.nextResponse.json()).resolves.toEqual({
+            error: 'sso_policy_unavailable',
+          });
+        }
+      } finally {
+        mockSsoUnavailable = false;
+      }
+    });
+
+    test('refuses a browser session without SSO on an SSO-required organization', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      await db.insert(organization_sso_domains).values({
+        organization_id: testOrganizationId,
+        domain: 'browser-sso.example.test',
+      });
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: browserAuth(user),
+      });
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.nextResponse.status).toBe(403);
+        expect(result.nextResponse.headers.get('cache-control')).toBe('no-store');
+        await expect(result.nextResponse.json()).resolves.toEqual({ error: 'sso_required' });
+      }
+    });
+
+    test('refuses a browser session signed through another organization', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      await db.insert(organization_sso_domains).values({
+        organization_id: testOrganizationId,
+        domain: 'browser-provenance.example.test',
+      });
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'org_target' })
+        .where(eq(organizations.id, testOrganizationId));
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: browserAuth(user, { browserSessionSsoOrganization: 'org_other' }),
+      });
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.nextResponse.status).toBe(403);
+        await expect(result.nextResponse.json()).resolves.toEqual({ error: 'sso_required' });
+      }
+    });
+
+    test('admits a browser session whose SSO provenance covers the organization', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      await db.insert(organization_sso_domains).values({
+        organization_id: testOrganizationId,
+        domain: 'browser-admit.example.test',
+      });
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: browserAuth(user, {
+          ssoSourceOrganizationId: testOrganizationId,
+        }),
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.user.role).toBe('member');
+    });
+
+    test('admits a UTS browser session whose attested WorkOS organization covers the policy', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      await db.insert(organization_sso_domains).values({
+        organization_id: testOrganizationId,
+        domain: 'browser-workos.example.test',
+      });
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'org_browser_target' })
+        .where(eq(organizations.id, testOrganizationId));
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: browserAuth(user, {
+          browserSessionSsoOrganization: 'org_browser_target',
+        }),
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.user.role).toBe('member');
+    });
+
+    test('keeps a browser policy read failure retryable', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      await db.insert(organization_sso_domains).values({
+        organization_id: testOrganizationId,
+        domain: 'browser-unavailable.example.test',
+      });
+      mockSsoUnavailable = true;
+      try {
+        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          getUserFromAuthOverride: browserAuth(user, {
+            ssoSourceOrganizationId: testOrganizationId,
+          }),
+        });
+
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.nextResponse.status).toBe(503);
+          expect(result.nextResponse.headers.get('cache-control')).toBe('no-store');
           expect(result.nextResponse.headers.get('retry-after')).toBe('5');
           await expect(result.nextResponse.json()).resolves.toEqual({
             error: 'sso_policy_unavailable',

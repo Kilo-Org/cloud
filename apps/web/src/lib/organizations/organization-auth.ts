@@ -7,7 +7,12 @@ import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { type Organization, type User } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  resolveEffectiveOrganizationSsoPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { NextResponse } from 'next/server';
 import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/admin-access-log';
@@ -277,10 +282,48 @@ export async function getAuthorizedOrgContext(
   // A verified interactive UTS user bearer answers to the path organization's live SSO policy. A
   // personal bearer carries no organization, so this route, which resolves the target from its
   // path rather than from the credential, applies it once membership admits the caller; a workload
-  // or delegated bearer carries no marker and keeps its grant-based admission. A failed policy
-  // read is retryable, never open.
+  // or delegated bearer carries no marker and keeps its grant-based admission. A browser session
+  // answers to the same live policy through its verified SSO provenance. A failed policy read is
+  // retryable, never open.
   const ssoRefusal = async (): Promise<DataOrNextError<AuthorizedOrgData> | null> => {
-    if (auth.userBearerFamily !== 'uts' || auth.utsInteractiveSso === undefined) return null;
+    if (auth.userBearerFamily !== 'uts' || auth.utsInteractiveSso === undefined) {
+      const isBrowserSession =
+        auth.userBearerFamily !== 'uts' &&
+        (auth.webSessionId !== undefined ||
+          isBrowserSessionCredential(auth.credential) ||
+          auth.browserSessionFamily === 'uts');
+      if (!isBrowserSession) return null;
+      let policy;
+      try {
+        policy = await resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase());
+      } catch {
+        return {
+          success: false,
+          nextResponse: NextResponse.json(
+            { error: 'sso_policy_unavailable' },
+            { status: 503, headers: { 'cache-control': 'no-store', 'retry-after': '5' } }
+          ),
+        };
+      }
+      if (
+        admitsSsoPolicy(
+          policy,
+          browserSsoProof({
+            kiloSourceOrganizationId: auth.ssoSourceOrganizationId,
+            workosOrganizationId: auth.browserSessionSsoOrganization,
+          })
+        )
+      ) {
+        return null;
+      }
+      return {
+        success: false,
+        nextResponse: NextResponse.json(
+          { error: 'sso_required' },
+          { status: 403, headers: { 'cache-control': 'no-store' } }
+        ),
+      };
+    }
     let admitted: boolean;
     try {
       admitted = await admitsInteractiveOrganizationCredential(db, {

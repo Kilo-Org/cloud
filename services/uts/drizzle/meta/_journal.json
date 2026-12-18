@@ -883,6 +883,13 @@
       "when": 1797626000000,
       "tag": "0125_third_party_grant_families_client_id_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1797626400000,
+      "tag": "0126_third_party_grant_families_maintenance_indexes",
+      "breakpoints": true
     }
   ]
 }

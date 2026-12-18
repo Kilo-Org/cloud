@@ -918,6 +918,10 @@ export const thirdPartyGrantFamilies = uts.table(
       .where(sql`(status = 'active'::uts.grant_status)`),
     index('third_party_grant_families_client_id_idx').using('btree', table.clientId),
     index('third_party_grant_families_consent_idx').using('btree', table.consentId),
+    index('third_party_grant_families_expires_idx').using('btree', table.expiresAt),
+    index('third_party_grant_families_revoked_idx')
+      .using('btree', table.id)
+      .where(sql`(status = 'revoked'::uts.grant_status)`),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],

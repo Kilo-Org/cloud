@@ -113,7 +113,7 @@ describe('deletePartFromStorage', () => {
     deletePartFromStorage(storage, harness.containers, 'msg-1', 'missing');
 
     expect(harness.parts.get('msg-1')?.map(part => part.id)).toEqual(['a']);
-    expect(harness.snapshot.get('msg-1')).not.toBeNull();
+    expect(harness.snapshot.get('msg-1')).toHaveLength(1);
     expect(onInvalidated).not.toHaveBeenCalled();
     expect(onParts).not.toHaveBeenCalled();
   });

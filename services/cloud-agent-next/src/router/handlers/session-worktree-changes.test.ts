@@ -108,6 +108,42 @@ describe('Worker worktree changes procedures', () => {
   });
 
   it.each(['getWorktreeChanges', 'refreshWorktreeChanges', 'getWorktreeFile'] as const)(
+    '%s reuses matching validated session access without a database lookup',
+    async procedure => {
+      const harness = setup();
+      harness.context.validatedSessionAccess = {
+        ...access,
+        kiloUserId: 'user_owner',
+        cloudAgentSessionId: sessionId,
+      };
+      const result = await harness.call(procedure, sessionId);
+      expect(result).toEqual(
+        procedure === 'getWorktreeFile'
+          ? savedFile
+          : procedure === 'getWorktreeChanges'
+            ? { snapshot }
+            : { status: 'offline', snapshot }
+      );
+      expect(queryAccess).not.toHaveBeenCalled();
+      expect(harness.session.get).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(['getWorktreeChanges', 'refreshWorktreeChanges', 'getWorktreeFile'] as const)(
+    '%s falls back to the database when validated session access does not match',
+    async procedure => {
+      const harness = setup();
+      harness.context.validatedSessionAccess = {
+        ...access,
+        kiloUserId: 'user_other',
+        cloudAgentSessionId: sessionId,
+      };
+      await harness.call(procedure, sessionId);
+      expect(queryAccess).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(['getWorktreeChanges', 'refreshWorktreeChanges', 'getWorktreeFile'] as const)(
     '%s authorizes existing control sessions without a creation allowlist or runtime work',
     async procedure => {
       const harness = setup();

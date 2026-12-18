@@ -53,28 +53,52 @@ interface CachedToken extends AccessToken {
 }
 const accessTokens = new Map<string, CachedToken>();
 const cacheEpochs = new Map<string, number>();
+const grantCacheEpochs = new Map<string, number>();
 const cacheKey = (target: UtsTarget, scope: ExtensionUtsScope): string =>
   `${target.environment}\n${scope}`;
+const grantCacheEpochKey = (environment: UtsTarget['environment'], expected: UtsAccount): string =>
+  `${environment}\n${expected.grantId}\n${expected.subject}`;
 
-function cacheEpoch(environment: UtsTarget['environment']): number {
-  return cacheEpochs.get(environment) ?? 0;
+function cacheEpoch(environment: UtsTarget['environment'], expected: UtsAccount): string {
+  const environmentEpoch = cacheEpochs.get(environment) ?? 0;
+  const expectedEpoch = grantCacheEpochs.get(grantCacheEpochKey(environment, expected)) ?? 0;
+  return `${environmentEpoch}:${expectedEpoch}`;
 }
 
 function clearAccessTokens(environment: UtsTarget['environment']): void {
-  cacheEpochs.set(environment, cacheEpoch(environment) + 1);
+  const prefix = `${environment}\n`;
+  cacheEpochs.set(environment, (cacheEpochs.get(environment) ?? 0) + 1);
+  for (const key of grantCacheEpochs.keys()) {
+    if (key.startsWith(prefix)) {
+      grantCacheEpochs.delete(key);
+    }
+  }
   for (const key of accessTokens.keys()) {
-    if (key.startsWith(`${environment}\n`)) {
+    if (key.startsWith(prefix)) {
       accessTokens.delete(key);
+    }
+  }
+}
+
+function clearGrantAccessTokens(environment: UtsTarget['environment'], expected: UtsAccount): void {
+  const key = grantCacheEpochKey(environment, expected);
+  grantCacheEpochs.set(key, (grantCacheEpochs.get(key) ?? 0) + 1);
+  for (const [tokenKey, cached] of accessTokens) {
+    if (
+      tokenKey.startsWith(`${environment}\n`) &&
+      cached.grantId === expected.grantId &&
+      cached.subject === expected.subject
+    ) {
+      accessTokens.delete(tokenKey);
     }
   }
 }
 
 async function expireStoredGrant(target: UtsTarget, expected: UtsAccount): Promise<void> {
   await navigator.locks.request(utsSessionStore(target.environment), async () => {
-    let current: StoredUtsSession | undefined;
-    try {
-      current = await readSession(target.environment);
-    } catch {
+    const current = await readSession(target.environment).catch(() => null);
+    if (current === null) {
+      clearGrantAccessTokens(target.environment, expected);
       return;
     }
     if (
@@ -96,7 +120,7 @@ async function expireStoredGrant(target: UtsTarget, expected: UtsAccount): Promi
 
 /** The stored session, or the credential store's own refusal. */
 type StoredSessionRead =
-  | { ok: true; record: StoredUtsSession | undefined; epoch: number }
+  | { ok: true; record: StoredUtsSession | undefined; epoch: string }
   | { ok: false };
 
 /**
@@ -107,15 +131,29 @@ type StoredSessionRead =
 async function readStoredSession(target: UtsTarget): Promise<StoredSessionRead> {
   try {
     const record = await readSession(target.environment);
-    return { epoch: cacheEpoch(target.environment), ok: true, record };
+    return {
+      epoch:
+        record !== undefined && record.kind === 'active'
+          ? cacheEpoch(target.environment, record.account)
+          : '',
+      ok: true,
+      record,
+    };
   } catch {
     return { ok: false };
   }
 }
 
+function readCurrentStoredSession(target: UtsTarget): Promise<StoredSessionRead> {
+  return navigator.locks.request(utsSessionStore(target.environment), () =>
+    readStoredSession(target)
+  );
+}
+
 /**
- * The check-in decision for the session no other transition may change: the caller already holds
- * the session lock, so the record read under it is handed in instead of read again.
+ * The check-in decision for a stored-record snapshot: network work runs outside the session lock,
+ * and the stored grant is re-validated under the lock before `signedIn` is returned, so a
+ * concurrent sign-out or replacement cannot leave a stale signed-in answer.
  */
 async function checkStoredSession(
   target: UtsTarget,
@@ -148,7 +186,7 @@ async function checkStoredSession(
     ) {
       throw new UtsAuthError('issuer');
     }
-    if (cacheEpoch(target.environment) === epoch) {
+    if (cacheEpoch(target.environment, expected) === epoch) {
       for (const [scope, token] of minted.tokens) {
         accessTokens.set(cacheKey(target, scope), {
           ...token,
@@ -161,13 +199,28 @@ async function checkStoredSession(
     if (profile === undefined) {
       throw new UtsAuthError('issuer');
     }
-    return {
-      email: await readProfile(target, profile.token, expected),
-      grantId: expected.grantId,
-      kind: 'signedIn',
-      recheckAt: profile.expiresAt,
-      subject: expected.subject,
-    };
+    const email = await readProfile(target, profile.token, expected);
+    const recheckAt = profile.expiresAt;
+    const latest = await readCurrentStoredSession(target);
+    if (!latest.ok) {
+      return { canSignOut: false, kind: 'unavailable', storage: 'unreadable' };
+    }
+    const latestRecord = latest.record;
+    if (
+      latestRecord !== undefined &&
+      latestRecord.kind === 'active' &&
+      latestRecord.account.grantId === expected.grantId &&
+      latestRecord.account.subject === expected.subject
+    ) {
+      return {
+        email,
+        grantId: expected.grantId,
+        kind: 'signedIn',
+        recheckAt,
+        subject: expected.subject,
+      };
+    }
+    return await checkStoredSession(target, latest);
   } catch (error) {
     if (error instanceof UtsAuthError && error.reason === 'expired') {
       await expireStoredGrant(target, expected);
@@ -266,7 +319,7 @@ export async function signInUts(
         // Best effort: the record that already landed remains the winner.
       }
       const read = await navigator.locks.request(store, () => readStoredSession(target));
-      return checkStoredSession(target, read);
+      return await checkStoredSession(target, read);
     }
     if (commit.kind === 'unreadable') {
       try {
@@ -314,13 +367,27 @@ export async function signInUts(
       throw new UtsAuthError('issuer');
     }
     try {
-      return {
-        email: await readProfile(target, profile.token, account),
-        grantId: account.grantId,
-        kind: 'signedIn',
-        recheckAt: profile.expiresAt,
-        subject: account.subject,
-      };
+      const email = await readProfile(target, profile.token, account);
+      const latest = await readCurrentStoredSession(target);
+      if (!latest.ok) {
+        return { canSignOut: false, kind: 'unavailable', storage: 'unreadable' };
+      }
+      const latestRecord = latest.record;
+      if (
+        latestRecord !== undefined &&
+        latestRecord.kind === 'active' &&
+        latestRecord.account.grantId === account.grantId &&
+        latestRecord.account.subject === account.subject
+      ) {
+        return {
+          email,
+          grantId: account.grantId,
+          kind: 'signedIn',
+          recheckAt: profile.expiresAt,
+          subject: account.subject,
+        };
+      }
+      return await checkStoredSession(target, latest);
     } catch {
       return { canSignOut: true, kind: 'unavailable' };
     }
@@ -330,6 +397,7 @@ export async function signInUts(
 }
 
 interface BatchWaiter {
+  isPending(): boolean;
   reject(error: unknown): void;
   resolve(token: string): void;
   readonly scope: ExtensionUtsScope;
@@ -344,9 +412,18 @@ interface PendingBatch {
   readonly waiters: Set<BatchWaiter>;
 }
 
+interface ScopeMint {
+  readonly key: string;
+  readonly scope: ExtensionUtsScope;
+  readonly waiters: Set<BatchWaiter>;
+}
+
 const pendingBatches = new Map<string, PendingBatch>();
+const inFlightScopeMints = new Map<string, ScopeMint>();
 const batchKey = (target: UtsTarget, account: UtsAccount): string =>
   `${target.environment}\n${target.issuer}\n${account.grantId}\n${account.subject}`;
+const scopeMintKey = (target: UtsTarget, account: UtsAccount, scope: ExtensionUtsScope): string =>
+  `${batchKey(target, account)}\n${scope}`;
 
 function liveAccessToken(
   target: UtsTarget,
@@ -363,10 +440,10 @@ function liveAccessToken(
 }
 
 interface BatchPlan {
-  readonly epoch: number;
+  readonly epoch: string;
   readonly expected: UtsAccount;
   readonly keys: CryptoKeyPair;
-  readonly missing: Map<ExtensionUtsScope, BatchWaiter[]>;
+  readonly missing: ScopeMint[];
   readonly refreshToken: string;
   readonly target: UtsTarget;
 }
@@ -386,7 +463,7 @@ async function claimBatch(batch: PendingBatch): Promise<BatchPlan | undefined> {
     current.account.grantId !== expected.grantId ||
     current.account.subject !== expected.subject
   ) {
-    clearAccessTokens(target.environment);
+    clearGrantAccessTokens(target.environment, expected);
     const expired = new UtsAuthError('expired');
     for (const waiter of batch.waiters) {
       waiter.reject(expired);
@@ -397,19 +474,25 @@ async function claimBatch(batch: PendingBatch): Promise<BatchPlan | undefined> {
    * The stored record is read before the cache answers: another document can end the grant, so
    * a cached bearer is only returned while the grant it belongs to is still the active one.
    */
-  const missing = new Map<ExtensionUtsScope, BatchWaiter[]>();
+  const missing: ScopeMint[] = [];
   for (const waiter of batch.waiters) {
     const cached = liveAccessToken(target, expected, waiter.scope);
     if (cached === undefined) {
-      const waiters = missing.get(waiter.scope) ?? [];
-      waiters.push(waiter);
-      missing.set(waiter.scope, waiters);
+      const key = scopeMintKey(target, expected, waiter.scope);
+      const inFlight = inFlightScopeMints.get(key);
+      if (inFlight === undefined) {
+        const entry: ScopeMint = { key, scope: waiter.scope, waiters: new Set([waiter]) };
+        inFlightScopeMints.set(key, entry);
+        missing.push(entry);
+      } else {
+        inFlight.waiters.add(waiter);
+      }
     } else {
       waiter.resolve(cached);
     }
   }
   return {
-    epoch: cacheEpoch(target.environment),
+    epoch: cacheEpoch(target.environment, expected),
     expected,
     keys,
     missing,
@@ -418,18 +501,44 @@ async function claimBatch(batch: PendingBatch): Promise<BatchPlan | undefined> {
   };
 }
 
-async function mintBatch(batch: PendingBatch, plan: BatchPlan): Promise<void> {
+function releaseScopeMints(entries: readonly ScopeMint[]): void {
+  for (const entry of entries) {
+    if (inFlightScopeMints.get(entry.key) === entry) {
+      inFlightScopeMints.delete(entry.key);
+    }
+  }
+}
+
+function rejectScopeMints(entries: readonly ScopeMint[], error: unknown): void {
+  for (const entry of entries) {
+    for (const waiter of entry.waiters) {
+      waiter.reject(error);
+    }
+  }
+}
+
+function failScopeMints(entries: readonly ScopeMint[], error: unknown): void {
+  releaseScopeMints(entries);
+  rejectScopeMints(entries, error);
+}
+
+async function mintBatch(plan: BatchPlan): Promise<void> {
   const { epoch, expected, keys, missing, refreshToken, target } = plan;
-  const scopes = [...missing.keys()];
-  for (let start = 0; start < scopes.length; start += UTS_MAX_TOKENS_PER_CALL) {
-    if (batch.waiters.size === 0) {
+  for (let start = 0; start < missing.length; start += UTS_MAX_TOKENS_PER_CALL) {
+    const remaining = missing.slice(start);
+    const chunk = remaining.slice(0, UTS_MAX_TOKENS_PER_CALL);
+    if (!remaining.some(entry => [...entry.waiters].some(waiter => waiter.isPending()))) {
+      releaseScopeMints(remaining);
       return;
     }
-    const chunk = scopes.slice(start, start + UTS_MAX_TOKENS_PER_CALL);
+    if (cacheEpoch(target.environment, expected) !== epoch) {
+      failScopeMints(remaining, new UtsAuthError('expired'));
+      return;
+    }
     // eslint-disable-next-line no-await-in-loop -- chunks run in order so a failure only rejects the remaining waiters.
     const minted = await mintTokens(target, keys, {
       fields: { grant_type: 'refresh_token', refresh_token: refreshToken },
-      scopes: chunk,
+      scopes: chunk.map(entry => entry.scope),
     });
     if (
       minted.account.grantId !== expected.grantId ||
@@ -437,38 +546,48 @@ async function mintBatch(batch: PendingBatch, plan: BatchPlan): Promise<void> {
     ) {
       throw new UtsAuthError('issuer');
     }
-    for (const scope of chunk) {
-      const token = minted.tokens.get(scope);
+    if (cacheEpoch(target.environment, expected) !== epoch) {
+      failScopeMints(remaining, new UtsAuthError('expired'));
+      return;
+    }
+    for (const entry of chunk) {
+      const token = minted.tokens.get(entry.scope);
       if (token === undefined) {
         throw new UtsAuthError('issuer');
       }
-      if (cacheEpoch(target.environment) === epoch) {
-        accessTokens.set(cacheKey(target, scope), {
-          ...token,
-          grantId: expected.grantId,
-          subject: expected.subject,
-        });
-      }
-      for (const waiter of missing.get(scope) ?? []) {
+      accessTokens.set(cacheKey(target, entry.scope), {
+        ...token,
+        grantId: expected.grantId,
+        subject: expected.subject,
+      });
+      for (const waiter of entry.waiters) {
         waiter.resolve(token.token);
+      }
+      if (inFlightScopeMints.get(entry.key) === entry) {
+        inFlightScopeMints.delete(entry.key);
       }
     }
   }
 }
 
 async function startBatch(batch: PendingBatch): Promise<void> {
+  let plan: BatchPlan | null = null;
   try {
-    const plan = await navigator.locks.request(
-      utsSessionStore(batch.target.environment),
-      { signal: batch.controller.signal },
-      () => claimBatch(batch)
-    );
-    if (plan !== undefined) {
-      await mintBatch(batch, plan);
+    plan =
+      (await navigator.locks.request(
+        utsSessionStore(batch.target.environment),
+        { signal: batch.controller.signal },
+        () => claimBatch(batch)
+      )) ?? null;
+    if (plan !== null) {
+      await mintBatch(plan);
     }
   } catch (error) {
     if (pendingBatches.get(batch.key) === batch) {
       pendingBatches.delete(batch.key);
+    }
+    if (plan !== null) {
+      releaseScopeMints(plan.missing);
     }
     if (error instanceof UtsAuthError && error.reason === 'expired') {
       try {
@@ -477,17 +596,20 @@ async function startBatch(batch: PendingBatch): Promise<void> {
         // The stored grant is already refused; its caller still gets the expiry answer.
       }
     }
-    for (const waiter of batch.waiters) {
-      waiter.reject(error);
+    if (plan === null) {
+      for (const waiter of batch.waiters) {
+        waiter.reject(error);
+      }
+    } else {
+      rejectScopeMints(plan.missing, error);
     }
   }
 }
 
 /**
  * A live access token for one scope: the cached one while it has more than a minute left,
- * otherwise a fresh mint from the stored grant. Concurrent callers for the same account share one
- * session lock acquisition and one stored-session read, and their uncached scopes are deduplicated
- * into mint requests of at most `UTS_MAX_TOKENS_PER_CALL`.
+ * otherwise a fresh mint from the stored grant. Concurrent callers share queued session reads,
+ * in-flight per-scope mints, and mint requests of at most `UTS_MAX_TOKENS_PER_CALL` scopes.
  */
 export function utsAccessToken(
   target: UtsTarget,
@@ -517,6 +639,9 @@ export function utsAccessToken(
     const activeBatch = batch;
     let settled = false;
     const waiter: BatchWaiter = {
+      isPending() {
+        return !settled;
+      },
       reject(error) {
         if (settled) {
           return;

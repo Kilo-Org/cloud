@@ -199,43 +199,46 @@ export async function getCodingPlanUsageResponse(userId: string, subscription: U
   }
   const { plan, adapter } = eligibleUsage;
 
-  if (!subscription.keyInventoryId) {
+  if (!subscription.keyInventoryId || subscription.hasAssignedInventory === false) {
     logError('Coding Plan usage credential lookup failed', { subscriptionId: subscription.id });
     throw new CodingPlanUsageUnavailableError();
   }
-  const assignmentInput = {
-    inventoryId: subscription.keyInventoryId,
-    userId,
-    planId: subscription.planId,
-    providerId: subscription.providerId,
-  };
-  // MiniMax keeps its direct managed-key helper for compatibility. BytePlus
-  // always takes the discriminated context lookup and no-decrypt path.
-  const assignmentContext =
-    subscription.providerId === 'byteplus-coding' &&
-    typeof getAssignedCodingPlanUsageContext === 'function'
-      ? await getAssignedCodingPlanUsageContext(assignmentInput)
-      : await getAssignedCodingPlanApiKey(assignmentInput).then(apiKey =>
-          apiKey ? { providerId: 'minimax' as const, apiKey } : null
-        );
-  if (!assignmentContext) {
-    logError('Coding Plan usage credential lookup failed', { subscriptionId: subscription.id });
-    throw new CodingPlanUsageUnavailableError();
-  }
-
+  const inventoryId = subscription.keyInventoryId;
   const cacheKey = codingPlanUsageRedisKey({
     userId,
     subscriptionId: subscription.id,
     planId: subscription.planId,
     providerId: subscription.providerId,
-    inventoryId: subscription.keyInventoryId,
+    inventoryId,
   });
   const usage = await getCachedCodingPlanUsage({
     cacheKey,
     subscriptionId: subscription.id,
     providerId: plan.providerId,
-    fetchUsage: () =>
-      adapter(assignmentContext).catch((error: unknown) => {
+    fetchUsage: async () => {
+      const assignmentInput = {
+        inventoryId,
+        userId,
+        planId: subscription.planId,
+        providerId: subscription.providerId,
+      };
+      // MiniMax keeps its direct managed-key helper for compatibility. BytePlus
+      // always takes the discriminated context lookup and no-decrypt path.
+      const assignmentContext =
+        subscription.providerId === 'byteplus-coding' &&
+        typeof getAssignedCodingPlanUsageContext === 'function'
+          ? await getAssignedCodingPlanUsageContext(assignmentInput)
+          : await getAssignedCodingPlanApiKey(assignmentInput).then(apiKey =>
+              apiKey ? { providerId: 'minimax' as const, apiKey } : null
+            );
+      if (!assignmentContext) {
+        logError('Coding Plan usage credential lookup failed', {
+          subscriptionId: subscription.id,
+        });
+        throw new CodingPlanUsageUnavailableError();
+      }
+
+      return adapter(assignmentContext).catch((error: unknown) => {
         if (error instanceof CodingPlanUsageError) {
           logWarning('Coding Plan usage fetch failed', {
             subscriptionId: subscription.id,
@@ -250,7 +253,8 @@ export async function getCodingPlanUsageResponse(userId: string, subscription: U
           name: error instanceof Error ? error.name : typeof error,
         });
         throw new CodingPlanUsageUnavailableError({ cause: error });
-      }),
+      });
+    },
   });
 
   return {

@@ -75,7 +75,6 @@ describe('convertCustomLlmToCatalogModel pricing', () => {
       ...FREE_PRICING,
       prompt: '0.000002000000',
       completion: '0.000008000000',
-      internal_reasoning: '0.000008000000',
       input_cache_read: '0.000000500000',
       input_cache_write: '0.000002500000',
     });

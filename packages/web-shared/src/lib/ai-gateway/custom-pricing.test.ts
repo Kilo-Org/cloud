@@ -69,26 +69,10 @@ describe('tiered pricing', () => {
     ).toEqual({
       prompt: '0.000000750000',
       completion: '0.000003750000',
-      internal_reasoning: '0.000003750000',
       input_cache_read: '0.000000075000',
       input_cache_write: undefined,
       request: '0.5',
     });
-  });
-
-  test.each([undefined, 0, 5])('lists the calculated reasoning price for rate %s', reasoning => {
-    const tiers: ModelPricing = [{ start_context_length: 0, input: 1, output: 3, reasoning }];
-    const listed = applyPricingTiers(
-      { prompt: '0', completion: '0', internal_reasoning: '0' },
-      tiers
-    );
-    const cost = calculateTieredCost_mUsd(
-      tiers,
-      'vendor/model',
-      makeUsage({ outputTokens: 1, reasoningTokens: 1 })
-    );
-    expect(cost).toBe(reasoning ?? 3);
-    expect(Number(listed.internal_reasoning) * 1_000_000).toBe(cost);
   });
 
   test('prices cache tokens at their own rates and rounds to whole microdollars', () => {

@@ -218,7 +218,6 @@ describe('direct BYOK model lists in catalog mode', () => {
         pricing: {
           prompt: '0.000000600000',
           completion: '0.000001200000',
-          internal_reasoning: '0.000001200000',
           input_cache_read: '0.000000030000',
         },
       },
@@ -234,12 +233,7 @@ describe('direct BYOK model lists in catalog mode', () => {
       {
         id: 'synthetic/unpriced',
         isFree: false,
-        pricing: {
-          prompt: '0.0000000',
-          completion: '0.0000000',
-          internal_reasoning: '0',
-          input_cache_read: '0.00000000',
-        },
+        pricing: { prompt: '0.0000000', completion: '0.0000000', input_cache_read: '0.00000000' },
       },
     ]);
     expect(models[0].pricing.input_cache_write).toBeUndefined();
@@ -462,7 +456,6 @@ describe('private provider models with their own catalog mode', () => {
     expect(models[0].pricing).toMatchObject({
       prompt: '0.000001000000',
       completion: '0.000002000000',
-      internal_reasoning: '0.000002000000',
       input_cache_write: '0.000001250000',
     });
     expect(models[0].pricing.input_cache_read).toBeUndefined();

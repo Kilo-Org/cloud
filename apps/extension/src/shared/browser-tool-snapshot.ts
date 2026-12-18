@@ -218,8 +218,6 @@ const domSnapshotResultSchema = z.object({
             backendNodeId: z.array(z.number()).optional(),
           })
           .optional(),
-        scrollOffsetX: z.number().optional(),
-        scrollOffsetY: z.number().optional(),
       })
     )
     .optional(),
@@ -625,8 +623,6 @@ const resolveSnapshotRectangle = (
 interface SnapshotBoxContext {
   readonly backendNodeIds: readonly number[];
   readonly boxesByBackend: Map<number, string>;
-  readonly scrollX: number;
-  readonly scrollY: number;
 }
 
 const recordSnapshotBox = (
@@ -638,14 +634,14 @@ const recordSnapshotBox = (
     return;
   }
 
-  const { backendNodeIds, boxesByBackend, scrollX, scrollY } = context;
+  const { backendNodeIds, boxesByBackend } = context;
   const backendNodeId = backendNodeIds[nodeIndex];
   const bounds = resolveSnapshotRectangle(rectangle);
 
   if (backendNodeId !== undefined && bounds !== undefined) {
     boxesByBackend.set(
       backendNodeId,
-      formatBox(bounds.left - scrollX, bounds.top - scrollY, bounds.width, bounds.height)
+      formatBox(bounds.left, bounds.top, bounds.width, bounds.height)
     );
   }
 };
@@ -657,13 +653,14 @@ interface DomSnapshotBoxes {
 
 /**
  * One `DOMSnapshot.captureSnapshot` call resolves every main-document layout
- * box instead of fanning out one `DOM.getBoxModel` round-trip per ref. Snapshot
- * bounds are in document coordinates, so the main document's scroll offset
- * converts them to the viewport-relative pixels the snapshot prints. Child
- * documents (`documents[1..]`) use their own origin, so targets that are not in
- * the main document fall back to `DOM.getBoxModel`. Returns undefined when the
- * target does not support DOMSnapshot or its main document carries no usable
- * layout data, letting the caller keep the per-ref fallback.
+ * box instead of fanning out one `DOM.getBoxModel` round-trip per ref. Layout
+ * bounds are already viewport-relative CSS pixels, matching the snapshot
+ * output. Targets absent from the main document's nodes — including nodes in
+ * child documents, since DOMSnapshot omits cross-origin documents — fall back
+ * to `DOM.getBoxModel`, while main-document nodes without a layout box
+ * (detached or hidden) stay unboxed. Returns undefined when the target does
+ * not support DOMSnapshot or its main document carries no usable layout data,
+ * letting the caller keep the per-ref fallback.
  */
 const readDomSnapshotBoxes = async (
   session: BrowserToolPageSession,
@@ -693,28 +690,23 @@ const readDomSnapshotBoxes = async (
     }
 
     const boxesByBackend = new Map<number, string>();
-    const context: SnapshotBoxContext = {
-      backendNodeIds,
-      boxesByBackend,
-      scrollX: mainDocument.scrollOffsetX ?? 0,
-      scrollY: mainDocument.scrollOffsetY ?? 0,
-    };
+    const context: SnapshotBoxContext = { backendNodeIds, boxesByBackend };
     const count = Math.min(layout.bounds.length, layout.nodeIndex.length);
 
     for (let index = 0; index < count; index += 1) {
       recordSnapshotBox(context, layout.nodeIndex[index], layout.bounds[index]);
     }
 
+    const mainDocumentBackendNodeIds = new Set(backendNodeIds);
     const boxes = new Map<string, string>();
     const fallbackTargets: BoxTarget[] = [];
-    const hasChildDocuments = documents.length > 1;
 
     for (const target of targets) {
       const box = boxesByBackend.get(target.backendNodeId);
 
       if (box !== undefined) {
         boxes.set(target.ref, box);
-      } else if (hasChildDocuments) {
+      } else if (!mainDocumentBackendNodeIds.has(target.backendNodeId)) {
         fallbackTargets.push(target);
       }
     }

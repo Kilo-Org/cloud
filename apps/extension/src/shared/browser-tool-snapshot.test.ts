@@ -353,7 +353,7 @@ describe('captureBrowserAriaSnapshot', () => {
     expect(capture.text).toContain('- button "Submit" [ref=e12] [box=5,10,100,20]');
   });
 
-  it('resolves every box in one DOMSnapshot call with scroll-adjusted coordinates', async () => {
+  it('resolves every box in one DOMSnapshot call with viewport-relative coordinates', async () => {
     const { commands, session } = createFakeSession({
       axNodes: [
         axNode({ childIds: ['2', '3', '4', '5'], nodeId: '1', role: 'generic' }),
@@ -386,9 +386,9 @@ describe('captureBrowserAriaSnapshot', () => {
 
     expect(capture.text).toBe(
       [
-        '- button "First" [ref=e11] [box=5,10,100,20]',
-        '- button "Second" [ref=e12] [box=35,50,25,15]',
-        '- link "Third" [ref=e13] [box=75,80,40,10]',
+        '- button "First" [ref=e11] [box=30,50,100,20]',
+        '- button "Second" [ref=e12] [box=60,90,25,15]',
+        '- link "Third" [ref=e13] [box=100,120,40,10]',
         '- button "Detached" [ref=e14]',
       ].join('\n')
     );
@@ -453,8 +453,6 @@ describe('captureBrowserAriaSnapshot', () => {
           {
             layout: { bounds: [[5, 5, 40, 20]], nodeIndex: [1] },
             nodes: { backendNodeId: [1, 21] },
-            scrollOffsetX: 0,
-            scrollOffsetY: 0,
           },
         ],
         strings: [],
@@ -465,7 +463,43 @@ describe('captureBrowserAriaSnapshot', () => {
 
     expect(capture.text).toBe(
       [
-        '- button "Main" [ref=e11] [box=20,30,80,20]',
+        '- button "Main" [ref=e11] [box=30,50,80,20]',
+        '- button "Frame" [ref=e21] [box=100,200,40,20]',
+      ].join('\n')
+    );
+    expect(
+      commands
+        .filter(command => command.method === 'DOM.getBoxModel')
+        .map(command => command.params)
+    ).toStrictEqual([{ backendNodeId: 21 }]);
+  });
+
+  it('falls back for targets in an omitted child document', async () => {
+    const { commands, session } = createFakeSession({
+      axNodes: [
+        axNode({ childIds: ['2', '3'], nodeId: '1', role: 'generic' }),
+        axNode({ backendDOMNodeId: 11, name: 'Main', nodeId: '2', role: 'button' }),
+        axNode({ backendDOMNodeId: 21, name: 'Frame', nodeId: '3', role: 'button' }),
+      ],
+      boxes: {
+        21: { content: [100, 200, 140, 200, 140, 220, 100, 220], height: 20, width: 40 },
+      },
+      domSnapshot: {
+        documents: [
+          {
+            layout: { bounds: [[30, 50, 80, 20]], nodeIndex: [1] },
+            nodes: { backendNodeId: [1, 11] },
+          },
+        ],
+        strings: [],
+      },
+    });
+
+    const capture = await captureBrowserAriaSnapshot(session, { boxes: true });
+
+    expect(capture.text).toBe(
+      [
+        '- button "Main" [ref=e11] [box=30,50,80,20]',
         '- button "Frame" [ref=e21] [box=100,200,40,20]',
       ].join('\n')
     );

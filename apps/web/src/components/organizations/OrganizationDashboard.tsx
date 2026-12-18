@@ -59,7 +59,6 @@ type Props = {
   organizationId: string;
   role: OrganizationRole;
   topupAmount: number;
-  isAutoTopUpEnabled: boolean;
   isGuardrailsEnabled: boolean;
   showLocalSessionSync: boolean;
 };
@@ -68,7 +67,6 @@ export function OrganizationDashboard({
   organizationId,
   role,
   topupAmount,
-  isAutoTopUpEnabled,
   isGuardrailsEnabled,
   showLocalSessionSync,
 }: Props) {
@@ -130,7 +128,7 @@ export function OrganizationDashboard({
   };
 
   return (
-    <OrganizationAdminContextProvider role={role} isAutoTopUpEnabled={isAutoTopUpEnabled}>
+    <OrganizationAdminContextProvider role={role}>
       <div className="flex w-full flex-col gap-y-6">
         <OrganizationPageHeader
           organizationId={organizationId}

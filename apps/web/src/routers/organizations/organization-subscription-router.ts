@@ -165,10 +165,32 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
     .query(async ({ input }): Promise<OrganizationSubscriptionResponse> => {
       const { organizationId } = input;
 
-      const usages = await getOrganizationSeatUsage(organizationId);
+      const [usages, { latestPurchase, subscription }] = await Promise.all([
+        getOrganizationSeatUsage(organizationId),
+        (async () => {
+          // Get the most recent subscription from the organization_seats_purchases table
+          const latestPurchase = await getMostRecentSeatPurchase(organizationId);
 
-      // Get the most recent subscription from the organization_seats_purchases table
-      const latestPurchase = await getMostRecentSeatPurchase(organizationId);
+          if (!latestPurchase) {
+            return { latestPurchase: null, subscription: null };
+          }
+
+          // Fetch the subscription information from Stripe — including ended
+          // subscriptions so the overview card can show the resubscribe UI.
+          let subscription: StripeSubscription | null = null;
+          try {
+            subscription = await retrieveSubscription(latestPurchase.subscription_stripe_id);
+          } catch (error) {
+            console.error(
+              `Failed to retrieve Stripe subscription ${latestPurchase.subscription_stripe_id}:`,
+              error
+            );
+            // Continue without Stripe data - we still have the purchase record
+          }
+
+          return { latestPurchase, subscription };
+        })(),
+      ]);
 
       if (!latestPurchase) {
         return {
@@ -180,19 +202,6 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
           paidSeatItemId: null,
           latestSeatPurchaseStatus: null,
         };
-      }
-
-      // Fetch the subscription information from Stripe — including ended
-      // subscriptions so the overview card can show the resubscribe UI.
-      let subscription: StripeSubscription | null = null;
-      try {
-        subscription = await retrieveSubscription(latestPurchase.subscription_stripe_id);
-      } catch (error) {
-        console.error(
-          `Failed to retrieve Stripe subscription ${latestPurchase.subscription_stripe_id}:`,
-          error
-        );
-        // Continue without Stripe data - we still have the purchase record
       }
 
       const paidSeatItemId =

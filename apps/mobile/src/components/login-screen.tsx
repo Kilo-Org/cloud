@@ -10,9 +10,9 @@ import logo from '@/../assets/images/logo.png';
 import { BootstrapLoadingSurface } from '@/components/bootstrap-loading-surface';
 import { IdleAuth } from '@/components/login/idle-auth';
 import {
+  browserSignInHint,
   resolveBottomChromePadding,
   resolveFieldActionReserve,
-  ssoSignInHint,
 } from '@/components/login-screen-state';
 import { Image } from '@/components/ui/image';
 import { Text } from '@/components/ui/text';
@@ -88,7 +88,7 @@ export function LoginScreen() {
   // One browser sign-in serves the SSO handoff and every provider the native
   // endpoints do not own.
   const start = useCallback(
-    async (mode?: 'signin' | 'sso', ssoEmail?: string) => {
+    async (mode?: 'signin' | 'sso', email?: string) => {
       if (signingIn.current) {
         return;
       }
@@ -98,7 +98,7 @@ export function LoginScreen() {
       const { abortPendingNativeSignIn } = await import('@/lib/auth/use-native-auth');
       abortPendingNativeSignIn();
       const controller = new AbortController();
-      const hint = mode === 'sso' ? ssoSignInHint(ssoEmail) : undefined;
+      const hint = browserSignInHint(mode, email);
       try {
         await signInWithUts(controller.signal, hint);
         if (!controller.signal.aborted) {

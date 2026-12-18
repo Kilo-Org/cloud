@@ -14,7 +14,11 @@ import {
   signupStepUpMessage,
 } from '@/lib/auth/auth-error-messages';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
-import { authenticateWithPasskey } from '@/lib/auth/passkey-client';
+import {
+  authenticateWithPasskey,
+  classifyPasskeyError,
+  passkeyFailureKey,
+} from '@/lib/auth/passkey-client';
 import { type SsoRecovery, useSsoRecovery } from '@/lib/auth/use-sso-recovery';
 import {
   completeNativeSignIn,
@@ -293,6 +297,18 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
       if (isLinkRequired(error)) {
         reportFailure(signupStepUpMessage(undefined, { apple: false, google: false }));
         return;
+      }
+      if (!(error instanceof MobileUtsError)) {
+        // A platform refusal: a dismissed Face ID / Touch ID sheet is no failure, and a missing
+        // or unsupported passkey gets its own copy instead of the generic refusal.
+        const failure = classifyPasskeyError(error);
+        if (failure === 'cancelled') {
+          return;
+        }
+        if (failure !== 'failed') {
+          reportFailure(i18n.t(passkeyFailureKey(failure)));
+          return;
+        }
       }
       reportFailure(refusalMessage(error));
     } finally {

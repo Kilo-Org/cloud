@@ -600,6 +600,7 @@ describe('login-screen browser sign-in hints', () => {
     expect(signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), {
       kind: 'sso',
       domain: 'example.com',
+      loginHint: 'person@example.com',
     });
     renderer.unmount();
   });
@@ -612,6 +613,27 @@ describe('login-screen browser sign-in hints', () => {
     expect(signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), {
       kind: 'sso',
     });
+    renderer.unmount();
+  });
+
+  it('pre-fills the typed address on the ordinary browser sign-in', async () => {
+    const renderer = await mountLoginScreen();
+
+    await startFromForm(renderer, 'signin', ' User@Example.com ');
+
+    expect(signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), {
+      kind: 'email',
+      loginHint: 'user@example.com',
+    });
+    renderer.unmount();
+  });
+
+  it('adds no hint for an ordinary browser sign-in without a usable address', async () => {
+    const renderer = await mountLoginScreen();
+
+    await startFromForm(renderer, 'signin', 'not-an-email');
+
+    expect(signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), undefined);
     renderer.unmount();
   });
 

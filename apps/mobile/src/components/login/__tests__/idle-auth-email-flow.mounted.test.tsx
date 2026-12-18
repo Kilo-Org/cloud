@@ -377,7 +377,8 @@ describe('IdleAuth email sign-in', () => {
       (codeStep(renderer.root).props.onAlternativeSignIn as () => void)();
       await Promise.resolve();
     });
-    expect(start).toHaveBeenCalledWith('signin', undefined, undefined);
+    // The browser page pre-fills the address the code step was for.
+    expect(start).toHaveBeenCalledWith('signin', 'unlinked@example.com', undefined);
     act(() => {
       renderer.unmount();
     });

@@ -49,7 +49,7 @@ export function IdleAuth({
   onClearPendingLink,
   onBelowFieldHeightChange,
 }: Readonly<{
-  start: (mode: 'signin' | 'sso', ssoEmail?: string, pendingLinkToken?: string) => Promise<void>;
+  start: (mode: 'signin' | 'sso', email?: string, pendingLinkToken?: string) => Promise<void>;
   initialEmail?: string;
   initialSsoRecovery?: SsoRecoveryDraft | null;
   onBusyChange?: (busy: boolean) => void;
@@ -267,7 +267,8 @@ export function IdleAuth({
     setBrowserAuthStarting(true);
     onSignInStart?.();
     try {
-      await start('signin', undefined, pendingLink?.token);
+      // The typed (or linked) address rides along so the browser page pre-fills it.
+      await start('signin', otpEmail, pendingLink?.token);
     } finally {
       browserAuthStartingRef.current = false;
       setBrowserAuthStarting(false);

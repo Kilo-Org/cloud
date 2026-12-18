@@ -1185,13 +1185,20 @@ describe('cloud agent reporting store', () => {
     const store = createCloudAgentReportStore(fake.db as never);
     await store.removeExpiredData(diagnostic.errorExpiresAt);
     expect(fake.executedQueries).toHaveLength(3);
-    const cleanup = { error_message_redacted: null, error_expires_at: null };
+    const [cleanup] = fake.executedQueries.map(renderQuery);
+    if (!cleanup) throw new Error('expected cleanup query');
+    const normalizedSql = cleanup.sql.replace(/\s+/g, ' ');
+    const setClause = normalizedSql.match(/\bSET (.+?) WHERE\b/)?.[1] ?? '';
+    const clearedFields = Object.fromEntries(
+      [...setClause.matchAll(/"([^"]+)" = NULL/g)].map(([, column]) => [column, null])
+    );
+    expect(clearedFields).toEqual({ error_message_redacted: null, error_expires_at: null });
     selectResults.push([
       {
         createdAt: occurredAt,
         ...existing,
-        errorMessageRedacted: cleanup.error_message_redacted,
-        errorExpiresAt: cleanup.error_expires_at,
+        errorMessageRedacted: clearedFields.error_message_redacted ?? null,
+        errorExpiresAt: clearedFields.error_expires_at ?? null,
       },
     ]);
     await store.saveReport(failedReport, diagnostic.errorExpiresAt);
@@ -1201,7 +1208,6 @@ describe('cloud agent reporting store', () => {
       error_message_redacted: null,
       error_expires_at: null,
     });
-    expect(cleanup).toEqual({ error_message_redacted: null, error_expires_at: null });
   });
 
   it('stores a later turn diagnostic after an earlier turn diagnostic expires', async () => {

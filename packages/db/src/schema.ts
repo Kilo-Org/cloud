@@ -3065,8 +3065,8 @@ export type MicrodollarUsage = typeof microdollar_usage.$inferSelect;
 // Storage parameters that Drizzle cannot declare: migration 0384 sets
 // `autovacuum_vacuum_insert_scale_factor = 0` and
 // `autovacuum_vacuum_insert_threshold = 500000`, so insert-triggered vacuum
-// keeps the newest pages all-visible for index-only scans such as the
-// spend-alert hourly rollup. Migration 0436 adds `autovacuum_freeze_min_age = 0`
+// keeps the newest pages all-visible for index-only scans.
+// Migration 0436 adds `autovacuum_freeze_min_age = 0`
 // and `autovacuum_vacuum_cost_delay = 20` so those vacuums also freeze, in
 // throttled steps. `schema.test.ts` asserts them.
 export const microdollar_usage = pgTable(
@@ -3099,18 +3099,6 @@ export const microdollar_usage = pgTable(
   },
   table => [
     index('idx_created_at').on(table.created_at),
-    // Covering index for the spend-alert hourly rollup: it scans
-    // `created_at >= $from AND created_at <= $now` and reads exactly
-    // `kilo_user_id`, `organization_id` and `cost`, so leading with
-    // `created_at` and carrying those three payload columns lets Postgres
-    // satisfy the scan index-only. Drizzle 0.45's PgIndexBuilder cannot
-    // declare `INCLUDE`, and this composite is size-equivalent to one (both
-    // store the payload columns per entry). Built CONCURRENTLY because
-    // `microdollar_usage` is ~1.6B rows; `idx_created_at` stays in place so
-    // the table is never left without a `created_at` index during the build.
-    index('idx_microdollar_usage_created_at_rollup')
-      .on(table.created_at, table.kilo_user_id, table.organization_id, table.cost)
-      .concurrently(),
     // Also serves the usage writer's first-usage probe index-only (`created_at` is in the key).
     index('idx_kilo_user_id_created_at2').on(table.kilo_user_id, table.created_at),
     index('idx_microdollar_usage_organization_id')
@@ -12908,8 +12896,8 @@ export type UserNotificationHistory = typeof user_notification_history.$inferSel
 export type NewUserNotificationHistory = typeof user_notification_history.$inferInsert;
 
 // ─── Spend Alerts ─────────────────────────────────────────────────────
-// Owner-scoped spend alert configuration, the hourly counter the sweep rolls
-// up, and the durable delivery outbox. `scope_key` is `user:<kilocode_users.id>`
+// Owner-scoped spend alert configuration, rule state, and the durable delivery
+// outbox. `scope_key` is `user:<kilocode_users.id>`
 // or `org:<organizations.id>`; a settings row sets exactly one of the two
 // scope foreign keys. Push delivery reuses the existing mobile push
 // infrastructure, and `user_notification_preferences.spend_alerts_enabled` is
@@ -12992,27 +12980,6 @@ export const spend_alert_rule_state = pgTable('spend_alert_rule_state', {
 
 export type SpendAlertRuleState = typeof spend_alert_rule_state.$inferSelect;
 export type NewSpendAlertRuleState = typeof spend_alert_rule_state.$inferInsert;
-
-// Per-hour rollup of an owner's spend, maintained by the sweep. The unique
-// (scope_key, hour_start) index is the conflict target the sweep upserts on.
-export const spend_alert_hourly = pgTable(
-  'spend_alert_hourly',
-  {
-    scope_key: text().notNull(),
-    hour_start: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
-    cost_microdollars: bigint({ mode: 'number' }).default(0).notNull(),
-    updated_at: timestamp({ withTimezone: true, mode: 'string' })
-      .defaultNow()
-      .notNull()
-      .$onUpdateFn(() => sql`now()`),
-  },
-  table => [
-    uniqueIndex('uq_spend_alert_hourly_scope_hour').on(table.scope_key, table.hour_start),
-    index('IDX_spend_alert_hourly_hour_start').on(table.hour_start),
-  ]
-);
-
-export type SpendAlertHourly = typeof spend_alert_hourly.$inferSelect;
 
 // Durable outbox for alerts handed to the existing email and push senders.
 // `dedupe_key` makes a replayed sweep a no-op, and the pending index is the

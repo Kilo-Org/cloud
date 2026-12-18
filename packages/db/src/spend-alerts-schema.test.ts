@@ -4,7 +4,6 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   spend_alert_deliveries,
-  spend_alert_hourly,
   spend_alert_rule_state,
   spend_alert_rules,
   spend_alert_settings,
@@ -98,18 +97,6 @@ describe('spend alert schema', () => {
     expect(table.columns.get('firing')?.notNull).toBe(true);
   });
 
-  it('keys the hourly counter by scope and hour for the sweep upsert', () => {
-    const table = snapshot(spend_alert_hourly);
-
-    expect(table.name).toBe('spend_alert_hourly');
-    expect(table.uniqueIndexes).toEqual([
-      { name: 'uq_spend_alert_hourly_scope_hour', columns: ['scope_key', 'hour_start'] },
-    ]);
-    expect(table.indexes).toEqual([
-      { name: 'IDX_spend_alert_hourly_hour_start', columns: ['hour_start'] },
-    ]);
-  });
-
   it('deduplicates deliveries and orders the pending queue', () => {
     const table = snapshot(spend_alert_deliveries);
 
@@ -147,7 +134,6 @@ describe('spend alert schema', () => {
       'spend_alert_settings',
       'spend_alert_rules',
       'spend_alert_rule_state',
-      'spend_alert_hourly',
       'spend_alert_deliveries',
     ];
 

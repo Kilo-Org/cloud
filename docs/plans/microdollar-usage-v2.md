@@ -124,10 +124,10 @@ Derived from the [inventory](#inventory), declared on the parent:
 | PK `(id, created_at)` | Idempotent insert, id lookups, the deduplication pre-check. |
 | `(user_numeric_id, created_at)` | Balance recomputation, personal request logs, Kilo Pass period usage, `hasGatewayUsage`, the first-usage probe. |
 | `(organization_numeric_id, created_at)`, partial on non-null | Organization request logs and summaries, organization balance recomputation, sales demo reset. |
-| `(created_at, user_numeric_id, organization_numeric_id, cost)` | Index-only spend-alert sweep, rollup time slices, `/api/up`. |
+| `(created_at)` | Rollup time slices and `/api/up`. Spend alerts use the payer/time indexes for live rows. |
 | Session id, partial on non-null | Session filters: request logs, code review billing, briefing reconciliation, provider-metadata download, scoreboard. |
 
-Five indexes instead of today's nine across both tables.
+Five indexes instead of eight across both legacy tables after the spend-alert index retirement.
 
 ### One table for usage and metadata
 
@@ -144,9 +144,8 @@ Every metadata row is written with its usage row, with the same id and
 - **Simpler edge cases.** The sales demo path that matches metadata by id alone
   disappears.
 
-The cost is a wider row for readers that need only core columns. The hottest,
-the spend-alert sweep, is index-only. The others fetch one scattered tuple per
-row either way.
+The cost is a wider row for readers that need only core columns. Spend alerts
+read completed hours from `usage_hourly` and fetch raw rows by payer for live ranges.
 
 ### Auto-routing decision columns
 
@@ -209,7 +208,7 @@ once the copy finishes, readers read only v2.
 | Duplicate lookup `findAlreadyRecordedUsage` | `processUsage.ts` | Full (by id) | Replaced by the pre-check and `ON CONFLICT`. |
 | First-usage probe | `processUsage.ts` | Full (existence) | Relies on `kilocode_users.has_usage`, which only personal writes set and older accounts lack. Backfill it before `C`, read both tables until the old tables are frozen, backfill once more, then read v2 only. |
 | `hasGatewayUsage` | `apps/web/src/routers/user-router.ts` | Full (existence) | Counts usage in any scope, which `has_usage` does not track. Read both tables (one index probe each), then v2 only. |
-| Spend-alert sweep and compute backfill | `apps/web/src/lib/spend-alerts/` (`dispatch-spend-alerts`) | Recent, 30 d backfill | Both tables, each index-only. |
+| Spend-alert sweep and settings | `apps/web/src/lib/spend-alerts/spend.ts` | Live gaps, pending repairs and demos, up to 30 d | Read both tables by payer for live model spend; compute charges use a separate ledger. |
 | `usage_hourly` and `auto_routing_usage_hourly` builders | `apps/web/src/lib/usage-hourly-rollup.ts`, `auto-routing-usage-hourly-rollup.ts`, via `usage-analytics/request-source.ts` | Recent, backfill by slice | The source helper emits rows from both tables (see [Rollups](#rollups)). |
 | Usage analytics live rows and sales demo reads | `apps/web/src/lib/usage-analytics/query.ts`, `auto-routing-analytics/task-row-source.ts` | Recent; longer for sales demos | Same source helper. |
 | Organization AI adoption interactions | `apps/web/src/lib/organizations/ai-adoption-interactions.ts`, `packages/web-shared/src/lib/organizations/organization-usage.ts` | Recent | Both tables. |
@@ -240,7 +239,6 @@ heuristic analysis and the autocomplete November check read only rollups.
 |---|---|
 | `usage_hourly`, `auto_routing_usage_hourly` | The request-source helper emits rows from both tables. The v2 branch reads lookup ids directly, with no metadata join, and keeps the builders' filters. |
 | `usage_daily` | None; built from `usage_hourly`. |
-| `spend_alert_hourly` | Both tables; the v2 branch maps numeric ids back to the stored scope keys, or the scope key changes in the same PR. |
 
 No rollup has to know `C`: a given hour's rows sit in one table, and readers
 that read both with the same window are correct either way. During the history

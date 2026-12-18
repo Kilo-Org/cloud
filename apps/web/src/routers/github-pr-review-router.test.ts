@@ -5,7 +5,11 @@ import { TRPCError } from '@trpc/server';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import type { User } from '@kilocode/db/schema';
 import { CHECKS_MAX_PAGES, CHECKS_PAGE_SIZE } from '@/lib/github-pr-review/dtos';
-import { INBOX_SEARCH_QUERY, prLedgerResourceKey } from './github-pr-review-router';
+import {
+  INBOX_SEARCH_QUERY,
+  githubPrReviewRouter,
+  prLedgerResourceKey,
+} from './github-pr-review-router';
 import { FILE_READ_MAX_BYTES, FILE_READ_TOO_LARGE_MESSAGE } from '@/lib/github-pr-review/dtos';
 
 const getGitHubUserAccessToken = jest.fn();
@@ -3414,8 +3418,9 @@ describe('githubPrReviewRouter personal tenant scope', () => {
 
   const procedureNames = Object.keys(procedureInputs);
 
-  it('declares all 20 procedures', () => {
-    expect(procedureNames).toHaveLength(20);
+  it('covers every procedure the router exposes', () => {
+    const routerProcedureNames = Object.keys(githubPrReviewRouter._def.procedures).sort();
+    expect([...procedureNames].sort()).toEqual(routerProcedureNames);
   });
 
   it.each([

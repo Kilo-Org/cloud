@@ -2,6 +2,7 @@ import {
   type AuthorizationServerMetadata,
   OIDC_WIRE_SCOPES,
   type OpenIdProviderMetadata,
+  UTS_ACR_VALUES,
   UTS_AUTHORIZATION_DETAILS_TYPES,
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
@@ -42,7 +43,8 @@ export type ServedEndpoints = {
  * document exists only while the identity store is bound: without it no flow answers, and RFC
  * 8414 section 2 requires a non-empty `response_types_supported`, so the route answers 503
  * instead (src/http.ts). The OIDC scopes appear as their wire words; `openIdProviderMetadata`
- * adds the OpenID Provider members.
+ * adds the OpenID Provider members. `acr_values_supported` lists the levels `/authorize` honors
+ * in `acr_values` (RFC 9470).
  */
 export function authorizationServerMetadata(
   config: UtsConfig,
@@ -81,6 +83,7 @@ export function authorizationServerMetadata(
     ...(scopes.length > 0 ? { scopes_supported: scopes } : {}),
     response_types_supported: ['code'],
     response_modes_supported: ['query'],
+    acr_values_supported: [...UTS_ACR_VALUES],
     grant_types_supported: [
       UTS_GRANT_TYPES.authorizationCode,
       UTS_GRANT_TYPES.refreshToken,
@@ -135,6 +138,7 @@ export function openIdProviderMetadata(
       'iat',
       'auth_time',
       'amr',
+      ...(config.emitAcrClaim === true ? ['acr'] : []),
       'nonce',
       'at_hash',
       'email',

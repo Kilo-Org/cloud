@@ -6,7 +6,9 @@ import {
   KILO_EXTENSION_ORG_AGENT_SCOPES,
   UtsOAuthProviderSchema,
   type OAuthErrorCode,
+  type UtsAcr,
   type UtsOAuthProvider,
+  UTS_ACR_AAL1,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_BROWSER_SESSION_READ_SCOPE,
@@ -14,6 +16,8 @@ import {
   UTS_MAX_TOKENS_PER_CALL,
   type UtsAuthorizationDetails,
   WorkosConnectionIdSchema,
+  acrOfAmr,
+  acrSatisfies,
   audienceOfScope,
   firstPartyClient,
   isOidcScope,
@@ -65,6 +69,7 @@ import {
 import { jktOfParameter } from './dpop';
 import { classifyFailure, oauthError, temporarilyUnavailable } from './errors';
 import {
+  acrRequestOf,
   audiencesOfResources,
   paramsOf,
   parseRequestedScopes,
@@ -126,6 +131,7 @@ const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
   'connection_id',
   'max_age',
   'nonce',
+  'acr_values',
   'authorization_details',
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
 ]);
@@ -133,7 +139,10 @@ const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
 /** OIDC Core 3.1.2.1 `nonce`: the bound the code's stored value keeps. */
 const MAX_NONCE_LENGTH = 512;
 
-/** How long a sealed re-authentication cookie for `prompt=login` or `max_age=0` stays usable. */
+/**
+ * How long a sealed re-authentication cookie for `prompt=login`, `max_age=0` or an `acr_values`
+ * step-up stays usable.
+ */
 const FRESH_AFTER_WINDOW_SECONDS = 10 * 60;
 const FRESH_AFTER_WINDOW_MS = FRESH_AFTER_WINDOW_SECONDS * 1000;
 const OIDC_REAUTH_COOKIE = '__Host-uts_oidc_reauth';
@@ -287,6 +296,13 @@ export type PendingAuthorization = {
    */
   oidc?: { promptNone: boolean; freshAfterMs?: number; nonce: string | null };
   /**
+   * RFC 9470 step-up (`acr_values` naming only levels above `aal1`): a session below `acr` that
+   * signed in at or before the Unix millisecond `afterMs` signs in again, where a passkey reaches
+   * the level. A newer session below it is approved, and `/authorize` answers
+   * `unmet_authentication_requirements` instead of a code.
+   */
+  stepUp?: { acr: UtsAcr; afterMs: number };
+  /**
    * The RFC 9396 `authorization_details` of a third-party request: the consent page shows them and
    * never approves them from an earlier consent, and the code carries them to the grant.
    */
@@ -340,8 +356,8 @@ export type AuthorizeDeps = {
   /** Whether a client that needs device attestation is served here (src/attest/gate.ts). */
   attestation: AttestationService;
   /**
-   * Server-side key that AES-GCM seals the `prompt=login`/`max_age=0` re-auth cookie and the
-   * pushed authorization requests (src/oauth/pushed-request.ts), each under its own purpose.
+   * Server-side key that AES-GCM seals the `prompt=login`/`max_age=0`/step-up re-auth cookie and
+   * the pushed authorization requests (src/oauth/pushed-request.ts), each under its own purpose.
    * Absent where it is not configured.
    */
   sealKey?: SealKey;
@@ -1133,6 +1149,66 @@ async function authorize(
       ...(oidcFreshAfterMs === undefined ? {} : { freshAfterMs: oidcFreshAfterMs }),
     };
   }
+  // RFC 9470 section 4: `acr_values` names the levels the client accepts, weakest satisfying. A
+  // request naming none UTS offers is refused at once; one that accepts only a higher level than
+  // `aal1` sends a session below it to sign in again once, stamped like `prompt=login`, so a
+  // sign-in that still misses the level ends in `unmet_authentication_requirements`, not a loop.
+  const acrParam = params.one('acr_values');
+  let requiredAcr: UtsAcr | null = null;
+  if (acrParam.status === 'repeated') {
+    return refuse('invalid_request', 'acr_values must appear once');
+  }
+  if (acrParam.status === 'present') {
+    const acrRequest = acrRequestOf(acrParam.value);
+    if (acrRequest.status === 'invalid') {
+      return refuse(
+        'invalid_request',
+        'acr_values must be space-separated references, each once, of at most 1024 characters'
+      );
+    }
+    if (acrRequest.status === 'unmet') {
+      return refuse(
+        'unmet_authentication_requirements',
+        'none of the requested acr_values is offered'
+      );
+    }
+    requiredAcr = acrRequest.acr;
+  }
+  let stepUp: PendingAuthorization['stepUp'];
+  // A pushed request stamps nothing: `/authorize` runs this once it resolves the request.
+  if (requiredAcr !== null && requiredAcr !== UTS_ACR_AAL1 && pushed === null) {
+    const nowMs = Date.now();
+    if (oidc?.promptNone === true) {
+      stepUp = { acr: requiredAcr, afterMs: nowMs };
+    } else {
+      if (deps.sealKey?.status !== 'on') {
+        return refuse(
+          'temporarily_unavailable',
+          'the authorization service is temporarily unavailable'
+        );
+      }
+      const reauthKey = deps.sealKey.key;
+      const stamped = await readOidcReauthStamp(
+        effectiveRequest,
+        reauthKey,
+        client.clientId,
+        challenge.value,
+        nowMs
+      );
+      if (stamped !== null) {
+        stepUp = { acr: requiredAcr, afterMs: stamped };
+        clearOidcReauth = true;
+      } else {
+        stepUp = { acr: requiredAcr, afterMs: nowMs };
+        oidcReauthCookieToSet ??= await oidcReauthSetCookie(
+          reauthKey,
+          client.clientId,
+          challenge.value,
+          nowMs
+        );
+      }
+    }
+  }
   /**
    * OIDC Core 3.1.2.6: a `prompt=none` error goes back to the client, except that a discovered
    * third-party client's redirect gets it only on HTTPS at the origin of its own `client_id`;
@@ -1140,14 +1216,20 @@ async function authorize(
    * (RFC 9700 section 4.11.2). Dependency failures keep their 503/500 status when answered directly.
    */
   const promptNoneFail = (
-    error: PromptNoneError | 'temporarily_unavailable' | 'server_error'
+    error:
+      | PromptNoneError
+      | 'temporarily_unavailable'
+      | 'server_error'
+      | 'unmet_authentication_requirements'
   ): Response => {
     const description =
       error === 'temporarily_unavailable'
         ? 'the authorization service is temporarily unavailable'
         : error === 'server_error'
           ? 'the authorization could not be completed'
-          : 'the authorization needs the user';
+          : error === 'unmet_authentication_requirements'
+            ? 'the sign-in does not reach the requested authentication level'
+            : 'the authorization needs the user';
     if (client.kind !== 'third_party' || isPreregisteredThirdPartyClientId(client.clientId)) {
       return fail(error, description);
     }
@@ -1231,6 +1313,7 @@ async function authorize(
     ...(signInHint === undefined ? {} : { signInHint }),
     ...(ssoConnectionId === undefined ? {} : { ssoConnectionId }),
     ...(oidc === undefined ? {} : { oidc }),
+    ...(stepUp === undefined ? {} : { stepUp }),
     ...(authorizationDetails === undefined ? {} : { authorizationDetails }),
   });
   if (decision.status === 'interaction') {
@@ -1259,6 +1342,14 @@ async function authorize(
     return oidc.promptNone
       ? promptNoneFail('login_required')
       : fail('access_denied', 'a fresh browser sign-in is required');
+  }
+  if (requiredAcr !== null && !acrSatisfies(acrOfAmr(approval.amr), requiredAcr)) {
+    return oidc?.promptNone
+      ? promptNoneFail('unmet_authentication_requirements')
+      : fail(
+          'unmet_authentication_requirements',
+          'the sign-in does not reach the requested authentication level'
+        );
   }
   // A recovery request restores one personal session; an approval that selected an organization
   // is a different action and would mint a code the signed request never asked for.

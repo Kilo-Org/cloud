@@ -18,7 +18,7 @@ const MAX_PROBE_BYTES = 128 * 1024;
 const MAX_PROBE_CHUNKS = 512;
 const DEFAULT_PROBE_MS = 250;
 // Subscription limits can arrive after empty progress events. Output still ends the probe immediately.
-const SUBSCRIPTION_FAILOVER_PROBE_MS = 1_000;
+const SUBSCRIPTION_FAILOVER_PROBE_MS = 2_000;
 // OpenRouter can send several seconds of processing comments before rejecting the history.
 const ENCRYPTED_REASONING_PROBE_MS = 20_000;
 

@@ -66,7 +66,7 @@ export async function applyBackchannelLogout(
   environment: UtsEnvironment,
   token: VerifiedLogoutToken
 ): Promise<BackchannelLogoutResult> {
-  const lockKey = `bcl:${token.issuer}\u0000${token.clientId}\u0000${token.jti}`;
+  const lockKey = JSON.stringify(['bcl', token.issuer, token.clientId, token.jti]);
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
 
   const [existing] = await tx

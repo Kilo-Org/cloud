@@ -123,7 +123,7 @@ export function clearBackchannelJwksCache(): void {
 }
 
 function nonemptyString(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0;
+  return typeof value === 'string' && value.trim().length > 0 && !value.includes('\u0000');
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

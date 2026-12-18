@@ -620,6 +620,59 @@ describe('extension account session commitment', () => {
     expect(remintRequests).toStrictEqual([[scope]]);
   });
 
+  it('returns the replacement grant when the post-refusal revalidation read fails', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    const oldRecord = {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active' as const,
+      refreshToken: canonical,
+    };
+    sessions.set('development', oldRecord);
+    const newerGrant = crypto.randomUUID();
+    const newer = {
+      account: { grantId: newerGrant, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active' as const,
+      refreshToken: `${UTS_REFRESH_TOKEN_PREFIX}${'B'.repeat(65)}`,
+    };
+    const tokenRequests: string[][] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (path === '/api/profile') {
+        return Response.json({ user: { email: 'synthetic@example.test', id: subject } });
+      }
+      if (path !== '/token') {
+        throw new Error('Unexpected request');
+      }
+      const body = new URLSearchParams(await request.text());
+      const scopes = (body.get('scope') ?? '').split(' ').filter(Boolean);
+      tokenRequests.push(scopes);
+      if (tokenRequests.length === 1) {
+        return Response.json({ error: 'invalid_grant' }, { status: 400 });
+      }
+      return scopedTokenResponse(scopes, newerGrant);
+    });
+    store.readSession
+      .mockImplementationOnce(() => Promise.resolve(oldRecord))
+      .mockRejectedValueOnce(new Error('indexedDB unavailable'))
+      .mockImplementationOnce(() => {
+        sessions.set('development', newer);
+        return Promise.resolve(newer);
+      });
+
+    await expect(checkUtsSession(dev, new AbortController().signal)).resolves.toMatchObject({
+      grantId: newerGrant,
+      kind: 'signedIn',
+    });
+    expect(tokenRequests).toHaveLength(2);
+    expect(store.writeSession).not.toHaveBeenCalled();
+    expect(sessions.get('development')).toStrictEqual(newer);
+  });
+
   it('cannot see or refresh the other environment’s grant', async context => {
     setup(context);
     const keys = await generateDeviceKey();

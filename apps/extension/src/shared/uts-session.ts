@@ -135,30 +135,6 @@ function clearGrantAccessTokens(environment: UtsTarget['environment'], expected:
   pruneGrantCacheEpoch(key);
 }
 
-async function expireStoredGrant(target: UtsTarget, expected: UtsAccount): Promise<void> {
-  await navigator.locks.request(utsSessionStore(target.environment), async () => {
-    const current = await readSession(target.environment).catch(() => null);
-    if (current === null) {
-      clearGrantAccessTokens(target.environment, expected);
-      return;
-    }
-    if (
-      current === undefined ||
-      current.kind !== 'active' ||
-      current.account.grantId !== expected.grantId ||
-      current.account.subject !== expected.subject
-    ) {
-      return;
-    }
-    clearAccessTokens(target.environment);
-    try {
-      await writeSession(target.environment);
-    } catch {
-      // The stored grant is already refused; its caller still gets the expiry answer.
-    }
-  });
-}
-
 /** The stored session, or the credential store's own refusal. */
 type StoredSessionRead =
   | {
@@ -168,6 +144,34 @@ type StoredSessionRead =
       release?: () => void;
     }
   | { ok: false };
+
+type ExpireStoredGrantResult =
+  | { kind: 'expired' }
+  | { kind: 'changed'; read: Extract<StoredSessionRead, { ok: true }> };
+
+async function expireStoredGrant(
+  target: UtsTarget,
+  expected: UtsAccount
+): Promise<ExpireStoredGrantResult> {
+  return await navigator.locks.request(utsSessionStore(target.environment), async () => {
+    const latest = await readStoredSession(target);
+    if (!latest.ok) {
+      clearGrantAccessTokens(target.environment, expected);
+      return { kind: 'expired' as const };
+    }
+    if (!isActiveAccount(latest.record, expected)) {
+      return { kind: 'changed' as const, read: latest };
+    }
+    latest.release?.();
+    clearAccessTokens(target.environment);
+    try {
+      await writeSession(target.environment);
+    } catch {
+      // The stored grant is already refused; its caller still gets the expiry answer.
+    }
+    return { kind: 'expired' as const };
+  });
+}
 
 /**
  * The stored session, or `unreadable` when the credential store itself rejects the read. A
@@ -277,7 +281,10 @@ async function checkStoredSession(
     const latest = await readCurrentStoredSession(target);
     if (!latest.ok) {
       if (expired) {
-        await expireStoredGrant(target, expected);
+        const expiredRead = await expireStoredGrant(target, expected);
+        if (expiredRead.kind === 'changed') {
+          return await checkStoredSession(target, expiredRead.read);
+        }
         return { kind: 'signedOut', reason: 'expired' };
       }
       return { canSignOut: false, kind: 'unavailable', storage: 'unreadable' };
@@ -287,7 +294,10 @@ async function checkStoredSession(
     }
     latest.release?.();
     if (expired) {
-      await expireStoredGrant(target, expected);
+      const expiredRead = await expireStoredGrant(target, expected);
+      if (expiredRead.kind === 'changed') {
+        return await checkStoredSession(target, expiredRead.read);
+      }
       return { kind: 'signedOut', reason: 'expired' };
     }
     return { canSignOut: true, kind: 'unavailable' };
@@ -710,7 +720,10 @@ async function startBatch(batch: PendingBatch): Promise<void> {
     }
     if (error instanceof UtsAuthError && error.reason === 'expired') {
       try {
-        await expireStoredGrant(batch.target, batch.expected);
+        const expired = await expireStoredGrant(batch.target, batch.expected);
+        if (expired.kind === 'changed') {
+          expired.read.release?.();
+        }
       } catch {
         // The stored grant is already refused; its caller still gets the expiry answer.
       }

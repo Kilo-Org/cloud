@@ -643,6 +643,24 @@ describe('isolated-world caching', () => {
     expect(sends.filter(entry => entry.method === 'Page.createIsolatedWorld')).toHaveLength(1);
   });
 
+  it('keeps an in-flight main-frame lookup for subframe and child-session invalidations', async () => {
+    const cache = createIsolatedWorldCache({ now: () => 0 });
+    const gate = Promise.withResolvers<string>();
+    const create = vi.fn(() => gate.promise);
+
+    const first = cache.obtainMainFrameId(create);
+    cache.invalidate('child');
+    cache.invalidate(undefined, 'child-session');
+    const second = cache.obtainMainFrameId(create);
+
+    // eslint-disable-next-line vitest/prefer-called-once -- exact lookup count is the assertion.
+    expect(create).toHaveBeenCalledTimes(1);
+    gate.resolve('main');
+    await expect(first).resolves.toBe('main');
+    await expect(second).resolves.toBe('main');
+    expect(cache.peekMainFrameId()).toBe('main');
+  });
+
   it('does not cache a main frame id invalidated while its lookup is in flight', async () => {
     const gate = Promise.withResolvers<Record<string, unknown>>();
     let frameTreeCalls = 0;

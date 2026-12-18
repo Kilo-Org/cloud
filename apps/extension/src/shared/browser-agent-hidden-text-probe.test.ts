@@ -487,6 +487,38 @@ describe('candidate-scoped hidden text probe', () => {
     expect([...result.hidden]).toStrictEqual([]);
   });
 
+  it('reports text hidden by root opacity or root box clipping', () => {
+    const bodyOpacity = probePage('<p>Body opacity</p>', { style: 'opacity: 0' });
+
+    expect([...bodyOpacity.run(hiddenTextProbeExpression(['Body opacity'])).hidden]).toStrictEqual([
+      'Body opacity',
+    ]);
+
+    const rootOpacity = probePage(
+      '<p>Root opacity</p>',
+      {},
+      { htmlAttributes: { style: 'opacity: 0' } }
+    );
+
+    expect([...rootOpacity.run(hiddenTextProbeExpression(['Root opacity'])).hidden]).toStrictEqual([
+      'Root opacity',
+    ]);
+
+    const clippedBody = probePage('<p>Clipped body</p>', { 'data-rect': 'none' });
+
+    expect([...clippedBody.run(hiddenTextProbeExpression(['Clipped body'])).hidden]).toStrictEqual([
+      'Clipped body',
+    ]);
+  });
+
+  it('reports text under an opacity-zero ancestor as hidden', () => {
+    const page = probePage('<div style="opacity: 0"><span>Nested opacity</span></div>');
+
+    expect([...page.run(hiddenTextProbeExpression(['Nested opacity'])).hidden]).toStrictEqual([
+      'Nested opacity',
+    ]);
+  });
+
   it('bounds normalization of oversized and whitespace-only text nodes without replacements', () => {
     const page = probePage(
       `<p style="display: none">${'A'.repeat(200_000)}</p><p style="display: none">${' '.repeat(200_000)}</p><p style="display: none">Short</p>`

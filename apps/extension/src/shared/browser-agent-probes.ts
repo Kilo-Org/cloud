@@ -338,7 +338,7 @@ export const createIsolatedWorldCache = ({
         mainFrame = undefined;
       }
 
-      if (mainFrameInFlight !== undefined && (frameId === undefined || sessionId === undefined)) {
+      if (mainFrameInFlight !== undefined && frameId === undefined && sessionId === undefined) {
         mainFrameInFlight.cancelled = true;
         mainFrameInFlight = undefined;
       }
@@ -712,6 +712,21 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     for (var index = 0; index < chain.length; index += 1) { ariaHidden.set(chain[index], hidden); }
     return hidden;
   };
+  var opacityHidden = new Map();
+  var isOpacityHidden = function (element) {
+    var chain = [];
+    var node = element;
+    var hidden = false;
+    while (node !== null && node.nodeType === 1) {
+      var cached = opacityHidden.get(node);
+      if (cached !== undefined) { hidden = cached; break; }
+      chain.push(node);
+      if (styleOf(node).opacity === '0') { hidden = true; break; }
+      node = node.parentElement;
+    }
+    for (var index = 0; index < chain.length; index += 1) { opacityHidden.set(chain[index], hidden); }
+    return hidden;
+  };
   var viewport = null;
   var viewportOf = function () {
     if (viewport !== null) { return viewport; }
@@ -724,11 +739,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     };
     return viewport;
   };
-  var verdicts = new Map();
-  var checkHiddenElement = function (element) {
-    if (isAriaHidden(element)) { return true; }
-    var style = styleOf(element);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') { return true; }
+  var boxHidden = function (element) {
     var rects = element.getClientRects();
     if (rects.length === 0) { return true; }
     var rect = rects[0];
@@ -738,12 +749,25 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     var top = rect.top + bounds.scrollY;
     if (left + rect.width < 0 || top + rect.height < 0) { return true; }
     if (left > bounds.scrollWidth || top > bounds.scrollHeight) { return true; }
-    return colorEqualsBackground(element);
+    return false;
+  };
+  var verdicts = new Map();
+  var checkHiddenElement = function (element) {
+    if (isAriaHidden(element) || isOpacityHidden(element)) { return true; }
+    var style = styleOf(element);
+    if (style.display === 'none' || style.visibility === 'hidden') { return true; }
+    return boxHidden(element) || colorEqualsBackground(element);
   };
   var isHiddenElement = function (element) {
     var verdict = verdicts.get(element);
     if (verdict === undefined) { verdict = checkHiddenElement(element); verdicts.set(element, verdict); }
     return verdict;
+  };
+  var isHiddenRoot = function (element) {
+    if (isAriaHidden(element) || isOpacityHidden(element)) { return true; }
+    var style = styleOf(element);
+    if (style.display === 'none') { return true; }
+    return boxHidden(element);
   };
   var root = document.body || document.documentElement;
   if (root === null || CANDIDATES.size === 0) { return JSON.stringify({ hidden: [] }); }
@@ -759,6 +783,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     if (candidate === candidate.trim() && !/[^\\S ]|  /.test(candidate)) { normalizedCandidates.add(candidate); }
   });
   if (candidateCount === 0) { return JSON.stringify({ hidden: [] }); }
+  var rootHidden = isHiddenRoot(root);
   var nonRendered = { SCRIPT: true, STYLE: true, NOSCRIPT: true, TEMPLATE: true, HEAD: true };
   var filter = {
     acceptNode: function (node) {
@@ -789,7 +814,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     var text = raw.length <= maxCandidateLength && normalizedCandidates.has(raw) ? raw : boundedCollapse(raw, maxCandidateLength);
     if (text !== null && text.length >= minCandidateLength && CANDIDATES.has(text)) {
       var parent = node.parentElement;
-      if (parent !== null && isHiddenElement(parent)) {
+      if (rootHidden || (parent !== null && isHiddenElement(parent))) {
         if (!seen.has(text)) {
           seen.add(text);
           HIDDEN.push(text);

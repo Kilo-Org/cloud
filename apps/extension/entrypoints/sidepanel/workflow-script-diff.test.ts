@@ -360,6 +360,60 @@ describe('workflow script unified diff', () => {
     expect(buildUnifiedScriptDiff('a\rb\rc', 'a\nb\nc')).toStrictEqual({ kind: 'unchanged' });
   });
 
+  it('surfaces CR, LF, and CRLF differences inside template raw values', () => {
+    const expected = {
+      kind: 'hunks',
+      hunks: [
+        {
+          header: '@@ -1,2 +1,2 @@',
+          lines: [
+            { kind: 'context', text: 'const v = String.raw`a' },
+            { kind: 'del', text: 'b`;' },
+            { kind: 'add', text: 'b`;' },
+          ],
+        },
+      ],
+    };
+    expect(
+      buildUnifiedScriptDiff('const v = String.raw`a\r\nb`;', 'const v = String.raw`a\nb`;')
+    ).toStrictEqual(expected);
+    expect(
+      buildUnifiedScriptDiff('const v = String.raw`a\rb`;', 'const v = String.raw`a\nb`;')
+    ).toStrictEqual(expected);
+  });
+
+  it('still treats line-ending differences inside template expressions as unchanged', () => {
+    const expressionScript = (terminator: string): string =>
+      `const v = \`a\${1${terminator} + 2}b\`;`;
+    const nestedScript = (terminator: string): string =>
+      `const v = \`a\${/* } \` */ /}/.test(x)${terminator} ? 1 : 2}b\`;`;
+    expect(buildUnifiedScriptDiff(expressionScript('\r\n'), expressionScript('\n'))).toStrictEqual({
+      kind: 'unchanged',
+    });
+    expect(buildUnifiedScriptDiff(nestedScript('\r\n'), nestedScript('\n'))).toStrictEqual({
+      kind: 'unchanged',
+    });
+    expect(
+      buildUnifiedScriptDiff("const s = '`';\r\nconst v = 1;", "const s = '`';\nconst v = 1;")
+    ).toStrictEqual({ kind: 'unchanged' });
+  });
+
+  it('surfaces terminator changes after an escaped backtick inside a raw template value', () => {
+    expect(buildUnifiedScriptDiff('const v = `a\\`\r\nb`;', 'const v = `a\\`\nb`;')).toStrictEqual({
+      kind: 'hunks',
+      hunks: [
+        {
+          header: '@@ -1,2 +1,2 @@',
+          lines: [
+            { kind: 'context', text: 'const v = `a\\`' },
+            { kind: 'del', text: 'b`;' },
+            { kind: 'add', text: 'b`;' },
+          ],
+        },
+      ],
+    });
+  });
+
   it('surfaces changes when U+2028 or U+2029 terminators differ', () => {
     const expected = {
       kind: 'hunks',

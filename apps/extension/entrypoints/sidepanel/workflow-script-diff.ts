@@ -4,8 +4,8 @@
  * stored workflow update as one diff instead of two full scripts, so a user
  * can see exactly what changed before approving the new version.
  *
- * The diff is line-based (split on '\n') and never looks inside a line, so the
- * syntax highlighter can stay a separate per-line module.
+ * The rendered diff is line-based, so the syntax highlighter can stay a
+ * separate per-line module.
  */
 export type ScriptDiffLineKind = 'context' | 'add' | 'del';
 // eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
@@ -31,33 +31,256 @@ export const DIFF_CONTEXT_LINES = 3;
  * trailing-newline-only change still diffs as one changed line instead of
  * being silently swallowed.
  *
- * Each line also carries a comparison key that includes any preceding U+2028
- * or U+2029 terminator, so a terminator swap is not silently treated as
- * unchanged. CR, LF, and CRLF are equivalent line breaks in JavaScript and map
- * to the empty key prefix, so pure line-ending normalization or a line moving
- * to the start of the script does not look like a content edit. U+2028 and
- * U+2029 are data characters inside string and template literals and keep
- * their identity.
+ * Each line also carries a comparison key that includes its preceding line
+ * terminator. Outside a template literal's raw text, CR, LF, and CRLF are
+ * equivalent line breaks and map to the empty key prefix, so pure line-ending
+ * normalization or a line moving to the start of the script does not look
+ * like a content edit; U+2028 and U+2029 keep their identity because they are
+ * data characters in strings and templates. Inside template literal raw text,
+ * the exact terminator is kept in the key so any source change to a raw
+ * template segment is surfaced instead of reported as unchanged.
  */
-const LINE_TERMINATOR_PATTERN = /(\r\n|[\r\n\u2028\u2029])/;
 // eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
 type ScriptLines = { keys: string[]; lines: string[] };
 
-const canonicalTerminator = (terminator: string | undefined): string =>
+// eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
+type LexFrame =
+  | { kind: 'code'; braceDepth: number; regexAllowed: boolean }
+  | { kind: 'template' }
+  | { kind: 'string'; quote: '"' | "'" }
+  | { kind: 'lineComment' }
+  | { kind: 'blockComment' }
+  | { kind: 'regex'; inClass: boolean };
+
+// eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
+type LexerStep = { escaped: boolean; nextIndex: number; text: string };
+
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'await',
+  'case',
+  'delete',
+  'do',
+  'else',
+  'in',
+  'instanceof',
+  'new',
+  'of',
+  'return',
+  'throw',
+  'typeof',
+  'void',
+  'yield',
+]);
+
+const canonicalTerminator = (terminator: string): string =>
   terminator === '\u2028' || terminator === '\u2029' ? terminator : '';
 
+const lineTerminatorAt = (script: string, index: number): string | undefined => {
+  const char = script[index];
+  if (char === '\r') {
+    return script[index + 1] === '\n' ? '\r\n' : '\r';
+  }
+  if (char === '\n' || char === '\u2028' || char === '\u2029') {
+    return char;
+  }
+  return undefined;
+};
+
+const isIdentifierStart = (code: number | undefined): boolean =>
+  code !== undefined &&
+  ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 36 || code === 95);
+
+const isIdentifierPart = (code: number | undefined): boolean =>
+  isIdentifierStart(code) || (code !== undefined && code >= 48 && code <= 57);
+
+const hasRegexTerminator = (script: string, start: number): boolean => {
+  let inClass = false;
+  let escaped = false;
+  for (let index = start; index < script.length; index += 1) {
+    if (lineTerminatorAt(script, index) !== undefined) {
+      return false;
+    }
+    const char = script[index];
+    if (escaped) {
+      escaped = false;
+    } else if (char === '\\') {
+      escaped = true;
+    } else if (char === '[') {
+      inClass = true;
+    } else if (char === ']') {
+      inClass = false;
+    } else if (char === '/' && !inClass) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * Advance the lexical scan by one character or token. The frame stack only
+ * needs to tell template raw text apart from JavaScript code, so strings,
+ * comments, and regexes are tracked to avoid misreading braces or backticks
+ * inside template expressions.
+ */
+const advanceLexer = (script: string, start: number, states: LexFrame[]): LexerStep => {
+  const frame = states.at(-1);
+  const char = script[start] ?? '';
+  if (frame === undefined) {
+    return { escaped: false, nextIndex: start + 1, text: char };
+  }
+  switch (frame.kind) {
+    case 'code': {
+      if (isIdentifierPart(script.codePointAt(start))) {
+        let end = start;
+        while (end < script.length && isIdentifierPart(script.codePointAt(end))) {
+          end += 1;
+        }
+        const word = script.slice(start, end);
+        frame.regexAllowed =
+          isIdentifierStart(script.codePointAt(start)) && REGEX_PRECEDING_KEYWORDS.has(word);
+        return { escaped: false, nextIndex: end, text: word };
+      }
+      if (char === '"' || char === "'") {
+        frame.regexAllowed = false;
+        states.push({ kind: 'string', quote: char });
+        return { escaped: false, nextIndex: start + 1, text: char };
+      }
+      if (char === '`') {
+        frame.regexAllowed = false;
+        states.push({ kind: 'template' });
+        return { escaped: false, nextIndex: start + 1, text: char };
+      }
+      if (char === '/' && script[start + 1] === '/') {
+        states.push({ kind: 'lineComment' });
+        return { escaped: false, nextIndex: start + 2, text: '//' };
+      }
+      if (char === '/' && script[start + 1] === '*') {
+        states.push({ kind: 'blockComment' });
+        return { escaped: false, nextIndex: start + 2, text: '/*' };
+      }
+      if (char === '/' && frame.regexAllowed && hasRegexTerminator(script, start + 1)) {
+        frame.regexAllowed = false;
+        states.push({ inClass: false, kind: 'regex' });
+        return { escaped: false, nextIndex: start + 1, text: char };
+      }
+      if (char === '{') {
+        frame.braceDepth += 1;
+        frame.regexAllowed = true;
+      } else if (char === '}') {
+        if (frame.braceDepth > 0) {
+          frame.braceDepth -= 1;
+          frame.regexAllowed = true;
+        } else if (states.length > 1) {
+          states.pop();
+        } else {
+          frame.regexAllowed = true;
+        }
+      } else if (char === ')' || char === ']' || char === '.') {
+        frame.regexAllowed = false;
+      } else if (char !== ' ' && char !== '\t' && char !== '\u000B' && char !== '\u000C') {
+        frame.regexAllowed = true;
+      }
+      return { escaped: false, nextIndex: start + 1, text: char };
+    }
+    case 'template': {
+      if (char === '\\') {
+        return { escaped: true, nextIndex: start + 1, text: char };
+      }
+      if (char === '`') {
+        states.pop();
+        return { escaped: false, nextIndex: start + 1, text: char };
+      }
+      if (char === '$' && script[start + 1] === '{') {
+        states.push({ braceDepth: 0, kind: 'code', regexAllowed: true });
+        return { escaped: false, nextIndex: start + 2, text: '${' };
+      }
+      return { escaped: false, nextIndex: start + 1, text: char };
+    }
+    case 'string': {
+      if (char === '\\') {
+        return { escaped: true, nextIndex: start + 1, text: char };
+      }
+      if (char === frame.quote) {
+        states.pop();
+      }
+      return { escaped: false, nextIndex: start + 1, text: char };
+    }
+    case 'lineComment': {
+      return { escaped: false, nextIndex: start + 1, text: char };
+    }
+    case 'blockComment': {
+      if (char === '*' && script[start + 1] === '/') {
+        states.pop();
+        return { escaped: false, nextIndex: start + 2, text: '*/' };
+      }
+      return { escaped: false, nextIndex: start + 1, text: char };
+    }
+    case 'regex': {
+      if (char === '\\') {
+        return { escaped: true, nextIndex: start + 1, text: char };
+      }
+      if (char === '[') {
+        frame.inClass = true;
+      } else if (char === ']') {
+        frame.inClass = false;
+      } else if (char === '/' && !frame.inClass) {
+        states.pop();
+      }
+      return { escaped: false, nextIndex: start + 1, text: char };
+    }
+  }
+};
+
+/**
+ * Split a script and build per-line comparison keys. A small lexical scan
+ * tracks whether each terminator lands in template literal raw text, which
+ * is the one place a line-ending difference must stay visible in the key.
+ */
 const splitScriptLines = (script: string): ScriptLines => {
   if (script === '') {
     return { keys: [], lines: [] };
   }
-  const parts = script.split(LINE_TERMINATOR_PATTERN);
   const lines: string[] = [];
   const keys: string[] = [];
-  for (let index = 0; index < parts.length; index += 2) {
-    const line = parts[index] ?? '';
-    lines.push(line);
-    keys.push(canonicalTerminator(parts[index - 1]) + line);
+  const states: LexFrame[] = [{ braceDepth: 0, kind: 'code', regexAllowed: true }];
+  let line = '';
+  let keyPrefix = '';
+  let escaped = false;
+  let index = 0;
+
+  while (index < script.length) {
+    const top = states.at(-1);
+    if (top === undefined) {
+      break;
+    }
+    const terminator = lineTerminatorAt(script, index);
+    if (terminator !== undefined) {
+      const insideRawTemplate = top.kind === 'template';
+      lines.push(line);
+      keys.push(keyPrefix + line);
+      keyPrefix = insideRawTemplate ? terminator : canonicalTerminator(terminator);
+      line = '';
+      if (top.kind === 'lineComment' || top.kind === 'regex') {
+        states.pop();
+      } else if (top.kind === 'string' && !escaped) {
+        states.pop();
+      }
+      escaped = false;
+      index += terminator.length;
+    } else if (escaped) {
+      line += script[index] ?? '';
+      escaped = false;
+      index += 1;
+    } else {
+      const { escaped: nextEscaped, nextIndex, text } = advanceLexer(script, index, states);
+      line += text;
+      index = nextIndex;
+      escaped = nextEscaped;
+    }
   }
+
+  lines.push(line);
+  keys.push(keyPrefix + line);
   return { keys, lines };
 };
 

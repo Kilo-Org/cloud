@@ -304,6 +304,291 @@ describe('function-expression scripts', () => {
   });
 });
 
+describe('findByText work bounds', () => {
+  it('only checks visibility for elements whose text matches', async () => {
+    document.body.innerHTML =
+      '<button id="a">Other</button><button id="b">Another</button><button id="c">Target</button>';
+    let clicked = '';
+    document.body.addEventListener('click', event => {
+      clicked = (event.target as HTMLElement).id;
+    });
+    let rectCalls = 0;
+    // eslint-disable-next-line typescript-eslint/unbound-method -- test spy wraps the prototype method
+    const original = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function getBoundingClientRect(this: Element) {
+      rectCalls += 1;
+      return original.call(this);
+    };
+
+    try {
+      await runPageCode('await page.clickText("Target"); return { done: true, result: null };');
+    } finally {
+      Element.prototype.getBoundingClientRect = original;
+    }
+
+    expect(clicked).toBe('c');
+    expect(rectCalls).toBe(1);
+  });
+
+  it('does not read textContent when an aria-label is an exact match', async () => {
+    document.body.innerHTML = '<button id="a" aria-label="Search">Search</button>';
+    const target = document.querySelector('#a');
+    if (!target) {
+      throw new Error('missing test target');
+    }
+    const desc = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+    let reads = 0;
+    Object.defineProperty(target, 'textContent', {
+      configurable: true,
+      get(this: Node) {
+        reads += 1;
+        return (desc?.get?.call(this) as string | undefined) ?? '';
+      },
+    });
+
+    const result = await runPageCode(
+      'await page.clickText("Search"); return { done: true, result: null };'
+    );
+
+    expect(result.ok).toBe(true);
+    expect(reads).toBe(0);
+  });
+
+  it('does not read textContent from an element with no children', async () => {
+    document.body.innerHTML =
+      '<button id="empty" aria-label="Nope"></button><button id="b">Target</button>';
+    const empty = document.querySelector('#empty');
+    if (!empty) {
+      throw new Error('missing test target');
+    }
+    const desc = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+    let reads = 0;
+    Object.defineProperty(empty, 'textContent', {
+      configurable: true,
+      get(this: Node) {
+        reads += 1;
+        return (desc?.get?.call(this) as string | undefined) ?? '';
+      },
+    });
+
+    const result = await runPageCode(
+      'await page.clickText("Target"); return { done: true, result: null };'
+    );
+
+    expect(result.ok).toBe(true);
+    expect(reads).toBe(0);
+  });
+
+  it('does not let a hidden exact match shadow a visible one', async () => {
+    document.body.innerHTML = '<button id="hidden">Go</button><button id="shown">Go</button>';
+    const hidden = document.querySelector('#hidden');
+    if (hidden) {
+      hidden.getBoundingClientRect = () =>
+        ({ bottom: 0, height: 0, left: 0, right: 0, top: 0, width: 0, x: 0, y: 0 }) as DOMRect;
+    }
+    let clicked = '';
+    document.querySelector('#shown')?.addEventListener('click', () => {
+      clicked = 'shown';
+    });
+
+    await runPageCode('await page.clickText("Go"); return { done: true, result: null };');
+
+    expect(clicked).toBe('shown');
+  });
+
+  it('picks the shortest matching text even after a longer visible candidate', async () => {
+    document.body.innerHTML =
+      '<button id="long">search flights now</button><button id="short">search flights</button>';
+    let clicked = '';
+    document.body.addEventListener('click', event => {
+      clicked = (event.target as HTMLElement).id;
+    });
+
+    await runPageCode('await page.clickText("search"); return { done: true, result: null };');
+
+    expect(clicked).toBe('short');
+  });
+
+  it('does not read textContent from an invisible partial match', async () => {
+    document.body.innerHTML =
+      '<button id="hidden" aria-label="search everything">search</button><button id="shown">search</button>';
+    const hidden = document.querySelector('#hidden');
+    if (!hidden) {
+      throw new Error('missing test target');
+    }
+    hidden.getBoundingClientRect = () =>
+      ({ bottom: 0, height: 0, left: 0, right: 0, top: 0, width: 0, x: 0, y: 0 }) as DOMRect;
+    const desc = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+    let reads = 0;
+    Object.defineProperty(hidden, 'textContent', {
+      configurable: true,
+      get(this: Node) {
+        reads += 1;
+        return (desc?.get?.call(this) as string | undefined) ?? '';
+      },
+    });
+    let clicked = '';
+    document.querySelector('#shown')?.addEventListener('click', () => {
+      clicked = 'shown';
+    });
+
+    const result = await runPageCode(
+      'await page.clickText("search"); return { done: true, result: null };'
+    );
+
+    expect(result.ok).toBe(true);
+    expect(clicked).toBe('shown');
+    expect(reads).toBe(0);
+  });
+});
+
+describe('text precheck correctness', () => {
+  it('matches a phrase split by a hidden inline element', async () => {
+    document.body.innerHTML = '<p>Total: <span style="display:none">USD</span> $42</p>';
+    const bodyDesc = Object.getOwnPropertyDescriptor(document.body, 'innerText');
+    Object.defineProperty(document.body, 'innerText', {
+      configurable: true,
+      get: () => 'Total: $42',
+    });
+
+    let result: WorkflowScriptEnvelope | null = null;
+    try {
+      result = await runPageCode('return { done: true, result: page.hasText("Total: $42") };');
+    } finally {
+      if (bodyDesc) {
+        Object.defineProperty(document.body, 'innerText', bodyDesc);
+      } else {
+        Reflect.deleteProperty(document.body, 'innerText');
+      }
+    }
+
+    expect(result?.ok).toBe(true);
+    // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- test-only shape
+    expect((result?.value as { result: boolean } | undefined)?.result).toBe(true);
+  });
+
+  it('matches a phrase split across inline text nodes when a script contains the same text', async () => {
+    document.body.innerHTML = '<script>const s = "hello world";</script><p><b>Hel</b>lo world</p>';
+
+    const result = await runPageCode('return { done: true, result: page.hasText("hello world") };');
+
+    expect(result.ok).toBe(true);
+    // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- test-only shape
+    expect((result.value as { result: boolean }).result).toBe(true);
+  });
+});
+
+describe('waitForText mutation-driven waiting', () => {
+  it('does not read innerText while waiting for absent text', async () => {
+    document.body.innerHTML = '<p>nothing relevant</p>';
+    const desc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText');
+    let reads = 0;
+    Object.defineProperty(HTMLElement.prototype, 'innerText', {
+      configurable: true,
+      get(this: HTMLElement) {
+        reads += 1;
+        return (desc?.get?.call(this) as string | undefined) ?? '';
+      },
+    });
+
+    let result: WorkflowScriptEnvelope | null = null;
+    try {
+      result = await runPageCode(
+        'await page.waitForText("never appears", 120); return { done: true, result: "ok" };'
+      );
+    } finally {
+      if (desc) {
+        Object.defineProperty(HTMLElement.prototype, 'innerText', desc);
+      }
+    }
+
+    expect(result?.ok).toBe(false);
+    expect(result?.error).toContain('Timed out waiting for text: never appears (120ms)');
+    expect(reads).toBe(0);
+  });
+
+  it('resolves when text arrives through a DOM mutation', async () => {
+    document.body.innerHTML = '<main id="root"></main>';
+    const timer = setTimeout(() => {
+      const p = document.createElement('p');
+      p.textContent = 'loaded results';
+      document.querySelector('#root')?.append(p);
+    }, 20);
+
+    try {
+      const result = await runPageCode(
+        'await page.waitForText("loaded results", 800); return { done: true, result: "ok" };'
+      );
+
+      expect(result.ok).toBe(true);
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  it('matches a multi-word target across block boundaries', async () => {
+    document.body.innerHTML = '<div>Order summary</div><div>Total: $42</div>';
+    const bodyDesc = Object.getOwnPropertyDescriptor(document.body, 'innerText');
+    Object.defineProperty(document.body, 'innerText', {
+      configurable: true,
+      get: () => 'Order summary\nTotal: $42',
+    });
+
+    let result: WorkflowScriptEnvelope | null = null;
+    try {
+      result = await runPageCode(
+        'await page.waitForText("Order summary Total: $42", 200); return { done: true, result: "ok" };'
+      );
+    } finally {
+      if (bodyDesc) {
+        Object.defineProperty(document.body, 'innerText', bodyDesc);
+      } else {
+        Reflect.deleteProperty(document.body, 'innerText');
+      }
+    }
+
+    expect(result?.ok).toBe(true);
+  });
+
+  it('observes the document root so attribute and style mutations wake the wait', async () => {
+    document.body.innerHTML = '<p>waiting</p>';
+    // eslint-disable-next-line typescript-eslint/unbound-method -- test spy wraps the prototype method
+    const originalObserve = MutationObserver.prototype.observe;
+    const observed: Node[] = [];
+    MutationObserver.prototype.observe = function observe(
+      this: MutationObserver,
+      target: Node,
+      options?: MutationObserverInit
+    ) {
+      observed.push(target);
+      originalObserve.call(this, target, options);
+    };
+
+    let result: WorkflowScriptEnvelope | null = null;
+    try {
+      result = await runPageCode(
+        'await page.waitForText("missing", 40); return { done: true, result: "ok" };'
+      );
+    } finally {
+      MutationObserver.prototype.observe = originalObserve;
+    }
+
+    expect(result?.ok).toBe(false);
+    expect(observed).toContain(document.documentElement);
+  });
+
+  it('ignores text inside script elements', async () => {
+    document.body.innerHTML = '<script>secret-token</script><p>visible</p>';
+
+    const result = await runPageCode(
+      'await page.waitForText("secret-token", 80); return { done: true, result: "ok" };'
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('Timed out waiting for text: secret-token (80ms)');
+  });
+});
+
 describe('navigation and sleep guards', () => {
   it('page.navigate throws an instructive error', async () => {
     const result = await runPageCode(

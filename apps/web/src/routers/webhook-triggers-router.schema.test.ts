@@ -464,6 +464,100 @@ describe('webhook trigger variant inputs', () => {
     expect(mockGetWebhookRequestLogs).not.toHaveBeenCalled();
   });
 
+  it('allows the creator to read request logs for a runAsCreator org trigger', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: user.id },
+    });
+    mockGetWebhookRequestLogs.mockResolvedValue({
+      logs: [],
+      transcript: null,
+      processStatus: 'captured',
+      logsReady: false,
+    });
+    await createCaller({ user }).getRequestLogs({
+      triggerId: 'trigger-id',
+      requestId: '00000000-0000-4000-8000-000000000005',
+      organizationId,
+    });
+    expect(mockGetWebhookRequestLogs).toHaveBeenCalledWith(
+      undefined,
+      organizationId,
+      'trigger-id',
+      '00000000-0000-4000-8000-000000000005',
+      { executionUserId: user.id }
+    );
+  });
+
+  it('rejects non-creators reading request logs for a runAsCreator org trigger', async () => {
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: 'another-user' },
+    });
+    await expect(
+      createCaller({ user }).getRequestLogs({
+        triggerId: 'trigger-id',
+        requestId: '00000000-0000-4000-8000-000000000005',
+        organizationId: '00000000-0000-4000-8000-000000000001',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Only the creator can view logs for a trigger that runs as its creator',
+    });
+    expect(mockGetWebhookRequestLogs).not.toHaveBeenCalled();
+  });
+
+  it('allows org members to read bot-run trigger request logs without a user filter', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: null },
+    });
+    mockGetWebhookRequestLogs.mockResolvedValue({
+      logs: [],
+      transcript: null,
+      processStatus: 'captured',
+      logsReady: false,
+    });
+    await createCaller({ user }).getRequestLogs({
+      triggerId: 'trigger-id',
+      requestId: '00000000-0000-4000-8000-000000000005',
+      organizationId,
+    });
+    expect(mockGetWebhookRequestLogs).toHaveBeenCalledWith(
+      undefined,
+      organizationId,
+      'trigger-id',
+      '00000000-0000-4000-8000-000000000005'
+    );
+  });
+
+  it('fails closed when the worker cannot resolve the trigger execution identity', async () => {
+    mockGetWorkerTrigger.mockResolvedValue({ found: 'error', error: 'boom', status: 500 });
+    await expect(
+      createCaller({ user }).getRequestLogs({
+        triggerId: 'trigger-id',
+        requestId: '00000000-0000-4000-8000-000000000005',
+        organizationId: '00000000-0000-4000-8000-000000000001',
+      })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    expect(mockGetWebhookRequestLogs).not.toHaveBeenCalled();
+  });
+
+  it('keeps orphaned trigger records for investigation when the worker trigger is missing', async () => {
+    mockGetWorkerTrigger.mockResolvedValue({ found: false });
+    await expect(
+      createCaller({ user }).getRequestLogs({
+        triggerId: 'trigger-id',
+        requestId: '00000000-0000-4000-8000-000000000005',
+        organizationId: '00000000-0000-4000-8000-000000000001',
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(mockDbDelete).not.toHaveBeenCalled();
+    expect(mockGetWebhookRequestLogs).not.toHaveBeenCalled();
+  });
+
   it.each(['architect', 'code', 'ask', 'debug', 'orchestrator', 'plan', 'build'])(
     'preserves built-in mode %s in create and update inputs',
     mode => {

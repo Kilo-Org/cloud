@@ -1,10 +1,10 @@
 # Writing a plugin
 
-Every replaceable part of this package is a `Context.Tag` and a service
+Every replaceable part of this package is a `Context.Service` and a service
 interface of two or three functions. Writing one is three steps:
 
 1. Write an object of the service's shape.
-2. Wrap it: `Layer.succeed(TheTag, yourObject)`.
+2. Wrap it: `Layer.succeed(TheService, yourObject)`.
 3. Merge it into the layers you already provide.
 
 That is the whole mechanism, and it is the same for all eight points. The rest
@@ -66,7 +66,7 @@ run against a real database. Run it against a fresh one for the clearest answer.
 
 ## The eight points
 
-| Tag | Service | What it decides |
+| Service | Interface | What it decides |
 |---|---|---|
 | `ModelClient` | `ModelClientService` | How a request leaves and a reply comes back |
 | `SessionStore` | `SessionStoreService` | Where the conversation is kept |
@@ -145,7 +145,7 @@ const layerMemory = Layer.sync(SessionStore, () => {
   const turns = new Map<string, readonly Turn[]>();
   return {
     create: session => Effect.sync(() => void sessions.set(session.id, session)),
-    read: id => Effect.sync(() => Option.fromNullable(sessions.get(id))),
+    read: id => Effect.sync(() => Option.fromNullishOr(sessions.get(id))),
     append: ({ sessionId, turns: added, prompted }) =>
       Effect.sync(() => {
         turns.set(sessionId, [...(turns.get(sessionId) ?? []), ...added]);
@@ -242,7 +242,7 @@ const layerTools = Layer.succeed(ToolRegistry, { tools: [weather, questionTool(a
 A tool is a definition and a function. `run` never fails the session: return a
 `ToolFailure` and the model reads it as a failed result and decides what to do.
 A tool that holds one thing — a terminal, a file, a person — takes a permit for
-it, because the session will not: hold an `Effect.unsafeMakeSemaphore(1)` beside
+it, because the session will not: hold a `Semaphore.makeUnsafe(1)` beside
 the thing and wrap `run` in `permit.withPermits(1)`. Two sessions calling one
 tool then queue, which is what a parent and its subagent over one terminal need.
 Two tools you build separately hold two permits, so build one per thing rather
@@ -289,7 +289,7 @@ backoff with jitter; `layerNoRetry` is the other end.
 
 ```ts
 const layerThrice = Layer.succeed(RetryPolicy, {
-  schedule: Schedule.recurs(3).pipe(Schedule.addDelay(() => '1 second')),
+  schedule: Schedule.recurs(3).pipe(Schedule.addDelay(() => Effect.succeed('1 second'))),
 });
 ```
 
@@ -314,7 +314,7 @@ Every block on this page is typechecked against the source tree, in
 
 ## What is not a plugin
 
-`FetchLike` is not a tag. The gateway takes a `fetch` directly, and a runtime
+`FetchLike` is not a service. The gateway takes a `fetch` directly, and a runtime
 that has a WHATWG `fetch` needs no adapter of its own: import `webFetch` from
 `@kilocode/harness-sdk/plugins/fetch`. It is an entry point rather than part of
 the root, so a caller who brings their own carries nothing. The README has the

@@ -827,6 +827,13 @@
       "when": 1797559867997,
       "tag": "0117_credential_leaked_notice",
       "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1797630000000,
+      "tag": "0118_network_email_start_attestations_day_window_idx",
+      "breakpoints": true
     }
   ]
 }

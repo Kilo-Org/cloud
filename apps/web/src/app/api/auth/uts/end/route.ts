@@ -51,6 +51,7 @@ import {
   requiresUtsSignOutConfirmation,
   signOutEndedSession,
 } from '@/lib/auth/uts-sign-out-everywhere';
+import { SIGN_OUT_CLEAR_SITE_DATA } from '@/lib/auth/sign-out-scope';
 
 const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({
@@ -120,12 +121,17 @@ export async function POST(request: Request): Promise<Response> {
 
   const secure = setup.appOrigin.startsWith('https://');
   let expiryCookies: readonly string[] = [];
-  const ended = (setCookies: readonly string[] = expiryCookies) =>
-    browserSessionResponse({
+  // Every `ended` answer confirms this browser signed out, including the one-step legacy sign-out
+  // a `prepare` completes; a `prepared` receipt and every refusal or retry keep the cache.
+  const ended = (setCookies: readonly string[] = expiryCookies) => {
+    const response = browserSessionResponse({
       status: 200,
       json: { status: 'ended' },
       setCookies,
     });
+    response.headers.set('Clear-Site-Data', SIGN_OUT_CLEAR_SITE_DATA);
+    return response;
+  };
   const refused = () =>
     browserSessionResponse({
       status: 409,

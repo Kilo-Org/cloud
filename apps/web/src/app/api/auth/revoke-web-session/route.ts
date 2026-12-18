@@ -24,6 +24,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import { endUtsBrowserSessionsFor, signOutEndedSession } from '@/lib/auth/uts-sign-out-everywhere';
+import { SIGN_OUT_CLEAR_SITE_DATA } from '@/lib/auth/sign-out-scope';
 import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
@@ -76,6 +77,7 @@ function revokedBrowserSessionResponse(cookieHeader: string | null): NextRespons
     response.headers.append('set-cookie', setCookie);
   }
   response.headers.set('x-kilo-session-cleared', '1');
+  response.headers.set('Clear-Site-Data', SIGN_OUT_CLEAR_SITE_DATA);
   return response;
 }
 

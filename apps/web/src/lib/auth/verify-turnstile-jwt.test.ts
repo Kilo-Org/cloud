@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { hkdfSync } from 'node:crypto';
 import { verifyTurnstileJWT, type TurnstileJwtPayload } from './verify-turnstile-jwt';
 import jwt from 'jsonwebtoken';
 
@@ -36,14 +37,22 @@ describe('verifyTurnstileJWT', () => {
   const testSecret = 'test-secret-key-for-testing-purposes-only';
   const originalEnv = process.env;
 
-  function signedToken(ip: string) {
-    const payload: TurnstileJwtPayload = {
+  function payloadFor(ip: string): TurnstileJwtPayload {
+    return {
       guid: '00000000-0000-0000-0000-000000000000' as const,
       ip,
       iat: Math.floor(Date.now() / 1000),
-      exp: Math.floor(Date.now() / 1000) + 3600,
+      exp: Math.floor(Date.now() / 1000) + 600,
     };
-    return jwt.sign(payload, testSecret, { algorithm: 'HS256' });
+  }
+
+  /** A token as Web minted it before the purpose keys: the shared secret and no `kid`. */
+  function signedToken(ip: string) {
+    return jwt.sign(payloadFor(ip), testSecret, { algorithm: 'HS256' });
+  }
+
+  function derivedKey(info: string) {
+    return Buffer.from(hkdfSync('sha256', testSecret, '', info, 32));
   }
 
   beforeEach(() => {
@@ -70,6 +79,49 @@ describe('verifyTurnstileJWT', () => {
     if (result.success) {
       expect(result.token.ip).toBe(testIP);
       expect(result.token.guid).toBe('00000000-0000-0000-0000-000000000000');
+    }
+  });
+
+  it('accepts a token signed with the Turnstile key under its key id', async () => {
+    mockCookiesGet.mockReturnValue({
+      value: jwt.sign(payloadFor(testIP), derivedKey('kilo:turnstile-jwt:v1'), {
+        algorithm: 'HS256',
+        keyid: 'hkdf-v1',
+      }),
+    });
+    mockRequestHeaders = { 'x-forwarded-for': testIP };
+
+    const result = await verifyTurnstileJWT('test-context');
+
+    expect(result.success).toBe(true);
+  });
+
+  it.each([
+    ['the shared secret under the Turnstile key id', testSecret, 'hkdf-v1'],
+    [
+      'the account-linking key under the Turnstile key id',
+      derivedKey('kilo:account-linking-session:v1'),
+      'hkdf-v1',
+    ],
+    ['the Turnstile key without its key id', derivedKey('kilo:turnstile-jwt:v1'), undefined],
+    ['an unknown key id', testSecret, 'other'],
+  ] as const)('refuses a token signed with %s', async (_label, key, keyid) => {
+    mockCookiesGet.mockReturnValue({
+      value: jwt.sign(payloadFor(testIP), key, {
+        algorithm: 'HS256',
+        ...(keyid === undefined ? {} : { keyid }),
+      }),
+    });
+    mockRequestHeaders = { 'x-forwarded-for': testIP };
+
+    const result = await verifyTurnstileJWT('test-context');
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.response.status).toBe(401);
+      await expect(result.response.json()).resolves.toEqual({
+        error: 'Invalid security verification',
+      });
     }
   });
 

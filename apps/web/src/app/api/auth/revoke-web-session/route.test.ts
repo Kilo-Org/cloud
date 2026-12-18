@@ -174,6 +174,7 @@ describe('POST /api/auth/revoke-web-session audit', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ success: true, revoked: false });
+    expect(response.headers.get('Clear-Site-Data')).toBeNull();
   });
 
   it('localOnly refuses session_changed on mismatch without touching cookies', async () => {
@@ -187,6 +188,7 @@ describe('POST /api/auth/revoke-web-session audit', () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: 'session_changed' });
     expect(response.headers.get('x-kilo-session-cleared')).toBeNull();
+    expect(response.headers.get('Clear-Site-Data')).toBeNull();
     expect(response.headers.getSetCookie()).toEqual([]);
     const [row] = await db
       .select({ pepper: kilocode_users.web_session_pepper })
@@ -204,6 +206,8 @@ describe('POST /api/auth/revoke-web-session audit', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ success: true, revoked: true });
     expect(response.headers.get('x-kilo-session-cleared')).toBe('1');
+    // Only the HTTP cache: `localStorage` preferences and other cookies stay.
+    expect(response.headers.get('Clear-Site-Data')).toBe('"cache"');
     const [row] = await db
       .select({ pepper: kilocode_users.web_session_pepper })
       .from(kilocode_users)

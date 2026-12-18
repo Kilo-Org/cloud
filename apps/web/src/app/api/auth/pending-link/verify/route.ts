@@ -22,7 +22,7 @@ import {
   readPendingLinkSecret,
 } from '@/lib/auth/pending-link';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
-import { isSameOrigin } from '@/lib/auth/same-origin';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
@@ -59,7 +59,7 @@ async function verifyPendingLinkCode(
   request: Request,
   attempt: AuthAuditAttempt
 ): Promise<Response> {
-  if (!isSameOrigin(request)) {
+  if (!isSameOriginSubmission(request)) {
     return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
   }
   const body: unknown = await request.json().catch(() => undefined);

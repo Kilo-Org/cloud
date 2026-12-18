@@ -390,15 +390,93 @@ describe('verifyGooglePlayCreditPurchase', () => {
     });
   });
 
-  it('rejects an unknown product id', async () => {
+  it('rejects an unknown product id before calling Google Play', async () => {
     const { verifyGooglePlayCreditPurchase } = loadVerifier();
-    mockGetGooglePlayProductPurchase.mockResolvedValueOnce(
-      productPurchase({ productId: 'unknown_sku' })
-    );
 
-    await expect(
-      verifyGooglePlayCreditPurchase({ productId: 'unknown_sku', purchaseToken: 'purchase-token' })
-    ).rejects.toThrow('Google Play purchase product is not a credit pack');
+    const error = await verifyGooglePlayCreditPurchase({
+      productId: 'unknown_sku',
+      purchaseToken: 'purchase-token',
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(StoreVerificationError);
+    expect((error as Error).message).toBe('Google Play purchase product is not a credit pack');
+    expect(mockGetGooglePlayProductPurchase).not.toHaveBeenCalled();
+  });
+
+  it.each([400, 404, 410])(
+    'maps a terminal Google Play HTTP %s rejection to a verification error without leaking the token',
+    async status => {
+      const { verifyGooglePlayCreditPurchase } = loadVerifier();
+      const purchaseToken = 'bearer-purchase-token-secret';
+      const providerError = Object.assign(
+        new Error(
+          `GET https://androidpublisher.googleapis.com/v3/applications/com.kilocode.kiloapp/purchases/products/credits_usd10/tokens/${purchaseToken} failed`
+        ),
+        { response: { status } }
+      );
+      mockGetGooglePlayProductPurchase.mockRejectedValueOnce(providerError);
+
+      const error = await verifyGooglePlayCreditPurchase({
+        productId: 'credits_usd10',
+        purchaseToken,
+      }).catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(StoreVerificationError);
+      expect((error as Error).message).toBe(
+        `Google Play purchase could not be verified (${status})`
+      );
+      expect((error as Error).message).not.toContain(purchaseToken);
+      expect((error as Error).message).not.toContain('androidpublisher.googleapis.com');
+    }
+  );
+
+  it.each([401, 403, 429, 500, 503])(
+    'keeps a Google Play HTTP %s failure retryable',
+    async status => {
+      const { verifyGooglePlayCreditPurchase } = loadVerifier();
+      const providerError = Object.assign(new Error('upstream unavailable'), {
+        response: { status },
+      });
+      mockGetGooglePlayProductPurchase.mockRejectedValueOnce(providerError);
+
+      const error = await verifyGooglePlayCreditPurchase({
+        productId: 'credits_usd10',
+        purchaseToken: 'purchase-token',
+      }).catch((caught: unknown) => caught);
+
+      expect(error).toBe(providerError);
+      expect(error).not.toBeInstanceOf(StoreVerificationError);
+    }
+  );
+
+  it('keeps an auth error with a top-level status but no response retryable', async () => {
+    const { verifyGooglePlayCreditPurchase } = loadVerifier();
+    const authError = Object.assign(new Error('Vercel WIF authentication failed'), {
+      status: 404,
+    });
+    mockGetGooglePlayProductPurchase.mockRejectedValueOnce(authError);
+
+    const error = await verifyGooglePlayCreditPurchase({
+      productId: 'credits_usd10',
+      purchaseToken: 'purchase-token',
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBe(authError);
+    expect(error).not.toBeInstanceOf(StoreVerificationError);
+  });
+
+  it('keeps an untyped provider failure retryable', async () => {
+    const { verifyGooglePlayCreditPurchase } = loadVerifier();
+    const providerError = new Error('network timeout');
+    mockGetGooglePlayProductPurchase.mockRejectedValueOnce(providerError);
+
+    const error = await verifyGooglePlayCreditPurchase({
+      productId: 'credits_usd10',
+      purchaseToken: 'purchase-token',
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBe(providerError);
+    expect(error).not.toBeInstanceOf(StoreVerificationError);
   });
 
   // The live API omits `productId` for a one-time product purchase, so a response

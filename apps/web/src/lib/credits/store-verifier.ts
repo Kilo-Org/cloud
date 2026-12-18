@@ -203,6 +203,22 @@ export async function verifyAppleCreditPurchase(
   return mapAppleCreditTransaction(await decodeAppleCreditTransaction(signedTransactionJws));
 }
 
+/**
+ * Android Publisher answers a receipt it will never accept (malformed, missing,
+ * or expired token, or a token for a different product) with one of these HTTP
+ * statuses. Auth/configuration failures (401/403), rate limits (429), and 5xx
+ * responses stay retryable, so only this explicit set is terminal.
+ */
+const TERMINAL_GOOGLE_PLAY_HTTP_STATUSES: ReadonlySet<number> = new Set([400, 404, 410]);
+
+function googlePlayResponseHttpStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const response = (error as { response?: unknown }).response;
+  if (typeof response !== 'object' || response === null) return undefined;
+  const status = (response as { status?: unknown }).status;
+  return typeof status === 'number' ? status : undefined;
+}
+
 function googlePlayPurchaseTimeIso(apiData: androidpublisher_v3.Schema$ProductPurchase): string {
   const purchaseTimeMs = Number(apiData.purchaseTimeMillis);
   if (!Number.isFinite(purchaseTimeMs) || purchaseTimeMs <= 0) {
@@ -215,7 +231,25 @@ export async function verifyGooglePlayCreditPurchase(params: {
   productId: string;
   purchaseToken: string;
 }): Promise<ValidatedStoreCreditPurchase> {
-  const apiData = await getGooglePlayProductPurchase(params.productId, params.purchaseToken);
+  const product = getStoreCreditProductByGoogleProductId(params.productId);
+  if (!product) {
+    throw new StoreVerificationError('Google Play purchase product is not a credit pack');
+  }
+
+  let apiData: androidpublisher_v3.Schema$ProductPurchase;
+  try {
+    apiData = await getGooglePlayProductPurchase(params.productId, params.purchaseToken);
+  } catch (error) {
+    // The refusal message is fixed so neither the purchase token (a bearer
+    // credential) nor the library's request URL and response text reaches the
+    // error. It names only the status, so a configuration-induced refusal stays
+    // distinguishable from a malformed receipt in telemetry.
+    const status = googlePlayResponseHttpStatus(error);
+    if (status !== undefined && TERMINAL_GOOGLE_PLAY_HTTP_STATUSES.has(status)) {
+      throw new StoreVerificationError(`Google Play purchase could not be verified (${status})`);
+    }
+    throw error;
+  }
 
   // The Android Publisher API returns no `productId` for a one-time product
   // purchase: the token endpoint already names the product, and the API answers
@@ -223,10 +257,6 @@ export async function verifyGooglePlayCreditPurchase(params: {
   // a product id is still checked against the request.
   const responseProductId = apiData.productId ?? params.productId;
   if (responseProductId !== params.productId) {
-    throw new StoreVerificationError('Google Play purchase product is not a credit pack');
-  }
-  const product = getStoreCreditProductByGoogleProductId(responseProductId);
-  if (!product) {
     throw new StoreVerificationError('Google Play purchase product is not a credit pack');
   }
   // ProductPurchase.purchaseState: 0 purchased, 1 canceled, 2 pending.

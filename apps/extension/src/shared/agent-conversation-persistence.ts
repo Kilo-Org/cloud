@@ -27,15 +27,8 @@ export const isPersistedScreenshotStub = (
 ): value is { readonly mediaType: string; readonly note: string } =>
   persistedScreenshotStubSchema.safeParse(value).success;
 
-const toPersistedToolResult = (
-  event: ToolResultEvent,
-  toolCall: ToolCallEvent | undefined
-): ToolResultEvent => {
-  if (
-    event.ok &&
-    toolCall?.name === 'kilo_browser_take_screenshot' &&
-    isViewportScreenshotValue(event.value)
-  ) {
+const toPersistedToolResult = (event: ToolResultEvent): ToolResultEvent => {
+  if (event.ok && isViewportScreenshotValue(event.value)) {
     return {
       ...event,
       value: {
@@ -48,19 +41,44 @@ const toPersistedToolResult = (
   return event;
 };
 
+const isScreenshotToolCall = (event: ToolCallEvent): boolean =>
+  event.name === 'kilo_browser_take_screenshot';
+
 export const toPersistedConversationEvents = (
   events: AgentConversationEvent[]
 ): AgentConversationEvent[] => {
-  const toolCallsById = new Map<string, ToolCallEvent>();
+  let screenshotToolCallIds: Set<string> | undefined = undefined;
+  let replacements: Map<number, ToolResultEvent> | undefined = undefined;
 
-  return events.map(event => {
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index];
+    if (event === undefined) {
+      continue;
+    }
     if (event.type === 'tool-call') {
-      toolCallsById.set(event.id, event);
-      return event;
+      if (isScreenshotToolCall(event)) {
+        (screenshotToolCallIds ??= new Set<string>()).add(event.id);
+      }
+      continue;
     }
 
-    return event.type === 'tool-result'
-      ? toPersistedToolResult(event, toolCallsById.get(event.toolCallId))
-      : event;
-  });
+    if (
+      event.type === 'tool-result' &&
+      event.ok &&
+      screenshotToolCallIds?.has(event.toolCallId) === true &&
+      isViewportScreenshotValue(event.value)
+    ) {
+      (replacements ??= new Map<number, ToolResultEvent>()).set(
+        index,
+        toPersistedToolResult(event)
+      );
+    }
+  }
+
+  if (replacements === undefined) {
+    return events;
+  }
+
+  const pendingReplacements = replacements;
+  return events.map((event, index) => pendingReplacements.get(index) ?? event);
 };

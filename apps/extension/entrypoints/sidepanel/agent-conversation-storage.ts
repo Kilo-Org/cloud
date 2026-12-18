@@ -1,15 +1,18 @@
 /* eslint-disable max-lines -- the persisted-event migration table is one cohesive unit; splitting it would scatter the union's cases. */
 import { storage } from '#imports';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
-import type { Dispatch, SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { SetStateAction } from 'react';
 import { conversationEventsSchema, storedConversationsSchema } from './agent-conversation-schemas';
 import { scopedStoreKey } from '@/src/shared/account-scope';
 import { toPersistedConversationEvents } from '@/src/shared/agent-conversation-persistence';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import { normalizeStoredConversations } from '@/src/shared/agent-conversation-tabs';
 import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
-import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
+import type {
+  StoredAgentConversation,
+  StoredAgentConversationStore,
+} from '@/src/shared/agent-conversation-tabs';
 export {
   closeStoredConversation,
   closeStoredConversationTab,
@@ -35,6 +38,7 @@ const conversationStoreKey = (): `local:${string}` => scopedStoreKey(conversatio
 const legacyConversationStoreKey = (): `local:${string}` =>
   scopedStoreKey(legacyConversationStorageKey);
 const conversationStoreQueryKey = ['side-panel', 'agent-conversations'] as const;
+export const CONVERSATION_STORAGE_PERSIST_INTERVAL_MS = 1000;
 
 // The retired page tools, mapped to the Playwright MCP tool that replaced each.
 const LEGACY_PAGE_TOOL_NAMES = {
@@ -284,35 +288,246 @@ export const toPersistedConversationStore = (
   })),
 });
 
+interface ScheduleConversationStoreOptions {
+  readonly immediate?: boolean;
+}
+
+export interface ConversationStorePersister {
+  readonly dispose: () => void;
+  readonly flush: () => Promise<void>;
+  readonly removeLegacyConversationAfterNextWrite: () => void;
+  readonly schedule: (
+    store: StoredAgentConversationStore,
+    options?: ScheduleConversationStoreOptions
+  ) => void;
+}
+
+type ConversationStoreStorageArea = Pick<typeof storage, 'removeItem' | 'setItem'>;
+
+export const createConversationStorePersister = ({
+  getLegacyKey = legacyConversationStoreKey,
+  getStoreKey = conversationStoreKey,
+  storageArea = storage,
+}: {
+  readonly getLegacyKey?: () => `local:${string}`;
+  readonly getStoreKey?: () => `local:${string}`;
+  readonly storageArea?: ConversationStoreStorageArea;
+} = {}): ConversationStorePersister => {
+  let disposed = false;
+  let inFlight: Promise<void> | undefined = undefined;
+  let pendingStore: StoredAgentConversationStore | undefined = undefined;
+  let persistTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+  let removeLegacyAfterWrite = false;
+  const persistedConversations = new Map<
+    string,
+    {
+      readonly persisted: StoredAgentConversation;
+      readonly source: StoredAgentConversation;
+    }
+  >();
+
+  const toPersistedStore = (store: StoredAgentConversationStore): StoredAgentConversationStore => {
+    const liveIds = new Set(store.conversations.map(conversation => conversation.id));
+    for (const id of persistedConversations.keys()) {
+      if (!liveIds.has(id)) {
+        persistedConversations.delete(id);
+      }
+    }
+
+    return {
+      ...store,
+      conversations: store.conversations.map(conversation => {
+        const cached = persistedConversations.get(conversation.id);
+        if (cached !== undefined && cached.source === conversation) {
+          return cached.persisted;
+        }
+
+        const events =
+          cached !== undefined && cached.source.events === conversation.events
+            ? cached.persisted.events
+            : toPersistedConversationEvents(conversation.events);
+        const persisted: StoredAgentConversation = { ...conversation, events };
+
+        persistedConversations.set(conversation.id, { persisted, source: conversation });
+        return persisted;
+      }),
+    };
+  };
+
+  const startGeneralWrite = (store: StoredAgentConversationStore): void => {
+    const persistedStore = toPersistedStore(store);
+    let setResult: Promise<void> | void;
+    try {
+      setResult = storageArea.setItem(getStoreKey(), persistedStore);
+    } catch {
+      setResult = Promise.reject(new Error('Conversation store write failed'));
+    }
+
+    inFlight = Promise.resolve(setResult)
+      .then(
+        async () => {
+          if (!removeLegacyAfterWrite) {
+            return;
+          }
+          removeLegacyAfterWrite = false;
+          try {
+            await storageArea.removeItem(getLegacyKey());
+          } catch {
+            // The migrated store is already written; a failed legacy cleanup is retried on a later load.
+          }
+        },
+        () => {
+          // Persistence is best effort; a failed write must not block later snapshots.
+        }
+      )
+      .finally(() => {
+        inFlight = undefined;
+        if (!disposed && pendingStore !== undefined && persistTimer === undefined) {
+          const nextStore = pendingStore;
+          pendingStore = undefined;
+          startGeneralWrite(nextStore);
+        }
+      });
+  };
+
+  const flushPendingStore = (): void => {
+    if (persistTimer !== undefined) {
+      clearTimeout(persistTimer);
+      persistTimer = undefined;
+    }
+    if (disposed || pendingStore === undefined || inFlight !== undefined) {
+      return;
+    }
+    const nextStore = pendingStore;
+    pendingStore = undefined;
+    startGeneralWrite(nextStore);
+  };
+
+  const schedule: ConversationStorePersister['schedule'] = (store, { immediate = true } = {}) => {
+    if (disposed) {
+      return;
+    }
+    pendingStore = store;
+    if (immediate) {
+      flushPendingStore();
+      return;
+    }
+    if (persistTimer === undefined) {
+      persistTimer = setTimeout(() => {
+        persistTimer = undefined;
+        flushPendingStore();
+      }, CONVERSATION_STORAGE_PERSIST_INTERVAL_MS);
+    }
+  };
+
+  const drainWrites = async (): Promise<void> => {
+    while (!disposed && (inFlight !== undefined || pendingStore !== undefined)) {
+      if (inFlight === undefined) {
+        flushPendingStore();
+      }
+      if (inFlight !== undefined) {
+        await inFlight;
+      }
+    }
+  };
+
+  const flush = (): Promise<void> => {
+    if (persistTimer !== undefined) {
+      clearTimeout(persistTimer);
+      persistTimer = undefined;
+    }
+    if (!disposed && pendingStore !== undefined && inFlight === undefined) {
+      const nextStore = pendingStore;
+      pendingStore = undefined;
+      startGeneralWrite(nextStore);
+    }
+    return drainWrites();
+  };
+
+  const dispose = (): void => {
+    disposed = true;
+    pendingStore = undefined;
+    removeLegacyAfterWrite = false;
+    if (persistTimer !== undefined) {
+      clearTimeout(persistTimer);
+      persistTimer = undefined;
+    }
+    persistedConversations.clear();
+  };
+
+  return {
+    dispose,
+    flush,
+    removeLegacyConversationAfterNextWrite: () => {
+      if (!disposed) {
+        removeLegacyAfterWrite = true;
+      }
+    },
+    schedule,
+  };
+};
+
+interface LoadedStoredConversationStore {
+  readonly hasLegacyData: boolean;
+  readonly shouldPersistHydration: boolean;
+  readonly store: StoredAgentConversationStore;
+}
+
 const loadStoredConversationStore = async (
   createDefaultEvents: () => AgentConversationEvent[]
-): Promise<StoredAgentConversationStore> => {
+): Promise<LoadedStoredConversationStore> => {
   const storedConversations = normalizeStoredConversationStore(
     await storage.getItem(conversationStoreKey())
   );
-  const legacyEvents = normalizeConversationEvents(
-    await storage.getItem(legacyConversationStoreKey())
-  );
+  const rawLegacyConversation = await storage.getItem(legacyConversationStoreKey());
+  const legacyEvents = normalizeConversationEvents(rawLegacyConversation);
+  const hasLegacyData = rawLegacyConversation !== undefined && rawLegacyConversation !== null;
 
-  return normalizeStoredConversations({
-    defaultEvents: createDefaultEvents(),
-    legacyEvents,
-    store: storedConversations,
-  });
+  return {
+    hasLegacyData,
+    shouldPersistHydration: storedConversations === undefined || hasLegacyData,
+    store: normalizeStoredConversations({
+      defaultEvents: createDefaultEvents(),
+      legacyEvents,
+      store: storedConversations,
+    }),
+  };
 };
+
+export type StoredAgentConversationStoreSetter = (
+  action: SetStateAction<StoredAgentConversationStore>,
+  options?: {
+    readonly immediate?: boolean;
+  }
+) => void;
+
+export interface StoredAgentConversationPersistence {
+  readonly flush: () => void;
+}
 
 export const useStoredAgentConversations = (
   createDefaultEvents: () => AgentConversationEvent[]
 ): readonly [
   StoredAgentConversationStore,
-  Dispatch<SetStateAction<StoredAgentConversationStore>>,
+  StoredAgentConversationStoreSetter,
   boolean,
   boolean,
+  StoredAgentConversationPersistence,
 ] => {
   const [store, setStore] = useState<StoredAgentConversationStore>(() =>
     normalizeStoredConversations({ defaultEvents: createDefaultEvents() })
   );
   const [isLoaded, setIsLoaded] = useState(false);
+  const persisterRef = useRef<ConversationStorePersister | undefined>(undefined);
+  const pendingImmediateRef = useRef<boolean | undefined>(undefined);
+  const hydratedStoreRef = useRef<
+    | {
+        readonly hasLegacyData: boolean;
+        readonly shouldPersist: boolean;
+        readonly store: StoredAgentConversationStore;
+      }
+    | undefined
+  >(undefined);
   const {
     data: loadedStore,
     isError,
@@ -322,17 +537,82 @@ export const useStoredAgentConversations = (
     queryFn: () => loadStoredConversationStore(createDefaultEvents),
     queryKey: conversationStoreQueryKey,
   });
+
+  useEffect(() => {
+    const persister = createConversationStorePersister();
+    persisterRef.current = persister;
+    const onPageHide = (): void => {
+      pendingImmediateRef.current = true;
+      void persister.flush();
+    };
+    const onVisibilityChange = (): void => {
+      if (globalThis.document?.visibilityState === 'hidden') {
+        pendingImmediateRef.current = true;
+        void persister.flush();
+      }
+    };
+    globalThis.addEventListener?.('pagehide', onPageHide);
+    globalThis.document?.addEventListener?.('visibilitychange', onVisibilityChange);
+
+    return () => {
+      globalThis.removeEventListener?.('pagehide', onPageHide);
+      globalThis.document?.removeEventListener?.('visibilitychange', onVisibilityChange);
+      persister.dispose();
+      if (persisterRef.current === persister) {
+        persisterRef.current = undefined;
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (isSuccess && loadedStore !== undefined) {
-      setStore(loadedStore);
+      hydratedStoreRef.current = {
+        hasLegacyData: loadedStore.hasLegacyData,
+        shouldPersist: loadedStore.shouldPersistHydration,
+        store: loadedStore.store,
+      };
+      setStore(loadedStore.store);
       setIsLoaded(true);
     }
   }, [isSuccess, loadedStore]);
+
   useEffect(() => {
-    if (isLoaded) {
-      void storage.setItem(conversationStoreKey(), toPersistedConversationStore(store));
-      void storage.removeItem(legacyConversationStoreKey());
+    if (!isLoaded) {
+      return;
     }
+    const persister = persisterRef.current;
+    if (persister === undefined) {
+      return;
+    }
+    const hydrated = hydratedStoreRef.current;
+    if (hydrated !== undefined && hydrated.store === store) {
+      hydratedStoreRef.current = undefined;
+      if (!hydrated.shouldPersist) {
+        return;
+      }
+      if (hydrated.hasLegacyData) {
+        persister.removeLegacyConversationAfterNextWrite();
+      }
+    }
+    const immediate = pendingImmediateRef.current ?? true;
+    pendingImmediateRef.current = undefined;
+    persister.schedule(store, { immediate });
   }, [isLoaded, store]);
-  return [store, setStore, isLoaded, isSuccess || isError];
+
+  const setConversationStore = useCallback<StoredAgentConversationStoreSetter>(
+    (action, options) => {
+      const immediate = options?.immediate ?? true;
+      pendingImmediateRef.current = immediate || pendingImmediateRef.current === true;
+      setStore(action);
+    },
+    []
+  );
+
+  const flush = useCallback((): void => {
+    pendingImmediateRef.current = true;
+    void persisterRef.current?.flush();
+  }, []);
+  const persistence = useMemo(() => ({ flush }), [flush]);
+
+  return [store, setConversationStore, isLoaded, isSuccess || isError, persistence];
 };

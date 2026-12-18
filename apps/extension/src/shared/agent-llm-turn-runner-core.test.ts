@@ -1885,3 +1885,40 @@ describe('reasoning details on persisted tool calls', () => {
     expect(assistantMessage?.reasoning_details).toStrictEqual(reasoningDetails);
   });
 });
+
+describe('streamed text-only completion', () => {
+  it('does not append an empty event batch when every completion event was streamed', async () => {
+    const appendedBatches: AgentConversationEvent[][] = [];
+    const fetch: FetchLike = () =>
+      Promise.resolve(
+        streamResponse([
+          'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n',
+          'data: {"choices":[{"delta":{"content":" world"},"finish_reason":"stop"}]}\n\n',
+          'data: [DONE]\n\n',
+        ])
+      );
+
+    await runLlmTurn({
+      apiBaseUrl: 'https://app.kilo.ai',
+      appendEvents: events => {
+        appendedBatches.push(events);
+      },
+      conversationEvents: [createUserMessage('Hello')],
+      executeToolCall: () => Promise.resolve({ ok: true as const, value: {} }),
+      fetch,
+      maxToolRounds: 4,
+      model: 'anthropic/claude-sonnet-4',
+      noResponseMessage: 'No response.',
+      onUsage: () => {},
+      signal: undefined,
+      toToolCallEvents: () => [],
+      getToken: () => Promise.resolve('token'),
+      tooManyToolRoundsMessage: 'Too many tool rounds.',
+      tools: [],
+      updateAssistantMessage: () => {},
+      updateThinkingBlock: () => {},
+    });
+
+    expect(appendedBatches.every(batch => batch.length > 0)).toBe(true);
+  });
+});

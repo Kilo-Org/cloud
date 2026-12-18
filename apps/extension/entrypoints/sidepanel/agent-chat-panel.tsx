@@ -301,6 +301,7 @@ export const AgentChatPanel = ({
     setConversationStore,
     isConversationStoreLoaded,
     isConversationStoreSettled,
+    conversationStorePersistence,
   ] = useStoredAgentConversations(emptyDefaultConversationEvents);
   const { memories } = useAgentMemories();
   const { workflows } = useAgentWorkflows();
@@ -668,24 +669,28 @@ export const AgentChatPanel = ({
   };
 
   const updateAssistantMessage = (conversationId: string, eventId: string, text: string): void => {
-    setConversationStore(currentStore =>
-      updateStoredConversationEvents(currentStore, conversationId, currentEvents =>
-        currentEvents.map(event =>
-          event.id === eventId && event.type === 'message' && event.role === 'assistant'
-            ? { ...event, text }
-            : event
-        )
-      )
+    setConversationStore(
+      currentStore =>
+        updateStoredConversationEvents(currentStore, conversationId, currentEvents =>
+          currentEvents.map(event =>
+            event.id === eventId && event.type === 'message' && event.role === 'assistant'
+              ? { ...event, text }
+              : event
+          )
+        ),
+      { immediate: false }
     );
   };
 
   const updateThinkingBlock = (conversationId: string, eventId: string, text: string): void => {
-    setConversationStore(currentStore =>
-      updateStoredConversationEvents(currentStore, conversationId, currentEvents =>
-        currentEvents.map(event =>
-          event.id === eventId && event.type === 'thinking' ? { ...event, text } : event
-        )
-      )
+    setConversationStore(
+      currentStore =>
+        updateStoredConversationEvents(currentStore, conversationId, currentEvents =>
+          currentEvents.map(event =>
+            event.id === eventId && event.type === 'thinking' ? { ...event, text } : event
+          )
+        ),
+      { immediate: false }
     );
   };
 
@@ -898,6 +903,8 @@ export const AgentChatPanel = ({
         workflowTools,
       });
     } finally {
+      // The stream's final batched update must persist immediately, not wait for the coalesce timer.
+      conversationStorePersistence.flush();
       /*
        * A closed, deleted or stopped run drops its state before this finally
        * runs (abortConversationRun), so isCurrentRun is false and the lease would
@@ -1362,8 +1369,9 @@ export const AgentChatPanel = ({
       setRunningConversationIds(currentIds =>
         currentIds.filter(currentId => currentId !== conversationId)
       );
+      conversationStorePersistence.flush();
     },
-    [setRunningConversationIds, store]
+    [conversationStorePersistence, setRunningConversationIds, store]
   );
 
   const closeConversation = useCallback(

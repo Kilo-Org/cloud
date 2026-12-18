@@ -489,11 +489,13 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
       // Calls first, then resolved results: an interleaved refusal would split the assistant tool_calls message and leave a call unanswered.
       completionEvents.push(...turnToolCallEvents, ...resolvedToolResultEvents);
 
-      appendEvents(
-        completionEvents.filter(
-          event => event.id !== streamedAssistantEventId && event.id !== streamedThinkingEventId
-        )
+      const remainingCompletionEvents = completionEvents.filter(
+        event => event.id !== streamedAssistantEventId && event.id !== streamedThinkingEventId
       );
+
+      if (remainingCompletionEvents.length > 0) {
+        appendEvents(remainingCompletionEvents);
+      }
 
       return {
         completionEvents,

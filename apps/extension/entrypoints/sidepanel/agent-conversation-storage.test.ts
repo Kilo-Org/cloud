@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- cohesive unit suite for conversation storage round-trip with schema validation */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createCompactionSummary,
   createConversationErrorEvent,
@@ -25,6 +25,8 @@ vi.mock('#imports', () => ({
 
 // eslint-disable-next-line import/first
 import {
+  CONVERSATION_STORAGE_PERSIST_INTERVAL_MS,
+  createConversationStorePersister,
   normalizeStoredConversationStore,
   toPersistedConversationStore,
 } from './agent-conversation-storage';
@@ -801,5 +803,210 @@ describe('error event persistence round-trip', () => {
         type: 'error',
       },
     ]);
+  });
+});
+
+const createPersistedTestStore = (text: string): StoredAgentConversationStore => {
+  const conversation = {
+    events: [createUserMessage(text)],
+    id: 'conversation-1',
+    title: 'Conversation 1',
+    updatedAt: '2026-07-01T00:00:00.000Z',
+  };
+  return {
+    activeConversationId: conversation.id,
+    conversations: [conversation],
+    openConversationIds: [conversation.id],
+  };
+};
+
+describe('conversation store persistence coalescing', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const createTestPersister = () => {
+    const removeItem = vi.fn((_key: string) => Promise.resolve());
+    const setItem = vi.fn((_key: string, _value: unknown) => Promise.resolve());
+    const persister = createConversationStorePersister({
+      getLegacyKey: () => 'local:test-legacy',
+      getStoreKey: () => 'local:test-store',
+      storageArea: { removeItem, setItem },
+    });
+    return { persister, removeItem, setItem };
+  };
+
+  it('coalesces deferred streaming writes onto the fixed persist interval', () => {
+    vi.useFakeTimers();
+    const { persister, setItem } = createTestPersister();
+    const first = createPersistedTestStore('first delta');
+    const second = createPersistedTestStore('second delta');
+
+    persister.schedule(first, { immediate: false });
+    persister.schedule(second, { immediate: false });
+
+    expect(setItem).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(CONVERSATION_STORAGE_PERSIST_INTERVAL_MS - 1);
+    expect(setItem).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(setItem.mock.calls[0]?.[0]).toBe('local:test-store');
+    const written = setItem.mock.calls[0]?.[1] as StoredAgentConversationStore;
+    expect(written.conversations[0]?.events[0]).toMatchObject({ text: 'second delta' });
+  });
+
+  it('flushes a pending deferred write synchronously when requested', async () => {
+    vi.useFakeTimers();
+    const { persister, setItem } = createTestPersister();
+    persister.schedule(createPersistedTestStore('pending'), { immediate: false });
+
+    const flushed = persister.flush();
+
+    expect(setItem).toHaveBeenCalledTimes(1);
+    await flushed;
+    vi.advanceTimersByTime(CONVERSATION_STORAGE_PERSIST_INTERVAL_MS);
+    expect(setItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a deferred write on the persist interval when an earlier write finishes first', async () => {
+    vi.useFakeTimers();
+    let resolveFirst = (): void => {};
+    const removeItem = vi.fn((_key: string) => Promise.resolve());
+    const setItem = vi
+      .fn<(key: string, value: unknown) => Promise<void>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockImplementation(() => Promise.resolve());
+    const persister = createConversationStorePersister({
+      getLegacyKey: () => 'local:test-legacy',
+      getStoreKey: () => 'local:test-store',
+      storageArea: { removeItem, setItem },
+    });
+
+    persister.schedule(createPersistedTestStore('initial'), { immediate: true });
+    expect(setItem).toHaveBeenCalledTimes(1);
+    persister.schedule(createPersistedTestStore('deferred'), { immediate: false });
+
+    resolveFirst();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setItem).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(CONVERSATION_STORAGE_PERSIST_INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setItem).toHaveBeenCalledTimes(2);
+    const written = setItem.mock.calls[1]?.[1] as StoredAgentConversationStore;
+    expect(written.conversations[0]?.events[0]).toMatchObject({ text: 'deferred' });
+  });
+
+  it('serializes writes so mid-write snapshots collapse into one follow-up of the latest store', async () => {
+    const removeItem = vi.fn((_key: string) => Promise.resolve());
+    let resolveFirst = (): void => {};
+    const setItem = vi
+      .fn<(key: string, value: unknown) => Promise<void>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockImplementation(() => Promise.resolve());
+    const persister = createConversationStorePersister({
+      getLegacyKey: () => 'local:test-legacy',
+      getStoreKey: () => 'local:test-store',
+      storageArea: { removeItem, setItem },
+    });
+
+    persister.schedule(createPersistedTestStore('first'), { immediate: true });
+    expect(setItem).toHaveBeenCalledTimes(1);
+    persister.schedule(createPersistedTestStore('stale'), { immediate: false });
+    persister.schedule(createPersistedTestStore('latest'), { immediate: true });
+    expect(setItem).toHaveBeenCalledTimes(1);
+
+    resolveFirst();
+    await persister.flush();
+
+    expect(setItem).toHaveBeenCalledTimes(2);
+    const written = setItem.mock.calls[1]?.[1] as StoredAgentConversationStore;
+    expect(written.conversations[0]?.events[0]).toMatchObject({ text: 'latest' });
+  });
+
+  it('reuses unchanged conversation references from the previous persisted snapshot', async () => {
+    const removeItem = vi.fn((_key: string) => Promise.resolve());
+    const setItem = vi.fn((_key: string, _value: unknown) => Promise.resolve());
+    const persister = createConversationStorePersister({
+      getLegacyKey: () => 'local:test-legacy',
+      getStoreKey: () => 'local:test-store',
+      storageArea: { removeItem, setItem },
+    });
+    const unchangedConversation = {
+      events: [createUserMessage('unchanged')],
+      id: 'conversation-2',
+      title: 'Conversation 2',
+      updatedAt: '2026-07-01T00:00:00.000Z',
+    };
+    const initialStore: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [createUserMessage('before')],
+          id: 'conversation-1',
+          title: 'Conversation 1',
+          updatedAt: '2026-07-01T00:00:00.000Z',
+        },
+        unchangedConversation,
+      ],
+      openConversationIds: ['conversation-1', 'conversation-2'],
+    };
+    const nextStore: StoredAgentConversationStore = {
+      ...initialStore,
+      conversations: [
+        {
+          events: [createUserMessage('after')],
+          id: 'conversation-1',
+          title: 'Conversation 1',
+          updatedAt: '2026-07-01T00:00:01.000Z',
+        },
+        unchangedConversation,
+      ],
+    };
+
+    persister.schedule(initialStore);
+    await persister.flush();
+    persister.schedule(nextStore);
+    await persister.flush();
+
+    const firstWritten = setItem.mock.calls[0]?.[1] as StoredAgentConversationStore;
+    const secondWritten = setItem.mock.calls[1]?.[1] as StoredAgentConversationStore;
+    expect(secondWritten.conversations[1]).toBe(firstWritten.conversations[1]);
+    expect(secondWritten.conversations[0]).not.toBe(firstWritten.conversations[0]);
+  });
+
+  it('removes the legacy key at most once after a write', async () => {
+    const { persister, removeItem } = createTestPersister();
+    persister.removeLegacyConversationAfterNextWrite();
+
+    persister.schedule(createPersistedTestStore('first'));
+    await persister.flush();
+    persister.schedule(createPersistedTestStore('second'));
+    await persister.flush();
+
+    expect(removeItem).toHaveBeenCalledTimes(1);
+    expect(removeItem).toHaveBeenCalledWith('local:test-legacy');
+  });
+
+  it('cancels pending deferred writes when disposed', () => {
+    vi.useFakeTimers();
+    const { persister, setItem } = createTestPersister();
+    persister.schedule(createPersistedTestStore('pending'), { immediate: false });
+
+    persister.dispose();
+    vi.advanceTimersByTime(CONVERSATION_STORAGE_PERSIST_INTERVAL_MS);
+    persister.schedule(createPersistedTestStore('after dispose'), { immediate: true });
+
+    expect(setItem).not.toHaveBeenCalled();
   });
 });

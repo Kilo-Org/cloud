@@ -29,4 +29,20 @@ describe('agent conversation persistence', () => {
       },
     ]);
   });
+
+  it('returns the input events array unchanged when no screenshot data needs stripping', () => {
+    const toolCall = createToolCall({
+      arguments: {},
+      name: 'kilo_browser_snapshot',
+      tabId: 1,
+    });
+    const toolResult = createToolResult({
+      ok: true,
+      toolCallId: toolCall.id,
+      value: { text: 'snapshot' },
+    });
+    const events = [toolCall, toolResult];
+
+    expect(toPersistedConversationEvents(events)).toBe(events);
+  });
 });

@@ -137,6 +137,10 @@ export function registerWorkspaceArtifactRoutes(app: Hono<HonoContext>): void {
       sizeBytes: length,
       contentType,
     });
+    if (committed.status !== 'committed') {
+      // Best effort: the orphan row remains as the durable sweep fallback.
+      await c.env.WORKSPACE_ARTIFACTS_BUCKET.delete(reserved.objectKey).catch(() => undefined);
+    }
     switch (committed.status) {
       case 'committed':
       case 'unchanged':

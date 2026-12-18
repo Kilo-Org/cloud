@@ -4138,6 +4138,7 @@ describe('server workspace artifact transfer routes', () => {
       sizeBytes: 4,
       contentType: 'text/plain',
     });
+    expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).not.toHaveBeenCalled();
   });
 
   it('rejects a stale wrapper, quota, and a bad content hash', async () => {
@@ -4250,7 +4251,34 @@ describe('server workspace artifact transfer routes', () => {
         env
       );
       expect(response.status).toBe(expected);
+      expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).toHaveBeenCalledWith('sandbox_test/object');
     }
+  });
+
+  it('deletes the uploaded object when a commit is unchanged even if R2 delete fails', async () => {
+    const env = artifactEnv();
+    env.WORKSPACE_ARTIFACTS_BUCKET.delete.mockRejectedValue(new Error('R2 unavailable'));
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      reserveWorkspaceArtifactUpload: vi
+        .fn()
+        .mockResolvedValue({ status: 'ok', objectKey: 'sandbox_test/object' }),
+      commitWorkspaceArtifact: vi.fn().mockResolvedValue({ status: 'unchanged' }),
+    });
+    const response = await fetchWorker(
+      new Request(url('path=report.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: authorization,
+          'Content-Length': '4',
+          'X-Content-SHA256': contentHash,
+        },
+        body: 'test',
+      }),
+      env
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ status: 'unchanged' });
+    expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).toHaveBeenCalledWith('sandbox_test/object');
   });
 
   it('requires a content length and enforces the per-file limit', async () => {

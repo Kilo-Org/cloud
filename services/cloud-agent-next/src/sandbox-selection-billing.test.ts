@@ -225,28 +225,31 @@ describe('AWS BYOC enrollment and paid container billing', () => {
       new ByocAwsProviderError('byoc_credential_missing')
     );
 
-  it('does not enable or unbill an unconnected organization from the enrollment', async () => {
-    connectionMissing();
-    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false });
-    const env = awsEnv(getBillingPolicy);
+  it.each([true, false])(
+    'does not unlock sizes for an unconnected rollout organization (admitted %s)',
+    async admitted => {
+      connectionMissing();
+      const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted });
+      const env = awsEnv(getBillingPolicy);
 
-    await expect(getSandboxSelectionCapabilities(env, owner)).resolves.toMatchObject({
-      enabled: false,
-      options: [],
-    });
-    expect(getBillingPolicy.mock.calls.map(([input]) => input)).toEqual(
-      ['3', '4'].map(size => ({
-        service: `cloud-agent-next-sandbox-containers-standard${size}`,
-        subject: { type: 'org', id: owner.orgId },
-      }))
-    );
-    await expect(
-      assertSandboxAllocationAvailable(env, owner, 'cloudflare-containers-standard-3')
-    ).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'Sandbox selection is not enabled for this owner',
-    });
-  });
+      await expect(getSandboxSelectionCapabilities(env, owner)).resolves.toMatchObject({
+        enabled: false,
+        options: [],
+      });
+      expect(getBillingPolicy.mock.calls.map(([input]) => input)).toEqual(
+        ['3', '4'].map(size => ({
+          service: `cloud-agent-next-sandbox-containers-standard${size}`,
+          subject: { type: 'org', id: owner.orgId },
+        }))
+      );
+      await expect(
+        assertSandboxAllocationAvailable(env, owner, 'cloudflare-containers-standard-3')
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Sandbox selection is not enabled for this owner',
+      });
+    }
+  );
 
   it('keeps the paid container sizes of an unconnected organization and refuses AWS', async () => {
     connectionMissing();

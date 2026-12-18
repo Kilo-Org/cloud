@@ -1,36 +1,21 @@
 # Cloud Agent compute billing operations
 
 The meter owns paid enrollment, rate snapshots and wallet settlement. Cloud Agent always requests
-billing admission. Runtime configuration cannot disable meter charges.
+billing admission. Enrollment controls new intervals.
 
-Compute requires at least $5 in remaining credit. Exactly $5 permits admission and continued compute.
+Charged compute requires at least $5 in remaining credit. Exactly $5 permits admission and continued compute.
 A lower balance rejects admission or stops running compute. Automatic top-up does not guarantee continuation below this floor.
 The meter does not initiate payments. The separate $1 model preflight, $3 capacity threshold and $10 warning retain their owners.
 
 ## Release order and activation
 
-1. Keep the admission, capacity and billing-fix changes in one coordinated release. Do not merge or deploy from this runbook without release authorization.
-2. Deploy the web/shared billing rules and compatible customer contracts before their Worker consumers.
-3. Deploy strict Cloud Agent admission (#8273), the meter capacity contract (#8401), then atomic Cloud Agent capacity (#8274).
-   The meter validates RPC inputs strictly. Do not send `enforceCapacity` before the receiving meter supports it.
-4. Deploy the reviewed billing fixes before enrolling general traffic. Confirm `billing_unavailable` bounds native admission failures.
-5. Create the native SKU catalog entries before starting local or production paid compute. Use the checked-in SKU mapping.
-6. Configure `CONTAINER_BILLING_SERVICES` to include `cloud-agent-next`. Set both Cloud Agent payer lists explicitly.
-   `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS` is checked in. STS serves `CONTAINER_BILLING_CLOUD_AGENT_USER_IDS`
-   from the production secret manager under `/workloads/container-usage-meter`.
-   An empty list enrolls nobody. Explicit IDs enroll only those payers. `*` enrolls every payer of that type.
-   Wildcards apply only to the Cloud Agent payer lists. The service list must still enroll the service.
-   Personal and organization enrollment remain independent. Missing, denied or unavailable STS reads fail the
-   billing RPC before it writes usage. A failed read never opens an interval in shadow mode.
-   Gastown retains its existing list semantics. Leave the Gastown service and payer settings unchanged.
-
-   Before deploying the meter, confirm the production allowlist is seeded and the STS policy grants it.
-   Keep the prior Worker secret until the new meter passes the paid-usage check below so the prior version can roll back.
-   Local development sets its own list in `.dev.vars` and does not read the production list.
-7. Read one `container_billing_configuration` event from a new isolate. Confirm service names, enrollment booleans and warning threshold.
-   Investigate `container_billing_configuration_invalid` before activation. Its field names identify the invalid configuration; logs contain no payer IDs.
-8. Verify a paid start, a heartbeat and a controlled stop. Compare the interval, segments, charge rows and wallet delta.
-   Replay the same segment and confirm there is no additional debit.
+1. Deploy compatible admission and pricing consumers before the meter. Confirm that status, selection and starts agree.
+2. Verify pilot membership and confirm no personal enrollment needs migration. The meter no longer reads the personal enrollment secret. Retain its grant for rollback.
+3. Keep `CONTAINER_BILLING_SERVICES` enabled for the exact `cloud-agent-next` family. Leave Gastown settings unchanged.
+4. Configure approved contract owners in `CONTAINER_BILLING_CLOUD_AGENT_EXEMPT_ORG_IDS`. Review live parents, paid seat coverage and renewal gaps. Verify acting member attribution for bot and review sessions. Resolve gaps before expansion. Never edit stored interval context.
+5. Use `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS` in config/env/workers.yaml. An empty value enrolls nobody. Explicit organization IDs enroll only those payers. Paid seat and contract exemptions apply to the pilot too.
+6. At the approved launch time, add `*` to that same list. This enrolls all personal and organization payers. Run pnpm env:sync, review the generated diff and deploy the meter through the approved release process. The effective deployment time controls new starts.
+7. Verify the configuration event, status and fresh starts for each payer type. Compare segments, charge rows and wallet deltas after heartbeat and stop. Replay must add no debit. Included usage must have no charge. Stop expansion on unexplained differences.
 
 ### Migration and spend-alert preparation
 
@@ -66,18 +51,12 @@ Normal sweeps rebuild three hours and cannot repair older buckets. This step app
 
 ## Rollback
 
-Roll back consumers before the meter: #8274, #8401, then #8273. Preserve strict input compatibility.
-Removing an account from enrollment affects new intervals only. It does not change an open interval's paid mode.
-Use the emergency procedure when existing charges must stop.
+Restore the prior organization list and deploy the meter. Verify fresh personal and nonpilot starts incur no charges.
+Removing enrollment never changes open intervals. Use the emergency procedure for active charges.
 
 ## Emergency stop of Cloud Agent charges
 
-An authorized operator performs this procedure. Do not change Gastown billing.
-
-1. Set the production STS allowlist `CONTAINER_BILLING_CLOUD_AGENT_USER_IDS` to an empty value (do not delete it)
-   and empty `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS`, then deploy the meter. Confirm the active STS bundle
-   has picked up the change before continuing.
-   New Cloud Agent intervals open in shadow mode after activation.
+1. With authorization, set the Cloud Agent organization list to an empty string. Sync and deploy the meter. Verify new Cloud Agent starts use shadow mode before touching open intervals.
 2. Confirm the target database and the Cloud Agent service scope. Record the count before changing rows:
 
    ```sql

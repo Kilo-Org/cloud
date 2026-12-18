@@ -812,7 +812,7 @@ export async function fetchAllThreadComments(args: {
   octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
   threadId: string;
   initialConnection: GraphQlCommentConnection;
-}): Promise<ReturnType<typeof normalizeComment>[]> {
+}): Promise<{ comments: ReturnType<typeof normalizeComment>[]; truncated: boolean }> {
   const { octokit, threadId, initialConnection } = args;
   const state = initialThreadCommentsState(initialConnection);
   // Follow the comment cursor until GitHub reports no next page or the
@@ -826,13 +826,14 @@ export async function fetchAllThreadComments(args: {
     state.pagesLoaded += 1;
     advanceThreadCommentsState(state, connection);
   }
-  return state.collected;
+  // A thread that still reports a next page after the loop hit the ceiling.
+  return { comments: state.collected, truncated: state.hasNext };
 }
 
 export async function fetchAllThreadsComments(args: {
   octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
   threads: Array<{ id: string; comments: GraphQlCommentConnection }>;
-}): Promise<ReturnType<typeof normalizeComment>[][]> {
+}): Promise<{ commentsByThread: ReturnType<typeof normalizeComment>[][]; truncated: boolean }> {
   const { octokit, threads } = args;
   const states: ThreadCommentsState[] = [];
   let hasFollowUp = false;
@@ -845,7 +846,7 @@ export async function fetchAllThreadsComments(args: {
   for (const state of states) {
     collected.push(state.collected);
   }
-  if (!hasFollowUp) return collected;
+  if (!hasFollowUp) return { commentsByThread: collected, truncated: false };
 
   // Each outer pass advances every thread that still has a bounded follow-up
   // page; threads are grouped into sequential batches so overflow bursts never
@@ -885,7 +886,8 @@ export async function fetchAllThreadsComments(args: {
       }
     }
   }
-  return collected;
+  // Any thread left with a next page after the loop reached the ceiling.
+  return { commentsByThread: collected, truncated: states.some(state => state.hasNext) };
 }
 
 async function fetchConversationCommentsPage(args: {
@@ -2205,7 +2207,7 @@ export const githubPrReviewRouter = createTRPCRouter({
             originalStartLine: node.originalStartLine,
             diffSide: node.diffSide,
             diffHunk: node.comments.nodes[0]?.diffHunk ?? null,
-            comments: allThreadComments[index] ?? [],
+            comments: allThreadComments.commentsByThread[index] ?? [],
           }));
           return buildReviewThreadsResult({
             threads: threads as never,
@@ -2214,6 +2216,7 @@ export const githubPrReviewRouter = createTRPCRouter({
             hasNextPage: connection.pageInfo.hasNextPage,
             endCursor: connection.pageInfo.endCursor,
             conversationTruncated: conversation.truncated,
+            threadsTruncated: allThreadComments.truncated,
           });
         },
       });

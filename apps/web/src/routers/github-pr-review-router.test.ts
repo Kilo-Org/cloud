@@ -849,6 +849,7 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
     handlers: {
       threads?: (vars: Record<string, unknown>) => unknown;
       conversation?: (vars: Record<string, unknown>) => unknown;
+      threadComments?: (vars: Record<string, unknown>) => unknown;
     }
   ) {
     octokit.request.mockImplementation(
@@ -861,6 +862,17 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
           return {
             data: {
               data: { repository: { pullRequest: { comments: payload } } },
+            },
+          };
+        }
+        if (body.query.includes('query PrReviewThreadComments(')) {
+          const payload = handlers.threadComments?.(body.variables) ?? {
+            nodes: [],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          };
+          return {
+            data: {
+              data: { node: { comments: payload } },
             },
           };
         }
@@ -1051,6 +1063,61 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
 
     expect(result.conversation).toHaveLength(1);
     expect('truncated' in result).toBe(false);
+  });
+
+  it('marks the result truncated when a review thread hits the comment page cap', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    let threadCommentCalls = 0;
+    mockGraphqlByOperation(buildOctokit('t1'), {
+      threads: () => ({
+        nodes: [
+          {
+            id: 'PRRT_1',
+            isResolved: false,
+            isOutdated: false,
+            subjectType: 'LINE',
+            path: 'src/foo.ts',
+            line: 1,
+            startLine: null,
+            originalLine: 1,
+            originalStartLine: null,
+            diffSide: 'RIGHT',
+            comments: {
+              nodes: [conversationNode({ databaseId: 10, id: 'PRRC_10', body: 'page-0' })],
+              pageInfo: { hasNextPage: true, endCursor: 'cursor-0' },
+            },
+          },
+        ],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      }),
+      threadComments: () => {
+        threadCommentCalls += 1;
+        const databaseId = 10 + threadCommentCalls;
+        return {
+          nodes: [
+            conversationNode({
+              databaseId,
+              id: `PRRC_${databaseId}`,
+              body: `page-${threadCommentCalls}`,
+            }),
+          ],
+          // Always report another page so the walk hits REVIEW_THREAD_COMMENTS_MAX_PAGES.
+          pageInfo: { hasNextPage: true, endCursor: `cursor-${threadCommentCalls}` },
+        };
+      },
+    });
+
+    const result = await caller.listReviewThreads({
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+    });
+
+    // Initial page + 4 follow-up pages = REVIEW_THREAD_COMMENTS_MAX_PAGES (5).
+    expect(threadCommentCalls).toBe(4);
+    expect(result.threads[0]?.comments).toHaveLength(5);
+    expect(result.truncated).toBe(true);
   });
 
   it('returns conversation: [] on a cursored page and does not issue PrReviewConversationComments', async () => {

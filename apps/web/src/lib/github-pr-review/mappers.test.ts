@@ -704,4 +704,21 @@ describe('buildReviewThreadsResult', () => {
       'truncated'
     );
   });
+
+  it('carries threadsTruncated onto the result only when true', () => {
+    const args = {
+      page: 1,
+      hasNextPage: false,
+      endCursor: null,
+      threads: [],
+      conversation: [],
+    };
+
+    const truncated = buildReviewThreadsResult({ ...args, threadsTruncated: true });
+    expect(truncated.truncated).toBe(true);
+
+    expect(buildReviewThreadsResult({ ...args, threadsTruncated: false })).not.toHaveProperty(
+      'truncated'
+    );
+  });
 });

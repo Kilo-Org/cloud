@@ -10,6 +10,8 @@ import type { SessionStorage } from './storage/types';
 import {
   MAX_REMOVAL_VERSIONS,
   storageVersions,
+  createStorageVersions,
+  setRowVersion,
   evictOldestRemoval,
   messageVersionKey,
   rowVersionKey,
@@ -46,12 +48,7 @@ function acceptVersion(sessionStorage: SessionStorage, event: ChatEvent): boolea
   let versions = storageVersions.get(sessionStorage);
   if (!versions && !event.version) return true;
   if (!versions) {
-    versions = {
-      rows: new Map(),
-      messages: new Map(),
-      removals: new Map(),
-      removalFloors: new Map(),
-    };
+    versions = createStorageVersions();
     storageVersions.set(sessionStorage, versions);
   }
   const previous = versions.rows.get(key);
@@ -105,7 +102,7 @@ function acceptVersion(sessionStorage: SessionStorage, event: ChatEvent): boolea
     messageId,
     sessionId,
   };
-  versions.rows.set(key, row);
+  setRowVersion(versions, key, row);
   versions.removals.delete(key);
   if (row.removed) {
     versions.removals.set(key, row);

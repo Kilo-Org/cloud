@@ -82,39 +82,42 @@ export async function getOrganizationSeatUsage(
   txn?: DrizzleTransaction
 ): Promise<{ used: number; total: number }> {
   const reader = txn ?? db;
-  const [activeMembers, pendingInvitations, organization] = await Promise.all([
-    reader
-      .select({ value: count() })
-      .from(organization_memberships)
-      .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-      .where(
-        and(
-          eq(organization_memberships.organization_id, organizationId),
-          ne(organization_memberships.role, 'billing_manager'),
-          eq(kilocode_users.is_bot, false)
-        )
-      ),
-    reader
-      .select({ value: count() })
-      .from(organization_invitations)
-      .where(
-        and(
-          eq(organization_invitations.organization_id, organizationId),
-          ne(organization_invitations.role, 'billing_manager'),
-          isNull(organization_invitations.accepted_at),
-          gt(organization_invitations.expires_at, sql`NOW()`)
-        )
-      ),
-    reader
-      .select({
-        plan: organizations.plan,
-        requireSeats: organizations.require_seats,
-        seatCount: organizations.seat_count,
-      })
-      .from(organizations)
-      .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
-      .limit(1),
-  ]);
+  const activeMembersQuery = reader
+    .select({ value: count() })
+    .from(organization_memberships)
+    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+    .where(
+      and(
+        eq(organization_memberships.organization_id, organizationId),
+        ne(organization_memberships.role, 'billing_manager'),
+        eq(kilocode_users.is_bot, false)
+      )
+    );
+  const pendingInvitationsQuery = reader
+    .select({ value: count() })
+    .from(organization_invitations)
+    .where(
+      and(
+        eq(organization_invitations.organization_id, organizationId),
+        ne(organization_invitations.role, 'billing_manager'),
+        isNull(organization_invitations.accepted_at),
+        gt(organization_invitations.expires_at, sql`NOW()`)
+      )
+    );
+  const organizationQuery = reader
+    .select({
+      plan: organizations.plan,
+      requireSeats: organizations.require_seats,
+      seatCount: organizations.seat_count,
+    })
+    .from(organizations)
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
+  // A DrizzleTransaction holds a single pg client, so its queries must run
+  // sequentially instead of with Promise.all. Plain db queries go to a pool.
+  const [activeMembers, pendingInvitations, organization] = txn
+    ? [await activeMembersQuery, await pendingInvitationsQuery, await organizationQuery]
+    : await Promise.all([activeMembersQuery, pendingInvitationsQuery, organizationQuery]);
   const used = (activeMembers[0]?.value ?? 0) + (pendingInvitations[0]?.value ?? 0);
   const total = organization[0]?.seatCount || 0;
   return { used, total };

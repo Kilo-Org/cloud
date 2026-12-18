@@ -14,6 +14,7 @@ import {
   listWebhookEventPartitions,
   provisionWebhookEventPartitions,
   pruneExpiredWebhookEventSignatures,
+  reconcileWebhookEventPartitionIndexes,
 } from '@/lib/integrations/db/webhook-event-partitions';
 
 export const maxDuration = 300;
@@ -60,14 +61,31 @@ async function maintainPartitions() {
     const retention = await isolateStep('drop', () =>
       dropExpiredWebhookEventPartitions(db, new Date(), existingPartitions)
     );
-    return { provisioning, retention };
+    const indexes = snapshot.issue
+      ? { value: null, issue: null }
+      : await isolateStep('index', () =>
+          reconcileWebhookEventPartitionIndexes(
+            db,
+            new Date(),
+            existingPartitions === undefined
+              ? undefined
+              : [
+                  ...existingPartitions,
+                  ...(provisioning.value?.created ?? []).map(name => ({
+                    name,
+                    state: 'attached' as const,
+                  })),
+                ]
+          )
+        );
+    return { provisioning, retention, indexes };
   })();
 
   const [prune, lifecycle] = await Promise.all([pruneOutcome, lifecycleOutcome]);
-  const { provisioning, retention } = lifecycle;
+  const { provisioning, retention, indexes } = lifecycle;
 
   const issues: MaintenanceIssue[] = [];
-  for (const outcome of [provisioning, retention, prune]) {
+  for (const outcome of [provisioning, retention, indexes, prune]) {
     if (outcome.issue) issues.push(outcome.issue);
   }
   for (const { name, error } of provisioning.value?.errors ?? []) {
@@ -75,6 +93,9 @@ async function maintainPartitions() {
   }
   for (const { name, error } of retention.value?.errors ?? []) {
     issues.push({ step: 'drop', name, error, blocking: !isTransientPartitionError(error) });
+  }
+  for (const { name, error } of indexes.value?.errors ?? []) {
+    issues.push({ step: 'index', name, error, blocking: !isTransientPartitionError(error) });
   }
   // Inserts for today or tomorrow fail without these, however transient the cause.
   for (const name of provisioning.value?.missingSoon ?? []) {
@@ -89,6 +110,7 @@ async function maintainPartitions() {
   return {
     provisioning: provisioning.value,
     retention: retention.value,
+    indexes: indexes.value,
     signatures: prune.value,
     issues,
   };
@@ -122,6 +144,8 @@ export async function GET(request: Request) {
     partitionsCreated: maintenance.provisioning?.created ?? [],
     partitionsDropped: maintenance.retention?.dropped ?? [],
     partitionsFinalized: maintenance.retention?.finalized ?? [],
+    partitionIndexesCreated: maintenance.indexes?.created ?? [],
+    partitionIndexesRebuilt: maintenance.indexes?.rebuilt ?? [],
     partitionErrors: blockingIssues.map(describeIssue),
     partitionWarnings: maintenance.issues.filter(issue => !issue.blocking).map(describeIssue),
     signaturesDeleted: maintenance.signatures?.deletedCount ?? 0,
@@ -145,6 +169,8 @@ export async function GET(request: Request) {
     buildScheduledJobSuccessEvent(run, {
       created_partition_count: summary.partitionsCreated.length,
       dropped_partition_count: summary.partitionsDropped.length,
+      created_partition_index_count: summary.partitionIndexesCreated.length,
+      rebuilt_partition_index_count: summary.partitionIndexesRebuilt.length,
       partition_warning_count: summary.partitionWarnings.length,
       deleted_signature_count: summary.signaturesDeleted,
       signatures_has_more: summary.signaturesHasMore,

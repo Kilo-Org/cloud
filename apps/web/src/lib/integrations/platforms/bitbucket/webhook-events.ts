@@ -168,6 +168,7 @@ export async function getGreatestProcessedBitbucketObservation(
     WHERE ${webhook_events_v2.owned_by_organization_id} = ${organizationId}
       AND ${webhook_events_v2.platform} = 'bitbucket'
       AND ${webhook_events_v2.processed} = true
+      AND ${webhook_events_v2.payload}->>'updatedOn' IS NOT NULL
       AND ${webhook_events_v2.payload}->>'integrationId' = ${identity.integrationId}
       AND ${webhook_events_v2.payload}->>'workspaceUuid' = ${identity.workspaceUuid}
       AND ${webhook_events_v2.payload}->>'repositoryUuid' = ${identity.repositoryUuid}

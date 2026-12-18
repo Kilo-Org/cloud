@@ -5,7 +5,11 @@ import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { getWorkerDb } from '@kilocode/db/client';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import {
+  admitsInteractiveOrganizationCredential,
+  readInteractiveOrganizationAccess,
+} from '@kilocode/worker-utils/organization-sso';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -171,6 +175,7 @@ function operation(
 const headers = { 'Cache-Control': 'no-store' };
 const refusal = (status: number, message: string) => new Response(message, { status, headers });
 const organization = z.uuid();
+const STREAM_REVALIDATION_MS = 30_000;
 
 /** Starts a lookup immediately while turning a synchronous throw into a rejection. */
 async function lookup<T>(start: () => T | Promise<T>): Promise<T> {
@@ -254,10 +259,12 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     }
     const { userId, org } = decision.caller;
     const connectionString = c.env.HYPERDRIVE.connectionString;
+    const stream = url.pathname === '/kilo/event' || url.pathname === '/kilo/cloud-agent/event';
+    const interactive = isInteractiveUserUtsGrant(decision.claims);
     // An interactive user token acting for an organization answers to that organization's live
     // SSO policy. The hosted CLI's personal operations carry no organization and are unaffected.
     const ssoOptions =
-      org !== null && isInteractiveUserUtsGrant(decision.claims)
+      org !== null && interactive
         ? {
             organizationId: org,
             amr: decision.claims.amr,
@@ -269,20 +276,46 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
             }),
           }
         : undefined;
+    const organizationAdmitted = async (): Promise<boolean> => {
+      if (org === null) return true;
+      const db = getWorkerDb(connectionString, { statement_timeout: 2_000 });
+      if (interactive) {
+        return (
+          (await readInteractiveOrganizationAccess(db, {
+            kiloUserId: userId,
+            organizationId: org,
+            amr: decision.claims.amr,
+            ...(decision.claims.org !== undefined && {
+              tokenOrganizationId: decision.claims.org,
+            }),
+            ...(decision.claims.sso_org !== undefined && {
+              ssoOrganizationId: decision.claims.sso_org,
+            }),
+          })) === 'admitted'
+        );
+      }
+      return await hasEffectiveOrganizationAccess(db, { kiloUserId: userId, organizationId: org });
+    };
+    // Streams answer for their whole lifetime, so admission checks live membership and policy too.
+    const organizationLookup =
+      org === null
+        ? undefined
+        : stream
+          ? organizationAdmitted
+          : ssoOptions === undefined
+            ? undefined
+            : async () =>
+                await admitsInteractiveOrganizationCredential(
+                  getWorkerDb(connectionString, { statement_timeout: 2_000 }),
+                  ssoOptions
+                );
     // The lookups are independent: overlap their round trips. Each starts through an async
     // boundary, so a synchronous throw settles as that lookup's rejection instead of escaping
     // before allSettled attaches. allSettled keeps each failure as an outcome; the original
     // precedence is applied below.
-    const [accountResult, ssoResult, secretResult] = await Promise.allSettled([
+    const [accountResult, orgResult, secretResult] = await Promise.allSettled([
       lookup(() => findKiloUserPepper(connectionString, userId)),
-      ssoOptions === undefined
-        ? undefined
-        : lookup(() =>
-            admitsInteractiveOrganizationCredential(
-              getWorkerDb(connectionString, { statement_timeout: 2_000 }),
-              ssoOptions
-            )
-          ),
+      organizationLookup === undefined ? undefined : lookup(organizationLookup),
       lookup(() => readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', ctx)),
     ]);
     if (accountResult.status === 'rejected') throw accountResult.reason;
@@ -291,16 +324,19 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       logAuthFailure(route.label, 'account_unavailable');
       return refusal(401, 'Invalid or expired token');
     }
-    if (ssoOptions !== undefined) {
-      if (ssoResult.status === 'rejected') {
-        logAuthFailure(route.label, 'sso_policy_unavailable');
+    if (organizationLookup !== undefined) {
+      if (orgResult.status === 'rejected') {
+        logAuthFailure(
+          route.label,
+          stream ? 'organization_access_unavailable' : 'sso_policy_unavailable'
+        );
         return refusal(
           503,
           'Hosted authentication is temporarily unavailable; retry the operation'
         );
       }
-      if (!ssoResult.value) {
-        logRefusal(route.label, 'sso_required');
+      if (!orgResult.value) {
+        logRefusal(route.label, stream ? 'organization_access_refused' : 'sso_required');
         return refusal(403, 'Credential does not permit this hosted operation');
       }
     }
@@ -337,8 +373,20 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       },
     });
     const tenant: HostedTenant = { organizationId: org ?? null };
-    const stream = url.pathname === '/kilo/event' || url.pathname === '/kilo/cloud-agent/event';
     if (!stream) return { userId, token: control.token, tenant, bindStream: undefined };
+    const liveAccess = throttledLiveAccess(async () => {
+      try {
+        const [liveAccount, orgAccess] = await Promise.all([
+          findKiloUserPepper(connectionString, userId),
+          organizationAdmitted(),
+        ]);
+        return (
+          liveAccount !== null && liveAccount !== undefined && !liveAccount.blocked && orgAccess
+        );
+      } catch {
+        return false;
+      }
+    });
     // The stream outlives this admission: recheck the verified token against the revocation feed,
     // which must stay fresh within 60 s, without verifying the bearer again.
     const { kid } = decodeProtectedHeader(token);
@@ -357,13 +405,36 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
         bindStream(
           response,
           decision.claims.exp * 1000,
-          async () => (await gate.checkTokenRecord(record, feedEnv, waitUntil)).ok
+          async () =>
+            (await gate.checkTokenRecord(record, feedEnv, waitUntil)).ok && (await liveAccess())
         ),
     };
   } catch {
     logAuthFailure(route.label, 'credential_exchange_failed');
     return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');
   }
+}
+
+function throttledLiveAccess(check: () => Promise<boolean>): () => Promise<boolean> {
+  let inFlight: Promise<boolean> | undefined;
+  let lastStartedAt = Date.now();
+  let failed = false;
+  return () => {
+    if (failed) return Promise.resolve(false);
+    if (inFlight !== undefined) return inFlight;
+    if (Date.now() - lastStartedAt < STREAM_REVALIDATION_MS) return Promise.resolve(true);
+    lastStartedAt = Date.now();
+    inFlight = check()
+      .catch(() => false)
+      .then(ok => {
+        if (!ok) failed = true;
+        return ok;
+      })
+      .finally(() => {
+        inFlight = undefined;
+      });
+    return inFlight;
+  };
 }
 
 function bindStream(

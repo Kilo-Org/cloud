@@ -12,7 +12,7 @@ import {
   type NewOrganizationMcpConnectEvent,
   type User,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { and, desc, eq } from 'drizzle-orm';
 import type { McpCatalogItem } from '@/lib/organizations/guardrails/catalog';
 
@@ -991,6 +991,149 @@ describe('organization guardrails router', () => {
       await expect(
         memberCaller.organizations.mcpGuardrails.listConnections({ organizationId })
       ).rejects.toThrow();
+    });
+
+    it('keeps missing users and non-UUID user ids with numeric connect counts', async () => {
+      await db.insert(organization_mcp_connect_events).values([
+        event({
+          decision: 'allowed',
+          kilo_user_id: 'oauth-user-without-profile',
+          created_at: '2026-10-06T10:00:00Z',
+        }),
+        event({
+          decision: 'allowed',
+          kilo_user_id: 'oauth-user-without-profile',
+          created_at: '2026-10-07T10:00:00Z',
+        }),
+      ]);
+      const caller = await createCallerForUser(owner.id);
+
+      const result = await caller.organizations.mcpGuardrails.connectionUsers({
+        organizationId,
+        identityKey: 'remote:https://mcp.example.com/mcp',
+        decision: 'allowed',
+      });
+
+      expect(result.users).toEqual([
+        {
+          userId: 'oauth-user-without-profile',
+          name: null,
+          email: null,
+          client: 'cli',
+          decision: 'allowed',
+          connects: 2,
+          lastSeenAt: '2026-10-07T10:00:00.000Z',
+        },
+      ]);
+      expect(typeof result.users[0].connects).toBe('number');
+    });
+
+    it('limits groups before joining users and preserves ordering', async () => {
+      const groupCount = 205;
+      const baseTime = Date.UTC(2026, 9, 1);
+      const values: NewOrganizationMcpConnectEvent[] = [];
+      for (let i = 0; i < groupCount; i++) {
+        const userId = `deleted-user-${i}`;
+        const createdAt = baseTime + i * 60_000;
+        values.push(
+          event({
+            decision: 'denied',
+            kilo_user_id: userId,
+            created_at: new Date(createdAt).toISOString(),
+          }),
+          event({
+            decision: 'denied',
+            kilo_user_id: userId,
+            created_at: new Date(createdAt + 1_000).toISOString(),
+          })
+        );
+      }
+      await db.insert(organization_mcp_connect_events).values(values);
+
+      type CapturedQuery = { text: string; params: unknown[] };
+      type PlanNode = {
+        'Node Type'?: string;
+        'Join Type'?: string;
+        'Relation Name'?: string;
+        'Actual Rows'?: number;
+        Plans?: PlanNode[];
+      };
+      const collectPlanNodes = (value: unknown, nodes: PlanNode[] = []): PlanNode[] => {
+        if (Array.isArray(value)) {
+          for (const item of value) collectPlanNodes(item, nodes);
+          return nodes;
+        }
+        if (value === null || typeof value !== 'object') return nodes;
+        const record = value as Record<string, unknown>;
+        if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
+        for (const [key, child] of Object.entries(record)) {
+          if (key !== 'Node Type') collectPlanNodes(child, nodes);
+        }
+        return nodes;
+      };
+      const hasRelation = (node: PlanNode, relation: string): boolean =>
+        node['Relation Name'] === relation ||
+        (node.Plans ?? []).some(child => hasRelation(child, relation));
+
+      const originalQuery = pool.query.bind(pool);
+      const captured: CapturedQuery[] = [];
+      const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+        const [config, queryValues] = args;
+        let text = '';
+        let params: unknown[] = [];
+        if (typeof config === 'string') {
+          text = config;
+          if (Array.isArray(queryValues)) params = queryValues;
+        } else if (config && typeof config === 'object') {
+          const queryConfig = config as { text?: string; values?: unknown[] };
+          text = queryConfig.text ?? '';
+          params = Array.isArray(queryValues) ? queryValues : (queryConfig.values ?? []);
+        }
+        captured.push({ text, params });
+        return (originalQuery as unknown as (...a: unknown[]) => unknown)(...args);
+      }) as unknown as typeof pool.query);
+
+      const caller = await createCallerForUser(owner.id);
+      const result = await caller.organizations.mcpGuardrails
+        .connectionUsers({
+          organizationId,
+          identityKey: 'remote:https://mcp.example.com/mcp',
+          decision: 'denied',
+        })
+        .finally(() => querySpy.mockRestore());
+
+      expect(result.users).toHaveLength(200);
+      expect(result.users[0]).toEqual({
+        userId: 'deleted-user-204',
+        name: null,
+        email: null,
+        client: 'cli',
+        decision: 'denied',
+        connects: 2,
+        lastSeenAt: new Date(baseTime + 204 * 60_000 + 1_000).toISOString(),
+      });
+      expect(result.users[199].userId).toBe('deleted-user-5');
+      expect(result.users.every(user => typeof user.connects === 'number')).toBe(true);
+
+      const query = captured.find(
+        candidate =>
+          candidate.text.includes('organization_mcp_connect_events') &&
+          candidate.text.includes('max(')
+      );
+      if (!query) throw new Error('connectionUsers query was not captured');
+      const explain = await pool.query({
+        text: `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${query.text}`,
+        values: query.params,
+      });
+      const raw = (explain.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const joinNode = collectPlanNodes(parsed).find(
+        node =>
+          (node['Join Type'] === 'Left' || /Left Join/.test(node['Node Type'] ?? '')) &&
+          hasRelation(node, 'kilocode_users')
+      );
+      expect(joinNode).toBeDefined();
+      expect(joinNode?.['Actual Rows']).toBeLessThanOrEqual(200);
     });
 
     it('approves a server as the matching registry entry', async () => {

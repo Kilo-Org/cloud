@@ -2803,6 +2803,34 @@ describe('agent browser calls', () => {
     expect(cdp.commands()).not.toContain('Fetch.disable');
   });
 
+  it('does not retry arming for a session that closed while Fetch.enable was in flight', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+
+    cdp.setHandlers({
+      'Fetch.enable': async () => {
+        // The attachment is replaced while the arm is in flight, and the owner ends before the retry can attach.
+        cdp.emitDetach('canceled_by_user');
+        await runtime.closeSession({ sessionHandle: 'session-1' });
+
+        return {};
+      },
+    });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+
+    expect(outcome).toMatchObject({ kind: 'result', result: { ok: true } });
+    // The closed session's tab must not be re-armed or released just to retry a stale interceptor. The tool itself
+    // Still reattaches after the detach, but it never sends a second Fetch.enable or a Fetch.disable.
+    expect(cdp.sent().filter(command => command.method === 'Fetch.enable')).toHaveLength(1);
+    expect(cdp.commands()).not.toContain('Fetch.disable');
+  });
+
   it('releases a stale interceptor without reattaching the debugger', async () => {
     const { cdp, runtime } = await createHarness({ downloadsGranted: false });
     const click = () =>

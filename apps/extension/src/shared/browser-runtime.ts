@@ -2001,6 +2001,11 @@ export const createBrowserRuntime = ({
       const session = sessionFor(tabId);
 
       for (let attempt = 0; attempt < 2; attempt += 1) {
+        // A session that closed while a previous attempt was in flight must not reattach the debugger for a retry.
+        if (closedSessions.has(owner)) {
+          return undefined;
+        }
+
         try {
           // eslint-disable-next-line no-await-in-loop -- attach before reading the generation the arm belongs to
           await session.attach();
@@ -2021,21 +2026,19 @@ export const createBrowserRuntime = ({
           if (closedSessions.has(owner) || session.attachmentGeneration() === generation) {
             return undefined;
           }
-        } else if (session.attachmentGeneration() === generation) {
-          if (closedSessions.has(owner)) {
-            // eslint-disable-next-line no-await-in-loop -- release the interceptor an arm just installed for a closed session
-            await interceptor.disarm();
-
-            return undefined;
-          }
-
-          responseInterceptors.set(tabId, { generation, interceptor, owner });
-
-          return interceptor;
-        } else {
+        } else if (session.attachmentGeneration() !== generation) {
           // The debugger detached while Fetch.enable was in flight: release the stale interceptor and arm again.
           // eslint-disable-next-line no-await-in-loop -- release the stale interceptor before the next arm attempt
           await interceptor.disarm();
+        } else if (closedSessions.has(owner)) {
+          // eslint-disable-next-line no-await-in-loop -- release the interceptor an arm just installed for a closed session
+          await interceptor.disarm();
+
+          return undefined;
+        } else {
+          responseInterceptors.set(tabId, { generation, interceptor, owner });
+
+          return interceptor;
         }
       }
 

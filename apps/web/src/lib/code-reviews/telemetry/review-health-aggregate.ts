@@ -4,7 +4,7 @@ import {
   CODE_REVIEW_BENIGN_TERMINAL_REASONS,
   CODE_REVIEW_TERMINAL_REASONS,
 } from '@kilocode/db/schema-types';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { readDb, type db } from '@kilocode/web-shared/lib/drizzle';
 import {
   NON_TERMINAL_CODE_REVIEW_STATUSES,
   STALE_QUEUED_CODE_REVIEW_MINUTES,
@@ -390,13 +390,15 @@ async function collectReviewPublication(
 
 export async function collectCodeReviewOutcome(
   now = new Date(),
-  database: Database = db
+  database: Database = readDb
 ): Promise<CodeReviewCollectionStatus> {
   const observedAt = now.toISOString();
   const window = reviewWindow(now);
-  const outcomeStatus = await collectReviewOutcome(observedAt, window, database);
-  const startStatus = await collectReviewStart(observedAt, window, database);
-  const publicationStatus = await collectReviewPublication(observedAt, window, database);
+  const [outcomeStatus, startStatus, publicationStatus] = await Promise.all([
+    collectReviewOutcome(observedAt, window, database),
+    collectReviewStart(observedAt, window, database),
+    collectReviewPublication(observedAt, window, database),
+  ]);
   return outcomeStatus === 'complete' &&
     startStatus === 'complete' &&
     publicationStatus === 'complete'
@@ -406,12 +408,14 @@ export async function collectCodeReviewOutcome(
 
 export async function collectCodeReviewOpenStock(
   now = new Date(),
-  database: Database = db
+  database: Database = readDb
 ): Promise<CodeReviewCollectionStatus> {
   const observedAt = now.toISOString();
   try {
-    const counts = await selectOpenCounts(database);
-    const missingCompletedAt = await selectTerminalMissingOutcomeTime(database);
+    const [counts, missingCompletedAt] = await Promise.all([
+      selectOpenCounts(database),
+      selectTerminalMissingOutcomeTime(database),
+    ]);
     console.log(
       JSON.stringify({
         metric: REVIEW_OPEN_METRIC,

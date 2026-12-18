@@ -354,6 +354,13 @@ export class OrganizationSsoDomainMismatchError extends Error {
   }
 }
 
+export class OrganizationSsoMisconfiguredError extends Error {
+  constructor() {
+    super('Organization SSO configuration is invalid. Contact support.');
+    this.name = 'OrganizationSsoMisconfiguredError';
+  }
+}
+
 function normalizedDomainFromEmail(email: string | null | undefined): string | null {
   if (!email) return null;
   const atIndex = email.lastIndexOf('@');
@@ -380,7 +387,7 @@ export async function assertHumanEmailEligibleForOrganizationSso(
     input.policy ??
     (await resolveEffectiveOrganizationSsoPolicy(input.organizationId, tx as DrizzleTransaction));
   if (policy.status === 'misconfigured') {
-    throw new Error('Organization SSO configuration is invalid. Contact support.');
+    throw new OrganizationSsoMisconfiguredError();
   }
   if (policy.status !== 'required') return;
   const emailDomain = normalizedDomainFromEmail(input.email);

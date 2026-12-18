@@ -527,23 +527,32 @@ async function insertOrganizationMembership(
     .where(eq(kilocode_users.id, membership.userId))
     .limit(1);
   if (targetUser && !targetUser.isBot) {
-    // Lock the organization (and its parent, if any) FOR SHARE in ascending id order
-    // so concurrent addSsoDomain / removeSsoDomain / setParent FOR UPDATE transactions
-    // serialize against this membership admission without lock-order deadlocks.
-    const [orgRow] = await tx
+    // Lock the organization (and its live parent, if any) FOR KEY SHARE in ascending id
+    // order, re-checking parent_organization_id after acquiring the lock so a concurrent
+    // setParent cannot slip a new parent in unlocked.
+    const [initialOrg] = await tx
       .select({ parentOrganizationId: organizations.parent_organization_id })
       .from(organizations)
       .where(eq(organizations.id, membership.organizationId))
       .limit(1);
-    const lockIds = orgRow?.parentOrganizationId
-      ? [membership.organizationId, orgRow.parentOrganizationId].sort()
+    let lockedIds = initialOrg?.parentOrganizationId
+      ? [membership.organizationId, initialOrg.parentOrganizationId].sort()
       : [membership.organizationId];
-    await tx
-      .select({ id: organizations.id })
-      .from(organizations)
-      .where(inArray(organizations.id, lockIds))
-      .orderBy(asc(organizations.id))
-      .for('share');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const locked = await tx
+        .select({
+          id: organizations.id,
+          parentOrganizationId: organizations.parent_organization_id,
+        })
+        .from(organizations)
+        .where(inArray(organizations.id, lockedIds))
+        .orderBy(asc(organizations.id))
+        .for('key share');
+      const currentParentId =
+        locked.find(row => row.id === membership.organizationId)?.parentOrganizationId ?? null;
+      if (!currentParentId || lockedIds.includes(currentParentId)) break;
+      lockedIds = [membership.organizationId, currentParentId].sort();
+    }
     await assertHumanEmailEligibleForOrganizationSso(tx, {
       organizationId: membership.organizationId,
       email: targetUser.googleEmail,

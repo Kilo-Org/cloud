@@ -3169,7 +3169,7 @@ describe('deleteDirectoryOrganization', () => {
     trackOrganization(directoryChild.id);
 
     const member = await insertTestUser({
-      google_user_email: `disconnect-member-${suffix}@example.test`,
+      google_user_email: `disconnect-member-${suffix}@${adoptedDomain}`,
     });
     createdUserIds.push(member.id);
     await addUserToOrganization(adoptedRoot.id, member.id, 'member');

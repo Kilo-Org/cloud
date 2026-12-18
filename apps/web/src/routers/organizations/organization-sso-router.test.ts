@@ -96,7 +96,7 @@ describe('organization SSO router', () => {
   const createdOrganizationIds: string[] = [];
 
   async function createSsoOrganization(name: string, ssoDomain: string | null) {
-    const created = await createOrganization(name, admin.id);
+    const created = await createOrganization(name, admin.id, false);
     createdOrganizationIds.push(created.id);
     if (ssoDomain) {
       await db.insert(organization_sso_domains).values({

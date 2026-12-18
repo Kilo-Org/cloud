@@ -40,6 +40,7 @@ import {
   resolveSsoAuthorityForDomain,
   findIneligibleHumanMembersForSsoDomains,
   OrganizationSsoDomainMismatchError,
+  OrganizationSsoMisconfiguredError,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   addUserToOrganization,
@@ -1647,7 +1648,10 @@ export async function addDirectoryMembership(
       created = created || added;
     }
   } catch (error) {
-    if (error instanceof OrganizationSsoDomainMismatchError) {
+    if (
+      error instanceof OrganizationSsoDomainMismatchError ||
+      error instanceof OrganizationSsoMisconfiguredError
+    ) {
       throw new DirectorySyncConflictError('domain_not_captured', error.message);
     }
     throw error;

@@ -81,7 +81,7 @@ describe('sortRemoteModelCatalogProviders', () => {
     expect(models).toEqual(originalModelOrder);
   });
 
-  it('returns the same array and model references without sorting an already-sorted catalog', () => {
+  it('returns fresh arrays and providers without sorting an already-sorted catalog', () => {
     const providers: TestProvider[] = [
       provider('opencode', [{ id: 'free', isFree: true }, { id: 'paid' }]),
       provider('alpha', [{ id: 'a1' }, { id: 'a2' }]),
@@ -91,22 +91,32 @@ describe('sortRemoteModelCatalogProviders', () => {
         { id: 'third' },
       ]),
     ];
+    const expected = modelIds(providers);
     const sortSpy = jest.spyOn(Array.prototype, 'sort');
 
     try {
       const result = sortRemoteModelCatalogProviders(providers);
 
-      expect(result).toBe(providers);
-      expect(result[0]!.models).toBe(providers[0]!.models);
-      expect(result[1]!.models).toBe(providers[1]!.models);
-      expect(result[2]!.models).toBe(providers[2]!.models);
+      expect(result).not.toBe(providers);
+      expect(result[0]).not.toBe(providers[0]);
+      expect(result[1]).not.toBe(providers[1]);
+      expect(result[2]).not.toBe(providers[2]);
+      expect(result[0]!.models).not.toBe(providers[0]!.models);
+      expect(result[1]!.models).not.toBe(providers[1]!.models);
+      expect(result[2]!.models).not.toBe(providers[2]!.models);
+      expect(modelIds(result)).toEqual(expected);
       expect(sortSpy).not.toHaveBeenCalled();
+
+      result.push(result[0]!);
+      result[0]!.id = 'mutated';
+      result[0]!.models.push({ id: 'injected' });
+      expect(modelIds(providers)).toEqual(expected);
     } finally {
       sortSpy.mockRestore();
     }
   });
 
-  it('only clones and sorts the unsorted provider models when provider order is already sorted', () => {
+  it('only sorts the unsorted provider models when provider order is already sorted', () => {
     const sortedModels = [{ id: 'a' }, { id: 'b' }];
     const unsortedModels = [{ id: 'b' }, { id: 'a' }];
     const sortedProvider = provider('alpha', sortedModels);
@@ -121,11 +131,13 @@ describe('sortRemoteModelCatalogProviders', () => {
       const result = sortRemoteModelCatalogProviders(providers);
 
       expect(result).not.toBe(providers);
-      expect(result[0]).toBe(sortedProvider);
-      expect(result[0]!.models).toBe(sortedModels);
-      expect(result[2]).toBe(providers[2]);
+      expect(result[0]).not.toBe(sortedProvider);
+      expect(result[0]!.models).not.toBe(sortedModels);
+      expect(result[0]!.models).toEqual(sortedModels);
+      expect(result[2]).not.toBe(providers[2]);
       expect(result[1]!.models).toEqual([{ id: 'a' }, { id: 'b' }]);
       expect(result[1]!.models).not.toBe(unsortedModels);
+      expect(sortedModels).toEqual([{ id: 'a' }, { id: 'b' }]);
       expect(unsortedModels).toEqual([{ id: 'b' }, { id: 'a' }]);
       expect(sortSpy).toHaveBeenCalledTimes(1);
     } finally {
@@ -133,7 +145,7 @@ describe('sortRemoteModelCatalogProviders', () => {
     }
   });
 
-  it('reuses sorted provider entries and model arrays when only the outer order is unsorted', () => {
+  it('clones provider entries and model arrays when only the outer order is unsorted', () => {
     const alphaModels = [{ id: 'a' }];
     const betaModels = [{ id: 'b' }];
     const alpha = provider('alpha', alphaModels);
@@ -145,10 +157,12 @@ describe('sortRemoteModelCatalogProviders', () => {
       const result = sortRemoteModelCatalogProviders(providers);
 
       expect(result.map(item => item.id)).toEqual(['alpha', 'beta']);
-      expect(result[0]).toBe(alpha);
-      expect(result[1]).toBe(beta);
-      expect(result[0]!.models).toBe(alphaModels);
-      expect(result[1]!.models).toBe(betaModels);
+      expect(result[0]).not.toBe(alpha);
+      expect(result[1]).not.toBe(beta);
+      expect(result[0]!.models).not.toBe(alphaModels);
+      expect(result[1]!.models).not.toBe(betaModels);
+      expect(result[0]!.models).toEqual(alphaModels);
+      expect(result[1]!.models).toEqual(betaModels);
       expect(providers).toEqual([beta, alpha]);
       expect(sortSpy).toHaveBeenCalledTimes(1);
     } finally {

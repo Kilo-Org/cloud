@@ -124,6 +124,15 @@ function isModelListSorted(providerId: string, models: readonly SortableRemoteMo
   return true;
 }
 
+function orderedModelList<TModel extends SortableRemoteModel>(
+  providerId: string,
+  models: readonly TModel[]
+): TModel[] {
+  const copy = [...models];
+  if (isModelListSorted(providerId, models)) return copy;
+  return copy.sort((left, right) => compareModel(providerId, left, right));
+}
+
 export function sortRemoteModelCatalogProviders<
   TProvider extends { id: string; name?: string; models: readonly SortableRemoteModel[] },
 >(
@@ -131,28 +140,21 @@ export function sortRemoteModelCatalogProviders<
 ): Array<Omit<TProvider, 'models'> & { models: Array<TProvider['models'][number]> }> {
   type Result = Omit<TProvider, 'models'> & { models: Array<TProvider['models'][number]> };
 
-  const providersSorted = isProviderListSorted(providers);
-  if (
-    providersSorted &&
-    providers.every(provider => isModelListSorted(provider.id, provider.models))
-  ) {
-    return providers as unknown as Array<Result>;
+  if (isProviderListSorted(providers)) {
+    return providers.map(
+      provider =>
+        ({
+          ...provider,
+          models: orderedModelList(provider.id, provider.models),
+        }) as unknown as Result
+    );
   }
 
   const entries = providers.map(provider => ({
     provider,
-    models: isModelListSorted(provider.id, provider.models)
-      ? provider.models
-      : [...provider.models].sort((left, right) => compareModel(provider.id, left, right)),
+    models: orderedModelList(provider.id, provider.models),
   }));
+  entries.sort((left, right) => compareProvider(left.provider, right.provider));
 
-  if (!providersSorted) {
-    entries.sort((left, right) => compareProvider(left.provider, right.provider));
-  }
-
-  return entries.map(({ provider, models }) =>
-    models === provider.models
-      ? (provider as unknown as Result)
-      : ({ ...provider, models } as unknown as Result)
-  );
+  return entries.map(({ provider, models }) => ({ ...provider, models }) as unknown as Result);
 }

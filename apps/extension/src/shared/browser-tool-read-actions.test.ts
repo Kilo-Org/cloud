@@ -190,6 +190,13 @@ const createSession = ({
   return { commands, freshRequests, freshSizes, session };
 };
 
+const flushMicrotasks = async (): Promise<void> => {
+  for (let turn = 0; turn < 20; turn += 1) {
+    // eslint-disable-next-line no-await-in-loop -- each await drains one microtask turn of the handler chain
+    await Promise.resolve();
+  }
+};
+
 const consoleMessage = (
   level: string,
   text: string,
@@ -806,6 +813,80 @@ describe('browser_take_screenshot', () => {
       },
     };
   };
+
+  it('starts mask-box probes while the screenshot capture is still pending', async () => {
+    const base = createSession({
+      frameTree: FRAME_TREE_WITH_PAY,
+      layoutMetrics: {
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 400, clientWidth: 800 },
+      },
+    });
+    const captureGate = Promise.withResolvers<void>();
+    const session: BrowserToolPageSession = {
+      ...base.session,
+      send: async (method, params) => {
+        if (method === 'Page.captureScreenshot') {
+          await captureGate.promise;
+        }
+
+        return base.session.send(method, params);
+      },
+    };
+    const pending = runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: async () => ({ dataUrl: 'data:image/png;base64,TUFTS0VE', ok: true }),
+    });
+
+    await flushMicrotasks();
+    const probesStarted = base.commands.some(command => command.method === 'Page.getFrameTree');
+    captureGate.resolve();
+    const result = await pending;
+
+    expect(probesStarted).toBe(true);
+    expect(result.ok).toBe(true);
+  });
+
+  it('measures an element box and layout metrics concurrently', async () => {
+    const base = createSession({
+      layoutMetrics: {
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 400, clientWidth: 800 },
+      },
+    });
+    const boxGate = Promise.withResolvers<void>();
+    const metricsGate = Promise.withResolvers<void>();
+    let boxStarted = false;
+    let metricsStarted = false;
+    const session: BrowserToolPageSession = {
+      ...base.session,
+      send: async (method, params) => {
+        if (method === 'DOM.getBoxModel') {
+          boxStarted = true;
+          await boxGate.promise;
+        }
+
+        if (method === 'Page.getLayoutMetrics') {
+          metricsStarted = true;
+          await metricsGate.promise;
+        }
+
+        return base.session.send(method, params);
+      },
+    };
+    const pending = runReadBrowserTool('browser_take_screenshot', { target: 'e12' }, session);
+
+    await flushMicrotasks();
+    const bothStarted = boxStarted && metricsStarted;
+    boxGate.resolve();
+    metricsGate.resolve();
+    const result = await pending;
+
+    expect(bothStarted).toBe(true);
+    expect(result.ok).toBe(true);
+  });
 
   it('takes the frame the tab can force instead of waiting for the next presented one', async () => {
     const { commands, freshRequests, session } = createSession({ freshFrame: 'RlJFU0g=' });

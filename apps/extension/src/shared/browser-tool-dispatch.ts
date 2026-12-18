@@ -263,18 +263,24 @@ export const runKiloBrowserTool = async ({
     if (session.backend === 'scripting' && !TAB_ONLY_TOOL_NAMES.has(upstreamName)) {
       const scope = options?.agentScope;
       const readFrames = options?.readFrames ?? createAgentFrameReader(session);
-      const result = await session.callTool(
-        toolName,
-        parsedArgs.data,
-        scope === undefined ? undefined : { ...scope, readFrames }
-      );
 
-      // The capture shows every frame and field on the page; an agent sees only what it may read.
       if (upstreamName !== 'browser_take_screenshot' || scope === undefined) {
-        return result;
+        return await session.callTool(
+          toolName,
+          parsedArgs.data,
+          scope === undefined ? undefined : { ...scope, readFrames }
+        );
       }
 
-      const inventory = await readFrames();
+      // Agent captures hide every frame and field the scope withholds; frame discovery overlaps the capture.
+      const [result, inventory] = await Promise.all([
+        session.callTool(toolName, parsedArgs.data, { ...scope, readFrames }),
+        readFrames(),
+      ]);
+
+      if (!result.ok) {
+        return result;
+      }
 
       return await maskIsolatedAgentScreenshot({
         capture: result,

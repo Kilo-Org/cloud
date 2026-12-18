@@ -719,35 +719,25 @@ const NO_SCROLL = { x: 0, y: 0 } as const;
 const MASKED_SCREENSHOT_MEDIA_TYPE = 'image/png';
 const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
 
-const maskAgentScreenshot = async (
-  deps: BrowserReadActionDeps,
-  input: {
-    readonly clip?: ScreenshotClip | undefined;
-    /** The clip's render scale: 1 for a CSS-pixel capture, the device pixel ratio for a device one. */
-    readonly clipScale?: number | undefined;
-    /** Whether the caller asked for a CSS-pixel viewport capture, whose mask needs a proven scale. */
-    readonly cssCapture?: boolean | undefined;
-    readonly dataUrl: string;
-    readonly fullPage: boolean;
-    /** Geometry the caller already read for the capture (a device-scale clip), so the mask does not ask again. */
-    readonly geometry?: AgentScreenshotGeometry | undefined;
-    /** The image's pixels per CSS pixel: 1 for a css-scale capture, the tab's ratio for a device-pixel one. */
-    readonly imageScale?: number | undefined;
-    readonly mediaType: string;
-  }
-): Promise<
-  { readonly dataUrl: string; readonly mediaType: string } | { readonly error: string }
-> => {
+interface AgentMaskBoxes {
+  readonly boxes: readonly ScreenshotBox[];
+}
+
+/**
+ * Probes the withheld frames and sensitive fields for an agent capture while
+ * the screenshot itself is still being captured. The boxes are viewport-relative
+ * (`DOM.getBoxModel` quads); the capture translates them into its coordinate
+ * space once its geometry is known.
+ */
+const readAgentMaskBoxes = async (
+  deps: BrowserReadActionDeps
+): Promise<AgentMaskBoxes | { readonly error: string }> => {
   if (deps.agentScope === undefined) {
-    return { dataUrl: input.dataUrl, mediaType: input.mediaType };
+    return { boxes: [] };
   }
 
   const readFrames = frameReaderFor(deps);
-  const { geometry: measured } = input;
-  const [inventory, geometry] = await Promise.all([
-    readFrames(),
-    measured ?? readAgentScreenshotGeometry(deps.session),
-  ]);
+  const inventory = await readFrames();
 
   if (!inventory.complete) {
     // An unread frame list cannot be masked: blacking out nothing would ship the very pixels scoping exists to hide.
@@ -767,15 +757,10 @@ const maskAgentScreenshot = async (
           deps.session,
           frames.filter(frame => frame.parentId !== undefined).map(frame => frame.id)
         );
-  // `DOM.getBoxModel` quads are viewport-relative; adding the page's scroll puts every box in document space, the space an element clip and a full-page capture both use.
   const [maskedRegions, fields] = await Promise.all([
-    readWithheldFrameBoxes(deps.session, frames, withheld, {
-      offset: geometry.scroll,
-      ...(owners === undefined ? {} : { owners }),
-    }),
+    readWithheldFrameBoxes(deps.session, frames, withheld, owners === undefined ? {} : { owners }),
     readSensitiveFieldBoxes(deps.session, frames, deps.agentScope.readableOrigins, {
       childSessions: inventory.childSessions,
-      offset: geometry.scroll,
       ...(owners === undefined ? {} : { owners }),
     }),
   ]);
@@ -788,14 +773,48 @@ const maskAgentScreenshot = async (
     return { error: fields.error };
   }
 
-  const pageBoxes = [...maskedRegions.boxes, ...fields.boxes];
-  // An element clip and a full-page image are document-space; a viewport image starts at the scroll position.
-  let boxes: readonly ScreenshotBox[] = pageBoxes;
+  return { boxes: [...maskedRegions.boxes, ...fields.boxes] };
+};
+
+const maskAgentScreenshot = async (
+  deps: BrowserReadActionDeps,
+  input: {
+    readonly clip?: ScreenshotClip | undefined;
+    /** The clip's render scale: 1 for a CSS-pixel capture, the device pixel ratio for a device one. */
+    readonly clipScale?: number | undefined;
+    /** Whether the caller asked for a CSS-pixel viewport capture, whose mask needs a proven scale. */
+    readonly cssCapture?: boolean | undefined;
+    readonly dataUrl: string;
+    readonly fullPage: boolean;
+    /** Geometry the caller already read for the capture (a device-scale clip), so the mask does not ask again. */
+    readonly geometry?: AgentScreenshotGeometry | undefined;
+    /** The image's pixels per CSS pixel: 1 for a css-scale capture, the tab's ratio for a device-pixel one. */
+    readonly imageScale?: number | undefined;
+    readonly mediaType: string;
+    readonly probes: AgentMaskBoxes | { readonly error: string };
+  }
+): Promise<
+  { readonly dataUrl: string; readonly mediaType: string } | { readonly error: string }
+> => {
+  if (deps.agentScope === undefined) {
+    return { dataUrl: input.dataUrl, mediaType: input.mediaType };
+  }
+
+  if ('error' in input.probes) {
+    return { error: input.probes.error };
+  }
+
+  const geometry = input.geometry ?? (await readAgentScreenshotGeometry(deps.session));
+  // The probes are viewport-relative; a full-page image and an element clip are document-space.
+  let boxes: readonly ScreenshotBox[] = input.probes.boxes;
 
   if (input.clip !== undefined) {
-    boxes = translateBoxesIntoClip(pageBoxes, input.clip);
-  } else if (!input.fullPage) {
-    boxes = translateBoxes(pageBoxes, -geometry.scroll.x, -geometry.scroll.y);
+    boxes = translateBoxesIntoClip(
+      translateBoxes(input.probes.boxes, geometry.scroll.x, geometry.scroll.y),
+      input.clip
+    );
+  } else if (input.fullPage) {
+    boxes = translateBoxes(input.probes.boxes, geometry.scroll.x, geometry.scroll.y);
   }
 
   if (boxes.length === 0) {
@@ -934,7 +953,24 @@ const readElementClip = async (
     resolved.kind === 'ref'
       ? { backendNodeId: resolved.backendNodeId }
       : { nodeId: resolved.nodeId };
-  const parsed = boxModelSchema.safeParse(await session.send('DOM.getBoxModel', command));
+  // The box model and layout metrics are independent CDP reads; settling both keeps the box model's
+  // Rejection and missing-layout-box error ahead of the geometry error, without unhandled rejections.
+  const [boxModel, geometryResult] = await Promise.all([
+    session.send('DOM.getBoxModel', command).then(
+      result => ({ ok: true as const, result }),
+      (error: unknown) => ({ error, ok: false as const })
+    ),
+    readAgentScreenshotGeometry(session).then(
+      geometry => ({ geometry, ok: true as const }),
+      (error: unknown) => ({ error, ok: false as const })
+    ),
+  ]);
+
+  if (!boxModel.ok) {
+    throw boxModel.error;
+  }
+
+  const parsed = boxModelSchema.safeParse(boxModel.result);
   const model = parsed.success ? parsed.data.model : undefined;
   const content = model?.content;
 
@@ -943,13 +979,15 @@ const readElementClip = async (
   }
 
   // A layout-metrics failure must not take element screenshots away from the panel and workflow callers; an agent caller fails closed instead of guessing.
-  const geometry = await readAgentScreenshotGeometry(session).catch((error: unknown) => {
-    if (options.failClosedOnGeometryError) {
-      throw error instanceof Error ? error : new Error(String(error));
-    }
+  if (!geometryResult.ok && options.failClosedOnGeometryError) {
+    throw geometryResult.error instanceof Error
+      ? geometryResult.error
+      : new Error(String(geometryResult.error));
+  }
 
-    return { scale: 1, scroll: NO_SCROLL, viewport: undefined };
-  });
+  const geometry = geometryResult.ok
+    ? geometryResult.geometry
+    : { scale: 1, scroll: NO_SCROLL, viewport: undefined };
 
   return {
     clip: elementClipSchema.parse({
@@ -1073,35 +1111,59 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     );
   }
 
-  const measured =
-    target === undefined || target === ''
-      ? undefined
-      : await readElementClip(deps.session, target, {
-          failClosedOnGeometryError: deps.agentScope !== undefined,
-        });
-  const clip = measured?.clip;
-  // An element capture measured its own geometry, with the CSS-scale fallback a panel caller relies on; only a viewport capture an agent will mask needs a fresh read.
-  const geometry =
-    measured?.geometry ??
-    (deps.agentScope === undefined ? undefined : await readAgentScreenshotGeometry(deps.session));
-  // A device-pixel element capture renders the clip at the tab's device pixel ratio; the mask boxes move with it.
-  const clipScale = clip !== undefined && scale === 'device' ? (geometry?.scale ?? 1) : 1;
-  // The contract's default is a CSS-pixel image: `css` renders the viewport at 1 pixel per CSS pixel even on a 2x
-  // Tab, and only `device` returns the tab's own pixels.
-  const requestedScale = scale ?? 'css';
+  // The mask-box probes do not depend on the captured pixels; start them alongside capture instead of after it.
+  const probesPromise =
+    deps.agentScope === undefined
+      ? Promise.resolve()
+      : (async () => {
+          try {
+            return { ok: true as const, probes: await readAgentMaskBoxes(deps) };
+          } catch (error: unknown) {
+            return { error, ok: false as const };
+          }
+        })();
 
-  const data = await readScreenshotData(deps, {
-    clip,
-    clipScale,
-    fullPage: fullPage === true,
-    geometry,
-    scale: requestedScale,
-    type,
-  });
+  const capturePromise = (async () => {
+    const measured =
+      target === undefined || target === ''
+        ? undefined
+        : await readElementClip(deps.session, target, {
+            failClosedOnGeometryError: deps.agentScope !== undefined,
+          });
+    const clip = measured?.clip;
+    // An element capture measured its own geometry, with the CSS-scale fallback a panel caller relies on; only a viewport capture an agent will mask needs a fresh read.
+    const geometry =
+      measured?.geometry ??
+      (deps.agentScope === undefined ? undefined : await readAgentScreenshotGeometry(deps.session));
+    // A device-pixel element capture renders the clip at the tab's device pixel ratio; the mask boxes move with it.
+    const clipScale = clip !== undefined && scale === 'device' ? (geometry?.scale ?? 1) : 1;
+    // The contract's default is a CSS-pixel image: `css` renders the viewport at 1 pixel per CSS pixel even on a 2x
+    // Tab, and only `device` returns the tab's own pixels.
+    const requestedScale = scale ?? 'css';
+    const data = await readScreenshotData(deps, {
+      clip,
+      clipScale,
+      fullPage: fullPage === true,
+      geometry,
+      scale: requestedScale,
+      type,
+    });
+
+    return { clip, clipScale, data, geometry, requestedScale };
+  })();
+
+  const [capture, probeSettled] = await Promise.all([capturePromise, probesPromise]);
+  const { clip, clipScale, data, geometry, requestedScale } = capture;
 
   if (data === undefined) {
     return fail('The browser did not return screenshot data.');
   }
+
+  if (probeSettled !== undefined && !probeSettled.ok) {
+    throw probeSettled.error;
+  }
+
+  const probes = probeSettled === undefined ? { boxes: [] } : probeSettled.probes;
 
   const mediaType = screenshotMediaType(type);
   const masked = await maskAgentScreenshot(deps, {
@@ -1125,6 +1187,7 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
       ? { imageScale: 1 }
       : {}),
     mediaType,
+    probes,
   });
 
   if ('error' in masked) {

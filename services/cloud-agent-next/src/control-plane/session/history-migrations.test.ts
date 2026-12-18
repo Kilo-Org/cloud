@@ -49,6 +49,7 @@ const snapshots = [
   '0009',
   '0010',
   '0011',
+  '0012',
 ].map(version =>
   snapshotSchema.parse(
     JSON.parse(
@@ -69,7 +70,7 @@ describe('restored history migration bundle', () => {
     const baseline = snapshots[0];
     for (let index = 1; index < snapshots.length; index += 1)
       expect(snapshots[index].prevId).toBe(snapshots[index - 1].id);
-    expect(snapshots.at(-2)?.prevId).toBe('ccca5a73-b369-4993-8b81-c47d308fa91b');
+    expect(snapshots.at(-3)?.prevId).toBe('ccca5a73-b369-4993-8b81-c47d308fa91b');
     // Only the history migrations (0003–0005) must preserve the original message schema.
     for (const snapshot of snapshots.slice(2, 5)) {
       expect(snapshot.tables.control_plane_messages).toEqual(
@@ -131,6 +132,7 @@ describe('restored history migration bundle', () => {
       '0009_cloud_wakeups',
       '0010_events_kilocode_removals_index',
       '0011_events_kilo2_messages_index',
+      '0012_events_prunable_mutation_cursor_index',
     ]);
     expect(Object.keys(migrations.migrations)).toEqual([
       'm0000',
@@ -145,6 +147,7 @@ describe('restored history migration bundle', () => {
       'm0009',
       'm0010',
       'm0011',
+      'm0012',
     ]);
     expect(migrations.migrations.m0003).toContain('UPDATE `events` SET `mutation_cursor` = `id`');
     expect(migrations.migrations.m0003).toContain('coalesce(max(`mutation_cursor`), 0)');
@@ -260,6 +263,76 @@ describe('restored history migration bundle', () => {
 --> statement-breakpoint
 CREATE INDEX \`${malformedName}\` ON \`events\` (\`session_id\`) WHERE ${malformedWhere};`
     );
+  });
+
+  it('indexes prunable retention rows through one partial covering index', () => {
+    const name = 'idx_events_prunable_mutation_cursor';
+    const expectedColumns = ['mutation_cursor', 'entity_id'];
+    const expectedWhere = `"events"."entity_id" IS NULL OR ("events"."entity_id" >= 'worktree-changes/' AND "events"."entity_id" < 'worktree-changes0') OR ("events"."entity_id" >= 'workspace-artifacts/' AND "events"."entity_id" < 'workspace-artifacts0')`;
+
+    const table = getTableConfig(events);
+    const index = table.indexes.find(candidate => candidate.config.name === name);
+    expect(index).toBeDefined();
+    if (index === undefined) throw new Error(`Missing ${name} index`);
+    expect(index.config.unique).toBe(false);
+    expect(index.config.columns.map(column => unqualifyEvents(renderIndexColumn(column)))).toEqual(
+      expectedColumns
+    );
+    const where = index.config.where;
+    expect(where).toBeDefined();
+    if (where === undefined) throw new Error(`Missing ${name} predicate`);
+    expect(unqualifyEvents(sqliteDialect.sqlToQuery(where).sql)).toBe(
+      unqualifyEvents(expectedWhere)
+    );
+
+    const final = snapshots.at(-1);
+    expect(final?.tables.events.indexes[name]).toEqual({
+      name,
+      columns: expectedColumns,
+      isUnique: false,
+      where: expectedWhere,
+    });
+    expect(migrations.migrations.m0012.trim()).toBe(
+      `CREATE INDEX \`${name}\` ON \`events\` (\`mutation_cursor\`,\`entity_id\`) WHERE ${expectedWhere};`
+    );
+
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      const apply = (statement: string) => {
+        for (const part of statement.split('--> statement-breakpoint')) {
+          if (part.trim()) sqlite.exec(part);
+        }
+      };
+      for (const migration of [
+        'm0000',
+        'm0001',
+        'm0002',
+        'm0003',
+        'm0004',
+        'm0005',
+        'm0006',
+        'm0007',
+        'm0008',
+        'm0009',
+        'm0010',
+        'm0011',
+        'm0012',
+      ] as const) {
+        apply(migrations.migrations[migration]);
+      }
+      expect(
+        sqlite.prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?`).get(name)
+      ).toBeDefined();
+      const plan = sqlite
+        .prepare(
+          `EXPLAIN QUERY PLAN SELECT count(*) FROM events INDEXED BY ${name} WHERE ${expectedWhere}`
+        )
+        .all()
+        .map(row => String((row as { detail: unknown }).detail));
+      expect(plan.some(detail => detail.includes(`COVERING INDEX ${name}`))).toBe(true);
+    } finally {
+      sqlite.close();
+    }
   });
 
   it('builds the v2 messages index without parsing malformed kilocode payloads', () => {

@@ -85,6 +85,13 @@
       "when": 1797500000000,
       "tag": "0011_events_kilo2_messages_index",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1798000000000,
+      "tag": "0012_events_prunable_mutation_cursor_index",
+      "breakpoints": true
     }
   ]
 }

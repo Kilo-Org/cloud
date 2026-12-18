@@ -325,16 +325,16 @@ describe('cloud agent profile activity and repo binding indexes', () => {
     const previousSnapshot = readSnapshot(previous.idx);
     const currentSnapshot = readSnapshot(entry.idx);
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
-    expect(
-      currentSnapshot.tables['public.cli_sessions_v2']?.indexes[LEGACY_PROFILE_INDEX]
-    ).toEqual({
-      name: LEGACY_PROFILE_INDEX,
-      columns: [{ expression: 'profile_id', isExpression: false, asc: true, nulls: 'last' }],
-      isUnique: false,
-      concurrently: true,
-      method: 'btree',
-      with: {},
-    });
+    expect(currentSnapshot.tables['public.cli_sessions_v2']?.indexes[LEGACY_PROFILE_INDEX]).toEqual(
+      {
+        name: LEGACY_PROFILE_INDEX,
+        columns: [{ expression: 'profile_id', isExpression: false, asc: true, nulls: 'last' }],
+        isUnique: false,
+        concurrently: true,
+        method: 'btree',
+        with: {},
+      }
+    );
     expect(
       currentSnapshot.tables['public.cli_sessions_v2']?.indexes[PROFILE_ACTIVITY_INDEX]
     ).toEqual({

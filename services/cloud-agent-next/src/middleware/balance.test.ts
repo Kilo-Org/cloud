@@ -9,8 +9,13 @@ import type * as LoggerModule from '../logger.js';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import { serviceToken, stubKeySet, testSigner } from '../internal-service-auth.test-fixture.js';
 
-const { requireCurrentSessionAccessMock } = vi.hoisted(() => ({
+const { requireCurrentSessionAccessMock, validateUtsWriteAdmissionMock } = vi.hoisted(() => ({
   requireCurrentSessionAccessMock: vi.fn(),
+  validateUtsWriteAdmissionMock: vi.fn(),
+}));
+
+vi.mock('../uts-write-admission.js', () => ({
+  validateUtsWriteAdmission: validateUtsWriteAdmissionMock,
 }));
 
 vi.mock('../balance-validation.js', async importOriginal => ({
@@ -71,6 +76,7 @@ describe('balanceMiddleware', () => {
       kiloSessionId: 'ses_12345678901234567890123456',
       organizationId: 'org-current',
     });
+    validateUtsWriteAdmissionMock.mockResolvedValue({ success: true });
   });
 
   function createApp(authority?: CloudAgentAuthority) {
@@ -851,9 +857,109 @@ describe('balanceMiddleware', () => {
     );
 
     expect(response.status).toBe(200);
+    expect(getToken).toHaveBeenCalledOnce();
+    expect(validateBalanceOnly).toHaveBeenCalledOnce();
+    expect(order.indexOf('token')).toBeGreaterThan(-1);
+    expect(order.indexOf('balance')).toBeGreaterThan(-1);
     expect(order.indexOf('token')).toBeLessThan(order.indexOf('access-end'));
     expect(order.indexOf('balance')).toBeLessThan(order.indexOf('access-end'));
     expect(calls).toEqual(['sendMessageV2']);
+  });
+
+  it('bounds concurrent call validation to fixed-size chunks in a large batch', async () => {
+    let active = 0;
+    let maxActive = 0;
+    requireCurrentSessionAccessMock.mockImplementation(async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      active -= 1;
+      return {
+        kiloSessionId: 'ses_12345678901234567890123456',
+        organizationId: 'org-current',
+      };
+    });
+    const { app, calls } = createTrpcApp();
+
+    const response = await postTrpcApp(app, '/trpc/send,send,send,send,send,send?batch=1', {
+      0: { cloudAgentSessionId: 'agent-0' },
+      1: { cloudAgentSessionId: 'agent-1' },
+      2: { cloudAgentSessionId: 'agent-2' },
+      3: { cloudAgentSessionId: 'agent-3' },
+      4: { cloudAgentSessionId: 'agent-4' },
+      5: { cloudAgentSessionId: 'agent-5' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(maxActive).toBe(4);
+    expect(calls).toEqual(['send', 'send', 'send', 'send', 'send', 'send']);
+  });
+
+  it('does not start later batch chunks after a chunk fails', async () => {
+    const started: string[] = [];
+    requireCurrentSessionAccessMock.mockImplementation(async ({ cloudAgentSessionId }) => {
+      started.push(cloudAgentSessionId);
+      if (cloudAgentSessionId === 'agent-0') {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+      }
+      return {
+        kiloSessionId: 'ses_12345678901234567890123456',
+        organizationId: 'org-current',
+      };
+    });
+    const { app, calls } = createTrpcApp();
+
+    const response = await postTrpcApp(app, '/trpc/send,send,send,send,send,send?batch=1', {
+      0: { cloudAgentSessionId: 'agent-0' },
+      1: { cloudAgentSessionId: 'agent-1' },
+      2: { cloudAgentSessionId: 'agent-2' },
+      3: { cloudAgentSessionId: 'agent-3' },
+      4: { cloudAgentSessionId: 'agent-4' },
+      5: { cloudAgentSessionId: 'agent-5' },
+    });
+
+    expect(response.status).toBe(403);
+    expect(started).toEqual(['agent-0', 'agent-1', 'agent-2', 'agent-3']);
+    expect(calls).toEqual([]);
+  });
+
+  it('maps unbound write admission rejections to a retryable 503', async () => {
+    validateUtsWriteAdmissionMock.mockRejectedValueOnce(new Error('malformed backend URL'));
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', async (c, next) => {
+      c.set('userId', 'user-123');
+      c.set('authToken', 'token-123');
+      c.set('utsWriteBearer', 'uts-bearer');
+      c.set('utsSessionReaderUserId', 'user-123');
+      await next();
+    });
+    app.use('/trpc/*', balanceMiddleware);
+    app.post('/trpc/:procedure', c => c.json({ ok: true }));
+
+    const response = await app.fetch(
+      new Request('https://worker.test/trpc/initiateFromKilocodeSessionV2', {
+        method: 'POST',
+        body: JSON.stringify({ cloudAgentSessionId: 'agent-existing' }),
+        headers: { 'Content-Type': 'application/json' },
+      }),
+      env
+    );
+
+    expect(response.status).toBe(503);
+    expect(validateUtsWriteAdmissionMock).toHaveBeenCalledWith({
+      env,
+      bearer: 'uts-bearer',
+      cloudAgentSessionId: 'agent-existing',
+      requiresBalance: true,
+      modelId: undefined,
+      organizationId: 'org-current',
+    });
+    await expect(response.json()).resolves.toMatchObject({
+      error: {
+        message: 'Cloud Agent write admission is unavailable',
+        data: { clientError: { retryable: true } },
+      },
+    });
   });
 
   it('starts sibling session-scoped calls concurrently in a batch', async () => {

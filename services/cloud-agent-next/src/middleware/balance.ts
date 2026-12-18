@@ -49,6 +49,8 @@ const SESSION_SCOPED_MUTATIONS = new Set([
  */
 const HANDLER_VALIDATED_BALANCE_MUTATIONS = new Set(['continueHostedWorkspace']);
 
+const MAX_CONCURRENT_CALL_VALIDATIONS = 4;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -137,12 +139,10 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         requiresBalance,
         modelId,
       };
-
-      let access: AccessibleCloudAgentSession;
-      if (expectedOrganizationId !== undefined) {
-        const admissionResultPromise = validateUtsWriteAdmission({
+      const runWriteAdmission = (organizationId: string | null) =>
+        validateUtsWriteAdmission({
           ...admissionParams,
-          organizationId: expectedOrganizationId,
+          organizationId,
         }).then(
           admission => admission,
           () => ({
@@ -151,6 +151,10 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
             message: 'Cloud Agent write admission is unavailable',
           })
         );
+
+      let access: AccessibleCloudAgentSession;
+      if (expectedOrganizationId !== undefined) {
+        const admissionResultPromise = runWriteAdmission(expectedOrganizationId);
         const [accessResult, admission] = await Promise.all([
           accessResultPromise,
           admissionResultPromise,
@@ -170,10 +174,7 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
           return buildTrpcErrorResponse(response.status, await response.text(), call.procedure);
         }
         access = accessResult.access;
-        const admission = await validateUtsWriteAdmission({
-          ...admissionParams,
-          organizationId: access.organizationId,
-        });
+        const admission = await runWriteAdmission(access.organizationId);
         if (!admission.success) {
           return buildTrpcErrorResponse(admission.status, admission.message, call.procedure);
         }
@@ -455,70 +456,77 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       preparedCalls.push({ call, authority, scope, sessionScoped });
     }
 
-    const outcomes = await Promise.all(
-      preparedCalls.map(async prepared => ({
-        call: prepared.call,
-        outcome: await evaluateCall(prepared),
-      }))
-    );
-
     let validatedSessionAccess: ValidatedSessionAccess | undefined;
     let sessionAccessCount = 0;
 
-    for (const { call, outcome } of outcomes) {
-      if (outcome.ok) {
-        if (outcome.sessionAccess) {
-          sessionAccessCount += 1;
-          validatedSessionAccess = {
-            kiloUserId: userId,
-            cloudAgentSessionId: outcome.sessionAccess.cloudAgentSessionId,
-            ...outcome.sessionAccess.access,
-          };
-        }
-        continue;
-      }
+    for (
+      let chunkStart = 0;
+      chunkStart < preparedCalls.length;
+      chunkStart += MAX_CONCURRENT_CALL_VALIDATIONS
+    ) {
+      const chunk = preparedCalls.slice(chunkStart, chunkStart + MAX_CONCURRENT_CALL_VALIDATIONS);
+      const outcomes = await Promise.all(
+        chunk.map(async prepared => ({
+          call: prepared.call,
+          outcome: await evaluateCall(prepared),
+        }))
+      );
 
-      const failure = outcome.failure;
-      switch (failure.kind) {
-        case 'sessionAccess': {
-          if (hostedTenant !== undefined) {
-            const refused =
-              failure.error instanceof TRPCError && failure.error.code === 'FORBIDDEN';
-            logger
-              .withFields({
-                event: refused
-                  ? 'cloud_agent_next_hosted_cli_send_refused'
-                  : 'cloud_agent_next_hosted_cli_send_failed',
-                reason: refused ? 'session_access_denied' : 'session_access_unavailable',
-              })
-              .warn('Hosted CLI send was not admitted');
+      for (const { call, outcome } of outcomes) {
+        if (outcome.ok) {
+          if (outcome.sessionAccess) {
+            sessionAccessCount += 1;
+            validatedSessionAccess = {
+              kiloUserId: userId,
+              cloudAgentSessionId: outcome.sessionAccess.cloudAgentSessionId,
+              ...outcome.sessionAccess.access,
+            };
           }
-          const response = projectSessionAccessHttpError(failure.error);
-          return buildTrpcErrorResponse(response.status, await response.text(), call.procedure);
+          continue;
         }
-        case 'parentToken': {
-          const denied =
-            failure.error instanceof Error &&
-            failure.error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
-          return buildTrpcErrorResponse(
-            denied ? 403 : 503,
-            denied
-              ? 'Cloud Agent parent authorization unavailable'
-              : 'Cloud Agent parent authorization is temporarily unavailable',
-            call.procedure
-          );
+
+        const failure = outcome.failure;
+        switch (failure.kind) {
+          case 'sessionAccess': {
+            if (hostedTenant !== undefined) {
+              const refused =
+                failure.error instanceof TRPCError && failure.error.code === 'FORBIDDEN';
+              logger
+                .withFields({
+                  event: refused
+                    ? 'cloud_agent_next_hosted_cli_send_refused'
+                    : 'cloud_agent_next_hosted_cli_send_failed',
+                  reason: refused ? 'session_access_denied' : 'session_access_unavailable',
+                })
+                .warn('Hosted CLI send was not admitted');
+            }
+            const response = projectSessionAccessHttpError(failure.error);
+            return buildTrpcErrorResponse(response.status, await response.text(), call.procedure);
+          }
+          case 'parentToken': {
+            const denied =
+              failure.error instanceof Error &&
+              failure.error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
+            return buildTrpcErrorResponse(
+              denied ? 403 : 503,
+              denied
+                ? 'Cloud Agent parent authorization unavailable'
+                : 'Cloud Agent parent authorization is temporarily unavailable',
+              call.procedure
+            );
+          }
+          case 'balance':
+            logger
+              .withFields({ status: failure.result.status, procedure: call.procedure })
+              .warn('Pre-flight balance validation failed');
+            return buildTrpcErrorResponse(
+              failure.result.status,
+              failure.result.message,
+              call.procedure
+            );
+          case 'throw':
+            throw failure.error;
         }
-        case 'balance':
-          logger
-            .withFields({ status: failure.result.status, procedure: call.procedure })
-            .warn('Pre-flight balance validation failed');
-          return buildTrpcErrorResponse(
-            failure.result.status,
-            failure.result.message,
-            call.procedure
-          );
-        case 'throw':
-          throw failure.error;
       }
     }
 

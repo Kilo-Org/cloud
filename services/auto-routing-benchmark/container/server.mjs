@@ -1096,7 +1096,11 @@ const server = createServer(
           },
           { outcome: 'cancelled', category: state }
         );
-        sendResponse(200, { cancelled: state !== 'not_running', state });
+        sendResponse(
+          200,
+          { cancelled: state !== 'not_running', state },
+          { [RUN_DELIVERY_STATE_HEADER]: pendingDeliveries > 0 ? 'retrying' : 'settled' }
+        );
         return;
       }
       if (stopRequested) {

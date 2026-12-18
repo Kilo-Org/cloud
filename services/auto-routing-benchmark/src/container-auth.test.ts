@@ -1325,10 +1325,12 @@ it('cancels the running paid case and keeps the output it already produced', asy
   expect(mocks.spawn).toHaveBeenCalledOnce();
   mocks.children[0].stdout.emit('data', Buffer.from(`${PARTIAL_EVENT}\n`));
 
-  expect(await request('/cancel', { execution: callback.execution }).done).toEqual({
+  const cancellation = request('/cancel', { execution: callback.execution });
+  expect(await cancellation.done).toEqual({
     status: 200,
     body: { cancelled: true, state: 'killed' },
   });
+  expect(cancellation.res.headers['x-kilo-benchmark-delivery-state']).toBe('retrying');
   expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(-12345, 'SIGKILL');
   expect(mocks.children[0].kill).not.toHaveBeenCalled();
 
@@ -1337,6 +1339,7 @@ it('cancels the running paid case and keeps the output it already produced', asy
     status: 409,
     body: { error: 'case cancelled', cancelled: true },
   });
+  expect(running.res.headers['x-kilo-benchmark-delivery-state']).toBe('settled');
   expect(fetch).toHaveBeenCalledOnce();
   const delivered = JSON.parse(fetch.mock.calls[0][1].body as string);
   expect(delivered.execution).toEqual(callback.execution);
@@ -1397,10 +1400,12 @@ it('refuses to start a generation whose cancel arrived first', async () => {
   await loadServer();
   const callback = paidCallback(2_000);
 
-  expect(await request('/cancel', { execution: callback.execution }).done).toEqual({
+  const cancellation = request('/cancel', { execution: callback.execution });
+  expect(await cancellation.done).toEqual({
     status: 200,
     body: { cancelled: false, state: 'not_running' },
   });
+  expect(cancellation.res.headers['x-kilo-benchmark-delivery-state']).toBe('settled');
   expect(await request('/run', { ...runBody, resultCallback: callback }).done).toEqual({
     status: 409,
     body: { error: 'case cancelled', cancelled: true },

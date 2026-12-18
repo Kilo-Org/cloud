@@ -7,6 +7,10 @@ import {
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { getWorkerDb } from '@kilocode/db/client';
+
+const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function validateKiloToken(
   authHeader: string | null,
@@ -72,25 +76,64 @@ export async function validateKiloToken(
     return { success: false, error: 'Invalid or expired token' };
   }
 
-  try {
-    const verified = await verifyKiloTokenForResource(token, secret, {
-      audience: CLOUD_AGENT_NEXT_AUDIENCE,
-      mode: 'allow-legacy',
-    });
-    if (verified.cloudAgentAuthority && !params.allowCloudAgentAuthority) {
-      return { success: false, error: 'Cloud Agent authority only permits internal preparation' };
-    }
-    return {
-      success: true,
-      userId: auth.userId,
-      token,
-      botId: auth.botId,
-      ...(verified.organizationId === undefined ? {} : { organizationId: verified.organizationId }),
-      ...(verified.cloudAgentAuthority
-        ? { cloudAgentAuthority: CloudAgentAuthoritySchema.parse(verified.cloudAgentAuthority) }
-        : {}),
-    };
-  } catch {
+  const verified = await verifyKiloTokenForResource(token, secret, {
+    audience: CLOUD_AGENT_NEXT_AUDIENCE,
+    mode: 'allow-legacy',
+  }).catch(() => null);
+  if (verified === null) {
     return { success: false, error: 'Invalid or expired token' };
   }
+  if (verified.cloudAgentAuthority && !params.allowCloudAgentAuthority) {
+    return { success: false, error: 'Cloud Agent authority only permits internal preparation' };
+  }
+  let cloudAgentAuthority: CloudAgentAuthority | undefined;
+  if (verified.cloudAgentAuthority !== undefined) {
+    const parsed = CloudAgentAuthoritySchema.safeParse(verified.cloudAgentAuthority);
+    if (!parsed.success) {
+      return { success: false, error: 'Invalid or expired token' };
+    }
+    cloudAgentAuthority = parsed.data;
+  }
+  let organizationId: string | undefined;
+  if (verified.organizationId !== undefined) {
+    if (!ORGANIZATION_ID_PATTERN.test(verified.organizationId)) {
+      return { success: false, error: 'Invalid or expired token' };
+    }
+    organizationId = verified.organizationId.toLowerCase();
+    let member: boolean;
+    try {
+      const db = getWorkerDb(connectionString, {
+        connectionTimeoutMillis: 2_000,
+        query_timeout: 2_000,
+      });
+      member = await hasEffectiveOrganizationAccess(db, {
+        kiloUserId: auth.userId,
+        organizationId,
+      });
+    } catch {
+      console.error(
+        JSON.stringify({
+          event: 'organization_membership_check_failed',
+          receiver: 'cloud-agent-next',
+          stage: 'legacy_auth',
+        })
+      );
+      return {
+        success: false,
+        unavailable: true,
+        error: 'Authentication is temporarily unavailable',
+      };
+    }
+    if (!member) {
+      return { success: false, error: 'Invalid or expired token' };
+    }
+  }
+  return {
+    success: true,
+    userId: auth.userId,
+    token,
+    botId: auth.botId,
+    ...(organizationId === undefined ? {} : { organizationId }),
+    ...(cloudAgentAuthority === undefined ? {} : { cloudAgentAuthority }),
+  };
 }

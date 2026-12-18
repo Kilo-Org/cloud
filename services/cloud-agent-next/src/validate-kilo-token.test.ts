@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { signKiloToken } from '@kilocode/worker-utils';
 import jwt from 'jsonwebtoken';
 import { validateKiloToken } from './validate-kilo-token.js';
@@ -14,6 +16,11 @@ const userRowByUserId = vi.hoisted(
 );
 const getWorkerDb = vi.hoisted(() => vi.fn());
 const dbFailure = vi.hoisted(() => ({ error: null as Error | null }));
+const organizationMembership = vi.hoisted(() => ({
+  accessible: false,
+  organizationDeletedAt: null as string | null,
+  error: null as Error | null,
+}));
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb,
@@ -21,22 +28,42 @@ vi.mock('@kilocode/db/client', () => ({
 
 getWorkerDb.mockImplementation(() => ({
   select: () => ({
-    from: () => ({
-      where: () => ({
-        limit: async () => {
-          if (dbFailure.error) throw dbFailure.error;
-          const row = userRowByUserId.get('user-1');
-          if (!row) return [];
-          return [
-            {
-              api_token_pepper: row.pepper,
-              blocked_at: row.blockedAt ?? null,
-              blocked_reason: row.blockedReason ?? null,
-            },
-          ];
-        },
-      }),
-    }),
+    from: () => {
+      const membershipChain = {
+        leftJoin: () => membershipChain,
+        where: (condition: SQL) => ({
+          limit: async () => {
+            if (organizationMembership.error) throw organizationMembership.error;
+            if (!organizationMembership.accessible) return [];
+            if (organizationMembership.organizationDeletedAt !== null) {
+              const query = new PgDialect().sqlToQuery(condition).sql;
+              // Without the deleted_at filter the live membership row survives.
+              return query.includes('"organizations"."deleted_at" is null')
+                ? []
+                : [{ directRole: 'member', inheritedRole: null }];
+            }
+            return [{ directRole: 'member', inheritedRole: null }];
+          },
+        }),
+      };
+      return {
+        ...membershipChain,
+        where: () => ({
+          limit: async () => {
+            if (dbFailure.error) throw dbFailure.error;
+            const row = userRowByUserId.get('user-1');
+            if (!row) return [];
+            return [
+              {
+                api_token_pepper: row.pepper,
+                blocked_at: row.blockedAt ?? null,
+                blocked_reason: row.blockedReason ?? null,
+              },
+            ];
+          },
+        }),
+      };
+    },
   }),
 }));
 
@@ -81,6 +108,9 @@ describe('validateKiloToken', () => {
     userRowByUserId.clear();
     getWorkerDb.mockClear();
     dbFailure.error = null;
+    organizationMembership.accessible = false;
+    organizationMembership.organizationDeletedAt = null;
+    organizationMembership.error = null;
   });
 
   it('returns a configuration error when NEXTAUTH_SECRET is missing', async () => {
@@ -130,6 +160,25 @@ describe('validateKiloToken', () => {
       });
     }
   );
+
+  it('rejects a malformed cloudAgentAuthority claim as an invalid token before a membership lookup', async () => {
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+    const { token } = scopedControlToken({
+      cloudAgentAuthority: {
+        ...scopedControlToken().cloudAgentAuthority,
+        authorizationId: 'not-a-uuid',
+      },
+    });
+
+    await expect(
+      validateKiloToken(`Bearer ${token}`, { ...validParams, allowCloudAgentAuthority: true })
+    ).resolves.toEqual({
+      success: false,
+      error: 'Invalid or expired token',
+    });
+    expect(getWorkerDb).not.toHaveBeenCalled();
+  });
 
   it('returns an error when the Authorization header is missing or malformed', async () => {
     await expect(
@@ -361,6 +410,125 @@ describe('validateKiloToken', () => {
     await expect(validateKiloToken(`Bearer ${token}`, validParams)).rejects.toThrow(
       'database unavailable'
     );
+  });
+
+  it('verifies live organization membership for a legacy organization-bound token', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+    const token = signResourceToken({
+      apiTokenPepper: 'pepper-current',
+      organizationId,
+    });
+
+    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+      success: true,
+      userId: 'user-1',
+      token,
+      organizationId,
+    });
+  });
+
+  it('canonicalizes an uppercase organization id claim to lowercase', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+    const token = signResourceToken({
+      apiTokenPepper: 'pepper-current',
+      organizationId: organizationId.toUpperCase(),
+    });
+
+    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+      success: true,
+      userId: 'user-1',
+      token,
+      organizationId,
+    });
+  });
+
+  it.each([
+    ['a removed member', false, null],
+    ['a soft-deleted organization', true, '2026-01-01T00:00:00.000Z'],
+  ] as const)(
+    'refuses a legacy organization-bound token for %s',
+    async (_description, accessible, organizationDeletedAt) => {
+      const organizationId = '11111111-1111-4111-8111-111111111111';
+      userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+      organizationMembership.accessible = accessible;
+      organizationMembership.organizationDeletedAt = organizationDeletedAt;
+      const token = signResourceToken({
+        apiTokenPepper: 'pepper-current',
+        organizationId,
+      });
+
+      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+        success: false,
+        error: 'Invalid or expired token',
+      });
+    }
+  );
+
+  it.each([
+    'not-a-uuid',
+    '11111111-1111-4111-8111-11111111111Z',
+    '11111111111141118111111111111111',
+  ])(
+    'rejects a legacy organization-bound token with malformed organizationId %s',
+    async organizationId => {
+      userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+      organizationMembership.accessible = true;
+      const token = signResourceToken({
+        apiTokenPepper: 'pepper-current',
+        organizationId,
+      });
+
+      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+        success: false,
+        error: 'Invalid or expired token',
+      });
+      expect(getWorkerDb).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('skips the organization membership lookup for a legacy token without an organizationId', async () => {
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    const token = signResourceToken({ apiTokenPepper: 'pepper-current' });
+
+    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+      success: true,
+      userId: 'user-1',
+      token,
+    });
+    expect(getWorkerDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns a retryable result and omits SQL parameters from logs on organization lookup failure', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.error = new Error(`Failed query: ${organizationId} user-1`);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const token = signResourceToken({
+      apiTokenPepper: 'pepper-current',
+      organizationId,
+    });
+    try {
+      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+        success: false,
+        unavailable: true,
+        error: 'Authentication is temporarily unavailable',
+      });
+      expect(log.mock.calls).toEqual([
+        [
+          JSON.stringify({
+            event: 'organization_membership_check_failed',
+            receiver: 'cloud-agent-next',
+            stage: 'legacy_auth',
+          }),
+        ],
+      ]);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it.each([

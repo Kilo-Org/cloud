@@ -3585,6 +3585,13 @@
       "when": 1797600000001,
       "tag": "0511_blocked_openai_identities",
       "breakpoints": true
+    },
+    {
+      "idx": 512,
+      "version": "7",
+      "when": 1797610000000,
+      "tag": "0512_platform_integrations_gitlab_webhook_secret_index",
+      "breakpoints": true
     }
   ]
 }

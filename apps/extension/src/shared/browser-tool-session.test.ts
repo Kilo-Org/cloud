@@ -15,6 +15,7 @@ import {
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { STALE_REF_ERROR } from './browser-agent-checks';
+import { frameExecutionContext } from './browser-agent-probes';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import type {
   BrowserScriptingApi,
@@ -142,6 +143,10 @@ const createDebuggerApi = ({
 
       if (method === 'Page.getFrameTree' && frameTree !== undefined) {
         return frameTree;
+      }
+
+      if (method === 'Page.createIsolatedWorld') {
+        return { executionContextId: 42 };
       }
 
       if (method === 'Page.getLayoutMetrics') {
@@ -765,6 +770,52 @@ describe('browser tool session', () => {
       TAB_TAKEN_ERROR
     );
     expect(debuggerApi.commands).toHaveLength(sentBeforeTakeOver);
+  });
+
+  it('shares the isolated-world cache across caller views and invalidates it on frame events', async () => {
+    const { debuggerApi, session } = createSession();
+    const first = session.bindCaller('panel:panel-1:conversation-1');
+    const second = session.bindCaller('panel:panel-1:conversation-2');
+    const creates = () =>
+      debuggerApi.commands.filter(entry => entry.method === 'Page.createIsolatedWorld').length;
+
+    await expect(frameExecutionContext(first, 'main')).resolves.toBe(42);
+    await expect(frameExecutionContext(second, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(1);
+
+    await expect(frameExecutionContext(first, 'child')).resolves.toBe(42);
+    expect(creates()).toBe(2);
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'child', parentId: 'main', url: 'https://example.com/child' },
+    });
+    await expect(frameExecutionContext(second, 'child')).resolves.toBe(42);
+    expect(creates()).toBe(3);
+
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', url: 'https://example.com/next' },
+    });
+    await expect(frameExecutionContext(first, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(4);
+
+    debuggerApi.emitEvent(7, 'Runtime.executionContextDestroyed', { executionContextId: 42 });
+    await expect(frameExecutionContext(first, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(5);
+
+    debuggerApi.emitEvent(7, 'DOM.documentUpdated');
+    await expect(frameExecutionContext(first, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(6);
+
+    debuggerApi.emitEvent(7, 'Page.frameDetached', { frameId: 'main' });
+    await expect(frameExecutionContext(first, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(7);
+
+    await expect(frameExecutionContext(first, 'nested', 'child-session')).resolves.toBe(42);
+    debuggerApi.emitEvent(7, 'Target.detachedFromTarget', {
+      sessionId: 'child-session',
+      targetId: 'oopif',
+    });
+    await expect(frameExecutionContext(first, 'nested', 'child-session')).resolves.toBe(42);
+    expect(creates()).toBe(9);
   });
 
   it('keeps refs across turns and drops every registry on navigation', async () => {

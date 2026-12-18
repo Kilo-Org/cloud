@@ -17,6 +17,8 @@ import {
   webMcpCallArgumentsSchema,
 } from './browser-agent-checks';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
+import { createIsolatedWorldCache } from './browser-agent-probes';
+import type { IsolatedWorldCache } from './browser-agent-probes';
 import { MAIN_FRAME_ID, readIsolatedFrames } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedFrameTree } from './browser-agent-isolated-probe';
 import type { AgentFrameInventory } from './browser-agent-frames';
@@ -490,6 +492,12 @@ export interface BrowserToolSession {
    * `send` reaches the page through the debugger protocol instead.
    */
   readonly isolatedProbe?: IsolatedAgentProbe | undefined;
+  /**
+   * The tab's per-frame isolated-world cache, shared across caller views and
+   * invalidated on document/frame events. Standalone sessions may omit it; the
+   * probe helpers then keep a WeakMap-backed cache per session object.
+   */
+  readonly probeWorlds?: IsolatedWorldCache | undefined;
   /**
    * One base64 image of the tab's viewport, of the page as it is now, taken
    * without activating the tab. Chrome renders an inactive tab about one frame
@@ -1581,6 +1589,8 @@ export const createBrowserToolSession = ({
   const frameIdByExecutionContext = new Map<number, string>();
   // One isolated world per top-level document for workflow evals; reusing it keeps CDP worlds from accumulating across evals.
   const isolatedWorld: TabIsolatedWorldCache = { executionContextId: undefined };
+  // Per-frame isolated worlds for agent probes, shared by every caller view of this tab.
+  const probeWorlds = createIsolatedWorldCache();
   // Out-of-process iframes auto-attached under this tab, keyed by frame id (for an OOPIF the frame id is the target id). `Page.getFrameTree` omits them, so this map is the tab's only record of them.
   const childFrames = new Map<string, BrowserToolChildFrame>();
   /** Each frame's security origin, as `Page.frameNavigated` reports it: the browser's own inheritance. */
@@ -1637,6 +1647,7 @@ export const createBrowserToolSession = ({
     childFrames.clear();
     frameOrigins.clear();
     isolatedWorld.executionContextId = undefined;
+    probeWorlds.invalidate();
     clearRefs();
     documentNodeId = undefined;
     dialog = undefined;
@@ -1649,6 +1660,7 @@ export const createBrowserToolSession = ({
     consoleMessagesSinceNavigation = 0;
     webMcpDiscovery = undefined;
     isolatedWorld.executionContextId = undefined;
+    probeWorlds.invalidate();
     clearRefs();
   };
 
@@ -1705,6 +1717,8 @@ export const createBrowserToolSession = ({
       if (isolatedWorld.executionContextId === parsed.data.executionContextId) {
         isolatedWorld.executionContextId = undefined;
       }
+
+      probeWorlds.invalidateContext(parsed.data.executionContextId);
     }
   };
 
@@ -1937,6 +1951,11 @@ export const createBrowserToolSession = ({
     }
 
     if (frame.parentId !== undefined) {
+      // A subframe navigation replaces only that frame's document; the tab's own document and other frames' worlds stay valid.
+      if (frame.id !== undefined) {
+        probeWorlds.invalidate(frame.id);
+      }
+
       return;
     }
 
@@ -1978,6 +1997,8 @@ export const createBrowserToolSession = ({
     if (parsed.data.targetId !== undefined) {
       childFrames.delete(parsed.data.targetId);
       frameOrigins.delete(parsed.data.targetId);
+      // The target's flattened session may hold nested in-process frames too.
+      probeWorlds.invalidate(undefined, parsed.data.sessionId);
       return;
     }
 
@@ -1986,9 +2007,12 @@ export const createBrowserToolSession = ({
       if (frame.sessionId === parsed.data.sessionId) {
         childFrames.delete(frameId);
         frameOrigins.delete(frameId);
+        probeWorlds.invalidate(undefined, parsed.data.sessionId);
         return;
       }
     }
+
+    probeWorlds.invalidate(undefined, parsed.data.sessionId);
   };
 
   const handleEvent: ChromeDebuggerEventListener = (source, method, params) => {
@@ -2020,6 +2044,7 @@ export const createBrowserToolSession = ({
     if (method === 'Runtime.executionContextsCleared') {
       frameIdByExecutionContext.clear();
       isolatedWorld.executionContextId = undefined;
+      probeWorlds.invalidate();
       return;
     }
 
@@ -2093,6 +2118,7 @@ export const createBrowserToolSession = ({
 
       if (detached.success) {
         frameOrigins.delete(detached.data.frameId);
+        probeWorlds.invalidate(detached.data.frameId);
       }
 
       return;
@@ -3973,6 +3999,7 @@ export const createBrowserToolSession = ({
       networkRequests: () => [...networkById.values()],
       networkRequestsSinceLoad,
       pendingDialog: () => dialog,
+      probeWorlds,
       registerRefs: (entries, options) => {
         registerRefs(refs, entries, options);
       },
@@ -4030,6 +4057,7 @@ export const createBrowserToolSession = ({
     networkRequests: () => [...networkById.values()],
     networkRequestsSinceLoad,
     pendingDialog: () => dialog,
+    probeWorlds,
     registerRefs: (entries, options) => {
       registerRefs(defaultRefs, entries, options);
     },

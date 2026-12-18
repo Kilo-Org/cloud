@@ -1785,3 +1785,71 @@ describe('script calls', () => {
     expect(replay.ok).toBe(false);
   });
 });
+
+describe('probe caching', () => {
+  const passwordProbe = { fields: [{ kind: 'password' }], paymentFormSubmit: false };
+
+  it('reuses cached isolated worlds and the known main frame id across target preflights', async () => {
+    const session = createSession({
+      frameIdForBackendNode: frameIdForTestNode,
+      probeByObject: { 'obj-12': passwordProbe },
+    });
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map(),
+      complete: true,
+      frames: [
+        { id: 'main', origin: 'https://app.example.com', url: MAIN_URL },
+        {
+          id: 'f1',
+          origin: 'https://pay.example.com',
+          parentId: 'main',
+          url: FRAME_URL,
+        },
+      ],
+    };
+    const args = { target: 'e12' };
+    const first = await run({
+      args,
+      readFrames: async () => inventory,
+      session,
+      toolName: 'browser_click',
+    });
+    const createsAfterFirst = session.sends.filter(
+      entry => entry.method === 'Page.createIsolatedWorld'
+    ).length;
+
+    expect(failureOf(first)).toStrictEqual({
+      items: [
+        {
+          class: 'sensitive',
+          origin: 'https://pay.example.com',
+          reason: SENSITIVE_REASON.password,
+        },
+      ],
+      kind: 'needs_permission',
+    });
+    expect(createsAfterFirst).toBeGreaterThan(0);
+
+    const second = await run({
+      args,
+      readFrames: async () => inventory,
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(failureOf(second)).toStrictEqual({
+      items: [
+        {
+          class: 'sensitive',
+          origin: 'https://pay.example.com',
+          reason: SENSITIVE_REASON.password,
+        },
+      ],
+      kind: 'needs_permission',
+    });
+    expect(session.sends.filter(entry => entry.method === 'Page.createIsolatedWorld')).toHaveLength(
+      createsAfterFirst
+    );
+    expect(session.sends.filter(entry => entry.method === 'Page.getFrameTree')).toStrictEqual([]);
+  });
+});

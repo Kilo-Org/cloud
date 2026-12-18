@@ -16,6 +16,7 @@ export type BrowserToolPageSession = Pick<
   | 'consoleMessages'
   | 'isolatedProbe'
   | 'networkRequestsSinceLoad'
+  | 'probeWorlds'
   | 'registerRefs'
   | 'resolveTarget'
   | 'send'

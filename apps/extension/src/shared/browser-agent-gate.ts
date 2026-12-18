@@ -40,7 +40,11 @@ import {
   targetArgumentsOf,
 } from './browser-agent-probes';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
-import type { BrowserToolDownload, BrowserToolSession } from './browser-tool-session';
+import type {
+  BrowserToolDownload,
+  BrowserToolResolvedTarget,
+  BrowserToolSession,
+} from './browser-tool-session';
 import type { WebMcpToolDescriptor } from './tab-debugger';
 
 /**
@@ -50,8 +54,13 @@ import type { WebMcpToolDescriptor } from './tab-debugger';
  * single-use token bound to this exact call.
  */
 
-type GateSession = Pick<BrowserToolPageSession, 'isolatedProbe' | 'send' | 'resolveTarget'> &
+type GateSession = Pick<
+  BrowserToolPageSession,
+  'isolatedProbe' | 'probeWorlds' | 'send' | 'resolveTarget'
+> &
   Pick<BrowserToolSession, 'takeDownloads'>;
+
+type TargetResolver = (target: string) => Promise<BrowserToolResolvedTarget | undefined>;
 
 export interface BrowserSensitiveStep {
   readonly element?: string | undefined;
@@ -218,12 +227,14 @@ const frameOwningNode = async (
  * resolved target whose frame is unknown yields the opaque origin so the call
  * is refused instead of falling back to the tab's origin.
  */
+// eslint-disable-next-line max-params -- session, frames, target text, and the deduplicating resolver stay explicit
 const targetFrameOf = async (
   session: GateSession,
   frames: readonly BrowserAgentFrame[],
-  target: string
+  target: string,
+  resolveTarget: TargetResolver
 ): Promise<TargetFrame | undefined> => {
-  const resolved = await session.resolveTarget(target);
+  const resolved = await resolveTarget(target);
 
   if (resolved === undefined) {
     return undefined;
@@ -400,6 +411,7 @@ const sensitiveStepFor = async (input: {
   readonly framePageUnknown?: boolean;
   readonly origin: string;
   readonly pageUrl: string | undefined;
+  readonly resolveTarget: TargetResolver;
   readonly session: GateSession;
   readonly toolName: string;
 }): Promise<BrowserSensitiveStep | undefined> => {
@@ -423,11 +435,12 @@ const sensitiveStepFor = async (input: {
       frame =>
         frame.origin === mainOrigin || isOriginGranted(input.authorized, 'read', frame.origin)
     );
+    // Probe every reachable frame concurrently, then judge the verdicts in frame-tree order.
+    const verdicts = await Promise.all(
+      reachable.map(frame => readFrameSensitiveFields(input.session, frame.id))
+    );
 
-    for (const frame of reachable) {
-      // eslint-disable-next-line no-await-in-loop -- one frame probe per round trip, in frame-tree order
-      const verdict = await readFrameSensitiveFields(input.session, frame.id);
-
+    for (const verdict of verdicts) {
       if (verdict === 'present') {
         return { origin: input.origin, reason: SENSITIVE_REASON.script };
       }
@@ -477,17 +490,32 @@ const sensitiveStepFor = async (input: {
     return { origin: frameOrigin, reason: `typing into a field inside ${frameOrigin}` };
   }
 
-  for (const target of targets) {
-    // eslint-disable-next-line no-await-in-loop -- one probe per targeted element, in argument order
-    const verdict = await classifyTargetElement(input.session, target);
+  const mainFrameId = mainFrameOf(input.frames)?.id;
+  // Probe every target concurrently, then judge the verdicts in argument order.
+  const verdicts = await Promise.all(
+    targets.map(async target => {
+      try {
+        const resolved = await input.resolveTarget(target);
 
-    if (verdict.kind === 'sensitive') {
-      return { element: target, origin: input.origin, reason: verdict.reason };
-    }
+        return await classifyTargetElement(input.session, target, mainFrameId, resolved);
+      } catch {
+        return { cause: 'the target could not be inspected', kind: 'unknown' } as const;
+      }
+    })
+  );
 
-    if (verdict.kind === 'unknown') {
-      // A target that cannot be resolved or classified is assumed sensitive.
-      return { element: target, origin: input.origin, reason: SENSITIVE_REASON.unknownField };
+  for (const [index, verdict] of verdicts.entries()) {
+    const target = targets[index];
+
+    if (target !== undefined) {
+      if (verdict.kind === 'sensitive') {
+        return { element: target, origin: input.origin, reason: verdict.reason };
+      }
+
+      if (verdict.kind === 'unknown') {
+        // A target that cannot be resolved or classified is assumed sensitive.
+        return { element: target, origin: input.origin, reason: SENSITIVE_REASON.unknownField };
+      }
     }
   }
 
@@ -618,16 +646,27 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
   }
 
   const targetTexts = grantClass === 'navigate' ? [] : targetTextsOf(input.args);
+  const resolvedTargets = new Map<string, Promise<BrowserToolResolvedTarget | undefined>>();
+  const resolveTarget: TargetResolver = text => {
+    let resolved = resolvedTargets.get(text);
 
-  const targetFrames: TargetFrame[] = [];
-
-  for (const text of targetTexts) {
-    // eslint-disable-next-line no-await-in-loop -- one target's frame per round trip, in argument order
-    const targetFrame = await targetFrameOf(input.session, frames, text);
-
-    if (targetFrame !== undefined) {
-      targetFrames.push(targetFrame);
+    if (resolved === undefined) {
+      resolved = input.session.resolveTarget(text);
+      resolvedTargets.set(text, resolved);
     }
+
+    return resolved;
+  };
+  const resolvedTargetFrames = await Promise.all(
+    targetTexts.map(text => targetFrameOf(input.session, frames, text, resolveTarget))
+  );
+  const targetFrames: TargetFrame[] = resolvedTargetFrames.filter(
+    (frame): frame is TargetFrame => frame !== undefined
+  );
+  const targetFramesByText = new Map<string, TargetFrame | undefined>();
+
+  for (const [index, text] of targetTexts.entries()) {
+    targetFramesByText.set(text, resolvedTargetFrames[index]);
   }
 
   const destinationOrigin = destination?.kind === 'origin' ? destination.origin : undefined;
@@ -675,9 +714,11 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
   }
 
   // The call is granted: only now spend a DOM read on cardinality. A selector that names several elements, or a ref no snapshot holds any more, cannot run, so it is refused plainly with the tool's own error before any sensitive-step ask instead of prompting for a call that would fail.
-  for (const text of targetReferencesOf(input.args)) {
-    // eslint-disable-next-line no-await-in-loop -- one resolution per reference, in argument order
-    const resolved = await input.session.resolveTarget(text);
+  const referenceTexts = targetReferencesOf(input.args);
+  const resolvedReferences = await Promise.all(referenceTexts.map(text => resolveTarget(text)));
+
+  for (const [index, resolved] of resolvedReferences.entries()) {
+    const text = referenceTexts[index];
 
     if (resolved?.kind === 'ambiguous') {
       return {
@@ -686,7 +727,7 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
       };
     }
 
-    if (resolved === undefined && looksLikeBrowserRef(text)) {
+    if (resolved === undefined && text !== undefined && looksLikeBrowserRef(text)) {
       return { failure: { error: STALE_REF_ERROR, kind: 'blocked' }, ok: false };
     }
   }
@@ -703,6 +744,7 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
     frames,
     origin,
     pageUrl,
+    resolveTarget,
     session: input.session,
     toolName: input.toolName,
   });
@@ -728,10 +770,12 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
   }
 
   // The approval is labelled with the sensitive element's own frame origin, not the first target's: a password field may live in another frame than the form.
-  const sensitiveFrame =
-    sensitive.element === undefined
-      ? undefined
-      : await targetFrameOf(input.session, frames, sensitive.element);
+  let sensitiveFrame: TargetFrame | null = null;
+  if (sensitive.element !== undefined) {
+    sensitiveFrame = targetFramesByText.has(sensitive.element)
+      ? (targetFramesByText.get(sensitive.element) ?? null)
+      : ((await targetFrameOf(input.session, frames, sensitive.element, resolveTarget)) ?? null);
+  }
   // A focused cross-origin press carries its own frame origin and no element.
   const sensitiveOrigin =
     sensitive.element === undefined ? sensitive.origin : (sensitiveFrame?.origin ?? origin);

@@ -973,15 +973,31 @@ describe('passkey registration on the issuer host', () => {
     expect(page.requests).toEqual([]);
   });
 
-  it('asks for a name before any challenge when the name is empty', async () => {
+  it.each([
+    // An empty name goes as the generic default the server replaces with the authenticator's name;
+    // every Worker version's strict schema still takes it.
+    { typed: undefined, sent: 'Passkey' },
+    { typed: '   ', sent: 'Passkey' },
+    { typed: '  Work laptop ', sent: 'Work laptop' },
+  ])('registers with the name $sent when the field holds $typed', async ({ typed, sent }) => {
     const page = await load(passkeysPage(RP_ID), {
       capabilities: {},
-      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+      create: attestationCredential,
+      ...(typed === undefined ? {} : { values: { 'passkey-name': typed } }),
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [
+          { status: 201, data: { outcome: 'registered', passkey_id: 'p', accepted: [] } },
+        ],
+      },
     });
     await page.submitForm('passkey-register-form', 'passkey-register');
-    expect(page.element('status').textContent).toBe('Enter a name for this passkey.');
-    expect(page.requests).toEqual([]);
-    expect(page.focused()).toBe('passkey-name');
+    expect(page.element('status').textContent).toBe('Passkey added.');
+    expect(page.requests.map(request => request.path)).toEqual([
+      '/signin/passkey/options',
+      '/signin/passkey/verify',
+    ]);
+    expect(page.requests[1].body).toMatchObject({ ceremony: 'registration', name: sent });
   });
 
   it('refuses with the notice when create() throws SecurityError, and verifies nothing', async () => {

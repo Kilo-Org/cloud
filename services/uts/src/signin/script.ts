@@ -390,6 +390,8 @@ const SCRIPT = `'use strict';
     already_registered: 'That passkey is already on this account.',
     account_inactive: 'This account cannot sign in right now.',
     session_mismatch: 'Your sign-in changed. Reload this page and try again.',
+    hardware_passkey_required:
+      'This check needs a passkey that stays on one device, such as a security key. Add one, then try again.',
     rate_limited: 'Too many attempts. Wait a moment and try again.',
     temporarily_unavailable: 'Passkeys are not available right now. Try again in a moment.',
   };
@@ -713,20 +715,16 @@ const SCRIPT = `'use strict';
       if (typeof credentialIds === 'string') signalAccepted(userId, credentialIds.split(','));
     }
   }
-  // The add-a-passkey form: submitting it (not a bare click) validates the name first, so an
-  // empty name never reaches a registration challenge or the authenticator.
+  // The add-a-passkey form. An empty name is sent as the generic default, which every Worker
+  // version accepts: the server then names the passkey after its authenticator where it can.
   const passkeyRegisterForm = document.getElementById('passkey-register-form');
   if (passkeyRegisterForm) {
     const registerButton = document.getElementById('passkey-register');
     passkeyRegisterForm.addEventListener('submit', async event => {
       event.preventDefault();
       const nameField = document.getElementById('passkey-name');
-      const name = nameField && typeof nameField.value === 'string' ? nameField.value.trim() : '';
-      if (name === '') {
-        status('Enter a name for this passkey.');
-        if (nameField && typeof nameField.focus === 'function') nameField.focus();
-        return;
-      }
+      const typed = nameField && typeof nameField.value === 'string' ? nameField.value.trim() : '';
+      const name = typed === '' ? 'Passkey' : typed;
       if (registerButton) registerButton.disabled = true;
       try {
         status('Waiting for your passkey.');

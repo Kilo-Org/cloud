@@ -1,4 +1,8 @@
-import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MCP_CALL_SCOPE,
+  KILO_API_UTS_SCOPES,
+  describePasskeyAuthenticator,
+} from '@kilocode/uts-contracts';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -1094,14 +1098,29 @@ export const userRouter = createTRPCRouter({
       const passkeys = await listPasskeysForUser(ctx.user.id);
 
       return successResult({
-        passkeys: passkeys.map(passkey => ({
-          id: passkey.id,
-          name: passkey.name,
-          created_at: passkey.created_at,
-          last_used_at: passkey.last_used_at,
-          device_type: passkey.device_type,
-          backed_up: passkey.backed_up,
-        })),
+        passkeys: passkeys.map(passkey => {
+          const authenticator = describePasskeyAuthenticator({
+            aaguid: passkey.aaguid,
+            backupEligible:
+              passkey.device_type === 'multiDevice'
+                ? true
+                : passkey.device_type === 'singleDevice'
+                  ? false
+                  : null,
+            backedUp: passkey.backed_up,
+          });
+          return {
+            id: passkey.id,
+            name: passkey.name,
+            created_at: passkey.created_at,
+            last_used_at: passkey.last_used_at,
+            device_type: passkey.device_type,
+            backed_up: passkey.backed_up,
+            // Read from the stored AAGUID and flags on every list, never written over `name`.
+            authenticator_name: authenticator.providerName,
+            storage_kind: authenticator.storageKind,
+          };
+        }),
       });
     }),
 

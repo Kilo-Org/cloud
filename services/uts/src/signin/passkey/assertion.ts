@@ -278,7 +278,8 @@ export type PasskeySignInOptions =
         | 'account_managed_by_web'
         | 'no_session'
         | 'gate_required'
-        | 'session_mismatch';
+        | 'session_mismatch'
+        | 'hardware_passkey_required';
     };
 
 /**

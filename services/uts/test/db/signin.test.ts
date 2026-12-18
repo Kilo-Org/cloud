@@ -157,16 +157,22 @@ async function handleBrowserSession(accountId: string) {
 
 /**
  * A stored passkey of `accountId` with signature counter `count`, added under a pass of
- * `sessionId` when given.
+ * `sessionId` when given: a synced (backup-eligible, backed-up) one unless `backupEligible` is
+ * false.
  */
-async function storedPasskey(accountId: string, count = 0, sessionId?: string) {
+async function storedPasskey(
+  accountId: string,
+  count = 0,
+  sessionId?: string,
+  backupEligible = true
+) {
   const credentialId = randomBytes(32);
   const userHandle = randomBytes(32);
   const result = await owner.query<{ id: string }>(
     `INSERT INTO uts.passkey_credentials
        (account_id, credential_id, public_key, sign_count, backup_eligible, backed_up, rp_id, name,
         user_handle, gate_pass_id, transports)
-     VALUES ($1, $2, '\\x0102', $3, true, true, $4, 'laptop', $5, $6, '{internal,hybrid}')
+     VALUES ($1, $2, '\\x0102', $3, $7, $7, $4, 'laptop', $5, $6, '{internal,hybrid}')
      RETURNING id`,
     [
       accountId,
@@ -175,6 +181,7 @@ async function storedPasskey(accountId: string, count = 0, sessionId?: string) {
       RP_ID,
       userHandle,
       await insertGatePass(owner, accountId, 'passkey_add', sessionId),
+      backupEligible,
     ]
   );
   return { id: result.rows[0].id, credentialId, userHandle };
@@ -856,6 +863,73 @@ describe('passkey step-up', () => {
     );
     expect(stored.rows).toEqual([{ lifetime: 600, purpose: 'gate' }]);
     expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.step_up.completed']);
+  });
+
+  it('offers a device-bound-only step-up only device-bound passkeys, and no challenge without one', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const synced = await storedPasskey(accountId, 0);
+    const deviceBoundOnly = async () => {
+      const value = token();
+      const result = await signIn.createChallenge({
+        ceremony: 'step_up',
+        challengeHash: sha256(value),
+        rpId: RP_ID,
+        sessionTokenHash: session.hash,
+        newUserHandle: null,
+        deviceBoundOnly: true,
+      });
+      return { hash: sha256(value), result };
+    };
+    const challengeStatus = async (hash: Buffer) =>
+      (
+        await owner.query<{ status: string }>(
+          'SELECT status FROM uts.webauthn_challenges WHERE challenge_hash = $1',
+          [hash]
+        )
+      ).rows.map(row => row.status);
+
+    // Off, the synced passkey is offered as before.
+    const pending = await challenge('step_up', session.hash);
+    if (pending.result.outcome !== 'created') throw new Error('expected a step-up challenge');
+    expect(pending.result.passkeys.map(key => key.backupEligible)).toEqual([true]);
+    // On, an account holding only synced passkeys gets no challenge, and its pending one stands.
+    const refused = await deviceBoundOnly();
+    expect(refused.result).toEqual({ outcome: 'hardware_passkey_required' });
+    expect(await challengeStatus(refused.hash)).toEqual([]);
+    expect(await challengeStatus(pending.hash)).toEqual(['issued']);
+
+    const bound = await storedPasskey(accountId, 0, undefined, false);
+    const every = await challenge('step_up', session.hash);
+    if (every.result.outcome !== 'created') throw new Error('expected a step-up challenge');
+    expect(
+      every.result.passkeys.map(key => [
+        Buffer.from(key.credentialId).toString('hex'),
+        key.backupEligible,
+      ])
+    ).toEqual([
+      [synced.credentialId.toString('hex'), true],
+      [bound.credentialId.toString('hex'), false],
+    ]);
+    const only = await deviceBoundOnly();
+    if (only.result.outcome !== 'created') throw new Error('expected a step-up challenge');
+    expect(only.result.passkeys.map(key => Buffer.from(key.credentialId).toString('hex'))).toEqual(
+      [bound.credentialId.toString('hex')]
+    );
+    // The assertion read names each passkey's flag, which the ceremony's own check refuses on.
+    for (const [passkey, backupEligible] of [
+      [synced, true],
+      [bound, false],
+    ] as const) {
+      expect(
+        await signIn.readAssertion({
+          ceremony: 'step_up',
+          challengeHash: only.hash,
+          credentialId: passkey.credentialId,
+          sessionTokenHash: session.hash,
+        })
+      ).toMatchObject({ outcome: 'ok', passkeyId: passkey.id, backupEligible });
+    }
   });
 
   it('B3-C11: refuses a secret-CRUD confirmation challenge as a generic step-up', async () => {

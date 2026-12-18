@@ -1,10 +1,12 @@
 import { Buffer } from 'node:buffer';
 import { encode } from 'cbor2';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import type { UtsSignInResolveResponse } from '@kilocode/uts-contracts';
 import { rawToDerSignature } from '../../scripts/attest-standins';
 import type { UtsConfig } from '../../src/env';
 import { lastMethodCookie } from '../../src/signin/last-method';
+import type { ChallengeResult, PasskeyDescriptor } from '../../src/signin/store';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { fakeSignIn, pageJson } from '../runtime/signin-support';
 import { config, noSignInMethods } from '../runtime/test-env';
@@ -79,8 +81,11 @@ async function assertionOf(relyingParty: { rpId?: string; origin?: string } = {}
   };
 }
 
-/** A `none` attestation of a fresh ES256 credential, as a browser's registration returns it. */
-async function registrationOf() {
+/**
+ * A `none` attestation of a fresh device-bound ES256 credential, as a browser's registration
+ * returns it, from the authenticator `aaguid` names (none by default).
+ */
+async function registrationOf(aaguid: Uint8Array = new Uint8Array(16)) {
   const { rpId } = config.relyingParty;
   const challenge = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
   const clientData = encoder.encode(
@@ -104,8 +109,8 @@ async function registrationOf() {
     Buffer.from(await crypto.subtle.digest('SHA-256', encoder.encode(rpId))),
     // User present, verified, and attested credential data; a sign count of 0.
     Buffer.from([0x45, 0, 0, 0, 0]),
-    // No AAGUID, then the credential id's length, the id and its public key.
-    Buffer.alloc(16),
+    // The AAGUID, then the credential id's length, the id and its public key.
+    Buffer.from(aaguid),
     Buffer.from([0, credentialId.length]),
     credentialId,
     coseKey(raw.subarray(1, 33), raw.subarray(33)),
@@ -145,6 +150,7 @@ describe('passkey sign-in', () => {
         signCount: 0n,
         userHandle: assertion.userHandle,
         transports: [],
+        backupEligible: true,
       }),
       completeSignIn: async () => ({
         outcome: 'signed_in',
@@ -180,6 +186,7 @@ describe('passkey sign-in', () => {
         signCount: 0n,
         userHandle: assertion.userHandle,
         transports: [],
+        backupEligible: true,
       }),
       completeSignIn: async () => ({ outcome: 'sso_required', email }),
     });
@@ -204,6 +211,7 @@ describe('passkey sign-in', () => {
         signCount: 0n,
         userHandle: assertion.userHandle,
         transports: [],
+        backupEligible: true,
       }),
       completeSignIn: async () => ({ outcome: 'account_inactive' }),
     });
@@ -233,6 +241,7 @@ describe('passkey sign-in', () => {
         signCount: 0n,
         userHandle: assertion.userHandle,
         transports: [],
+        backupEligible: true,
       }),
       recordPasskeyFailure: async () => undefined,
     });
@@ -389,5 +398,180 @@ describe('passkey sign-in', () => {
     expect(statuses.slice(0, 10).every(status => status !== 429)).toBe(true);
     expect(statuses[10]).toBe(429);
     expect(store.calls.filter(call => call.method === 'createChallenge')).toHaveLength(10);
+  });
+});
+
+/**
+ * `UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY` (src/signin/passkey/hardware.ts): off, a step-up offers
+ * and admits every passkey of the account exactly as before; on, it offers and admits only a
+ * device-bound one, and refuses a synced one before its signature is checked.
+ */
+describe('hardware passkey step-up rule', () => {
+  const cookie = 'A'.repeat(43);
+  const hardwareConfig: UtsConfig = { ...config, stepUpRequireHardwarePasskey: true };
+  const synced: PasskeyDescriptor = {
+    credentialId: new Uint8Array([1]),
+    transports: ['hybrid', 'internal'],
+    backupEligible: true,
+  };
+  const deviceBound: PasskeyDescriptor = {
+    credentialId: new Uint8Array([2]),
+    transports: ['nfc', 'usb'],
+    backupEligible: false,
+  };
+  const AllowedSchema = z.object({
+    options: z.object({ allowCredentials: z.array(z.object({ id: z.string() })) }),
+  });
+
+  async function stepUpOptions(ruleConfig: UtsConfig, created: ChallengeResult) {
+    const store = fakeSignIn({ createChallenge: async () => created });
+    const response = await handlePasskeyOptions(
+      pageJson('/signin/passkey/options', { ceremony: 'step_up' }, { cookie }),
+      { ...store.deps, config: ruleConfig }
+    );
+    return { response, input: store.calls[0]?.input[0] };
+  }
+
+  async function stepUpVerify(ruleConfig: UtsConfig, backupEligible: boolean) {
+    const assertion = await assertionOf();
+    const store = fakeSignIn({
+      readAssertion: async () => ({
+        outcome: 'ok',
+        passkeyId: crypto.randomUUID(),
+        accountId: 'account-1',
+        publicKey: assertion.publicKey,
+        signCount: 0n,
+        userHandle: assertion.userHandle,
+        transports: [],
+        backupEligible,
+      }),
+      completeStepUp: async () => ({
+        outcome: 'completed',
+        stepUpId: crypto.randomUUID(),
+        expiresAt: new Date('2026-12-18T12:10:00Z'),
+        handleUpdated: false,
+      }),
+      recordPasskeyFailure: async () => undefined,
+    });
+    const response = await handlePasskeyVerify(
+      pageJson('/signin/passkey/verify', { ...assertion.body, ceremony: 'step_up' }, { cookie }),
+      { ...store.deps, config: ruleConfig }
+    );
+    return { response, calls: store.calls };
+  }
+
+  it('offers every stored passkey, synced or device-bound, and asks for no filter while off', async () => {
+    const { response, input } = await stepUpOptions(config, {
+      outcome: 'created',
+      registration: null,
+      passkeys: [synced, deviceBound],
+    });
+    expect(response.status).toBe(200);
+    expect(input).not.toHaveProperty('deviceBoundOnly');
+    const { options } = AllowedSchema.parse(await response.json());
+    expect(options.allowCredentials.map(item => item.id)).toEqual(['AQ', 'Ag']);
+  });
+
+  it('asks the store for device-bound passkeys only and offers what it returns while on', async () => {
+    const { response, input } = await stepUpOptions(hardwareConfig, {
+      outcome: 'created',
+      registration: null,
+      passkeys: [deviceBound],
+    });
+    expect(response.status).toBe(200);
+    expect(input).toMatchObject({ ceremony: 'step_up', deviceBoundOnly: true });
+    const { options } = AllowedSchema.parse(await response.json());
+    expect(options.allowCredentials.map(item => item.id)).toEqual(['Ag']);
+  });
+
+  it('answers an account without a device-bound passkey with a non-retryable refusal', async () => {
+    const { response } = await stepUpOptions(hardwareConfig, {
+      outcome: 'hardware_passkey_required',
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'hardware_passkey_required' });
+  });
+
+  it('never filters a sign-in or a registration challenge', async () => {
+    for (const ceremony of ['sign_in', 'registration'] as const) {
+      const store = fakeSignIn({
+        createChallenge: async () => ({ outcome: 'gate_required' }),
+      });
+      await handlePasskeyOptions(pageJson('/signin/passkey/options', { ceremony }, { cookie }), {
+        ...store.deps,
+        config: hardwareConfig,
+      });
+      expect(store.calls[0]?.input[0]).toMatchObject({ ceremony });
+      expect(store.calls[0]?.input[0]).not.toHaveProperty('deviceBoundOnly');
+    }
+  });
+
+  it.each([true, false])(
+    'admits a passkey with backup eligibility %s while off, as before',
+    async backupEligible => {
+      const { response, calls } = await stepUpVerify(config, backupEligible);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ outcome: 'step_up_completed' });
+      expect(calls.map(call => call.method)).toEqual(['readAssertion', 'completeStepUp']);
+    }
+  );
+
+  it('admits a device-bound passkey while on', async () => {
+    const { response, calls } = await stepUpVerify(hardwareConfig, false);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ outcome: 'step_up_completed' });
+    expect(calls.map(call => call.method)).toEqual(['readAssertion', 'completeStepUp']);
+  });
+
+  it('refuses a synced passkey while on, records the refusal and completes nothing', async () => {
+    const { response, calls } = await stepUpVerify(hardwareConfig, true);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'hardware_passkey_required' });
+    expect(calls.map(call => call.method)).toEqual(['readAssertion', 'recordPasskeyFailure']);
+    expect(calls[1]?.input.slice(2)).toEqual(['step_up', 'hardware passkey required']);
+  });
+});
+
+describe('passkey registration naming', () => {
+  /** The verified registration's stored name for a page that sent `name`. */
+  async function registeredName(name: string, aaguid: Uint8Array) {
+    const registration = await registrationOf(aaguid);
+    const store = fakeSignIn({
+      registerPasskey: async () => ({
+        outcome: 'registered',
+        passkeyId: crypto.randomUUID(),
+        accepted: [],
+      }),
+    });
+    const response = await handlePasskeyVerify(
+      pageJson(
+        '/signin/passkey/verify',
+        { ...registration.body, name },
+        { cookie: 'A'.repeat(43) }
+      ),
+      store.deps
+    );
+    expect(response.status).toBe(201);
+    return store.calls[0]?.input[0];
+  }
+
+  const yubiKey = Buffer.from('cb69481e8ff7403993ec0a2729a154a8', 'hex');
+
+  it('names a passkey sent with the generic default after its authenticator', async () => {
+    expect(await registeredName('Passkey', yubiKey)).toMatchObject({
+      name: 'YubiKey 5 Series',
+      aaguid: 'cb69481e-8ff7-4039-93ec-0a2729a154a8',
+      backupEligible: false,
+    });
+  });
+
+  it('keeps a name the owner chose, even for a listed authenticator', async () => {
+    expect(await registeredName('Work key', yubiKey)).toMatchObject({ name: 'Work key' });
+  });
+
+  it('keeps the generic default for an unlisted or zero AAGUID', async () => {
+    expect(await registeredName('Passkey', new Uint8Array(16))).toMatchObject({
+      name: 'Passkey',
+    });
   });
 });

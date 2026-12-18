@@ -136,6 +136,29 @@ export const reviewPublicationSummaryWriteSchema = z.enum([
 export type ReviewPublicationSummaryWrite = z.infer<typeof reviewPublicationSummaryWriteSchema>;
 
 /**
+ * The bounded error class of a Bitbucket summary write that exited nonzero. It
+ * comes from the trusted provider CLI's own fixed `bb: <code>` token, a shell or
+ * file marker, or an exit status of 126 or 127 (`environment_error`), never from
+ * raw command output. An unrecognized token, or output with no marker and another
+ * exit status, is `unknown`.
+ */
+export const reviewPublicationSummaryWriteErrorClassSchema = z.enum([
+  'diffstat_limit',
+  'comment_list_limit',
+  'invalid_input',
+  'summary_exists',
+  'comment_not_owned',
+  'head_or_state_refusal',
+  'provider_status',
+  'provider_unavailable',
+  'environment_error',
+  'unknown',
+]);
+export type ReviewPublicationSummaryWriteErrorClass = z.infer<
+  typeof reviewPublicationSummaryWriteErrorClassSchema
+>;
+
+/**
  * Event name the wrapper uses inside `session.events` to report one GitHub
  * code-review publication decision. The Sandbox DO logs it as a countable event
  * and does not forward it, so telemetry never becomes session content.

@@ -2,6 +2,7 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { TRPCError } from '@trpc/server';
 import {
   queryAccessibleCloudAgentSession,
+  queryAccessibleCloudAgentSessions,
   type AccessibleCloudAgentSession,
 } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { requireInteractiveSessionSso } from './interactive-session-sso.js';
@@ -16,9 +17,14 @@ type CurrentSessionAccessRequest = {
   validatedSessionAccess?: ValidatedSessionAccess;
 };
 
+type ExpectedSessionMatch = Pick<
+  CurrentSessionAccessRequest,
+  'expectedOrganizationId' | 'expectedKiloSessionId'
+>;
+
 function matchesExpectedSession(
   session: AccessibleCloudAgentSession,
-  request: CurrentSessionAccessRequest
+  request: ExpectedSessionMatch
 ): boolean {
   return (
     (request.expectedOrganizationId === undefined ||
@@ -26,6 +32,106 @@ function matchesExpectedSession(
     (request.expectedKiloSessionId === undefined ||
       session.kiloSessionId === request.expectedKiloSessionId)
   );
+}
+
+export type CurrentSessionsAccessRequest = {
+  env: Pick<Env, 'HYPERDRIVE'>;
+  kiloUserId: string;
+  cloudAgentSessionIds: readonly string[];
+  expectedOrganizationId?: string | null;
+};
+
+type AccessibleSessionEntry = {
+  cloudAgentSessionId: string;
+  session: AccessibleCloudAgentSession;
+};
+
+/**
+ * Resolves a page of Cloud Agent session access checks on one database client and enforces
+ * interactive organization SSO once per unique organization. Sessions the caller cannot access,
+ * or whose organization SSO policy refuses the interactive credential, are omitted; a transient
+ * database or policy failure propagates so callers do not mistake it for an empty page.
+ */
+export async function resolveCurrentSessionsAccess(
+  request: CurrentSessionsAccessRequest
+): Promise<Map<string, AccessibleCloudAgentSession>> {
+  const sessionIds = [...new Set(request.cloudAgentSessionIds)];
+  if (sessionIds.length === 0) return new Map();
+
+  const sessions = await (async (): Promise<Array<AccessibleCloudAgentSession | null>> => {
+    try {
+      const db = getWorkerDb(request.env.HYPERDRIVE.connectionString);
+      return await queryAccessibleCloudAgentSessions(
+        db,
+        sessionIds.map(cloudAgentSessionId => ({
+          kiloUserId: request.kiloUserId,
+          cloudAgentSessionId,
+          ...(request.expectedOrganizationId === undefined
+            ? {}
+            : { expectedOrganizationId: request.expectedOrganizationId }),
+        }))
+      );
+    } catch (error) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Session access is temporarily unavailable',
+        cause: error,
+      });
+    }
+  })();
+
+  const accessible: AccessibleSessionEntry[] = [];
+  sessionIds.forEach((cloudAgentSessionId, index) => {
+    const session = sessions[index];
+    if (
+      session !== null &&
+      session !== undefined &&
+      matchesExpectedSession(session, {
+        expectedOrganizationId: request.expectedOrganizationId,
+      })
+    ) {
+      accessible.push({ cloudAgentSessionId, session });
+    }
+  });
+
+  const organizationIds = [
+    ...new Set(
+      accessible
+        .map(entry => entry.session.organizationId)
+        .filter((organizationId): organizationId is string => organizationId !== null)
+    ),
+  ];
+  let forbiddenOrganizations: Set<string> | undefined;
+  if (organizationIds.length > 0) {
+    const ssoResults = await Promise.allSettled(
+      organizationIds.map(organizationId =>
+        requireInteractiveSessionSso(request.env, organizationId)
+      )
+    );
+    for (const [index, result] of ssoResults.entries()) {
+      if (result.status === 'fulfilled') continue;
+      if (result.reason instanceof TRPCError && result.reason.code === 'FORBIDDEN') {
+        const organizationId = organizationIds[index];
+        if (organizationId === undefined) continue;
+        forbiddenOrganizations ??= new Set();
+        forbiddenOrganizations.add(organizationId);
+        continue;
+      }
+      throw result.reason;
+    }
+  }
+
+  const result = new Map<string, AccessibleCloudAgentSession>();
+  for (const { cloudAgentSessionId, session } of accessible) {
+    if (
+      session.organizationId !== null &&
+      forbiddenOrganizations?.has(session.organizationId) === true
+    ) {
+      continue;
+    }
+    result.set(cloudAgentSessionId, session);
+  }
+  return result;
 }
 
 export async function requireCurrentSessionAccess(

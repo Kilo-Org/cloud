@@ -24,6 +24,7 @@ interface ForHeaderState {
   context: SplitContext;
   seenOf: boolean;
   seenSemicolon: boolean;
+  seenToken: boolean;
 }
 
 interface PendingCaseClause {
@@ -69,6 +70,8 @@ interface ParenFrame {
 
 interface BraceFrame {
   allowsRegexAfterClose: boolean;
+  asiAllowsRegexAfterClose?: boolean;
+  context: SplitContext;
   functionContext?: FunctionContext;
   isClassBody?: boolean;
   kind: 'block' | 'object' | 'switch' | 'body';
@@ -76,6 +79,14 @@ interface BraceFrame {
   memberInValue?: boolean;
   memberParenDepth?: number;
   memberValueContext?: FunctionContext | undefined;
+}
+
+interface BindingDeclarationState {
+  braceDepth: number;
+  bracketDepth: number;
+  context: SplitContext;
+  parenDepth: number;
+  phase: 'afterBinding' | 'expectBinding' | 'initializer' | 'pattern';
 }
 
 interface PendingClassBody {
@@ -355,6 +366,10 @@ const CONTROL_KEYWORD = /^(?:catch|for|if|switch|while|with)$/;
 // Keywords after which a `{` opens a block statement rather than an object.
 const BLOCK_KEYWORD = /^(?:catch|do|else|finally|try)$/;
 
+// Reserved words that can never be a BindingIdentifier; await and yield remain valid binding names in non-async/non-generator scripts.
+const RESERVED_BINDING_WORD =
+  /^(?:break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|false|finally|for|function|if|import|in|instanceof|new|null|return|super|switch|this|throw|true|try|typeof|var|void|while|with)$/;
+
 const OPERATOR_CHARACTERS = ',;?=!&|*%^~<>';
 
 export const splitScriptLines = (script: string): string[] => {
@@ -395,6 +410,9 @@ export const splitScriptLines = (script: string): string[] => {
   let pendingClosedParenPrecededByAsync = false;
   let pendingConciseBody: FunctionFlags | undefined = undefined;
   let nextFunctionContextOrder = 1;
+  let asiRegexAfterBreak = false;
+  let lineTerminatorSinceLastToken = false;
+  const bindingDeclarations: BindingDeclarationState[] = [];
   const pendingClassBodies: PendingClassBody[] = [];
   const pendingMemberValueFrames: BraceFrame[] = [];
   const pendingCaseClauses: PendingCaseClause[] = [];
@@ -404,6 +422,7 @@ export const splitScriptLines = (script: string): string[] => {
   let afterPropertyAccess = false;
   let pendingLabel = false;
   let pendingBreakKeyword = false;
+  let pendingExportKeyword = false;
   let restrictedStatementEnd = false;
   let statementMayEnd = false;
   let bracketDepth = 0;
@@ -433,8 +452,15 @@ export const splitScriptLines = (script: string): string[] => {
       header.seenSemicolon = true;
     }
   };
-  const activeMemberFrame = (): BraceFrame | undefined => {
+  const activeBraceFrame = (): BraceFrame | undefined => {
     const frame = braceStack.at(-1);
+    if (frame === undefined || frame.context !== contexts.at(-1)) {
+      return undefined;
+    }
+    return frame;
+  };
+  const activeMemberFrame = (): BraceFrame | undefined => {
+    const frame = activeBraceFrame();
     if (
       frame === undefined ||
       (frame.isClassBody !== true && frame.kind !== 'object') ||
@@ -465,6 +491,92 @@ export const splitScriptLines = (script: string): string[] => {
     if (character === ';' || character === ',') {
       memberFrame.memberInValue = false;
       memberFrame.memberValueContext = undefined;
+    }
+  };
+  const matchingBindingDeclaration = (): BindingDeclarationState | undefined => {
+    const currentContext = contexts.at(-1);
+    for (let cursor = bindingDeclarations.length - 1; cursor >= 0; cursor -= 1) {
+      const declaration = bindingDeclarations[cursor];
+      if (declaration === undefined) {
+        continue;
+      }
+      if (
+        !contexts.includes(declaration.context) ||
+        declaration.braceDepth > braceStack.length ||
+        declaration.parenDepth > parenStack.length ||
+        declaration.bracketDepth > bracketDepth
+      ) {
+        bindingDeclarations.splice(cursor, 1);
+        continue;
+      }
+      if (
+        declaration.context === currentContext &&
+        declaration.braceDepth === braceStack.length &&
+        declaration.parenDepth === parenStack.length &&
+        declaration.bracketDepth === bracketDepth
+      ) {
+        return declaration;
+      }
+    }
+    return undefined;
+  };
+  const removeMatchingBindingDeclaration = (): void => {
+    const declaration = matchingBindingDeclaration();
+    if (declaration === undefined) {
+      return;
+    }
+    const declarationIndex = bindingDeclarations.indexOf(declaration);
+    if (declarationIndex >= 0) {
+      bindingDeclarations.splice(declarationIndex, 1);
+    }
+  };
+  const startBindingDeclaration = (): void => {
+    const currentContext = contexts.at(-1);
+    if (currentContext === undefined) {
+      return;
+    }
+    removeMatchingBindingDeclaration();
+    bindingDeclarations.push({
+      braceDepth: braceStack.length,
+      bracketDepth,
+      context: currentContext,
+      parenDepth: parenStack.length,
+      phase: 'expectBinding',
+    });
+  };
+  const noteBindingIdentifier = (): void => {
+    const declaration = matchingBindingDeclaration();
+    if (declaration?.phase === 'expectBinding') {
+      declaration.phase = 'afterBinding';
+      asiRegexAfterBreak = true;
+    }
+  };
+  const noteBindingPatternStart = (): void => {
+    const declaration = matchingBindingDeclaration();
+    if (declaration?.phase === 'expectBinding') {
+      declaration.phase = 'pattern';
+    }
+  };
+  const noteBindingPatternClose = (): void => {
+    const declaration = matchingBindingDeclaration();
+    if (declaration?.phase === 'pattern') {
+      declaration.phase = 'afterBinding';
+      asiRegexAfterBreak = true;
+    }
+  };
+  const noteBindingEquals = (): void => {
+    const declaration = matchingBindingDeclaration();
+    if (declaration?.phase === 'afterBinding') {
+      declaration.phase = 'initializer';
+    }
+  };
+  const noteBindingComma = (): void => {
+    const declaration = matchingBindingDeclaration();
+    if (
+      declaration !== undefined &&
+      (declaration.phase === 'afterBinding' || declaration.phase === 'initializer')
+    ) {
+      declaration.phase = 'expectBinding';
     }
   };
   const nextSignificantCharacter = (from: number): string | undefined => {
@@ -563,7 +675,7 @@ export const splitScriptLines = (script: string): string[] => {
     if (insideComputedName) {
       return;
     }
-    const topFrame = braceStack.at(-1);
+    const topFrame = activeBraceFrame();
     if (followsAsyncPrefix || topFrame?.isClassBody === true || topFrame?.kind === 'object') {
       pendingMethodModifiers = { async: followsAsyncPrefix, generator: true };
       pendingMethodNameComplete = false;
@@ -714,8 +826,22 @@ export const splitScriptLines = (script: string): string[] => {
       ternaryDepths.pop();
     }
   };
-  const pushLine = (terminatorLength: number, preserveQuote = false): void => {
+  const pushLine = (
+    terminatorLength: number,
+    preserveQuote = false,
+    marksLineBreak = true
+  ): void => {
     lines.push(script.slice(lineStart, index));
+    index += terminatorLength;
+    lineStart = index;
+    if (!preserveQuote) {
+      quote = undefined;
+    }
+    lineComment = false;
+    lineContinuation = false;
+    if (!marksLineBreak) {
+      return;
+    }
     // A LineTerminator after `async` ends the prefix before `function`, arrow
     // Parameters, and method names. Method modifiers survive once the name has
     // Started, and generator `*` survives a break before the name.
@@ -739,21 +865,11 @@ export const splitScriptLines = (script: string): string[] => {
       conciseEndPending = true;
     }
     const memberFrame = activeMemberFrame();
-    if (
-      memberFrame?.memberInValue === true &&
-      (restrictedStatementEnd || statementMayEnd)
-    ) {
+    if (memberFrame?.memberInValue === true && (restrictedStatementEnd || statementMayEnd)) {
       pendingMemberValueFrames.length = 0;
       pendingMemberValueFrames.push(memberFrame);
     }
-    index += terminatorLength;
-    lineStart = index;
-    if (!preserveQuote) {
-      quote = undefined;
-    }
-    lineComment = false;
-    lineContinuation = false;
-    if (restrictedStatementEnd) {
+    if (restrictedStatementEnd || asiRegexAfterBreak) {
       regexAllowed = true;
       nextBraceIsBlock = true;
       nextBraceCloseAllowsRegex = true;
@@ -767,6 +883,8 @@ export const splitScriptLines = (script: string): string[] => {
     restrictedStatementEnd = false;
     pendingBreakKeyword = false;
     statementMayEnd = false;
+    asiRegexAfterBreak = false;
+    lineTerminatorSinceLastToken = true;
   };
   const lineTerminatorLength = (): number => {
     if (script[index] === '\r' && script[index + 1] === '\n') {
@@ -789,6 +907,7 @@ export const splitScriptLines = (script: string): string[] => {
   while (index < script.length) {
     const character = script[index];
     const terminatorLength = lineTerminatorLength();
+    let atForHeaderStart = false;
     if (lineComment) {
       if (terminatorLength > 0) {
         pushLine(terminatorLength);
@@ -826,7 +945,7 @@ export const splitScriptLines = (script: string): string[] => {
           index += 1;
         } else {
           // LineContinuation keeps a quoted string open; the next row starts inside it.
-          pushLine(terminatorLength, lineContinuation);
+          pushLine(terminatorLength, lineContinuation, !lineContinuation);
         }
       } else {
         index += 1;
@@ -899,7 +1018,7 @@ export const splitScriptLines = (script: string): string[] => {
           index += 1;
         } else {
           // Template literals span lines; the next row starts inside the literal.
-          pushLine(terminatorLength);
+          pushLine(terminatorLength, false, false);
         }
       } else {
         index += 1;
@@ -920,16 +1039,13 @@ export const splitScriptLines = (script: string): string[] => {
       continue;
     }
 
-    if (
-      pendingMemberValueFrames.length > 0 &&
-      terminatorLength === 0 &&
-      !isWhitespace(character)
-    ) {
+    if (pendingMemberValueFrames.length > 0 && terminatorLength === 0 && !isWhitespace(character)) {
       const [frame] = pendingMemberValueFrames;
       pendingMemberValueFrames.length = 0;
       if (
         frame !== undefined &&
         braceStack.at(-1) === frame &&
+        frame.context === contexts.at(-1) &&
         !startsExpressionContinuation()
       ) {
         frame.memberInValue = false;
@@ -963,6 +1079,7 @@ export const splitScriptLines = (script: string): string[] => {
     const followsAsyncDeclaration = pendingAsyncDeclaration;
     const followsStatementLabel = pendingLabel;
     const followsBreakKeyword = pendingBreakKeyword;
+    const followsExportKeyword = pendingExportKeyword;
     const followsForAwait = pendingForAwait;
     const followsSwitchBody = pendingSwitchBrace;
     const followsBodyBrace = pendingBodyBrace;
@@ -981,17 +1098,54 @@ export const splitScriptLines = (script: string): string[] => {
     const insideComputedName =
       followsMethodComputedDepth !== undefined && bracketDepth >= followsMethodComputedDepth;
     if (terminatorLength === 0 && !isWhitespace(character)) {
+      const tokenForHeader = activeForHeader(context);
+      atForHeaderStart = tokenForHeader !== undefined && !tokenForHeader.seenToken;
+      if (tokenForHeader !== undefined) {
+        tokenForHeader.seenToken = true;
+      }
       afterPropertyAccess = false;
       afterPrivateNameHash = false;
       pendingAsyncDeclaration = false;
       pendingLabel = false;
       pendingBreakKeyword = false;
+      pendingExportKeyword = false;
       pendingBodyBrace = false;
       pendingBodyAsync = false;
       pendingBodyGenerator = false;
       pendingForAwait = false;
       pendingSwitchBrace = false;
       pendingAsyncPrefix = false;
+      asiRegexAfterBreak = false;
+      const declaration = matchingBindingDeclaration();
+      if (declaration !== undefined) {
+        if (declaration.phase === 'expectBinding') {
+          // A token that cannot start a binding identifier or pattern ends a
+          // stale declaration candidate (for example sloppy-mode `let = 1`).
+          if (
+            !isIdentifierStart(character) &&
+            !(character === '\\' && isIdentifierEscapeStart(script, index)) &&
+            character !== '[' &&
+            character !== '{'
+          ) {
+            removeMatchingBindingDeclaration();
+          }
+        } else if (lineTerminatorSinceLastToken) {
+          if (declaration.phase === 'afterBinding') {
+            if (character !== '=' && character !== ',' && character !== ';') {
+              removeMatchingBindingDeclaration();
+            } else if (character === '=' && script[index + 1] === '>') {
+              removeMatchingBindingDeclaration();
+            }
+          } else if (declaration.phase === 'initializer') {
+            if (character !== ',' && character !== ';' && !startsExpressionContinuation()) {
+              removeMatchingBindingDeclaration();
+            }
+          }
+        }
+      }
+      if (lineTerminatorSinceLastToken) {
+        lineTerminatorSinceLastToken = false;
+      }
       if (!insideComputedName) {
         pendingMethodModifiers = undefined;
         pendingMethodNameComplete = false;
@@ -1109,6 +1263,7 @@ export const splitScriptLines = (script: string): string[] => {
                 context,
                 seenOf: false,
                 seenSemicolon: false,
+                seenToken: false,
               }
             : undefined,
         functionAsync: isFunctionKind ? pendingFunctionAsync : false,
@@ -1166,6 +1321,7 @@ export const splitScriptLines = (script: string): string[] => {
       pruneConciseFunctionContexts();
       index += 1;
     } else if (character === '[') {
+      noteBindingPatternStart();
       bracketDepth += 1;
       if (
         followsMethodComputedDepth === undefined &&
@@ -1185,6 +1341,7 @@ export const splitScriptLines = (script: string): string[] => {
       index += 1;
     } else if (character === ']') {
       bracketDepth = Math.max(0, bracketDepth - 1);
+      noteBindingPatternClose();
       if (pendingMethodComputedDepth !== undefined && bracketDepth < pendingMethodComputedDepth) {
         pendingMethodComputedDepth = undefined;
         pendingMethodNameComplete = true;
@@ -1201,6 +1358,7 @@ export const splitScriptLines = (script: string): string[] => {
       pruneConciseFunctionContexts();
       index += 1;
     } else if (character === '{') {
+      noteBindingPatternStart();
       const pendingClass = pendingClassBodies.at(-1);
       const matchesClass =
         pendingClass !== undefined &&
@@ -1210,24 +1368,29 @@ export const splitScriptLines = (script: string): string[] => {
         pendingClass.bracketDepth === bracketDepth &&
         !followsBodyBrace &&
         (pendingClass.stage === 'start' || lastTokenKind === 'operand');
-      let frame: BraceFrame = { allowsRegexAfterClose: false, kind: 'body' };
+      let frame: BraceFrame = { allowsRegexAfterClose: false, context, kind: 'body' };
       if (followsSwitchBody) {
-        frame = { allowsRegexAfterClose: true, kind: 'switch' };
+        frame = { allowsRegexAfterClose: true, context, kind: 'switch' };
       } else if (pendingClass !== undefined && matchesClass) {
         pendingClassBodies.pop();
         frame = pendingClass.declaration
-          ? { allowsRegexAfterClose: true, isClassBody: true, kind: 'block' }
-          : { allowsRegexAfterClose: false, isClassBody: true, kind: 'body' };
+          ? { allowsRegexAfterClose: true, context, isClassBody: true, kind: 'block' }
+          : { allowsRegexAfterClose: false, context, isClassBody: true, kind: 'body' };
       } else if (followsBodyBrace && !nextBraceIsBlock) {
         // An arrow body brace is a statement region whose closing `}` ends an
         // Expression, not a statement block.
-        frame = { allowsRegexAfterClose: false, kind: 'body' };
+        frame = {
+          allowsRegexAfterClose: false,
+          asiAllowsRegexAfterClose: true,
+          context,
+          kind: 'body',
+        };
       } else if (!nextBraceIsBlock) {
-        frame = { allowsRegexAfterClose: false, kind: 'object' };
+        frame = { allowsRegexAfterClose: false, context, kind: 'object' };
       } else if (nextBraceCloseAllowsRegex) {
-        frame = { allowsRegexAfterClose: true, kind: 'block' };
+        frame = { allowsRegexAfterClose: true, context, kind: 'block' };
       }
-      const topFrame = braceStack.at(-1);
+      const topFrame = activeBraceFrame();
       const isMethodBody =
         followsClosedParenKind === 'expression' &&
         (topFrame?.isClassBody === true || topFrame?.kind === 'object');
@@ -1279,8 +1442,11 @@ export const splitScriptLines = (script: string): string[] => {
         context.braceDepth -= 1;
         const frame = braceStack.pop();
         regexAllowed = frame?.allowsRegexAfterClose ?? false;
-        nextBraceIsBlock = regexAllowed || braceStack.at(-1)?.isClassBody === true;
+        nextBraceIsBlock = regexAllowed || activeBraceFrame()?.isClassBody === true;
         nextBraceCloseAllowsRegex = regexAllowed;
+        if (frame?.asiAllowsRegexAfterClose === true) {
+          asiRegexAfterBreak = true;
+        }
         popTernaryDepth();
       } else if (contexts.length > 1) {
         contexts.pop();
@@ -1293,6 +1459,7 @@ export const splitScriptLines = (script: string): string[] => {
         nextBraceIsBlock = false;
         nextBraceCloseAllowsRegex = false;
       }
+      noteBindingPatternClose();
       prunePendingCaseClauses();
       prunePendingClassBodies();
       pruneConciseFunctionContexts();
@@ -1385,6 +1552,13 @@ export const splitScriptLines = (script: string): string[] => {
         if (character === '*') {
           noteAsterisk(followsAsyncPrefix, insideComputedName);
         }
+        if (character === '=') {
+          noteBindingEquals();
+        } else if (character === ',') {
+          noteBindingComma();
+        } else if (character === ';') {
+          removeMatchingBindingDeclaration();
+        }
         updateMemberValueState(character);
         if (character === ';' || character === ',') {
           endConciseFunctionContextsAtCurrentScope(context);
@@ -1441,9 +1615,20 @@ export const splitScriptLines = (script: string): string[] => {
         continue;
       }
       const wasAtStatementStart = nextBraceIsBlock;
-      const enclosingBraceFrame = braceStack.at(-1);
+      const enclosingBraceFrame = activeBraceFrame();
       const inClassOrObjectBody =
         enclosingBraceFrame?.isClassBody === true || enclosingBraceFrame?.kind === 'object';
+      const memberFrame = activeMemberFrame();
+      const isMemberNamePosition = memberFrame !== undefined && memberFrame.memberInValue !== true;
+      const bindingPhaseBeforeIdentifier = matchingBindingDeclaration()?.phase;
+      if (bindingPhaseBeforeIdentifier === 'expectBinding' && RESERVED_BINDING_WORD.test(word)) {
+        removeMatchingBindingDeclaration();
+      } else {
+        noteBindingIdentifier();
+        if (bindingPhaseBeforeIdentifier === 'afterBinding' && (word === 'of' || word === 'in')) {
+          removeMatchingBindingDeclaration();
+        }
+      }
       const isForAwait = word === 'await' && followsForAwait;
       const functionContext =
         word === 'await' || word === 'yield' ? activeFunctionContext() : undefined;
@@ -1466,7 +1651,7 @@ export const splitScriptLines = (script: string): string[] => {
         forHeader.seenOf = true;
       }
       const isStaticBlock =
-        word === 'static' && braceStack.at(-1)?.isClassBody === true && nextCharacter === '{';
+        word === 'static' && activeBraceFrame()?.isClassBody === true && nextCharacter === '{';
       regexAllowed = REGEX_PRECEDING_KEYWORD.test(word) || isForOfSeparator || isContextualKeyword;
       if (isForAwait) {
         pendingControlParen = true;
@@ -1488,10 +1673,11 @@ export const splitScriptLines = (script: string): string[] => {
       if (wasAtStatementStart) {
         pendingLabel = true;
       }
+      pendingExportKeyword = word === 'export' && !inClassOrObjectBody;
       const isMethodModifierName =
         !insideComputedName && followsMethodModifiers !== undefined && !followsMethodNameComplete;
       const isAsyncPrefixedName = !insideComputedName && followsAsyncPrefix;
-      if (word === 'function' && !isMethodModifierName) {
+      if (word === 'function' && !isMethodModifierName && !isMemberNamePosition) {
         pendingFunctionParen = true;
         pendingFunctionIsDeclaration = wasAtStatementStart || followsAsyncDeclaration;
         pendingFunctionAsync = followsAsyncPrefix;
@@ -1501,7 +1687,7 @@ export const splitScriptLines = (script: string): string[] => {
         pendingMethodModifiers = followsMethodModifiers;
         pendingMethodNameComplete = true;
         pendingMethodComputedDepth = undefined;
-      } else if (isAsyncPrefixedName && word !== 'function') {
+      } else if (isAsyncPrefixedName && (word !== 'function' || isMemberNamePosition)) {
         pendingMethodModifiers = { async: true, generator: false };
         pendingMethodNameComplete = true;
         pendingMethodComputedDepth = undefined;
@@ -1512,7 +1698,7 @@ export const splitScriptLines = (script: string): string[] => {
           pendingAsyncDeclaration = true;
         }
       }
-      if (word === 'class' && !(wasAtStatementStart && braceStack.at(-1)?.isClassBody === true)) {
+      if (word === 'class' && !(wasAtStatementStart && activeBraceFrame()?.isClassBody === true)) {
         pendingClassBodies.push({
           braceDepth: braceStack.length,
           bracketDepth,
@@ -1522,7 +1708,14 @@ export const splitScriptLines = (script: string): string[] => {
           stage: 'start',
         });
       }
-      if ((word === 'case' || word === 'default') && braceStack.at(-1)?.kind === 'switch') {
+      if (
+        !inClassOrObjectBody &&
+        (word === 'let' || word === 'const' || word === 'var') &&
+        (forHeader !== undefined ? atForHeaderStart : wasAtStatementStart || followsExportKeyword)
+      ) {
+        startBindingDeclaration();
+      }
+      if ((word === 'case' || word === 'default') && activeBraceFrame()?.kind === 'switch') {
         pendingCaseClauses.push({
           braceDepth: braceStack.length,
           bracketDepth,

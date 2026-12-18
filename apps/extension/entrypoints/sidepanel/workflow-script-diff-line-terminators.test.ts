@@ -632,6 +632,93 @@ describe('workflow script unified diff line terminators', () => {
     ]);
   });
 
+  it('does not leak class or object member state into template substitutions', () => {
+    const scripts = [
+      `async function outer() { const o = { a: \`\${0, String(await /'/)}\` }; const s = 'a\u2028//'; page.click('#x'); } outer();`,
+      `const o = { async m() { const a = \`\${0, String(await /'/)}\`; const s = 'a\u2028//'; page.click('#x'); } };`,
+      `class C { async m() { const a = \`\${0, String(await /'/)}\`; const s = 'a\u2028//'; page.click('#x'); } }`,
+    ];
+    const splitScripts = [
+      `async function outer() { const o = { a: \`x\n\${String(await /'/)}\` }; const s = 'a\u2028//'; page.click('#x'); } outer();`,
+      `async function outer() { const o = { a: \`\${0}\n\${String(await /'/)}\` }; const s = 'a\u2028//'; page.click('#x'); } outer();`,
+      `async function outer() { const o = { a: \`\${0\n}\${String(await /'/)}\` }; const s = 'a\u2028//'; page.click('#x'); } outer();`,
+      `async function outer() { const o = { a: \`\${0}\n\` + String(await /'/) }; const s = 'a\u2028//'; page.click('#x'); } outer();`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+    for (const script of splitScripts) {
+      expect(splitScriptLines(script)).toStrictEqual(script.split('\n'));
+    }
+  });
+
+  it('restores regex state after ASI line breaks following uninitialized declarations and arrow block bodies', () => {
+    for (const head of ['let x', 'var x, y', 'let [a]', 'const f = () => {}']) {
+      const tail = `/'/.test(0); const s = 'a\u2028//'; page.click('#x');`;
+
+      expect(splitScriptLines(`${head}\n${tail}`)).toStrictEqual([head, tail]);
+    }
+  });
+
+  it('does not track binding declarations in property access or non-declaration `let` uses', () => {
+    const scripts = [
+      `obj.var\nx\n/ 1; const s = 'a\u2028//'; page.click('#x');`,
+      `let.a\nx\n/ 1; const s = 'a\u2028//'; page.click('#x');`,
+      `let.a\n/ 1; const s = 'a\u2028//'; page.click('#x');`,
+      `let = 1\nx\n/ 1; const s = 'a\u2028//'; page.click('#x');`,
+      `for (a = let[0]\n/ 2; ;) { /* ' */ const s = 'a\u2028//'; page.click('#x'); }`,
+      `for (; let[0]\n/ 2;) { /* ' */ const s = 'a\u2028//'; page.click('#x'); }`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual(script.split('\n'));
+    }
+
+    const exportScript = `export let x\n/'/.test(0); const s = 'a\u2028//'; page.click('#x');`;
+    expect(splitScriptLines(exportScript)).toStrictEqual(exportScript.split('\n'));
+  });
+
+  it('keeps tracking binding lists when a binding is named `of` or `in`', () => {
+    const scripts = [
+      `let of, x\n/'/.test(0); const s = 'a\u2028//'; page.click('#x');`,
+      `let of = 1, x\n/'/.test(0); const s = 'a\u2028//'; page.click('#x');`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual(script.split('\n'));
+    }
+  });
+
+  it('does not treat reserved words as binding identifiers after a declaration keyword', () => {
+    for (const word of ['this', 'true', 'false', 'null']) {
+      const script = `let\n${word}\n/ 2; const s = 'a\u2028//'; page.click('#x');`;
+
+      expect(splitScriptLines(script)).toStrictEqual(script.split('\n'));
+    }
+  });
+
+  it('does not apply template-text newlines to JavaScript line-break state', () => {
+    const splitScripts = [
+      `async function outer() { const o = { a: \`\${0}\n\${1}\` + String(await /'/) }; const s = 'a\u2028//'; page.click('#x'); } outer();`,
+      `async function outer() { const o = { a: \`\${0}\n\` + String(await /'/) }; const s = 'a\u2028//'; page.click('#x'); } outer();`,
+    ];
+
+    for (const script of splitScripts) {
+      expect(splitScriptLines(script)).toStrictEqual(script.split('\n'));
+    }
+  });
+
+  it('does not enter function expression state for a class field named function', () => {
+    const script = `class C { function\nasync m() { const r = await /'/; const s = 'a\u2028//'; page.click('#x'); } }\nawait new C().m();`;
+
+    expect(splitScriptLines(script)).toStrictEqual([
+      'class C { function',
+      `async m() { const r = await /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      'await new C().m();',
+    ]);
+  });
+
   it('tracks class bodies after fields named class and static blocks with comments', () => {
     const scripts = [
       `class C { m() {} class\nx() { class D {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); } }`,

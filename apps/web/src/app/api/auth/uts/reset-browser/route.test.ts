@@ -35,6 +35,7 @@ const cookie = [
   '__Host-kilo-web-session=synthetic-handle.synthetic-binding',
   '__Host-kilo-web-tx-synthetic-state=synthetic-transaction',
   '__Secure-next-auth.session-token=synthetic-legacy',
+  '__Host-kilo-web-dbsc=synthetic-bound',
 ].join('; ');
 
 function reset(headers: Record<string, string>) {
@@ -82,6 +83,7 @@ test.each<Record<string, string>>([{ origin }, { 'sec-fetch-site': 'same-origin'
       '__Host-kilo-web-session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax',
       '__Host-kilo-web-tx-synthetic-state=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax',
       '__Secure-next-auth.session-token=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax',
+      '__Host-kilo-web-dbsc=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax',
     ]);
   }
 );

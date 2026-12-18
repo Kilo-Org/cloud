@@ -4,8 +4,9 @@ import {
   UTS_NOTICE_DELIVERY_MAX_ROUNDS,
   UTS_NOTICE_KINDS,
 } from '@kilocode/uts-contracts';
+import pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import { IdentityStoreError } from '../../src/db/client';
+import { IdentityStore, IdentityStoreError, TRANSACTION_LOCK_TIMEOUT } from '../../src/db/client';
 import { noticeAttemptOutcome, noticeKind } from '../../src/db/tables';
 import { credentialNotices } from '../../src/notices/credential';
 import {
@@ -32,11 +33,13 @@ import {
   placeName,
   renderNotice,
 } from '../../src/notices/kinds';
-import type {
-  ClaimedNotice,
-  FinishInput,
-  FinishResult,
-  NoticeStore,
+import {
+  type ClaimedNotice,
+  type FinishInput,
+  type FinishResult,
+  KNOWN_SIGN_IN_CONTEXT_DAYS,
+  type NoticeStore,
+  identityStoreNotices,
 } from '../../src/notices/store';
 import { mailgunEmail } from '../../src/notices/transports';
 
@@ -545,5 +548,102 @@ describe('Mailgun email', () => {
       throw new TypeError('network');
     });
     expect(await send(message)).toBe('retryable_failure');
+  });
+});
+
+type RetentionCounts = {
+  known_devices: number;
+  known_networks: number;
+  notices: number;
+};
+
+function retentionStore(options: { counts?: RetentionCounts; failure?: Error } = {}) {
+  const queries: { text: string; values: unknown[] }[] = [];
+  const client = {
+    query: async (
+      config: string | { text: string; values?: unknown[] },
+      maybeValues?: unknown[]
+    ) => {
+      const text = typeof config === 'string' ? config : config.text;
+      const values = maybeValues ?? (typeof config === 'string' ? [] : (config.values ?? []));
+      queries.push({ text, values });
+      if (options.failure && text.includes('WITH stale_devices AS')) throw options.failure;
+      const rows =
+        text === 'COMMIT'
+          ? []
+          : [options.counts ?? { known_devices: 0, known_networks: 0, notices: 0 }];
+      const command = text === 'COMMIT' ? 'COMMIT' : text.startsWith('BEGIN') ? 'BEGIN' : 'SELECT';
+      return { rows, fields: [], rowCount: rows.length, command };
+    },
+  };
+  return { queries, store: new IdentityStore(client as unknown as pg.Client) };
+}
+
+describe('notice retention', () => {
+  it('deletes all three retention kinds in one statement inside a bounded transaction with SKIP LOCKED selections', async () => {
+    const batch = 17;
+    const { queries, store } = retentionStore({
+      counts: { known_devices: 2, known_networks: 0, notices: 7 },
+    });
+    const steps = await identityStoreNotices(store).maintainNoticeRows(batch);
+    expect(steps).toEqual([
+      { kind: 'known_devices', deleted: 2 },
+      { kind: 'known_networks', deleted: 0 },
+      { kind: 'notices', deleted: 7 },
+    ]);
+    expect(queries).toHaveLength(3);
+    const [begin, statement, commit] = queries;
+    expect(begin.text).toContain('BEGIN;');
+    expect(begin.text).toContain("SET LOCAL statement_timeout = '5s'");
+    expect(begin.text).toContain(`SET LOCAL lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}'`);
+    expect(begin.text).toContain("SET LOCAL transaction_timeout = '10s'");
+    expect(begin.values).toEqual([]);
+    expect(commit.text).toBe('COMMIT');
+    expect(commit.values).toEqual([]);
+    const { text, values } = statement;
+    expect(text.trimStart().startsWith('WITH stale_devices AS')).toBe(true);
+    expect(text).not.toMatch(/\b(?:BEGIN|COMMIT|ROLLBACK)\b/i);
+    expect(text.match(/DELETE FROM/g) ?? []).toHaveLength(3);
+    for (const cte of ['stale_devices', 'stale_networks', 'stale_notices']) {
+      expect(text).toContain(cte);
+    }
+    expect(text.match(/FOR UPDATE SKIP LOCKED/g) ?? []).toHaveLength(3);
+    expect(
+      text.match(new RegExp(`LIMIT ${batch}\\s+FOR UPDATE SKIP LOCKED`, 'g')) ?? []
+    ).toHaveLength(3);
+    expect(
+      text.match(new RegExp(`make_interval\\(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS}\\)`, 'g')) ?? []
+    ).toHaveLength(4);
+    expect(text.match(/notice\.delivery IN \('delivered', 'failed'\)/g) ?? []).toHaveLength(2);
+    expect(text.match(/interval '400 days'/g) ?? []).toHaveLength(2);
+    expect(values).toEqual([]);
+  });
+
+  it.each([0, -1, 1.5, 5001, Number.NaN])(
+    'rejects invalid batch %s without querying Postgres',
+    async batch => {
+      const { queries, store } = retentionStore();
+      await expect(identityStoreNotices(store).maintainNoticeRows(batch)).rejects.toMatchObject({
+        name: 'IdentityStoreError',
+        failure: 'permanent',
+        sqlState: '22023',
+      });
+      expect(queries).toEqual([]);
+    }
+  );
+
+  it('propagates database failures as IdentityStoreError', async () => {
+    const failure = Object.create(pg.DatabaseError.prototype) as pg.DatabaseError;
+    Object.assign(failure, { code: '57014', constraint: undefined, table: undefined });
+    const { queries, store } = retentionStore({ failure });
+    await expect(identityStoreNotices(store).maintainNoticeRows(10)).rejects.toMatchObject({
+      name: 'IdentityStoreError',
+      failure: 'retryable',
+      sqlState: '57014',
+    });
+    expect(queries).toHaveLength(3);
+    expect(queries[0].text).toContain('BEGIN;');
+    expect(queries[1].text.trimStart().startsWith('WITH stale_devices AS')).toBe(true);
+    expect(queries[2].text).toBe('ROLLBACK');
   });
 });

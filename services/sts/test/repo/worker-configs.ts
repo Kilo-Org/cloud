@@ -371,6 +371,12 @@ const DispatchNamespaceSchema = z.strictObject({
 });
 
 const ObservabilitySchema = z.looseObject({
+  logs: z
+    .looseObject({
+      enabled: z.boolean().optional(),
+      invocation_logs: z.boolean().optional(),
+    })
+    .optional(),
   traces: z.looseObject({ enabled: z.boolean().optional() }).optional(),
 });
 

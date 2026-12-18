@@ -22,6 +22,8 @@ export const AuthorizationServerMetadataSchema = z.looseObject({
   scopes_supported: z.array(z.string().min(1)).min(1).optional(),
   /** RFC 8414, section 2. */
   response_modes_supported: z.array(z.string().min(1)).min(1).optional(),
+  /** OIDC Discovery 1.0 section 3 (registered by RFC 8414): the `acr_values` UTS honors. */
+  acr_values_supported: z.array(z.string().min(1)).min(1).optional(),
   authorization_endpoint: z.url().optional(),
   token_endpoint: z.url().optional(),
   revocation_endpoint: z.url().optional(),
@@ -29,12 +31,17 @@ export const AuthorizationServerMetadataSchema = z.looseObject({
   code_challenge_methods_supported: z.array(z.string().min(1)).optional(),
   /** RFC 8628, section 4. */
   device_authorization_endpoint: z.url().optional(),
+  /** RFC 9126, section 5. */
+  pushed_authorization_request_endpoint: z.url().optional(),
   token_endpoint_auth_methods_supported: z.array(z.string().min(1)).optional(),
   token_endpoint_auth_signing_alg_values_supported: z.array(z.string().min(1)).optional(),
   revocation_endpoint_auth_methods_supported: z.array(z.string().min(1)).optional(),
   introspection_endpoint_auth_methods_supported: z.array(z.string().min(1)).optional(),
   /** RFC 9449, section 5.1. */
   dpop_signing_alg_values_supported: z.array(z.string().min(1)).optional(),
+  /** draft-ietf-oauth-attestation-based-client-auth-11, section 8. */
+  client_attestation_signing_alg_values_supported: z.array(z.string().min(1)).optional(),
+  client_attestation_pop_signing_alg_values_supported: z.array(z.string().min(1)).optional(),
   /** RFC 9207, section 3. */
   authorization_response_iss_parameter_supported: z.boolean().optional(),
   /** OAuth Client ID Metadata Document: a client id may be the HTTPS URL of its metadata. */

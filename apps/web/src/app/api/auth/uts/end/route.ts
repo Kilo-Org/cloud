@@ -25,6 +25,7 @@ import {
   retiredNextAuthSessionCookies,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { expiredDbscCookies } from '@kilocode/web-shared/lib/uts-bff/dbsc';
 import {
   browserReservation,
   browserReservationIsLive,
@@ -120,11 +121,12 @@ export async function POST(request: Request): Promise<Response> {
 
   const secure = setup.appOrigin.startsWith('https://');
   let expiryCookies: readonly string[] = [];
+  // Every confirmed end also expires the DBSC bound cookie the request presented.
   const ended = (setCookies: readonly string[] = expiryCookies) =>
     browserSessionResponse({
       status: 200,
       json: { status: 'ended' },
-      setCookies,
+      setCookies: [...setCookies, ...expiredDbscCookies(cookieHeader)],
     });
   const refused = () =>
     browserSessionResponse({

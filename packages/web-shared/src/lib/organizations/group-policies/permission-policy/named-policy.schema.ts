@@ -22,7 +22,7 @@ export const NamedPolicyKindSchema = z.enum([
 
 export const NAMED_POLICY_SCHEMA_VERSION = 1;
 export const NAMED_POLICY_EXECUTION_OSES = ['linux', 'macos', 'windows'] as const;
-const MAX_AUTHORED_POLICY_JSON_BYTES = 2 * MAX_PERMISSION_POLICY_BYTES;
+export const MAX_AUTHORED_POLICY_JSON_BYTES = 2 * MAX_PERMISSION_POLICY_BYTES;
 const utf8 = new TextEncoder();
 
 const agentPermissionSet = z.strictObject(AgentPermissionFields);

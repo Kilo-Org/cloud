@@ -45,13 +45,16 @@ describe('cron authorization refusal', () => {
   });
 });
 
-it('authorizes every cron route through cronAuthorizationRefusal', () => {
+it('authorizes every cron route and Discord gateway through cronAuthorizationRefusal', () => {
   const sourceRoot = join(__dirname, '..');
   const cronPath = 'app/api/cron';
-  const routes = readdirSync(join(sourceRoot, cronPath), { encoding: 'utf8', recursive: true })
-    .filter(file => /(?:^|[/\\])route\.ts$/.test(file))
-    .map(file => join(cronPath, file));
-  expect(routes.length).toBeGreaterThan(0);
+  const routes = [
+    ...readdirSync(join(sourceRoot, cronPath), { encoding: 'utf8', recursive: true })
+      .filter(file => /(?:^|[/\\])route\.ts$/.test(file))
+      .map(file => join(cronPath, file)),
+    'app/api/discord/gateway/route.ts',
+  ];
+  expect(routes.length).toBeGreaterThan(1);
 
   // Route factories that authorize the request themselves before any work.
   const factories = {
@@ -75,32 +78,6 @@ it('authorizes every cron route through cronAuthorizationRefusal', () => {
       file => !refuses(readFileSync(join(sourceRoot, file), 'utf8'))
     ),
   ];
-
-  expect(violations).toEqual([]);
-});
-
-it('delegates Discord gateway authorization to the shared comparator', () => {
-  const sourceRoot = join(__dirname, '..');
-  const violations = ['app/api/discord/gateway/route.ts'].filter(file => {
-    const source = readFileSync(join(sourceRoot, file), 'utf8');
-    if (/['"`]Bearer\s/.test(source)) return true;
-
-    const bindings = [
-      ...source.matchAll(
-        /\bconst\s+(\w+)\s*=\s*await\s+readServerSecret\(\s*['"`]CRON_SECRET['"`]\s*\)/g
-      ),
-    ];
-    if (bindings.length === 0 || !/\bisCronAuthorizationValid\s*\(/.test(source)) return true;
-    return bindings.some(([, name]) => {
-      // A route can bind the secret, check that it is present, or pass it to the comparator.
-      // Any other use can bypass the comparator, including a comparison via an aliased header.
-      const approved = new RegExp(
-        `\\bconst\\s+${name}\\s*=|\\bisCronAuthorizationValid\\s*\\([^;{}]*?,\\s*${name}\\s*\\)|!\\s*${name}\\b(?!\\s*[.?=<>!\\[])`,
-        'g'
-      );
-      return new RegExp(`\\b${name}\\b`).test(source.replace(approved, ''));
-    });
-  });
 
   expect(violations).toEqual([]);
 });

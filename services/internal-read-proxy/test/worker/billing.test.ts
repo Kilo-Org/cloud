@@ -1,6 +1,8 @@
 import {
   AuditEventSchema,
+  INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   INTERNAL_READ_PROXY_PATHS as PATHS,
+  InternalReadProxyBillingVercelChargesResultSchema,
   isInternalReadProxyAuditEvent,
   STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
@@ -301,6 +303,58 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
       },
     ]);
   });
+
+  it.each([
+    { length: 0, expectedStatus: 'ok', expectedHttpStatus: 200 },
+    { length: 1400, expectedStatus: 'response_too_large', expectedHttpStatus: 413 },
+  ])(
+    'returns complete Vercel charges or refuses at the byte cap ($expectedStatus)',
+    async ({ length, expectedStatus, expectedHttpStatus }) => {
+      const rowCount = INTERNAL_READ_PROXY_MAX_RESULT_ROWS + 1;
+      const label = '\\'.repeat(length);
+      const jsonl = Array.from({ length: rowCount }, (_, index) =>
+        JSON.stringify({
+          EffectiveCost: 1,
+          ServiceName: `${label} compute`,
+          ChargeCategory: 'Usage',
+          SkuId: `sku-${index}`,
+          RegionId: label,
+        })
+      ).join('\n');
+
+      const fetchMock = vi.fn(async () => new Response(jsonl));
+      const { response, json, testEnv } = await callRoute(
+        PATHS.billingVercelCharges,
+        { startDate: '2026-12-01', endDate: '2026-12-01' },
+        fetchMock,
+        { IRP_VERCEL_BILLING_TOKEN: 'vercel-synthetic-token' }
+      );
+
+      const result = InternalReadProxyBillingVercelChargesResultSchema.parse(json);
+      expect(response.status).toBe(expectedHttpStatus);
+      expect(result.status).toBe(expectedStatus);
+      if (expectedStatus === 'ok') {
+        expect(result).toMatchObject({ rowCount, truncated: false });
+        const events = await runInDurableObject(
+          tokenLedgerStub(testEnv, CONFIG, 'billing'),
+          (_instance, state) =>
+            state.storage.sql
+              .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+              .toArray()
+              .map(row => AuditEventSchema.parse(JSON.parse(row.event)))
+        );
+        const executed = events.findLast(
+          event =>
+            event.type === 'ai.kilo.internal_read_proxy.query.executed' &&
+            event.data.attributes.operation === 'vercel.charges'
+        );
+        expect(executed?.data.attributes).toMatchObject({
+          rowCount: INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
+          truncated: false,
+        });
+      }
+    }
+  );
 
   it('signs AWS Cost Explorer requests with SigV4 and returns not_configured when missing', async () => {
     const missing = await callRoute(

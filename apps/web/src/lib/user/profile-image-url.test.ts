@@ -141,6 +141,12 @@ describe('isSearchableDisplayName', () => {
     ['zero-width space format char', 'Ada\u200bLovelace'],
     ['bidi override format char', 'Ada\u202eLovelace'],
     ['BOM format char', 'Ada\ufeffLovelace'],
+    ['leading Hangul filler', '\u3164Admin'],
+    ['all invisible blank fillers', '\u3164\u2800'],
+    ['trailing Braille blank', 'Ada\u2800'],
+    ['embedded Hangul choseong filler', 'Ada\u115fLovelace'],
+    ['embedded Hangul jungseong filler', 'Ada\u1160Lovelace'],
+    ['trailing halfwidth Hangul filler', 'Ada\uffa0'],
     ['WorkOS placeholder "undefined"', 'undefined'],
     ['WorkOS placeholder "null"', 'null'],
     ['WorkOS placeholder "undefined undefined"', 'undefined undefined'],
@@ -167,6 +173,9 @@ describe('backfillSearchableDisplayName', () => {
     expect(backfillSearchableDisplayName('a'.repeat(201), 'Ada Lovelace', 'ada@example.com')).toBe(
       'Ada Lovelace'
     );
+    expect(backfillSearchableDisplayName('\u3164\u2800', 'Ada Lovelace', 'ada@example.com')).toBe(
+      'Ada Lovelace'
+    );
   });
 
   test('never overwrites an already-searchable display name', () => {
@@ -180,6 +189,7 @@ describe('backfillSearchableDisplayName', () => {
     expect(backfillSearchableDisplayName('', 'null null', 'ada@example.com')).toBeNull();
     expect(backfillSearchableDisplayName('', 'ada@example.com', 'ada@example.com')).toBeNull();
     expect(backfillSearchableDisplayName('', 'Ada\u200bLovelace', 'ada@example.com')).toBeNull();
+    expect(backfillSearchableDisplayName('', '\u3164Admin', 'ada@example.com')).toBeNull();
     expect(backfillSearchableDisplayName('', 'a'.repeat(201), 'ada@example.com')).toBeNull();
     expect(backfillSearchableDisplayName('', 123 as unknown, 'ada@example.com')).toBeNull();
   });
@@ -324,6 +334,10 @@ describe('validateEditableDisplayName', () => {
       ok: true,
       value: 'Ada Lovelace',
     });
+    expect(validateEditableDisplayName('홍길동')).toEqual({
+      ok: true,
+      value: '홍길동',
+    });
     expect(validateEditableDisplayName('a'.repeat(MAX_SELF_SERVE_DISPLAY_NAME_LENGTH))).toEqual({
       ok: true,
       value: 'a'.repeat(MAX_SELF_SERVE_DISPLAY_NAME_LENGTH),
@@ -339,6 +353,10 @@ describe('validateEditableDisplayName', () => {
       ok: false,
       error: 'Enter a valid display name',
     });
+    expect(validateEditableDisplayName('!!!')).toEqual({
+      ok: false,
+      error: 'Enter a valid display name',
+    });
     expect(validateEditableDisplayName('a'.repeat(MAX_SELF_SERVE_DISPLAY_NAME_LENGTH + 1))).toEqual(
       {
         ok: false,
@@ -350,6 +368,21 @@ describe('validateEditableDisplayName', () => {
       error: 'Display name cannot contain @',
     });
     expect(validateEditableDisplayName('undefined undefined')).toEqual({
+      ok: false,
+      error: 'Enter a valid display name',
+    });
+  });
+
+  test.each([
+    ['leading Hangul filler', '\u3164Admin'],
+    ['trailing Braille blank', 'Ada\u2800'],
+    ['embedded Hangul choseong filler', 'Ada\u115fLovelace'],
+    ['embedded Hangul jungseong filler', 'Ada\u1160Lovelace'],
+    ['trailing halfwidth Hangul filler', 'Ada\uffa0'],
+    ['all Hangul choseong/jungseong fillers', '\u115f\u1160'],
+    ['all halfwidth Hangul filler', '\uffa0'],
+  ])('rejects invisible blank filler characters (%s)', (_label, input) => {
+    expect(validateEditableDisplayName(input)).toEqual({
       ok: false,
       error: 'Enter a valid display name',
     });

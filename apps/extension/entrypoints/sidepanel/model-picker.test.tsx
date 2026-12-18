@@ -7,12 +7,30 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 import type { SignedInAccount } from '@/src/shared/account-credential';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
+import type { buildExtensionModelPickerRows as BuildExtensionModelPickerRows } from '@/src/shared/model-picker-rows';
 import { ModelPicker } from './model-picker';
 import { useModelPreferences } from './use-model-preferences';
+
+const buildRowsSpy = vi.hoisted(() => vi.fn());
 
 vi.mock('./use-model-preferences', () => ({
   useModelPreferences: vi.fn(),
 }));
+
+vi.mock('@/src/shared/model-picker-rows', async importOriginal => {
+  const actual = await importOriginal<{
+    buildExtensionModelPickerRows: typeof BuildExtensionModelPickerRows;
+  }>();
+  return {
+    ...actual,
+    buildExtensionModelPickerRows: (
+      ...args: Parameters<typeof actual.buildExtensionModelPickerRows>
+    ) => {
+      buildRowsSpy(...args);
+      return actual.buildExtensionModelPickerRows(...args);
+    },
+  };
+});
 
 const auth: SignedInAccount = { email: 'user@kilo.ai', identity: 'uts:grant-1' };
 
@@ -25,7 +43,7 @@ const gatewayModel = (id: string, name: string, isPreferred = false): KiloGatewa
 
 const mockUseModelPreferences = vi.mocked(useModelPreferences);
 
-const renderModelPicker = ({
+const modelPickerElement = ({
   disabled = false,
   model,
   modelOptions,
@@ -34,16 +52,20 @@ const renderModelPicker = ({
   readonly model: string;
   readonly modelOptions: readonly KiloGatewayModelOption[];
 }) =>
-  render(
-    createElement(ModelPicker, {
-      auth,
-      disabled,
-      model,
-      modelOptions,
-      onModelChange: vi.fn(),
-      organizationId: undefined,
-    })
-  );
+  createElement(ModelPicker, {
+    auth,
+    disabled,
+    model,
+    modelOptions,
+    onModelChange: vi.fn(),
+    organizationId: undefined,
+  });
+
+const renderModelPicker = (props: {
+  readonly disabled?: boolean;
+  readonly model: string;
+  readonly modelOptions: readonly KiloGatewayModelOption[];
+}) => render(modelPickerElement(props));
 
 describe('model picker stored-model display', () => {
   beforeEach(() => {
@@ -187,5 +209,95 @@ describe('model picker pinned search bar', () => {
 
     expect(document.activeElement).toBe(searchAfterScroll);
     expect(searchAfterScroll.value).toBe('model 5');
+  });
+});
+
+describe('model picker deferred preferences', () => {
+  beforeEach(() => {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    buildRowsSpy.mockClear();
+    mockUseModelPreferences.mockClear();
+    mockUseModelPreferences.mockReturnValue({
+      favorites: new Set<string>(),
+      refetch: vi.fn(),
+      status: 'ready',
+      toggleError: false,
+      toggleFavorite: vi.fn(),
+    });
+  });
+
+  const modelOptions = [gatewayModel('org/model-0', 'Model 0')];
+
+  it('stays disabled while closed or disabled on a read-only session', () => {
+    const view = renderModelPicker({ disabled: true, model: 'org/model-0', modelOptions });
+
+    expect(mockUseModelPreferences).toHaveBeenLastCalledWith({
+      auth,
+      enabled: false,
+      organizationId: undefined,
+    });
+    expect(buildRowsSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(view.getByLabelText('Model'));
+    expect(mockUseModelPreferences).toHaveBeenLastCalledWith({
+      auth,
+      enabled: false,
+      organizationId: undefined,
+    });
+
+    view.rerender(modelPickerElement({ disabled: false, model: 'org/model-0', modelOptions }));
+    expect(mockUseModelPreferences).toHaveBeenLastCalledWith({
+      auth,
+      enabled: false,
+      organizationId: undefined,
+    });
+  });
+
+  it('latches enabled after the first interactive open and skips rows while closed', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions });
+    expect(mockUseModelPreferences).toHaveBeenLastCalledWith({
+      auth,
+      enabled: false,
+      organizationId: undefined,
+    });
+
+    fireEvent.click(view.getByLabelText('Model'));
+    expect(mockUseModelPreferences).toHaveBeenLastCalledWith({
+      auth,
+      enabled: true,
+      organizationId: undefined,
+    });
+    expect(buildRowsSpy).toHaveBeenCalledOnce();
+
+    fireEvent.click(view.getByLabelText('Close model picker'));
+    expect(buildRowsSpy).toHaveBeenCalledOnce();
+    expect(mockUseModelPreferences).toHaveBeenLastCalledWith({
+      auth,
+      enabled: true,
+      organizationId: undefined,
+    });
+  });
+
+  it('keeps enabled across disabled toggles and reopening after first open', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    view.rerender(modelPickerElement({ disabled: true, model: 'org/model-0', modelOptions }));
+    expect(mockUseModelPreferences).toHaveBeenLastCalledWith({
+      auth,
+      enabled: true,
+      organizationId: undefined,
+    });
+
+    view.rerender(modelPickerElement({ disabled: false, model: 'org/model-0', modelOptions }));
+    fireEvent.click(view.getByLabelText('Model'));
+    expect(mockUseModelPreferences).toHaveBeenLastCalledWith({
+      auth,
+      enabled: true,
+      organizationId: undefined,
+    });
   });
 });

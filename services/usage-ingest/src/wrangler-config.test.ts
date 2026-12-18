@@ -18,6 +18,12 @@ describe('usage-ingest wrangler.jsonc ingress', () => {
     // subdomain stays on: turning it off before those callers move breaks production (IMP-20).
     expect(production.workers_dev).toBe(true);
     expect(production.preview_urls).toBe(false);
+    expect(production.logpush).toBe(true);
+    expect(production.observability).toEqual({
+      enabled: true,
+      logs: { enabled: true, invocation_logs: false },
+      traces: { enabled: false },
+    });
   });
 
   it('refuses an undeclared staging environment instead of rendering production', () => {

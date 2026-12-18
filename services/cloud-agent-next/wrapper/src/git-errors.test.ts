@@ -285,6 +285,48 @@ describe('gitOperationError provenance', () => {
     expect(error.gitFailureEvidence).toBeUndefined();
   });
 
+  describe('truncated pack transfer', () => {
+    const TRUNCATED_PACK_TRANSFER =
+      'error: RPC failed; curl 18 transfer closed with outstanding read data remaining\n' +
+      'fatal: early EOF\n' +
+      'fatal: fetch-pack: invalid index-pack output';
+
+    it.each(['clone', 'checkout'] as const)(
+      'classifies the paired truncated-transfer output during %s as a network failure',
+      operation => {
+        const error = gitOperationError(
+          gitResult(TRUNCATED_PACK_TRANSFER),
+          operation,
+          undefined,
+          'managed'
+        );
+
+        expect(error.subtype).toBe('git_network_failed');
+        expect(error.gitFailure).toBe(
+          `matcher=git_network_failed http=none operation=${operation} route=managed termination=nonzero_exit`
+        );
+      }
+    );
+
+    it.each([
+      ['early EOF alone', 'fatal: early EOF'],
+      ['invalid index-pack output alone', 'fatal: fetch-pack: invalid index-pack output'],
+      ['bad object', 'fatal: pack has bad object at offset 123'],
+      ['corrupt pack', 'fatal: pack is corrupt'],
+      [
+        'explicit corruption beside the paired output',
+        `${TRUNCATED_PACK_TRANSFER}\nfatal: pack has bad object at offset 123`,
+      ],
+    ])('keeps %s on git_pack_corrupt', (_name, stderr) => {
+      const error = gitOperationError(gitResult(stderr), 'checkout', undefined, 'managed');
+
+      expect(error.subtype).toBe('git_pack_corrupt');
+      expect(error.gitFailure).toBe(
+        'matcher=git_pack_corrupt http=none operation=checkout route=managed termination=nonzero_exit'
+      );
+    });
+  });
+
   it('reports a git process timeout', () => {
     const error = gitOperationError(
       { stdout: '', stderr: '', exitCode: 124, terminationReason: 'timeout' },

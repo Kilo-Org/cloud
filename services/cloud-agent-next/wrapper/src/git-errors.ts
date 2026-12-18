@@ -47,7 +47,17 @@ const GIT_FAILURE_PATTERNS = [
   },
   {
     subtype: 'git_pack_corrupt',
-    pattern: /bad object|pack.*corrupt|invalid index-pack output|early eof/i,
+    pattern: /bad object|pack.*corrupt/i,
+  },
+  // A truncated pack transfer prints both lines together. Either line alone,
+  // or any explicit corruption match above, stays git_pack_corrupt.
+  {
+    subtype: 'git_network_failed',
+    pattern: /(?=[\s\S]*early eof)(?=[\s\S]*fetch-pack: invalid index-pack output)/i,
+  },
+  {
+    subtype: 'git_pack_corrupt',
+    pattern: /invalid index-pack output|early eof/i,
   },
 ] as const satisfies ReadonlyArray<{ subtype: WorkspaceFailureSubtype; pattern: RegExp }>;
 

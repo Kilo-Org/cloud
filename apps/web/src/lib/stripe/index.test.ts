@@ -712,6 +712,84 @@ describe('ensurePaymentMethodStored', () => {
     expect(result?.brand).toBe('amex');
   });
 
+  test('should update organization_id when the existing row has none', async () => {
+    const org = await createOrganization(`PM org mismatch ${crypto.randomUUID()}`, testUser.id);
+    const first = await ensurePaymentMethodStored(testUser.id, mockStripePaymentMethod);
+    expect(first).not.toBeNull();
+    expect(first?.organization_id).toBeNull();
+
+    const second = await ensurePaymentMethodStored(
+      testUser.id,
+      mockStripePaymentMethod,
+      undefined,
+      org.id
+    );
+
+    expect(second).not.toBeNull();
+    expect(second?.id).toBe(first!.id);
+    expect(second?.organization_id).toBe(org.id);
+  });
+
+  test('should update organization_id when the existing row belongs to another organization', async () => {
+    const orgA = await createOrganization(`PM org A ${crypto.randomUUID()}`, testUser.id);
+    const orgB = await createOrganization(`PM org B ${crypto.randomUUID()}`, testUser.id);
+    const first = await ensurePaymentMethodStored(
+      testUser.id,
+      mockStripePaymentMethod,
+      undefined,
+      orgA.id
+    );
+    expect(first).not.toBeNull();
+    expect(first?.organization_id).toBe(orgA.id);
+
+    const second = await ensurePaymentMethodStored(
+      testUser.id,
+      mockStripePaymentMethod,
+      undefined,
+      orgB.id
+    );
+
+    expect(second).not.toBeNull();
+    expect(second?.id).toBe(first!.id);
+    expect(second?.organization_id).toBe(orgB.id);
+  });
+
+  test('should preserve organization_id when organizationId is omitted', async () => {
+    const org = await createOrganization(`PM org keep ${crypto.randomUUID()}`, testUser.id);
+    const first = await ensurePaymentMethodStored(
+      testUser.id,
+      mockStripePaymentMethod,
+      undefined,
+      org.id
+    );
+    expect(first).not.toBeNull();
+
+    const second = await ensurePaymentMethodStored(testUser.id, mockStripePaymentMethod);
+
+    expect(second).not.toBeNull();
+    expect(second?.id).toBe(first!.id);
+    expect(second?.organization_id).toBe(org.id);
+  });
+
+  test('should handle concurrent inserts for the same (user_id, stripe_id)', async () => {
+    const results = await Promise.all([
+      ensurePaymentMethodStored(testUser.id, mockStripePaymentMethod),
+      ensurePaymentMethodStored(testUser.id, mockStripePaymentMethod),
+    ]);
+
+    expect(results[0]).not.toBeNull();
+    expect(results[1]).not.toBeNull();
+    expect(results[0]?.id).toBe(results[1]?.id);
+
+    const rows = await db.query.payment_methods.findMany({
+      where: and(
+        eq(payment_methods.user_id, testUser.id),
+        eq(payment_methods.stripe_id, mockStripePaymentMethod.id)
+      ),
+    });
+    expect(rows).toHaveLength(1);
+  });
+
   test('should correctly check for existing fingerprints across deleted records', async () => {
     mockStripePaymentMethod.id = 'pm_deleted_123';
 

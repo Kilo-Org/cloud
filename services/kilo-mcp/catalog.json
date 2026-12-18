@@ -29493,6 +29493,7 @@
         },
         "allocations": {
           "minItems": 1,
+          "maxItems": 200,
           "type": "array",
           "items": {
             "type": "object",

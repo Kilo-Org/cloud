@@ -352,6 +352,18 @@ export async function processOrganizationExpirationsBatch(
   const currentStates = await db.transaction(async tx => {
     let updatedOrganizationIds = new Set<string>();
     if (prepared.length > 0) {
+      const preparedOrganizationIds = prepared.map(item => item.org.id);
+      // Take the affected row locks in organization UUID order before the multi-row UPDATE.
+      // The UPDATE joins a recordset and locks rows in plan order; writers that lock parent
+      // and child organizations by id (such as fund distribution) would otherwise be able
+      // to deadlock with a batch processing those same organizations in a different order.
+      await tx.execute(sql`
+        SELECT ${organizations.id}
+        FROM ${organizations}
+        WHERE ${inArray(organizations.id, preparedOrganizationIds)}
+        ORDER BY ${organizations.id}
+        FOR NO KEY UPDATE
+      `);
       const organizationUpdates = prepared.map(item => ({
         id: item.org.id,
         expected_total_microdollars_acquired: item.org.total_microdollars_acquired,
@@ -366,7 +378,8 @@ export async function processOrganizationExpirationsBatch(
         SET
           total_microdollars_acquired = update_values.total_microdollars_acquired,
           next_credit_expiration_at = update_values.next_credit_expiration_at,
-          microdollars_balance = organization.microdollars_balance + update_values.total_expired
+          microdollars_balance = organization.microdollars_balance + update_values.total_expired,
+          updated_at = now()
         FROM jsonb_to_recordset(${JSON.stringify(organizationUpdates)}::jsonb) AS update_values(
           id uuid,
           expected_total_microdollars_acquired bigint,
@@ -547,6 +560,14 @@ export async function processUserExpirationsBatch(
   const currentStates = await db.transaction(async tx => {
     let updatedUserIds = new Set<string>();
     if (prepared.length > 0) {
+      const preparedUserIds = prepared.map(item => item.user.id);
+      await tx.execute(sql`
+        SELECT ${kilocode_users.id}
+        FROM ${kilocode_users}
+        WHERE ${inArray(kilocode_users.id, preparedUserIds)}
+        ORDER BY ${kilocode_users.id}
+        FOR NO KEY UPDATE
+      `);
       const userUpdates = prepared.map(item => ({
         id: item.user.id,
         expected_total_microdollars_acquired: item.user.total_microdollars_acquired,
@@ -559,7 +580,8 @@ export async function processUserExpirationsBatch(
         UPDATE ${kilocode_users} AS user_account
         SET
           total_microdollars_acquired = update_values.total_microdollars_acquired,
-          next_credit_expiration_at = update_values.next_credit_expiration_at
+          next_credit_expiration_at = update_values.next_credit_expiration_at,
+          updated_at = now()
         FROM jsonb_to_recordset(${JSON.stringify(userUpdates)}::jsonb) AS update_values(
           id text,
           expected_total_microdollars_acquired bigint,

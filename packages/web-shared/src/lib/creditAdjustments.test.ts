@@ -1,11 +1,13 @@
 import { describe, expect, it } from '@jest/globals';
-import { and, asc, eq } from 'drizzle-orm';
-import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
+import { and, asc, eq, sql } from 'drizzle-orm';
+import { credit_transactions, kilocode_users, organizations } from '@kilocode/db/schema';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { recordRefundDebtRepayment } from '@kilocode/db/credit-refund-repayments';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
+  lockCreditOwners,
   refundCreditTransaction,
   restoreCreditRefund,
   retireCreditBalance,
@@ -965,5 +967,134 @@ describe('source-lot transfers', () => {
     expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
     expect(await balance(user.id)).toBe(30);
     expect((await balance(targetA.id)) + (await balance(targetB.id))).toBe(70);
+  });
+
+  it('accepts uppercase organization ids and bumps updated_at on transfers and pointer refreshes', async () => {
+    const owner = await insertTestUser();
+    const source = await createTestOrganization('Uppercase Source Org', owner.id, 100);
+    const target = await createTestOrganization('Uppercase Target Org', owner.id, 0);
+    await db.insert(credit_transactions).values({
+      kilo_user_id: owner.id,
+      organization_id: source.id,
+      amount_microdollars: 100,
+      is_free: false,
+      paid_credit_policy: 'one_year',
+      credit_source: 'stripe',
+      expiry_date: deadline,
+      expiration_baseline_microdollars_used: 0,
+    });
+    const oldUpdatedAt = new Date('2020-01-01T00:00:00.000Z');
+    await db.execute(sql`
+      UPDATE organizations
+      SET updated_at = ${oldUpdatedAt.toISOString()}::timestamptz
+      WHERE id IN (${source.id}::uuid, ${target.id}::uuid)
+    `);
+
+    await db.transaction(tx =>
+      transferCreditLots(tx, {
+        from: { type: 'organization', id: source.id.toUpperCase() },
+        to: { type: 'organization', id: target.id.toUpperCase() },
+        actorId: owner.id,
+        amountMicrodollars: 40,
+        incomingCategory: 'parent_to_child_transfer_in',
+        outgoingCategory: 'parent_to_child_transfer_out',
+        incomingDescription: 'Incoming transfer',
+        outgoingDescription: 'Outgoing transfer',
+        now: beforeDeadline,
+      })
+    );
+
+    const [sourceRow, targetRow] = await Promise.all([
+      db.query.organizations.findFirst({ where: eq(organizations.id, source.id) }),
+      db.query.organizations.findFirst({ where: eq(organizations.id, target.id) }),
+    ]);
+    expect(sourceRow).toMatchObject({
+      total_microdollars_acquired: 60,
+      microdollars_used: 0,
+      microdollars_balance: 60,
+    });
+    expect(targetRow).toMatchObject({
+      total_microdollars_acquired: 40,
+      microdollars_used: 0,
+      microdollars_balance: 40,
+    });
+    expect(new Date(sourceRow!.next_credit_expiration_at ?? '').toISOString()).toBe(deadline);
+    expect(new Date(targetRow!.next_credit_expiration_at ?? '').toISOString()).toBe(deadline);
+    expect(new Date(sourceRow!.updated_at).getTime()).toBeGreaterThan(oldUpdatedAt.getTime());
+    expect(new Date(targetRow!.updated_at).getTime()).toBeGreaterThan(oldUpdatedAt.getTime());
+  });
+
+  it('normalizes uppercase organization owners and bumps updated_at when expirations apply', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Expiring Org', owner.id, 100);
+    await db
+      .update(organizations)
+      .set({ next_credit_expiration_at: deadline })
+      .where(eq(organizations.id, org.id));
+    await db.insert(credit_transactions).values({
+      kilo_user_id: owner.id,
+      organization_id: org.id,
+      amount_microdollars: 100,
+      is_free: false,
+      paid_credit_policy: 'one_year',
+      credit_source: 'stripe',
+      expiry_date: deadline,
+      expiration_baseline_microdollars_used: 0,
+    });
+    const oldUpdatedAt = new Date('2020-01-01T00:00:00.000Z');
+    await db.execute(sql`
+      UPDATE organizations
+      SET updated_at = ${oldUpdatedAt.toISOString()}::timestamptz
+      WHERE id = ${org.id}::uuid
+    `);
+
+    const states = await db.transaction(tx =>
+      lockCreditOwners(tx, [{ type: 'organization', id: org.id.toUpperCase() }], afterDeadline)
+    );
+
+    expect([...states.values()]).toEqual([
+      expect.objectContaining({
+        total_microdollars_acquired: 0,
+        microdollars_used: 0,
+        next_credit_expiration_at: null,
+      }),
+    ]);
+    const updated = await db.query.organizations.findFirst({
+      where: eq(organizations.id, org.id),
+    });
+    expect(new Date(updated!.updated_at).getTime()).toBeGreaterThan(oldUpdatedAt.getTime());
+  });
+
+  it('bumps updated_at on raw user balance and pointer updates', async () => {
+    const oldUpdatedAt = '2020-01-01T00:00:00.000Z';
+    const source = await insertTestUser({
+      total_microdollars_acquired: 100,
+      microdollars_used: 0,
+      next_credit_expiration_at: deadline,
+      updated_at: oldUpdatedAt,
+    });
+    const target = await insertTestUser({ updated_at: oldUpdatedAt });
+    await db.insert(credit_transactions).values({
+      kilo_user_id: source.id,
+      amount_microdollars: 100,
+      is_free: false,
+      paid_credit_policy: 'one_year',
+      credit_source: 'stripe',
+      expiry_date: deadline,
+      expiration_baseline_microdollars_used: 0,
+    });
+
+    await transfer(source.id, target.id, 40);
+
+    const [sourceRow, targetRow] = await Promise.all([
+      db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, source.id) }),
+      db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, target.id) }),
+    ]);
+    expect(new Date(sourceRow!.updated_at).getTime()).toBeGreaterThan(
+      new Date(oldUpdatedAt).getTime()
+    );
+    expect(new Date(targetRow!.updated_at).getTime()).toBeGreaterThan(
+      new Date(oldUpdatedAt).getTime()
+    );
   });
 });

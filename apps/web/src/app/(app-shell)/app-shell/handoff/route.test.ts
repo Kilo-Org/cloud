@@ -36,18 +36,36 @@ const { readScopedUtsBrowserSession } = jest.requireMock<typeof UserServer>(
 const mockConsume = jest.mocked(consumeAppShellHandoff);
 const mockLoadUser = jest.mocked(loadAppShellUser);
 
+const browser = {
+  status: 'active' as const,
+  user: shellUser('user-1'),
+  userId: 'user-1',
+  sessionId: 'uts-session-1',
+};
+
 beforeEach(() => {
   mockConsume.mockReset();
   jest.mocked(readScopedUtsBrowserSession).mockReset();
-  jest.mocked(readScopedUtsBrowserSession).mockResolvedValue(null);
+  jest.mocked(readScopedUtsBrowserSession).mockResolvedValue(browser);
   mockLoadUser.mockReset();
   mockLoadUser.mockResolvedValue({ status: 'active', user: shellUser('user-1') });
 });
 
-function handoffRequest(token?: string, origin = 'https://kilo.example'): NextRequest {
+function handoffRequest(
+  token?: string,
+  origin = 'https://kilo.example',
+  headers: Record<string, string> = {}
+): NextRequest {
   const url = new URL(`${origin}/app-shell/handoff`);
   if (token !== undefined) url.searchParams.set('token', token);
-  return new NextRequest(url);
+  return new NextRequest(url, {
+    headers: {
+      'sec-fetch-site': 'same-origin',
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'document',
+      ...headers,
+    },
+  });
 }
 
 describe('GET /app-shell/handoff', () => {
@@ -56,7 +74,7 @@ describe('GET /app-shell/handoff', () => {
       userId: 'user-1',
       targetPath: '/app-shell/github-app?organizationId=org-1',
       webSessionPepper: 'pepper-at-consume',
-      utsSessionId: null,
+      utsSessionId: 'uts-session-1',
     });
 
     const response = await GET(handoffRequest('one-time-token'));
@@ -66,8 +84,8 @@ describe('GET /app-shell/handoff', () => {
     expect(response.headers.get('cache-control')).toContain('no-store');
     expect(response.headers.get('referrer-policy')).toBe('no-referrer');
 
-    const session = bindAppShellSession('user-1', 'pepper-at-consume');
-    expect(mockLoadUser).toHaveBeenCalledWith(session, { browser: null });
+    const session = bindAppShellSession('user-1', 'pepper-at-consume', 'uts-session-1');
+    expect(mockLoadUser).toHaveBeenCalledWith(session, { browser });
     const cookie = response.cookies.get(APP_SHELL_SESSION_COOKIE);
     expect(cookie?.path).toBe('/app-shell');
     expect(cookie?.httpOnly).toBe(true);
@@ -80,7 +98,7 @@ describe('GET /app-shell/handoff', () => {
       userId: 'user-1',
       targetPath: '/app-shell/connected-accounts',
       webSessionPepper: null,
-      utsSessionId: null,
+      utsSessionId: 'uts-session-1',
     });
 
     // The dev server binds 0.0.0.0, so a Location built from `request.url` would
@@ -116,7 +134,7 @@ describe('GET /app-shell/handoff', () => {
       userId: 'blocked-user',
       targetPath: '/app-shell/github-app',
       webSessionPepper: null,
-      utsSessionId: null,
+      utsSessionId: 'uts-session-1',
     });
     mockLoadUser.mockResolvedValue({ status: 'restricted' });
 
@@ -131,7 +149,7 @@ describe('GET /app-shell/handoff', () => {
       userId: 'deleted-user',
       targetPath: '/app-shell/github-app',
       webSessionPepper: null,
-      utsSessionId: null,
+      utsSessionId: 'uts-session-1',
     });
     mockLoadUser.mockResolvedValue({ status: 'gone' });
 
@@ -146,7 +164,7 @@ describe('GET /app-shell/handoff', () => {
       userId: 'user-1',
       targetPath: '/app-shell/github-app',
       webSessionPepper: 'pepper-before-reset',
-      utsSessionId: null,
+      utsSessionId: 'uts-session-1',
     });
     mockLoadUser.mockResolvedValue({ status: 'revoked' });
 
@@ -156,19 +174,69 @@ describe('GET /app-shell/handoff', () => {
     expect(response.cookies.get(APP_SHELL_SESSION_COOKIE)).toBeUndefined();
   });
 
-  test('redeems a legacy hand-off without resolving a UTS session', async () => {
+  test.each([
+    ['cross-site navigation', { 'sec-fetch-site': 'cross-site' }],
+    ['subresource fetch', { 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' }],
+    ['iframe load', { 'sec-fetch-dest': 'iframe' }],
+    ['speculative prefetch', { purpose: 'prefetch' }],
+  ])('refuses a %s without spending the token', async (_name, headers) => {
     mockConsume.mockResolvedValue({
       userId: 'user-1',
       targetPath: '/app-shell/connected-accounts',
       webSessionPepper: null,
-      utsSessionId: null,
+      utsSessionId: 'uts-session-1',
     });
-    const mockScoped = jest.mocked(readScopedUtsBrowserSession);
-    mockScoped.mockRejectedValue(new Error('UTS is unreachable'));
+
+    const response = await GET(handoffRequest('one-time-token', 'https://kilo.example', headers));
+
+    expect(response.headers.get('location')).toBe('/app-shell/expired');
+    expect(response.headers.get('cache-control')).toContain('no-store');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(mockConsume).not.toHaveBeenCalled();
+    expect(response.cookies.get(APP_SHELL_SESSION_COOKIE)).toBeUndefined();
+  });
+
+  test('refuses a hand-off with no bound UTS session', async () => {
+    mockConsume.mockResolvedValue({
+      userId: 'user-1',
+      targetPath: '/app-shell/connected-accounts',
+      webSessionPepper: null,
+      utsSessionId: '',
+    });
 
     const response = await GET(handoffRequest('legacy-token'));
 
-    expect(response.headers.get('location')).toBe('/app-shell/connected-accounts');
-    expect(mockScoped).not.toHaveBeenCalled();
+    expect(response.headers.get('location')).toBe('/app-shell/expired');
+    expect(response.cookies.get(APP_SHELL_SESSION_COOKIE)).toBeUndefined();
+  });
+
+  test('refuses to redeem without a live UTS browser session', async () => {
+    mockConsume.mockResolvedValue({
+      userId: 'user-1',
+      targetPath: '/app-shell/connected-accounts',
+      webSessionPepper: null,
+      utsSessionId: 'uts-session-1',
+    });
+    jest.mocked(readScopedUtsBrowserSession).mockResolvedValue(null);
+
+    const response = await GET(handoffRequest('one-time-token'));
+
+    expect(response.headers.get('location')).toBe('/app-shell/expired');
+    expect(mockConsume).not.toHaveBeenCalled();
+    expect(response.cookies.get(APP_SHELL_SESSION_COOKIE)).toBeUndefined();
+  });
+
+  test('refuses a hand-off bound to a different UTS session', async () => {
+    mockConsume.mockResolvedValue({
+      userId: 'user-1',
+      targetPath: '/app-shell/connected-accounts',
+      webSessionPepper: null,
+      utsSessionId: 'other-uts-session',
+    });
+
+    const response = await GET(handoffRequest('one-time-token'));
+
+    expect(response.headers.get('location')).toBe('/app-shell/expired');
+    expect(response.cookies.get(APP_SHELL_SESSION_COOKIE)).toBeUndefined();
   });
 });

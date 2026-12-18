@@ -67,15 +67,15 @@ it('resolves duplicate requested names and preserves registry order for duplicat
   }
 });
 
-const counted = (...names: string[]) => {
+const counted = (...toolNames: string[]) => {
   const reads = { registryReads: 0, definitionNameReads: 0 };
-  const tools: Tool[] = names.map(name => ({
+  const tools: Tool[] = toolNames.map((toolName): Tool => ({
     definition: {
       get name() {
         reads.definitionNameReads += 1;
-        return name;
+        return toolName;
       },
-      description: name,
+      description: toolName,
       parameters: { type: 'object', properties: {} },
     },
     run: () => Effect.succeed('done'),
@@ -111,4 +111,29 @@ it('stops at the matching tool for a single requested name', async () => {
   expect(resolved._tag).toBe('Success');
   expect(reads.registryReads).toBe(1);
   expect(reads.definitionNameReads).toBe(1);
+});
+
+it('stops at the matching tool in the middle for a single requested name', async () => {
+  const { layer, reads } = counted('a', 'b', 'c', 'd');
+
+  const resolved = await Effect.runPromise(
+    Effect.result(Effect.provide(resolveTools(['b']), layer))
+  );
+
+  expect(resolved._tag).toBe('Success');
+  expect(reads.registryReads).toBe(1);
+  expect(reads.definitionNameReads).toBe(2);
+});
+
+it('fails a single requested name nothing holds after scanning the registry once', async () => {
+  const { layer, reads } = counted('a', 'b');
+
+  const resolved = await Effect.runPromise(
+    Effect.result(Effect.provide(resolveTools(['missing']), layer))
+  );
+
+  expect(resolved._tag).toBe('Failure');
+  expect(resolved._tag === 'Failure' && resolved.failure.tool).toBe('missing');
+  expect(reads.registryReads).toBe(1);
+  expect(reads.definitionNameReads).toBe(2);
 });

@@ -2106,12 +2106,10 @@ describe('tab update filtering', () => {
     const OriginalURL = globalThis.URL;
     let constructed = 0;
 
-    class TrackingURL extends OriginalURL {
-      constructor(input: string | URL, base?: string | URL) {
-        constructed += 1;
-        super(input, base);
-      }
-    }
+    const TrackingURL = function TrackingURL(input: string | URL, base?: string | URL) {
+      constructed += 1;
+      return new OriginalURL(input, base);
+    };
 
     vi.stubGlobal('URL', TrackingURL);
 
@@ -2149,5 +2147,26 @@ describe('tab update filtering', () => {
       enabledHost.stop();
       disabledHost.stop();
     }
+  });
+
+  it('pairs a navigation whose host separator the URL parser treats as a slash', async () => {
+    const harness = createHarness();
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    const host = startHost(harness);
+    await host.ready;
+
+    const backslashUrl = PAIRING_URL.replace(
+      '/__kilo_browser_pair',
+      String.raw`\__kilo_browser_pair`
+    );
+    harness.listeners.tabUpdated?.(112, { url: backslashUrl }, { url: backslashUrl });
+
+    await vi.waitFor(() => {
+      expect(harness.storage.items.get(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY)).toStrictEqual({
+        endpoints: [{ hubId: HUB_ID, key: KEY, lastConnectedAt: 1000, ws: WS }],
+      });
+    });
+    expect(harness.removeTab).toHaveBeenCalledWith(112);
+    host.stop();
   });
 });

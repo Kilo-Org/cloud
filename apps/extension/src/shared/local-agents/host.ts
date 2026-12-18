@@ -62,6 +62,8 @@ import { connectLoopbackSocket } from './websocket';
 
 const WATCHDOG_PERIOD_MINUTES = 0.5;
 const NATIVE_ENDPOINT_ID = 'native';
+/* A URL parser turns backslashes into separators, so match the path without its leading slash. */
+const PAIRING_PATH_MARKER = PAIRING_PATH.slice(1);
 type PendingControllerRegistration = { stale: boolean; promise: Promise<void> };
 
 export type LocalAgentAlarmsApi = {
@@ -963,7 +965,7 @@ export const startLocalAgentsHost = (
       return;
     }
 
-    if (!url.includes(PAIRING_PATH) || !url.includes('#')) {
+    if (!url.includes(PAIRING_PATH_MARKER) || !url.includes('#')) {
       return;
     }
 

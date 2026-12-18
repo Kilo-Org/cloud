@@ -193,9 +193,14 @@ export const GitHubPrReviewReviewThreadsResultSchema = z
     threads: z.array(GitHubPrReviewReviewThreadSchema),
     conversation: z.array(GitHubPrReviewReviewCommentSchema),
     nextCursor: z.string().nullable(),
-    // Present only when the result is partial; omitted for complete listings
-    // so PRs under the ceiling keep the existing result shape.
+    // Present only when the issue-comment conversation was cut at its page
+    // ceiling; omitted for complete listings so PRs under the ceiling keep the
+    // existing result shape. Mobile reads this as conversation truncation.
     truncated: z.boolean().optional(),
+    // Present only when any review thread stopped reading its comments at the
+    // per-thread page ceiling. Kept separate from `truncated` so a cut thread
+    // is never reported as a cut conversation.
+    threadCommentsTruncated: z.boolean().optional(),
   })
   .strict();
 export type GitHubPrReviewReviewThreadsResult = z.infer<

@@ -2216,7 +2216,7 @@ export const githubPrReviewRouter = createTRPCRouter({
             hasNextPage: connection.pageInfo.hasNextPage,
             endCursor: connection.pageInfo.endCursor,
             conversationTruncated: conversation.truncated,
-            threadsTruncated: allThreadComments.truncated,
+            threadCommentsTruncated: allThreadComments.truncated,
           });
         },
       });

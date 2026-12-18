@@ -686,7 +686,7 @@ describe('buildReviewThreadsResult', () => {
     ]);
   });
 
-  it('carries conversationTruncated onto the result only when true', () => {
+  it('carries conversationTruncated onto truncated only when true', () => {
     const args = {
       page: 1,
       hasNextPage: false,
@@ -697,6 +697,7 @@ describe('buildReviewThreadsResult', () => {
 
     const truncated = buildReviewThreadsResult({ ...args, conversationTruncated: true });
     expect(truncated.truncated).toBe(true);
+    expect(truncated).not.toHaveProperty('threadCommentsTruncated');
 
     // A complete listing keeps the shape it has always had: no key at all.
     expect(Object.hasOwn(buildReviewThreadsResult(args), 'truncated')).toBe(false);
@@ -705,7 +706,7 @@ describe('buildReviewThreadsResult', () => {
     );
   });
 
-  it('carries threadsTruncated onto the result only when true', () => {
+  it('carries threadCommentsTruncated separately from the conversation truncated flag', () => {
     const args = {
       page: 1,
       hasNextPage: false,
@@ -714,11 +715,13 @@ describe('buildReviewThreadsResult', () => {
       conversation: [],
     };
 
-    const truncated = buildReviewThreadsResult({ ...args, threadsTruncated: true });
-    expect(truncated.truncated).toBe(true);
+    const truncated = buildReviewThreadsResult({ ...args, threadCommentsTruncated: true });
+    expect(truncated.threadCommentsTruncated).toBe(true);
+    // A cut review thread must not report the conversation as truncated.
+    expect(truncated).not.toHaveProperty('truncated');
 
-    expect(buildReviewThreadsResult({ ...args, threadsTruncated: false })).not.toHaveProperty(
-      'truncated'
-    );
+    const complete = buildReviewThreadsResult({ ...args, threadCommentsTruncated: false });
+    expect(complete).not.toHaveProperty('threadCommentsTruncated');
+    expect(complete).not.toHaveProperty('truncated');
   });
 });

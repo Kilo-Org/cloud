@@ -1008,6 +1008,7 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
       1, 2, 3, 4, 5,
     ]);
     expect(result.truncated).toBe(true);
+    expect(result).not.toHaveProperty('threadCommentsTruncated');
   });
 
   it('marks the result truncated when the cap exhausted the conversation comments', async () => {
@@ -1043,6 +1044,7 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
 
     expect(conversationCalls).toBe(5);
     expect(result.truncated).toBe(true);
+    expect(result).not.toHaveProperty('threadCommentsTruncated');
   });
 
   it('keeps no truncated key when the conversation completes under the cap', async () => {
@@ -1063,9 +1065,10 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
 
     expect(result.conversation).toHaveLength(1);
     expect('truncated' in result).toBe(false);
+    expect('threadCommentsTruncated' in result).toBe(false);
   });
 
-  it('marks the result truncated when a review thread hits the comment page cap', async () => {
+  it('marks threadCommentsTruncated without truncating the conversation when a review thread hits the comment page cap', async () => {
     getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
     const caller = createCaller({ user: { id: 'user-1' } as User });
     let threadCommentCalls = 0;
@@ -1117,7 +1120,9 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
     // Initial page + 4 follow-up pages = REVIEW_THREAD_COMMENTS_MAX_PAGES (5).
     expect(threadCommentCalls).toBe(4);
     expect(result.threads[0]?.comments).toHaveLength(5);
-    expect(result.truncated).toBe(true);
+    expect(result.threadCommentsTruncated).toBe(true);
+    // Thread-comment truncation must not claim the issue-comment conversation was cut.
+    expect('truncated' in result).toBe(false);
   });
 
   it('returns conversation: [] on a cursored page and does not issue PrReviewConversationComments', async () => {

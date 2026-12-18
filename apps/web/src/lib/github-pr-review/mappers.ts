@@ -465,7 +465,7 @@ export function buildReviewThreadsResult(args: {
    * Whether any review thread stopped reading its comments at the page
    * ceiling. Only `true` reaches the result.
    */
-  threadsTruncated?: boolean;
+  threadCommentsTruncated?: boolean;
 }): GitHubPrReviewReviewThreadsResult {
   const {
     threads,
@@ -474,7 +474,7 @@ export function buildReviewThreadsResult(args: {
     hasNextPage,
     endCursor,
     conversationTruncated,
-    threadsTruncated,
+    threadCommentsTruncated,
   } = args;
   const dtos: GitHubPrReviewReviewThread[] = threads.map(t => {
     const subjectType: 'LINE' | 'FILE' = t.subjectType === 'FILE' ? 'FILE' : 'LINE';
@@ -503,9 +503,11 @@ export function buildReviewThreadsResult(args: {
     conversation: conversation.map(mapReviewComment),
     nextCursor,
   };
-  return GitHubPrReviewReviewThreadsResultSchema.parse(
-    conversationTruncated || threadsTruncated ? { ...base, truncated: true } : base
-  );
+  return GitHubPrReviewReviewThreadsResultSchema.parse({
+    ...base,
+    ...(conversationTruncated ? { truncated: true } : {}),
+    ...(threadCommentsTruncated ? { threadCommentsTruncated: true } : {}),
+  });
 }
 
 // A GraphQL `search(type: ISSUE)` node. GitHub can return non-PullRequest

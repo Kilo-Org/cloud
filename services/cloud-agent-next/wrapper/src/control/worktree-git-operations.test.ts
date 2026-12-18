@@ -1686,11 +1686,9 @@ describe('worktree git work counts', () => {
       runGit: async (args, options) => {
         const invocation = gitInvocation(args);
         const isPreflight =
-          (invocation.subcommand === 'symbolic-ref' &&
-            invocation.positional.includes('--short')) ||
+          (invocation.subcommand === 'symbolic-ref' && invocation.positional.includes('--short')) ||
           invocation.subcommand === 'status' ||
-          (invocation.subcommand === 'rev-parse' &&
-            invocation.positional.includes('--git-path')) ||
+          (invocation.subcommand === 'rev-parse' && invocation.positional.includes('--git-path')) ||
           (invocation.subcommand === 'rev-parse' &&
             invocation.positional.at(-1) === 'HEAD^{commit}');
         if (isPreflight) {

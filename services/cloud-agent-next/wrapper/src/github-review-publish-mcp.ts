@@ -29,6 +29,40 @@ const GUIDANCE_FOOTER_MARKER = '<!-- kilo-review-guidance -->';
 const FOOTER_MARKERS = [USAGE_FOOTER_MARKER, GUIDANCE_FOOTER_MARKER];
 const FOOTER_TAIL_MAX_LENGTH = 2_000;
 
+const HISTORY_BLOCK_DELIMITERS = ['<!-- kilo-review-history -->', '<!-- /kilo-review-history -->'];
+const COUNCIL_BLOCK_DELIMITERS = [
+  '<!-- kilo-council-verdict:start -->',
+  '<!-- kilo-council-verdict:end -->',
+];
+// Markers that may sit inside a block delimiter or footer, hiding it until the
+// marker is removed. They are stripped before block matching so a reassembled
+// reserved block is still removed as a whole.
+const INNER_MARKERS = [
+  GITHUB_REVIEW_SUMMARY_MARKER,
+  GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER,
+  '<!-- kilo-review-history-entry -->',
+  USAGE_FOOTER_MARKER,
+  GUIDANCE_FOOTER_MARKER,
+];
+// Every marker the publisher reserves. Model-authored bodies must not contain
+// any of them, paired or dangling, so trusted blocks cannot be forged.
+const RESERVED_MARKERS = [
+  ...INNER_MARKERS,
+  ...HISTORY_BLOCK_DELIMITERS,
+  ...COUNCIL_BLOCK_DELIMITERS,
+];
+
+function stripMarkers(value: string, markers: readonly string[]): string {
+  let result = value;
+  for (const marker of markers) result = result.replaceAll(marker, '');
+  return result;
+}
+
+function stripFooter(value: string): string {
+  const footer = extractFooter(value);
+  return footer ? value.slice(0, footer.start) : value;
+}
+
 export type GitHubReviewPublishErrorCode =
   | 'locked'
   | 'rate_limited'
@@ -96,12 +130,19 @@ function firstCouncilBlock(body: string): string | null {
  * review wording remains.
  */
 export function extractSummaryRemainder(body: string): string {
-  let value = body.replace(HISTORY_BLOCK_PATTERN, '');
-  value = value.replace(COUNCIL_BLOCK_PATTERN, '');
-  const footer = extractFooter(value);
-  if (footer) value = value.slice(0, footer.start);
-  value = value.replaceAll(GITHUB_REVIEW_SUMMARY_MARKER, '');
-  value = value.replaceAll(GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER, '');
+  let value = body;
+  // Iterate to a fixed point: removing a marker can reassemble a reserved
+  // block or another marker that an earlier pass did not match.
+  while (true) {
+    const before = value;
+    value = stripFooter(value);
+    value = stripMarkers(value, INNER_MARKERS);
+    value = stripFooter(value);
+    value = value.replace(HISTORY_BLOCK_PATTERN, '');
+    value = value.replace(COUNCIL_BLOCK_PATTERN, '');
+    value = stripMarkers(value, RESERVED_MARKERS);
+    if (value === before) break;
+  }
   return value.trim();
 }
 
@@ -118,6 +159,9 @@ export function composeReviewSummary(input: {
 }): ComposedSummary {
   const remainder = extractSummaryRemainder(input.modelBody);
   if (remainder.length === 0) return { ok: false, reason: 'rejected_body' };
+  if (RESERVED_MARKERS.some(marker => remainder.includes(marker))) {
+    return { ok: false, reason: 'rejected_body' };
+  }
 
   let composed = `${GITHUB_REVIEW_SUMMARY_MARKER}\n\n${remainder}`;
   if (input.existingBody !== undefined) {

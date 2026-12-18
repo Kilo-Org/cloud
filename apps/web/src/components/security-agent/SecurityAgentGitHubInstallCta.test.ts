@@ -8,6 +8,7 @@ import { SecurityAgentGitHubInstallCta } from './SecurityAgentGitHubInstallCta';
 import { SecurityConfigPage } from './SecurityConfigPage';
 import { SecurityFindingsCard } from './SecurityFindingsCard';
 import {
+  getSecurityAgentQueryErrorCode,
   getSecurityAgentQueryErrorPresentation,
   isNonRetryableSecurityAgentQueryError,
   shouldRetrySecurityAgentQuery,
@@ -95,6 +96,11 @@ describe('SecurityAgentGitHubInstallCta', () => {
     expect(html).toContain('href="/integrations/github"');
     expect(html).toContain('Read the setup guide');
     expect(html).toContain('vulnerability_alerts');
+    expect(html).toContain(
+      'write access to repository contents, pull requests, issues, and workflows'
+    );
+    expect(html).toContain('GitHub grants these permissions at install');
+    expect(html).not.toContain('Write access and automatic remediation stay off');
     expect(html).toContain('font-mono');
     expect(html).toContain('tabular-nums');
     expect(html).toContain('min-h-control-touch');
@@ -169,6 +175,73 @@ describe('Security Agent query error handling', () => {
       title: 'Security Agent settings could not load',
     });
   });
+
+  it('uses sign-in guidance for context auth failures and scope-aware guidance for access denials', () => {
+    const authFailure = { data: { code: 'UNAUTHORIZED', authRequired: true } };
+    expect(getSecurityAgentQueryErrorPresentation(authFailure, 'permission', true)).toMatchObject({
+      kind: 'unauthorized',
+      title: 'Sign in to view Security Agent',
+      retryable: false,
+    });
+
+    const orgAccessDenial = { data: { code: 'UNAUTHORIZED' } };
+    const orgPresentation = getSecurityAgentQueryErrorPresentation(
+      orgAccessDenial,
+      'permission',
+      true
+    );
+    expect(orgPresentation).toMatchObject({
+      kind: 'unauthorized',
+      title: 'You do not have access to Security Agent',
+      retryable: false,
+    });
+    expect(orgPresentation.guidance).toContain('organization owner or admin');
+
+    const personalPresentation = getSecurityAgentQueryErrorPresentation(
+      orgAccessDenial,
+      'permission',
+      false
+    );
+    expect(personalPresentation.guidance).not.toContain('organization');
+  });
+
+  it('keeps forbidden guidance scoped to personal or organization workspaces', () => {
+    const error = { data: { code: 'FORBIDDEN' } };
+    const orgPresentation = getSecurityAgentQueryErrorPresentation(error, 'permission', true);
+    expect(orgPresentation.description).toContain('SSO');
+    expect(orgPresentation.guidance).toContain('organization owner or admin');
+
+    const personalPresentation = getSecurityAgentQueryErrorPresentation(error, 'permission', false);
+    expect(personalPresentation.description).not.toContain('organization');
+    expect(personalPresentation.guidance).not.toContain('organization');
+  });
+
+  it.each([
+    [400, 'BAD_REQUEST'],
+    [401, 'UNAUTHORIZED'],
+    [403, 'FORBIDDEN'],
+    [404, 'NOT_FOUND'],
+  ] as const)(
+    'classifies non-tRPC HTTP %s responses as non-retryable %s',
+    (status, expectedCode) => {
+      const error = Object.assign(new Error(`HTTP ${status}`), {
+        meta: { response: { status } },
+      });
+
+      expect(getSecurityAgentQueryErrorCode(error)).toBe(expectedCode);
+      expect(isNonRetryableSecurityAgentQueryError(error)).toBe(true);
+      expect(shouldRetrySecurityAgentQuery(0, error)).toBe(false);
+
+      const presentation = getSecurityAgentQueryErrorPresentation(error, 'permission', true);
+      expect(presentation.retryable).toBe(false);
+      if (status === 401) {
+        expect(presentation.title).toBe('Sign in to view Security Agent');
+      }
+      if (status === 403) {
+        expect(presentation.guidance).toContain('organization owner or admin');
+      }
+    }
+  );
 });
 
 describe('SecurityConfigPage states', () => {
@@ -222,17 +295,61 @@ describe('SecurityConfigPage states', () => {
     expect(pendingHtml).toMatch(/<button[^>]*disabled=""/);
   });
 
-  it('renders actionable non-retryable access guidance without a retry loop', () => {
+  it('renders organization-aware access guidance without a retry loop', () => {
     mockUseSecurityAgent.mockReturnValue(
-      contextValue({ permissionError: { data: { code: 'FORBIDDEN' } } })
+      contextValue({ isOrg: true, permissionError: { data: { code: 'FORBIDDEN' } } })
     );
 
     const html = renderToStaticMarkup(React.createElement(SecurityConfigPage));
 
     expect(html).toContain('role="alert"');
     expect(html).toContain('You do not have access to Security Agent');
-    expect(html).toContain('Ask an organization owner or admin to grant access');
+    expect(html).toContain('SSO account for this organization');
+    expect(html).toContain('ask an organization owner or admin to grant access');
     expect(html).not.toContain('Try again');
+  });
+
+  it('renders personal access denial guidance without organization-only actions', () => {
+    mockUseSecurityAgent.mockReturnValue(
+      contextValue({ isOrg: false, permissionError: { data: { code: 'FORBIDDEN' } } })
+    );
+
+    const html = renderToStaticMarkup(React.createElement(SecurityConfigPage));
+
+    expect(html).toContain('You do not have access to Security Agent');
+    expect(html).toContain('in your personal workspace');
+    expect(html).not.toContain('organization owner or admin');
+    expect(html).not.toContain('Sign in to view Security Agent');
+  });
+
+  it('renders sign-in guidance for organization context auth failures', () => {
+    mockUseSecurityAgent.mockReturnValue(
+      contextValue({
+        isOrg: true,
+        permissionError: { data: { code: 'UNAUTHORIZED', authRequired: true } },
+      })
+    );
+
+    const html = renderToStaticMarkup(React.createElement(SecurityConfigPage));
+
+    expect(html).toContain('Sign in to view Security Agent');
+    expect(html).toContain('Sign in again with an authorized account');
+    expect(html).not.toContain('organization owner or admin');
+  });
+
+  it('renders membership guidance for organization access denials without authRequired', () => {
+    mockUseSecurityAgent.mockReturnValue(
+      contextValue({
+        isOrg: true,
+        permissionError: { data: { code: 'UNAUTHORIZED' } },
+      })
+    );
+
+    const html = renderToStaticMarkup(React.createElement(SecurityConfigPage));
+
+    expect(html).toContain('You do not have access to Security Agent');
+    expect(html).toContain('Ask an organization owner or admin');
+    expect(html).not.toContain('Sign in to view Security Agent');
   });
 
   it('invokes permission refetch once from the retry action', async () => {

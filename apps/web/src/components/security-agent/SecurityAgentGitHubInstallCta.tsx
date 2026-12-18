@@ -95,11 +95,13 @@ export function SecurityAgentGitHubInstallCta({ installUrl }: SecurityAgentGitHu
             Repository access and permissions
           </h3>
           <p className="type-body text-muted-foreground">
-            Kilo requests read access to repository metadata and the{' '}
+            Installing the Kilo GitHub App grants read access to repository metadata, checks,
+            statuses, actions, and packages, plus the{' '}
             <code className="bg-surface-overlay text-foreground rounded-sm px-1.5 py-0.5 font-mono text-xs">
               vulnerability_alerts
             </code>{' '}
-            repository permission on the repositories you select.
+            permission and write access to repository contents, pull requests, issues, and workflows
+            on the repositories you select.
           </p>
           <ul className="text-muted-foreground type-body grid gap-1.5 sm:grid-cols-3 sm:gap-4">
             <li className="flex items-start gap-2">
@@ -122,7 +124,8 @@ export function SecurityAgentGitHubInstallCta({ installUrl }: SecurityAgentGitHu
                 aria-hidden="true"
               />
               <span>
-                Write access and automatic remediation stay off until you enable them in settings.
+                GitHub grants these permissions at install. Security Agent settings only control
+                whether Kilo automates analysis or remediation.
               </span>
             </li>
           </ul>

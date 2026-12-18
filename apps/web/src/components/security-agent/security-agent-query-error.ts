@@ -15,7 +15,7 @@ export type SecurityAgentQueryErrorPresentation = {
   retryable: boolean;
 };
 
-export function getSecurityAgentQueryErrorCode(error: unknown): string | undefined {
+function getStructuredErrorCode(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null) return undefined;
 
   const directCode = Reflect.get(error, 'code');
@@ -39,6 +39,78 @@ export function getSecurityAgentQueryErrorCode(error: unknown): string | undefin
   return undefined;
 }
 
+function getErrorHttpStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+
+  const meta = Reflect.get(error, 'meta');
+  if (typeof meta === 'object' && meta !== null) {
+    const response = Reflect.get(meta, 'response');
+    if (typeof response === 'object' && response !== null) {
+      const status = Reflect.get(response, 'status');
+      if (typeof status === 'number' && Number.isFinite(status)) return status;
+    }
+  }
+
+  const data = Reflect.get(error, 'data');
+  if (typeof data === 'object' && data !== null) {
+    const status = Reflect.get(data, 'httpStatus');
+    if (typeof status === 'number' && Number.isFinite(status)) return status;
+  }
+
+  const shape = Reflect.get(error, 'shape');
+  if (typeof shape === 'object' && shape !== null) {
+    const shapeData = Reflect.get(shape, 'data');
+    if (typeof shapeData === 'object' && shapeData !== null) {
+      const status = Reflect.get(shapeData, 'httpStatus');
+      if (typeof status === 'number' && Number.isFinite(status)) return status;
+    }
+  }
+
+  return undefined;
+}
+
+function codeForHttpStatus(status: number | undefined): string | undefined {
+  switch (status) {
+    case 400:
+      return 'BAD_REQUEST';
+    case 401:
+      return 'UNAUTHORIZED';
+    case 403:
+      return 'FORBIDDEN';
+    case 404:
+      return 'NOT_FOUND';
+    default:
+      return undefined;
+  }
+}
+
+function isAuthRequiredError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+
+  const data = Reflect.get(error, 'data');
+  if (typeof data === 'object' && data !== null && Reflect.get(data, 'authRequired') === true) {
+    return true;
+  }
+
+  const shape = Reflect.get(error, 'shape');
+  if (typeof shape === 'object' && shape !== null) {
+    const shapeData = Reflect.get(shape, 'data');
+    if (
+      typeof shapeData === 'object' &&
+      shapeData !== null &&
+      Reflect.get(shapeData, 'authRequired') === true
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function getSecurityAgentQueryErrorCode(error: unknown): string | undefined {
+  return getStructuredErrorCode(error) ?? codeForHttpStatus(getErrorHttpStatus(error));
+}
+
 export function isNonRetryableSecurityAgentQueryError(error: unknown): boolean {
   const code = getSecurityAgentQueryErrorCode(error);
   return (
@@ -53,11 +125,13 @@ export function shouldRetrySecurityAgentQuery(failureCount: number, error: unkno
 
 export function getSecurityAgentQueryErrorPresentation(
   error: unknown,
-  operation: SecurityAgentQueryOperation
+  operation: SecurityAgentQueryOperation,
+  isOrg = false
 ): SecurityAgentQueryErrorPresentation {
   const code = getSecurityAgentQueryErrorCode(error);
+  const isHttpAuthFailure = getStructuredErrorCode(error) === undefined && code === 'UNAUTHORIZED';
 
-  if (code === 'UNAUTHORIZED') {
+  if (isAuthRequiredError(error) || isHttpAuthFailure) {
     return {
       kind: 'unauthorized',
       title: 'Sign in to view Security Agent',
@@ -67,13 +141,49 @@ export function getSecurityAgentQueryErrorPresentation(
     };
   }
 
+  if (code === 'UNAUTHORIZED') {
+    if (isOrg) {
+      return {
+        kind: 'unauthorized',
+        title: 'You do not have access to Security Agent',
+        description:
+          'Your organization membership does not grant access to Security Agent settings or GitHub connection status.',
+        guidance:
+          'Ask an organization owner or admin to add you to the organization or grant access, then reopen this page.',
+        retryable: false,
+      };
+    }
+
+    return {
+      kind: 'unauthorized',
+      title: 'You do not have access to Security Agent',
+      description: 'This account cannot view Security Agent settings or GitHub connection status.',
+      guidance:
+        'Switch to an account with access to this workspace, or contact support if you believe this is a mistake.',
+      retryable: false,
+    };
+  }
+
   if (code === 'FORBIDDEN') {
+    if (isOrg) {
+      return {
+        kind: 'forbidden',
+        title: 'You do not have access to Security Agent',
+        description:
+          'Your organization role, SSO session, or credential does not grant access to Security Agent settings or GitHub connection status.',
+        guidance:
+          'Sign in again with an SSO account for this organization, or ask an organization owner or admin to grant access, then reopen this page.',
+        retryable: false,
+      };
+    }
+
     return {
       kind: 'forbidden',
       title: 'You do not have access to Security Agent',
       description:
-        'Your workspace role cannot view Security Agent settings or GitHub connection status.',
-      guidance: 'Ask an organization owner or admin to grant access, then reopen this page.',
+        'This account cannot view Security Agent settings or GitHub connection status in your personal workspace.',
+      guidance:
+        'Switch to an account with access to this workspace, or contact support if you believe this is a mistake.',
       retryable: false,
     };
   }

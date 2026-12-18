@@ -49,6 +49,7 @@ export function SecurityConfigPage() {
       <SecurityAgentQueryErrorState
         error={permissionError}
         operation="permission"
+        isOrg={isOrg}
         isRetrying={isFetchingPermission}
         onRetry={() => void refetchPermission()}
       />
@@ -72,6 +73,7 @@ export function SecurityConfigPage() {
       <SecurityAgentQueryErrorState
         error={configError}
         operation="config"
+        isOrg={isOrg}
         isRetrying={isFetchingConfig}
         onRetry={() => void refetchConfig()}
       />

@@ -51,15 +51,17 @@ export function SecurityAgentQueryLoadingState({
 export function SecurityAgentQueryErrorState({
   error,
   operation,
+  isOrg = false,
   isRetrying = false,
   onRetry,
 }: {
   error: unknown;
   operation: SecurityAgentQueryOperation;
+  isOrg?: boolean;
   isRetrying?: boolean;
   onRetry?: () => void;
 }) {
-  const presentation = getSecurityAgentQueryErrorPresentation(error, operation);
+  const presentation = getSecurityAgentQueryErrorPresentation(error, operation, isOrg);
   const showRetry = presentation.retryable && onRetry !== undefined;
 
   return (

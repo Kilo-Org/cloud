@@ -392,6 +392,7 @@ export const IdTokenClaimsSchema = z.looseObject({
 const ProfileNameSchema = z.string().trim().min(1).max(256);
 const ProfileNamePartSchema = z.string().trim().min(1);
 const ProfilePictureSchema = z.string().trim().min(1).max(2048);
+const ProviderSidSchema = z.string().trim().min(1).max(512);
 const RawAttributesSchema = z.record(z.string(), z.unknown());
 const PLACEHOLDER_DISPLAY_NAME_RE = /^(undefined|null)(\s+(undefined|null))?$/i;
 
@@ -510,9 +511,11 @@ async function oidcIdentity(
   // Read apart: an over-long picture never drops a valid name, and the reverse.
   const displayName = displayNameOf(payload, email);
   const displayPicture = ProfilePictureSchema.safeParse(payload.picture).data;
+  const sid = ProviderSidSchema.safeParse(payload.sid).data;
   return {
     subject: claims.sub,
     issuer: claims.iss,
+    ...(sid === undefined ? {} : { sid }),
     email,
     emailProven: oidcEmailProven(spec, claims, email),
     workosConnectionId: null,

@@ -542,13 +542,30 @@ describe('OpenID Connect identity', () => {
       clientAuth: 'client_secret_basic',
       resource: 'https://api.openai.com/v1',
     });
-    const calls = oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1' }));
-    await providerIdentity(spec, secret, callback);
+    const calls = oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1', sid: 'sid_openai_1' }));
+    const result = await providerIdentity(spec, secret, callback);
+    expect(result).toMatchObject({
+      status: 'ok',
+      identity: { subject: 'u', sid: 'sid_openai_1' },
+    });
     const headers = new Headers(calls[0].init?.headers);
     expect(headers.get('Authorization')).toBe(`Basic ${btoa('client-1:shh')}`);
     const body = new URLSearchParams(bodyOf(calls[0]));
     expect(body.get('resource')).toBe('https://api.openai.com/v1');
     expect(body.has('client_secret')).toBe(false);
+  });
+
+  it('omits sid when absent or blank in an OIDC ID token', async () => {
+    const spec = testSpec({
+      clientAuth: 'client_secret_basic',
+      resource: 'https://api.openai.com/v1',
+    });
+    oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1', sid: '   ' }));
+    const result = await providerIdentity(spec, secret, callback);
+    expect(result.status).toBe('ok');
+    if (result.status === 'ok') {
+      expect(result.identity.sid).toBeUndefined();
+    }
   });
 
   it('refuses a wrong nonce, a wrong audience and another issuer', async () => {

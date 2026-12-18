@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   authorizationCodes,
+  backchannelLogoutTokens,
   dpopProofs,
   revocations,
   thirdPartyClients,
@@ -63,6 +64,10 @@ export async function maintainOAuthRows(tx: UtsDb) {
     )`,
     dpop_proofs: sql`DELETE FROM ${dpopProofs} WHERE (jkt, jti) IN (
       SELECT stale.jkt, stale.jti FROM ${dpopProofs} AS stale WHERE stale.expires_at < now() LIMIT ${batch}
+    )`,
+    backchannel_logout_tokens: sql`DELETE FROM ${backchannelLogoutTokens} WHERE (issuer, client_id, jti) IN (
+      SELECT stale.issuer, stale.client_id, stale.jti FROM ${backchannelLogoutTokens} AS stale
+      WHERE stale.expires_at < now() LIMIT ${batch}
     )`,
   };
   for (const [kind, statement] of Object.entries(deletions)) {

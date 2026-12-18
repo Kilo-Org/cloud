@@ -425,6 +425,33 @@ const DEV_ENDPOINTS_PROBLEM = {
   missing: ['SIGNIN_DEV_ENDPOINTS'],
 } as const;
 
+export type OpenAiBackchannelConfigSetting =
+  | { status: 'off' }
+  | { status: 'misconfigured'; missing: readonly string[] }
+  | { status: 'on'; clientId: string; issuers: readonly string[]; jwksUrl: string };
+
+/**
+ * Reads the plain-var OpenAI OIDC Back-Channel Logout configuration without waiting on STS
+ * runtime secrets (verifying a Logout Token uses only the public client ID and OpenAI's JWKS).
+ */
+export function readOpenAiBackchannelConfig(
+  vars: SignInEnv,
+  config: UtsConfig
+): OpenAiBackchannelConfigSetting {
+  const clientId = vars.SIGNIN_OPENAI_CLIENT_ID?.trim() ?? '';
+  if (clientId.length === 0) return { status: 'off' };
+  const dev = devEndpoints(vars, config);
+  if (dev.status === 'bad') return DEV_ENDPOINTS_PROBLEM;
+  const spec = specWithEndpoints('openai', dev.status === 'set' ? dev.endpoints : null);
+  if (spec.protocol !== 'oidc') return { status: 'off' };
+  return {
+    status: 'on',
+    clientId,
+    issuers: spec.endpoints.issuers,
+    jwksUrl: spec.endpoints.jwks,
+  };
+}
+
 /**
  * Reads the sign-in configuration. It never throws: a value that does not parse makes only its
  * method misconfigured, so a bad sign-in setting cannot fail the token or metadata routes.

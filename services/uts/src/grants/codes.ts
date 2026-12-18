@@ -278,19 +278,39 @@ export async function issueCode(
   return { outcome: 'issued', orgRole: role };
 }
 
+type BrowserSessionOrigin = {
+  ssoOrganizationId: string | null;
+  providerIssuer: string | null;
+  providerClientId: string | null;
+  providerSid: string | null;
+};
+
+const EMPTY_BROWSER_ORIGIN: BrowserSessionOrigin = {
+  ssoOrganizationId: null,
+  providerIssuer: null,
+  providerClientId: null,
+  providerSid: null,
+};
+
 /**
- * The organization the browser session behind an authorization code proved through SSO, or null.
- * The device session the code creates inherits it, so a later refresh can emit `sso_org`.
+ * The SSO organization and upstream OIDC session binding the browser session behind an
+ * authorization code proved. The device session the code creates inherits both so refreshes can
+ * emit `sso_org` and an upstream OIDC Back-Channel Logout targeting `sid` revokes derived devices.
  */
-async function browserSessionSsoOrganization(
+async function browserSessionOrigin(
   tx: UtsDb,
   browserSessionId: string
-): Promise<string | null> {
+): Promise<BrowserSessionOrigin> {
   const [session] = await tx
-    .select({ ssoOrganizationId: browserSessions.ssoOrganizationId })
+    .select({
+      ssoOrganizationId: browserSessions.ssoOrganizationId,
+      providerIssuer: browserSessions.providerIssuer,
+      providerClientId: browserSessions.providerClientId,
+      providerSid: browserSessions.providerSid,
+    })
     .from(browserSessions)
     .where(eq(browserSessions.id, browserSessionId));
-  return session?.ssoOrganizationId ?? null;
+  return session ?? EMPTY_BROWSER_ORIGIN;
 }
 
 async function consumeFreshCode(tx: UtsDb, key: SQL, grantId: string): Promise<boolean> {
@@ -529,16 +549,17 @@ export async function exchangeCode(
     }
     const { clientClass, device } = binding;
     const { idleDays, absoluteDays: maxDays } = FIRST_PARTY_REFRESH_LIFETIMES[clientClass];
-    ssoOrganizationId =
+    const origin =
       code.browserSessionId === null
-        ? null
-        : await browserSessionSsoOrganization(tx, code.browserSessionId);
+        ? EMPTY_BROWSER_ORIGIN
+        : await browserSessionOrigin(tx, code.browserSessionId);
+    ssoOrganizationId = origin.ssoOrganizationId;
     const { rows } = await tx.execute(sql`INSERT INTO ${deviceSessions} (
         account_id, client_class, device_label, platform, auth_time, amr, client_ip, asn, country, city,
-        sso_organization_id
+        sso_organization_id, provider_issuer, provider_client_id, provider_sid
       ) VALUES (${code.accountId}, ${clientClass}, ${device.label}, ${device.platform}, ${code.authTime},
         ${sql.param(code.amr)}::uts.auth_method[], ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city},
-        ${ssoOrganizationId})
+        ${ssoOrganizationId}, ${origin.providerIssuer}, ${origin.providerClientId}, ${origin.providerSid})
       RETURNING id`);
     const sessionId: unknown = rows[0]?.id;
     if (typeof sessionId !== 'string') throw new Error('device session insert returned no ID');

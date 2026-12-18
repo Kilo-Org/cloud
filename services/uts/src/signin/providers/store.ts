@@ -107,6 +107,8 @@ export type ProviderIdentity = {
   subject: string;
   /** Only OIDC provides a token issuer. It has been verified against the registration. */
   issuer?: string;
+  /** Upstream OIDC session id (`sid`) from the verified ID token, when provided. */
+  sid?: string;
   /** Lower case; null when the provider gave none. */
   email: string | null;
   /** The provider proved control of `email` (src/signin/providers/specs.ts). */
@@ -350,6 +352,8 @@ export type BeginSignUpInput = {
   name: string | null;
   imageUrl: string | null;
   vercelJa4?: string;
+  providerIssuer?: string | null;
+  providerSid?: string | null;
 };
 
 /** The pending sign-up a card reads: the identity, the one admission id and the return path. */
@@ -368,6 +372,8 @@ export type PendingSignUp = {
   imageUrl: string | null;
   returnTo: string;
   vercelJa4: string | null;
+  providerIssuer: string | null;
+  providerSid: string | null;
 };
 
 export type CompleteSignUpInput = {

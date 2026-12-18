@@ -690,6 +690,12 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['jwtVerify(token, createLocalJWKSet(jwks), {', 'typ: SET_TYP'],
   },
+  'services/uts/src/signin/providers/backchannel-logout.ts': {
+    reason:
+      'Third party: the UTS OpenAI OIDC Back-Channel Logout receiver verifies an upstream Logout Token (typ logout+jwt, RS256) against the fixed OpenAI JWKS, issuer, and SIGNIN_OPENAI_CLIENT_ID before revoking matching browser and device sessions; it admits no Kilo API credential',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['jwtVerify(rawToken, publicKey, {', 'typ: UTS_LOGOUT_TOKEN_JWT_TYPE'],
+  },
   'services/uts/src/signin/cli-org-continuation.ts': {
     reason:
       'UTS, the issuer: checks a session-bound MAC for its own CLI organization SSO continuation, not a Kilo API credential accepted by a phase 4 verifier',

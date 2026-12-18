@@ -1977,6 +1977,26 @@ outbox against the mint and feed Workers: the import cases, each operation's eff
 a mobile grant, a PAT and a browser session with its feed entries, the unblock wait, a 503 while no
 feed object answers, terminal deletion and the audit rows.
 
+## OpenAI Back-Channel Logout receiver
+
+`POST /signin/oauth/openai/backchannel-logout` is an OpenID Connect Back-Channel Logout 1.0
+receiver (`src/signin/providers/backchannel-logout.ts`) for OpenAI Sign in with ChatGPT Account
+Security Notifications. It is served whenever `SIGNIN_OPENAI_CLIENT_ID` is set, without reading STS
+runtime secrets. Each request carries one `application/x-www-form-urlencoded` `logout_token` JWT
+(`alg: RS256`, `typ: logout+jwt`, non-empty `kid`), verified strictly against OpenAI's configured
+JWKS (`https://auth.openai.com/.well-known/jwks.json`, or `SIGNIN_DEV_ENDPOINTS` in development),
+fixed issuer, `aud` equal to `SIGNIN_OPENAI_CLIENT_ID`, 5-second clock skew, 120-second maximum
+lifetime, no `nonce`, and `events["http://schemas.openid.net/event/backchannel-logout"] = {}`.
+Receipts are stored write-once in `uts.backchannel_logout_tokens` until `exp + 5s` so replays do
+not revoke newer sessions and retries re-publish missed revocation feed entries. A token with `sid`
+ends only browser and device sessions bound to `(provider_issuer, provider_client_id, provider_sid)`
+(checking `sub` ownership when also present; an unknown `sid` never triggers user logout). A token
+with `sub` and no `sid` ends every browser and device session of the matching OpenAI account(s) and
+deletes pending first-party native authorization codes and approved device codes. Valid tokens
+answer `200` (`Cache-Control: no-store`); invalid requests answer `400` without diagnostics (rate
+limited to 30 refusals/minute per anonymized IP per isolate); JWKS, store, or feed outages answer
+`503` with `Retry-After`.
+
 ## Shared Signals receiver (SSF 1.0, CAEP 1.0)
 
 `POST /ssf/events` is an RFC 8935 push receiver (`src/ssf/`). It is served only once

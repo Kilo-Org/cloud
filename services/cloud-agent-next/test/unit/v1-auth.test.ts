@@ -764,7 +764,7 @@ function installWorkspace() {
       ok: true,
       processId,
     })),
-    readWorkspaceProcessOutput: vi.fn().mockResolvedValue({ ok: true, chunks: [] }),
+    readWorkspaceProcessOutput: vi.fn().mockResolvedValue({ ok: true, chunks: [], process: null }),
     getWorkspaceProcess: vi.fn(),
     getWorkspaceProcesses: vi.fn(),
     wakeWorkspaceSandbox: vi.fn().mockResolvedValue({
@@ -1405,10 +1405,21 @@ it.each(['expired UTS', 'revoked UTS', 'revoked PAT'] as const)(
     const pat = await personalAccessToken();
     const expiresAt = Math.floor(Date.now() / 1000) + 30;
     const token = authority === 'revoked PAT' ? pat.token : await interactive(undefined, expiresAt);
-    control.getWorkspaceProcess.mockImplementation(async () => ({
-      pid: control.startWorkspaceProcess.mock.calls[0]?.[0].processId,
-      status: 'running',
-    }));
+    control.readWorkspaceProcessOutput.mockImplementation(
+      async ({ processId }: { processId: string }) => ({
+        ok: true,
+        chunks: [],
+        process: {
+          pid: processId,
+          status: 'running',
+          exitCode: null,
+          signal: null,
+          timedOut: false,
+          error: null,
+          lastSeq: 0,
+        },
+      })
+    );
     const response = await http(token, 'POST', `${SANDBOX}/exec`, COMMAND, {
       accept: 'application/x-ndjson',
     });

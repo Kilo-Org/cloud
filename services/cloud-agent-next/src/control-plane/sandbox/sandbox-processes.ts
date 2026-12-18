@@ -78,6 +78,39 @@ export function readSandboxProcess(
   return row === undefined ? null : toRecord(row);
 }
 
+export type SandboxProcessStatus = Pick<
+  SandboxProcessRecord,
+  'status' | 'exitCode' | 'signal' | 'timedOut' | 'error' | 'lastSeq'
+>;
+
+/** Reads only the lifecycle and exit fields by primary key, without parsing argv. */
+export function readSandboxProcessStatus(
+  db: SandboxProcessDatabase,
+  pid: string
+): SandboxProcessStatus | null {
+  const row = db
+    .select({
+      status: sandboxProcessesTable.status,
+      exitCode: sandboxProcessesTable.exit_code,
+      signal: sandboxProcessesTable.signal,
+      timedOut: sandboxProcessesTable.timed_out,
+      error: sandboxProcessesTable.error,
+      lastSeq: sandboxProcessesTable.last_seq,
+    })
+    .from(sandboxProcessesTable)
+    .where(eq(sandboxProcessesTable.pid, pid))
+    .get();
+  if (row === undefined) return null;
+  return {
+    status: row.status as SandboxProcessRecordState,
+    exitCode: row.exitCode,
+    signal: row.signal,
+    timedOut: row.timedOut,
+    error: row.error,
+    lastSeq: row.lastSeq,
+  };
+}
+
 /** The process a client idempotency key already names, or null. */
 function findSandboxProcessByIdempotencyKey(
   db: SandboxProcessDatabase,

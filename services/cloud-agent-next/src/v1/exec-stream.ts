@@ -3,7 +3,7 @@ import type { V1Auth } from './auth.js';
 import type { V1WorkspaceControl } from './workspace-peer.js';
 
 export function streamExec(
-  control: Pick<V1WorkspaceControl, 'readWorkspaceProcessOutput' | 'getWorkspaceProcess'>,
+  control: Pick<V1WorkspaceControl, 'readWorkspaceProcessOutput'>,
   auth: Pick<V1Auth, 'previewCredential' | 'revalidate'>,
   pid: string,
   headers: Record<string, string> = {}
@@ -77,11 +77,12 @@ export function streamExec(
             send({ type: 'output', ...chunk, encoding: 'base64' });
             from = chunk.seq + 1;
           }
-          return from > previous;
+          return { progressed: from > previous, process: output.process };
         };
         while (await authorized()) {
-          if ((await drain()) === null) return;
-          const record = await control.getWorkspaceProcess(pid);
+          const page = await drain();
+          if (page === null) return;
+          let record = page.process;
           if (record === null || record.status === 'lost') {
             throw new Error('Process result unavailable');
           }
@@ -89,7 +90,11 @@ export function streamExec(
             for (;;) {
               const more = await drain();
               if (more === null) return;
-              if (!more) break;
+              record = more.process;
+              if (record === null || record.status === 'lost') {
+                throw new Error('Process result unavailable');
+              }
+              if (!more.progressed) break;
             }
             if (from < record.lastSeq || record.error === 'output_drain_timeout') {
               throw new Error('Terminal output is incomplete');
@@ -102,6 +107,7 @@ export function streamExec(
             });
             break;
           }
+          if (page.progressed) continue;
           await new Promise(resolve => setTimeout(resolve, 250));
         }
       } catch {

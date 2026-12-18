@@ -20,10 +20,12 @@ import {
   markSandboxProcessRunning,
   pendingSandboxProcessSignals,
   readSandboxProcess,
+  readSandboxProcessStatus,
   recordSandboxProcessSignal,
   recordSandboxProcessStart,
   type SandboxProcessDatabase,
   type SandboxProcessRecord,
+  type SandboxProcessStatus,
 } from './sandbox-processes.js';
 import { workspaceCwd } from './workspace-placement.js';
 import { readWorkspaceSpec, workspaceMutable } from './workspace-spec.js';
@@ -340,12 +342,12 @@ export class WorkspaceProcesses {
     return listSandboxProcesses(this.db);
   }
 
-  async readOutput(input: {
-    processId: string;
-    fromSeq: number;
-    maxBytes?: number;
-  }): Promise<
-    | { ok: true; chunks: Array<{ seq: number; stream: 'stdout' | 'stderr'; data: string }> }
+  async readOutput(input: { processId: string; fromSeq: number; maxBytes?: number }): Promise<
+    | {
+        ok: true;
+        chunks: Array<{ seq: number; stream: 'stdout' | 'stderr'; data: string }>;
+        process: SandboxProcessStatus | null;
+      }
     | { ok: false; error: ControlPlaneRequestError }
   > {
     const result = await this.owners.io.request({
@@ -358,7 +360,11 @@ export class WorkspaceProcesses {
     if (!result.ok) return { ok: false, error: result.error };
     const parsed = sandboxProcessOutputChunksSchema.safeParse(result.result);
     return parsed.success
-      ? { ok: true, chunks: parsed.data.chunks }
+      ? {
+          ok: true,
+          chunks: parsed.data.chunks,
+          process: readSandboxProcessStatus(this.db, input.processId),
+        }
       : {
           ok: false,
           error: { code: 'protocol_error', message: 'Invalid output result', retryable: true },

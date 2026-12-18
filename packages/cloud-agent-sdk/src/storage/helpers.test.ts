@@ -6,6 +6,7 @@ import {
   appendPartTextChunks,
   applyTextDeltas,
   clonePart,
+  createPartViewCache,
   createReadonlyPartView,
   createSeedTextPart,
   createSubscriberRegistry,
@@ -18,6 +19,7 @@ import {
   orderMessageIds,
   partsKey,
   publishPartsChanged,
+  readPartsSnapshot,
   upsertPartDroppingStaleSyntheticParts,
 } from './helpers';
 
@@ -583,10 +585,10 @@ describe('tool part lifecycle ordering', () => {
     expect(result).toBe(arr);
   });
 
-  test('drops a rejected update without reading its payload and copies an accepted one', () => {
-    // The accept path owns the copy. A copy reads every own enumerable
-    // property, so a counting getter on a bulky payload shows whether a
-    // dropped update is read at all.
+  test('drops a rejected update without reading its payload and stores an accepted one without cloning', () => {
+    // A counting getter on a bulky payload shows whether a dropped update is
+    // read at all. Accepted parts are immutable and stored as is, so neither
+    // path reads or clones the payload.
     const arr = upsert([], makeToolPart('p-1', 'completed'), 200);
     let payloadReads = 0;
     const withPayload = (part: Part): Part => {
@@ -620,10 +622,118 @@ describe('tool part lifecycle ordering', () => {
     expect(bounded).toBe(arr);
     expect(payloadReads).toBe(0);
 
-    const accepted = upsert(arr, withPayload(makeToolPart('p-2', 'running')), 300);
+    const acceptedPart = withPayload(makeToolPart('p-2', 'running'));
+    const accepted = upsert(arr, acceptedPart, 300);
     expect(accepted).not.toBe(arr);
-    expect(payloadReads).toBe(1);
+    expect(accepted.find(part => part.id === 'p-2')).toBe(acceptedPart);
+    expect(payloadReads).toBe(0);
     expect(JSON.stringify(accepted.find(part => part.id === 'p-2'))).toContain('xxxxxxxxxx');
+  });
+
+  test('upserts text and file parts without structuredClone, filter copies, or input mutation', () => {
+    const structuredCloneSpy = jest.spyOn(globalThis, 'structuredClone');
+    const filterSpy = jest.spyOn(Array.prototype, 'filter');
+    try {
+      const callUpsert = (parts: Part[], part: Part): Part[] => {
+        const cloneCalls = structuredCloneSpy.mock.calls.length;
+        const filterCalls = filterSpy.mock.calls.length;
+        const result = upsert(parts, part);
+        const nextCloneCalls = structuredCloneSpy.mock.calls.length;
+        const nextFilterCalls = filterSpy.mock.calls.length;
+        expect(nextCloneCalls - cloneCalls).toBe(0);
+        expect(nextFilterCalls - filterCalls).toBe(0);
+        return result;
+      };
+      const existing = makePart('b', 'old');
+      const arr = Object.freeze([existing]) as unknown as Part[];
+      const updated = makePart('b', 'new');
+      const updatedResult = callUpsert(arr, updated);
+      expect(updatedResult).not.toBe(arr);
+      expect(updatedResult.find(part => part.id === 'b')).toBe(updated);
+
+      const inserted = makePart('a', 'first');
+      const insertedResult = callUpsert(arr, inserted);
+      expect(insertedResult.map(part => part.id)).toEqual(['a', 'b']);
+      expect(insertedResult.find(part => part.id === 'a')).toBe(inserted);
+
+      const synthetic = { ...makePart('placeholder', 'optimistic'), synthetic: true };
+      const withSynthetic = Object.freeze([synthetic, existing]) as unknown as Part[];
+      const real = makePart('a', 'real');
+      const droppedResult = callUpsert(withSynthetic, real);
+      expect(droppedResult.map(part => part.id)).toEqual(['a', 'b']);
+
+      const realExisting = makePart('b', 'real replacement');
+      const replacedResult = callUpsert(withSynthetic, realExisting);
+      expect(replacedResult.map(part => part.id)).toEqual(['b']);
+      expect(replacedResult[0]).toBe(realExisting);
+      expect(withSynthetic).toHaveLength(2);
+      expect(withSynthetic[0]).toBe(synthetic);
+
+      const syntheticFile = {
+        id: 'placeholder-file',
+        sessionID: 's',
+        messageID: 'm',
+        type: 'file',
+        mime: '',
+        url: '',
+        synthetic: true,
+      } as Part;
+      const fileArr = Object.freeze([syntheticFile, existing]) as unknown as Part[];
+      const realFile = {
+        id: 'a-file',
+        sessionID: 's',
+        messageID: 'm',
+        type: 'file',
+        mime: 'image/png',
+        url: 'https://cdn/file.png',
+      } as Part;
+      const fileResult = callUpsert(fileArr, realFile);
+      expect(fileResult.map(part => part.id)).toEqual(['a-file', 'b']);
+    } finally {
+      structuredCloneSpy.mockRestore();
+      filterSpy.mockRestore();
+    }
+  });
+
+  test('readPartsSnapshot wraps stored parts directly and preserves view cache identity', () => {
+    const structuredCloneSpy = jest.spyOn(globalThis, 'structuredClone');
+    try {
+      const stored = makePart('a', 'original');
+      const other = makePart('b', 'other');
+      const arr = [stored, other];
+      const snapshot = new Map<string, readonly ReadonlyPart[] | null>();
+      const views = createPartViewCache();
+      const callSnapshot = (parts: Part[]): readonly ReadonlyPart[] => {
+        const cloneCalls = structuredCloneSpy.mock.calls.length;
+        const result = readPartsSnapshot('m', parts, snapshot, views);
+        const nextCloneCalls = structuredCloneSpy.mock.calls.length;
+        expect(nextCloneCalls - cloneCalls).toBe(0);
+        return result;
+      };
+
+      const built = callSnapshot(arr);
+      expect(built.map(part => part.id)).toEqual(['a', 'b']);
+      expect(built[0]).not.toBe(stored);
+      expect((built[0] as Part & { text: string }).text).toBe('original');
+
+      // The view wraps the stored object directly, so a storage-side change
+      // would be visible through it; a clone would hide it.
+      (stored as Part & { text: string }).text = 'changed';
+      expect((built[0] as Part & { text: string }).text).toBe('changed');
+
+      // Mutations through the readonly view stay blocked.
+      (built[0] as { text: string }).text = 'blocked';
+      expect((stored as Part & { text: string }).text).toBe('changed');
+
+      // Reusing the cache across an invalidation returns the same view for the
+      // unchanged part and sweeps parts the message no longer stores.
+      snapshot.set('m', null);
+      const rebuilt = callSnapshot([stored]);
+      expect(rebuilt[0]).toBe(built[0]);
+      expect(views.get('m')?.has('b')).toBe(false);
+    } finally {
+      structuredCloneSpy.mockRestore();
+    }
   });
 
   test('non-tool and markerless upserts skip the preview check', () => {

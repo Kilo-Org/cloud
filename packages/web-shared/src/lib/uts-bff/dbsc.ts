@@ -197,7 +197,7 @@ const MAX_RSA_EXPONENT = 0x7fff_ffff;
  * Validates an RSA JWK public exponent (`e`): canonical unsigned big-endian bytes, odd, and in
  * `[65537, 2^31 - 1]` so weak exponents such as `e = 1` or `e = 3` are refused.
  */
-function isSafeRsaExponent(encoded: string): boolean {
+export function isSafeRsaExponent(encoded: string): boolean {
   const bytes = Buffer.from(encoded, 'base64url');
   if (bytes.length === 0 || bytes.length > 4 || bytes[0] === 0) return false;
   if (bytes.toString('base64url') !== encoded) return false;

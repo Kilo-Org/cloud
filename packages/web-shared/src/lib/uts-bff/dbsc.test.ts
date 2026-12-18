@@ -1,7 +1,8 @@
 import { describe, expect, test } from '@jest/globals';
-import { createHmac, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
+import { createHash, createHmac, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import {
   DBSC_CHALLENGE_TTL_SECONDS,
+  isSafeRsaExponent,
   DBSC_COOKIE_MAX_AGE_SECONDS,
   dbscChallengeHeader,
   dbscCookie,
@@ -210,16 +211,58 @@ describe('registration proofs', () => {
     expect(verifyDbscRegistrationProof(proof, REGISTER_URL)).toBeNull();
   });
 
-  test.each([
-    ['e = 1', 'AQ'],
-    ['e = 3', 'Aw'],
-    ['even exponent (65536)', 'AQAA'],
-    ['exponent above 2^31 - 1', 'gAAAAA'],
-    ['leading zero byte', 'AAABAA'],
-  ])('an RSA JWK with unsafe exponent (%s) is refused', (_label, badExponent) => {
-    const badJwk = { ...jwkOf(rsa.publicKey), e: badExponent };
-    const proof = signProof(rsa.privateKey, 'RS256', { jwk: badJwk }, { jti: challenge });
+  test('a forged e = 1 RSA registration proof (without the private key) is refused', () => {
+    // With e = 1, sig^1 mod n == sig, so the raw PKCS#1 v1.5 padded SHA-256 DigestInfo would
+    // verify in OpenSSL without any private key if isSafeRsaExponent did not reject e = 1.
+    const forgedJwk = { ...jwkOf(rsa.publicKey), e: 'AQ' };
+    const header = segment({ alg: 'RS256', typ: 'dbsc+jwt', jwk: forgedJwk });
+    const body = segment({ jti: challenge });
+    const signingInput = `${header}.${body}`;
+    const digest = createHash('sha256').update(signingInput).digest();
+    const sha256DigestInfoPrefix = Buffer.from(
+      '3031300d060960864801650304020105000420',
+      'hex'
+    );
+    const digestInfo = Buffer.concat([sha256DigestInfoPrefix, digest]);
+    const modulusBytes = Buffer.from(forgedJwk.n as string, 'base64url').length;
+    const psLength = modulusBytes - digestInfo.length - 3;
+    const forgedSig = Buffer.concat([
+      Buffer.from([0x00, 0x01]),
+      Buffer.alloc(psLength, 0xff),
+      Buffer.from([0x00]),
+      digestInfo,
+    ]).toString('base64url');
+    expect(verifyDbscRegistrationProof(`${signingInput}.${forgedSig}`, REGISTER_URL)).toBeNull();
+  });
+
+  test('a validly signed e = 3 RSA registration proof is refused', () => {
+    const rsaE3 = generateKeyPairSync('rsa', { modulusLength: 2048, publicExponent: 3 });
+    const proof = signProof(
+      rsaE3.privateKey,
+      'RS256',
+      { jwk: jwkOf(rsaE3.publicKey) },
+      { jti: challenge }
+    );
     expect(verifyDbscRegistrationProof(proof, REGISTER_URL)).toBeNull();
+  });
+
+  test('an RSA JWK whose exponent carries a non-canonical leading zero byte is refused', () => {
+    // 0x00010001 equals 65537 so OpenSSL would verify the real signature if leading zeros passed.
+    const paddedJwk = { ...jwkOf(rsa.publicKey), e: Buffer.from([0x00, 0x01, 0x00, 0x01]).toString('base64url') };
+    const proof = signProof(rsa.privateKey, 'RS256', { jwk: paddedJwk }, { jti: challenge });
+    expect(verifyDbscRegistrationProof(proof, REGISTER_URL)).toBeNull();
+  });
+
+  test('isSafeRsaExponent enforces odd canonical exponents in [65537, 2^31 - 1]', () => {
+    expect(isSafeRsaExponent('AQAB')).toBe(true); // 65537
+    expect(isSafeRsaExponent('f____w')).toBe(true); // 2^31 - 1
+    expect(isSafeRsaExponent('AQ')).toBe(false); // 1
+    expect(isSafeRsaExponent('Aw')).toBe(false); // 3
+    expect(isSafeRsaExponent('AQAA')).toBe(false); // 65536 (even)
+    expect(isSafeRsaExponent('gAAAAA')).toBe(false); // 2^31 (above max)
+    expect(isSafeRsaExponent('AAEAAQ')).toBe(false); // leading zero byte
+    expect(isSafeRsaExponent('AQAB=')).toBe(false); // non-canonical padding
+    expect(isSafeRsaExponent('')).toBe(false);
   });
 
   test('a validly signed proof over another challenge fails the challenge check', () => {

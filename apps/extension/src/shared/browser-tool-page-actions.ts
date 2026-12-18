@@ -12,8 +12,10 @@ import {
 } from './browser-agent-checks';
 import type { AgentReadScope } from './browser-agent-frames';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
+import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
 import type {
   BrowserToolDialog,
+  BrowserToolPageLoadEvent,
   BrowserToolResolvedTarget,
   BrowserToolUniqueTarget,
   BrowserToolViewportState,
@@ -93,6 +95,20 @@ export interface BrowserToolPageActionSession {
   ) => Promise<Record<string, unknown> | undefined>;
   readonly takeDialog: () => BrowserToolDialog | undefined;
   /**
+   * Calls `listener` when the page opens a dialog. A navigation waits against
+   * it so a dialog that blocks the load ends the wait at once.
+   */
+  readonly watchDialogs?:
+    | ((listener: (dialog: BrowserToolDialog) => void) => () => void)
+    | undefined;
+  /**
+   * Calls `listener` for top-level CDP `Page` load lifecycle events. A session
+   * without it (a minimal fake) falls back to polling `document.readyState`.
+   */
+  readonly watchPageLoad?:
+    | ((listener: (event: BrowserToolPageLoadEvent) => void) => () => void)
+    | undefined;
+  /**
    * The tab's viewport identity. Every caller view of a tab shares the tab
    * session's object, so a resize override belongs to the tab. A session
    * without it (a fake) is its own viewport.
@@ -154,7 +170,14 @@ const cdpResolveNodeResponseSchema = z.object({
   object: z.object({ objectId: z.string().optional() }).optional(),
 });
 /** `Page.navigate` sets `errorText` when the navigation could not start or resolve. */
-const cdpNavigateResponseSchema = z.object({ errorText: z.string().optional() });
+const cdpNavigateResponseSchema = z.object({
+  errorText: z.string().optional(),
+  frameId: z.string().optional(),
+  loaderId: z.string().optional(),
+});
+const cdpFrameTreeSchema = z.object({
+  frameTree: z.object({ frame: z.object({ id: z.string() }) }),
+});
 const navigationHistorySchema = z.object({
   currentIndex: z.number(),
   entries: z.array(
@@ -330,6 +353,286 @@ const waitForPageLoad = async (
   }
 };
 
+interface PageLoadWaitResult {
+  readonly error?: string;
+}
+
+interface PageLoadWaiter {
+  readonly dispose: () => void;
+  readonly wait: (options?: {
+    readonly frameId?: string | undefined;
+    readonly ignorePreResponseStopped?: boolean | undefined;
+  }) => Promise<PageLoadWaitResult>;
+}
+
+/**
+ * Arms a `Page` load-event waiter before a navigation command is sent so a
+ * synchronous or fast event emitted while the command is in flight is kept.
+ * Main-frame `frameStartedLoading` resets an earlier completion (an aborted
+ * prior navigation's stop) so only the new load can satisfy the wait.
+ *
+ * Frame-scoped events never match until the target frame is known: a freshly
+ * attached session may not have learned its main frame id yet, and a subframe
+ * event must not complete the main frame's navigation. Completions seen while
+ * the target is unknown are kept per frame and only adopted once the target is
+ * known.
+ */
+const createPageLoadWaiter = (
+  session: BrowserToolPageActionSession,
+  now: () => number,
+  waiterOptions: {
+    readonly frameId?: string | undefined;
+    readonly timeoutMs?: number | undefined;
+  } = {}
+): PageLoadWaiter => {
+  const deadline = now() + (waiterOptions.timeoutMs ?? DEFAULT_PAGE_LOAD_TIMEOUT_MS);
+  let expectedFrameId: string | undefined = waiterOptions.frameId;
+  let mainFrameId: string | undefined = undefined;
+  // Per-frame start counts, so a subframe restart never hides a pre-response main-frame stop.
+  const frameStarts = new Map<string, number>();
+  // Start sequence so a `load` completed before the target frame is known can be invalidated later.
+  let frameStartSequence = 0;
+  const lastFrameStartSequence = new Map<string, number>();
+  const pendingFrameCompletions = new Map<
+    string,
+    { readonly generation: number; readonly kind: BrowserToolPageLoadEvent['kind'] }
+  >();
+  let completed = false;
+  let completedAtGeneration = 0;
+  let completedAtFrameStartSequence = 0;
+  let completedFrameId: string | undefined = undefined;
+  let completedKind: BrowserToolPageLoadEvent['kind'] | undefined = undefined;
+  let finished = false;
+  let finalResult: PageLoadWaitResult = {};
+  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+  let resolveWait: ((result: PageLoadWaitResult) => void) | undefined = undefined;
+  let stopPageLoad: (() => void) | undefined = undefined;
+  let stopDialogs: (() => void) | undefined = undefined;
+
+  const targetFrameId = (): string | undefined => expectedFrameId ?? mainFrameId;
+
+  const matchesTarget = (
+    frameId: string | undefined,
+    kind: BrowserToolPageLoadEvent['kind']
+  ): boolean => {
+    if (kind === 'load' || kind === 'detached') {
+      return true;
+    }
+
+    if (frameId === undefined) {
+      return false;
+    }
+
+    const target = targetFrameId();
+
+    return target !== undefined && frameId === target;
+  };
+
+  const clearCompletion = (): void => {
+    completed = false;
+    completedAtGeneration = 0;
+    completedAtFrameStartSequence = 0;
+    completedFrameId = undefined;
+    completedKind = undefined;
+  };
+
+  const completionMatchesTarget = (): boolean => {
+    if (
+      !completed ||
+      completedKind === undefined ||
+      !matchesTarget(completedFrameId, completedKind)
+    ) {
+      return false;
+    }
+
+    if (completedKind === 'load' && completedFrameId === undefined) {
+      const target = targetFrameId();
+
+      if (
+        target !== undefined &&
+        (lastFrameStartSequence.get(target) ?? 0) > completedAtFrameStartSequence
+      ) {
+        return false;
+      }
+    }
+
+    return true;
+  };
+
+  const finish = (result: PageLoadWaitResult): void => {
+    if (finished) {
+      return;
+    }
+
+    finished = true;
+    finalResult = result;
+    frameStarts.clear();
+    lastFrameStartSequence.clear();
+    pendingFrameCompletions.clear();
+
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+
+    stopPageLoad?.();
+    stopDialogs?.();
+    stopPageLoad = undefined;
+    stopDialogs = undefined;
+    resolveWait?.(result);
+    resolveWait = undefined;
+  };
+
+  const maybeResolve = (): void => {
+    if (finished || resolveWait === undefined || !completionMatchesTarget()) {
+      return;
+    }
+
+    finish({});
+  };
+
+  const adoptPendingCompletion = (): void => {
+    if (completed && !completionMatchesTarget()) {
+      clearCompletion();
+    }
+
+    if (!completed) {
+      const target = targetFrameId();
+      const pending = target === undefined ? undefined : pendingFrameCompletions.get(target);
+
+      if (target !== undefined && pending !== undefined) {
+        pendingFrameCompletions.delete(target);
+        completed = true;
+        completedAtGeneration = pending.generation;
+        completedAtFrameStartSequence = frameStartSequence;
+        completedFrameId = target;
+        completedKind = pending.kind;
+      }
+    }
+
+    maybeResolve();
+  };
+
+  const onPageLoad = (event: BrowserToolPageLoadEvent): void => {
+    if (finished) {
+      return;
+    }
+
+    if (event.mainFrameId !== undefined) {
+      ({ mainFrameId } = event);
+    }
+
+    if (event.kind === 'detached') {
+      finish({});
+      return;
+    }
+
+    if (event.kind === 'frame-started-loading') {
+      if (event.frameId !== undefined) {
+        const starts = (frameStarts.get(event.frameId) ?? 0) + 1;
+        frameStarts.set(event.frameId, starts);
+        frameStartSequence += 1;
+        lastFrameStartSequence.set(event.frameId, frameStartSequence);
+        pendingFrameCompletions.delete(event.frameId);
+
+        if (
+          completed &&
+          (completedFrameId === event.frameId || matchesTarget(event.frameId, event.kind))
+        ) {
+          clearCompletion();
+        }
+      }
+
+      adoptPendingCompletion();
+      return;
+    }
+
+    const generation = event.frameId === undefined ? 0 : (frameStarts.get(event.frameId) ?? 0);
+
+    if (matchesTarget(event.frameId, event.kind)) {
+      completed = true;
+      completedAtGeneration = generation;
+      completedAtFrameStartSequence = frameStartSequence;
+      completedFrameId = event.frameId;
+      completedKind = event.kind;
+      maybeResolve();
+    } else if (targetFrameId() === undefined && event.frameId !== undefined) {
+      pendingFrameCompletions.set(event.frameId, { generation, kind: event.kind });
+    }
+
+    if (!finished) {
+      adoptPendingCompletion();
+    }
+  };
+
+  stopPageLoad = session.watchPageLoad?.(onPageLoad);
+  stopDialogs = session.watchDialogs?.(() => {
+    finish({ error: BROWSER_TOOL_DIALOG_OPEN_ERROR });
+  });
+
+  const dispose = (): void => {
+    if (finished) {
+      return;
+    }
+
+    finished = true;
+    frameStarts.clear();
+    lastFrameStartSequence.clear();
+    pendingFrameCompletions.clear();
+
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+
+    stopPageLoad?.();
+    stopDialogs?.();
+    stopPageLoad = undefined;
+    stopDialogs = undefined;
+    resolveWait = undefined;
+  };
+
+  const wait: PageLoadWaiter['wait'] = options => {
+    if (options?.frameId !== undefined) {
+      expectedFrameId = options.frameId;
+    }
+
+    adoptPendingCompletion();
+
+    if (finished) {
+      return Promise.resolve(finalResult);
+    }
+
+    if (
+      options?.ignorePreResponseStopped === true &&
+      completed &&
+      completedKind === 'frame-stopped-loading' &&
+      completedAtGeneration === 0
+    ) {
+      // A stop observed before the cross-document navigate response belongs to a prior aborted navigation.
+      clearCompletion();
+    }
+
+    if (completionMatchesTarget()) {
+      finish({});
+      return Promise.resolve({});
+    }
+
+    // eslint-disable-next-line promise/avoid-new -- a timeout race has no other primitive
+    return new Promise<PageLoadWaitResult>(resolve => {
+      resolveWait = resolve;
+      timer = setTimeout(
+        () => {
+          finish({});
+        },
+        Math.max(0, deadline - now())
+      );
+    });
+  };
+
+  return { dispose, wait };
+};
+
 const readPageIdentity = async (
   session: BrowserToolPageActionSession
 ): Promise<{ readonly title: string; readonly url: string }> => {
@@ -346,19 +649,48 @@ const readPageIdentity = async (
   }
 };
 
+interface NavigationResult {
+  readonly errorText?: string;
+  readonly frameId?: string;
+  readonly loaderId?: string;
+}
+
 /**
  * Starts a `Page.navigate` and returns its `errorText` when the browser could
  * not load the URL (a network or protocol-level failure). Upstream reports that
- * as a tool error instead of the previous page's identity.
+ * as a tool error instead of the previous page's identity. `loaderId` is empty
+ * for a same-document navigation; `frameId` names the frame the browser
+ * navigated.
  */
 const navigateToUrl = async (
   session: BrowserToolPageActionSession,
   url: string
-): Promise<string | undefined> => {
+): Promise<NavigationResult> => {
   const parsed = cdpNavigateResponseSchema.safeParse(await session.send('Page.navigate', { url }));
-  const errorText = parsed.success ? parsed.data.errorText : undefined;
 
-  return errorText === undefined || errorText.trim() === '' ? undefined : errorText;
+  if (!parsed.success) {
+    return {};
+  }
+
+  const { errorText, frameId, loaderId } = parsed.data;
+  const failed = errorText !== undefined && errorText.trim() !== '';
+
+  return {
+    ...(failed ? { errorText } : {}),
+    ...(frameId === undefined ? {} : { frameId }),
+    ...(loaderId === undefined ? {} : { loaderId }),
+  };
+};
+
+const resolveMainFrameId = async (
+  session: BrowserToolPageActionSession
+): Promise<string | undefined> => {
+  try {
+    const parsed = cdpFrameTreeSchema.safeParse(await session.send('Page.getFrameTree'));
+    return parsed.success ? parsed.data.frameTree.frame.id : undefined;
+  } catch {
+    return undefined;
+  }
 };
 
 const resolveElementObjectId = async (
@@ -438,15 +770,39 @@ const runNavigate = async (
     return fail('browser_navigate needs a url.');
   }
 
-  const navigationError = await navigateToUrl(session, url);
+  const waiter =
+    session.watchPageLoad === undefined ? undefined : createPageLoadWaiter(session, now);
 
-  if (navigationError !== undefined) {
-    return fail(`browser_navigate could not load ${url}: ${navigationError}`);
+  try {
+    const navigation = await navigateToUrl(session, url);
+
+    if (navigation.errorText !== undefined) {
+      return fail(`browser_navigate could not load ${url}: ${navigation.errorText}`);
+    }
+
+    if (waiter === undefined) {
+      await waitForPageLoad(session, now);
+    } else {
+      // A loaderId-less response is usually a same-document navigation: the
+      // Previous document's readyState is already complete, so wait for the
+      // Navigation event instead of sampling it.
+      const frameId = navigation.frameId ?? (await resolveMainFrameId(session));
+      const waitResult = await waiter.wait({
+        frameId,
+        ...(navigation.loaderId !== undefined && navigation.loaderId !== ''
+          ? { ignorePreResponseStopped: true }
+          : {}),
+      });
+
+      if (waitResult.error !== undefined) {
+        return fail(waitResult.error);
+      }
+    }
+
+    return done(await readPageIdentity(session));
+  } finally {
+    waiter?.dispose();
   }
-
-  await waitForPageLoad(session, now);
-
-  return done(await readPageIdentity(session));
 };
 
 const runNavigateBack = async (
@@ -466,14 +822,35 @@ const runNavigateBack = async (
     return fail('There is no previous page in the history.');
   }
 
-  await session.send('Page.navigateToHistoryEntry', { entryId: previous.id });
-  await waitForPageLoad(session, now);
-  const identity = await readPageIdentity(session);
+  const mainFrameId =
+    session.watchPageLoad === undefined ? undefined : await resolveMainFrameId(session);
+  const waiter =
+    session.watchPageLoad === undefined
+      ? undefined
+      : createPageLoadWaiter(session, now, { frameId: mainFrameId });
 
-  return done({
-    title: identity.title === '' ? (previous.title ?? '') : identity.title,
-    url: identity.url === '' ? (previous.url ?? '') : identity.url,
-  });
+  try {
+    await session.send('Page.navigateToHistoryEntry', { entryId: previous.id });
+
+    if (waiter === undefined) {
+      await waitForPageLoad(session, now);
+    } else {
+      const waitResult = await waiter.wait({ frameId: mainFrameId });
+
+      if (waitResult.error !== undefined) {
+        return fail(waitResult.error);
+      }
+    }
+
+    const identity = await readPageIdentity(session);
+
+    return done({
+      title: identity.title === '' ? (previous.title ?? '') : identity.title,
+      url: identity.url === '' ? (previous.url ?? '') : identity.url,
+    });
+  } finally {
+    waiter?.dispose();
+  }
 };
 
 const runResize = async (

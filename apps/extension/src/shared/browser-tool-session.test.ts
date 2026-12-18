@@ -12,6 +12,7 @@ import {
   createBrowserToolSession,
   getFirefoxUnsupportedToolError,
 } from './browser-tool-session';
+import type { BrowserToolPageLoadEvent } from './browser-tool-session';
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { STALE_REF_ERROR } from './browser-agent-checks';
@@ -703,6 +704,62 @@ describe('browser tool session', () => {
       { method: 'Runtime.evaluate', params: { expression: '1 + 1' } },
       { method: 'Runtime.evaluate', params: { expression: '2 + 2' } },
     ]);
+  });
+
+  it('forwards top-level Page load events to watchers, caller views, and detached on detach', () => {
+    const { debuggerApi, session } = createSession();
+    const events: BrowserToolPageLoadEvent[] = [];
+    const callerEvents: BrowserToolPageLoadEvent[] = [];
+    const stop = session.watchPageLoad(event => events.push(event));
+    const stopCaller = session
+      .bindCaller('panel:conversation-1')
+      .watchPageLoad(event => callerEvents.push(event));
+
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', securityOrigin: 'https://example.com/' },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameStartedLoading', { frameId: 'main' });
+    debuggerApi.emitEvent(7, 'Page.frameStoppedLoading', { frameId: 'child' });
+    debuggerApi.emitEvent(7, 'Page.navigatedWithinDocument', {
+      frameId: 'main',
+      url: 'https://example.com/#a',
+    });
+    debuggerApi.emitEvent(7, 'Page.loadEventFired', { timestamp: 1 });
+    debuggerApi.emitEvent(7, 'Page.frameStartedLoading', { frameId: 'main' }, 'oopif-session');
+    debuggerApi.emitEvent(7, 'Page.loadEventFired', { timestamp: 2 }, 'oopif-session');
+
+    expect(events).toStrictEqual([
+      { frameId: 'main', kind: 'frame-started-loading', mainFrameId: 'main' },
+      { frameId: 'child', kind: 'frame-stopped-loading', mainFrameId: 'main' },
+      { frameId: 'main', kind: 'navigated-within-document', mainFrameId: 'main' },
+      { kind: 'load', mainFrameId: 'main' },
+    ]);
+    expect(callerEvents).toStrictEqual(events);
+
+    debuggerApi.emitDetach(7, 'canceled_by_user');
+    expect(events.at(-1)).toStrictEqual({ kind: 'detached' });
+
+    stop();
+    stopCaller();
+    debuggerApi.emitEvent(7, 'Page.loadEventFired', { timestamp: 3 });
+    expect(events).toHaveLength(5);
+  });
+
+  it('learns the main frame id from Page.getFrameTree for load events', async () => {
+    const { debuggerApi, session } = createSession();
+    const events: BrowserToolPageLoadEvent[] = [];
+    const stop = session.watchPageLoad(event => events.push(event));
+
+    debuggerApi.setFrameTree({
+      frameTree: { frame: { id: 'tree-main', securityOrigin: 'https://example.com/' } },
+    });
+    await session.send('Page.getFrameTree');
+    debuggerApi.emitEvent(7, 'Page.frameStoppedLoading', { frameId: 'tree-main' });
+
+    expect(events).toStrictEqual([
+      { frameId: 'tree-main', kind: 'frame-stopped-loading', mainFrameId: 'tree-main' },
+    ]);
+    stop();
   });
 
   it('takes back the debugger attachment a stopped service worker left on the tab', async () => {

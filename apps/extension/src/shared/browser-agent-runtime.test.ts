@@ -347,7 +347,22 @@ const createFakeCdp = (): FakeCdp => {
         }
       }
 
-      return sendMailbox(method, params, target);
+      const answer = await sendMailbox(method, params, target);
+
+      // A loaderId-less Page.navigate response is a same-document navigation; the browser names it with this event.
+      if (
+        method === 'Page.navigate' &&
+        (typeof answer['errorText'] !== 'string' || answer['errorText'].trim() === '') &&
+        (typeof answer['loaderId'] !== 'string' || answer['loaderId'] === '')
+      ) {
+        const frameId = typeof answer['frameId'] === 'string' ? answer['frameId'] : 'main';
+
+        for (const listener of eventListeners) {
+          listener({ tabId: target.tabId }, 'Page.navigatedWithinDocument', { frameId });
+        }
+      }
+
+      return answer;
     },
   };
 

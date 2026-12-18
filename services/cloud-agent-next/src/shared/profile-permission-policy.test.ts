@@ -776,6 +776,30 @@ describe('glob coverage edge cases', () => {
     expect(resolve(session, finderPermission, 'bash', 'find . -name x -delete')).toBe('deny');
   });
 
+  it('fails closed when glob overlap analysis exceeds its work budget', () => {
+    const allowPattern = `a${'?'.repeat(398)}x${'?'.repeat(399)}b`;
+    const denyPattern = `a${'?'.repeat(398)}y${'?'.repeat(399)}b`;
+    const session: PermissionMap = { bash: { [allowPattern]: 'allow', [denyPattern]: 'deny' } };
+    const composed = narrowProfilePermission(session, {
+      bash: { [allowPattern]: 'allow' },
+    }) as PermissionMap;
+    // The patterns cannot overlap, but proving it would exceed the glob
+    // analysis budget. A conservative overlap retains the session refusal.
+    expect(composed['bash']).toEqual({ [allowPattern]: 'allow', [denyPattern]: 'deny' });
+  });
+
+  it('fails closed when glob coverage analysis exceeds its work budget', () => {
+    const allowPattern = `a${'?'.repeat(798)}b`;
+    const askPattern = `a*${'?'.repeat(798)}*b`;
+    const session: PermissionMap = { bash: { [allowPattern]: 'allow' } };
+    const composed = narrowProfilePermission(session, {
+      bash: { [askPattern]: 'ask' },
+    }) as PermissionMap;
+    // The session allow is covered by the ask, but proving it would exceed the
+    // glob analysis budget; failure to prove coverage does not carry the allow.
+    expect(composed['bash']).toEqual({ [askPattern]: 'ask' });
+  });
+
   it('composes multi-wildcard profiles across agents with bounded glob-state work', () => {
     const base = 'b*?*?a???b??**?*??*b??????????***???';
     const refusal = base.slice(0, 28);

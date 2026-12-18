@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   RuntimeAgentSchema,
   RuntimeAgentsSchema,
+  RuntimeProfileLimits,
   RuntimeKiloCommandSchema,
   RuntimeKiloCommandsSchema,
   RuntimeInstructionSchema,
@@ -103,9 +104,112 @@ describe('runtime contract mirror parity', () => {
       agent({ config: { hidden: true, disable: false } }),
       agent({ config: { color: '#aabbcc' } }),
       agent({ config: { permission: 'allow' } }),
+      agent({ config: { permission: 'ask' } }),
+      agent({ config: { permission: 'deny' } }),
+      agent({ config: { permission: 'maybe' } }),
       agent({ config: { permission: { edit: 'deny', bash: { 'git *': 'allow' } } } }),
       agent({ config: { permission: { edit: null } } }),
+      agent({ config: { permission: { edit: 'allow', bash: { 'rm *': null } } } }),
+      agent({ config: { permission: { edit: { 'git *': true } } } }),
+      agent({
+        config: {
+          permission: Object.fromEntries(
+            Array.from(
+              { length: RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_TOOLS + 1 },
+              (_, index) => [`tool-${index}`, 'allow']
+            )
+          ),
+        },
+      }),
+      agent({
+        config: {
+          permission: {
+            ['t'.repeat(RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_TOOL_KEY_LENGTH + 1)]:
+              'allow',
+          },
+        },
+      }),
+      agent({
+        config: {
+          permission: {
+            bash: Object.fromEntries(
+              Array.from(
+                { length: RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_PATTERNS_PER_TOOL + 1 },
+                (_, index) => [`pattern-${index}`, 'allow']
+              )
+            ),
+          },
+        },
+      }),
+      agent({
+        config: {
+          permission: Object.fromEntries(
+            Array.from({ length: 3 }, (_, toolIndex) => [
+              `tool-${toolIndex}`,
+              Object.fromEntries(
+                Array.from(
+                  {
+                    length: Math.ceil(
+                      RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_PATTERNS_TOTAL / 3
+                    ),
+                  },
+                  (_, index) => [`pattern-${index}`, 'allow']
+                )
+              ),
+            ])
+          ),
+        },
+      }),
+      agent({
+        config: {
+          permission: {
+            bash: {
+              ['p'.repeat(
+                RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_PATTERN_KEY_LENGTH + 1
+              )]: 'allow',
+            },
+          },
+        },
+      }),
       agent({ config: { options: { foo: 'bar' } } }),
+      agent({ config: { options: { foo: 'bar', nested: { enabled: true, list: [1, null] } } } }),
+      agent({
+        config: {
+          options: Object.fromEntries(
+            Array.from(
+              { length: RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_KEYS + 1 },
+              (_, index) => [`key-${index}`, true]
+            )
+          ),
+        },
+      }),
+      agent({
+        config: {
+          options: {
+            ['k'.repeat(RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_KEY_LENGTH + 1)]: true,
+          },
+        },
+      }),
+      agent({
+        config: {
+          options: (() => {
+            let nested: unknown = 'leaf';
+            for (
+              let index = 0;
+              index <= RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_DEPTH;
+              index++
+            ) {
+              nested = { nested };
+            }
+            return { nested };
+          })(),
+        },
+      }),
+      agent({
+        config: {
+          options: { value: 'x'.repeat(RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_JSON_BYTES) },
+        },
+      }),
       agent({ config: { extra: 'field' } }),
       agent({ config: { timeout: undefined } }),
       { ...agent(), extra: 'field' },

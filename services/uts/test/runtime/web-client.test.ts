@@ -35,6 +35,7 @@ import type { WebClientDeps } from '../../src/bff/deps';
 import type { WebSession, WebSessionAccess, WebSessionStore } from '../../src/bff/store';
 import type { UtsConfig } from '../../src/env';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
+import { clientAttesters } from '../../src/attest/client-attestation';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
 import { handleRequest } from '../../src/http';
 import { deployedStsCallers } from '../../src/sts-callers';
@@ -1832,6 +1833,45 @@ describe('authorization-server metadata for kilo-web', () => {
     expect(ready.grant_types_supported).toContain(
       'urn:ietf:params:oauth:grant-type:token-exchange'
     );
+  });
+
+  it('lists attest_jwt_client_auth and its algorithms only while UTS_CLIENT_ATTESTERS is valid', () => {
+    const attested = (raw: string | undefined) =>
+      authorizationServerMetadata(
+        config,
+        {
+          kind: 'ready',
+          deps: oauthDeps(fakeGrants().access, {
+            clientAttesters: () => clientAttesters({ UTS_CLIENT_ATTESTERS: raw }),
+          }),
+        },
+        { webClientReady: false, deviceServed: false, parServed: false }
+      );
+    const unset = attested(undefined);
+    expect(unset.token_endpoint_auth_methods_supported).toEqual(['none']);
+    expect(unset).not.toHaveProperty('client_attestation_signing_alg_values_supported');
+    expect(unset).not.toHaveProperty('client_attestation_pop_signing_alg_values_supported');
+
+    const ready = attested(
+      JSON.stringify({
+        'https://attester.example.test': {
+          keys: [
+            {
+              kty: 'OKP',
+              crv: 'Ed25519',
+              alg: 'EdDSA',
+              kid: 'attester-1',
+              x: 'sGtfyyVQeLYMFxvC-UIVXEicNMX8wwYUXdvpV-IxpbA',
+            },
+          ],
+        },
+      })
+    );
+    expect(ready.token_endpoint_auth_methods_supported).toEqual(['none', 'attest_jwt_client_auth']);
+    expect(ready).toMatchObject({
+      client_attestation_signing_alg_values_supported: ['EdDSA', 'ES256'],
+      client_attestation_pop_signing_alg_values_supported: ['EdDSA', 'ES256'],
+    });
   });
 });
 

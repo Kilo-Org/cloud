@@ -1,6 +1,7 @@
 import {
   KILO_CLI_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_CLIENT_ATTESTATION_HEADERS,
   UTS_GRANT_TYPES,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_ID_TOKEN_TYPE_URN,
@@ -12,6 +13,7 @@ import {
   type UtsAccessTokenClaims,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { type ClientAttesters, verifyClientAttestation } from '../attest/client-attestation';
 import { type AttestationService, attestCodeExchange } from '../attest/gate';
 import type { UtsConfig } from '../env';
 import { type ExchangeService, handleTokenExchange } from '../exchange/endpoint';
@@ -160,6 +162,11 @@ export type TokenDeps = {
    * refuses the client; `unavailable` answers a retryable 503.
    */
   attestation: () => Promise<AttestationService>;
+  /**
+   * The trusted attesters of `UTS_CLIENT_ATTESTERS` (src/attest/client-attestation.ts). Absent or
+   * not ready refuses any request that carries the attestation headers.
+   */
+  clientAttesters?: () => ClientAttesters;
   /** The request's DPoP server-nonce handling (src/oauth/dpop-nonce.ts); absent turns it off. */
   dpopNonce?: DpopNonceRead;
 };
@@ -387,6 +394,16 @@ const BASIC_CHALLENGE = 'Basic realm="uts"';
 
 const BASIC_SCHEME = /^basic(?:\s|$)/i;
 
+/**
+ * The challenge of a refused client attestation: RFC 9110 section 15.5.2 requires one on every
+ * 401, named after the method the client tried (draft-ietf-oauth-attestation-based-client-auth).
+ */
+function attestationRefused(description: string): Response {
+  return oauthError('invalid_client', 401, description, {
+    'WWW-Authenticate': 'OAuth-Client-Attestation realm="uts", error="invalid_client"',
+  });
+}
+
 /** A request that authenticates its client in more than one way (RFC 7521 section 4.2.1). */
 export function multipleClientAuthentication(authorization: string | null = null): Response {
   if (authorization !== null && BASIC_SCHEME.test(authorization)) {
@@ -426,6 +443,56 @@ export function publicClientAuthRefusal(request: Request, params: Params): Respo
     return oauthError('invalid_client', 400, 'public clients authenticate by client_id alone');
   }
   return null;
+}
+
+function carriesClientAttestation(request: Request): boolean {
+  return (
+    request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.attestation) ||
+    request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.pop)
+  );
+}
+
+/**
+ * Refuses the attestation headers beside another client authentication method (`Authorization`,
+ * `client_secret`, or a client assertion) on any grant (RFC 7521 section 4.2.1); null otherwise.
+ */
+export function mixedClientAttestation(request: Request, params: Params): Response | null {
+  if (!carriesClientAttestation(request)) return null;
+  const authorization = request.headers.get('Authorization');
+  const otherMethod =
+    authorization !== null ||
+    BODY_CLIENT_AUTH_PARAMS.some(name => name !== 'client_id' && params.all(name).length > 0);
+  return otherMethod ? multipleClientAuthentication(authorization) : null;
+}
+
+/**
+ * Attestation-based client authentication (draft-ietf-oauth-attestation-based-client-auth): a
+ * public client's request that carries either header is refused with `invalid_client` unless the
+ * pair verifies for its `client_id`. Null when the request carries neither header or the pair
+ * verifies; the `UTS_ATTESTATION_PARAMS` device gate runs after this unchanged.
+ */
+export async function clientAttestationRefusal(
+  request: Request,
+  params: Params,
+  issuer: string,
+  readAttesters: (() => ClientAttesters) | undefined
+): Promise<Response | null> {
+  if (!carriesClientAttestation(request)) return null;
+  const attesters = readAttesters?.();
+  if (attesters?.status !== 'ready') {
+    return attestationRefused('client attestation is not accepted');
+  }
+  const clientId = params.one('client_id');
+  if (clientId.status !== 'present') {
+    return attestationRefused('client attestation requires client_id');
+  }
+  const outcome = await verifyClientAttestation({
+    headers: request.headers,
+    clientId: clientId.value,
+    issuer,
+    attesterKey: attesters.keyOf,
+  });
+  return outcome.status === 'valid' ? null : attestationRefused('client attestation failed');
 }
 
 function mintClient(identity: Exclude<ClientIdentity, { kind: 'unknown' }>): MintClient {
@@ -940,16 +1007,25 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
   }
   let response: Response;
   try {
+    const mixed = mixedClientAttestation(request, form.params);
     // A client assertion is `kilo-web`'s, whatever the grant: it never falls back to a public
     // client's handling.
-    const web = await deps.webClient(request, grantType.value, form.params);
+    const web = mixed ?? (await deps.webClient(request, grantType.value, form.params));
     const publicClient =
       grantType.value === UTS_GRANT_TYPES.authorizationCode ||
       grantType.value === UTS_GRANT_TYPES.refreshToken ||
       grantType.value === UTS_GRANT_TYPES.deviceCode ||
       grantType.value === UTS_GRANT_TYPES.jwtBearer;
     const refused =
-      web === null && publicClient ? publicClientAuthRefusal(request, form.params) : null;
+      web === null && publicClient
+        ? (publicClientAuthRefusal(request, form.params) ??
+          (await clientAttestationRefusal(
+            request,
+            form.params,
+            deps.config.endpoints.issuer,
+            deps.clientAttesters
+          )))
+        : null;
     if (web !== null) {
       response = web;
     } else if (refused !== null) {

@@ -3,6 +3,7 @@ import {
   OIDC_WIRE_SCOPES,
   type OpenIdProviderMetadata,
   UTS_ACR_VALUES,
+  UTS_ATTEST_JWT_CLIENT_AUTH,
   UTS_AUTHORIZATION_DETAILS_TYPES,
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
@@ -17,6 +18,7 @@ import {
   isOidcScope,
   oidcClaimsOf,
 } from '@kilocode/uts-contracts';
+import { CLIENT_ATTESTATION_ALGORITHMS } from '../attest/client-attestation';
 import type { UtsConfig } from '../env';
 import type { OAuthService } from '../oauth/routes';
 
@@ -35,10 +37,11 @@ export type ServedEndpoints = {
  * feed Worker; the authorization, token and revocation endpoints; the device grant (RFC 8628
  * section 4) once its user-code secret is read and valid (`deviceServed`); the pushed
  * authorization request endpoint (RFC 9126 section 5) once its seal key is read (`parServed`);
- * `private_key_jwt` (EdDSA) once `kilo-web`'s key set is valid (`webClientReady`); the RFC 8693
- * token exchange, which the always-served home-widget grant offers even where the broker exchange
- * is unwired (development without its STS key set); and the RFC 7523 JWT bearer grant of an
- * ID-JAG (src/oidc-exchange/id-jag.ts) wherever the trust-policy store is wired. Without
+ * `private_key_jwt` (EdDSA) once `kilo-web`'s key set is valid (`webClientReady`);
+ * `attest_jwt_client_auth` once `UTS_CLIENT_ATTESTERS` is valid; the RFC 8693 token exchange,
+ * which the always-served home-widget grant offers even where the broker exchange is unwired
+ * (development without its STS key set); and the RFC 7523 JWT bearer grant of an ID-JAG
+ * (src/oidc-exchange/id-jag.ts) wherever the trust-policy store is wired. Without
  * `grant_types_supported`, a reader would assume `authorization_code` and `implicit`. The
  * document exists only while the identity store is bound: without it no flow answers, and RFC
  * 8414 section 2 requires a non-empty `response_types_supported`, so the route answers 503
@@ -69,6 +72,7 @@ export function authorizationServerMetadata(
         })
     ),
   ];
+  const attestReady = oauth.deps.clientAttesters?.().status === 'ready';
   return {
     issuer,
     jwks_uri: jwksUri,
@@ -92,8 +96,19 @@ export function authorizationServerMetadata(
       ...(oauth.deps.workloadOidc ? [UTS_GRANT_TYPES.jwtBearer] : []),
     ],
     code_challenge_methods_supported: ['S256'],
-    token_endpoint_auth_methods_supported: webClientReady ? ['none', 'private_key_jwt'] : ['none'],
+    token_endpoint_auth_methods_supported: [
+      'none',
+      ...(webClientReady ? ['private_key_jwt'] : []),
+      ...(attestReady ? [UTS_ATTEST_JWT_CLIENT_AUTH] : []),
+    ],
     ...(webClientReady ? { token_endpoint_auth_signing_alg_values_supported: ['EdDSA'] } : {}),
+    // draft-ietf-oauth-attestation-based-client-auth-11 section 8.
+    ...(attestReady
+      ? {
+          client_attestation_signing_alg_values_supported: CLIENT_ATTESTATION_ALGORITHMS,
+          client_attestation_pop_signing_alg_values_supported: CLIENT_ATTESTATION_ALGORITHMS,
+        }
+      : {}),
     revocation_endpoint_auth_methods_supported: ['none'],
     // First-party clients enforce DPoP out-of-band (including on `/introspect`, which serves
     // first-party DPoP clients only per RFC 7662 section 2.1), while third-party clients are

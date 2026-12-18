@@ -16,6 +16,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: production
   refs: [refs/heads/main]
+  requireRefProtected: true
   # The one workflow whose job may mint this token: deploy-internal-read-proxy.yml, called by
   # deploy-workers.yml (automatic matrix and manual selection) and directly by
   # worker-version-deploy.yml (a pin).

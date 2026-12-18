@@ -346,6 +346,11 @@ export type Env = {
    */
   KILO_WEB_CLIENT_JWKS?: string;
   /**
+   * Trusted client attesters (src/attest/client-attestation.ts): a JSON object from each attester
+   * `iss` to its public JWKS. Unset or invalid keeps `attest_jwt_client_auth` off.
+   */
+  UTS_CLIENT_ATTESTERS?: string;
+  /**
    * The bot-token mint's policies (src/bot-token/policy.ts): a JSON array per environment. Absent
    * or empty keeps the mint off; a value that breaks a rule keeps it off and is logged.
    */

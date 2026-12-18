@@ -99,6 +99,37 @@ describe('POST /api/auth/magic-link', () => {
     expect(mockSendMagicLinkEmail).toHaveBeenCalledWith(mockMagicLinkToken, undefined);
   });
 
+  it.each([
+    '/users/after-sign-in',
+    '/users/after-sign-in?callbackPath=%2Fprofile&utm_source=test',
+    '/profile',
+  ])('accepts and forwards a valid callbackUrl: %s', async callbackUrl => {
+    const response = await POST(createRequest({ email: 'user@example.com', callbackUrl }));
+
+    expect(response.status).toBe(200);
+    expect(mockSendMagicLinkEmail).toHaveBeenCalledWith(mockMagicLinkToken, callbackUrl);
+  });
+
+  it.each([
+    'https://evil.example/steal',
+    '//evil.example/steal',
+    '/api/auth/pending-link/complete',
+    '/admin/api/secrets',
+    '/admin/secrets/../api/x',
+    '/profile#fragment',
+    '/profile\n',
+    `/${'a'.repeat(2048)}`,
+  ])('rejects invalid callbackUrl before Turnstile or email: %s', async callbackUrl => {
+    const response = await POST(createRequest({ email: 'user@example.com', callbackUrl }));
+    const data = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(data).toEqual({ success: false, error: 'Invalid request data' });
+    expect(mockVerifyTurnstileJWT).not.toHaveBeenCalled();
+    expect(mockCreateMagicLinkToken).not.toHaveBeenCalled();
+    expect(mockSendMagicLinkEmail).not.toHaveBeenCalled();
+  });
+
   it('refuses a cross-origin request before checking Turnstile or sending an email', async () => {
     const response = await POST(
       createRequest({ email: 'user@example.com' }, 'https://other.example')

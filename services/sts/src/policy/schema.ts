@@ -162,6 +162,12 @@ export const GithubIdentitySchema = z.strictObject({
   /** Require the listed workflow to run directly, not as or through a reusable workflow. */
   directWorkflow: z.literal(true).optional(),
   /**
+   * Require the token's `ref_protected` claim to be `"true"`: the run's ref has branch protection
+   * or a ruleset. It binds new attestations only and is left out of the identity digest, so
+   * turning it on never invalidates a token already minted under the policy.
+   */
+  requireRefProtected: z.literal(true).optional(),
+  /**
    * The top-level workflows whose runs may call a listed `jobWorkflowRefs` entry: the token's
    * `workflow_ref` must equal one of them. For a directly dispatched workflow the two are the
    * same file. Absent: any caller on a listed ref may use the policy.

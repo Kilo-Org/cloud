@@ -198,6 +198,24 @@ describe('repository Worker configs', () => {
     });
     expect(stale).toEqual([]);
   });
+
+  it('disable invocation_logs on the Workers that already ship full Logpush telemetry', () => {
+    const paths = [
+      'services/session-ingest/wrangler.jsonc',
+      'services/usage-ingest/wrangler.jsonc',
+      'services/sts/wrangler.jsonc',
+      'services/session-sync/wrangler.jsonc',
+      'services/o11y/wrangler.jsonc',
+    ];
+    for (const path of paths) {
+      const { config } = readWorkerConfig(repoRoot, path);
+      expect(config.observability?.logs?.enabled, path).toBe(true);
+      expect(config.observability?.logs?.invocation_logs, path).toBe(false);
+      expect(config.observability?.traces?.enabled, path).toBe(false);
+      expect(config.logpush, path).toBe(true);
+      expect(logpushProblems({ path, config }), path).toEqual([]);
+    }
+  });
 });
 
 describe('logpush rule', () => {

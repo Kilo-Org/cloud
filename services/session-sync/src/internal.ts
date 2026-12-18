@@ -1,24 +1,40 @@
-import { getWorkerDb } from '@kilocode/db/client';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
+import {
+  cloud_agent_code_review_attempts,
+  cloud_agent_code_reviews,
+  kilocode_users,
+} from '@kilocode/db/schema';
+import { CODE_REVIEWER_SUBJECT_PREFIX } from '@kilocode/uts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import type { InternalRouteContract } from '@kilocode/worker-utils/internal-service-receiver';
 import { organizationAccessQuery } from '@kilocode/worker-utils/organization-membership';
 import {
+  botReviewSessionLookupRequestSchema,
   hostedDeleteRequestSchema,
   hostedLeaseAdvanceRequestSchema,
   hostedMetadataRequestSchema,
   hostedPrecreateRequestSchema,
+  revocationCleanupSessionsRequestSchema,
+  sessionIdentityLookupRequestSchema,
   sessionListRequestSchema,
   sessionLookupRequestSchema,
+  sessionScopesRequestSchema,
   sessionSummariesRequestSchema,
   SESSION_SYNC_INTERNAL_BODY_BYTES,
+  type ResolvedSessionScope,
 } from '@kilocode/worker-utils/session-sync-internal-contract';
+import { and, eq } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 
 import {
+  BOT_REVIEW_ROUTE,
   HOSTED_LIFECYCLE_ROUTE,
+  IDENTITY_ROUTE,
   internalReceiver,
   LOOKUP_ROUTE,
+  REVOCATION_CLEANUP_ROUTE,
+  SESSION_SCOPE_ROUTE,
   SUMMARIES_ROUTE,
   USER_ERASE_ROUTE,
 } from './internal-receiver';
@@ -48,7 +64,11 @@ type InternalRouteLabel =
   | 'delete'
   | 'summaries'
   | 'list'
-  | 'lookup';
+  | 'lookup'
+  | 'identity'
+  | 'bot_review'
+  | 'scopes'
+  | 'revocation_cleanup';
 
 /**
  * The live organization check every internal route applies after STS admits the workload. Postgres
@@ -70,6 +90,129 @@ export async function liveOrganizationAccess(
     organizationId: input.organizationID,
   });
   return rows.length > 0;
+}
+
+/** Whether the named creator is a bot account, the trusted binding a bot-review lookup needs. */
+export type BotReviewCreatorCheck = (
+  env: Pick<Env, 'HYPERDRIVE'>,
+  input: { userID: string }
+) => Promise<boolean>;
+
+export async function liveBotReviewCreatorCheck(
+  env: Pick<Env, 'HYPERDRIVE'>,
+  input: { userID: string }
+): Promise<boolean> {
+  const db = getWorkerDb(env.HYPERDRIVE.connectionString);
+  const rows = await db
+    .select({ id: kilocode_users.id })
+    .from(kilocode_users)
+    .where(and(eq(kilocode_users.id, input.userID), eq(kilocode_users.is_bot, true)))
+    .limit(1);
+  return rows.length > 0;
+}
+
+/** The one trusted code-review execution creator for an organization. */
+export function botReviewCreatorUserID(organizationID: string): string {
+  return `${CODE_REVIEWER_SUBJECT_PREFIX}-${organizationID}`;
+}
+
+export type BotReviewBindingResult = 'ok' | 'not_found' | 'conflict';
+
+/** Checks that a trusted review or attempt record owns the requested session identifiers. */
+export type BotReviewBindingCheck = (
+  env: Pick<Env, 'HYPERDRIVE'>,
+  input: {
+    organizationID: string;
+    reviewID?: string;
+    attemptID?: string;
+    sessionID?: string;
+    cloudAgentSessionId?: string;
+  }
+) => Promise<BotReviewBindingResult>;
+
+export async function checkBotReviewBinding(
+  db: Pick<WorkerDb, 'select'>,
+  input: {
+    organizationID: string;
+    reviewID?: string;
+    attemptID?: string;
+    sessionID?: string;
+    cloudAgentSessionId?: string;
+  }
+): Promise<BotReviewBindingResult> {
+  if (input.reviewID !== undefined) {
+    const [row] = await db
+      .select({
+        cloudAgentSessionId: cloud_agent_code_reviews.session_id,
+        cliSessionId: cloud_agent_code_reviews.cli_session_id,
+      })
+      .from(cloud_agent_code_reviews)
+      .where(
+        and(
+          eq(cloud_agent_code_reviews.id, input.reviewID),
+          eq(cloud_agent_code_reviews.owned_by_organization_id, input.organizationID)
+        )
+      )
+      .limit(1);
+    if (row === undefined) return 'not_found';
+    if (
+      input.cloudAgentSessionId !== undefined &&
+      row.cloudAgentSessionId !== input.cloudAgentSessionId
+    ) {
+      return 'conflict';
+    }
+    if (input.sessionID !== undefined && row.cliSessionId !== input.sessionID) {
+      return 'conflict';
+    }
+    return 'ok';
+  }
+  if (input.attemptID !== undefined) {
+    const [row] = await db
+      .select({
+        id: cloud_agent_code_review_attempts.id,
+        cloudAgentSessionId: cloud_agent_code_review_attempts.session_id,
+        cliSessionId: cloud_agent_code_review_attempts.cli_session_id,
+      })
+      .from(cloud_agent_code_review_attempts)
+      .innerJoin(
+        cloud_agent_code_reviews,
+        eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
+      )
+      .where(
+        and(
+          eq(cloud_agent_code_review_attempts.id, input.attemptID),
+          eq(cloud_agent_code_reviews.owned_by_organization_id, input.organizationID)
+        )
+      )
+      .limit(1);
+    if (row === undefined) return 'not_found';
+    // A pending retry has no session binding yet. Never inherit the review's identifiers: they
+    // can belong to another attempt, which would expose that attempt's transcript.
+    if (
+      input.cloudAgentSessionId !== undefined &&
+      row.cloudAgentSessionId !== input.cloudAgentSessionId
+    ) {
+      return 'conflict';
+    }
+    if (input.sessionID !== undefined && row.cliSessionId !== input.sessionID) {
+      return 'conflict';
+    }
+    return 'ok';
+  }
+  return 'not_found';
+}
+
+export async function liveBotReviewBindingCheck(
+  env: Pick<Env, 'HYPERDRIVE'>,
+  input: {
+    organizationID: string;
+    reviewID?: string;
+    attemptID?: string;
+    sessionID?: string;
+    cloudAgentSessionId?: string;
+  }
+): Promise<BotReviewBindingResult> {
+  return checkBotReviewBinding(getWorkerDb(env.HYPERDRIVE.connectionString), input);
 }
 
 function failure(error: SyncError): Response {
@@ -115,7 +258,9 @@ function userParam(id: string | undefined): Result<string> {
  * Postgres dependency stays outside the Workers pool.
  */
 export function createInternalRoutes(
-  organizationAccess: OrganizationAccessCheck = liveOrganizationAccess
+  organizationAccess: OrganizationAccessCheck = liveOrganizationAccess,
+  botReviewCreatorCheck: BotReviewCreatorCheck = liveBotReviewCreatorCheck,
+  botReviewBindingCheck: BotReviewBindingCheck = liveBotReviewBindingCheck
 ): Hono<{ Bindings: Env }> {
   type C = Context<{ Bindings: Env }>;
   const routes = new Hono<{ Bindings: Env }>();
@@ -427,6 +572,220 @@ export function createInternalRoutes(
       }
     }
     return jsonResponse(summary, { status: 200, headers: { 'cache-control': 'no-store' } });
+  });
+
+  routes.post('/users/:userID/sessions/identity', async c => {
+    const refusal = await admit(c, IDENTITY_ROUTE);
+    if (refusal !== null) return refusal;
+    const userID = userParam(c.req.param('userID'));
+    if (!userID.ok) return refuse('identity', userID.error);
+    const body = await readJson(c.req.raw);
+    if (!body.ok) return refuse('identity', body.error);
+    const request = sessionIdentityLookupRequestSchema.safeParse(body.value);
+    if (!request.success) {
+      return refuse('identity', {
+        code: 'invalid_request',
+        message: 'Invalid identity lookup body',
+      });
+    }
+    const result = await getTenantStub(c.env, {
+      type: 'user',
+      id: userID.value,
+    }).lookupSessionIdentity({
+      ...(request.data.sessionID === undefined ? {} : { sessionID: request.data.sessionID }),
+      ...(request.data.cloudAgentSessionId === undefined
+        ? {}
+        : { cloudAgentSessionId: request.data.cloudAgentSessionId }),
+      ...(request.data.tenant === undefined ? {} : { tenant: request.data.tenant }),
+    });
+    if (!result.ok) return refuse('identity', result.error);
+    const response = result.value;
+    if (response.outcome === 'live' || response.outcome === 'deleted') {
+      const tenant = response.outcome === 'live' ? response.summary.tenant : response.tenant;
+      const allowed = await accessAllowed(c, userID.value, tenant);
+      if (allowed === null) {
+        return refuse('identity', {
+          code: 'tenant_unavailable',
+          message: 'Organization access is temporarily unavailable',
+        });
+      }
+      if (!allowed) {
+        return jsonResponse(
+          { outcome: 'revoked' },
+          { status: 200, headers: { 'cache-control': 'no-store' } }
+        );
+      }
+    }
+    return jsonResponse(response, { status: 200, headers: { 'cache-control': 'no-store' } });
+  });
+
+  routes.post('/bot-reviews/sessions/lookup', async c => {
+    const refusal = await admit(c, BOT_REVIEW_ROUTE);
+    if (refusal !== null) return refusal;
+    const body = await readJson(c.req.raw);
+    if (!body.ok) return refuse('bot_review', body.error);
+    const request = botReviewSessionLookupRequestSchema.safeParse(body.value);
+    if (!request.success) {
+      return refuse('bot_review', {
+        code: 'invalid_request',
+        message: 'Invalid bot review lookup body',
+      });
+    }
+    if (request.data.creatorUserID !== botReviewCreatorUserID(request.data.organizationID)) {
+      return refuse('bot_review', {
+        code: 'trusted_bot_creator_required',
+        message: 'The creator is not the organization code-review bot',
+      });
+    }
+    let trusted: boolean;
+    try {
+      trusted = await botReviewCreatorCheck(c.env, { userID: request.data.creatorUserID });
+    } catch {
+      return refuse('bot_review', {
+        code: 'tenant_unavailable',
+        message: 'The trusted creator check is temporarily unavailable',
+      });
+    }
+    if (!trusted) {
+      return refuse('bot_review', {
+        code: 'trusted_bot_creator_required',
+        message: 'The creator is not a trusted code-review bot',
+      });
+    }
+    const tenant: Tenant = { type: 'organization', id: request.data.organizationID };
+    const allowed = await accessAllowed(c, request.data.creatorUserID, tenant);
+    if (allowed === null) {
+      return refuse('bot_review', {
+        code: 'tenant_unavailable',
+        message: 'Organization access is temporarily unavailable',
+      });
+    }
+    if (!allowed) {
+      return jsonResponse(
+        { outcome: 'revoked' },
+        { status: 200, headers: { 'cache-control': 'no-store' } }
+      );
+    }
+    let binding: BotReviewBindingResult;
+    try {
+      binding = await botReviewBindingCheck(c.env, {
+        organizationID: request.data.organizationID,
+        ...(request.data.reviewID === undefined ? {} : { reviewID: request.data.reviewID }),
+        ...(request.data.attemptID === undefined ? {} : { attemptID: request.data.attemptID }),
+        ...(request.data.sessionID === undefined ? {} : { sessionID: request.data.sessionID }),
+        ...(request.data.cloudAgentSessionId === undefined
+          ? {}
+          : { cloudAgentSessionId: request.data.cloudAgentSessionId }),
+      });
+    } catch {
+      return refuse('bot_review', {
+        code: 'tenant_unavailable',
+        message: 'The review binding check is temporarily unavailable',
+      });
+    }
+    if (binding !== 'ok') {
+      return jsonResponse(
+        { outcome: 'conflict' },
+        { status: 200, headers: { 'cache-control': 'no-store' } }
+      );
+    }
+    const result = await getTenantStub(c.env, {
+      type: 'user',
+      id: request.data.creatorUserID,
+    }).lookupSessionIdentity({
+      ...(request.data.sessionID === undefined ? {} : { sessionID: request.data.sessionID }),
+      ...(request.data.cloudAgentSessionId === undefined
+        ? {}
+        : { cloudAgentSessionId: request.data.cloudAgentSessionId }),
+      tenant,
+    });
+    if (!result.ok) return refuse('bot_review', result.error);
+    return jsonResponse(result.value, { status: 200, headers: { 'cache-control': 'no-store' } });
+  });
+
+  routes.post('/users/:userID/sessions/scopes', async c => {
+    const refusal = await admit(c, SESSION_SCOPE_ROUTE);
+    if (refusal !== null) return refusal;
+    const userID = userParam(c.req.param('userID'));
+    if (!userID.ok) return refuse('scopes', userID.error);
+    const body = await readJson(c.req.raw);
+    if (!body.ok) return refuse('scopes', body.error);
+    const request = sessionScopesRequestSchema.safeParse(body.value);
+    if (!request.success) {
+      return refuse('scopes', { code: 'invalid_request', message: 'Invalid session scope body' });
+    }
+    const result = await getTenantStub(c.env, {
+      type: 'user',
+      id: userID.value,
+    }).resolveSessionScopes({
+      sessionIds: request.data.sessionIds,
+    });
+    if (!result.ok) return refuse('scopes', result.error);
+    const sessions: ResolvedSessionScope[] = [];
+    for (const scope of result.value.sessions) {
+      if (scope.outcome !== 'live' && scope.outcome !== 'deleted') {
+        sessions.push(scope);
+        continue;
+      }
+      const tenant = scope.tenant;
+      const allowed = await accessAllowed(c, userID.value, tenant);
+      if (allowed === null) {
+        return refuse('scopes', {
+          code: 'tenant_unavailable',
+          message: 'Organization access is temporarily unavailable',
+        });
+      }
+      if (!allowed || (tenant.type === 'user' && tenant.id !== userID.value)) {
+        sessions.push({ outcome: 'revoked', sessionID: scope.sessionID, tenant });
+        continue;
+      }
+      sessions.push(scope);
+    }
+    return jsonResponse({ sessions }, { status: 200, headers: { 'cache-control': 'no-store' } });
+  });
+
+  routes.post('/organization-member-removal/users/:userID/sessions', async c => {
+    const refusal = await admit(c, REVOCATION_CLEANUP_ROUTE);
+    if (refusal !== null) return refusal;
+    const userID = userParam(c.req.param('userID'));
+    if (!userID.ok) return refuse('revocation_cleanup', userID.error);
+    const body = await readJson(c.req.raw);
+    if (!body.ok) return refuse('revocation_cleanup', body.error);
+    const request = revocationCleanupSessionsRequestSchema.safeParse(body.value);
+    if (!request.success) {
+      return refuse('revocation_cleanup', {
+        code: 'invalid_request',
+        message: 'Invalid revocation cleanup body',
+      });
+    }
+    // This route is the explicit cleanup exception: the member's live membership may already be
+    // gone, so it lists only bound session identifiers of the named organization tenant.
+    const result = await getTenantStub(c.env, {
+      type: 'user',
+      id: userID.value,
+    }).listSessionSummaries({
+      tenant: { type: 'organization', id: request.data.organizationID },
+      cloudAgentOnly: true,
+      ...(request.data.cursor === undefined ? {} : { cursor: request.data.cursor }),
+      ...(request.data.limit === undefined ? {} : { limit: request.data.limit }),
+    });
+    if (!result.ok) return refuse('revocation_cleanup', result.error);
+    return jsonResponse(
+      {
+        sessions: result.value.summaries.flatMap(summary =>
+          summary.cloudAgentSessionId === null
+            ? []
+            : [
+                {
+                  sessionID: summary.sessionID,
+                  cloudAgentSessionId: summary.cloudAgentSessionId,
+                },
+              ]
+        ),
+        nextCursor: result.value.nextCursor,
+      },
+      { status: 200, headers: { 'cache-control': 'no-store' } }
+    );
   });
 
   return routes;

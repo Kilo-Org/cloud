@@ -429,6 +429,7 @@ export const ERROR_STATUS = {
   invalid_request: 400,
   blob_hash_mismatch: 400,
   creator_mismatch: 403,
+  trusted_bot_creator_required: 403,
   organization_access_denied: 403,
   not_found: 404,
   session_not_found: 404,

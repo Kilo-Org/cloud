@@ -9,9 +9,11 @@ import {
 import {
   SESSION_SYNC_SUMMARY_IDS_MAX,
   isSessionSyncSessionID,
+  type SessionIdentityLookupResponse,
   type SessionSummary,
   type SessionSyncTenant,
 } from '@kilocode/worker-utils/session-sync-internal-contract';
+import type { SessionSyncIdentityReader } from '@kilocode/worker-utils/cloud-agent-session-access';
 import {
   resolveServiceSenderAuth,
   ServiceSenderCredentialError,
@@ -467,3 +469,68 @@ export async function lookupHostedSessionSummary(
   }
   return read;
 }
+
+/**
+ * One creator-scoped identity read that keeps tombstones and tenant mismatches visible, for the
+ * strict hosted-session resolver. A session id outside Session Sync's namespace answers `absent`
+ * (no authoritative record) instead of being sent to the service.
+ */
+export async function lookupHostedSessionIdentity(
+  query: {
+    userId: string;
+    sessionId?: string;
+    cloudAgentSessionId?: string;
+    tenant?: SessionSyncTenant;
+  },
+  options: { deadlineAt?: number } = {}
+): Promise<HostedSummaryRead<SessionIdentityLookupResponse>> {
+  const scope: HostedSummaryScope = {
+    userId: query.userId,
+    organizationId: query.tenant?.type === 'organization' ? query.tenant.id : null,
+  };
+  const sessionId =
+    query.sessionId !== undefined && isSessionSyncSessionID(query.sessionId)
+      ? query.sessionId
+      : undefined;
+  if (sessionId === undefined && query.cloudAgentSessionId === undefined) {
+    if (query.sessionId !== undefined) logRejectedLookup(scope);
+    return { ok: true, value: { outcome: 'absent' } };
+  }
+  const resolved = await resolveClient();
+  if (resolved.kind === 'failed') {
+    logDegraded('lookup', resolved.failure, scope);
+    return { ok: false, failure: resolved.failure };
+  }
+  const read = await withTransientSummaryRetry(
+    timeoutMs =>
+      resolved.createClient(timeoutMs).lookupSessionIdentity(query.userId, {
+        version: 1,
+        ...(sessionId === undefined ? {} : { sessionID: sessionId }),
+        ...(query.cloudAgentSessionId === undefined
+          ? {}
+          : { cloudAgentSessionId: query.cloudAgentSessionId }),
+        ...(query.tenant === undefined ? {} : { tenant: query.tenant }),
+      }),
+    { deadlineAt: options.deadlineAt }
+  );
+  if (!read.ok) {
+    logDegraded('lookup', read.failure, scope);
+    return read;
+  }
+  return read;
+}
+
+/** Adapts the web identity read to the shared resolver's reader contract. */
+export const hostedSessionIdentityReader: SessionSyncIdentityReader = async input => {
+  const read = await lookupHostedSessionIdentity({
+    userId: input.userID,
+    ...(input.sessionID === undefined ? {} : { sessionId: input.sessionID }),
+    ...(input.cloudAgentSessionId === undefined
+      ? {}
+      : { cloudAgentSessionId: input.cloudAgentSessionId }),
+    ...(input.tenant === undefined ? {} : { tenant: input.tenant }),
+  });
+  return read.ok
+    ? { ok: true, value: read.value }
+    : { ok: false, status: read.failure.status, code: read.failure.reason };
+};

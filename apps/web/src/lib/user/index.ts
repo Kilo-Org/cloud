@@ -32,6 +32,7 @@ import {
   validHttpsImageUrl,
 } from './profile-image-url';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import { runAfterResponse } from '@/lib/after-response';
 import { addSsoUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -182,6 +183,7 @@ import {
   pending_auth_links,
   uts_auth_import_handoffs,
   uts_account_import_outbox,
+  uts_mailbox_proof_corrections,
   uts_web_authority_versions,
   model_eval_ingestions,
   stripe_dispute_actions,
@@ -271,7 +273,7 @@ import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-se
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { hasPagesVerifiedPrimaryAddress } from '@/lib/pages-auth/pages-verified-email';
 import { deleteUserBrowserAuthorities } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
+import { hasProvenPrimaryAddress, type MailboxHandoffReceipt } from '@/lib/user/verified-address';
 import {
   deleteAllOwnedByUserIdPages,
   OWNED_BY_USER_DELETE_PAGE_SIZE,
@@ -783,12 +785,91 @@ async function recordSignupImpactTracking(args: {
   }
 }
 
-/** The D3 rule: an account with no provider rows also counts as verified. */
+type MailboxProofQuarantine = {
+  quarantined: boolean;
+  handoffReceipts: MailboxHandoffReceipt[];
+};
+
+/** Reads the UTS mailbox-proof quarantine state the settlement paths enforce. */
+async function readMailboxProofQuarantine(
+  executor: typeof db | DrizzleTransaction,
+  userId: string
+): Promise<MailboxProofQuarantine> {
+  const { rows } = await executor.execute<{
+    authority_quarantined: boolean | null;
+    correction_pending: boolean;
+    handoff_hold: boolean;
+    handoff_receipts: MailboxHandoffReceipt[] | null;
+  }>(sql`
+    SELECT
+      EXISTS (
+        SELECT 1 FROM ${uts_web_authority_versions}
+        WHERE ${uts_web_authority_versions.stream} = 'user'
+          AND ${uts_web_authority_versions.subject} = ${userId}
+          AND (
+            ${uts_web_authority_versions.deleted}
+            OR ${uts_web_authority_versions.mailbox_unconfirmed}
+            OR ${uts_web_authority_versions.hold_required}
+          )
+      ) AS authority_quarantined,
+      EXISTS (
+        SELECT 1 FROM ${uts_mailbox_proof_corrections}
+        WHERE ${uts_mailbox_proof_corrections.user_id} = ${userId}
+      ) AS correction_pending,
+      EXISTS (
+        SELECT 1 FROM ${uts_auth_import_handoffs}
+        WHERE ${uts_auth_import_handoffs.user_id} = ${userId}
+          AND ${uts_auth_import_handoffs.cancelled} = false
+          AND ${uts_auth_import_handoffs.hold_until} > now()
+      ) AS handoff_hold,
+      coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+          'provider', ${uts_auth_import_handoffs.receipt_provider},
+          'providerAccountId', ${uts_auth_import_handoffs.receipt_method},
+          'receiptAt', cast(${uts_auth_import_handoffs.receipt_at} as text)
+        ))
+        FROM ${uts_auth_import_handoffs}
+        WHERE ${uts_auth_import_handoffs.user_id} = ${userId}
+          AND ${uts_auth_import_handoffs.cancelled} = false
+          AND ${uts_auth_import_handoffs.receipt_at} IS NOT NULL
+      ), '[]'::jsonb) AS handoff_receipts
+  `);
+  const row = rows[0];
+  return {
+    quarantined: Boolean(
+      row?.authority_quarantined || row?.correction_pending || row?.handoff_hold
+    ),
+    handoffReceipts: row?.handoff_receipts ?? [],
+  };
+}
+
+type MailboxStanding = { quarantined: boolean; verified: boolean };
+
+async function mailboxProofStanding(
+  executor: typeof db | DrizzleTransaction,
+  user: Pick<User, 'id' | 'google_user_email'>,
+  providers: readonly Pick<
+    typeof user_auth_provider.$inferSelect,
+    'provider' | 'email' | 'hosted_domain' | 'provider_account_id' | 'uts_import_proof'
+  >[]
+): Promise<MailboxStanding> {
+  const quarantine = await readMailboxProofQuarantine(executor, user.id);
+  if (quarantine.quarantined) return { quarantined: true, verified: false };
+  const verified =
+    providers.length === 0 ||
+    hasProvenPrimaryAddress(user.google_user_email, providers, {
+      servingProduction: utsBrowserSessionServingEnvironment() === 'production',
+      handoffReceipts: quarantine.handoffReceipts,
+    });
+  return { quarantined: false, verified };
+}
+
+/** The D3 rule: an account with no provider rows also counts as verified when not quarantined. */
 export async function accountHasVerifiedPrimaryAddress(userId: string): Promise<boolean> {
   const user = await findUserById(userId);
   if (!user) return false;
   const providers = await getUserAuthProviders(userId);
-  return providers.length === 0 || hasVerifiedPrimaryAddress(user.google_user_email, providers);
+  return (await mailboxProofStanding(db, user, providers)).verified;
 }
 
 /** The settled state of a verified WorkOS identity on an existing account. */
@@ -1149,9 +1230,9 @@ export async function createOrUpdateUser(
     // domain is the only path into the account, and its authority-gated callback
     // proves the organization controls it, so it always resolves (relaying a
     // stale profile ID when one is stored).
-    const accountHasVerifiedPrimaryAddress =
-      existingProviders.length === 0 ||
-      hasVerifiedPrimaryAddress(userByEmail.google_user_email, existingProviders);
+    const mailboxStanding = await mailboxProofStanding(db, userByEmail, existingProviders);
+    const accountHasVerifiedPrimaryAddress = mailboxStanding.verified;
+    const accountQuarantined = mailboxStanding.quarantined;
     // A lazy proof is resolved only when it can change the outcome: a different
     // provider type on an account that verified its address. Otherwise the
     // sign-in is refused or resolved for reasons the proof cannot affect, and
@@ -1162,9 +1243,10 @@ export async function createOrUpdateUser(
       (proofDecides && options.resolveEmailProof ? await options.resolveEmailProof() : false);
     const workosSettles = args.provider === 'workos' && provesEmailOwnership;
     const shouldLink =
-      workosSettles ||
-      (!hasThisProvider &&
-        (onlyHasFakeLogin || (provesEmailOwnership && accountHasVerifiedPrimaryAddress)));
+      !accountQuarantined &&
+      (workosSettles ||
+        (!hasThisProvider &&
+          (onlyHasFakeLogin || (provesEmailOwnership && accountHasVerifiedPrimaryAddress))));
 
     if (shouldLink) {
       let linkedUser = userByEmail;
@@ -1231,36 +1313,57 @@ export async function createOrUpdateUser(
         // a domain that flipped to SSO-required after the caller's pre-check
         // must refuse the auto-link before any provider row is written.
         let ssoDomainUnavailable = false;
-        const linkResult = await linkAccountToExistingUser(
-          userByEmail.id,
-          args,
-          options.forbidSsoRequiredDomain
-            ? {
-                assertAuthorized: async tx => {
-                  const domain = getLowerDomainFromEmail(userByEmail.google_user_email);
-                  if (!domain) {
-                    ssoDomainUnavailable = true;
-                    return false;
-                  }
-                  await lockSsoDomainAuthorities(tx, [domain]);
-                  let authority;
-                  try {
-                    authority = await resolveSsoAuthorityForDomain(domain, tx);
-                  } catch {
-                    ssoDomainUnavailable = true;
-                    return false;
-                  }
-                  if (authority.status === 'required') throw new SsoRequiredDomainError();
-                  if (authority.status !== 'not_required') {
-                    ssoDomainUnavailable = true;
-                    return false;
-                  }
-                  verifiedSsoAuthority = authority;
-                  return true;
-                },
+        const linkResult = await linkAccountToExistingUser(userByEmail.id, args, {
+          assertAuthorized: async tx => {
+            if (options.forbidSsoRequiredDomain) {
+              const domain = getLowerDomainFromEmail(userByEmail.google_user_email);
+              if (!domain) {
+                ssoDomainUnavailable = true;
+                return false;
               }
-            : undefined
-        );
+              await lockSsoDomainAuthorities(tx, [domain]);
+              let authority;
+              try {
+                authority = await resolveSsoAuthorityForDomain(domain, tx);
+              } catch {
+                ssoDomainUnavailable = true;
+                return false;
+              }
+              if (authority.status === 'required') throw new SsoRequiredDomainError();
+              if (authority.status !== 'not_required') {
+                ssoDomainUnavailable = true;
+                return false;
+              }
+              verifiedSsoAuthority = authority;
+            }
+            const [locked] = await tx
+              .select({
+                id: kilocode_users.id,
+                google_user_email: kilocode_users.google_user_email,
+              })
+              .from(kilocode_users)
+              .where(eq(kilocode_users.id, userByEmail.id))
+              .limit(1);
+            if (!locked) return false;
+            const currentProviders = await tx
+              .select({
+                provider: user_auth_provider.provider,
+                email: user_auth_provider.email,
+                hosted_domain: user_auth_provider.hosted_domain,
+                provider_account_id: user_auth_provider.provider_account_id,
+                uts_import_proof: user_auth_provider.uts_import_proof,
+              })
+              .from(user_auth_provider)
+              .where(eq(user_auth_provider.kilo_user_id, userByEmail.id));
+            const currentOnlyHasFakeLogin =
+              currentProviders.length === 1 && currentProviders[0].provider === 'fake-login';
+            const standing = await mailboxProofStanding(tx, locked, currentProviders);
+            return (
+              !standing.quarantined &&
+              (workosSettles || currentOnlyHasFakeLogin || standing.verified)
+            );
+          },
+        });
         if (!linkResult.success) {
           if (ssoDomainUnavailable) return failureResult('SIGNUP-UNAVAILABLE');
           return { success: false, error: linkResult.error };

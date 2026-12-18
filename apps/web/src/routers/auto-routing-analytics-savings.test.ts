@@ -23,7 +23,10 @@ import {
   type RoutingUsageHourlyFixture,
 } from '@/tests/helpers/usage-hourly.helper';
 import { autoRoutingAnalyticsRouter } from './auto-routing-analytics-router';
-import { DailySavingsInputSchema } from './auto-routing-analytics-schemas';
+import {
+  DailySavingsInputSchema,
+  type SavingsBreakdownOutput,
+} from './auto-routing-analytics-schemas';
 
 jest.mock('@/lib/auto-routing-analytics/savings-baseline-cache');
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
@@ -629,6 +632,326 @@ describe('getDailySavings baseline model', () => {
       baselineUnavailableReason: 'benchmark',
     });
     expect(requireStaffAuthority).not.toHaveBeenCalled();
+  });
+});
+
+const DAY_6_03 = '2026-12-06T03:00:00.000Z';
+
+function breakdown(input: Record<string, unknown>) {
+  return createCaller({ user }).getSavingsBreakdown({ ...WINDOW, splitBy: 'mode', ...input });
+}
+
+/** A grouped cell: day, router, then answers, billed, baseline and savings. */
+const cell = (
+  day: string,
+  router: string,
+  [answerCount, billed, baseline, savings]: unknown[]
+) => ({
+  day,
+  subtask: FEATURE,
+  router,
+  answerCount,
+  billedCostMicrodollars: billed,
+  baselineCostMicrodollars: baseline,
+  savingsMicrodollars: savings,
+});
+
+type Cell = Omit<
+  SavingsBreakdownOutput['totals']['cells'][number],
+  'cumulativeSavingsMicrodollars'
+>;
+const key = (c: Cell) => `${c.day} ${c.subtask} ${c.router}`;
+const figures = (c: Cell) =>
+  [c.answerCount, c.billedCostMicrodollars, c.baselineCostMicrodollars, c.savingsMicrodollars].map(
+    value => value ?? 0
+  );
+
+/** The groups add up to the totals for every day, subtask and router, and in not-estimated cost. */
+function expectReconciled({ groups, totals }: SavingsBreakdownOutput) {
+  const sums = new Map<string, number[]>();
+  for (const c of groups.flatMap(group => group.cells)) {
+    const sum = sums.get(key(c)) ?? [0, 0, 0, 0];
+    sums.set(
+      key(c),
+      figures(c).map((value, i) => value + sum[i])
+    );
+  }
+  const answered = totals.cells.filter(c => c.answerCount);
+  expect(Object.fromEntries(sums)).toEqual(
+    Object.fromEntries(answered.map(c => [key(c), figures(c)]))
+  );
+  expect(groups.reduce((sum, group) => sum + group.notEstimatedCostMicrodollars, 0)).toBe(
+    totals.notEstimatedCostMicrodollars
+  );
+}
+
+describe('getSavingsBreakdown', () => {
+  /** Auto answers recorded with their Auto alias as the requested model, as the gateway records them. */
+  const autoAnswers = (overrides: Partial<RoutingUsageHourlyFixture>) =>
+    answers({ requestedModel: 'kilo-auto/efficient', ...overrides });
+
+  beforeEach(async () => {
+    await autoAnswers({ mode: 'code', model: 'm1', autoAnswerCount: 2, autoAnswerCost: 60_000 });
+    await autoAnswers({ mode: 'ask', model: 'm2', autoAnswerCost: 70_000 });
+    // Frontier has no baseline, so this answer is not estimated.
+    await autoAnswers({ model: 'm1', autoModel: 'kilo-auto/frontier', autoAnswerCost: 30_000 });
+    await autoAnswers({ hour: DAY_6_03, mode: 'code', model: 'm2', autoAnswerCost: 20_000 });
+    // Uncovered hour: no group, no figure.
+    await autoAnswers({
+      hour: '2026-12-05T03:00:00.000Z',
+      mode: 'orphan',
+      model: 'm1',
+      autoAnswerCount: 5,
+      autoAnswerCost: 5,
+    });
+    // Usage without a confirmed Auto answer, such as a fallback, is not counted.
+    await autoAnswers({
+      hour: DAY_6_03,
+      mode: 'fallback',
+      model: 'm2',
+      autoAnswerCount: 0,
+      cost: 999,
+    });
+    await autoAnswers({
+      userNumericId: other.user_numeric_id as number,
+      mode: 'code',
+      model: 'm3',
+    });
+  });
+
+  test('splits by mode with unknown for a missing mode, omitting cells without answers', async () => {
+    const result = await breakdown({});
+
+    expect(result.dataAvailableSince).toBe('2026-12-04T00:00:00.000Z');
+    expect(result.days.map(day => [day.day, day.coveredHours, day.partial])).toEqual([
+      ['2026-12-05', 2, true],
+      ['2026-12-06', 12, false],
+    ]);
+    expect(result.groups).toEqual([
+      {
+        label: 'code',
+        billedCostMicrodollars: 80_000,
+        notEstimatedCostMicrodollars: 0,
+        cells: [
+          cell('2026-12-05', 'efficient', [2, 60_000, 100_000, 40_000]),
+          cell('2026-12-06', 'efficient', [1, 20_000, 50_000, 30_000]),
+        ],
+      },
+      {
+        label: 'ask',
+        billedCostMicrodollars: 70_000,
+        notEstimatedCostMicrodollars: 0,
+        cells: [cell('2026-12-05', 'efficient', [1, 70_000, 50_000, -20_000])],
+      },
+      {
+        label: 'unknown',
+        billedCostMicrodollars: 30_000,
+        notEstimatedCostMicrodollars: 30_000,
+        cells: [cell('2026-12-05', 'frontier', [1, 30_000, null, null])],
+      },
+    ]);
+    expectReconciled(result);
+    expect(result.baselineUnavailableReason).toBeNull();
+    // One statement reads the answers and the coverage.
+    expect(readSavingsCoverage).not.toHaveBeenCalled();
+  });
+
+  test('totals equal getDailySavings for the same filters, which narrow both', async () => {
+    for (const filters of [{}, { modes: ['code'] }, { models: ['m2'] }]) {
+      const result = await breakdown(filters);
+      const daily = await createCaller({ user }).getDailySavings({ ...WINDOW, ...filters });
+
+      expect(result.days).toEqual(daily.days);
+      expect(result.totals).toEqual({
+        cells: daily.cells,
+        notEstimatedCostMicrodollars: daily.notEstimatedCostMicrodollars,
+      });
+      expectReconciled(result);
+    }
+    const narrowed = await breakdown({ modes: ['code'] });
+    expect(narrowed.groups.map(group => group.label)).toEqual(['code']);
+    expect(narrowed.totals.cells.map(c => c.answerCount)).toEqual([2, 1]);
+  });
+
+  test('splits by served model, with the labels Usage reports for these Auto answers', async () => {
+    const result = await breakdown({ splitBy: 'servedModel' });
+    const usage = await createCaller({ user }).getBreakdown({
+      ...WINDOW,
+      granularity: 'day',
+      dimension: 'model',
+      metric: 'cost',
+    });
+
+    expect(result.groups).toEqual([
+      {
+        label: 'm1',
+        billedCostMicrodollars: 90_000,
+        notEstimatedCostMicrodollars: 30_000,
+        cells: [
+          cell('2026-12-05', 'efficient', [2, 60_000, 100_000, 40_000]),
+          cell('2026-12-05', 'frontier', [1, 30_000, null, null]),
+        ],
+      },
+      {
+        label: 'm2',
+        billedCostMicrodollars: 90_000,
+        notEstimatedCostMicrodollars: 0,
+        cells: [
+          cell('2026-12-05', 'efficient', [1, 70_000, 50_000, -20_000]),
+          cell('2026-12-06', 'efficient', [1, 20_000, 50_000, 30_000]),
+        ],
+      },
+    ]);
+    expect(usage.breakdown.map(row => row.key).sort()).toEqual(['m1', 'm2']);
+    expectReconciled(result);
+  });
+
+  test('an unavailable baseline leaves every savings figure null, with its reason', async () => {
+    jest
+      .mocked(getCachedSavingsBaselines)
+      .mockResolvedValue({ status: 'unavailable', reason: 'benchmark' });
+
+    const result = await breakdown({});
+
+    expect(result.baselineUnavailableReason).toBe('benchmark');
+    expect(result.groups.flatMap(group => group.cells.map(c => c.savingsMicrodollars))).toEqual([
+      null,
+      null,
+      null,
+      null,
+    ]);
+    expectReconciled(result);
+  });
+
+  test('served models are open to billing readers; only an admitted admin sees the baseline model', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    await autoAnswers({ userNumericId: admin.user_numeric_id as number, model: 'm1' });
+    const asAdmin = () =>
+      createCaller({ user: admin }).getSavingsBreakdown({ ...WINDOW, splitBy: 'servedModel' });
+    const token = createCaller({
+      user: admin,
+      authViaToken: true,
+      userBearerFamily: 'uts' as const,
+      credential: 'human_bearer' as const,
+    });
+
+    const asUser = await breakdown({ splitBy: 'servedModel' });
+    const refused = await asAdmin();
+    jest.mocked(requireStaffAuthority).mockImplementation(async ctx => ({
+      user: ctx.user,
+      stepUp: { status: 'absent' },
+      decision: null,
+    }));
+    const admitted = await asAdmin();
+    jest
+      .mocked(requireStaffAuthority)
+      .mockImplementation(
+        jest.requireActual<{ requireStaffAuthority: typeof requireStaffAuthority }>(
+          '@kilocode/web-shared/lib/trpc/init'
+        ).requireStaffAuthority
+      );
+    const viaToken = await token.getSavingsBreakdown({ ...WINDOW, splitBy: 'servedModel' });
+
+    expect(asUser.groups.map(group => group.label)).toEqual(['m1', 'm2']);
+    expect(asUser.baselines).toEqual([
+      {
+        router: 'efficient',
+        benchmarkVersion: 'v1',
+        minAccuracy: 0.7,
+        subtasks: [{ subtask: FEATURE, accuracy: 0.8, costPerAnswerMicrodollars: 50_000 }],
+      },
+    ]);
+    for (const result of [asUser, refused, viaToken]) {
+      expect(JSON.stringify(result)).not.toContain('"model"');
+    }
+    expect(admitted.groups.map(group => group.label)).toEqual(['m1']);
+    expect(admitted.baselines.map(baseline => baseline.model)).toEqual(['m']);
+    expect(admitted).toEqual({
+      ...refused,
+      baselines: refused.baselines.map(baseline => ({ ...baseline, model: 'm' })),
+    });
+  });
+
+  test('groups past the limit form one remainder with a null label', async () => {
+    const result = await breakdown({ limit: 1 });
+
+    expect(result.groups.map(group => group.label)).toEqual(['code', null]);
+    expect(result.groups[1]).toEqual({
+      label: null,
+      billedCostMicrodollars: 100_000,
+      notEstimatedCostMicrodollars: 30_000,
+      cells: [
+        cell('2026-12-05', 'efficient', [1, 70_000, 50_000, -20_000]),
+        cell('2026-12-05', 'frontier', [1, 30_000, null, null]),
+      ],
+    });
+    expectReconciled(result);
+  });
+
+  test('a window of live hours only has no groups but reports the savings start', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-07T05:30:00.000Z'));
+    const today = { startDate: '2026-12-07T00:00:00.000Z', endDate: '2026-12-08T00:00:00.000Z' };
+
+    await expect(breakdown(today)).resolves.toEqual({
+      dataAvailableSince: '2026-12-04T00:00:00.000Z',
+      days: [],
+      totals: { cells: [], notEstimatedCostMicrodollars: 0 },
+      groups: [],
+      baselines: [],
+      baselineUnavailableReason: null,
+    });
+  });
+
+  test('each router baseline lists only the subtasks of its own cells', async () => {
+    const pairs = Object.fromEntries(
+      TAXONOMY_ROUTE_KEYS.map(route => [
+        route,
+        { model: 'm', variant: null, accuracy: 0.8, avgCostUsd: 0.05 },
+      ])
+    ) as SavingsBaseline['subtasks'];
+    jest.mocked(getCachedSavingsBaselines).mockResolvedValue({
+      status: 'ok',
+      baselines: {
+        efficient: { ...efficient, subtasks: pairs },
+        frontier: { ...efficient, router: 'frontier', subtasks: pairs },
+      },
+    });
+    // Efficient already has feature development, and Frontier has it too.
+    await autoAnswers({ subtaskType: SUBTASK_TYPE_CODES.code_generation, mode: 'code' });
+    await autoAnswers({
+      autoModel: 'kilo-auto/frontier',
+      subtaskType: SUBTASK_TYPE_CODES.bug_fixing,
+      mode: 'code',
+    });
+
+    const result = await breakdown({});
+
+    expect(
+      result.baselines.map(baseline => [
+        baseline.router,
+        baseline.subtasks.map(pair => pair.subtask).sort(),
+      ])
+    ).toEqual([
+      ['efficient', ['implementation/code_generation', FEATURE]],
+      ['frontier', ['debugging/bug_fixing', FEATURE]],
+    ]);
+  });
+
+  test('rejects an unknown split and a limit over 100', async () => {
+    await expect(breakdown({ splitBy: 'feature' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(breakdown({ limit: 101 })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  test('accepts a window of 93 days and rejects one of 94', async () => {
+    const start = (days: number) =>
+      new Date(Date.parse(WINDOW.endDate) - days * 86_400_000).toISOString();
+
+    await expect(breakdown({ startDate: start(94) })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(breakdown({ startDate: start(93) })).resolves.toMatchObject({
+      groups: expect.arrayContaining([expect.objectContaining({ label: 'code' })]),
+    });
   });
 });
 

@@ -92,10 +92,7 @@ function fakeStore(mainRows: unknown[], options: { sessionRows?: unknown[] } = {
         queries++;
         return Promise.resolve(mainRows);
       },
-      then(
-        onFulfilled?: (value: unknown) => unknown,
-        onRejected?: (reason: unknown) => unknown
-      ) {
+      then(onFulfilled?: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) {
         // Only awaited WHERE queries (the pre-query session target) execute here.
         const rows = main ? mainRows : (options.sessionRows ?? []);
         queries++;
@@ -164,9 +161,7 @@ describe('listConsents prefetch', () => {
     expect(fake.queries()).toBe(1);
     expect(sso).toHaveBeenCalledTimes(1);
     expect(sso).toHaveBeenCalledWith({ kind: 'connection', workosConnectionId: 'conn_acme' });
-    expect(fake.events.indexOf('sso:connection')).toBeGreaterThan(
-      fake.events.indexOf('query-end')
-    );
+    expect(fake.events.indexOf('sso:connection')).toBeGreaterThan(fake.events.indexOf('query-end'));
     expect(result).toEqual({
       accountId: ACCOUNT_ID,
       primaryEmail: 'user@acme.example',

@@ -6,6 +6,7 @@ import { stsBrokerProof, readCloudAgentNextSecret } from '../../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEFAULT_BACKEND_URL } from '../../constants.js';
 import { getPgDb } from '../../db/pg.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 import { getCloudAgentWorkspace } from './hosted-workspace-access.js';
 import { logger } from '../../logger.js';
 import {
@@ -78,6 +79,7 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
       if (!allowed) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace access denied' });
       }
+      await requireInteractiveSessionSso(ctx.env, workspace.organizationId);
     }
 
     const refresh = await requestWorkspacePullRequestRefresh(

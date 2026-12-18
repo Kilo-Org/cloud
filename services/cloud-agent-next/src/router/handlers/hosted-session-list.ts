@@ -8,6 +8,10 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { getPgDb } from '../../db/pg.js';
 import { effectiveHostedTenant } from '../../hosted-tenant.js';
+import {
+  filterInteractiveSessionSsoItems,
+  requireInteractiveSessionSso,
+} from '../../interactive-session-sso.js';
 import { protectedProcedure } from '../auth.js';
 import { listHostedRootSessions } from '../../session-sync-root-sessions.js';
 import { assertHostedWorkspaceUser } from './hosted-workspace-repositories.js';
@@ -70,6 +74,9 @@ export const listHostedSessions = protectedProcedure
         message: 'Organization access denied',
       });
     }
+    if (tenant !== undefined && tenant.organizationId !== null) {
+      await requireInteractiveSessionSso(ctx.env, tenant.organizationId);
+    }
     const page = await listHostedRootSessions(ctx.env, undefined, {
       userId: ctx.userId,
       organizationId: tenant === undefined ? undefined : tenant.organizationId,
@@ -79,8 +86,13 @@ export const listHostedSessions = protectedProcedure
     if (page === null) {
       throw new Error('Session Sync summaries are unavailable');
     }
+    const items = await filterInteractiveSessionSsoItems(
+      ctx.env,
+      page.items,
+      item => item.organizationId
+    );
     return {
-      items: page.items.map(item => ({ ...item, userId: ctx.userId })),
+      items: items.map(item => ({ ...item, userId: ctx.userId })),
       nextCursor: page.nextCursor,
     };
   });

@@ -4,13 +4,15 @@ import { trpcServer } from '@hono/trpc-server';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { HonoContext } from '../../hono-context.js';
 import type { Env } from '../../types.js';
 
-const { sessionAccess, validateKiloTokenMock, pageStub, logger } = vi.hoisted(() => ({
+const { sessionAccess, validateKiloTokenMock, pageStub, logger, admitsSso } = vi.hoisted(() => ({
   sessionAccess: vi.fn(),
   validateKiloTokenMock: vi.fn(),
   pageStub: vi.fn(),
+  admitsSso: vi.fn(),
   logger: {
     setTags: vi.fn(),
     info: vi.fn(),
@@ -20,6 +22,10 @@ const { sessionAccess, validateKiloTokenMock, pageStub, logger } = vi.hoisted(()
   },
 }));
 logger.withFields.mockReturnValue(logger);
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential: admitsSso,
+}));
 
 vi.mock('../../session-access.js', () => ({
   requireCurrentSessionAccess: sessionAccess,
@@ -127,6 +133,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   logger.withFields.mockReturnValue(logger);
   validateKiloTokenMock.mockResolvedValue({ success: false, error: 'Invalid token' });
+  admitsSso.mockReset().mockResolvedValue(true);
   sessions.clear();
   sessions.set(sessionId, {
     kiloUserId: subject,
@@ -267,5 +274,18 @@ describe('legacy bearers bound to an organization', () => {
       expect.objectContaining({ expectedOrganizationId: tokenOrg })
     );
     expect(pageStub).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses the organization live SSO policy does not admit before hydration', async () => {
+    admitsSso.mockResolvedValue(false);
+    sessions.set(sessionId, {
+      kiloUserId: subject,
+      kiloSessionId: rootKiloSessionId,
+      organizationId: tokenOrg,
+    });
+    const res = await (await app()).fetch(request('legacy', { sessionId }), await env());
+    expect(res.status).toBe(403);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(pageStub).not.toHaveBeenCalled();
   });
 });

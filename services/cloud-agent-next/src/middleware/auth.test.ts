@@ -82,7 +82,8 @@ vi.mock('../logger.js', () => {
 const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.js');
 const { appRouter } = await import('../router.js');
 const { createTrpcContext } = await import('../trpc-context.js');
-const { currentInteractiveSessionSso } = await import('../interactive-session-sso.js');
+const { currentInteractiveSessionSso, requireInteractiveSessionSso } =
+  await import('../interactive-session-sso.js');
 
 // One fixture for the whole file: the module-scope gates cache the verifier for an environment,
 // and a second fixture would sign with keys that verifier never learned.
@@ -2218,6 +2219,256 @@ describe('interactive session SSO context', () => {
       tokenOrganizationId: organization,
       ssoOrganizationId: 'org_target',
       admittedOrganizationId: organization,
+    });
+  });
+});
+
+describe('legacy interactive organization SSO enforcement', () => {
+  const organization = '11111111-1111-4111-8111-111111111111';
+  const otherOrganization = '22222222-2222-4222-8222-222222222222';
+  const cloudAgentAuthority = {
+    version: 1 as const,
+    ownerId: 'legacy',
+    parentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+    organizationId: null,
+    authorizationId: '12345678-1234-4234-8234-123456789abc',
+    expiresAt: Math.floor(Date.now() / 1000) + 24 * 3600,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+    vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
+  });
+
+  async function request({
+    result,
+    headers = {},
+    path = '/trpc/getSession',
+    method = 'GET',
+    handler,
+  }: {
+    result: Awaited<ReturnType<typeof validateKiloToken>>;
+    headers?: Record<string, string>;
+    path?: string;
+    method?: string;
+    handler?: (c: any) => Response | Promise<Response>;
+  }) {
+    vi.mocked(validateKiloToken).mockResolvedValue(result);
+    const reached = vi.fn();
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/*', c => {
+      reached();
+      return handler
+        ? handler(c)
+        : c.json({
+            userId: c.get('userId'),
+            hasToken: c.get('authToken') !== undefined,
+            sso: currentInteractiveSessionSso() ?? null,
+          });
+    });
+    const response = await app.request(
+      path,
+      {
+        method,
+        headers: { authorization: 'Bearer legacy', ...headers },
+      },
+      {
+        NEXTAUTH_SECRET: 'synthetic-legacy-secret',
+        HYPERDRIVE: { connectionString: 'postgres://fixture' },
+        ENVIRONMENT: 'development',
+      } as Env
+    );
+    return { response, reached };
+  }
+
+  it('refuses a header-named organization the live SSO policy does not admit', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+
+    const { response, reached } = await request({
+      result: { success: true, userId: 'legacy', token: 'legacy' },
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(reached).not.toHaveBeenCalled();
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+    });
+  });
+
+  it('returns an uncached retryable 503 when the live SSO read fails', async () => {
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+
+    const { response, reached } = await request({
+      result: { success: true, userId: 'legacy', token: 'legacy' },
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(reached).not.toHaveBeenCalled();
+  });
+
+  it('enforces the live policy for an organization-bound legacy token', async () => {
+    const { response, reached } = await request({
+      result: {
+        success: true,
+        userId: 'legacy',
+        token: 'legacy',
+        organizationId: organization,
+      },
+    });
+
+    expect(response.status).toBe(200);
+    expect(reached).toHaveBeenCalledOnce();
+    const body = (await response.json()) as {
+      userId: string;
+      hasToken: boolean;
+      sso: {
+        amr?: string[];
+        tokenOrganizationId?: string;
+        admittedOrganizationId?: string;
+        strictOrganizationId?: string;
+      };
+    };
+    expect(body).toMatchObject({
+      userId: 'legacy',
+      hasToken: true,
+      sso: {
+        tokenOrganizationId: organization,
+        admittedOrganizationId: organization,
+        strictOrganizationId: organization,
+      },
+    });
+    expect(body.sso.amr).toBeUndefined();
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+      tokenOrganizationId: organization,
+    });
+  });
+
+  it('refuses malformed and mismatched organization headers before running handlers', async () => {
+    const malformed = await request({
+      result: { success: true, userId: 'legacy', token: 'legacy' },
+      headers: { 'x-kilocode-organizationid': 'not-an-organization' },
+    });
+    expect(malformed.response.status).toBe(400);
+    expect(malformed.reached).not.toHaveBeenCalled();
+
+    const mismatched = await request({
+      result: {
+        success: true,
+        userId: 'legacy',
+        token: 'legacy',
+        organizationId: organization,
+      },
+      headers: { 'x-kilocode-organizationid': otherOrganization },
+    });
+    expect(mismatched.response.status).toBe(403);
+    expect(mismatched.reached).not.toHaveBeenCalled();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it('admits a Web BFF organization-bound human control token only for its exact organization', async () => {
+    const control = {
+      success: true as const,
+      userId: 'legacy',
+      token: 'legacy',
+      organizationId: organization,
+      tokenPurpose: 'human-api' as const,
+      webControlOrganizationId: organization,
+    };
+    const admitted = await request({
+      result: control,
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(admitted.response.status).toBe(200);
+    expect(admitted.reached).toHaveBeenCalledOnce();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+    const body = (await admitted.response.json()) as {
+      sso: { admittedOrganizationId?: string; strictOrganizationId?: string };
+    };
+    expect(body.sso).toMatchObject({
+      admittedOrganizationId: organization,
+      strictOrganizationId: organization,
+    });
+
+    const mismatch = await request({
+      result: control,
+      headers: { 'x-kilocode-organizationid': otherOrganization },
+    });
+    expect(mismatch.response.status).toBe(403);
+    expect(mismatch.reached).not.toHaveBeenCalled();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['bot', { botId: 'bot-1' }],
+    [
+      'internal-service',
+      { tokenPurpose: 'internal-service' as const, organizationId: organization },
+    ],
+    [
+      'delegated-workload',
+      { tokenPurpose: 'delegated-workload' as const, organizationId: organization },
+    ],
+    ['cloudAgentAuthority', { cloudAgentAuthority, organizationId: organization }],
+  ] as const)(
+    'keeps the non-interactive %s credential exempt from interactive SSO policy',
+    async (_name, extra) => {
+      const result = {
+        success: true as const,
+        userId: 'legacy',
+        token: 'legacy',
+        ...extra,
+      } as Awaited<ReturnType<typeof validateKiloToken>>;
+      const { response, reached } = await request({
+        result,
+        headers: { 'x-kilocode-organizationid': organization },
+        ...('cloudAgentAuthority' in extra
+          ? { path: '/trpc/prepareSession', method: 'POST' }
+          : {}),
+      });
+
+      expect(response.status).toBe(200);
+      expect(reached).toHaveBeenCalledOnce();
+      expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+      const body = (await response.json()) as { sso: unknown };
+      expect(body.sso).toBeNull();
+    }
+  );
+
+  it('wraps interactive legacy handlers so input-resolved organizations enforce live SSO', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+
+    const { response, reached } = await request({
+      result: { success: true, userId: 'legacy', token: 'legacy' },
+      handler: async c => {
+        const sso = currentInteractiveSessionSso();
+        let code = 'none';
+        try {
+          await requireInteractiveSessionSso(c.env, organization);
+        } catch (error) {
+          code =
+            typeof error === 'object' && error !== null && 'code' in error
+              ? String((error as { code: unknown }).code)
+              : 'unknown';
+        }
+        return c.json({ ssoPresent: sso !== undefined, amr: sso?.amr, code });
+      },
+    });
+
+    expect(response.status).toBe(200);
+    expect(reached).toHaveBeenCalledOnce();
+    expect(await response.json()).toEqual({ ssoPresent: true, code: 'FORBIDDEN' });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
     });
   });
 });

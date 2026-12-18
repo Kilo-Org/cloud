@@ -9,6 +9,7 @@ import { validateBalanceOnly } from '../../balance-validation.js';
 import { getPgDb } from '../../db/pg.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { environmentActorAccess } from '../../environment-build/access.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 import { resolveEnvironmentBuildTarget } from '../../environment-build/target.js';
 import { environmentBuildTargetPolicy, managedComputeSkipsBalance } from '../../v1/admission.js';
 import {
@@ -76,6 +77,9 @@ async function authorize(
       code: 'FORBIDDEN',
       message: 'Managing environment builds requires an organization owner or admin',
     });
+  }
+  if (owner.type === 'organization') {
+    await requireInteractiveSessionSso(ctx.env, owner.id);
   }
   return reference;
 }
@@ -213,6 +217,7 @@ export const getEnvironmentNetworkSecretPins = protectedProcedure
           message: 'Managing environment builds requires an organization owner or admin',
         });
       }
+      await requireInteractiveSessionSso(ctx.env, owner.id);
     }
     const reference = await readEnvironmentReference(getPgDb(ctx.env), input.environmentId);
     if (

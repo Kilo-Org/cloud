@@ -8,6 +8,7 @@ import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { TRPCError } from '@trpc/server';
 import { getPgDb } from '../../db/pg.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 import { sessionIngest } from '../../session-ingest-auth.js';
 import type { TRPCContext } from '../../types.js';
 
@@ -54,6 +55,9 @@ export async function getAuthorizedHostedWorkspace(
   ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace access denied' });
   }
+  if (requestedOrganizationId !== null) {
+    await requireInteractiveSessionSso(ctx.env, requestedOrganizationId);
+  }
   const workspace = await getCloudAgentWorkspace(ctx, {
     kiloUserId: ctx.userId,
     workspaceId: input.workspaceId,
@@ -74,5 +78,6 @@ export async function getAuthorizedHostedWorkspace(
   ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace access denied' });
   }
+  await requireInteractiveSessionSso(ctx.env, workspace.organizationId);
   return workspace;
 }

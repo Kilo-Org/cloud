@@ -383,6 +383,34 @@ async function organizationSsoRefusal(
 }
 
 /**
+ * The live organization SSO decision for an interactive legacy Kilo credential, which carries no
+ * verified SSO provenance (`amr` is always undefined): 403 when the policy refuses it, 503 when
+ * the policy cannot be read, and null when the policy admits it or names no organization.
+ */
+async function legacyOrganizationSsoRefusal(
+  c: Context<HonoContext>,
+  organizationId: string | null,
+  tokenOrganizationId: string | undefined,
+  procedure: string | undefined
+): Promise<Response | null> {
+  if (organizationId === null) return null;
+  let admitted: boolean;
+  try {
+    admitted = await admitsInteractiveOrganizationCredential(
+      getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+      {
+        organizationId,
+        amr: undefined,
+        ...(tokenOrganizationId !== undefined && { tokenOrganizationId }),
+      }
+    );
+  } catch {
+    return ssoRefusal(503, 'Authentication is temporarily unavailable', procedure);
+  }
+  return admitted ? null : ssoRefusal(403, 'Session access denied', procedure);
+}
+
+/**
  * The request's interactive SSO facts, for the session check a handler runs after the gate over a
  * session whose organization the request itself did not name. A workload or delegated grant
  * carries no interactive marker and passes none; the admitted organization is the one whose
@@ -493,6 +521,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
         url.search === '') ||
       procedureName === 'prepareSession' ||
       (procedureName !== null && isCloudAgentManagementPath(procedureName));
+    // Only these exact, single GET paths may carry a scoped user identity into tRPC.
+    const rawRequestOrg = c.req.header(ORGANIZATION_ID_HEADER);
+    const requestOrg =
+      rawRequestOrg === undefined ? undefined : canonicalOrganizationId(rawRequestOrg);
     let result: Awaited<ReturnType<typeof validateKiloToken>>;
     try {
       const hosted = await hostedCliAuth(c, url);
@@ -509,10 +541,6 @@ export const authMiddleware = createMiddleware<HonoContext>(
       }
       const token = extractBearerToken(authHeader ?? null);
       const family = token !== null ? userBearerFamily(token) : null;
-      // Only these exact, single GET paths may carry a scoped user identity into tRPC.
-      const rawRequestOrg = c.req.header(ORGANIZATION_ID_HEADER);
-      const requestOrg =
-        rawRequestOrg === undefined ? undefined : canonicalOrganizationId(rawRequestOrg);
       if (rawRequestOrg !== undefined && requestOrg === null && family === 'uts') {
         return buildTrpcErrorResponse(400, 'Invalid organization id', procedureName ?? undefined);
       }
@@ -1000,6 +1028,55 @@ export const authMiddleware = createMiddleware<HonoContext>(
       return buildTrpcErrorResponse(403, 'Cloud Agent authority only permits scoped procedures');
     }
 
+    // Bot, Cloud Agent authority and workload credentials carry their own grant-based admission;
+    // every other Kilo token is an interactive human credential subject to live organization SSO.
+    const legacyInteractive =
+      result.botId === undefined &&
+      result.cloudAgentAuthority === undefined &&
+      result.tokenPurpose !== 'internal-service' &&
+      result.tokenPurpose !== 'delegated-workload';
+    let legacyAdmittedOrganizationId: string | null = null;
+    let legacyTokenOrganizationId: string | undefined;
+    let legacyStrictOrganizationId: string | undefined;
+    if (legacyInteractive) {
+      if (rawRequestOrg !== undefined && requestOrg === null) {
+        return buildTrpcErrorResponse(400, 'Invalid organization id', procedureName ?? undefined);
+      }
+      legacyTokenOrganizationId =
+        result.organizationId === undefined
+          ? undefined
+          : (canonicalOrganizationId(result.organizationId) ??
+            result.organizationId.toLowerCase());
+      if (
+        requestOrg !== undefined &&
+        legacyTokenOrganizationId !== undefined &&
+        requestOrg !== legacyTokenOrganizationId
+      ) {
+        return buildTrpcErrorResponse(
+          403,
+          'Organization does not match the credential',
+          procedureName ?? undefined
+        );
+      }
+      const organizationId = requestOrg ?? legacyTokenOrganizationId ?? null;
+      legacyStrictOrganizationId = legacyTokenOrganizationId;
+      if (organizationId !== null) {
+        if (result.webControlOrganizationId !== undefined) {
+          // The exact signed organization is already proved by the Web browser SSO exchange.
+          legacyAdmittedOrganizationId = result.webControlOrganizationId.toLowerCase();
+        } else {
+          const refused = await legacyOrganizationSsoRefusal(
+            c,
+            organizationId,
+            legacyTokenOrganizationId,
+            procedureName ?? undefined
+          );
+          if (refused !== null) return refused;
+          legacyAdmittedOrganizationId = organizationId;
+        }
+      }
+    }
+
     c.set('userId', result.userId);
     c.set('authToken', result.token);
     if (result.organizationId !== undefined) {
@@ -1010,6 +1087,22 @@ export const authMiddleware = createMiddleware<HonoContext>(
       c.set('botId', result.botId);
     }
 
-    await next();
+    if (!legacyInteractive) {
+      await next();
+      return;
+    }
+    const sso: InteractiveSessionSso = {
+      amr: undefined,
+      ...(legacyTokenOrganizationId !== undefined && {
+        tokenOrganizationId: legacyTokenOrganizationId,
+      }),
+      ...(legacyAdmittedOrganizationId !== null && {
+        admittedOrganizationId: legacyAdmittedOrganizationId,
+      }),
+      ...(legacyStrictOrganizationId !== undefined && {
+        strictOrganizationId: legacyStrictOrganizationId,
+      }),
+    };
+    return withInteractiveSessionSso(sso, next);
   }
 );

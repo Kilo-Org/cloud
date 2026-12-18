@@ -1,3 +1,4 @@
+import { decodeJwt } from 'jose';
 import { DeviceSessionLookupError } from '@kilocode/worker-utils/device-session-auth';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { verifyKiloBearerAgainstCurrentPepper } from '@kilocode/worker-utils/kilo-token-auth';
@@ -6,7 +7,10 @@ import {
   CloudAgentAuthoritySchema,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
-import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
+import {
+  KILO_TOKEN_PURPOSES,
+  verifyKiloTokenForResource,
+} from '@kilocode/worker-utils/kilo-token-policy';
 
 export async function validateKiloToken(
   authHeader: string | null,
@@ -23,6 +27,8 @@ export async function validateKiloToken(
       token: string;
       botId?: string;
       organizationId?: string;
+      tokenPurpose?: (typeof KILO_TOKEN_PURPOSES)[number];
+      webControlOrganizationId?: string;
       cloudAgentAuthority?: CloudAgentAuthority;
     }
   | { success: false; error: string; unavailable?: true }
@@ -80,12 +86,36 @@ export async function validateKiloToken(
     if (verified.cloudAgentAuthority && !params.allowCloudAgentAuthority) {
       return { success: false, error: 'Cloud Agent authority only permits internal preparation' };
     }
+    const claims = decodeJwt(token);
+    const tokenPurpose = KILO_TOKEN_PURPOSES.find(purpose => purpose === claims.tokenPurpose);
+    const audience = claims.aud;
+    const cloudAgentAudience =
+      typeof audience === 'string'
+        ? audience === CLOUD_AGENT_NEXT_AUDIENCE
+        : Array.isArray(audience) &&
+          audience.length === 1 &&
+          audience[0] === CLOUD_AGENT_NEXT_AUDIENCE;
+    // The Web BFF's short-lived organization-bound human control token is minted only after its
+    // browser SSO verification. It is the one interactive legacy-shaped credential that already
+    // carries verified organization SSO provenance, so the gate lets it act for that exact
+    // organization without a second live policy read.
+    const webControlOrganizationId =
+      tokenPurpose === 'human-api' &&
+      claims.credentialExchange === false &&
+      claims.deviceSessionId === undefined &&
+      cloudAgentAudience &&
+      typeof claims.organizationId === 'string' &&
+      claims.organizationId.length > 0
+        ? claims.organizationId.toLowerCase()
+        : undefined;
     return {
       success: true,
       userId: auth.userId,
       token,
       botId: auth.botId,
       ...(verified.organizationId === undefined ? {} : { organizationId: verified.organizationId }),
+      ...(tokenPurpose === undefined ? {} : { tokenPurpose }),
+      ...(webControlOrganizationId === undefined ? {} : { webControlOrganizationId }),
       ...(verified.cloudAgentAuthority
         ? { cloudAgentAuthority: CloudAgentAuthoritySchema.parse(verified.cloudAgentAuthority) }
         : {}),

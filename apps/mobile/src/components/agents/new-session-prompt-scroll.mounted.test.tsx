@@ -394,9 +394,12 @@ describe('NewSessionPrompt iOS keyboard Done accessory', () => {
     const doneButton = accessory.find(
       node => String(node.type) === 'Pressable' && node.props.accessibilityRole === 'button'
     );
+    expect(String(doneButton.props.className)).toContain('min-h-[44px]');
+    expect(String(doneButton.props.className)).toContain('min-w-[44px]');
     await platformAct(() => {
       (doneButton.props.onPress as () => void)();
     });
+
     expect(keyboardDismissMock).toHaveBeenCalledTimes(1);
     await platformAct(() => {
       renderer.unmount();

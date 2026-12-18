@@ -23,7 +23,7 @@ import {
   View,
 } from 'react-native';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
-import { TOUCH_TARGET_CLASS, TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
+import { textActionTargetClass, TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
 import { CornerDownLeft } from '@/components/ui/icons';
 import { toast } from 'sonner-native';
 import { useTranslation } from 'react-i18next';
@@ -738,7 +738,7 @@ export function NewSessionPrompt({
                 Keyboard.dismiss();
               }}
               className={cn(
-                TOUCH_TARGET_CLASS,
+                textActionTargetClass(),
                 'items-center justify-center px-3 active:opacity-70'
               )}
             >

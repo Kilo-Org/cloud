@@ -28,7 +28,7 @@ import { Text } from '@/components/ui/text';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
-import { useScreenInsets, useSideInsetStyle } from '@/lib/screen-insets';
+import { useScreenInsets, useSideInsetMarginStyle } from '@/lib/screen-insets';
 import { type SettingsTargetProps } from '@/lib/settings-search/definitions';
 import { CONSENT_HELP_IMPROVE_SETTING } from '@/lib/settings-search/privacy-source';
 import { cn } from '@/lib/utils';
@@ -96,7 +96,7 @@ export function optionalIsPending(hasAccount: boolean, load: ConsentLoadStatus):
 export function ConsentCard({ mode = 'onboarding', settingsTarget }: ConsentCardProps) {
   const colors = useThemeColors();
   const { top } = useScreenInsets();
-  const sideInsetStyle = useSideInsetStyle();
+  const sideInsetMarginStyle = useSideInsetMarginStyle();
   const { t } = useTranslation();
   const scrollRef = useRef<ScrollViewInstance>(null);
   const actions = getConsentActions(mode);
@@ -117,9 +117,11 @@ export function ConsentCard({ mode = 'onboarding', settingsTarget }: ConsentCard
     primaryBlocked,
   } = useConsentCardState(mode);
   // The review surface is a pushed screen, so its header clears the status
-  // bar; onboarding has no header and keeps clearing it here. Both keep the
-  // side insets around the body and the pinned footer.
-  const bodyStyle = mode === 'review' ? sideInsetStyle : { paddingTop: top, ...sideInsetStyle };
+  // bar; onboarding has no header and keeps clearing it here. Both clear side
+  // insets with margins on the scroller so the scroll viewport narrows beside
+  // side status areas and matches the pinned footer's centered column.
+  const bodyStyle =
+    mode === 'review' ? sideInsetMarginStyle : { paddingTop: top, ...sideInsetMarginStyle };
   // The switch must not present a state before the stored value has loaded;
   // `optionalIsPending` owns the rule (its doc carries the reasoning and the
   // cases).
@@ -164,7 +166,7 @@ export function ConsentCard({ mode = 'onboarding', settingsTarget }: ConsentCard
           style={bodyStyle}
           contentContainerClassName={cn(SCREEN_BODY_CLASS, 'pb-6')}
         >
-          <View className="w-full max-w-xl self-center gap-6">
+          <View className={cn('w-full gap-6', mode === 'onboarding' && 'max-w-xl self-center')}>
             {/* The badge alone carries the brand: the title above already states
               what the screen is about, and repeating the product name beside
               the mark said nothing a reader did not already see. The mark keeps
@@ -225,7 +227,7 @@ export function ConsentCard({ mode = 'onboarding', settingsTarget }: ConsentCard
       </SettingsSearchTargetScope>
 
       <ScreenFooter>
-        <View className="w-full max-w-xl self-center gap-3">
+        <View className={cn('gap-3', mode === 'onboarding' && 'w-full max-w-xl self-center')}>
           {/* The error lives in the pinned footer, not the scroll content: the
               footer draws over the scroll tail, so a content-placed error was
               invisible behind the buttons (b911 vr2 device repro — staging

@@ -1056,7 +1056,7 @@ describe('ConsentCard', () => {
     const scroll = root.find(
       n => typeof n.type === 'string' && (n.type as string) === 'ScrollView'
     );
-    expect(scroll.props.style).toEqual({ paddingTop: 24, paddingLeft: 8, paddingRight: 64 });
+    expect(scroll.props.style).toEqual({ paddingTop: 24, marginLeft: 8, marginRight: 64 });
 
     const title = root.find(
       n =>
@@ -1082,5 +1082,25 @@ describe('ConsentCard', () => {
     const footer = requireParent(findButton(root, 'Accept and continue'));
     expect(String(footer.props.className)).toContain('max-w-xl');
     expect(String(footer.props.className)).toContain('self-center');
+  });
+
+  it('keeps review mode full-width to match its ScreenHeader while still clearing side insets', () => {
+    safeAreaInsets.top = 0;
+    safeAreaInsets.right = 64;
+    const renderer = mountCard('review');
+    const root = renderer.root;
+
+    const scroll = root.find(
+      n => typeof n.type === 'string' && (n.type as string) === 'ScrollView'
+    );
+    expect(scroll.props.style).toEqual({ marginLeft: 8, marginRight: 64 });
+    expect(
+      scroll.findAll(
+        n => typeof n.type === 'string' && String(n.props.className).includes('max-w-xl')
+      )
+    ).toHaveLength(0);
+
+    const footer = requireParent(findButton(root, 'Revoke consent'));
+    expect(String(footer.props.className)).not.toContain('max-w-xl');
   });
 });

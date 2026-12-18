@@ -377,18 +377,21 @@ function assertCanRunAsExecutionUser(
 function assertCanEditExecutionUserTrigger(
   executionUserId: string | null | undefined,
   userId: string,
-  actorRole: OrganizationRole | undefined
+  actorRole: OrganizationRole | undefined,
+  isDeactivationOnly: boolean
 ): void {
   if (!executionUserId || executionUserId === userId) {
     return;
   }
-  if (actorRole && canManageOrganization(actorRole)) {
+  // Owners and admins keep operational control to deactivate another member's
+  // creator-run trigger, but changing anything that affects what runs as the
+  // creator is reserved for the creator.
+  if (isDeactivationOnly && actorRole && canManageOrganization(actorRole)) {
     return;
   }
   throw new TRPCError({
     code: 'FORBIDDEN',
-    message:
-      'Only the creator, an organization owner, or an admin can edit a trigger that runs as its creator',
+    message: 'Only the creator can edit a trigger that runs as its creator',
   });
 }
 
@@ -406,7 +409,7 @@ function triggerEditability(
   const canEdit =
     actorRole !== undefined &&
     TRIGGER_WRITE_ROLES.includes(actorRole) &&
-    (!executionUserId || executionUserId === userId || canManageOrganization(actorRole));
+    (!executionUserId || executionUserId === userId);
   // A creator-run trigger names its creator only when that is someone else.
   const creatorRunLock = executionUserId !== null && executionUserId !== userId;
   return { canEdit, canEditReason: canEdit ? null : creatorRunLock ? 'creator_run' : 'role' };
@@ -1163,6 +1166,17 @@ export const webhookTriggersRouter = createTRPCRouter({
       const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
       assertSkipIfRunningTarget(dbTrigger.target_type, input.skipIfRunning);
 
+      // Fail closed over every update field: anything other than the identity
+      // and activation flag changes the trigger's configuration.
+      const hasConfigurationUpdates = Object.entries(input).some(
+        ([key, value]) =>
+          key !== 'triggerId' &&
+          key !== 'organizationId' &&
+          key !== 'isActive' &&
+          value !== undefined
+      );
+      const isDeactivationOnly = input.isActive === false && !hasConfigurationUpdates;
+
       let executionUserId: string | null = null;
       if (input.organizationId) {
         executionUserId = await getOrganizationTriggerExecutionUserId(
@@ -1170,29 +1184,11 @@ export const webhookTriggersRouter = createTRPCRouter({
           input.triggerId,
           dbTrigger.id
         );
-        assertCanEditExecutionUserTrigger(executionUserId, userId, actorRole);
+        assertCanEditExecutionUserTrigger(executionUserId, userId, actorRole, isDeactivationOnly);
         if (executionUserId && input.webhookAuth?.secret) {
           assertCreatorWebhookSecretStrength(input.webhookAuth.secret);
         }
       }
-
-      const hasConfigurationUpdates = [
-        input.mode,
-        input.model,
-        input.variant,
-        input.sandboxAllocation,
-        input.environmentId,
-        input.promptTemplate,
-        input.profileId,
-        input.bodySchema,
-        input.autoCommit,
-        input.condenseOnComplete,
-        input.skipIfRunning,
-        input.webhookAuth,
-        input.cronExpression,
-        input.cronTimezone,
-      ].some(value => value !== undefined);
-      const isDeactivationOnly = input.isActive === false && !hasConfigurationUpdates;
 
       if (dbTrigger.target_type === 'cloud_agent_chat' && !isDeactivationOnly) {
         if (input.organizationId && !executionUserId) {

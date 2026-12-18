@@ -19,6 +19,7 @@ import {
   withDnsDiagnostics,
   type EgressDiagnostics,
 } from './egress-diagnostics.js';
+import { sourceAddress } from './grants.js';
 import {
   intercepted,
   permitted,
@@ -53,6 +54,13 @@ type TransparentTlsOptions = {
   tunnelConnect?: TunnelConnect;
   /** The total for the listener. The lease source bounds each allocation's share. */
   maxConnections?: number;
+  /**
+   * Per-source cap on accepted sockets, enforced on 'connection' before the
+   * ClientHello is read so idle or stalled handshakes cannot exhaust the shared
+   * listener. Defaults to `Math.min(32, Math.max(1, Math.floor(maxConnections / 2)))`,
+   * clamped to `maxConnections`.
+   */
+  maxConnectionsPerSource?: number;
 };
 
 export function createTransparentTlsServer(input: TransparentTlsOptions) {
@@ -61,13 +69,29 @@ export function createTransparentTlsServer(input: TransparentTlsOptions) {
   const diagnostics = input.diagnostics ?? noopEgressDiagnostics;
   const resolve = withDnsDiagnostics(input.resolve, diagnostics, 'https');
   const clientHelloTimeoutMs = input.clientHelloTimeoutMs ?? 10_000;
+  const maxConnectionsPerSource = Math.min(
+    maxConnections,
+    Math.max(
+      1,
+      input.maxConnectionsPerSource ?? Math.min(32, Math.max(1, Math.floor(maxConnections / 2)))
+    )
+  );
   const clients = new Set<Socket>();
+  const perSource = new Map<string, number>();
   const server = createServer({ pauseOnConnect: true }, client => {
-    if (clients.size >= maxConnections) {
+    if (client.destroyed) return;
+    const source = sourceAddress(client.remoteAddress);
+    if (!source) {
+      client.destroy();
+      return;
+    }
+    const active = perSource.get(source) ?? 0;
+    if (active >= maxConnectionsPerSource || clients.size >= maxConnections) {
       diagnostics.record('listener_max_connections', undefined, 'https');
       client.destroy();
       return;
     }
+    perSource.set(source, active + 1);
     clients.add(client);
     const controller = new AbortController();
     const { signal } = controller;
@@ -75,10 +99,16 @@ export function createTransparentTlsServer(input: TransparentTlsOptions) {
     let hostname: string | undefined;
     client.setTimeout(15_000, () => client.destroy());
     client.on('error', () => client.destroy());
-    client.on('close', () => {
+    let released = false;
+    client.once('close', () => {
       controller.abort();
       lease?.release();
       clients.delete(client);
+      if (released) return;
+      released = true;
+      const remaining = (perSource.get(source) ?? 1) - 1;
+      if (remaining <= 0) perSource.delete(source);
+      else perSource.set(source, remaining);
     });
     void (async () => {
       const helloTimeout = AbortSignal.timeout(clientHelloTimeoutMs);

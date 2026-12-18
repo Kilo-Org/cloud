@@ -305,18 +305,13 @@ describe('transparent TLS ingress', () => {
     const upstream = await upstreamServer();
     const grants = Array.from({ length: 32 }, (_, i) => ({
       ...grant,
-      address: `192.0.2.${i + 1}`,
+      address: `127.0.0.${i + 2}`,
       allocationId: crypto.randomUUID(),
       allowlist: ['api.example.com'],
     }));
     f.leases.replace([...grants, { ...grant, allowlist: ['api.example.com'] }], 30_000);
-    // Loopback has one source address. Assign each group of sockets a sandbox address.
-    let source = grant.address;
     const proxy = createTransparentTlsServer({
-      leases: {
-        ...f.leases,
-        acquire: (_, host, close, signal) => f.leases.acquire(source, host, close, signal),
-      },
+      leases: f.leases,
       resolve: async () => ['1.1.1.1'],
       certificate: host => certificates.certificate(host),
       send: upstream.send,
@@ -327,23 +322,26 @@ describe('transparent TLS ingress', () => {
       await once(proxy.server, 'listening');
       const address = proxy.server.address();
       if (!address || typeof address === 'string') throw new Error('Missing proxy address');
-      const open = async () => {
-        const socket = connectTls({
+      const open = async (localAddress: string) => {
+        const socket = connectTcp({
           host: '127.0.0.1',
           port: address.port,
+          localAddress,
+        });
+        await once(socket, 'connect');
+        const secured = connectTls({
+          socket,
           servername: 'api.example.com',
           ca: certificates.authority,
         });
-        sockets.push(socket);
-        await once(socket, 'secureConnect');
-        return socket;
+        sockets.push(secured);
+        await once(secured, 'secureConnect');
+        return secured;
       };
       for (const sandbox of grants) {
-        source = sandbox.address;
-        await Promise.all(Array.from({ length: 8 }, open));
+        await Promise.all(Array.from({ length: 8 }, () => open(sandbox.address)));
       }
-      source = grant.address;
-      const request = await open();
+      const request = await open(grant.address);
       request.write('GET /models HTTP/1.1\r\nHost: api.example.com\r\nConnection: close\r\n\r\n');
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk);
@@ -460,6 +458,131 @@ describe('transparent TLS ingress', () => {
       active.destroy();
       proxy.close();
       f.leases.close();
+    }
+  });
+});
+
+describe('transparent TLS pre-ClientHello per-source socket cap', () => {
+  it('caps idle sockets per source, keeps other sources available, and reclaims slots on close', async () => {
+    const f = fixture({ allowlist: ['api.example.com'] });
+    f.leases.replace(
+      [
+        { ...grant, allowlist: ['api.example.com'] },
+        { ...grant, address: '127.0.0.2', allowlist: ['api.example.com'] },
+      ],
+      30_000
+    );
+    const proxy = createTransparentTlsServer({
+      leases: f.leases,
+      resolve: async () => ['1.1.1.1'],
+      certificate: host => certificates.certificate(host),
+      maxConnections: 16,
+      maxConnectionsPerSource: 2,
+    });
+    proxy.server.listen(0, '127.0.0.1');
+    await once(proxy.server, 'listening');
+    const address = proxy.server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing proxy address');
+    const sockets: Socket[] = [];
+    const connectRaw = (localAddress: string) =>
+      new Promise<Socket>((resolve, reject) => {
+        const socket = connectTcp({ port: address.port, host: '127.0.0.1', localAddress });
+        sockets.push(socket);
+        socket.once('connect', () => resolve(socket));
+        socket.once('error', reject);
+      });
+    const closed = (socket: Socket) =>
+      socket.destroyed ? Promise.resolve() : once(socket, 'close');
+    const expectClosedSoon = async (socket: Socket) => {
+      await Promise.race([
+        closed(socket),
+        new Promise<never>((_resolve, reject) =>
+          setTimeout(() => reject(new Error('socket was not closed by the per-source cap')), 1000)
+        ),
+      ]);
+      expect(socket.destroyed).toBe(true);
+    };
+    const expectStillOpen = async (socket: Socket) => {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(socket.destroyed).toBe(false);
+    };
+    const handshake = async (localAddress: string) => {
+      const raw = await connectRaw(localAddress);
+      const secured = connectTls({
+        socket: raw,
+        servername: 'api.example.com',
+        ca: certificates.authority,
+      });
+      secured.on('error', () => {});
+      try {
+        await once(secured, 'secureConnect');
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      const first = await connectRaw('127.0.0.1');
+      const second = await connectRaw('127.0.0.1');
+      await expectStillOpen(first);
+      await expectStillOpen(second);
+      const excess = await connectRaw('127.0.0.1');
+      await expectClosedSoon(excess);
+      // Another source still completes a TLS handshake while the first source is saturated.
+      expect(await handshake('127.0.0.2')).toBe(true);
+      // Closing the idle sockets promptly restores capacity for the first source.
+      first.destroy();
+      second.destroy();
+      await Promise.all([closed(first), closed(second)]);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(await handshake('127.0.0.1')).toBe(true);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      proxy.close();
+      f.leases.close();
+    }
+  });
+
+  it('destroys excess pre-ClientHello sockets from an ungranted source', async () => {
+    const leases = createGrantRegistry({
+      audit: vi.fn(async () => {}),
+      forwardScm: vi.fn(async () => new Response('no')),
+      resolveSecret: vi.fn(async () => null),
+    });
+    const proxy = createTransparentTlsServer({
+      leases,
+      resolve: async () => ['1.1.1.1'],
+      certificate: host => certificates.certificate(host),
+      maxConnectionsPerSource: 1,
+    });
+    proxy.server.listen(0, '127.0.0.1');
+    await once(proxy.server, 'listening');
+    const address = proxy.server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing proxy address');
+    const sockets: Socket[] = [];
+    const connectRaw = () =>
+      new Promise<Socket>((resolve, reject) => {
+        const socket = connectTcp({ port: address.port, host: '127.0.0.1' });
+        sockets.push(socket);
+        socket.once('connect', () => resolve(socket));
+        socket.once('error', reject);
+      });
+    try {
+      const first = await connectRaw();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(first.destroyed).toBe(false);
+      const excess = await connectRaw();
+      await Promise.race([
+        excess.destroyed ? Promise.resolve() : once(excess, 'close'),
+        new Promise<never>((_resolve, reject) =>
+          setTimeout(() => reject(new Error('excess socket was not closed')), 1000)
+        ),
+      ]);
+      expect(excess.destroyed).toBe(true);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      proxy.close();
+      leases.close();
     }
   });
 });

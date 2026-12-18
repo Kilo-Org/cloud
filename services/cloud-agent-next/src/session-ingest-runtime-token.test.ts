@@ -4,6 +4,7 @@ import {
   type HeldRuntimeToken,
   invalidateSessionIngestRuntimeState,
   recordSessionIngestRuntimeParent,
+  SESSION_INGEST_INFLIGHT_TTL_MS,
   SESSION_INGEST_PARENT_CACHE_MAX_ENTRIES,
   SESSION_INGEST_PARENT_CACHE_TTL_MS,
   SessionIngestRuntimeDeniedError,
@@ -99,6 +100,7 @@ function answer(status: number, token = 'runtime-1', expiresIn = 300) {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -330,6 +332,110 @@ describe('sessionIngestRuntimeToken', () => {
     expect(sts.mints).toBe(1);
   });
 
+  it('refuses to join an in-flight parent read past the flight TTL', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const { env } = mintEnv();
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const gate = deferred<void>();
+    const rawParent = {
+      parent_id: PARENT.parentId,
+      root_session_id: PARENT.rootSessionId,
+      org_id: PARENT.orgId,
+    };
+    let gets = 0;
+    const storage = {
+      get: async <T>() => {
+        gets += 1;
+        if (gets === 1) await gate.promise;
+        return rawParent as T;
+      },
+      put: async () => {},
+    };
+    const held = {
+      current: {
+        parentId: PARENT.parentId,
+        token: 'cached-runtime',
+        renewAt: Number.MAX_SAFE_INTEGER,
+      } as HeldRuntimeToken,
+    };
+    const first = sessionIngestRuntimeToken({ env, storage, held });
+    expect(gets).toBe(1);
+    clock += SESSION_INGEST_INFLIGHT_TTL_MS + 1;
+    expect(await sessionIngestRuntimeToken({ env, storage, held })).toBe('cached-runtime');
+    expect(gets).toBe(2);
+    gate.resolve();
+    expect(await first).toBe('cached-runtime');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses to join an in-flight mint past the flight TTL', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const { env, sts } = mintEnv();
+    const fetchGate = deferred<Response>();
+    const fetch = vi
+      .fn()
+      .mockImplementationOnce(() => fetchGate.promise)
+      .mockResolvedValueOnce(answer(200, 'runtime-2'));
+    vi.stubGlobal('fetch', fetch);
+    const storage = memoryStorage();
+    await recordSessionIngestRuntimeParent(storage, PARENT);
+    const held = { current: null as HeldRuntimeToken };
+    const first = sessionIngestRuntimeToken({ env, storage, held });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    clock += SESSION_INGEST_INFLIGHT_TTL_MS + 1;
+    expect(await sessionIngestRuntimeToken({ env, storage, held })).toBe('runtime-2');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(sts.mints).toBe(1);
+    fetchGate.resolve(answer(200, 'runtime-1'));
+    expect(await first).toBe('runtime-1');
+    expect(held.current?.token).toBe('runtime-2');
+  });
+
+  it('prefers evicting inactive entries when the LRU victim has an in-flight read', async () => {
+    const { env } = mintEnv();
+    vi.stubGlobal('fetch', vi.fn());
+    const gate = deferred<void>();
+    const rawParent = {
+      parent_id: PARENT.parentId,
+      root_session_id: PARENT.rootSessionId,
+      org_id: PARENT.orgId,
+    };
+    let gets = 0;
+    const active = {
+      get: async <T>() => {
+        gets += 1;
+        await gate.promise;
+        return rawParent as T;
+      },
+      put: async () => {},
+    };
+    const held = {
+      current: {
+        parentId: PARENT.parentId,
+        token: 'cached-runtime',
+        renewAt: Number.MAX_SAFE_INTEGER,
+      } as HeldRuntimeToken,
+    };
+    const now = () => 1_000;
+    const first = sessionIngestRuntimeToken({ env, storage: active, held, now });
+    expect(gets).toBe(1);
+    const fillers = Array.from({ length: SESSION_INGEST_PARENT_CACHE_MAX_ENTRIES }, () =>
+      memoryStorage()
+    );
+    for (const filler of fillers) {
+      await recordSessionIngestRuntimeParent(filler, PARENT);
+      await sessionIngestRuntimeToken({ env, storage: filler, held, now });
+    }
+    const joined = sessionIngestRuntimeToken({ env, storage: active, held, now });
+    expect(gets).toBe(1);
+    gate.resolve();
+    expect(await Promise.all([first, joined])).toEqual(['cached-runtime', 'cached-runtime']);
+    expect(gets).toBe(1);
+  });
+
   it('retries a coalesced mint after a retryable failure', async () => {
     const { env } = mintEnv();
     const fetch = vi
@@ -517,5 +623,68 @@ describe('sessionIngestRuntimeToken', () => {
     expect(held.current?.parentId).toBe(nextParent.parentId);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(gets).toBe(2);
+  });
+
+  it('keeps a new storage coalescing when every cached entry has an in-flight read', async () => {
+    const { env } = mintEnv();
+    vi.stubGlobal('fetch', vi.fn());
+    const gate = deferred<void>();
+    let newGets = 0;
+    const pendingStorage = (onGet: () => void) => ({
+      get: async <T>() => {
+        onGet();
+        await gate.promise;
+        return undefined as T | undefined;
+      },
+      put: async () => {},
+    });
+    const active = Array.from({ length: SESSION_INGEST_PARENT_CACHE_MAX_ENTRIES }, () =>
+      pendingStorage(() => {})
+    );
+    const calls: Promise<string | undefined>[] = [];
+    for (const storage of active) {
+      calls.push(sessionIngestRuntimeToken({ env, storage, held: { current: null } }));
+    }
+    const fresh = pendingStorage(() => {
+      newGets += 1;
+    });
+    const first = sessionIngestRuntimeToken({ env, storage: fresh, held: { current: null } });
+    const second = sessionIngestRuntimeToken({ env, storage: fresh, held: { current: null } });
+    expect(newGets).toBe(1);
+    gate.resolve();
+    await Promise.all([...calls, first, second]);
+  });
+
+  it('treats stale in-flight reads as evictable when the cache is full', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const { env } = mintEnv();
+    vi.stubGlobal('fetch', vi.fn());
+    const gate = deferred<void>();
+    let newGets = 0;
+    const pendingStorage = (onGet: () => void) => ({
+      get: async <T>() => {
+        onGet();
+        await gate.promise;
+        return undefined as T | undefined;
+      },
+      put: async () => {},
+    });
+    const stale = Array.from({ length: SESSION_INGEST_PARENT_CACHE_MAX_ENTRIES }, () =>
+      pendingStorage(() => {})
+    );
+    const calls: Promise<string | undefined>[] = [];
+    for (const storage of stale) {
+      calls.push(sessionIngestRuntimeToken({ env, storage, held: { current: null } }));
+    }
+    clock += SESSION_INGEST_INFLIGHT_TTL_MS + 1;
+    const fresh = pendingStorage(() => {
+      newGets += 1;
+    });
+    const first = sessionIngestRuntimeToken({ env, storage: fresh, held: { current: null } });
+    const second = sessionIngestRuntimeToken({ env, storage: fresh, held: { current: null } });
+    expect(newGets).toBe(1);
+    gate.resolve();
+    await Promise.all([...calls, first, second]);
   });
 });

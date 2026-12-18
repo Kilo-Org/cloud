@@ -39,6 +39,8 @@ export const SESSION_INGEST_RUNTIME_PARENT_KEY = 'session_ingest_runtime_parent'
 /** Bounded cache of resolved parent state, keyed by Durable Object storage. */
 export const SESSION_INGEST_PARENT_CACHE_MAX_ENTRIES = 64;
 export const SESSION_INGEST_PARENT_CACHE_TTL_MS = 60_000;
+/** Above the longest legitimate STS mint plus UTS fetch, so a cancelled caller cannot leak. */
+export const SESSION_INGEST_INFLIGHT_TTL_MS = 20_000;
 
 /** A held token is used until this long before it expires, then minted again. */
 const RENEW_BEFORE_MS = 60_000;
@@ -67,12 +69,15 @@ type ParentCacheEntry = {
 
 type ReadFlight = {
   version: number;
+  createdAt: number;
   promise: Promise<SessionIngestRuntimeTokenRequest | null>;
 };
 
 type MintFlight = {
   version: number;
   parentId: string;
+  createdAt: number;
+  superseded: boolean;
   holders: Set<{ current: HeldRuntimeToken }>;
   result?: { answer: MintAnswer; startedAt: number };
   promise: Promise<{ answer: MintAnswer; startedAt: number }>;
@@ -91,12 +96,46 @@ function versionFor(storage: Storage): number {
   return storageVersions.get(storage) ?? 0;
 }
 
+function expireStaleFlights(state: StorageState, now: number): void {
+  if (
+    state.inFlightRead !== null &&
+    now - state.inFlightRead.createdAt >= SESSION_INGEST_INFLIGHT_TTL_MS
+  ) {
+    state.inFlightRead = null;
+  }
+  if (
+    state.inFlightMint !== null &&
+    now - state.inFlightMint.createdAt >= SESSION_INGEST_INFLIGHT_TTL_MS
+  ) {
+    state.inFlightMint.superseded = true;
+    state.inFlightMint = null;
+  }
+}
+
 function stateFor(storage: Storage): StorageState {
+  const now = Date.now();
   const existing = storageStates.get(storage);
   if (existing !== undefined) {
     storageStates.delete(storage);
     storageStates.set(storage, existing);
+    expireStaleFlights(existing, now);
     return existing;
+  }
+  if (storageStates.size >= SESSION_INGEST_PARENT_CACHE_MAX_ENTRIES) {
+    // Expire stale flights first so abandoned promises do not pin or block eviction.
+    for (const candidateState of storageStates.values()) {
+      expireStaleFlights(candidateState, now);
+    }
+    // Prefer evicting inactive states so an in-flight read or mint keeps its coalescing entry.
+    let victim: Storage | undefined;
+    for (const [candidate, candidateState] of storageStates) {
+      if (candidateState.inFlightRead === null && candidateState.inFlightMint === null) {
+        victim = candidate;
+        break;
+      }
+    }
+    victim ??= storageStates.keys().next().value;
+    if (victim !== undefined) storageStates.delete(victim);
   }
   const state: StorageState = {
     parent: null,
@@ -104,10 +143,6 @@ function stateFor(storage: Storage): StorageState {
     inFlightMint: null,
   };
   storageStates.set(storage, state);
-  if (storageStates.size > SESSION_INGEST_PARENT_CACHE_MAX_ENTRIES) {
-    const oldest = storageStates.keys().next().value;
-    if (oldest !== undefined) storageStates.delete(oldest);
-  }
   return state;
 }
 
@@ -170,13 +205,23 @@ async function resolveParentRequest(storage: Storage): Promise<{
     return { parent: cached.value, version: currentVersion };
   }
   const version = currentVersion;
+  const now = Date.now();
+  expireStaleFlights(state, now);
   let flight = state.inFlightRead;
-  if (flight === null || flight.version !== version) {
+  if (
+    flight !== null &&
+    (flight.version !== version || now - flight.createdAt >= SESSION_INGEST_INFLIGHT_TTL_MS)
+  ) {
+    state.inFlightRead = null;
+    flight = null;
+  }
+  if (flight === null) {
     const created: ReadFlight = {
       version,
+      createdAt: now,
       promise: readParentRequest(storage)
         .then(parent => {
-          if (versionFor(storage) === version) {
+          if (versionFor(storage) === version && state.inFlightRead === created) {
             state.parent = {
               value: parent,
               expiresAt: Date.now() + SESSION_INGEST_PARENT_CACHE_TTL_MS,
@@ -307,13 +352,20 @@ export async function sessionIngestRuntimeToken(input: {
     const admittedToken = usableHeldToken(input.held.current, parent.parent_id, now());
     if (admittedToken !== undefined) return admittedToken;
     const state = stateFor(input.storage);
+    const mintCreatedAt = Date.now();
+    expireStaleFlights(state, mintCreatedAt);
     let flight: MintFlight | null = null;
-    if (
-      state.inFlightMint !== null &&
-      state.inFlightMint.version === version &&
-      state.inFlightMint.parentId === parent.parent_id
-    ) {
-      flight = state.inFlightMint;
+    if (state.inFlightMint !== null) {
+      if (
+        state.inFlightMint.version === version &&
+        state.inFlightMint.parentId === parent.parent_id &&
+        mintCreatedAt - state.inFlightMint.createdAt < SESSION_INGEST_INFLIGHT_TTL_MS
+      ) {
+        flight = state.inFlightMint;
+      } else {
+        state.inFlightMint.superseded = true;
+        state.inFlightMint = null;
+      }
     }
     if (flight === null) {
       const startedAt = now();
@@ -321,12 +373,19 @@ export async function sessionIngestRuntimeToken(input: {
       const created: MintFlight = {
         version,
         parentId: parent.parent_id,
+        createdAt: mintCreatedAt,
+        superseded: false,
         holders,
         promise: mintFromParent(input.env, parent, input.ctx)
           .then(answer => {
             const result = { answer, startedAt };
             created.result = result;
-            if (answer.status === 'issued' && versionFor(input.storage) === version) {
+            if (
+              answer.status === 'issued' &&
+              versionFor(input.storage) === version &&
+              state.inFlightMint === created &&
+              storageStates.get(input.storage) === state
+            ) {
               for (const held of holders) {
                 held.current = {
                   parentId: parent.parent_id,
@@ -348,7 +407,9 @@ export async function sessionIngestRuntimeToken(input: {
       if (
         flight.result !== undefined &&
         flight.result.answer.status === 'issued' &&
-        versionFor(input.storage) === version
+        versionFor(input.storage) === version &&
+        !flight.superseded &&
+        storageStates.get(input.storage) === state
       ) {
         input.held.current = {
           parentId: parent.parent_id,
@@ -360,7 +421,11 @@ export async function sessionIngestRuntimeToken(input: {
     }
     const { answer, startedAt } = await flight.promise;
     if (answer.status === 'denied') throw new SessionIngestRuntimeDeniedError();
-    if (versionFor(input.storage) === version) {
+    if (
+      !flight.superseded &&
+      versionFor(input.storage) === version &&
+      storageStates.get(input.storage) === state
+    ) {
       input.held.current = {
         parentId: parent.parent_id,
         token: answer.token,

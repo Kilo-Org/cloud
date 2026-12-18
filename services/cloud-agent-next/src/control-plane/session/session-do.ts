@@ -7373,6 +7373,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   private async resetSessionStorageByDeleteAll(): Promise<void> {
     await this.ctx.storage.deleteAll();
+    invalidateSessionIngestRuntimeState(this.ctx.storage);
+    this.sessionIngestRuntimeHeld.current = null;
     await this.ctx.storage.put(GENERATION_KEY, GENERATION);
     await migrate(this.db, migrations);
     this.clearSessionInMemoryState();

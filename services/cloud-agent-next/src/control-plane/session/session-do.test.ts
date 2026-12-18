@@ -9,6 +9,11 @@ import {
   invalidateUtsRuntimeHandleVerificationCache,
   verifyRuntimeCredentialProxyHandle,
 } from '../../runtime-credential-proxy.js';
+import {
+  recordSessionIngestRuntimeParent,
+  sessionIngestRuntimeToken,
+  type HeldRuntimeToken,
+} from '../../session-ingest-runtime-token.js';
 import { MAINTENANCE_ALARM_AT_KEY } from '../socket-alarm.js';
 import { SandboxSessionV2 } from './session-do.js';
 
@@ -146,4 +151,65 @@ it.each([
     Math.min(maintenanceAt ?? Infinity, now + UTS_SOCKET_RECHECK_INTERVAL_MS)
   );
   expect(maintenance).not.toHaveBeenCalled();
+});
+
+it('invalidates cached session-ingest runtime state immediately after deleting storage', async () => {
+  const map = new Map<string, unknown>();
+  let gets = 0;
+  let blockPut = false;
+  let rejectPut: ((error: Error) => void) | undefined;
+  const storage = {
+    get: async <T>(key: string) => {
+      gets += 1;
+      return map.get(key) as T | undefined;
+    },
+    put: async (key: string, value: unknown) => {
+      if (blockPut) {
+        blockPut = false;
+        await new Promise<never>((_, reject) => {
+          rejectPut = reject;
+        });
+      }
+      map.set(key, value);
+    },
+    deleteAll: async () => {
+      map.clear();
+    },
+  };
+  const parent = {
+    parentId: '0f1e2d3c-4b5a-4968-8776-655443322110',
+    rootSessionId: 'ses_0123456789abcdefghijklmnop',
+    orgId: null,
+  };
+  await recordSessionIngestRuntimeParent(storage, parent);
+  const held = {
+    current: {
+      parentId: parent.parentId,
+      token: 'cached-runtime',
+      renewAt: Number.MAX_SAFE_INTEGER,
+    } as HeldRuntimeToken,
+  };
+  const now = () => 1_000;
+  expect(await sessionIngestRuntimeToken({ env: {} as never, storage, held, now })).toBe(
+    'cached-runtime'
+  );
+  expect(gets).toBe(1);
+
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    ctx: { storage },
+    sessionIngestRuntimeHeld: held,
+  }) as { resetSessionStorageByDeleteAll(): Promise<void> };
+  blockPut = true;
+  const reset = instance.resetSessionStorageByDeleteAll();
+  await vi.waitFor(() => expect(rejectPut).toBeTypeOf('function'));
+
+  // Invalidated while the generation write is still pending, not only after it succeeds.
+  expect(held.current).toBeNull();
+  expect(await sessionIngestRuntimeToken({ env: {} as never, storage, held, now })).toBeUndefined();
+  expect(gets).toBe(2);
+
+  rejectPut!(new Error('generation write failed'));
+  await expect(reset).rejects.toThrow('generation write failed');
+  expect(held.current).toBeNull();
+  expect(await sessionIngestRuntimeToken({ env: {} as never, storage, held, now })).toBeUndefined();
 });

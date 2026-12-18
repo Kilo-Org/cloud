@@ -29,7 +29,10 @@ import {
   createOrganization,
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import {
+  lockOrganizationHierarchyMutations,
+  lockSsoDomainAuthorities,
+} from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { advanceOrganizationAuthorityVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   deleteTransactionalEmailLogForUsers,
@@ -2383,6 +2386,107 @@ describe('directory membership', () => {
       .where(eq(organization_memberships.kilo_user_id, userId));
     expect(memberships.map(row => row.organizationId).toSorted()).toEqual(
       [directoryParentId, childId].toSorted()
+    );
+
+    const tombstones = await db
+      .select({ organizationId: organization_membership_removals.organization_id })
+      .from(organization_membership_removals)
+      .where(eq(organization_membership_removals.kilo_user_id, userId));
+    expect(tombstones).toEqual([]);
+  });
+
+  test('add membership re-validates the parent binding under the hierarchy lock', async () => {
+    const parentId = await seedOrganization();
+    const childId = await seedSubOrganization();
+    const userId = await seedUser();
+    const unrelatedParent = await createOrganization(`Unrelated Parent ${suffix}`, null);
+    trackOrganization(unrelatedParent.id);
+
+    const { promise: locked, resolve: signalLocked } = Promise.withResolvers<void>();
+    const { promise: proceed, resolve: allowMove } = Promise.withResolvers<void>();
+    let holderPid = 0;
+    const holder = db.transaction(async tx => {
+      await lockOrganizationHierarchyMutations(tx, [childId, parentId]);
+      holderPid = await backendPid(tx);
+      signalLocked();
+      await proceed;
+      await tx
+        .update(organizations)
+        .set({ parent_organization_id: unrelatedParent.id })
+        .where(eq(organizations.id, childId));
+    });
+    await locked;
+
+    let pending: ReturnType<typeof addDirectoryMembership> | undefined;
+    try {
+      pending = addDirectoryMembership({ directoryGroupId, externalId });
+      void pending.catch(() => undefined);
+      await blockedBackend(holderPid);
+      allowMove();
+      await holder;
+      await expect(pending).rejects.toMatchObject({
+        code: 'sub_organization_bound_to_other_directory',
+      });
+    } finally {
+      allowMove();
+      await Promise.allSettled([pending, holder]);
+    }
+
+    const memberships = await db
+      .select({ organizationId: organization_memberships.organization_id })
+      .from(organization_memberships)
+      .where(eq(organization_memberships.kilo_user_id, userId));
+    expect(memberships).toEqual([]);
+  });
+
+  test('remove membership re-validates the parent binding under the hierarchy lock', async () => {
+    const parentId = await seedOrganization();
+    const childId = await seedSubOrganization();
+    const userId = await seedUser();
+    await addDirectoryMembership({ directoryGroupId, externalId });
+    const unrelatedParent = await createOrganization(`Unrelated Parent ${suffix}`, null);
+    trackOrganization(unrelatedParent.id);
+
+    const { promise: locked, resolve: signalLocked } = Promise.withResolvers<void>();
+    const { promise: proceed, resolve: allowMove } = Promise.withResolvers<void>();
+    let holderPid = 0;
+    const holder = db.transaction(async tx => {
+      await lockOrganizationHierarchyMutations(tx, [childId, parentId]);
+      holderPid = await backendPid(tx);
+      signalLocked();
+      await proceed;
+      await tx
+        .update(organizations)
+        .set({ parent_organization_id: unrelatedParent.id })
+        .where(eq(organizations.id, childId));
+    });
+    await locked;
+
+    let pending: ReturnType<typeof removeDirectoryMembership> | undefined;
+    try {
+      pending = removeDirectoryMembership({ directoryGroupId, externalId });
+      void pending.catch(() => undefined);
+      await blockedBackend(holderPid);
+      allowMove();
+      await holder;
+      await expect(pending).resolves.toEqual({
+        organizationId: null,
+        parentOrganizationId: null,
+        kiloUserId: null,
+        removed: false,
+        revokedParentMembership: false,
+      });
+    } finally {
+      allowMove();
+      await Promise.allSettled([pending, holder]);
+    }
+
+    const memberships = await db
+      .select({ organizationId: organization_memberships.organization_id })
+      .from(organization_memberships)
+      .where(eq(organization_memberships.kilo_user_id, userId));
+    expect(memberships.map(row => row.organizationId).toSorted()).toEqual(
+      [parentId, childId].toSorted()
     );
 
     const tombstones = await db

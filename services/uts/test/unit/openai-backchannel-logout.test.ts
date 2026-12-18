@@ -252,6 +252,54 @@ describe('verifyLogoutToken', () => {
     });
   });
 
+  it('accepts a multi-audience aud array containing the configured client ID (OIDC BCL §2.4)', async () => {
+    const token = await signLogoutToken({ aud: [CLIENT_ID, 'oaiapp_other'] });
+    const result = await verifyLogoutToken(token, config, {
+      jwks: async () => [primaryJwk],
+      nowSeconds: () => NOW,
+    });
+    expect(result).toEqual({
+      ok: true,
+      token: expect.objectContaining({ clientId: CLIENT_ID }),
+    });
+  });
+
+  it('returns unavailable (503) instead of terminal invalid (400) when forced JWKS refresh is suppressed by cooldown', async () => {
+    let fetchCount = 0;
+    const fetcher = async () => {
+      fetchCount++;
+      return new Response(JSON.stringify({ keys: [primaryJwk] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+    const loader = (url: string, force: boolean) => readConfiguredJwks(url, force, fetcher);
+
+    // 1. Initial fetch populates cache (must NOT arm forced-refresh cooldown).
+    const validToken = await signLogoutToken();
+    expect((await verifyLogoutToken(validToken, config, { jwks: loader, nowSeconds: () => NOW })).ok).toBe(true);
+    expect(fetchCount).toBe(1);
+
+    // 2. First rotated-key miss immediately after initial fetch DOES trigger forced refresh -> unknown kid is terminal invalid (400).
+    const unknownToken = await signLogoutToken({}, { kid: 'rotated-soon', key: rotatedPrivateKey });
+    const firstMiss = await verifyLogoutToken(unknownToken, config, { jwks: loader, nowSeconds: () => NOW });
+    expect(firstMiss).toEqual({ ok: false, kind: 'invalid', reason: 'unknown_kid' });
+    expect(fetchCount).toBe(2);
+
+    // 3. Second miss inside 30s forced-refresh cooldown returns unavailable (503) without another fetch!
+    const secondMiss = await verifyLogoutToken(unknownToken, config, { jwks: loader, nowSeconds: () => NOW });
+    expect(secondMiss).toEqual({ ok: false, kind: 'unavailable', reason: 'jwks_refresh_cooldown' });
+    expect(fetchCount).toBe(2);
+
+    const { deps } = makeDeps({ jwks: loader });
+    const res = await handleOpenAiBackchannelLogout(
+      postForm(new URLSearchParams({ logout_token: unknownToken }).toString()),
+      deps
+    );
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Retry-After')).toBeTruthy();
+  });
+
   it('accepts clock tolerance boundaries (5s skew, 120s max lifetime, nbf within skew)', async () => {
     const edge1 = await signLogoutToken({ iat: NOW + 5, exp: NOW + 125, nbf: NOW + 5 });
     const r1 = await verifyLogoutToken(edge1, config, {
@@ -365,7 +413,7 @@ describe('verifyLogoutToken', () => {
   it.each<[string, JWTPayload, string[]?]>([
     ['wrong issuer', { iss: 'https://evil.example.com' }],
     ['wrong audience', { aud: 'oaiapp_other' }],
-    ['foreign extra audience in array', { aud: [CLIENT_ID, 'oaiapp_other'] }],
+    ['audience array missing client ID', { aud: ['oaiapp_other', 'oaiapp_third'] }],
     ['expired token beyond 5s tolerance', { iat: NOW - 100, exp: NOW - 6 }],
     ['lifetime > 120s', { iat: NOW, exp: NOW + 121 }],
     ['exp <= iat', { iat: NOW, exp: NOW }],
@@ -401,7 +449,7 @@ describe('verifyLogoutToken', () => {
 });
 
 describe('readConfiguredJwks', () => {
-  it('caches JWKS and only refetches after cooldown or error', async () => {
+  it('caches JWKS, allows immediate forced refresh after initial fetch, and enforces cooldown on repeated forced refresh', async () => {
     let fetches = 0;
     const fetcher = async () => {
       fetches++;
@@ -412,17 +460,43 @@ describe('readConfiguredJwks', () => {
     };
     const first = await readConfiguredJwks(JWKS_URL, false, fetcher);
     const second = await readConfiguredJwks(JWKS_URL, false, fetcher);
-    expect(first).toHaveLength(1);
-    expect(second).toHaveLength(1);
+    expect(first).toEqual({ keys: [primaryJwk], refreshed: true });
+    expect(second).toEqual({ keys: [primaryJwk], refreshed: false });
     expect(fetches).toBe(1);
+
+    // Forced refresh immediately after initial fetch is allowed (not blocked by initial fetch).
+    const forced1 = await readConfiguredJwks(JWKS_URL, true, fetcher);
+    expect(forced1).toEqual({ keys: [primaryJwk], refreshed: true });
+    expect(fetches).toBe(2);
+
+    // Second forced refresh within cooldown returns cached keys with refreshed: false.
+    const forced2 = await readConfiguredJwks(JWKS_URL, true, fetcher);
+    expect(forced2).toEqual({ keys: [primaryJwk], refreshed: false });
+    expect(fetches).toBe(2);
   });
 
-  it('throws JwksUnavailableError on non-200 or malformed JSON', async () => {
+  it('throws JwksUnavailableError on non-200 or malformed JSON and applies 30s negative cache backoff', async () => {
+    let fetches = 0;
     await expect(
-      readConfiguredJwks(JWKS_URL, true, async () => new Response('down', { status: 503 }))
+      readConfiguredJwks(JWKS_URL, false, async () => {
+        fetches++;
+        return new Response('down', { status: 503 });
+      })
     ).rejects.toThrow('jwks_status_503');
+    expect(fetches).toBe(1);
+
+    // Immediate retry hits negative cache without calling fetcher again.
     await expect(
-      readConfiguredJwks(JWKS_URL, true, async () => new Response('{bad', { status: 200 }))
+      readConfiguredJwks(JWKS_URL, false, async () => {
+        fetches++;
+        return new Response(JSON.stringify({ keys: [primaryJwk] }), { status: 200 });
+      })
+    ).rejects.toThrow('jwks_negative_cache');
+    expect(fetches).toBe(1);
+
+    clearBackchannelJwksCache();
+    await expect(
+      readConfiguredJwks(JWKS_URL, false, async () => new Response('{bad', { status: 200 }))
     ).rejects.toThrow('jwks_invalid_json');
   });
 });

@@ -555,17 +555,23 @@ describe('OpenID Connect identity', () => {
     expect(body.has('client_secret')).toBe(false);
   });
 
-  it('omits sid when absent or blank in an OIDC ID token', async () => {
+  it('omits sid when blank or containing NUL and preserves opaque sid verbatim without trimming', async () => {
     const spec = testSpec({
       clientAuth: 'client_secret_basic',
       resource: 'https://api.openai.com/v1',
     });
-    oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1', sid: '   ' }));
-    const result = await providerIdentity(spec, secret, callback);
-    expect(result.status).toBe('ok');
-    if (result.status === 'ok') {
-      expect(result.identity.sid).toBeUndefined();
+    for (const badSid of ['   ', 'sid\u0000bad']) {
+      oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1', sid: badSid }));
+      const result = await providerIdentity(spec, secret, callback);
+      expect(result.status).toBe('ok');
+      if (result.status === 'ok') {
+        expect(result.identity.sid).toBeUndefined();
+      }
+      vi.restoreAllMocks();
     }
+    oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1', sid: ' sid_padded ' }));
+    const padded = await providerIdentity(spec, secret, callback);
+    expect(padded).toMatchObject({ status: 'ok', identity: { sid: ' sid_padded ' } });
   });
 
   it('refuses a wrong nonce, a wrong audience and another issuer', async () => {

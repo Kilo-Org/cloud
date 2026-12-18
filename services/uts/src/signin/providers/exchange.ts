@@ -392,7 +392,10 @@ export const IdTokenClaimsSchema = z.looseObject({
 const ProfileNameSchema = z.string().trim().min(1).max(256);
 const ProfileNamePartSchema = z.string().trim().min(1);
 const ProfilePictureSchema = z.string().trim().min(1).max(2048);
-const ProviderSidSchema = z.string().trim().min(1).max(512);
+const ProviderSidSchema = z
+  .string()
+  .max(512)
+  .refine(value => value.trim().length > 0 && !value.includes('\u0000'));
 const RawAttributesSchema = z.record(z.string(), z.unknown());
 const PLACEHOLDER_DISPLAY_NAME_RE = /^(undefined|null)(\s+(undefined|null))?$/i;
 

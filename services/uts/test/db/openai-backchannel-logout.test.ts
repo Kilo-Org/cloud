@@ -4,10 +4,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { exchangeCode, issueCode } from '../../src/grants/codes';
 import { maintainOAuthRows } from '../../src/grants/maintenance';
+import { exchangeDeviceCode } from '../../src/signin/device/exchange-store';
 import { applyBackchannelLogout } from '../../src/signin/providers/backchannel-logout-store';
 import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
 import type { NetworkContext } from '../../src/signin/store';
-import { TestDatabase, insertAccount, sqlStateOf } from './harness';
+import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 const ISSUER = 'https://auth.openai.com';
@@ -171,6 +172,70 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
     const sid1Grant = await mintNativeDeviceFromBrowser(accountId, sid1Browser);
     const sid2Grant = await mintNativeDeviceFromBrowser(accountId, sid2Browser);
 
+    // Redeem a first-party device code approved by sid1Browser to prove gatePassOrigin copies sid.
+    const redeemedGatePassId = await insertGatePass(owner, accountId, sid1Browser, 'device_approve');
+    const redeemedDeviceCodeHash = sha256(randomUUID());
+    await owner.query(
+      `INSERT INTO uts.device_codes (
+         device_code_hash, user_code_hash, client_id, scopes, status, account_id,
+         gate_pass_id, approved_at, auth_time, amr, expires_at
+       ) VALUES ($1, $2, 'kilo-cli', ARRAY['kilo-api:user.read']::uts.scope_set, 'approved', $3,
+         $4, now(), now(), ARRAY['oauth']::uts.auth_method[], now() + interval '10 minutes')`,
+      [redeemedDeviceCodeHash, sha256(randomUUID()), accountId, redeemedGatePassId]
+    );
+    const deviceGrantId = randomUUID();
+    const redeemedDevice = await store.transaction(tx =>
+      exchangeDeviceCode(
+        tx,
+        {
+          environment,
+          deviceCodeHash: redeemedDeviceCodeHash,
+          clientId: 'kilo-cli',
+          firstParty: {
+            clientClass: 'desktop',
+            dpopJkt: randomBytes(32),
+            device: {
+              label: 'CLI Box',
+              platform: 'linux',
+              clientIp: '198.51.100.20',
+              asn: 64500,
+              country: 'US',
+              city: 'San Francisco',
+            },
+          },
+          grantId: deviceGrantId,
+          refreshTokenHash: sha256(randomUUID()),
+          scopes: null,
+          resources: null,
+        },
+        null
+      )
+    );
+    expect(redeemedDevice.outcome).toBe('issued');
+
+    // Leave approved device codes bound to sid1Browser (must be denied) and sid2Browser (must stay approved).
+    const sid1PendingGate = await insertGatePass(owner, accountId, sid1Browser, 'device_approve');
+    const sid2PendingGate = await insertGatePass(owner, accountId, sid2Browser, 'device_approve');
+    const sid1DeviceCodeHash = sha256(randomUUID());
+    const sid2DeviceCodeHash = sha256(randomUUID());
+    await owner.query(
+      `INSERT INTO uts.device_codes (
+         device_code_hash, user_code_hash, client_id, scopes, status, account_id,
+         gate_pass_id, approved_at, auth_time, amr, expires_at
+       ) VALUES
+         ($1, $2, 'kilo-cli', ARRAY['kilo-api:user.read']::uts.scope_set, 'approved', $3, $4, now(), now(), ARRAY['oauth']::uts.auth_method[], now() + interval '10 minutes'),
+         ($5, $6, 'kilo-cli', ARRAY['kilo-api:user.read']::uts.scope_set, 'approved', $3, $7, now(), now(), ARRAY['oauth']::uts.auth_method[], now() + interval '10 minutes')`,
+      [
+        sid1DeviceCodeHash,
+        sha256(randomUUID()),
+        accountId,
+        sid1PendingGate,
+        sid2DeviceCodeHash,
+        sha256(randomUUID()),
+        sid2PendingGate,
+      ]
+    );
+
     // Also issue an unredeemed native authorization code bound to sid1Browser.
     const pendingCodeHash = sha256(randomUUID());
     const pendingCode = await store.transaction(tx =>
@@ -216,9 +281,10 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
     if (result.outcome === 'applied') {
       expect(result.scope).toBe('session');
       expect(result.browserSessions).toBe(1);
-      expect(result.deviceGrants).toBe(1);
+      expect(result.deviceGrants).toBe(2);
       expect(result.feedEntries.some(e => e.kind === 'session' && e.id === sid1Browser)).toBe(true);
       expect(result.feedEntries.some(e => e.kind === 'grant' && e.id === sid1Grant)).toBe(true);
+      expect(result.feedEntries.some(e => e.kind === 'grant' && e.id === deviceGrantId)).toBe(true);
     }
 
     const browsers = await owner.query<{ id: string; status: string }>(
@@ -232,11 +298,22 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
 
     const grants = await owner.query<{ id: string; status: string }>(
       `SELECT id, status::text FROM uts.refresh_grants WHERE id = ANY($1::uuid[])`,
-      [[sid1Grant, sid2Grant]]
+      [[sid1Grant, deviceGrantId, sid2Grant]]
     );
     const statusByGrant = new Map(grants.rows.map(r => [r.id, r.status]));
     expect(statusByGrant.get(sid1Grant)).toBe('revoked');
+    expect(statusByGrant.get(deviceGrantId)).toBe('revoked');
     expect(statusByGrant.get(sid2Grant)).toBe('active');
+
+    const pendingDeviceCodes = await owner.query<{ hash: Buffer; status: string }>(
+      `SELECT device_code_hash AS hash, status::text FROM uts.device_codes WHERE device_code_hash = ANY($1::bytea[])`,
+      [[sid1DeviceCodeHash, sid2DeviceCodeHash]]
+    );
+    const statusByDeviceCode = new Map(
+      pendingDeviceCodes.rows.map(r => [r.hash.toString('hex'), r.status])
+    );
+    expect(statusByDeviceCode.get(sid1DeviceCodeHash.toString('hex'))).toBe('denied');
+    expect(statusByDeviceCode.get(sid2DeviceCodeHash.toString('hex'))).toBe('approved');
 
     const codeRemaining = await owner.query(
       `SELECT 1 FROM uts.authorization_codes WHERE code_hash = $1`,
@@ -328,6 +405,74 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
     const otherBrowser = await signInWithOpenAi(otherSub, otherEmail, 'sid-other');
     const grant1 = await mintNativeDeviceFromBrowser(accountId, browser1);
 
+    // Seed an unredeemed first-party native authorization code (exercises scope='user' delete guard).
+    const userNativeCodeHash = sha256(randomUUID());
+    const userNativeCode = await store.transaction(tx =>
+      issueCode(
+        tx,
+        {
+          environment,
+          codeHash: userNativeCodeHash,
+          client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: randomBytes(32) },
+          accountId,
+          browserSessionId: browser1,
+          redirectUri: 'http://127.0.0.1:8787/callback',
+          audiences: ['kilo-api'],
+          scopes: ['kilo-api:user.read'],
+          orgId: null,
+          codeChallenge: randomBytes(32).toString('base64url'),
+          authTime: new Date(),
+          amr: ['oauth'],
+        },
+        null,
+        null
+      )
+    );
+    expect(userNativeCode.outcome).toBe('issued');
+
+    // Seed approved first-party AND third-party (https://) device codes plus an active third-party grant family.
+    const tpClientId = `https://tp-${randomUUID()}.example.com/client.json`;
+    await owner.query(
+      `INSERT INTO uts.third_party_clients (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at)
+       VALUES ($1, 'TP Client', ARRAY['https://tp.example.com/cb'], '{}'::jsonb, now(), now() + interval '1 day')`,
+      [tpClientId]
+    );
+    const consentGate = await insertGatePass(owner, accountId, browser1, 'third_party_consent');
+    const consentId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.third_party_consents (id, account_id, client_id, scopes, gate_pass_id)
+       VALUES ($1, $2, $3, ARRAY['kilo-api:user.read']::uts.scope_set, $4)`,
+      [consentId, accountId, tpClientId, consentGate]
+    );
+    const tpFamilyId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.third_party_grant_families (id, account_id, client_id, consent_id, scopes, auth_time, amr, expires_at)
+       VALUES ($1, $2, $3, $4, ARRAY['kilo-api:user.read']::uts.scope_set, now(), ARRAY['oauth']::uts.auth_method[], now() + interval '30 days')`,
+      [tpFamilyId, accountId, tpClientId, consentId]
+    );
+    const fpDeviceGate = await insertGatePass(owner, accountId, browser1, 'device_approve');
+    const tpDeviceGate = await insertGatePass(owner, accountId, browser2, 'device_approve');
+    const fpDeviceCodeHash = sha256(randomUUID());
+    const tpDeviceCodeHash = sha256(randomUUID());
+    await owner.query(
+      `INSERT INTO uts.device_codes (
+         device_code_hash, user_code_hash, client_id, scopes, status, account_id,
+         gate_pass_id, approved_at, auth_time, amr, expires_at
+       ) VALUES
+         ($1, $2, 'kilo-cli', ARRAY['kilo-api:user.read']::uts.scope_set, 'approved', $3, $4, now(), now(), ARRAY['oauth']::uts.auth_method[], now() + interval '10 minutes'),
+         ($5, $6, $7, ARRAY['kilo-api:user.read']::uts.scope_set, 'approved', $3, $8, now(), now(), ARRAY['oauth']::uts.auth_method[], now() + interval '10 minutes')`,
+      [
+        fpDeviceCodeHash,
+        sha256(randomUUID()),
+        accountId,
+        fpDeviceGate,
+        tpDeviceCodeHash,
+        sha256(randomUUID()),
+        tpClientId,
+        tpDeviceGate,
+      ]
+    );
+
     const jti = `jti-user-${randomUUID()}`;
     const nowSec = Math.floor(Date.now() / 1000);
     const first = await store.transaction(tx =>
@@ -390,6 +535,55 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
       [grant1]
     );
     expect(grantStatus.rows[0]?.status).toBe('revoked');
+
+    const userCodeRemaining = await owner.query(
+      `SELECT 1 FROM uts.authorization_codes WHERE code_hash = $1`,
+      [userNativeCodeHash]
+    );
+    expect(userCodeRemaining.rowCount).toBe(0);
+
+    const userDeviceCodes = await owner.query<{ hash: Buffer; status: string }>(
+      `SELECT device_code_hash AS hash, status::text FROM uts.device_codes WHERE device_code_hash = ANY($1::bytea[])`,
+      [[fpDeviceCodeHash, tpDeviceCodeHash]]
+    );
+    expect(userDeviceCodes.rows.every(r => r.status === 'denied')).toBe(true);
+
+    const tpFamilyStatus = await owner.query<{ status: string }>(
+      `SELECT status::text FROM uts.third_party_grant_families WHERE id = $1`,
+      [tpFamilyId]
+    );
+    expect(tpFamilyStatus.rows[0]?.status).toBe('revoked');
+
+    // Defense in depth: a forged `kid` entry in stored receipt JSON is stripped by verifiedFeedEntries on replay.
+    const forgedJti = `jti-forged-feed-${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.backchannel_logout_tokens (issuer, client_id, jti, expires_at, feed_entries)
+       VALUES ($1, $2, $3, now() + interval '2 minutes', $4::jsonb)`,
+      [
+        ISSUER,
+        CLIENT_ID,
+        forgedJti,
+        JSON.stringify([
+          {
+            kind: 'kid',
+            id: 'forged-signing-key',
+            revokedBefore: null,
+            revokedAt: Date.now(),
+            expiresAt: Date.now() + 60_000,
+          },
+        ]),
+      ]
+    );
+    const forgedReplay = await store.transaction(tx =>
+      applyBackchannelLogout(tx, environment, {
+        issuer: ISSUER,
+        clientId: CLIENT_ID,
+        jti: forgedJti,
+        exp: nowSec + 120,
+        sub,
+      })
+    );
+    expect(forgedReplay).toEqual({ outcome: 'replayed', feedEntries: [] });
   });
 
   it('preserves provider_issuer and provider_sid across pending signup completion', async () => {

@@ -1991,8 +1991,9 @@ Receipts are stored write-once in `uts.backchannel_logout_tokens` until `exp + 5
 not revoke newer sessions and retries re-publish missed revocation feed entries. A token with `sid`
 ends only browser and device sessions bound to `(provider_issuer, provider_client_id, provider_sid)`
 (checking `sub` ownership when also present; an unknown `sid` never triggers user logout). A token
-with `sub` and no `sid` ends every browser and device session of the matching OpenAI account(s) and
-deletes pending first-party native authorization codes and approved device codes. Valid tokens
+with `sub` and no `sid` ends every browser session, device session, and active third-party grant
+family of the matching OpenAI account(s), denies all approved device codes (`status = 'denied'`),
+and deletes issued first-party native authorization codes. Valid tokens
 answer `200` (`Cache-Control: no-store`); invalid requests answer `400` without diagnostics (rate
 limited to 30 refusals/minute per anonymized IP per isolate); JWKS, store, or feed outages answer
 `503` with `Retry-After`.

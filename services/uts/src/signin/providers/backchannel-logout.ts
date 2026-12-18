@@ -36,6 +36,7 @@ const MAX_TOKEN_BYTES = 64 * 1024;
 const MAX_JWKS_BYTES = 1024 * 1024;
 const JWKS_TIMEOUT_MS = 5_000;
 const JWKS_CACHE_TTL_MS = 10 * 60 * 1000;
+const JWKS_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
 const JWKS_REFRESH_COOLDOWN_MS = 30 * 1000;
 const USER_AGENT = 'kilo-uts';
 
@@ -86,13 +87,24 @@ export type BackchannelLogoutStore = {
 
 export type BackchannelLogoutFetcher = (url: string, init: RequestInit) => Promise<Response>;
 
+export type JwksLoadResult = {
+  keys: readonly JWK[];
+  /** True when the key set was freshly fetched during this call (not served from cooldown cache). */
+  refreshed: boolean;
+};
+
+export type BackchannelLogoutJwksLoader = (
+  jwksUrl: string,
+  forceRefresh: boolean
+) => Promise<readonly JWK[] | JwksLoadResult>;
+
 export type BackchannelLogoutDeps = {
   config: OpenAiBackchannelLogoutConfig;
   /** Null until the identity store is bound: valid tokens answer `503` so OpenAI retries. */
   store: BackchannelLogoutStore | null;
   /** Per-isolate refusal windows (`REFUSALS_PER_MINUTE` `400`s/min per anonymized writer). */
   refusals: Map<string, Window>;
-  jwks?: (jwksUrl: string, forceRefresh: boolean) => Promise<readonly JWK[]>;
+  jwks?: BackchannelLogoutJwksLoader;
   nowSeconds?: () => number;
 };
 
@@ -107,16 +119,18 @@ const JwksResponseSchema = z.object({
 type CachedJwks = {
   keys: readonly JWK[];
   fetchedAt: number;
-  lastRefreshStartedAt: number;
 };
 
+// Plain data only in module-level state (never Promises, which wedge in workerd if a request cancels).
 const jwksCache = new Map<string, CachedJwks>();
-const jwksInFlight = new Map<string, Promise<readonly JWK[]>>();
+const negativeCache = new Map<string, number>();
+const lastForceRefreshAt = new Map<string, number>();
 
 /** Clears the in-isolate JWKS cache; tests use it between independent runs. */
 export function clearBackchannelJwksCache(): void {
   jwksCache.clear();
-  jwksInFlight.clear();
+  negativeCache.clear();
+  lastForceRefreshAt.clear();
 }
 
 function nonemptyString(value: unknown): value is string {
@@ -224,54 +238,62 @@ async function fetchJwksDocument(
 }
 
 /**
- * Fetches and caches OpenAI's JWKS from the configured URL (never a token-supplied URL). Supports
- * key rotation with a bounded cooldown and coalesces concurrent refreshes.
+ * Fetches and caches OpenAI's JWKS from the configured URL (never a token-supplied URL). Uses only
+ * plain data in module state, applies a 30s negative cache on fetch failures to avoid outbound
+ * fetch amplification, and tracks forced-refresh cooldowns separately from initial/TTL fetches so a
+ * rotated key is never dropped as terminal `400`.
  */
 export async function readConfiguredJwks(
   jwksUrl: string,
   forceRefresh: boolean,
   fetcher: BackchannelLogoutFetcher = fetch
-): Promise<readonly JWK[]> {
+): Promise<JwksLoadResult> {
   const now = Date.now();
   const cached = jwksCache.get(jwksUrl);
-  if (cached !== undefined) {
-    const fresh = now - cached.fetchedAt < JWKS_CACHE_TTL_MS;
-    const coolingDown = now - cached.lastRefreshStartedAt < JWKS_REFRESH_COOLDOWN_MS;
-    if (!forceRefresh && fresh) return cached.keys;
-    if (forceRefresh && coolingDown) return cached.keys;
+  if (!forceRefresh && cached !== undefined && now - cached.fetchedAt < JWKS_CACHE_TTL_MS) {
+    return { keys: cached.keys, refreshed: false };
   }
+  if (forceRefresh) {
+    const lastForced = lastForceRefreshAt.get(jwksUrl);
+    if (lastForced !== undefined && now - lastForced < JWKS_REFRESH_COOLDOWN_MS) {
+      return { keys: cached?.keys ?? [], refreshed: false };
+    }
+  }
+  const negativeUntil = negativeCache.get(jwksUrl);
+  if (negativeUntil !== undefined && now < negativeUntil) {
+    throw new JwksUnavailableError('jwks_negative_cache');
+  }
+  if (forceRefresh) lastForceRefreshAt.set(jwksUrl, now);
+  try {
+    const keys = await fetchJwksDocument(jwksUrl, fetcher);
+    negativeCache.delete(jwksUrl);
+    jwksCache.set(jwksUrl, { keys, fetchedAt: Date.now() });
+    return { keys, refreshed: true };
+  } catch (error) {
+    negativeCache.set(jwksUrl, Date.now() + JWKS_NEGATIVE_CACHE_TTL_MS);
+    throw error;
+  }
+}
 
-  let pending = jwksInFlight.get(jwksUrl);
-  if (pending === undefined) {
-    const startedAt = now;
-    if (cached !== undefined) cached.lastRefreshStartedAt = startedAt;
-    pending = fetchJwksDocument(jwksUrl, fetcher)
-      .then(keys => {
-        jwksCache.set(jwksUrl, {
-          keys,
-          fetchedAt: Date.now(),
-          lastRefreshStartedAt: startedAt,
-        });
-        return keys;
-      })
-      .finally(() => {
-        jwksInFlight.delete(jwksUrl);
-      });
-    jwksInFlight.set(jwksUrl, pending);
-  }
-  return await pending;
+function normalizeJwksResult(
+  result: readonly JWK[] | JwksLoadResult,
+  forceRefresh: boolean
+): JwksLoadResult {
+  if (Array.isArray(result)) return { keys: result, refreshed: forceRefresh };
+  return result as JwksLoadResult;
 }
 
 /**
  * Verifies one OpenAI OIDC Back-Channel Logout Token against the fixed issuer, client ID, and
- * configured JWKS. Distinguishes JWKS fetch failures (`unavailable`) from invalid tokens or unknown
- * signing keys in a fetched key set (`invalid`).
+ * configured JWKS. Distinguishes JWKS fetch failures and cooldown-suppressed refreshes
+ * (`unavailable` -> 503) from invalid tokens or unknown signing keys in a freshly fetched key set
+ * (`invalid` -> 400).
  */
 export async function verifyLogoutToken(
   rawToken: string,
   config: OpenAiBackchannelLogoutConfig,
   deps: {
-    jwks?: (jwksUrl: string, forceRefresh: boolean) => Promise<readonly JWK[]>;
+    jwks?: BackchannelLogoutJwksLoader;
     nowSeconds?: () => number;
   } = {}
 ): Promise<LogoutTokenVerification> {
@@ -333,20 +355,25 @@ export async function verifyLogoutToken(
     }
   };
 
-  let keys: readonly JWK[];
+  let loaded: JwksLoadResult;
   try {
-    keys = await loadJwks(config.jwksUrl, false);
+    loaded = normalizeJwksResult(await loadJwks(config.jwksUrl, false), false);
   } catch {
     return { ok: false, kind: 'unavailable', reason: 'jwks_unavailable' };
   }
-  let attempt = await verifyWithKeys(keys);
-  if (attempt.status === 'retryable_key_miss') {
+  let attempt = await verifyWithKeys(loaded.keys);
+  if (attempt.status === 'retryable_key_miss' && !loaded.refreshed) {
     try {
-      keys = await loadJwks(config.jwksUrl, true);
+      loaded = normalizeJwksResult(await loadJwks(config.jwksUrl, true), true);
     } catch {
       return { ok: false, kind: 'unavailable', reason: 'jwks_unavailable' };
     }
-    attempt = await verifyWithKeys(keys);
+    if (!loaded.refreshed) {
+      // Forced refresh was suppressed by cooldown; answer 503 so OpenAI retries after cooldown
+      // instead of permanently dropping a rotated-key notification with 400.
+      return { ok: false, kind: 'unavailable', reason: 'jwks_refresh_cooldown' };
+    }
+    attempt = await verifyWithKeys(loaded.keys);
   }
   if (attempt.status !== 'verified') {
     return { ok: false, kind: 'invalid', reason: attempt.reason };
@@ -363,7 +390,7 @@ export async function verifyLogoutToken(
   const audMatches =
     typeof aud === 'string'
       ? aud === config.clientId
-      : Array.isArray(aud) && aud.length > 0 && aud.every(entry => entry === config.clientId);
+      : Array.isArray(aud) && aud.length > 0 && aud.some(entry => entry === config.clientId);
 
   const hasNbf = Object.hasOwn(payload, 'nbf');
   const nbf = payload.nbf;

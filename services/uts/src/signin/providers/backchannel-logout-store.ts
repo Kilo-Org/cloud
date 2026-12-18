@@ -12,13 +12,15 @@ import {
   gatePasses,
   refreshGrants,
   signInMethods,
+  thirdPartyGrantFamilies,
 } from '../../db/schema';
 import type { Env, UtsConfig } from '../../env';
 import { identityStoreBinding } from '../../grants/binding';
-import { endGrant } from '../../grants/end';
+import { endGrant, revokeThirdPartyFamilies } from '../../grants/end';
 import { FeedEntriesSchema } from '../../revocation/entries';
 import { feedPublisher } from '../../revocation/publish';
-import { feedEntriesOfTransaction } from '../../revocation/store';
+import { feedEntriesOfTransaction, verifiedFeedEntries } from '../../revocation/store';
+import { lockSubject } from '../../subjects/authority-locks';
 import type { Window } from '../../windows';
 import { lockAccount } from '../identity-settlement';
 import {
@@ -79,7 +81,7 @@ export async function applyBackchannelLogout(
   if (existing !== undefined) {
     return {
       outcome: 'replayed',
-      feedEntries: FeedEntriesSchema.parse(existing.feedEntries),
+      feedEntries: await verifiedFeedEntries(tx, FeedEntriesSchema.parse(existing.feedEntries)),
     };
   }
 
@@ -101,19 +103,39 @@ export async function applyBackchannelLogout(
         eq(browserSessions.providerSid, sid),
         subAccounts === null ? undefined : inArray(browserSessions.accountId, subAccounts)
       );
+      const devicePredicate = and(
+        eq(deviceSessions.status, 'active'),
+        eq(deviceSessions.providerIssuer, token.issuer),
+        eq(deviceSessions.providerClientId, token.clientId),
+        eq(deviceSessions.providerSid, sid),
+        subAccounts === null ? undefined : inArray(deviceSessions.accountId, subAccounts)
+      );
+      // Lock every candidate subject exclusively in sorted order before touching sessions or codes,
+      // matching `exchangeCode` / `exchangeDeviceCode` (`lockSubjectShared` -> code -> session) so
+      // concurrent code redemptions serialize instead of deadlocking.
+      const candidateSubjects = new Set<string>(subAccounts ?? []);
+      if (subAccounts === null) {
+        const matchingBrowsers = await tx
+          .selectDistinct({ accountId: browserSessions.accountId })
+          .from(browserSessions)
+          .where(browserPredicate);
+        const matchingDevices = await tx
+          .selectDistinct({ accountId: deviceSessions.accountId })
+          .from(deviceSessions)
+          .where(devicePredicate);
+        for (const row of matchingBrowsers) candidateSubjects.add(row.accountId);
+        for (const row of matchingDevices) candidateSubjects.add(row.accountId);
+      }
+      for (const subject of [...candidateSubjects].sort()) {
+        await lockSubject(tx, subject);
+      }
+
       const revokedBrowsers = await tx
         .update(browserSessions)
         .set({ status: 'revoked', revokedAt: now, revokeReason: 'session_ended' })
         .where(browserPredicate)
         .returning({ id: browserSessions.id, accountId: browserSessions.accountId });
       browserSessionCount = revokedBrowsers.length;
-
-      const devicePredicate = and(
-        eq(deviceSessions.providerIssuer, token.issuer),
-        eq(deviceSessions.providerClientId, token.clientId),
-        eq(deviceSessions.providerSid, sid),
-        subAccounts === null ? undefined : inArray(deviceSessions.accountId, subAccounts)
-      );
       const liveGrants = await tx
         .select({ id: refreshGrants.id, accountId: refreshGrants.accountId })
         .from(refreshGrants)
@@ -128,7 +150,7 @@ export async function applyBackchannelLogout(
       const revokedDevices = await tx
         .update(deviceSessions)
         .set({ status: 'revoked', revokedAt: now, revokeReason: 'session_ended' })
-        .where(and(eq(deviceSessions.status, 'active'), devicePredicate))
+        .where(devicePredicate)
         .returning({ accountId: deviceSessions.accountId });
       for (const row of revokedDevices) affectedAccounts.add(row.accountId);
       for (const row of revokedBrowsers) affectedAccounts.add(row.accountId);
@@ -197,6 +219,7 @@ export async function applyBackchannelLogout(
     }
   } else if (subAccounts !== null) {
     for (const accountId of subAccounts) {
+      await lockSubject(tx, accountId);
       if (!(await lockAccount(tx, accountId))) continue;
       affectedAccounts.add(accountId);
       const browsersEnded = await endBrowserSessionsOf(
@@ -206,6 +229,14 @@ export async function applyBackchannelLogout(
         'credential'
       );
       browserSessionCount += browsersEnded;
+      const thirdPartyFamiliesEnded = (
+        await revokeThirdPartyFamilies(
+          tx,
+          eq(thirdPartyGrantFamilies.accountId, accountId),
+          'session_ended',
+          'credential'
+        )
+      ).length;
       // Write the audit row before `endDeviceGrantsOf` deletes issued first-party native auth codes
       // so `guard_authorization_code_delete` accepts the same-transaction deletion.
       await writeAuditEvent(tx, {
@@ -220,10 +251,28 @@ export async function applyBackchannelLogout(
           provider: 'openai',
           scope: 'user',
           browserSessions: browsersEnded,
+          thirdPartyFamilies: thirdPartyFamiliesEnded,
         },
       });
       const devicesEnded = await endDeviceGrantsOf(tx, accountId, 'session_ended', 'credential');
       deviceGrantCount += devicesEnded.deviceGrants;
+      // `endDeviceGrantsOf` uses `codeScope = 'first_party'` (filtering out `https://` third-party
+      // device codes). Deny any remaining approved third-party device codes for this account too,
+      // matching the session-logout branch so no approved device code survives user logout.
+      await tx
+        .update(deviceCodes)
+        .set({
+          status: 'denied',
+          deniedAt: now,
+          approvedAt: null,
+          gatePassId: null,
+          authTime: null,
+          amr: null,
+          selectedSsoConnection: null,
+          selectedSsoOrganization: null,
+          selectedSsoActivation: null,
+        })
+        .where(and(eq(deviceCodes.accountId, accountId), eq(deviceCodes.status, 'approved')));
     }
   }
 

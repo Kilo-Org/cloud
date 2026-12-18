@@ -518,6 +518,127 @@ describe('aggregate ring pressure', () => {
   });
 });
 
+describe('ring I/O work bounds', () => {
+  it('streams unbacklogged output without synchronous ring reads', async () => {
+    const test = harness({ initialCreditBytes: 1024 * 1024 });
+    const readSync = spyOn(fsSync, 'readSync');
+    try {
+      expect(
+        start(test, [
+          'sh',
+          '-c',
+          'dd if=/dev/zero bs=1024 count=64 2>/dev/null | tr "\\0" a',
+        ]).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.length === 1, 10_000);
+      expect(test.output.length).toBeGreaterThan(0);
+      expect(readSync).not.toHaveBeenCalled();
+    } finally {
+      readSync.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+
+  it('bounds synchronous per-process ring rewrites with trim hysteresis', async () => {
+    const test = harness({ initialCreditBytes: 0, perProcessRingBytes: 1_000_000 });
+    const renameSync = spyOn(fsSync, 'renameSync');
+    try {
+      expect(
+        start(test, [
+          'sh',
+          '-c',
+          'dd if=/dev/zero bs=1024 count=4096 2>/dev/null | tr "\\0" a',
+        ]).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.length === 1, 20_000);
+      expect(test.exec.ringBytes).toBeLessThanOrEqual(1_000_000);
+      // Without hysteresis every post-cap chunk rewrites the whole ring.
+      expect(renameSync.mock.calls.length).toBeLessThan(50);
+    } finally {
+      renameSync.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+
+  it('trims aggregate ring pressure to a hysteresis target', async () => {
+    const aggregateRingBytes = 1_000_000;
+    const test = harness({ initialCreditBytes: 0, aggregateRingBytes });
+    const renameSync = spyOn(fsSync, 'renameSync');
+    try {
+      for (let index = 0; index < 4; index += 1) {
+        expect(
+          start(
+            test,
+            ['sh', '-c', 'dd if=/dev/zero bs=1024 count=500 2>/dev/null | tr "\\0" a'],
+            { processId: `agg-${index}` }
+          ).ok
+        ).toBe(true);
+      }
+      await waitFor(() => test.exits.length === 4, 20_000);
+      expect(test.exec.ringBytes).toBeLessThanOrEqual(aggregateRingBytes);
+      expect(renameSync.mock.calls.length).toBeLessThan(35);
+    } finally {
+      renameSync.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+
+  it('reads only credit-scoped ranges when flushing backlogged output', async () => {
+    const test = harness({ initialCreditBytes: 0 });
+    expect(
+      start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=512 2>/dev/null | tr "\\0" a'])
+        .ok
+    ).toBe(true);
+    await waitFor(() => test.exits.length === 1, 20_000);
+    expect(test.output).toHaveLength(0);
+    const readSync = spyOn(fsSync, 'readSync');
+    try {
+      for (let index = 0; index < 8; index += 1) {
+        test.exec.credit({
+          type: 'sandbox.process.credit',
+          processId: 'p1',
+          bytes: 64 * 1024,
+        });
+      }
+      expect(test.text()).toHaveLength(512 * 1024);
+      let bytesRead = 0;
+      const calls = readSync.mock.calls as unknown as Array<[number, Buffer, number?, number?]>;
+      for (const call of calls) {
+        if (typeof call[3] === 'number') bytesRead += call[3];
+      }
+      expect(bytesRead).toBeLessThan(1_200_000);
+    } finally {
+      readSync.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+
+  it('reads only the requested range when replaying retained output', async () => {
+    const test = harness({ initialCreditBytes: 0 });
+    expect(
+      start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=1024 2>/dev/null | tr "\\0" a'])
+        .ok
+    ).toBe(true);
+    await waitFor(() => test.exits.length === 1, 20_000);
+    const readSync = spyOn(fsSync, 'readSync');
+    try {
+      const replay = test.exec.readOutput('p1', 0, 64 * 1024);
+      const raw = Buffer.concat(replay.map(chunk => Buffer.from(chunk.data, 'base64'))).length;
+      expect(raw).toBeGreaterThan(0);
+      expect(raw).toBeLessThanOrEqual(64 * 1024);
+      let bytesRead = 0;
+      const calls = readSync.mock.calls as unknown as Array<[number, Buffer, number?, number?]>;
+      for (const call of calls) {
+        if (typeof call[3] === 'number') bytesRead += call[3];
+      }
+      expect(bytesRead).toBeLessThan(256 * 1024);
+    } finally {
+      readSync.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+});
+
 describe('sandbox exec error redaction', () => {
   it('logs a fixed reason and never the private home path', async () => {
     const blocker = path.join(root, 'not-a-directory');

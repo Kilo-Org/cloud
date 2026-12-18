@@ -178,7 +178,7 @@ const roundsFrom = (round: Round, offer: boolean): Answer =>
  */
 const answering = (round: Round, calls: ReturnType<typeof callsIn>): Effect.Effect<Answer> =>
   Effect.gen(function* () {
-    const results = yield* runCalls(round.wiring, calls);
+    const results = yield* runCalls(round.wiring, calls, round.exchange.rounds);
     yield* collect(round.wiring, round.exchange, yield* resultsTurn(round.wiring, results));
     const rounds = yield* Ref.get(round.exchange.rounds);
     const again = yield* mayContinue(round.wiring, rounds);

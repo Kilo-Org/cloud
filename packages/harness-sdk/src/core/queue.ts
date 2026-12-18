@@ -72,6 +72,13 @@ interface Pending {
   readonly arrived: Queue.Queue<string>;
   /** Where an entry's identifier comes from. The line makes its own names. */
   readonly entropy: EntropySourceService;
+  /**
+   * The round counter each waiting tool result continues, by entry. It lives
+   * beside the line rather than on the entry, so a caller listing the line
+   * sees only what the model will read. Weak keys leave nothing behind once an
+   * entry is cancelled or answered.
+   */
+  readonly rounds?: WeakMap<Waiting, Ref.Ref<number>>;
 }
 
 const makePending = (entropy: EntropySourceService): Effect.Effect<Pending> =>
@@ -79,16 +86,25 @@ const makePending = (entropy: EntropySourceService): Effect.Effect<Pending> =>
     waiting: Ref.make<readonly Waiting[]>([]),
     arrived: Queue.unbounded<string>(),
     entropy: Effect.succeed(entropy),
+    rounds: Effect.succeed(new WeakMap<Waiting, Ref.Ref<number>>()),
   });
 
 /** Joins the line, at the back. The identifier is what cancels it. */
-const enqueue = (pending: Pending, entry: Omit<Waiting, 'id'>): Effect.Effect<string> =>
-  Effect.flatMap(makeId(pending.entropy, idPrefix), id =>
-    Ref.update(pending.waiting, held => [...held, { ...entry, id }]).pipe(
+const enqueue = (
+  pending: Pending,
+  entry: Omit<Waiting, 'id'>,
+  rounds?: Ref.Ref<number>
+): Effect.Effect<string> =>
+  Effect.flatMap(makeId(pending.entropy, idPrefix), id => {
+    const joined: Waiting = { ...entry, id };
+    if (rounds !== undefined && pending.rounds !== undefined) {
+      pending.rounds.set(joined, rounds);
+    }
+    return Ref.update(pending.waiting, held => [...held, joined]).pipe(
       Effect.andThen(Queue.offer(pending.arrived, id)),
       Effect.as(id)
-    )
-  );
+    );
+  });
 
 /** A caller's message, as a caller writes one. */
 const enqueueMessage = (
@@ -116,9 +132,23 @@ const cancelQueued = (pending: Pending, id: string): Effect.Effect<boolean> =>
     return [left.length !== held.length, left];
   });
 
-/** How many tool results are waiting at the front, before anything else. */
-const resultsAtFront = (held: readonly Waiting[]): number => {
-  const ends = held.findIndex(one => one.kind !== 'toolResult');
+/**
+ * How many tool results are waiting at the front for one turn, before anything
+ * else.
+ *
+ * Results run together only with the turn they continue: two results the model
+ * asked for together share one round counter, and one turn's results must not
+ * be folded into another turn's continuation.
+ */
+const resultsAtFront = (pending: Pending, held: readonly Waiting[]): number => {
+  const first = held[0];
+  if (first?.kind !== 'toolResult') {
+    return 0;
+  }
+  const turn = pending.rounds?.get(first);
+  const ends = held.findIndex(
+    (one, at) => at > 0 && (one.kind !== 'toolResult' || pending.rounds?.get(one) !== turn)
+  );
   return ends === -1 ? held.length : ends;
 };
 
@@ -133,7 +163,7 @@ const resultsAtFront = (held: readonly Waiting[]): number => {
  */
 const takeRun = (pending: Pending): Effect.Effect<readonly Waiting[]> =>
   Ref.modify(pending.waiting, held => {
-    const taken = held[0]?.kind === 'message' ? 1 : resultsAtFront(held);
+    const taken = held[0]?.kind === 'message' ? 1 : resultsAtFront(pending, held);
     return [held.slice(0, taken), held.slice(taken)];
   });
 

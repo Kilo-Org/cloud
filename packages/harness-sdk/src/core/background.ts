@@ -1,4 +1,4 @@
-import { Duration, Effect, PubSub, Queue, Schedule, Stream } from 'effect';
+import { Duration, Effect, PubSub, Queue, Ref, Schedule, Stream } from 'effect';
 import { askHeld, type SessionBusyError, whileFree } from './ask.js';
 import type { ModelError } from './model.js';
 import { type Continued, takeRun, wake, type Waiting } from './queue.js';
@@ -67,11 +67,21 @@ const attempt = (wiring: Wiring): Effect.Effect<void, SessionBusyError> =>
       const say = (one: Continued) => PubSub.publish(wiring.continued, one);
       /* An empty run is what a cancelled message leaves behind. It starts no
          round rather than asking the model nothing at all. */
-      return run.length === 0
-        ? Effect.void
-        : Stream.runForEach(askHeld(wiring)(partsIn(run), run[0]?.options), event =>
-            say({ answering, event })
-          ).pipe(Effect.catch(sayFailed(wiring, answering)));
+      const first = run[0];
+      if (first === undefined) {
+        return Effect.void;
+      }
+      /* A queued message is a caller's own turn, so it starts a fresh round
+         budget. A tool result carries the budget of the turn that started the
+         call, so its continuation resumes that turn's ceiling even after
+         another turn has run in between. */
+      const carried = first.kind === 'toolResult' ? wiring.pending.rounds?.get(first) : undefined;
+      const budget = carried === undefined ? Ref.make(0) : Effect.succeed(carried);
+      return Effect.flatMap(budget, rounds =>
+        Stream.runForEach(askHeld(wiring, rounds)(partsIn(run), first.options), event =>
+          say({ answering, event })
+        ).pipe(Effect.catch(sayFailed(wiring, answering)))
+      );
     })
   );
 

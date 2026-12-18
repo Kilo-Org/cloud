@@ -1,4 +1,4 @@
-import { Cause, Deferred, Duration, Effect, type Exit, Fiber, Option } from 'effect';
+import { Cause, Deferred, Duration, Effect, type Exit, Fiber, Option, type Ref } from 'effect';
 import { enqueue } from './queue.js';
 import { type Tool, type ToolCall, type ToolFailure, type ToolResult, toolNamed } from './tool.js';
 import { makeTurn, type PartDraft, type Turn } from './turn.js';
@@ -90,7 +90,12 @@ const working = (tool: Tool, call: ToolCall): Effect.Effect<ToolResult> =>
  * usually wins, and a tool that asked never to be waited for would be waited
  * for anyway.
  */
-const under = (wiring: Wiring, tool: Tool, asked: ToolCall): Effect.Effect<ToolResult> =>
+const under = (
+  wiring: Wiring,
+  tool: Tool,
+  asked: ToolCall,
+  rounds: Ref.Ref<number>
+): Effect.Effect<ToolResult> =>
   Effect.gen(function* () {
     const { wait: wanting, call } = wanted(asked);
     const release = yield* Deferred.make<boolean>();
@@ -109,7 +114,7 @@ const under = (wiring: Wiring, tool: Tool, asked: ToolCall): Effect.Effect<ToolR
     );
     return yield* Option.match(ended, {
       onSome: (exit: Exit.Exit<ToolResult>) => exit,
-      onNone: () => later(wiring, call, fiber),
+      onNone: () => later(wiring, call, fiber, rounds),
     });
   });
 
@@ -128,15 +133,20 @@ const lateText = (call: ToolCall, result: ToolResult): string =>
 const later = (
   wiring: Wiring,
   call: ToolCall,
-  fiber: Fiber.Fiber<ToolResult>
+  fiber: Fiber.Fiber<ToolResult>,
+  rounds: Ref.Ref<number>
 ): Effect.Effect<ToolResult> =>
   Effect.as(
     Effect.forkIn(
       Effect.flatMap(Fiber.join(fiber), result =>
-        enqueue(wiring.pending, {
-          kind: 'toolResult',
-          parts: [{ kind: 'text', body: lateText(call, result) }],
-        })
+        enqueue(
+          wiring.pending,
+          {
+            kind: 'toolResult',
+            parts: [{ kind: 'text', body: lateText(call, result) }],
+          },
+          rounds
+        )
       ),
       wiring.scope,
       { startImmediately: true }
@@ -145,18 +155,23 @@ const later = (
   );
 
 /** One call, whatever it asked for. A name the session does not offer is a refusal. */
-const runOne = (wiring: Wiring, call: ToolCall): Effect.Effect<ToolResult> =>
+const runOne = (
+  wiring: Wiring,
+  call: ToolCall,
+  rounds: Ref.Ref<number>
+): Effect.Effect<ToolResult> =>
   Option.match(toolNamed(wiring.tools, call.name), {
     onNone: () => Effect.succeed(refusal(call, noSuchTool(call.name))),
-    onSome: (tool: Tool) => under(wiring, tool, call),
+    onSome: (tool: Tool) => under(wiring, tool, call, rounds),
   });
 
 /** Every call of one turn, at once. The permits hold back what must not overlap. */
 const runCalls = (
   wiring: Wiring,
-  calls: readonly ToolCall[]
+  calls: readonly ToolCall[],
+  rounds: Ref.Ref<number>
 ): Effect.Effect<readonly ToolResult[]> =>
-  Effect.forEach(calls, call => runOne(wiring, call), { concurrency: 'unbounded' });
+  Effect.forEach(calls, call => runOne(wiring, call, rounds), { concurrency: 'unbounded' });
 
 const partOf = (result: ToolResult): PartDraft => ({
   kind: 'toolResult',

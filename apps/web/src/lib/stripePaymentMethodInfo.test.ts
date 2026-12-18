@@ -204,19 +204,35 @@ describe('retrievePaymentMethodInfo', () => {
     expect(mockRetrieve).toHaveBeenCalledTimes(1);
   });
 
-  it('evicts a single payment method on invalidation', async () => {
-    mockRetrieve.mockResolvedValue({
+  it('evicts only the invalidated payment method', async () => {
+    mockRetrieve.mockImplementation(async (id: string) => ({
+      id,
+      type: 'card',
+      card: { last4: id === 'pm_invalidate' ? '1111' : '2222', brand: 'visa' },
+      link: null,
+    }));
+
+    await retrievePaymentMethodInfo('pm_invalidate');
+    await retrievePaymentMethodInfo('pm_keep');
+    mockRetrieve.mockClear();
+
+    invalidatePaymentMethodInfoCache('pm_invalidate');
+
+    const kept = await retrievePaymentMethodInfo('pm_keep');
+    expect(kept?.last4).toBe('2222');
+    expect(mockRetrieve).not.toHaveBeenCalled();
+
+    mockRetrieve.mockResolvedValueOnce({
       id: 'pm_invalidate',
       type: 'card',
-      card: { last4: '4242', brand: 'visa' },
+      card: { last4: '3333', brand: 'visa' },
       link: null,
     });
+    const refreshed = await retrievePaymentMethodInfo('pm_invalidate');
 
-    await retrievePaymentMethodInfo('pm_invalidate');
-    invalidatePaymentMethodInfoCache('pm_invalidate');
-    await retrievePaymentMethodInfo('pm_invalidate');
-
-    expect(mockRetrieve).toHaveBeenCalledTimes(2);
+    expect(refreshed?.last4).toBe('3333');
+    expect(mockRetrieve).toHaveBeenCalledTimes(1);
+    expect(mockRetrieve).toHaveBeenCalledWith('pm_invalidate');
   });
 
   it('clears the whole cache when invalidated without an id', async () => {
@@ -260,6 +276,36 @@ describe('retrievePaymentMethodInfo', () => {
       link: null,
     });
     const fresh = await retrievePaymentMethodInfo('pm_stale');
+
+    expect(mockRetrieve).toHaveBeenCalledTimes(2);
+    expect(fresh?.last4).toBe('2222');
+  });
+
+  it('prevents an in-flight lookup started before a full cache clear from repopulating the cache', async () => {
+    let resolveRetrieve: (value: Stripe.Response<Stripe.PaymentMethod>) => void = () => {};
+    mockRetrieve.mockReturnValueOnce(
+      new Promise<Stripe.Response<Stripe.PaymentMethod>>(resolve => {
+        resolveRetrieve = resolve;
+      })
+    );
+
+    const stalePromise = retrievePaymentMethodInfo('pm_stale_clear');
+    invalidatePaymentMethodInfoCache();
+    resolveRetrieve({
+      id: 'pm_stale_clear',
+      type: 'card',
+      card: { last4: '1111', brand: 'visa' },
+      link: null,
+    } as unknown as Stripe.Response<Stripe.PaymentMethod>);
+    await stalePromise;
+
+    mockRetrieve.mockResolvedValue({
+      id: 'pm_stale_clear',
+      type: 'card',
+      card: { last4: '2222', brand: 'visa' },
+      link: null,
+    });
+    const fresh = await retrievePaymentMethodInfo('pm_stale_clear');
 
     expect(mockRetrieve).toHaveBeenCalledTimes(2);
     expect(fresh?.last4).toBe('2222');

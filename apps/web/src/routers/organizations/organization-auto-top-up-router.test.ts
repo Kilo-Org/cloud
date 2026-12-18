@@ -21,6 +21,7 @@ import {
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import type Stripe from 'stripe';
 import { invalidatePaymentMethodInfoCache } from '@/lib/stripePaymentMethodInfo';
+import { getOrganizationAutoTopUpConfigRow } from '@/routers/organizations/organization-auto-top-up-router';
 
 // Mock Stripe client to avoid API calls in tests
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
@@ -184,23 +185,23 @@ describe('organization auto-top-up router', () => {
       } as unknown as Stripe.Response<Stripe.PaymentMethod>);
 
       const caller = await createCallerForUser(ownerUser.id);
-      const first = await caller.organizations.autoTopUp.getConfig({
-        organizationId: testOrg.id,
-      });
-      const second = await caller.organizations.autoTopUp.getConfig({
-        organizationId: testOrg.id,
-      });
+      const first = await caller.organizations.autoTopUp.getConfig({ organizationId: testOrg.id });
+      const second = await caller.organizations.autoTopUp.getConfig({ organizationId: testOrg.id });
 
       expect(retrieveMock).toHaveBeenCalledTimes(1);
       expect(second).toEqual(first);
     });
 
-    it('throws NOT_FOUND for a soft-deleted organization', async () => {
+    it('throws NOT_FOUND for a soft-deleted organization and excludes it from the direct query', async () => {
       await db
         .update(organizations)
-        .set({ deleted_at: new Date() })
+        .set({ deleted_at: new Date().toISOString() })
         .where(eq(organizations.id, testOrg.id));
       try {
+        // organizationBillingProcedure rejects the deleted organization before getConfig runs,
+        // so assert the query's `deleted_at IS NULL` predicate directly as well.
+        await expect(getOrganizationAutoTopUpConfigRow(testOrg.id)).resolves.toBeUndefined();
+
         const caller = await createCallerForUser(ownerUser.id);
         await expect(
           caller.organizations.autoTopUp.getConfig({ organizationId: testOrg.id })
@@ -599,9 +600,7 @@ describe('organization auto-top-up router', () => {
       await caller.organizations.autoTopUp.getConfig({ organizationId: testOrg.id });
       expect(retrieveMock).not.toHaveBeenCalled();
 
-      await caller.organizations.autoTopUp.removePaymentMethod({
-        organizationId: testOrg.id,
-      });
+      await caller.organizations.autoTopUp.removePaymentMethod({ organizationId: testOrg.id });
 
       await db.insert(auto_top_up_configs).values({
         owned_by_organization_id: testOrg.id,

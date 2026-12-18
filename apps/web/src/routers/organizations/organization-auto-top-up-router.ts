@@ -71,38 +71,44 @@ function assertValidSettings(amountCents: number, thresholdCents: number): void 
   }
 }
 
+export async function getOrganizationAutoTopUpConfigRow(organizationId: string) {
+  // Middleware already rejects soft-deleted organizations; keep the predicate so a direct
+  // read of the query cannot return one either.
+  const [row] = await db
+    .select({
+      autoTopUpEnabled: organizations.auto_top_up_enabled,
+      stripePaymentMethodId: auto_top_up_configs.stripe_payment_method_id,
+      amountCents: auto_top_up_configs.amount_cents,
+      thresholdCents: auto_top_up_configs.threshold_cents,
+    })
+    .from(organizations)
+    .leftJoin(
+      auto_top_up_configs,
+      and(
+        eq(auto_top_up_configs.owned_by_organization_id, organizations.id),
+        isNotNull(auto_top_up_configs.owned_by_organization_id)
+      )
+    )
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
+
+  return row;
+}
+
 export const organizationAutoTopUpRouter = createTRPCRouter({
   getConfig: organizationBillingProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
     .query(async ({ input }) => {
       const { organizationId } = input;
 
-      const [row] = await db
-        .select({
-          autoTopUpEnabled: organizations.auto_top_up_enabled,
-          stripePaymentMethodId: auto_top_up_configs.stripe_payment_method_id,
-          amountCents: auto_top_up_configs.amount_cents,
-          thresholdCents: auto_top_up_configs.threshold_cents,
-        })
-        .from(organizations)
-        .leftJoin(
-          auto_top_up_configs,
-          and(
-            eq(auto_top_up_configs.owned_by_organization_id, organizations.id),
-            isNotNull(auto_top_up_configs.owned_by_organization_id)
-          )
-        )
-        .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
-        .limit(1);
-
+      const row = await getOrganizationAutoTopUpConfigRow(organizationId);
       if (!row) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
       }
 
       const paymentMethod = await retrievePaymentMethodInfo(row.stripePaymentMethodId);
       const amountCents =
-        (row.amountCents as OrgAutoTopUpAmountCents | null) ??
-        DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS;
+        (row.amountCents as OrgAutoTopUpAmountCents | null) ?? DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS;
       const thresholdCents = parseOrgAutoTopUpThresholdCents(row.thresholdCents ?? undefined);
       return { enabled: row.autoTopUpEnabled, amountCents, thresholdCents, paymentMethod };
     }),

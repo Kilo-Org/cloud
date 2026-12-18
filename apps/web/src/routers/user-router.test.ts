@@ -12,6 +12,7 @@ import {
   admin_action_audit_logs,
   agent_configs,
   app_shell_handoff_tokens,
+  auto_top_up_configs,
   cli_sessions_v2,
   credit_transactions,
   device_refresh_tokens,
@@ -42,6 +43,9 @@ import {
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import type { User } from '@kilocode/db/schema';
+import type Stripe from 'stripe';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { invalidatePaymentMethodInfoCache } from '@/lib/stripePaymentMethodInfo';
 import {
   sendAccountDeletionConfirmationEmail,
   sendAccountDeletionSupportNotification,
@@ -4207,6 +4211,49 @@ describe('user router - self-cleanup procedures', () => {
     }
 
     expect(problems).toEqual([]);
+  });
+});
+
+describe('user router - auto-top-up payment method cache', () => {
+  it('invalidates cached payment method info when removing the payment method', async () => {
+    const user = await insertTestUser();
+    const caller = await createCallerForUser(user.id);
+    const paymentMethodId = `pm_user_remove_${Math.random()}`;
+    const client = await getStripeClient();
+    const retrieveSpy = jest.spyOn(client.paymentMethods, 'retrieve').mockResolvedValue({
+      id: paymentMethodId,
+      type: 'card',
+      card: { last4: '4242', brand: 'visa' },
+      link: null,
+    } as unknown as Stripe.Response<Stripe.PaymentMethod>);
+
+    try {
+      await db.insert(auto_top_up_configs).values({
+        owned_by_user_id: user.id,
+        stripe_payment_method_id: paymentMethodId,
+        amount_cents: 5000,
+      });
+
+      await caller.user.getAutoTopUpPaymentMethod();
+      retrieveSpy.mockClear();
+      await caller.user.getAutoTopUpPaymentMethod();
+      expect(retrieveSpy).not.toHaveBeenCalled();
+
+      await caller.user.removeAutoTopUpPaymentMethod();
+
+      await db.insert(auto_top_up_configs).values({
+        owned_by_user_id: user.id,
+        stripe_payment_method_id: paymentMethodId,
+        amount_cents: 5000,
+      });
+      await caller.user.getAutoTopUpPaymentMethod();
+
+      expect(retrieveSpy).toHaveBeenCalledTimes(1);
+      expect(retrieveSpy).toHaveBeenCalledWith(paymentMethodId);
+    } finally {
+      retrieveSpy.mockRestore();
+      invalidatePaymentMethodInfoCache(paymentMethodId);
+    }
   });
 });
 

@@ -62,7 +62,7 @@ import {
   usage_hourly_late_arrivals,
 } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
-import { eq, getTableColumns, inArray, sql } from 'drizzle-orm';
+import { eq, getTableColumns, inArray, sql, type SQL } from 'drizzle-orm';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { Readable } from 'node:stream';
 import { getFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
@@ -357,6 +357,30 @@ describe('authoritative usage transaction configuration', () => {
     expect(compiled.sql).toContain("'idle_in_transaction_session_timeout'");
     expect(compiled.sql).toContain('true');
     expect(compiled.params).toEqual(['60000ms']);
+  });
+
+  test('personal usage writes run without an explicit transaction or standalone timeout query', async () => {
+    const user = await insertTestUser({
+      id: 'test-personal-single-statement-user',
+      google_user_email: 'personal-single-statement@example.com',
+    });
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: user.id, cost: 100 };
+    const transaction = jest.spyOn(db, 'transaction');
+    const execute = jest.spyOn(db, 'execute');
+    try {
+      expect(await insertUsageRecord(usage, metadata)).toMatchObject({
+        usageId: usage.id,
+        wasRedelivery: false,
+      });
+      expect(transaction).not.toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledTimes(1);
+      const compiled = new PgDialect().sqlToQuery(execute.mock.calls[0][0] as SQL);
+      expect(compiled.sql).not.toContain('idle_in_transaction_session_timeout');
+    } finally {
+      transaction.mockRestore();
+      execute.mockRestore();
+    }
   });
 });
 
@@ -2772,8 +2796,16 @@ describe('logMicrodollarUsage', () => {
         });
       }, config)
     );
+    const bouncerEvent = {
+      request_id: 'retry-routing-request',
+      payload: {
+        requestId: 'retry-routing-request',
+        accountId: `user:${user.id}`,
+        costMicrodollars: 50,
+      },
+    };
     try {
-      expect(await insertUsageRecord(core, metadata)).not.toBeNull();
+      expect(await insertUsageRecord(core, metadata, bouncerEvent)).not.toBeNull();
       expect(transaction).toHaveBeenCalledTimes(2);
       expect(
         await db.query.usage_hourly_late_arrivals.findMany({

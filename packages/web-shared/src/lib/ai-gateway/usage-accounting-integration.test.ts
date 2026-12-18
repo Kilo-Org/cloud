@@ -33,6 +33,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   isUSRegion: () => process.env.VERCEL_REGION === 'sfo1',
   db: {
     transaction: jest.fn(),
+    execute: jest.fn(),
     select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
     query: { microdollar_usage: { findFirst: jest.fn() } },
   },
@@ -114,7 +115,11 @@ const config = jest.requireMock<typeof ServerConfig>('@kilocode/web-shared/lib/c
   USAGE_INGEST_URL: string;
 };
 const { db } = jest.requireMock<{
-  db: { transaction: jest.Mock; query: { microdollar_usage: { findFirst: jest.Mock } } };
+  db: {
+    transaction: jest.Mock;
+    execute: jest.Mock;
+    query: { microdollar_usage: { findFirst: jest.Mock } };
+  };
 }>('@kilocode/web-shared/lib/drizzle');
 const writer = jest.requireMock<{ recordUsageInPrimaryRegion: jest.Mock }>(
   './usage-record-client'
@@ -195,6 +200,7 @@ let attemptLogs: string[];
 let warn: jest.MockedFunction<typeof console.warn>;
 let error: jest.MockedFunction<typeof console.error>;
 let autoTopUpUser: UserForBalance | null;
+let transactionExecute = jest.fn();
 const enabledAutoTopUpUser: UserForBalance = {
   id: 'oauth/synthetic',
   total_microdollars_acquired: 5_000_000,
@@ -282,24 +288,25 @@ beforeEach(() => {
     sent.push(JSON.parse(init?.body as string) as UsageRecordRequest);
     return new Response(null, { status: 202 });
   });
+  const executeUsageStatement = async (query: SQL) => {
+    const compiled = new PgDialect().sqlToQuery(query);
+    return {
+      rows: [
+        {
+          usage_id: compiled.params[0],
+          usage_created_at: '2026-04-29 01:16:12.945+00',
+          new_microdollars_used: 1334,
+          kilo_pass_threshold: null,
+          auto_top_up_user: autoTopUpUser,
+        },
+      ],
+    };
+  };
+  transactionExecute = jest.fn(executeUsageStatement);
+  db.execute.mockImplementation(executeUsageStatement);
   db.transaction.mockImplementation(
     async (work: (tx: { execute: (query: SQL) => Promise<unknown> }) => Promise<unknown>) =>
-      work({
-        execute: async query => {
-          const compiled = new PgDialect().sqlToQuery(query);
-          return {
-            rows: [
-              {
-                usage_id: compiled.params[0],
-                usage_created_at: '2026-04-29 01:16:12.945+00',
-                new_microdollars_used: 1334,
-                kilo_pass_threshold: null,
-                auto_top_up_user: autoTopUpUser,
-              },
-            ],
-          };
-        },
-      })
+      work({ execute: transactionExecute })
   );
   writer.mockImplementation(async (payload: UsageRecordRequest) => ({
     kind: 'ok',
@@ -410,7 +417,8 @@ describe('production queued accounting eligibility', () => {
       expect(sent[0].core.id).toBe(record?.usageId);
     }
     expect(writer).toHaveBeenCalledTimes(!queued && process.env.VERCEL_REGION === 'sfo1' ? 1 : 0);
-    expect(db.transaction).toHaveBeenCalledTimes(
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.execute).toHaveBeenCalledTimes(
       !queued && process.env.VERCEL_REGION !== 'sfo1' ? 1 : 0
     );
     expect(lifecycle.errors).toEqual([]);
@@ -516,7 +524,8 @@ describe('production queued accounting eligibility', () => {
       await lifecycle.drain();
       expect(result?.status).toBe('recorded');
       expect(fetch).not.toHaveBeenCalled();
-      expect(db.transaction).toHaveBeenCalledTimes(1);
+      expect(db.transaction).not.toHaveBeenCalled();
+      expect(db.execute).toHaveBeenCalledTimes(1);
       expect(writer).not.toHaveBeenCalled();
     }
   );
@@ -538,7 +547,8 @@ describe('production queued accounting eligibility', () => {
       expect(result?.status).toBe('recorded');
       expect(fetch).not.toHaveBeenCalled();
       expect(writer).toHaveBeenCalledTimes(region === 'sfo1' ? 1 : 0);
-      expect(db.transaction).toHaveBeenCalledTimes(region === 'sfo1' ? 0 : 1);
+      expect(db.transaction).not.toHaveBeenCalled();
+      expect(db.execute).toHaveBeenCalledTimes(region === 'sfo1' ? 0 : 1);
       expect(lifecycle.errors).toEqual([]);
     }
   );
@@ -587,7 +597,8 @@ describe('production queued accounting eligibility', () => {
     await endpoint.drain();
     expect(publisher.enqueueUsage).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
-    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.execute).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -991,7 +1002,8 @@ describe('gateway accounting integration', () => {
     lifecycle.close();
     await lifecycle.drain();
     expect(sent).toHaveLength(0);
-    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.execute).toHaveBeenCalledTimes(1);
     const payload: UsageRecordRequest = writer.mock.calls[0][0];
     expect(payload.core.id).toBe(record?.usageId);
     const endpoint = requestLifetime();
@@ -1032,7 +1044,8 @@ describe('gateway accounting integration', () => {
     expect(record).not.toBeNull();
     expect(writer).not.toHaveBeenCalled();
     expect(publisher.enqueueUsage).not.toHaveBeenCalled();
-    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.execute).toHaveBeenCalledTimes(1);
     expect(completionLogs).toHaveLength(1);
     expect(JSON.parse(completionLogs[0])).toEqual({
       level: 'info',
@@ -1046,6 +1059,32 @@ describe('gateway accounting integration', () => {
       entrypoint: 'gateway',
       writer_caller: 'unknown',
     });
+  });
+
+  test('personal usage writes execute a single direct statement without a transaction', async () => {
+    const record = await logMicrodollarUsage({ ...stats }, { ...personalContext });
+
+    expect(record?.status).toBe('recorded');
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.execute).toHaveBeenCalledTimes(1);
+    const compiled = new PgDialect().sqlToQuery(db.execute.mock.calls[0][0] as SQL);
+    expect(compiled.sql).not.toContain('idle_in_transaction_session_timeout');
+  });
+
+  test('transactional usage writes fold the idle timeout into the CTE without another round trip', async () => {
+    const record = await logMicrodollarUsage(
+      { ...stats },
+      { ...personalContext },
+      { request_id: 'synthetic-transaction', payload: { cost: 1234 } }
+    );
+
+    expect(record?.status).toBe('recorded');
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(transactionExecute).toHaveBeenCalledTimes(1);
+    expect(db.execute).not.toHaveBeenCalled();
+    const compiled = new PgDialect().sqlToQuery(transactionExecute.mock.calls[0][0] as SQL);
+    expect(compiled.sql).toContain("'idle_in_transaction_session_timeout'");
+    expect(compiled.params).toContain('60000ms');
   });
 
   test.each([false, true])(
@@ -1492,7 +1531,13 @@ describe('queued usage accounting', () => {
             expect(db.transaction).not.toHaveBeenCalled();
           } else {
             expect(writer).not.toHaveBeenCalled();
-            expect(db.transaction).toHaveBeenCalledTimes(1);
+            if (reportsUsage) {
+              expect(db.transaction).toHaveBeenCalledTimes(1);
+              expect(db.execute).not.toHaveBeenCalled();
+            } else {
+              expect(db.transaction).not.toHaveBeenCalled();
+              expect(db.execute).toHaveBeenCalledTimes(1);
+            }
           }
           expect(error).not.toHaveBeenCalled();
           expect(warn).toHaveBeenCalledWith('usage accounting queue publisher not configured', {
@@ -1590,7 +1635,13 @@ describe('queued usage accounting', () => {
           expect(bouncer.deliverBouncerUsageEventNow).not.toHaveBeenCalled();
         } else {
           expect(writer).not.toHaveBeenCalled();
-          expect(db.transaction).toHaveBeenCalledTimes(1);
+          if (reportsUsage) {
+            expect(db.transaction).toHaveBeenCalledTimes(1);
+            expect(db.execute).not.toHaveBeenCalled();
+          } else {
+            expect(db.transaction).not.toHaveBeenCalled();
+            expect(db.execute).toHaveBeenCalledTimes(1);
+          }
           expect(outbox.enqueueBouncerUsageEvent).toHaveBeenCalledTimes(reportsUsage ? 1 : 0);
           expect(bouncer.deliverBouncerUsageEventNow).toHaveBeenCalledTimes(reportsUsage ? 1 : 0);
         }
@@ -1687,7 +1738,8 @@ describe('queued usage accounting', () => {
     expect(record?.status).toBe('recorded');
     expect(publisher.enqueueUsage).not.toHaveBeenCalled();
     expect(writer).toHaveBeenCalledTimes(region === 'sfo1' ? 1 : 0);
-    expect(db.transaction).toHaveBeenCalledTimes(region === 'fra1' ? 1 : 0);
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.execute).toHaveBeenCalledTimes(region === 'fra1' ? 1 : 0);
     expect(error).not.toHaveBeenCalled();
   });
 
@@ -1923,6 +1975,7 @@ describe('prompt ordinary Bouncer reports for the selected queue transport', () 
     const committed = Promise.withResolvers<void>();
     const originalWriter = writer.getMockImplementation();
     const originalTransaction = db.transaction.getMockImplementation();
+    const originalExecute = db.execute.getMockImplementation();
     writer.mockImplementation(async (...args: unknown[]) => {
       started.resolve();
       await committed.promise;
@@ -1932,6 +1985,11 @@ describe('prompt ordinary Bouncer reports for the selected queue transport', () 
       started.resolve();
       await committed.promise;
       return originalTransaction?.(...args);
+    });
+    db.execute.mockImplementation(async (...args: unknown[]) => {
+      started.resolve();
+      await committed.promise;
+      return originalExecute?.(...args);
     });
     const lifecycle = requestLifetime();
     const work = lifecycle.run(() =>
@@ -1949,7 +2007,8 @@ describe('prompt ordinary Bouncer reports for the selected queue transport', () 
     await lifecycle.drain();
     expect(client.reportUsageEvent).toHaveBeenCalledTimes(1);
     expect(writer).toHaveBeenCalledTimes(process.env.VERCEL_REGION === 'sfo1' ? 1 : 0);
-    expect(db.transaction).toHaveBeenCalledTimes(process.env.VERCEL_REGION === 'sfo1' ? 0 : 1);
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.execute).toHaveBeenCalledTimes(process.env.VERCEL_REGION === 'sfo1' ? 0 : 1);
     expect(lifecycle.errors).toEqual([]);
   });
 
@@ -1987,7 +2046,8 @@ describe('prompt ordinary Bouncer reports for the selected queue transport', () 
       expect(writer).toHaveBeenCalledTimes(
         failuresThatFallBack && process.env.VERCEL_REGION === 'sfo1' ? 1 : 0
       );
-      expect(db.transaction).toHaveBeenCalledTimes(
+      expect(db.transaction).not.toHaveBeenCalled();
+      expect(db.execute).toHaveBeenCalledTimes(
         failuresThatFallBack && process.env.VERCEL_REGION === 'fra1' ? 1 : 0
       );
       // An ordinary event carries no durable Bouncer payload, so the direct write enqueues none.

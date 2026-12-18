@@ -494,6 +494,12 @@ describe('organizations usage details trpc router', () => {
       endDate: '2026-11-20T10:05:03.123Z',
     });
 
+    beforeEach(() => {
+      jest
+        .mocked(getAgentInteractionsPerDay)
+        .mockResolvedValue([{ userId: memberUser.id, date: '2026-10-21', requestCount: 10 }]);
+    });
+
     afterEach(() => {
       jest.restoreAllMocks();
       jest.mocked(readCachedAIAdoption).mockResolvedValue(null);
@@ -506,13 +512,17 @@ describe('organizations usage details trpc router', () => {
       const result = await caller.organizations.usageDetails.getAIAdoptionTimeseries(input());
 
       expect(result.unavailable).toBe(false);
-      // Members plus the three per-day reads each run in their own bounded transaction.
+      // Only the three independent analytics reads run, without a serial member lookup.
       expect(transaction.mock.calls.map(([, config]) => config)).toEqual([
-        undefined,
         { isolationLevel: 'repeatable read', accessMode: 'read only' },
         undefined,
         undefined,
       ]);
+      const activePoint = result.timeseries.find(point => point.datetime.startsWith('2026-10-21'));
+      expect(activePoint?.frequency).toBeGreaterThan(0);
+      expect(result.userScores).toHaveLength(1);
+      expect(result.userScores[0].total).toBeGreaterThan(0);
+      expect(result.isNewOrganization).toBe(false);
       for (const read of [
         getAgentInteractionsPerDay,
         getCloudAgentSessionsPerDay,
@@ -619,6 +629,31 @@ describe('organizations usage details trpc router', () => {
         'AI adoption reads exceeded the replica bounds',
         expect.objectContaining({ organizationId: testOrganization.id })
       );
+    });
+
+    it('emits null-scored days when an organization has no AI usage in the range', async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-20T12:00:00.000Z'));
+      jest.mocked(getAgentInteractionsPerDay).mockResolvedValueOnce([]);
+      jest.mocked(getCloudAgentSessionsPerDay).mockResolvedValueOnce([]);
+      jest.mocked(getCodeReviewsPerDay).mockResolvedValueOnce([]);
+      jest.mocked(writeCachedAIAdoption).mockClear();
+      const caller = await createCallerForUser(memberUser.id);
+
+      const result = await caller.organizations.usageDetails.getAIAdoptionTimeseries({
+        organizationId: testOrganization.id,
+        startDate: '2026-11-18T00:00:00.000Z',
+        endDate: '2026-11-20T00:00:00.000Z',
+      });
+
+      expect(result.timeseries).toEqual([
+        { datetime: '2026-11-18T00:00:00.000Z', frequency: null, depth: null, coverage: null },
+        { datetime: '2026-11-19T00:00:00.000Z', frequency: null, depth: null, coverage: null },
+      ]);
+      expect(result.weeklyTrends).toBeNull();
+      expect(result.userScores).toEqual([]);
+      expect(result.isNewOrganization).toBe(true);
+      expect(result.unavailable).toBe(false);
+      expect(writeCachedAIAdoption).toHaveBeenCalledWith(expect.anything(), result);
     });
 
     it('does not add a day that has not started when the end rounds up to midnight', async () => {

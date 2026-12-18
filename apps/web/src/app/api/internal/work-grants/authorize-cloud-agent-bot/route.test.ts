@@ -15,6 +15,11 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type * as BotGrants from '@/lib/bot-grants';
+import type * as BalanceCheckEligibility from '@/lib/cloud-agent-next/balance-check-eligibility';
+import type * as ModelValidation from '@kilocode/web-shared/lib/ai-gateway/handlers/model-validation';
+import type * as CloudAgentSessionAccess from '@kilocode/worker-utils/cloud-agent-session-access';
+import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { validateBotGrantPayer } from '@/lib/bot-grants';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { eq } from 'drizzle-orm';
@@ -43,13 +48,13 @@ jest.mock(
   })
 );
 jest.mock('@/lib/bot-grants', () => {
-  const actual = jest.requireActual<typeof import('@/lib/bot-grants')>('@/lib/bot-grants');
+  const actual = jest.requireActual<typeof BotGrants>('@/lib/bot-grants');
   return { ...actual, validateBotGrantPayer: jest.fn(actual.validateBotGrantPayer) };
 });
 jest.mock('@/lib/cloud-agent-next/balance-check-eligibility', () => {
-  const actual = jest.requireActual<
-    typeof import('@/lib/cloud-agent-next/balance-check-eligibility')
-  >('@/lib/cloud-agent-next/balance-check-eligibility');
+  const actual = jest.requireActual<typeof BalanceCheckEligibility>(
+    '@/lib/cloud-agent-next/balance-check-eligibility'
+  );
   return {
     ...actual,
     computeCloudAgentNextBalanceCheckEligibility: jest.fn(
@@ -58,22 +63,22 @@ jest.mock('@/lib/cloud-agent-next/balance-check-eligibility', () => {
   };
 });
 jest.mock('@kilocode/web-shared/lib/ai-gateway/handlers/model-validation', () => {
-  const actual = jest.requireActual<
-    typeof import('@kilocode/web-shared/lib/ai-gateway/handlers/model-validation')
-  >('@kilocode/web-shared/lib/ai-gateway/handlers/model-validation');
+  const actual = jest.requireActual<typeof ModelValidation>(
+    '@kilocode/web-shared/lib/ai-gateway/handlers/model-validation'
+  );
   return { ...actual, isGatewayModelAvailable: jest.fn(actual.isGatewayModelAvailable) };
 });
 jest.mock('@kilocode/worker-utils/cloud-agent-session-access', () => {
-  const actual = jest.requireActual<
-    typeof import('@kilocode/worker-utils/cloud-agent-session-access')
-  >('@kilocode/worker-utils/cloud-agent-session-access');
+  const actual = jest.requireActual<typeof CloudAgentSessionAccess>(
+    '@kilocode/worker-utils/cloud-agent-session-access'
+  );
   return {
     ...actual,
     queryAccessibleCloudAgentSession: jest.fn(actual.queryAccessibleCloudAgentSession),
   };
 });
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
-  const actual = jest.requireActual<typeof import('@kilocode/web-shared/lib/user/find-user-by-id')>(
+  const actual = jest.requireActual<typeof FindUserById>(
     '@kilocode/web-shared/lib/user/find-user-by-id'
   );
   return { ...actual, findUserById: jest.fn(actual.findUserById) };
@@ -228,7 +233,9 @@ it('runs the independent read-only admission checks concurrently', async () => {
       .mockImplementationOnce(() =>
         arrive({ id: subject } as NonNullable<Awaited<ReturnType<typeof validateBotGrantPayer>>>)
       );
-    jest.mocked(queryAccessibleCloudAgentSession).mockImplementationOnce(() => arrive(true));
+    jest
+      .mocked(queryAccessibleCloudAgentSession)
+      .mockImplementationOnce(() => arrive({ kiloSessionId: sessionId, organizationId: null }));
     jest.mocked(isGatewayModelAvailable).mockImplementationOnce(() => arrive(true));
     jest
       .mocked(computeCloudAgentNextBalanceCheckEligibility)
@@ -255,10 +262,10 @@ it('keeps earlier authorization refusals ahead of later dependency failures', as
 
   jest
     .mocked(validateBotGrantPayer)
-    .mockResolvedValueOnce(
-      { id: subject } as NonNullable<Awaited<ReturnType<typeof validateBotGrantPayer>>>
-    );
-  jest.mocked(queryAccessibleCloudAgentSession).mockResolvedValueOnce(false);
+    .mockResolvedValueOnce({ id: subject } as NonNullable<
+      Awaited<ReturnType<typeof validateBotGrantPayer>>
+    >);
+  jest.mocked(queryAccessibleCloudAgentSession).mockResolvedValueOnce(null);
   jest
     .mocked(isGatewayModelAvailable)
     .mockRejectedValueOnce(new Error('model catalog unavailable'));

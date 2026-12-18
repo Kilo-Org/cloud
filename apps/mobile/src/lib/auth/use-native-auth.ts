@@ -14,7 +14,11 @@ import {
   signupStepUpMessage,
 } from '@/lib/auth/auth-error-messages';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
-import { authenticateWithPasskey } from '@/lib/auth/passkey-client';
+import {
+  authenticateWithPasskey,
+  classifyPasskeyError,
+  passkeyFailureKey,
+} from '@/lib/auth/passkey-client';
 import { type SsoRecovery, useSsoRecovery } from '@/lib/auth/use-sso-recovery';
 import {
   completeNativeSignIn,
@@ -271,7 +275,21 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
       if (challenge.method !== 'passkey') {
         throw new MobileUtsError('invalid_response');
       }
-      const response = await authenticateWithPasskey(challenge.options);
+      const response = await authenticateWithPasskey(challenge.options).catch(
+        (passkeyError: unknown) => {
+          // Classify only platform passkey-ceremony errors so unrelated downstream errors
+          // (e.g. token exchange or session setup) are never silenced as a dismissed prompt.
+          const failure = classifyPasskeyError(passkeyError);
+          if (failure === 'cancelled') {
+            return null;
+          }
+          if (failure !== 'failed') {
+            reportFailure(i18n.t(passkeyFailureKey(failure)));
+            return null;
+          }
+          throw passkeyError;
+        }
+      );
       if (!response) {
         return;
       }

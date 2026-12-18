@@ -29,11 +29,41 @@ export type NativeSignInProof =
   | { method: 'email_otp'; email: string; code: string }
   | { method: 'passkey'; response: Record<string, unknown> };
 
+const nullableString = z.string().nullish();
+
 /**
- * The platform's `AuthenticationResponseJSON`. The issuer requires the credential id, so the
- * boundary parses it from the ceremony result instead of trusting the untyped platform shape.
+ * The platform's `AuthenticationResponseJSON`, normalized to the WebAuthn shape the issuer
+ * verifies. iOS `react-native-passkeys` reports absent fields as `null` (`rawId`,
+ * `authenticatorAttachment`, `clientExtensionResults`, `attestationObject`, `userHandle`), so the
+ * boundary fills or drops them instead of forwarding the untyped platform shape.
  */
-const passkeyResponseSchema = z.looseObject({ id: z.string().min(1) });
+export const passkeyResponseSchema = z
+  .object({
+    id: z.string().min(1),
+    rawId: nullableString,
+    type: z.string(),
+    authenticatorAttachment: nullableString,
+    clientExtensionResults: z.record(z.string(), z.unknown()).nullish(),
+    response: z.object({
+      clientDataJSON: z.string(),
+      authenticatorData: z.string(),
+      signature: z.string(),
+      userHandle: nullableString,
+    }),
+  })
+  .transform(({ id, rawId, type, authenticatorAttachment, clientExtensionResults, response }) => ({
+    id,
+    rawId: rawId ?? id,
+    type,
+    ...(authenticatorAttachment ? { authenticatorAttachment } : {}),
+    clientExtensionResults: clientExtensionResults ?? {},
+    response: {
+      clientDataJSON: response.clientDataJSON,
+      authenticatorData: response.authenticatorData,
+      signature: response.signature,
+      ...(response.userHandle ? { userHandle: response.userHandle } : {}),
+    },
+  }));
 
 const endpointDeadlineMs = 15_000;
 

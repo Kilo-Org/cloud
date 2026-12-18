@@ -460,6 +460,26 @@ describe('IdleAuth text action affordance', () => {
       renderer.unmount();
     });
   });
+
+  it('carries the typed address into the browser sign-in from More sign-in options', async () => {
+    const start = vi.fn<StartFn>().mockResolvedValue(undefined);
+    const renderer = await mountIdleAuth(start);
+
+    act(() => {
+      (renderer.root.findByType('FormField').props.onChangeText as (value: string) => void)(
+        'typed@example.com'
+      );
+    });
+    await act(async () => {
+      (findButton(renderer.root, 'More sign-in options').props.onPress as () => void)();
+      await Promise.resolve();
+    });
+
+    expect(start).toHaveBeenCalledExactlyOnceWith('signin', 'typed@example.com', undefined);
+    act(() => {
+      renderer.unmount();
+    });
+  });
 });
 
 describe('IdleAuth SSO recovery', () => {

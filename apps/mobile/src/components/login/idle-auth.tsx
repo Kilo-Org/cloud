@@ -49,7 +49,7 @@ export function IdleAuth({
   onClearPendingLink,
   onBelowFieldHeightChange,
 }: Readonly<{
-  start: (mode: 'signin' | 'sso', ssoEmail?: string, pendingLinkToken?: string) => Promise<void>;
+  start: (mode: 'signin' | 'sso', email?: string, pendingLinkToken?: string) => Promise<void>;
   initialEmail?: string;
   initialSsoRecovery?: SsoRecoveryDraft | null;
   onBusyChange?: (busy: boolean) => void;
@@ -270,7 +270,9 @@ export function IdleAuth({
     setBrowserAuthStarting(true);
     onSignInStart?.();
     try {
-      await start('signin', undefined, pendingLink?.token);
+      // Read the live ref at press time: typing updates emailRef without re-rendering IdleAuth.
+      const currentEmail = pendingLink ? pendingLink.email : emailRef.current;
+      await start('signin', currentEmail, pendingLink?.token);
     } finally {
       browserAuthStartingRef.current = false;
       setBrowserAuthStarting(false);

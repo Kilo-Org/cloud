@@ -1,7 +1,7 @@
 import { KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { startNativeEmailSignIn } from './uts-native-signin';
+import { passkeyResponseSchema, startNativeEmailSignIn } from './uts-native-signin';
 
 const native = vi.hoisted(() => ({
   attestation: vi.fn(),
@@ -40,6 +40,62 @@ vi.mock('./uts-dpop', () => ({
 }));
 
 const EMAIL = 'user@example.com';
+
+describe('native passkey assertion', () => {
+  const assertion = {
+    clientDataJSON: 'client-data',
+    authenticatorData: 'authenticator-data',
+    signature: 'signature',
+  };
+
+  it('fills and drops the null fields iOS react-native-passkeys reports', () => {
+    expect(
+      passkeyResponseSchema.parse({
+        id: 'credential-1',
+        rawId: null,
+        type: 'public-key',
+        authenticatorAttachment: null,
+        clientExtensionResults: null,
+        response: { ...assertion, attestationObject: null, userHandle: null },
+      })
+    ).toStrictEqual({
+      id: 'credential-1',
+      rawId: 'credential-1',
+      type: 'public-key',
+      clientExtensionResults: {},
+      response: assertion,
+    });
+  });
+
+  it('keeps the fields a complete assertion carries', () => {
+    expect(
+      passkeyResponseSchema.parse({
+        id: 'credential-1',
+        rawId: 'raw-1',
+        type: 'public-key',
+        authenticatorAttachment: 'platform',
+        clientExtensionResults: { credProps: { rk: true } },
+        response: { ...assertion, userHandle: 'user-handle' },
+      })
+    ).toStrictEqual({
+      id: 'credential-1',
+      rawId: 'raw-1',
+      type: 'public-key',
+      authenticatorAttachment: 'platform',
+      clientExtensionResults: { credProps: { rk: true } },
+      response: { ...assertion, userHandle: 'user-handle' },
+    });
+  });
+
+  it('drops an empty userHandle', () => {
+    const parsed = passkeyResponseSchema.parse({
+      id: 'credential-1',
+      type: 'public-key',
+      response: { ...assertion, userHandle: '' },
+    });
+    expect(parsed.response).toStrictEqual(assertion);
+  });
+});
 
 function jsonResponse(body: unknown, status = 200): Response {
   return Response.json(body, { status });

@@ -187,7 +187,7 @@ describe('IdleAuth pending account link', () => {
       press(renderer.root, 'Continue in browser');
       await Promise.resolve();
     });
-    expect(start).toHaveBeenCalledWith('signin', undefined, 'link-token');
+    expect(start).toHaveBeenCalledWith('signin', 'person@example.com', 'link-token');
 
     await act(async () => {
       press(renderer.root, 'Email me a sign-in code');

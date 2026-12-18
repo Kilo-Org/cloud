@@ -461,4 +461,215 @@ describe('scripting snapshot frame splice', () => {
       refs: [{ frameId: 6, ref: 'e3', selector: 'body > input' }],
     });
   });
+
+  it('renumbers only structural refs, leaving ref-like page text untouched', async () => {
+    const page: ScriptingSnapshotPart = {
+      frames: [],
+      lines: [
+        '- button "see [ref=e1] in label" [ref=e1]',
+        '- text: [ref=e1] literal',
+        '- link "[ref=e2]" [ref=e2]',
+        '- heading: [ref=e1] literal',
+        String.raw`- button "say \"hi\" [ref=e2]" [ref=e2]`,
+      ],
+      origin: 'https://pay.example.com',
+      refs: [
+        { ref: 'e1', selector: '#one' },
+        { ref: 'e2', selector: '#two' },
+      ],
+    };
+    let allocated = 100;
+
+    const spliced = await spliceScriptingFrames(
+      {
+        frames: [{ depth: 0, line: 0, owner: 0, ref: 'e1' }],
+        lines: ['- iframe [ref=e1]'],
+        refs: [{ ref: 'e1', selector: 'body > iframe' }],
+      },
+      undefined,
+      {
+        ...scopeOf(
+          PROBE,
+          vi.fn(async () => page),
+          ['https://pay.example.com']
+        ),
+        allocateRef: () => {
+          allocated += 1;
+
+          return `e${String(allocated)}`;
+        },
+      }
+    );
+
+    expect(spliced.lines).toStrictEqual([
+      '- iframe',
+      '  - button "see [ref=e1] in label" [ref=e101]',
+      '  - text: [ref=e1] literal',
+      '  - link "[ref=e2]" [ref=e102]',
+      '  - heading: [ref=e1] literal',
+      String.raw`  - button "say \"hi\" [ref=e2]" [ref=e102]`,
+    ]);
+    expect(spliced.refs).toStrictEqual([
+      { frameId: 4, ref: 'e101', selector: '#one' },
+      { frameId: 4, ref: 'e102', selector: '#two' },
+    ]);
+  });
+
+  it('reads an earlier frame’s descendants before later siblings at the frame cap', async () => {
+    const childIds = Array.from(
+      { length: MAX_SCRIPTING_FRAME_READS + 2 },
+      (_slot, index) => 100 + index
+    );
+    const root = {
+      frames: [4, 5, 6, 7].map((_id, index) => ({
+        depth: 0,
+        line: index,
+        owner: index,
+        ref: `e${String(index + 1)}`,
+      })),
+      lines: [4, 5, 6, 7].map((_id, index) => `- iframe [ref=e${String(index + 1)}]`),
+      refs: [],
+    };
+    const parentPart: ScriptingSnapshotPart = {
+      frames: childIds.map((_id, index) => ({
+        depth: 0,
+        line: index,
+        owner: index,
+        ref: `e${String(index + 1)}`,
+      })),
+      lines: childIds.map((_id, index) => `- iframe [ref=e${String(index + 1)}]`),
+      origin: 'https://pay.example.com',
+      refs: [],
+    };
+    const parts = new Map<number, ScriptingSnapshotPart>([
+      [4, parentPart],
+      ...childIds.map(
+        id =>
+          [
+            id,
+            {
+              frames: [],
+              lines: [`- button "Frame ${String(id)}"`],
+              origin: 'https://pay.example.com',
+              refs: [],
+            },
+          ] as const
+      ),
+    ]);
+    const readFrame = vi.fn(async (frameId: number) => parts.get(frameId));
+
+    await spliceScriptingFrames(
+      root,
+      undefined,
+      scopeOf(
+        probeOf({
+          0: { origin: 'https://shop.example.com', owners: [4, 5, 6, 7] },
+          4: { origin: 'https://pay.example.com', owners: childIds, parent: 0 },
+          5: { origin: 'https://pay.example.com', owners: [], parent: 0 },
+          6: { origin: 'https://pay.example.com', owners: [], parent: 0 },
+          7: { origin: 'https://pay.example.com', owners: [], parent: 0 },
+          ...Object.fromEntries(
+            childIds.map(id => [id, { origin: 'https://pay.example.com', owners: [], parent: 4 }])
+          ),
+        }),
+        readFrame,
+        ['https://pay.example.com']
+      )
+    );
+
+    expect(readFrame.mock.calls.map(([frameId]) => frameId)).toStrictEqual([
+      4,
+      ...childIds.slice(0, MAX_SCRIPTING_FRAME_READS - 1),
+    ]);
+  });
+
+  it('withholds a prefetched frame without awaiting it once the line budget is spent', async () => {
+    const huge: ScriptingSnapshotPart = {
+      frames: [],
+      lines: Array.from(
+        { length: MAX_BROWSER_TOOL_SNAPSHOT_LINES },
+        (_slot, index) => `- text: line ${String(index)}`
+      ),
+      origin: 'https://pay.example.com',
+      refs: [],
+    };
+    const releaseLate: ((part: ScriptingSnapshotPart) => void)[] = [];
+    const pendingReads: Promise<ScriptingSnapshotPart | undefined>[] = [
+      Promise.resolve(huge),
+      // eslint-disable-next-line promise/avoid-new -- the test holds the prefetched read open until the snapshot settles
+      new Promise<ScriptingSnapshotPart>(resolve => {
+        releaseLate.push(resolve);
+      }),
+    ];
+    const readFrame = vi.fn(async (_frameId: number) => pendingReads.shift());
+    const splicing = spliceScriptingFrames(
+      {
+        frames: [
+          { depth: 0, line: 0, owner: 0, ref: 'e1' },
+          { depth: 0, line: 1, owner: 1, ref: 'e2' },
+        ],
+        lines: ['- iframe [ref=e1]', '- iframe [ref=e2]'],
+        refs: [],
+      },
+      undefined,
+      scopeOf(
+        probeOf({
+          0: { origin: 'https://shop.example.com', owners: [4, 5] },
+          4: { origin: 'https://pay.example.com', owners: [], parent: 0 },
+          5: { origin: 'https://pay.example.com', owners: [], parent: 0 },
+        }),
+        readFrame,
+        ['https://pay.example.com']
+      )
+    );
+    // eslint-disable-next-line init-declarations -- the timer is cleared after the race settles
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // eslint-disable-next-line promise/avoid-new -- the test bounds a snapshot that may wrongly await a held read
+    const timeout = new Promise<'timeout'>(resolve => {
+      timer = setTimeout(() => {
+        resolve('timeout');
+      }, 1000);
+    });
+    const raced = await Promise.race([splicing.then(() => 'done' as const), timeout]);
+    clearTimeout(timer);
+    releaseLate.forEach(release => {
+      release(PAY_FRAME);
+    });
+
+    expect(raced).toBe('done');
+    expect(readFrame.mock.calls.map(([frameId]) => frameId)).toStrictEqual([4, 5]);
+  });
+
+  it('withholds a non-prefetched frame once the line budget is spent without reading it', async () => {
+    const readFrame = vi.fn(async () => PAY_FRAME);
+    const root = {
+      frames: [{ depth: 0, line: MAX_BROWSER_TOOL_SNAPSHOT_LINES - 1, owner: 0, ref: 'e1' }],
+      lines: [
+        ...Array.from(
+          { length: MAX_BROWSER_TOOL_SNAPSHOT_LINES - 1 },
+          (_slot, index) => `- text: line ${String(index)}`
+        ),
+        '- iframe [ref=e1]',
+      ],
+      refs: [{ ref: 'e1', selector: 'body > iframe' }],
+    };
+
+    const result = await spliceScriptingFrames(
+      root,
+      undefined,
+      scopeOf(
+        probeOf({
+          0: { origin: 'https://shop.example.com', owners: [4] },
+          4: { origin: 'https://pay.example.com', owners: [], parent: 0 },
+        }),
+        readFrame,
+        ['https://pay.example.com']
+      )
+    );
+
+    expect(readFrame).not.toHaveBeenCalled();
+    expect(result.lines.at(-1)).toBe(
+      '- iframe [ref=e1] [origin withheld: https://pay.example.com]'
+    );
+  });
 });

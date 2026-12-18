@@ -112,13 +112,26 @@ const renumberPart = (
   const frames = part.frames.map(frame =>
     frame.ref === undefined ? frame : { ...frame, ref: mapRef(frame.ref) }
   );
-  const lines = part.lines.map(line =>
-    line.replaceAll(/\[ref=([^\]]+)\]/gu, (match, ref: string) => {
-      const mapped = mapping.get(ref);
+  const structuralRef = /^( *-\s(?!text: )[^\s":]+)((?: "(?:[^"\\]|\\.)*")?) \[ref=([^\]]+)\]/u;
+  const lines = part.lines.map(line => {
+    const match = structuralRef.exec(line);
 
-      return mapped === undefined ? match : `[ref=${mapped}]`;
-    })
-  );
+    if (match === null) {
+      return line;
+    }
+
+    const [, head = '', name = '', ref] = match;
+
+    if (ref === undefined) {
+      return line;
+    }
+
+    const mapped = mapping.get(ref);
+
+    return mapped === undefined
+      ? line
+      : `${head}${name} [ref=${mapped}]${line.slice(match[0].length)}`;
+  });
 
   return { ...part, frames, lines, refs };
 };
@@ -143,6 +156,13 @@ export const spliceScriptingFrames = async (
   );
   const readable = (origin: string): boolean =>
     scope.readableOrigins.some(pattern => originPatternMatches(pattern, origin));
+  // Only a frame with a readable owned child can start another frame read while its document is rendered.
+  const hasReadableChild = (childFrameId: string): boolean =>
+    (tree?.owners.get(childFrameId) ?? []).some(owner => {
+      const child = owner === undefined ? undefined : frames.get(owner);
+
+      return child !== undefined && readable(child.origin);
+    });
   const { allocateRef } = scope;
   const deadline = Date.now() + SCRIPTING_FRAME_READS_DEADLINE_MS;
   const readableFrameRefs: string[] = [];
@@ -234,28 +254,47 @@ export const spliceScriptingFrames = async (
       return { bare, child, kind: 'read', remaining } as const;
     };
 
+    // Returns whether prefetching must stop before visiting later lines.
+    const launchAt = (index: number, start: number): boolean => {
+      if (launched.has(index)) {
+        return false;
+      }
+
+      if (produced + (index - start) >= MAX_BROWSER_TOOL_SNAPSHOT_LINES) {
+        return true;
+      }
+
+      const placeholder = placeholders.get(index);
+
+      if (placeholder === undefined) {
+        return false;
+      }
+
+      if (
+        activeReads >= MAX_SCRIPTING_FRAME_CONCURRENCY ||
+        reads >= MAX_SCRIPTING_FRAME_READS ||
+        deadline - Date.now() <= 0
+      ) {
+        return true;
+      }
+
+      const indented = `${INDENT.repeat(base)}${part.lines[index]}`;
+      const target = resolveTarget(indented, placeholder);
+
+      if (target.kind !== 'read') {
+        return false;
+      }
+
+      launched.set(index, startRead(Number(target.child.id), target.remaining));
+
+      // A non-leaf frame can start descendant reads that must precede its later siblings.
+      return hasReadableChild(String(target.child.id));
+    };
+
     const launchFrom = (start: number): void => {
       for (let index = start; index < part.lines.length; index += 1) {
-        if (!launched.has(index)) {
-          const placeholder = placeholders.get(index);
-
-          if (placeholder !== undefined) {
-            if (
-              produced + (index - start) >= MAX_BROWSER_TOOL_SNAPSHOT_LINES ||
-              activeReads >= MAX_SCRIPTING_FRAME_CONCURRENCY ||
-              reads >= MAX_SCRIPTING_FRAME_READS ||
-              deadline - Date.now() <= 0
-            ) {
-              return;
-            }
-
-            const indented = `${INDENT.repeat(base)}${part.lines[index]}`;
-            const target = resolveTarget(indented, placeholder);
-
-            if (target.kind === 'read') {
-              launched.set(index, startRead(Number(target.child.id), target.remaining));
-            }
-          }
+        if (launchAt(index, start)) {
+          return;
         }
       }
     };
@@ -290,16 +329,20 @@ export const spliceScriptingFrames = async (
         return;
       }
 
-      launchFrom(index);
+      // Do not start or await a read whose frame cannot fit in the remaining line budget.
+      if (produced >= MAX_BROWSER_TOOL_SNAPSHOT_LINES) {
+        out.push(withheldLine(indented, target.child.origin));
+        return;
+      }
+
+      if (!launched.has(index)) {
+        launchFrom(index);
+      }
 
       let pending = launched.get(index);
 
       if (pending === undefined) {
-        if (
-          reads >= MAX_SCRIPTING_FRAME_READS ||
-          produced >= MAX_BROWSER_TOOL_SNAPSHOT_LINES ||
-          deadline - Date.now() <= 0
-        ) {
+        if (reads >= MAX_SCRIPTING_FRAME_READS || deadline - Date.now() <= 0) {
           out.push(withheldLine(indented, target.child.origin));
           return;
         }

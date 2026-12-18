@@ -69,6 +69,9 @@ const IDENTITY_KEY = 'identity';
 // A workspace whose creating chat cannot launch children is asked again only after this.
 const UNADOPTABLE_RECHECK_MS = 10 * 60_000;
 const CHILD_PREFIX = 'child:';
+const CHILD_WORKTREE_PREFIX = 'child_worktree:';
+const CHILD_WORKTREE_INDEX_READY_KEY = 'child_worktree_index_ready';
+export const STACK_TARGET_PROBE_CONCURRENCY = 8;
 
 const childSessionIdSchema = workspaceSessionIdSchema;
 
@@ -159,6 +162,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   private readonly ownerId: string | null;
   private readonly workspaceSessionId: string | null;
   private adopting: Promise<WorkspaceAuthorityRecord | undefined> | null = null;
+  private backfillingChildWorktreeIndex: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -292,11 +296,14 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     stackOnWorktreeId?: string;
   }): Promise<DelegatedRuntimeTokens & { seal: string }> {
     const childSessionId = serverAllocatedSessionId(input.childSessionId);
-    const record = (await this.liveAuthority(input.authority, checkRuntimeAuthorization)).record;
+    const record = await this.record();
+    assertWorkspaceAuthority(record, input.authority);
+    const delegated = await this.delegate(record, childSessionId, input.authority);
     if (input.stackOnWorktreeId !== undefined) {
       await this.checkStackTarget(input.authority, input.stackOnWorktreeId, record);
+      assertWorkspaceAuthority(await this.requireUnchanged(record), input.authority);
     }
-    return this.delegate(record, childSessionId, input.authority);
+    return delegated;
   }
 
   async assertStackTarget(authority: CloudAgentAuthority, worktreeId: string): Promise<void> {
@@ -310,25 +317,104 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     record: WorkspaceAuthorityRecord
   ): Promise<void> {
     if (record.worktreeId === worktreeId) return;
-    const registry = await this.ctx.storage.list<WorkspaceChildEntry>({ prefix: CHILD_PREFIX });
     const anchorId = workspaceSessionIdForScope(worktreeId, '');
-    const childIds = new Set([
-      ...[...registry]
-        .filter(([, entry]) => entry.worktreeId === worktreeId)
-        .map(([key]) => key.slice(CHILD_PREFIX.length)),
-      ...(anchorId ? [anchorId] : []),
-    ]);
     let readFailure: { error: unknown } | undefined;
-    for (const childId of childIds) {
+    if (anchorId) {
       try {
-        const metadata = await this.readChildMetadata(authority, childId);
+        const metadata = await this.readChildMetadata(authority, anchorId);
         if (metadata?.workspace?.worktreeId === worktreeId) return;
       } catch (error) {
-        readFailure ??= { error };
+        readFailure = { error };
       }
+    }
+    await this.ensureChildWorktreeIndex();
+    const prefix = `${CHILD_WORKTREE_PREFIX}${worktreeId}:`;
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await this.ctx.storage.list<unknown>({
+        prefix,
+        ...(cursor === undefined ? {} : { startAfter: cursor }),
+        limit: 128,
+      });
+      if (page.size === 0) break;
+      const keys = [...page.keys()];
+      const childIds = keys
+        .map(key => key.slice(prefix.length))
+        .filter(childId => childId.length > 0 && childId !== anchorId);
+      for (let index = 0; index < childIds.length; index += STACK_TARGET_PROBE_CONCURRENCY) {
+        const batch = childIds.slice(index, index + STACK_TARGET_PROBE_CONCURRENCY);
+        const outcomes = await Promise.all(
+          batch.map(async (childId): Promise<{ matched: boolean; error?: unknown }> => {
+            try {
+              const metadata = await this.readChildMetadata(authority, childId);
+              return { matched: metadata?.workspace?.worktreeId === worktreeId };
+            } catch (error) {
+              return { matched: false, error };
+            }
+          })
+        );
+        let matched = false;
+        for (const outcome of outcomes) {
+          if (outcome.error !== undefined) readFailure ??= { error: outcome.error };
+          if (outcome.matched) matched = true;
+        }
+        if (matched) return;
+      }
+      if (page.size < 128) break;
+      const lastKey = keys.at(-1);
+      if (lastKey === undefined || lastKey === cursor) break;
+      cursor = lastKey;
     }
     if (readFailure) throw readFailure.error;
     throw new Error(CLOUD_AGENT_STACK_TARGET_DENIED);
+  }
+
+  /**
+   * Pre-existing workspaces registered children before the per-worktree index
+   * existed. Backfill it once, paginated and deletion-safe, then mark it ready.
+   */
+  private async ensureChildWorktreeIndex(): Promise<void> {
+    if ((await this.ctx.storage.get(CHILD_WORKTREE_INDEX_READY_KEY)) !== undefined) return;
+    this.backfillingChildWorktreeIndex ??= this.backfillChildWorktreeIndex().finally(() => {
+      this.backfillingChildWorktreeIndex = null;
+    });
+    await this.backfillingChildWorktreeIndex;
+  }
+
+  private async backfillChildWorktreeIndex(): Promise<void> {
+    let cursor: string | undefined;
+    for (;;) {
+      if (await this.isDeleted()) return;
+      const page = await this.ctx.storage.list<unknown>({
+        prefix: CHILD_PREFIX,
+        ...(cursor === undefined ? {} : { startAfter: cursor }),
+        limit: 128,
+      });
+      if (page.size === 0) break;
+      const entries: Record<string, unknown> = {};
+      for (const [key, value] of page) {
+        const entry = childEntrySchema.safeParse(value);
+        if (!entry.success || entry.data.worktreeId === undefined) continue;
+        const childId = key.slice(CHILD_PREFIX.length);
+        entries[`${CHILD_WORKTREE_PREFIX}${entry.data.worktreeId}:${childId}`] = entry.data;
+      }
+      const indexKeys = Object.keys(entries);
+      if (indexKeys.length > 0) {
+        if (await this.isDeleted()) return;
+        for (let index = 0; index < indexKeys.length; index += 127) {
+          const batch = Object.fromEntries(
+            indexKeys.slice(index, index + 127).map(indexKey => [indexKey, entries[indexKey]])
+          );
+          await this.ctx.storage.put(batch);
+        }
+      }
+      if (page.size < 128) break;
+      const lastKey = [...page.keys()].at(-1);
+      if (lastKey === undefined || lastKey === cursor) break;
+      cursor = lastKey;
+    }
+    if (await this.isDeleted()) return;
+    await this.ctx.storage.put(CHILD_WORKTREE_INDEX_READY_KEY, true);
   }
 
   private async readChildMetadata(authority: CloudAgentAuthority, childSessionId: string) {
@@ -349,12 +435,15 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     chatSessionId: string;
   }): Promise<DelegatedRuntimeTokens & { seal: string }> {
     const chatSessionId = serverAllocatedSessionId(input.chatSessionId);
-    const { record } = await this.liveAuthority(input.authority, checkRuntimeAuthorization);
+    const record = await this.record();
+    assertWorkspaceAuthority(record, input.authority);
+    const delegated = await this.delegate(record, chatSessionId, input.authority);
     if (
       !(await this.readChildMetadata(input.authority, input.childSessionId))?.workspace?.worktreeId
     )
       throw denied();
-    return this.delegate(record, chatSessionId, input.authority);
+    assertWorkspaceAuthority(await this.requireUnchanged(record), input.authority);
+    return delegated;
   }
 
   /** Delegates the workspace authority to a new chat in this workspace (a callback chat). */
@@ -531,23 +620,34 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     }
     const key = `${CHILD_PREFIX}${child.cloudAgentSessionId}`;
     if ((await this.ctx.storage.get(key)) === undefined) {
-      await this.ctx.storage.put(
-        key,
-        childEntrySchema.parse({
-          ...(child.initialMessageId === undefined
-            ? {}
-            : { initialMessageId: child.initialMessageId }),
-          ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
-          createdAt: Date.now(),
-        })
-      );
+      const entry = childEntrySchema.parse({
+        ...(child.initialMessageId === undefined
+          ? {}
+          : { initialMessageId: child.initialMessageId }),
+        ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
+        createdAt: Date.now(),
+      });
+      if (entry.worktreeId === undefined) {
+        await this.ctx.storage.put(key, entry);
+      } else {
+        await this.ctx.storage.put({
+          [key]: entry,
+          [`${CHILD_WORKTREE_PREFIX}${entry.worktreeId}:${child.cloudAgentSessionId}`]: entry,
+        });
+      }
     }
     return { success: true };
   }
 
   async forgetChild(input: unknown): Promise<{ success: true }> {
     const childSessionId = childSessionIdSchema.parse(input);
-    await this.ctx.storage.delete(`${CHILD_PREFIX}${childSessionId}`);
+    const key = `${CHILD_PREFIX}${childSessionId}`;
+    const keys = [key];
+    const entry = childEntrySchema.safeParse(await this.ctx.storage.get(key));
+    if (entry.success && entry.data.worktreeId !== undefined) {
+      keys.push(`${CHILD_WORKTREE_PREFIX}${entry.data.worktreeId}:${childSessionId}`);
+    }
+    await this.ctx.storage.delete(keys);
     return { success: true };
   }
 
@@ -595,11 +695,18 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     const hadIdentity = (await this.readIdentity()) !== undefined;
     const hadAuthority = (await this.readRecord()) !== undefined;
     if (!alreadyDeleted) await this.ctx.storage.put(DELETED_KEY, { deletedAt: Date.now() });
-    await this.ctx.storage.delete([RECORD_KEY, UNADOPTABLE_UNTIL_KEY, IDENTITY_KEY]);
-    for (;;) {
-      const batch = await this.ctx.storage.list({ prefix: CHILD_PREFIX, limit: 128 });
-      if (batch.size === 0) break;
-      await this.ctx.storage.delete([...batch.keys()]);
+    await this.ctx.storage.delete([
+      RECORD_KEY,
+      UNADOPTABLE_UNTIL_KEY,
+      IDENTITY_KEY,
+      CHILD_WORKTREE_INDEX_READY_KEY,
+    ]);
+    for (const prefix of [CHILD_PREFIX, CHILD_WORKTREE_PREFIX]) {
+      for (;;) {
+        const batch = await this.ctx.storage.list({ prefix, limit: 128 });
+        if (batch.size === 0) break;
+        await this.ctx.storage.delete([...batch.keys()]);
+      }
     }
     if (!alreadyDeleted) {
       this.lifecycleDiagnostic(
@@ -765,16 +872,23 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       return undefined;
     }
     const entries: Record<string, unknown> = {};
+    let childCount = 0;
     for (const child of seed.children) {
       const parsed = childRegistrationSchema.safeParse(child);
       if (!parsed.success || parsed.data.cloudAgentSessionId === workspaceSessionId) continue;
-      entries[`${CHILD_PREFIX}${parsed.data.cloudAgentSessionId}`] = childEntrySchema.parse({
+      childCount += 1;
+      const entry = childEntrySchema.parse({
         ...(parsed.data.initialMessageId === undefined
           ? {}
           : { initialMessageId: parsed.data.initialMessageId }),
         ...(parsed.data.worktreeId === undefined ? {} : { worktreeId: parsed.data.worktreeId }),
         createdAt: record.establishedAt,
       });
+      entries[`${CHILD_PREFIX}${parsed.data.cloudAgentSessionId}`] = entry;
+      if (entry.worktreeId !== undefined) {
+        entries[`${CHILD_WORKTREE_PREFIX}${entry.worktreeId}:${parsed.data.cloudAgentSessionId}`] =
+          entry;
+      }
     }
     const keys = Object.keys(entries);
     for (let index = 0; index < keys.length; index += 127) {
@@ -784,9 +898,10 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       await this.ctx.storage.put(batch);
     }
     await this.ctx.storage.put(RECORD_KEY, record);
+    await this.ctx.storage.put(CHILD_WORKTREE_INDEX_READY_KEY, true);
     await this.ctx.storage.delete(UNADOPTABLE_UNTIL_KEY);
     logger
-      .withFields({ workspaceSessionId, children: keys.length })
+      .withFields({ workspaceSessionId, children: childCount })
       .info('Workspace Cloud Agent authority adopted from its creating chat');
     return record;
   }

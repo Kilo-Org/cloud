@@ -1,4 +1,4 @@
-/* eslint-disable max-classes-per-file, vitest/no-hooks -- fake IndexedDB classes model the browser API and each test needs a fresh database. */
+/* eslint-disable max-classes-per-file, max-lines, vitest/no-hooks -- fake IndexedDB classes model the browser API and each test needs a fresh database. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   isStoredSessionCorrupt,
@@ -291,5 +291,22 @@ describe('environment-separated account storage', () => {
     expect(stale.closed).toBe(true);
     expect(fake.openCalls).toHaveLength(2);
     expect(fake.created).toHaveLength(2);
+  });
+
+  it('evicts and closes idle connections after the TTL expires', async () => {
+    let now = 0;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      await readSession('development');
+      expect(fake.openCalls).toHaveLength(1);
+      const first = fake.created[0]!;
+      expect(first.closed).toBe(false);
+      now = 24 * 60 * 60 * 1000;
+      await readSession('development');
+      expect(first.closed).toBe(true);
+      expect(fake.openCalls).toHaveLength(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

@@ -1,6 +1,7 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { FirstPartyRefreshTokenSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { createIdbConnectionPool } from './uts-idb-pool';
 
 /**
  * The account store of one environment. Each environment gets its own IndexedDB database, lock and
@@ -49,132 +50,16 @@ export function sessionChanges(environment: UtsEnvironment): BroadcastChannel {
   return channel;
 }
 
-const stores = new Map<UtsEnvironment, Promise<IDBDatabase>>();
-const maxStores = 2;
+const storePool = createIdbConnectionPool({
+  databaseName: utsSessionStore,
+  objectStore,
+});
 
-function closeDatabase(db: IDBDatabase): void {
-  try {
-    db.close();
-  } catch {
-    // The handle is already unusable.
-  }
-}
-
-function evictStore(environment: UtsEnvironment, promise: Promise<IDBDatabase>): void {
-  if (stores.get(environment) === promise) {
-    stores.delete(environment);
-  }
-}
-
-async function closeWhenOpened(promise: Promise<IDBDatabase>): Promise<void> {
-  try {
-    closeDatabase(await promise);
-  } catch {
-    // Opening failed, so there is no connection to close.
-  }
-}
-
-function isInvalidStateError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === 'InvalidStateError';
-}
-
-function openStore(environment: UtsEnvironment): Promise<IDBDatabase> {
-  const existing = stores.get(environment);
-  if (existing !== undefined) {
-    return existing;
-  }
-  while (stores.size >= maxStores) {
-    const oldest = stores.entries().next().value;
-    if (oldest === undefined) {
-      break;
-    }
-    stores.delete(oldest[0]);
-    void closeWhenOpened(oldest[1]);
-  }
-  const { promise, resolve, reject } = Promise.withResolvers<IDBDatabase>();
-  const forget = () => {
-    evictStore(environment, promise);
-  };
-  stores.set(environment, promise);
-  const request = (() => {
-    try {
-      return indexedDB.open(utsSessionStore(environment), 1);
-    } catch (error) {
-      forget();
-      reject(error);
-      return null;
-    }
-  })();
-  if (request === null) {
-    return promise;
-  }
-  request.addEventListener(
-    'upgradeneeded',
-    () => {
-      request.result.createObjectStore(objectStore);
-    },
-    { once: true }
-  );
-  request.addEventListener(
-    'success',
-    () => {
-      const db = request.result;
-      db.addEventListener(
-        'versionchange',
-        () => {
-          forget();
-          closeDatabase(db);
-        },
-        { once: true }
-      );
-      db.addEventListener(
-        'close',
-        () => {
-          forget();
-        },
-        { once: true }
-      );
-      resolve(db);
-    },
-    { once: true }
-  );
-  request.addEventListener(
-    'error',
-    () => {
-      forget();
-      reject(request.error);
-    },
-    { once: true }
-  );
-  return promise;
-}
-
-async function withStore<Result>(
+function withStore<Result>(
   environment: UtsEnvironment,
   operation: (db: IDBDatabase) => Result | Promise<Result>
 ): Promise<Result> {
-  const promise = openStore(environment);
-  const db = await promise;
-  try {
-    return await operation(db);
-  } catch (error) {
-    if (!isInvalidStateError(error)) {
-      throw error;
-    }
-    evictStore(environment, promise);
-    closeDatabase(db);
-    const retryPromise = openStore(environment);
-    const retryDb = await retryPromise;
-    try {
-      return await operation(retryDb);
-    } catch (retryError) {
-      if (isInvalidStateError(retryError)) {
-        evictStore(environment, retryPromise);
-        closeDatabase(retryDb);
-      }
-      throw retryError;
-    }
-  }
+  return storePool.withStore(environment, operation);
 }
 
 /** What the stored record turned out to be; a store that cannot be read rejects instead. */

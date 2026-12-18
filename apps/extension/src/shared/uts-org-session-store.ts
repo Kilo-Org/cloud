@@ -2,6 +2,7 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { FirstPartyRefreshTokenSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { createIdbConnectionPool } from './uts-idb-pool';
 
 /**
  * One environment's organization grants. Each grant is keyed by the account that authorized it
@@ -85,45 +86,22 @@ function notify(environment: UtsEnvironment, change: OrgSessionChange): void {
   orgSessionChanges(environment).postMessage(change);
 }
 
-function openStore(environment: UtsEnvironment): Promise<IDBDatabase> {
-  const { promise, resolve, reject } = Promise.withResolvers<IDBDatabase>();
-  const request = indexedDB.open(utsOrgSessionStore(environment), 1);
-  request.addEventListener(
-    'upgradeneeded',
-    () => {
-      request.result.createObjectStore(objectStore);
-    },
-    { once: true }
-  );
-  request.addEventListener(
-    'success',
-    () => {
-      resolve(request.result);
-    },
-    { once: true }
-  );
-  request.addEventListener(
-    'error',
-    () => {
-      reject(request.error);
-    },
-    { once: true }
-  );
-  return promise;
-}
+const storePool = createIdbConnectionPool({
+  databaseName: utsOrgSessionStore,
+  objectStore,
+});
 
 /**
  * The record at the live key. An active record whose signing key cannot be read is presented as
  * `revoking`: it can never mint a token, but its refresh credential still has to be revoked and
  * its live slot cleared before a replacement authorization can land.
  */
-export async function readOrgSession(
+export function readOrgSession(
   environment: UtsEnvironment,
   accountId: string,
   organizationId: string
 ): Promise<OrgSessionRecord | undefined> {
-  const database = await openStore(environment);
-  try {
+  return storePool.withStore(environment, async database => {
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const request = database
       .transaction(objectStore)
@@ -145,17 +123,17 @@ export async function readOrgSession(
     );
     const stored: unknown = await promise;
     if (stored === undefined) {
-      return undefined;
+      return;
     }
     const parsed = recordSchema.parse(stored);
     if (parsed.organizationId !== organizationId) {
-      return undefined;
+      return;
     }
     if (parsed.kind === 'revoking') {
       return parsed;
     }
     if (parsed.account.subject !== accountId) {
-      return undefined;
+      return;
     }
     const keys = keysSchema.safeParse(parsed.keys);
     if (!keys.success) {
@@ -168,9 +146,7 @@ export async function readOrgSession(
       };
     }
     return { ...parsed, keys: keys.data };
-  } finally {
-    database.close();
-  }
+  });
 }
 
 export interface OrgRecordIdentity {
@@ -186,8 +162,7 @@ export async function writeOrgSession(
   signal?: AbortSignal
 ): Promise<void> {
   const checked = record === undefined ? undefined : recordSchema.parse(record);
-  const database = await openStore(environment);
-  try {
+  await storePool.withStore(environment, async database => {
     signal?.throwIfAborted();
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     const transaction = database.transaction(objectStore, 'readwrite');
@@ -213,9 +188,7 @@ export async function writeOrgSession(
       store.put(checked, key);
     }
     await promise;
-  } finally {
-    database.close();
-  }
+  });
   /* A rotation is not a state change; only a cleared grant re-prompts the panel. */
   if (record === undefined) {
     notify(environment, identity);
@@ -235,8 +208,7 @@ async function writeAt(
   signal?: AbortSignal
 ): Promise<void> {
   const checked = record === undefined ? undefined : recordSchema.parse(record);
-  const database = await openStore(environment);
-  try {
+  await storePool.withStore(environment, async database => {
     signal?.throwIfAborted();
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     const transaction = database.transaction(objectStore, 'readwrite');
@@ -261,9 +233,7 @@ async function writeAt(
       store.put(checked, key);
     }
     await promise;
-  } finally {
-    database.close();
-  }
+  });
 }
 
 /** Moves one live grant to its revoking key in one transaction, then tells the store listeners. */
@@ -273,8 +243,7 @@ export async function moveOrgSessionToRetiring(
   record: Extract<OrgSessionRecord, { kind: 'revoking' }>
 ): Promise<void> {
   const checked = recordSchema.parse(record);
-  const database = await openStore(environment);
-  try {
+  await storePool.withStore(environment, async database => {
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     const transaction = database.transaction(objectStore, 'readwrite');
     transaction.addEventListener(
@@ -295,9 +264,7 @@ export async function moveOrgSessionToRetiring(
     store.put(checked, retiringRecordKey(identity, record.grantId ?? null));
     store.delete(orgRecordKey(identity.accountId, identity.organizationId));
     await promise;
-  } finally {
-    database.close();
-  }
+  });
   notify(environment, { accountId: identity.accountId, organizationId: identity.organizationId });
 }
 
@@ -309,12 +276,11 @@ export async function writeRetiringOrgSession(
   await writeAt(environment, retiringRecordKey(identity, record.grantId ?? null), record);
 }
 
-export async function listRetiringOrgSessions(
+export function listRetiringOrgSessions(
   environment: UtsEnvironment,
   identity: OrgRecordIdentity
 ): Promise<readonly { key: string; record: Extract<OrgSessionRecord, { kind: 'revoking' }> }[]> {
-  const database = await openStore(environment);
-  try {
+  return storePool.withStore(environment, async database => {
     const { promise, resolve, reject } = Promise.withResolvers<{
       keys: IDBValidKey[];
       values: unknown[];
@@ -352,9 +318,7 @@ export async function listRetiringOrgSessions(
       }
     }
     return found;
-  } finally {
-    database.close();
-  }
+  });
 }
 
 export async function deleteOrgRecord(environment: UtsEnvironment, key: string): Promise<void> {
@@ -367,12 +331,11 @@ export interface KeyedOrgSession {
 }
 
 /** Every organization grant of one account, with the key it is stored at, for remote retirement. */
-export async function listOrgSessions(
+export function listOrgSessions(
   environment: UtsEnvironment,
   accountId: string
 ): Promise<readonly KeyedOrgSession[]> {
-  const database = await openStore(environment);
-  try {
+  return storePool.withStore(environment, async database => {
     const { promise, resolve, reject } = Promise.withResolvers<{
       keys: IDBValidKey[];
       values: unknown[];
@@ -428,7 +391,5 @@ export async function listOrgSessions(
       return entry === undefined ? [] : [entry];
     });
     return found;
-  } finally {
-    database.close();
-  }
+  });
 }

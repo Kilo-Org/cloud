@@ -263,6 +263,7 @@ describe('a WorkOS relink onto a connection that serves the address', () => {
         deletePasskeys: true,
         workosKept: true,
         workosAdded: true,
+        workosEmail: email,
         workosConnectionId: connection,
         recoveryRequired: false,
       },
@@ -863,6 +864,95 @@ describe('the credential delete guard under relink evidence', () => {
     });
     expect(await signIn(subject)).toMatchObject({ passkeys: 1 });
   });
+
+  it.each([
+    ['a different address', (email: string) => `other-${email}`],
+    ['no address', () => undefined],
+  ])(
+    'refuses to insert a WorkOS method when the relink audit names %s',
+    async (_label, emailFor) => {
+      const { connection, domain } = company();
+      const first = account(domain);
+      const { app_user_id: subject, primary_email: email } = first;
+      const providerSubject = `workos_${randomUUID()}`;
+      expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+      const workosEmail = emailFor(email);
+      const forger = await forge(
+        subject,
+        {
+          workosAdded: true,
+          workosConnectionId: connection,
+          ...(workosEmail === undefined ? {} : { workosEmail }),
+        },
+        createHash('sha256').update(`identity:workos:${providerSubject}`).digest()
+      );
+      const {
+        rows: [allowed],
+      } = await forger.query<{ ok: boolean }>(
+        'SELECT uts.is_current_workos_relink($1, $2) AS ok',
+        [subject, connection]
+      );
+      expect(allowed).toEqual({ ok: false });
+      await expect(
+        forger.query(
+          `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id, added_at)
+           VALUES ($1, 'workos', $2, $3, now())`,
+          [subject, providerSubject, connection]
+        )
+      ).rejects.toMatchObject({ code: '42501' });
+      await forger.query('ROLLBACK');
+
+      // Also exercise the deferred proof trigger directly as uts_import (which is not subject to
+      // uts_app's restrictive insert policy, while still subject to sign_in_method_proof).
+      const triggerForger = await db.connect('uts_import');
+      const opId = randomUUID();
+      const evId = randomUUID();
+      await triggerForger.query('BEGIN');
+      await triggerForger.query(
+        `INSERT INTO uts.audit_events (event_id, event_type, account_id, event)
+         VALUES ($1, 'ai.kilo.uts.workos_relink.synced', $2, $3::jsonb || jsonb_build_object(
+           'time', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))`,
+        [
+          evId,
+          subject,
+          JSON.stringify({
+            specversion: '1.0',
+            id: evId,
+            source: 'kilo:uts:development',
+            type: 'ai.kilo.uts.workos_relink.synced',
+            datacontenttype: 'application/json',
+            data: {
+              classUid: 3001,
+              activityId: 99,
+              outcome: 'success',
+              actor: { kind: 'workload', id: 'web' },
+              attributes: {
+                operationId: opId,
+                workosAdded: true,
+                workosConnectionId: connection,
+                ...(workosEmail === undefined ? {} : { workosEmail }),
+              },
+            },
+          }),
+        ]
+      );
+      await triggerForger.query(
+        `INSERT INTO uts.subject_operations (operation_id, operation, target, source_version,
+           feed_entries, expires_at, credential_target_ref, credential_recovery_required)
+         VALUES ($1, 'workos_relink_sync', $2, 101, '[]'::jsonb, now() + interval '7 days', $3, false)`,
+        [opId, subject, createHash('sha256').update(`identity:workos:${providerSubject}`).digest()]
+      );
+      await triggerForger.query(
+        `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id, added_at)
+         VALUES ($1, 'workos', $2, $3, now())`,
+        [subject, providerSubject, connection]
+      );
+      await expect(triggerForger.query('COMMIT')).rejects.toMatchObject({
+        code: '23514',
+        constraint: 'sign_in_method_proof',
+      });
+    }
+  );
 });
 
 describe('a held WorkOS relink', () => {

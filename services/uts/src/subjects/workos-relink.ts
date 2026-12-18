@@ -44,6 +44,7 @@ type RelinkAttributes = {
   deletePasskeys: boolean;
   workosKept: boolean;
   workosAdded: boolean;
+  workosEmail: string;
   workosConnectionId: string | null;
   recoveryRequired: boolean;
 };
@@ -149,6 +150,7 @@ export async function syncWorkosRelink(
     deletePasskeys,
     workosKept: false,
     workosAdded: false,
+    workosEmail: email,
     workosConnectionId: connectionId,
     recoveryRequired: false,
   };

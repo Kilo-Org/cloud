@@ -291,13 +291,17 @@ export async function fetchLatestModelsByProviderSnapshotFromDb(): Promise<
   return result[0]?.data;
 }
 
-const DEFAULT_TTL_MS = 30_000;
+/**
+ * Both catalog endpoints and this index read the same snapshot row, so they
+ * share one six-minute TTL.
+ */
+export const MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS = 600_000;
 
 const defaultLoader = createModelsByProviderIndexLoader({
   fetchSnapshot: fetchLatestModelsByProviderSnapshotFromDb,
   fetchOpenRouterModels: getOpenRouterModelsMetadataFromDatabase,
   fetchVercelModels: getVercelModelsMetadataFromDatabase,
-  ttlMs: DEFAULT_TTL_MS,
+  ttlMs: MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS,
   nowMs: () => Date.now(),
 });
 

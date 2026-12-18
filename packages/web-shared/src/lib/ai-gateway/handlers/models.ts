@@ -20,20 +20,27 @@ import {
   getEnkryptBenchmarks,
   publishEnkryptModels,
 } from '@kilocode/web-shared/lib/model-stats/enkrypt';
-import { CATALOG_CACHE_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/handlers/catalog-cache-headers';
+import {
+  catalogJsonResponse,
+  hasNonAnonymousAuthorization,
+  withoutHeadBody,
+  type CatalogCacheScope,
+} from '@kilocode/web-shared/lib/ai-gateway/handlers/catalog-cache-headers';
 
 async function modelResponse(
+  request: Request,
   response: OpenRouterModelsResponse,
-  cacheScope: keyof typeof CATALOG_CACHE_HEADERS,
+  cacheScope: CatalogCacheScope,
   fromDb: ModelStatsLoadClient
 ) {
   const snapshot = await getEnkryptBenchmarks({ fromDb });
-  return NextResponse.json(
+  return catalogJsonResponse(
+    request,
     {
       ...response,
       data: publishEnkryptModels(response.data, snapshot),
     },
-    { headers: CATALOG_CACHE_HEADERS[cacheScope] }
+    { cacheScope }
   );
 }
 
@@ -55,7 +62,7 @@ export async function getPersonalModelList(params: {
   endpoint?: string;
 }): Promise<OpenRouterModelsResponse> {
   const { user, countryCode, fromDb = readDb, endpoint = 'openrouter/models' } = params;
-  const data = await getEnhancedOpenRouterModels({ countryCode, fromDb });
+  const data = await getEnhancedOpenRouterModels({ countryCode, fromDb, includeEnkrypt: false });
   if (!Array.isArray(data.data)) {
     return data;
   }
@@ -86,7 +93,7 @@ export async function handleModelsRequest(
   request: Request
 ): Promise<NextResponse<{ error: string; message?: string } | OpenRouterModelsResponse>> {
   const bot = await authorizeBotCatalog(request, { kind: 'gateway' });
-  if (bot.kind === 'refused') return bot.response;
+  if (bot.kind === 'refused') return withoutHeadBody(request, bot.response);
   const bearer = bot.kind === 'bot' ? null : await resolveGatewayBearer(request.headers);
   const auth =
     bot.kind === 'bot'
@@ -96,11 +103,12 @@ export async function handleModelsRequest(
           organizationId: bot.organizationId,
         }
       : await getGatewayCatalogAuth(request.headers, bearer ?? undefined);
-  if (auth?.authFailedResponse) return auth.authFailedResponse;
+  if (auth?.authFailedResponse) return withoutHeadBody(request, auth.authFailedResponse);
   const countryCode = requestCountryCode(request.headers);
   try {
     if (auth?.organizationId && auth.user) {
       return await modelResponse(
+        request,
         await organizationMemberCatalog({
           organizationId: auth.organizationId,
           kiloUserId: auth.user.id,
@@ -114,18 +122,26 @@ export async function handleModelsRequest(
     }
 
     if (!auth?.user) {
-      const data = await getEnhancedOpenRouterModels({ countryCode, fromDb: readDb });
+      const publicScope: CatalogCacheScope = hasNonAnonymousAuthorization(request.headers)
+        ? 'perCaller'
+        : 'sharedByCountry';
+      const data = await getEnhancedOpenRouterModels({
+        countryCode,
+        fromDb: readDb,
+        includeEnkrypt: false,
+      });
       if (!Array.isArray(data.data)) {
         // The passed-through body belongs to the catalog for this request
         // country, so it carries the same directive as the catalog response.
-        return NextResponse.json(data, { headers: CATALOG_CACHE_HEADERS.sharedByCountry });
+        return catalogJsonResponse(request, data, { cacheScope: publicScope });
       }
       const models = await addAutoRoutingModels(await withoutUnservableByokOnlyModels(data.data));
       return await modelResponse(
+        request,
         {
           data: appendLocalFakeDeterministicCatalogModels(models),
         },
-        'sharedByCountry',
+        publicScope,
         readDb
       );
     }
@@ -138,7 +154,7 @@ export async function handleModelsRequest(
     });
     // A body derived for the calling user: it must never populate a shared
     // cache entry.
-    return NextResponse.json(personal, { headers: CATALOG_CACHE_HEADERS.perCaller });
+    return catalogJsonResponse(request, personal, { cacheScope: 'perCaller' });
   } catch (error) {
     captureException(error, {
       tags: { endpoint: 'openrouter/models' },
@@ -148,9 +164,10 @@ export async function handleModelsRequest(
         organizationId: auth?.organizationId,
       },
     });
-    return NextResponse.json(
+    return catalogJsonResponse(
+      request,
       { error: 'Failed to fetch models', message: 'Error from OpenRouter API' },
-      { status: 500 }
+      { cacheScope: 'perCaller', status: 500 }
     );
   }
 }

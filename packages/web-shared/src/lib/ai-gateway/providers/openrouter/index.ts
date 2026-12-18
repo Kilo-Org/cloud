@@ -5,6 +5,7 @@ import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import {
   getLocalFakeTranscriptionModelsUrl,
+  isLocalFakeLlmEnabled,
   LOCAL_FAKE_LLM_API_KEY,
 } from '@kilocode/web-shared/lib/ai-gateway/local-fake-llm';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
@@ -451,9 +452,9 @@ function sortByPreferredOrder(models: OpenRouterCatalogModel[]) {
 async function enhancedModelList(
   models: OpenRouterCatalogModel[],
   countryCode: string | null,
-  fromDb?: ModelStatsLoadClient
+  fromDb: ModelStatsLoadClient | undefined,
+  inputs: ModelListInputs
 ) {
-  const inputs = await loadModelListInputs();
   const { catalogModels, publicCustomLlmProviders } = await listCatalogModels(
     models,
     inputs,
@@ -462,6 +463,44 @@ async function enhancedModelList(
   );
   const enhancedModels = await enrichCatalogModels(catalogModels, inputs, publicCustomLlmProviders);
   return sortByPreferredOrder(enhancedModels);
+}
+
+const ENHANCED_CATALOG_TIME_BUCKET_MS = 60_000;
+const objectIds = new WeakMap<object, number>();
+let nextObjectId = 1;
+
+function identityOf(value: unknown): number | string {
+  if (value === null) return 'null';
+  if (typeof value === 'object' || typeof value === 'function') {
+    const object = value as object;
+    let id = objectIds.get(object);
+    if (id === undefined) {
+      id = nextObjectId++;
+      objectIds.set(object, id);
+    }
+    return id;
+  }
+  return String(value);
+}
+
+function countryDenyListBucket(
+  countryCode: string | null,
+  customLlmsById: ModelListInputs['customLlmsById']
+): string {
+  if (countryCode === null) return '*';
+  const denied: string[] = [];
+  for (const [id, customLlm] of customLlmsById) {
+    if (isCustomLlmDeniedInCountry(customLlm.definition, countryCode)) denied.push(id);
+  }
+  return denied.sort().join('\u0000');
+}
+
+let enhancedCatalogTimeBucket = -1;
+const enhancedCatalogCache = new Map<string, Promise<OpenRouterCatalogModel[]>>();
+
+function resetEnhancedCatalogCache() {
+  enhancedCatalogCache.clear();
+  enhancedCatalogTimeBucket = -1;
 }
 
 function removeUpstreamEnkrypt(response: unknown): unknown {
@@ -653,6 +692,7 @@ const openRouterTranscriptionModelsReader = createOpenRouterModelsReader(
 export function resetOpenRouterModelsCaches() {
   openRouterModelsReader.reset();
   openRouterTranscriptionModelsReader.reset();
+  resetEnhancedCatalogCache();
 }
 
 /**
@@ -671,6 +711,7 @@ export async function getRawOpenRouterModels(): Promise<OpenRouterModelsResponse
 export async function getEnhancedOpenRouterModels({
   countryCode,
   fromDb,
+  includeEnkrypt = true,
 }: {
   /** The requester's Vercel IP country; custom LLMs denied there are left out.
    * Null lists every custom LLM, for callers that do not serve a request. */
@@ -679,10 +720,46 @@ export async function getEnhancedOpenRouterModels({
    * pass `readDb`; omitting it loads through the primary, which the web app needs
    * because it invalidates the snapshot right after a write. */
   fromDb?: ModelStatsLoadClient;
+  /** Serialize Enkrypt benchmarks now; callers that fold in Enkrypt at their own
+   * final serialization boundary pass `false` to avoid doing it twice. */
+  includeEnkrypt?: boolean;
 }): Promise<OpenRouterModelsResponse> {
   const rawResponse = await getRawOpenRouterModels();
+  const inputs = await loadModelListInputs();
+  const timeBucket = Math.floor(Date.now() / ENHANCED_CATALOG_TIME_BUCKET_MS);
+  if (timeBucket !== enhancedCatalogTimeBucket) {
+    enhancedCatalogCache.clear();
+    enhancedCatalogTimeBucket = timeBucket;
+  }
+  const key = [
+    identityOf(rawResponse),
+    identityOf(rawResponse.data),
+    identityOf(inputs.endpointsMetadata),
+    identityOf(inputs.dataCollectionRequiredModelIds),
+    identityOf(inputs.preferredModels),
+    identityOf(inputs.unavailableModelIds),
+    identityOf(inputs.preferredProviderOrderConfig),
+    identityOf(inputs.customLlmsById),
+    identityOf(inputs.vercelPricingMetadata.models),
+    identityOf(inputs.vercelPricingMetadata.overrides),
+    identityOf(inputs.latestAliasTargets),
+    identityOf(fromDb),
+    countryDenyListBucket(countryCode, inputs.customLlmsById),
+    isLocalFakeLlmEnabled() ? 'local-fake' : 'no-local-fake',
+    timeBucket,
+  ].join('|');
 
-  const models = await enhancedModelList(rawResponse.data, countryCode, fromDb);
+  let modelsPromise = enhancedCatalogCache.get(key);
+  if (!modelsPromise) {
+    const promise = enhancedModelList(rawResponse.data, countryCode, fromDb, inputs);
+    modelsPromise = promise;
+    enhancedCatalogCache.set(key, promise);
+    promise.catch(() => {
+      if (enhancedCatalogCache.get(key) === promise) enhancedCatalogCache.delete(key);
+    });
+  }
+  const models = await modelsPromise;
+  if (!includeEnkrypt) return { data: models };
   const snapshot = await getEnkryptBenchmarks({ fromDb });
   return { data: publishEnkryptModels(models, snapshot) };
 }

@@ -32,7 +32,7 @@ beforeAll(async () => {
 });
 
 function request(modelId: string) {
-  return new NextRequest(`http://localhost:3000/api/openrouter/models/${modelId}/endpoints`);
+  return new NextRequest(`https://example.test/api/openrouter/models/${modelId}/endpoints`);
 }
 
 describe('GET /api/openrouter/models/[provider]/[model]/endpoints', () => {
@@ -408,5 +408,47 @@ describe('GET /api/openrouter/models/[provider]/[model]/endpoints', () => {
       { tag: 'anthropic', pricing: { prompt: '0.000004', completion: '0.00002' } },
       { tag: 'google-vertex', pricing: { prompt: '0.000005', completion: '0.00002' } },
     ]);
+  });
+
+  test('supports ETag revalidation and HEAD with matching headers', async () => {
+    const model = {
+      id: 'openai/gpt-6.2-astra',
+      name: 'OpenAI: GPT-6.2 Astra',
+      endpoints: [{ provider_name: 'OpenAI' }],
+    };
+    mockedGetOpenRouterModelsMetadataFromDatabase.mockResolvedValue({ [model.id]: model });
+    const params = { params: Promise.resolve({ provider: 'openai', model: 'gpt-6.2-astra' }) };
+
+    const get = await handleModelEndpointsRequest(request(model.id), params);
+    const etag = get.headers.get('ETag');
+    expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
+    expect(get.headers.get('Cache-Control')).toBe(
+      'public, max-age=0, s-maxage=60, stale-while-revalidate=60'
+    );
+    expect(get.headers.get('Vary')).toBe('Authorization');
+
+    const notModified = await handleModelEndpointsRequest(
+      new NextRequest(`https://example.test/api/openrouter/models/${model.id}/endpoints`, {
+        headers: { 'If-None-Match': `W/${etag}` },
+      }),
+      params
+    );
+    expect(notModified.status).toBe(304);
+    expect(await notModified.text()).toBe('');
+    expect(notModified.headers.get('ETag')).toBe(etag);
+
+    const head = await handleModelEndpointsRequest(
+      new NextRequest(`https://example.test/api/openrouter/models/${model.id}/endpoints`, {
+        method: 'HEAD',
+      }),
+      params
+    );
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe('');
+    expect(head.headers.get('ETag')).toBe(etag);
+    expect(head.headers.get('Content-Type')).toBe(get.headers.get('Content-Type'));
+    expect(head.headers.get('Content-Length')).toBe(get.headers.get('Content-Length'));
+    expect(head.headers.get('Cache-Control')).toBe(get.headers.get('Cache-Control'));
+    expect(head.headers.get('Vary')).toBe(get.headers.get('Vary'));
   });
 });

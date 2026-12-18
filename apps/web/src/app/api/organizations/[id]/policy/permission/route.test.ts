@@ -633,6 +633,53 @@ test('keeps the neutral v1 envelope and matches only the exact opaque tag', asyn
   }
 });
 
+test('rejects the neutral v1 validator after enrollment and a fresh group policy', async () => {
+  const token = await accountToken(member);
+  const neutral = await request({ token, headers: { 'Accept-Encoding': 'br' } });
+  const neutralTag = requireTag(neutral);
+  expect(await neutral.json()).toMatchObject({ schema_version: 1, managed: false, policy: {} });
+
+  const [{ id: groupId }] = await db
+    .insert(organization_groups)
+    .values({ organization_id: organizationId, name: 'V2 activation' })
+    .returning({ id: organization_groups.id });
+  await db.insert(organization_group_memberships).values({
+    organization_id: organizationId,
+    group_id: groupId,
+    kilo_user_id: member.id,
+    assigned_by_kilo_user_id: owner.id,
+  });
+  await setAllowlist();
+  const policyId = await seed('agent_permissions', 'Fresh v2 activation', {
+    tools: { browser_open: 'deny' },
+  });
+  await link({ type: 'group', groupId }, 'agent_permissions', policyId);
+
+  const managed = await request({
+    token,
+    tag: neutralTag,
+    headers: { 'Accept-Encoding': 'br' },
+  });
+  expect(managed.status).toBe(200);
+  expect(managed.headers.get('Content-Encoding')).toBeNull();
+  const managedTag = requireTag(managed);
+  expect(managedTag).not.toBe(neutralTag);
+  expect(await managed.json()).toMatchObject({
+    schema_version: 2,
+    managed: true,
+    policy: {
+      agent_permissions: {
+        layers: [{ schema_version: 2, tools: { browser_open: 'deny' } }],
+      },
+    },
+  });
+
+  const replay = await request({ token, tag: managedTag, headers: { 'Accept-Encoding': 'br' } });
+  expect(replay.status).toBe(304);
+  expect(replay.headers.get('ETag')).toBe(managedTag);
+  expect(await replay.text()).toBe('');
+});
+
 test('rejects missing bearer, wrong organization binding, and non-members', async () => {
   expect((await request()).status).toBe(401);
   const outsider = await createUser();
@@ -743,6 +790,38 @@ test('fails closed without an ETag for a directly seeded attached v1 policy', as
   const response = await request({ token: await accountToken(member) });
   expect(response.status).toBe(500);
   expect(response.headers.get('ETag')).toBeNull();
+  expect(await response.json()).toEqual({ error: 'Organization permission policy is unavailable' });
+});
+
+test('resolves a new incompatible group attachment before matching a stale v2 validator', async () => {
+  await setAllowlist();
+  const current = await seed('agent_permissions', 'Current v2 policy', {
+    tools: { browser_open: 'ask' },
+  });
+  await link({ type: 'default' }, 'agent_permissions', current);
+  const token = await accountToken(member);
+  const initial = await request({ token });
+  const staleTag = requireTag(initial);
+
+  const [{ id: groupId }] = await db
+    .insert(organization_groups)
+    .values({ organization_id: organizationId, name: 'Incompatible group' })
+    .returning({ id: organization_groups.id });
+  await db.insert(organization_group_memberships).values({
+    organization_id: organizationId,
+    group_id: groupId,
+    kilo_user_id: member.id,
+    assigned_by_kilo_user_id: owner.id,
+  });
+  const legacy = await seedLegacy('agent_permissions', 'Incompatible group policy', {
+    tools: { browser_open: 'deny' },
+  });
+  await linkStored({ type: 'group', groupId }, 'agent_permissions', legacy);
+
+  const response = await request({ token, tag: staleTag });
+  expect(response.status).toBe(500);
+  expect(response.headers.get('ETag')).toBeNull();
+  expect(response.headers.get('Cache-Control')).toBe('private, no-store');
   expect(await response.json()).toEqual({ error: 'Organization permission policy is unavailable' });
 });
 

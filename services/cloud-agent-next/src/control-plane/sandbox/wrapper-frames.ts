@@ -41,7 +41,13 @@ import {
 } from './routes.js';
 import type { WorkspaceProcesses } from './workspace-processes.js';
 import type { Platform } from './platform.js';
-import { startWorkspaceStop, type StopOwners } from './workspace-stop.js';
+import {
+  beginFactoryWorkspaceStop,
+  beginWorkspaceLeaseStop,
+  startWorkspaceStop,
+  type StopOwners,
+} from './workspace-stop.js';
+import { workspaceReconnectAdmission } from './workspace-lease.js';
 import { confirmRepositoryLaunch } from './repository-launch.js';
 import { type SessionPeers } from './session-peers.js';
 import {
@@ -755,14 +761,14 @@ export async function finishWrapperHello(
   decision: ProviderHelloDecision
 ): Promise<void> {
   const { frame, credential } = admission;
-  const attachment = owners.wrapper.attachment(ws);
+  let attachment = owners.wrapper.attachment(ws);
   if (ws.readyState !== WebSocket.OPEN || attachment?.connectionId !== undefined) return;
   if (admission.deadlineAt !== undefined && admission.deadlineAt <= Date.now()) {
     owners.wrapper.expireUnbound(Date.now());
     await platform.reschedule();
     return;
   }
-  const admittedAllocation = await owners.allocation.read();
+  let admittedAllocation = await owners.allocation.read();
   if (
     owners.provider.adapter() !== admission.provider ||
     admittedAllocation.providerRef !== admission.providerRef ||
@@ -793,6 +799,73 @@ export async function finishWrapperHello(
   if (decision.kind === 'retry') {
     ws.close(1013, 'Provider validation is temporarily unavailable');
     return;
+  }
+  if (
+    requiresSandboxV1(db) &&
+    owners.provider.durable() &&
+    (admittedAllocation.kind === 'connected' || admittedAllocation.kind === 'disconnected') &&
+    admittedAllocation.allocationId !== null
+  ) {
+    const computeAdmission = await workspaceReconnectAdmission(
+      platform,
+      db,
+      owners,
+      admittedAllocation.allocationId
+    );
+    if (!computeAdmission.ok) {
+      if (computeAdmission.retryable === true) {
+        ws.close(1013, 'Workspace compute admission is temporarily unavailable');
+        return;
+      }
+      owners.wrapper.send(ws, { type: 'shutdown', reason: 'hello_rejected' });
+      ws.close(1008, 'Workspace compute admission denied');
+      const current = await owners.allocation.read();
+      if (
+        current.allocationId === admittedAllocation.allocationId &&
+        (current.kind === 'connected' || current.kind === 'disconnected')
+      ) {
+        if (readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined) {
+          await beginFactoryWorkspaceStop(platform, db, owners, admittedAllocation.allocationId);
+        } else {
+          await beginWorkspaceLeaseStop(platform, db, owners, admittedAllocation.allocationId);
+        }
+        await platform.reschedule();
+      }
+      return;
+    }
+    if (
+      ws.readyState !== WebSocket.OPEN ||
+      owners.wrapper.attachment(ws)?.connectionId !== undefined
+    )
+      return;
+    if (admission.deadlineAt !== undefined && admission.deadlineAt <= Date.now()) {
+      owners.wrapper.expireUnbound(Date.now());
+      await platform.reschedule();
+      return;
+    }
+    const currentAllocation = await owners.allocation.read();
+    const currentAttachment = owners.wrapper.attachment(ws);
+    if (
+      owners.provider.adapter() !== admission.provider ||
+      currentAllocation.providerRef !== admission.providerRef ||
+      currentAllocation.connectionId !== admission.connectionId ||
+      (currentAllocation.kind !== 'connected' && currentAllocation.kind !== 'disconnected') ||
+      currentAllocation.allocationId !== admittedAllocation.allocationId ||
+      currentAttachment?.credential !== credential ||
+      currentAttachment?.helloDeadlineAt !== admission.deadlineAt ||
+      !(await validateAllocationCredential(
+        platform,
+        owners,
+        frame.allocationId,
+        credential,
+        currentAttachment?.runtimeHarness
+      ))
+    ) {
+      ws.close(1008, 'Provider admission changed');
+      return;
+    }
+    attachment = currentAttachment;
+    admittedAllocation = currentAllocation;
   }
   const disk = readWorkspaceSnapshotAllocation(db);
   if (

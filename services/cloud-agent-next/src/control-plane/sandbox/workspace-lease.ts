@@ -12,7 +12,7 @@ import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
 import {
   beginFactoryWorkspaceStop,
-  startWorkspaceStop,
+  beginWorkspaceLeaseStop,
   type StopOwners,
 } from './workspace-stop.js';
 import { isSandboxV1Workspace, readWorkspaceSpec, workspaceMutable } from './workspace-spec.js';
@@ -143,10 +143,18 @@ export function workspaceTick(facts: {
   checkAt: number | undefined;
   /** A workspace stop is in flight. */
   stopping: boolean;
+  /** A forced-stop deadline is committed, so termination is already guaranteed. */
+  forcedStop: boolean;
   idleDue: boolean;
 }):
   | { kind: 'reduce' }
-  | { kind: 'hold'; reconnectStop: boolean }
+  | {
+      kind: 'hold';
+      reconnectStop: boolean;
+      /** The next admission check time to store, if it changes. */
+      scheduleCheckAt: number | undefined;
+      recheckLease: boolean;
+    }
   | {
       kind: 'connected';
       /** The next admission check time to store, if it changes. */
@@ -155,8 +163,20 @@ export function workspaceTick(facts: {
       idleStop: boolean;
     } {
   const { state, at } = facts;
-  if (state.kind === 'disconnected' && facts.durable)
-    return { kind: 'hold', reconnectStop: facts.reconnectAt !== null && at >= facts.reconnectAt };
+  if (state.kind === 'disconnected' && facts.durable) {
+    const checkAt = facts.checkAt ?? facts.now + COMPUTE_ADMISSION_INTERVAL_MS;
+    const due = at >= checkAt;
+    return {
+      kind: 'hold',
+      reconnectStop: facts.reconnectAt !== null && at >= facts.reconnectAt,
+      scheduleCheckAt: due
+        ? at + COMPUTE_ADMISSION_INTERVAL_MS
+        : facts.checkAt === undefined
+          ? checkAt
+          : undefined,
+      recheckLease: due && !facts.forcedStop,
+    };
+  }
   if (state.kind !== 'connected') return { kind: 'reduce' };
   const checkAt = facts.checkAt ?? facts.now + COMPUTE_ADMISSION_INTERVAL_MS;
   const due = at >= checkAt;
@@ -316,6 +336,31 @@ export async function workspaceComputeAdmission(
 }
 
 /**
+ * Evaluates compute admission before a durable wrapper reconnect binds its socket. A timeout is
+ * retryable, so a revoked workspace cannot resume compute through a reconnect.
+ */
+export async function workspaceReconnectAdmission(
+  platform: Platform,
+  db: LeaseDatabase,
+  owners: WorkspaceAdmissionOwners,
+  allocationId: string
+): Promise<WorkspaceAdmissionResult> {
+  const factory = readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined;
+  return withTimeout(
+    workspaceComputeAdmission(platform, db, owners, allocationId),
+    factory ? FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS : COMPUTE_ADMISSION_TIMEOUT_MS,
+    'Compute admission timed out'
+  ).catch(() => {
+    logControlDiagnostic(
+      'sandbox_v1_compute_refused',
+      { sandboxId: platform.sandboxId, allocationId, reason: 'entitlement_check_unavailable' },
+      'warn'
+    );
+    return { ok: false, reason: 'entitlement_check_unavailable', retryable: true } as const;
+  });
+}
+
+/**
  * The passive preview check: evaluates the same placement admission but never records a fresh
  * billing admission, so a retryable read stays read-only.
  */
@@ -359,8 +404,7 @@ export function recheckWorkspaceLease(
   state: AllocationState,
   renew = false
 ): Promise<void> {
-  if (state.allocationId === null || state.providerRef === null || owners.stop.inFlight())
-    return Promise.resolve();
+  if (state.allocationId === null || state.providerRef === null) return Promise.resolve();
   const { allocationId, providerRef } = state;
   return owners.lease.join(allocationId, renew, async request => {
     try {
@@ -407,16 +451,18 @@ async function checkWorkspaceLease(
   });
   let expiresAt = lease.expiresAt;
   let unavailable = !admission.ok && admission.retryable === true;
+  const denied = !admission.ok && admission.retryable !== true;
   const current = await owners.allocation.read();
   if (
-    current.kind !== 'connected' ||
     current.allocationId !== allocationId ||
     current.providerRef !== providerRef ||
-    owners.stop.inFlight()
+    (current.kind !== 'connected' && current.kind !== 'disconnected')
   )
     return;
   if (
+    current.kind === 'connected' &&
     admission.ok &&
+    !owners.stop.inFlight() &&
     (request.renew ||
       expiresAt === undefined ||
       lease.retryUntil !== undefined ||
@@ -445,8 +491,8 @@ async function checkWorkspaceLease(
   }
   await platform.enqueue(async () => {
     const latest = await owners.allocation.read();
+    const connected = latest.kind === 'connected';
     if (
-      latest.kind !== 'connected' ||
       latest.allocationId !== allocationId ||
       latest.providerRef !== providerRef ||
       !workspaceMutable(db)
@@ -456,16 +502,20 @@ async function checkWorkspaceLease(
     const retryUntil = unavailable
       ? (lease.retryUntil ?? Math.min(startedAt + COMPUTE_ADMISSION_RETRY_WINDOW_MS, stopBy))
       : undefined;
+    const stop = denied || (retryUntil !== undefined && now >= retryUntil);
+    if (!connected && latest.kind !== 'disconnected' && !(stop && latest.kind === 'stopping'))
+      return;
     owners.lease.write({ allocationId, expiresAt, retryUntil });
-    const stop =
-      (!admission.ok && !admission.retryable) || (retryUntil !== undefined && now >= retryUntil);
+    const nextCheck = connected
+      ? Math.min(
+          now + COMPUTE_ADMISSION_INTERVAL_MS,
+          (expiresAt ?? Infinity) - DEADLINE_MS.idleStopLeaseMargin
+        )
+      : now + COMPUTE_ADMISSION_INTERVAL_MS;
     const checkAt = stop
       ? now + COMPUTE_ADMISSION_RETRY_MS
       : retryUntil === undefined
-        ? Math.min(
-            now + COMPUTE_ADMISSION_INTERVAL_MS,
-            (expiresAt ?? Infinity) - DEADLINE_MS.idleStopLeaseMargin
-          )
+        ? Math.max(now + COMPUTE_ADMISSION_RETRY_MS, nextCheck)
         : Math.min(now + COMPUTE_ADMISSION_RETRY_MS, retryUntil);
     owners.lease.scheduleCheck(checkAt);
     if (stop) {
@@ -477,9 +527,7 @@ async function checkWorkspaceLease(
       if (readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined) {
         await beginFactoryWorkspaceStop(platform, db, owners, allocationId);
       } else {
-        platform.waitUntil(
-          startWorkspaceStop(platform, db, owners, { kind: 'lease', allocationId })
-        );
+        await beginWorkspaceLeaseStop(platform, db, owners, allocationId);
       }
     }
     await platform.reschedule();

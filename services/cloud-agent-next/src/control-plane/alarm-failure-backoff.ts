@@ -4,6 +4,7 @@ export const ALARM_FAILURE_BACKOFF_MS = 5_000;
 /** Every obligation the sandbox alarm can run or wake for. */
 export const SANDBOX_ALARM_OBLIGATIONS = {
   factoryStop: 'factory-stop',
+  workspaceLeaseStop: 'workspace-lease-stop',
   reconcileProviderLaunch: 'reconcile-provider-launch',
   expireUnboundSockets: 'expire-unbound-sockets',
   redispatchWorkspaceStops: 'redispatch-workspace-stops',

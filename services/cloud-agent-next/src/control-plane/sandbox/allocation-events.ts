@@ -177,9 +177,15 @@ export async function applyAllocationEvent(
         reconnectAt: workspaceReconnectAt(platform, owners, previous),
         checkAt: owners.lease.nextCheckAt(),
         stopping: owners.stop.inFlight(),
+        forcedStop:
+          (owners.stop.lease()?.forceAt ?? null) !== null ||
+          (owners.stop.factory()?.forceAt ?? null) !== null,
         idleDue: workspaceIdleDue(db, owners, previous, event.at),
       });
       if (tick.kind === 'hold') {
+        if (tick.scheduleCheckAt !== undefined) owners.lease.scheduleCheck(tick.scheduleCheckAt);
+        if (tick.recheckLease)
+          platform.waitUntil(recheckWorkspaceLease(platform, db, owners, previous));
         if (tick.reconnectStop)
           platform.waitUntil(
             startWorkspaceStop(platform, db, owners, {
@@ -257,6 +263,13 @@ export async function applyAllocationEvent(
     state.unconfirmedProviderRef === null
   )
     owners.stop.setFactory({ ...factoryStop, forceAt: null });
+  const leaseStop = isSandboxV1Workspace(workspaceSpec) ? owners.stop.lease() : undefined;
+  if (
+    leaseStop &&
+    (state.kind === 'stopped' ||
+      (state.allocationId !== null && state.allocationId !== leaseStop.allocationId))
+  )
+    owners.stop.setLease(null);
   // Every stop and every new allocation ends the repository access issued to the old one.
   revokeStaleWorkspaceScmGrant(platform, db, state);
   // Before chats bind again: an allocation that connects to a ready workspace gets its own grant.

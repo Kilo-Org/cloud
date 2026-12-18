@@ -328,11 +328,11 @@ async function readStoredRuleChannels(
  * push channel choice. Upserts are keyed on the unique indexes the schema
  * declares, so a replayed save is idempotent.
  */
-export async function saveSpendAlertSettings(
+export async function writeSpendAlertSettings(
   database: DbOrTx,
   scope: SpendAlertScope,
   input: SaveSpendAlertSettingsInput
-): Promise<SpendAlertSettings> {
+): Promise<void> {
   const scopeKey = spendAlertScopeKey(scope);
   const categoryEnabled = derivePushCategoryEnabled(input.rules);
 
@@ -397,7 +397,19 @@ export async function saveSpendAlertSettings(
         });
     }
   });
+}
 
+/**
+ * Writes the settings and reads them back. Callers that also need other reads
+ * can call {@link writeSpendAlertSettings} first and read the settings in
+ * parallel with those reads after the write transaction commits.
+ */
+export async function saveSpendAlertSettings(
+  database: DbOrTx,
+  scope: SpendAlertScope,
+  input: SaveSpendAlertSettingsInput
+): Promise<SpendAlertSettings> {
+  await writeSpendAlertSettings(database, scope, input);
   return readSpendAlertSettings(database, scope);
 }
 

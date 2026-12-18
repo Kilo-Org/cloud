@@ -104,13 +104,19 @@ export interface IsolatedWorldCache {
   readonly peekMainFrameId: () => string | undefined;
   /** Remembers the tab's main frame id from a `Page.getFrameTree` reply. */
   readonly rememberMainFrameId: (frameId: string) => void;
+  /**
+   * Returns the cached main frame id or creates it, deduplicating concurrent
+   * lookups so one cold tab sends one `Page.getFrameTree` request.
+   */
+  readonly obtainMainFrameId: (
+    create: () => Promise<string | undefined>
+  ) => Promise<string | undefined>;
 }
 
 interface CachedWorldEntry {
   readonly executionContextId: number;
   readonly expiresAt: number;
   readonly frameId: string;
-  lastUsed: number;
   readonly sessionId: string | undefined;
 }
 
@@ -119,6 +125,11 @@ interface InFlightWorldEntry {
   promise: Promise<number | undefined>;
   readonly frameId: string;
   readonly sessionId: string | undefined;
+}
+
+interface InFlightMainFrameEntry {
+  cancelled: boolean;
+  promise: Promise<string | undefined>;
 }
 
 /**
@@ -139,9 +150,10 @@ export const createIsolatedWorldCache = ({
 } = {}): IsolatedWorldCache => {
   const entries = new Map<string, CachedWorldEntry>();
   const inFlight = new Map<string, InFlightWorldEntry>();
-  let useCounter = 0;
   // eslint-disable-next-line init-declarations -- filled by the frame-tree probe and cleared by invalidation
   let mainFrame: { readonly id: string; readonly expiresAt: number } | undefined;
+  // eslint-disable-next-line init-declarations -- filled by the in-flight frame-tree lookup and cleared when it settles
+  let mainFrameInFlight: InFlightMainFrameEntry | undefined;
   const keyOf = (frameId: string, sessionId: string | undefined): string =>
     sessionId === undefined ? frameId : `${sessionId}\u0000${frameId}`;
   const matches = (
@@ -165,27 +177,81 @@ export const createIsolatedWorldCache = ({
       return;
     }
 
-    cached.lastUsed = ++useCounter;
+    // Map insertion order is the LRU order: move the hit to the tail in O(1).
+    entries.delete(key);
+    entries.set(key, cached);
     return cached.executionContextId;
   };
 
   const evictOldest = (): void => {
-    let oldestKey = entries.keys().next().value;
+    const oldestKey = entries.keys().next().value;
 
-    if (oldestKey === undefined) {
+    if (oldestKey !== undefined) {
+      entries.delete(oldestKey);
+    }
+  };
+
+  const peekMainFrameId = (): string | undefined => {
+    if (mainFrame === undefined || mainFrame.expiresAt <= now()) {
+      mainFrame = undefined;
       return;
     }
 
-    let oldestUse = entries.get(oldestKey)?.lastUsed ?? Infinity;
+    return mainFrame.id;
+  };
 
-    for (const [candidateKey, candidate] of entries) {
-      if (candidate.lastUsed < oldestUse) {
-        oldestUse = candidate.lastUsed;
-        oldestKey = candidateKey;
-      }
+  const rememberMainFrameId = (frameId: string): void => {
+    mainFrame = { expiresAt: now() + ttlMs, id: frameId };
+  };
+
+  // eslint-disable-next-line require-await -- returns the shared in-flight lookup promise
+  const obtainMainFrameId: IsolatedWorldCache['obtainMainFrameId'] = async create => {
+    const cached = peekMainFrameId();
+
+    if (cached !== undefined) {
+      return cached;
     }
 
-    entries.delete(oldestKey);
+    if (mainFrameInFlight !== undefined) {
+      return mainFrameInFlight.promise;
+    }
+
+    const entry: InFlightMainFrameEntry = {
+      cancelled: false,
+      // eslint-disable-next-line unicorn/no-useless-undefined -- placeholder replaced before the entry enters the in-flight slot
+      promise: Promise.resolve(undefined),
+    };
+    let settled = false;
+    const promise = (async () => {
+      // eslint-disable-next-line init-declarations -- assigned from the frame-tree lookup before its first read
+      let frameId: string | undefined;
+
+      try {
+        frameId = await create();
+      } catch {
+        frameId = undefined;
+      }
+
+      if (frameId !== undefined && !entry.cancelled) {
+        rememberMainFrameId(frameId);
+      }
+
+      settled = true;
+
+      if (mainFrameInFlight === entry) {
+        mainFrameInFlight = undefined;
+      }
+
+      return frameId;
+    })();
+
+    entry.promise = promise;
+
+    if (!settled) {
+      mainFrameInFlight = entry;
+    }
+
+    return promise;
   };
 
   // eslint-disable-next-line require-await -- returns the shared in-flight creation promise
@@ -215,11 +281,11 @@ export const createIsolatedWorldCache = ({
       }
 
       if (executionContextId !== null && !entry.cancelled) {
+        entries.delete(key);
         entries.set(key, {
           executionContextId,
           expiresAt: now() + ttlMs,
           frameId,
-          lastUsed: ++useCounter,
           sessionId,
         });
 
@@ -272,6 +338,11 @@ export const createIsolatedWorldCache = ({
         mainFrame = undefined;
       }
 
+      if (mainFrameInFlight !== undefined && frameId === undefined && sessionId === undefined) {
+        mainFrameInFlight.cancelled = true;
+        mainFrameInFlight = undefined;
+      }
+
       for (const [key, entry] of entries) {
         if (matches(entry, frameId, sessionId)) {
           entries.delete(key);
@@ -293,18 +364,10 @@ export const createIsolatedWorldCache = ({
       }
     },
     obtain,
+    obtainMainFrameId,
     peek,
-    peekMainFrameId: () => {
-      if (mainFrame === undefined || mainFrame.expiresAt <= now()) {
-        mainFrame = undefined;
-        return;
-      }
-
-      return mainFrame.id;
-    },
-    rememberMainFrameId: frameId => {
-      mainFrame = { expiresAt: now() + ttlMs, id: frameId };
-    },
+    peekMainFrameId,
+    rememberMainFrameId,
     resolve: async ({ create, frameId, sessionId }) => {
       const cached = peek(frameId, sessionId);
 
@@ -432,29 +495,18 @@ const mainFrameIdOfFrameTree = (response: unknown): string | undefined => {
  * `Node` prototype page script cannot shadow. Where the node lives is decided
  * by the gate's grant check, not by this probe.
  */
-const mainFrameId = async (
+const mainFrameId = (
   session: Pick<BrowserToolPageSession, 'probeWorlds' | 'send'>
-): Promise<string | undefined> => {
-  const cache = isolatedWorldCacheOf(session);
-  const cached = cache.peekMainFrameId();
-
-  if (cached !== undefined) {
-    return cached;
-  }
-
-  try {
-    const frameId = mainFrameIdOfFrameTree(await session.send('Page.getFrameTree'));
-
-    if (frameId !== undefined) {
-      cache.rememberMainFrameId(frameId);
+): Promise<string | undefined> =>
+  isolatedWorldCacheOf(session).obtainMainFrameId(async () => {
+    try {
+      return mainFrameIdOfFrameTree(await session.send('Page.getFrameTree'));
+    } catch {
+      // A failed frame-tree read leaves the frame id unknown for this probe.
+      // eslint-disable-next-line unicorn/no-useless-undefined -- the frame id is unknown after a failed read
+      return undefined;
     }
-
-    return frameId;
-  } catch {
-    // A failed frame-tree read leaves the frame id unknown for this probe.
-    return undefined;
-  }
-};
+  });
 
 /**
  * Runs one probe expression in an execution context and decodes the JSON
@@ -585,16 +637,39 @@ const readProbePayload = <Parsed>(
  * are read once per element, so a large page costs one style read per element
  * that holds printed text, not one per text node and ancestor.
  */
+export const MAX_HIDDEN_TEXT_NODES = 5000;
+
 export const hiddenTextProbeExpression = (candidates: readonly string[]): string => `(() => {
   var CANDIDATES = new Set(${JSON.stringify(candidates)});
+  var MAX_TEXT_NODES = ${MAX_HIDDEN_TEXT_NODES};
   var HIDDEN = [];
   var seen = new Set();
+  var WHITESPACE = /\\s/;
   var collapse = function (value) { return String(value == null ? '' : value).replace(/\\s+/g, ' ').trim(); };
   var add = function (value) {
     var text = collapse(value);
     if (text === '' || !CANDIDATES.has(text) || seen.has(text)) { return; }
     seen.add(text);
     HIDDEN.push(text);
+  };
+  var boundedCollapse = function (value, maxLength) {
+    var out = '';
+    var pendingSpace = false;
+    for (var index = 0; index < value.length; index += 1) {
+      var character = value.charAt(index);
+      if (WHITESPACE.test(character)) {
+        if (out !== '') { pendingSpace = true; }
+        continue;
+      }
+      if (pendingSpace) {
+        if (out.length >= maxLength) { return null; }
+        out += ' ';
+        pendingSpace = false;
+      }
+      if (out.length >= maxLength) { return null; }
+      out += character;
+    }
+    return out;
   };
   var styles = new Map();
   var styleOf = function (element) {
@@ -637,6 +712,21 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     for (var index = 0; index < chain.length; index += 1) { ariaHidden.set(chain[index], hidden); }
     return hidden;
   };
+  var opacityHidden = new Map();
+  var isOpacityHidden = function (element) {
+    var chain = [];
+    var node = element;
+    var hidden = false;
+    while (node !== null && node.nodeType === 1) {
+      var cached = opacityHidden.get(node);
+      if (cached !== undefined) { hidden = cached; break; }
+      chain.push(node);
+      if (styleOf(node).opacity === '0') { hidden = true; break; }
+      node = node.parentElement;
+    }
+    for (var index = 0; index < chain.length; index += 1) { opacityHidden.set(chain[index], hidden); }
+    return hidden;
+  };
   var viewport = null;
   var viewportOf = function () {
     if (viewport !== null) { return viewport; }
@@ -649,11 +739,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     };
     return viewport;
   };
-  var verdicts = new Map();
-  var checkHiddenElement = function (element) {
-    if (isAriaHidden(element)) { return true; }
-    var style = styleOf(element);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') { return true; }
+  var boxHidden = function (element) {
     var rects = element.getClientRects();
     if (rects.length === 0) { return true; }
     var rect = rects[0];
@@ -663,46 +749,89 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     var top = rect.top + bounds.scrollY;
     if (left + rect.width < 0 || top + rect.height < 0) { return true; }
     if (left > bounds.scrollWidth || top > bounds.scrollHeight) { return true; }
-    return colorEqualsBackground(element);
+    return false;
+  };
+  var verdicts = new Map();
+  var checkHiddenElement = function (element) {
+    if (isAriaHidden(element) || isOpacityHidden(element)) { return true; }
+    var style = styleOf(element);
+    if (style.display === 'none' || style.visibility === 'hidden') { return true; }
+    return boxHidden(element) || colorEqualsBackground(element);
   };
   var isHiddenElement = function (element) {
     var verdict = verdicts.get(element);
     if (verdict === undefined) { verdict = checkHiddenElement(element); verdicts.set(element, verdict); }
     return verdict;
   };
+  var isHiddenRoot = function (element) {
+    if (isAriaHidden(element) || isOpacityHidden(element)) { return true; }
+    var style = styleOf(element);
+    if (style.display === 'none') { return true; }
+    return boxHidden(element);
+  };
   var root = document.body || document.documentElement;
   if (root === null || CANDIDATES.size === 0) { return JSON.stringify({ hidden: [] }); }
-  if (isHiddenElement(root)) { add(root.textContent); return JSON.stringify({ hidden: HIDDEN }); }
+  var candidateCount = 0;
   var minCandidateLength = Infinity;
+  var maxCandidateLength = 0;
   var normalizedCandidates = new Set();
   CANDIDATES.forEach(function (candidate) {
     if (candidate === '') { return; }
+    candidateCount += 1;
     if (candidate.length < minCandidateLength) { minCandidateLength = candidate.length; }
+    if (candidate.length > maxCandidateLength) { maxCandidateLength = candidate.length; }
     if (candidate === candidate.trim() && !/[^\\S ]|  /.test(candidate)) { normalizedCandidates.add(candidate); }
   });
-  var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-  var node = walker.nextNode();
-  while (node !== null) {
-    var raw = node.data;
-    if (raw.length >= minCandidateLength) {
-      var text = normalizedCandidates.has(raw) ? raw : null;
-      if (text === null) {
-        var trimmed = raw.trim();
-        if (trimmed.length >= minCandidateLength) {
-          var collapsed = /[^\\S ]|  /.test(trimmed) ? trimmed.replace(/\\s+/g, ' ') : trimmed;
-          if (CANDIDATES.has(collapsed)) { text = collapsed; }
-        }
+  if (candidateCount === 0) { return JSON.stringify({ hidden: [] }); }
+  var rootHidden = isHiddenRoot(root);
+  var nonRendered = { SCRIPT: true, STYLE: true, NOSCRIPT: true, TEMPLATE: true, HEAD: true };
+  var filter = {
+    acceptNode: function (node) {
+      if (node.nodeType === 1) {
+        return nonRendered[String(node.nodeName).toUpperCase()] ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
       }
-      if (text !== null && !seen.has(text)) {
-        var parent = node.parentElement;
-        if (parent !== null && isHiddenElement(parent)) {
+      return NodeFilter.FILTER_ACCEPT;
+    }
+  };
+  var NO_WHITESPACE = /\\S/;
+  var walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, filter);
+  var node = walker.nextNode();
+  var scannedTextNodes = 0;
+  var truncated = false;
+  var visible = new Set();
+  while (node !== null) {
+    if (node.nodeType !== 3) { node = walker.nextNode(); continue; }
+    var raw = node.data;
+    if (raw.length < minCandidateLength || !NO_WHITESPACE.test(raw)) {
+      node = walker.nextNode();
+      continue;
+    }
+    if (scannedTextNodes >= MAX_TEXT_NODES) {
+      truncated = true;
+      break;
+    }
+    scannedTextNodes += 1;
+    var text = raw.length <= maxCandidateLength && normalizedCandidates.has(raw) ? raw : boundedCollapse(raw, maxCandidateLength);
+    if (text !== null && text.length >= minCandidateLength && CANDIDATES.has(text)) {
+      var parent = node.parentElement;
+      if (rootHidden || (parent !== null && isHiddenElement(parent))) {
+        if (!seen.has(text)) {
           seen.add(text);
           HIDDEN.push(text);
-          if (seen.size === CANDIDATES.size) { break; }
+          if (seen.size >= candidateCount) { break; }
         }
+      } else if (!visible.has(text)) {
+        visible.add(text);
       }
     }
     node = walker.nextNode();
+  }
+  if (truncated) {
+    CANDIDATES.forEach(function (candidate) {
+      if (candidate === '' || seen.has(candidate) || visible.has(candidate)) { return; }
+      seen.add(candidate);
+      HIDDEN.push(candidate);
+    });
   }
   return JSON.stringify({ hidden: HIDDEN });
 })()`;
@@ -1346,26 +1475,36 @@ export const classifyTargetElement = async (
     let contextId: number | null = null;
     let cached = false;
     let contextPromise: Promise<StartedFrameContext | undefined> | null = null;
+    let resolvedFrameId = frameId;
 
     if (frameId === undefined) {
-      framePromise = mainFrameId(session);
-      contextPromise = (async () => {
-        const readyFrameId = await framePromise;
+      const knownFrameId = cache.peekMainFrameId();
+      const warmContextId = knownFrameId === undefined ? undefined : cache.peek(knownFrameId);
 
-        if (readyFrameId === undefined) {
-          return;
-        }
+      if (knownFrameId !== undefined && warmContextId !== undefined) {
+        resolvedFrameId = knownFrameId;
+        contextId = warmContextId;
+        cached = true;
+      } else {
+        framePromise = mainFrameId(session);
+        contextPromise = (async () => {
+          const readyFrameId = await framePromise;
 
-        const hit = cache.peek(readyFrameId);
+          if (readyFrameId === undefined) {
+            return;
+          }
 
-        if (hit !== undefined) {
-          return { cached: true, executionContextId: hit };
-        }
+          const hit = cache.peek(readyFrameId);
 
-        const created = await obtainFrameWorld(session, readyFrameId);
+          if (hit !== undefined) {
+            return { cached: true, executionContextId: hit };
+          }
 
-        return created === undefined ? undefined : { cached: false, executionContextId: created };
-      })();
+          const created = await obtainFrameWorld(session, readyFrameId);
+
+          return created === undefined ? undefined : { cached: false, executionContextId: created };
+        })();
+      }
     } else {
       contextId = cache.peek(frameId) ?? null;
       cached = contextId !== null;
@@ -1391,7 +1530,9 @@ export const classifyTargetElement = async (
       return { cause: 'the selector matches several elements', kind: 'unknown' };
     }
 
-    const resolvedFrameId = framePromise === null ? frameId : await framePromise;
+    if (framePromise !== null) {
+      resolvedFrameId = await framePromise;
+    }
 
     if (resolvedFrameId === undefined) {
       void contextPromise;

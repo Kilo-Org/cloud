@@ -52,7 +52,7 @@ import {
   scheduleOrganizationUsageAutoTopUp,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import type { OrganizationUsageMutationResult } from '@kilocode/web-shared/lib/organizations/organization-usage';
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import type { Provider, ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
@@ -670,14 +670,21 @@ export async function saveUsageRelatedDataLocally(
       );
       if (!inserted) return null;
       if (posthog_distinct_id && !inserted.wasRedelivery) {
-        if (inserted.isFirstUsage) await sendFirstUsageEvent(coreUsageFields, posthog_distinct_id);
+        let paymentMethodPromise: Promise<boolean> | undefined;
+        const userHasPaymentMethod = () => {
+          paymentMethodPromise ??= hasPaymentMethod(coreUsageFields.kilo_user_id);
+          return paymentMethodPromise;
+        };
+        if (inserted.isFirstUsage)
+          await sendFirstUsageEvent(coreUsageFields, posthog_distinct_id, userHasPaymentMethod);
         await sendFirstMicrodollarUsageEventIfNeeded(
           inserted.newMicrodollarsUsed === null
             ? null
             : { newMicrodollarsUsed: inserted.newMicrodollarsUsed },
           coreUsageFields,
           posthog_distinct_id,
-          inserted.isFirstUsage
+          inserted.isFirstUsage,
+          userHasPaymentMethod
         );
       }
       return inserted;
@@ -687,16 +694,20 @@ export async function saveUsageRelatedDataLocally(
   );
 }
 
-async function sendFirstUsageEvent(usage: CoreUsage, posthog_distinct_id: string) {
+async function sendFirstUsageEvent(
+  usage: CoreUsage,
+  posthog_distinct_id: string,
+  userHasPaymentMethod: () => Promise<boolean>
+) {
   try {
-    const userHasPaymentMethod = await hasPaymentMethod(usage.kilo_user_id);
+    const hasPaymentMethod = await userHasPaymentMethod();
     posthogClient.capture({
       distinctId: posthog_distinct_id,
       event: 'first_usage',
       properties: {
         model: usage.model,
         cost_mUsd: usage.cost,
-        has_payment_method: userHasPaymentMethod,
+        has_payment_method: hasPaymentMethod,
       },
     });
     console.log('first_usage');
@@ -712,7 +723,8 @@ async function sendFirstMicrodollarUsageEventIfNeeded(
   balanceUpdateResult: BalanceUpdateResult,
   usage: CoreUsage,
   posthog_distinct_id: string,
-  isFirst: boolean
+  isFirst: boolean,
+  userHasPaymentMethod: () => Promise<boolean>
 ) {
   if (!balanceUpdateResult) return;
   const prior_total_usage_at_request_end = Math.abs(
@@ -721,15 +733,14 @@ async function sendFirstMicrodollarUsageEventIfNeeded(
   if (prior_total_usage_at_request_end >= 1) return; //already sent event.
 
   try {
-    // TODO: Once available on the user entity, remove extra db query
-    const userHasPaymentMethod = await hasPaymentMethod(usage.kilo_user_id);
+    const hasPaymentMethod = await userHasPaymentMethod();
     posthogClient.capture({
       distinctId: posthog_distinct_id,
       event: 'first_microdollar_usage',
       properties: {
         model: usage.model,
         cost_mUsd: usage.cost,
-        has_payment_method: userHasPaymentMethod,
+        has_payment_method: hasPaymentMethod,
         has_prior_free_usage: !isFirst,
       },
     });
@@ -776,7 +787,7 @@ ${metaDataKindName}_cte AS (
   SELECT ${metaDataKindName}_id FROM ${metaDataKindName}_ins
 )`;
 
-type UsageStatementExecutor = Pick<DrizzleTransaction, 'execute'>;
+type UsageStatementExecutor = Pick<DrizzleConnection, 'execute'>;
 
 type UsageStatementResult = UsageRecordInsertResult & {
   isFirstUsage: boolean;
@@ -790,6 +801,14 @@ type UsageTransactionResult = {
 };
 
 export const USAGE_TRANSACTION_IDLE_TIMEOUT_MS = 60_000;
+
+function usageTransactionIdleTimeoutExpression(): SQL {
+  return sql`pg_catalog.set_config(
+    'idle_in_transaction_session_timeout',
+    ${`${USAGE_TRANSACTION_IDLE_TIMEOUT_MS}ms`},
+    true
+  )`;
+}
 
 export function usageTransactionIdleTimeoutQuery(): SQL {
   return sql`
@@ -812,13 +831,25 @@ async function insertUsageTransaction(
   bouncerUsageEvent: BouncerUsageEventEnqueue | null,
   priorMicrodollarUsage: number | null
 ): Promise<UsageTransactionResult> {
+  const requiresTransaction =
+    bouncerUsageEvent !== null ||
+    (coreUsageFields.organization_id != null && coreUsageFields.cost !== 0);
+  if (!requiresTransaction) {
+    const inserted = await insertUsageAndMetadataWithBalanceUpdate(
+      db,
+      coreUsageFields,
+      metadataFields,
+      priorMicrodollarUsage
+    );
+    return { inserted };
+  }
   return db.transaction(async tx => {
-    await setUsageTransactionIdleTimeout(tx);
     const inserted = await insertUsageAndMetadataWithBalanceUpdate(
       tx,
       coreUsageFields,
       metadataFields,
-      priorMicrodollarUsage
+      priorMicrodollarUsage,
+      true
     );
     // A spend-watched request's usage event commits with its billing row, so a Bouncer outage
     // cannot lose the spend it reports. A PK collision rolls this back together with the usage.
@@ -1111,12 +1142,17 @@ async function insertUsageAndMetadataWithBalanceUpdate(
   executor: UsageStatementExecutor,
   coreUsageFields: CoreUsage,
   metadataFields: UsageMetaData,
-  priorMicrodollarUsage: number | null
+  priorMicrodollarUsage: number | null,
+  setTransactionIdleTimeout = false
 ): Promise<UsageStatementResult> {
   const routingKeys = routingLookupFields(metadataFields);
   const routingCandidates = RoutingUsageMetadataSchema.shape.routing_candidates.parse(
     metadataFields.routing_candidates
   );
+  const transactionIdleTimeoutColumn = setTransactionIdleTimeout
+    ? sql`,
+            ${usageTransactionIdleTimeoutExpression()} AS transaction_idle_timeout`
+    : sql``;
   // Use a single SQL statement with CTEs to insert usage, upsert all lookup values, metadata, and update user balance in one roundtrip.
   // This ensures atomicity: microdollar_usage insert and kilocode_users.microdollars_used update happen together
   const result = await executor.execute<{
@@ -1337,6 +1373,7 @@ async function insertUsageAndMetadataWithBalanceUpdate(
             balance_update.kilo_pass_threshold,
             balance_update.auto_top_up_user,
             COALESCE(first_usage.is_first_usage, false) AS is_first_usage
+            ${transactionIdleTimeoutColumn}
           FROM microdollar_usage_ins
           LEFT JOIN balance_update ON true
           LEFT JOIN first_usage ON true

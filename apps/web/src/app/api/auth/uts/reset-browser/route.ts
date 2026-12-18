@@ -5,15 +5,17 @@ import {
   isAppOriginSubmission,
   retiredNextAuthSessionCookies,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { expiredDbscCookies } from '@kilocode/web-shared/lib/uts-bff/dbsc';
 import { presentedBrowserAuthorityCookies } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
 /**
  * The reset page's button (`browserResetResponse`): expires every sign-in cookie this browser
  * presented (authority bindings and credentials, the UTS session and transaction cookies, the
- * NextAuth session chunks), then hands off via a `200` page to sign-in. Ending the POST with a
- * handoff page breaks the `form-action` CSP redirect chain before `/users/sign_in` redirects to
- * the UTS issuer. It writes no row and ends no session, so no other browser is touched. Only a
- * same-origin form submission is admitted: a cross-site POST clears nothing.
+ * NextAuth session chunks, the DBSC bound cookie), then hands off via a `200` page to sign-in.
+ * Ending the POST with a handoff page breaks the `form-action` CSP redirect chain before
+ * `/users/sign_in` redirects to the UTS issuer. It writes no row and ends no session, so no other
+ * browser is touched. Only a same-origin form submission is admitted: a cross-site POST clears
+ * nothing.
  */
 export async function POST(request: Request): Promise<Response> {
   const setup = existingBrowserSessionSetup();
@@ -40,6 +42,7 @@ export async function POST(request: Request): Promise<Response> {
       ...presentedBrowserAuthorityCookies(cookieHeader, setup.appOrigin.startsWith('https://')),
       ...[...names].map(name => clearedCookie(setup, name)),
       ...retiredNextAuthSessionCookies(cookieHeader),
+      ...expiredDbscCookies(cookieHeader),
     ],
   });
 }

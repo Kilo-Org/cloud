@@ -1414,6 +1414,7 @@ describe('relation privileges', () => {
         'source_version',
         'credential_target_ref',
         'credential_recovery_required',
+        'request_digest',
       ].map(column => app(`uts.subject_operations(${column})`, 'SELECT')),
       ...[
         'operation_id',
@@ -1424,6 +1425,7 @@ describe('relation privileges', () => {
         'expires_at',
         'credential_target_ref',
         'credential_recovery_required',
+        'request_digest',
       ].map(column => app(`uts.subject_operations(${column})`, 'INSERT')),
       ...['intent_id', 'subject', 'state', 'batch_digest', 'applied_count'].map(column =>
         app(`uts.authority_holds(${column})`, 'SELECT')
@@ -1689,6 +1691,7 @@ describe('functions', () => {
       { routine: 'is_audit_event', grantee: 'uts_import' },
       { routine: 'is_current_credential_reset', grantee: 'uts_app' },
       { routine: 'is_current_web_invalidation_receipt', grantee: 'uts_app' },
+      { routine: 'is_current_workos_relink', grantee: 'uts_app' },
       { routine: 'is_resource_set', grantee: 'uts_app' },
       { routine: 'is_resource_set', grantee: 'uts_import' },
       { routine: 'is_scope', grantee: 'uts_app' },
@@ -1819,6 +1822,7 @@ describe('functions', () => {
       'uts.is_audit_event(jsonb)',
       'uts.is_current_credential_reset(text,text)',
       'uts.is_current_web_invalidation_receipt(uuid,text,bigint)',
+      'uts.is_current_workos_relink(text,text)',
       'uts.is_resource_set(text[])',
       'uts.is_scope_set(text[])',
       'uts.is_scope(text)',

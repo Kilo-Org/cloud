@@ -22,6 +22,7 @@ import type {
   MembershipRemovalInput,
   SubjectStore,
   SyncRow,
+  WorkosRelinkInput,
 } from '../../src/subjects/store';
 
 /**
@@ -55,6 +56,7 @@ type Stub = {
   publish?: 'published' | 'unpublished';
   credentialRemoval?: SyncRow;
   credentialReset?: SyncRow | Error;
+  workosRelink?: SyncRow;
   membershipRemoval?: SyncRow | Error;
   mirror?: { outcome: 'imported'; feedEntries: FeedEntry[] };
 };
@@ -63,11 +65,13 @@ function deps(stub: Stub = {}): InternalDeps & {
   published: FeedEntry[][];
   removals: CredentialRemovalInput[];
   resets: CredentialResetInput[];
+  relinks: WorkosRelinkInput[];
   memberships: MembershipRemovalInput[];
 } {
   const published: FeedEntry[][] = [];
   const removals: CredentialRemovalInput[] = [];
   const resets: CredentialResetInput[] = [];
+  const relinks: WorkosRelinkInput[] = [];
   const memberships: MembershipRemovalInput[] = [];
   const store: SubjectStore = {
     async applyOperation() {
@@ -92,6 +96,10 @@ function deps(stub: Stub = {}): InternalDeps & {
       resets.push(input);
       if (stub.credentialReset instanceof Error) throw stub.credentialReset;
       return stub.credentialReset ?? { outcome: 'applied', feedEntries: [entry] };
+    },
+    async syncWorkosRelink(input) {
+      relinks.push(input);
+      return stub.workosRelink ?? { outcome: 'applied', feedEntries: [entry] };
     },
     async syncMembershipRemoval(input) {
       memberships.push(input);
@@ -129,6 +137,7 @@ function deps(stub: Stub = {}): InternalDeps & {
     published,
     removals,
     resets,
+    relinks,
     memberships,
   };
 }
@@ -588,6 +597,64 @@ describe('credential reset authority', () => {
     expect(
       await call(post(path, body, bearer), deps({ credentialReset: unavailable }))
     ).toMatchObject({ status: 503, retryAfter: '2' });
+  });
+});
+
+describe('workos relink authority', () => {
+  const path = '/internal/authority/workos-relink';
+  const bearer = 'web uts:authority.sync';
+  const body = {
+    operation_id: randomUUID(),
+    subject: 'web-account',
+    actor: 'system:workos-relink',
+    source_version: 9,
+    provider_subject: 'user_01relink',
+    verified_email: 'member@company.test',
+    workos_connection_id: 'conn_01relink',
+    delete_passkeys: false,
+  };
+
+  it('requires Web authority and the strict relink payload before writing', async () => {
+    const routeDeps = deps();
+    expect((await call(post(path, body, null), routeDeps)).status).toBe(401);
+    expect((await call(post(path, body, REVOKE), routeDeps)).status).toBe(403);
+    for (const invalid of [
+      { ...body, workos_connection_id: undefined },
+      { ...body, delete_passkeys: 'false' },
+      { ...body, verified_email: 'Member@company.test' },
+      { ...body, subject: `uts_${'a'.repeat(26)}` },
+      { ...body, keep: [{ provider: 'email' }] },
+    ]) {
+      expect((await call(post(path, invalid, bearer), routeDeps)).status).toBe(400);
+    }
+    expect(routeDeps.relinks).toEqual([]);
+    expect(await call(post(path, body, bearer), routeDeps)).toMatchObject({
+      status: 200,
+      body: { outcome: 'applied', operation_id: body.operation_id },
+    });
+    expect(routeDeps.relinks).toEqual([
+      { environment: 'development', workload: 'web', request: body },
+    ]);
+    expect(routeDeps.published).toEqual([[entry]]);
+  });
+
+  it('publishes the quarantine before refusing', async () => {
+    const workosRelink = {
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+      feedEntries: [entry],
+    } satisfies SyncRow;
+    const routeDeps = deps({ workosRelink });
+    expect(await call(post(path, body, bearer), routeDeps)).toEqual({
+      status: 409,
+      retryAfter: null,
+      body: {
+        outcome: 'refused',
+        error: 'credential_recovery_required',
+        operation_id: body.operation_id,
+      },
+    });
+    expect(routeDeps.published).toEqual([[entry]]);
   });
 });
 

@@ -31,6 +31,9 @@ export type PasskeySummary = {
   last_used_at: string | null;
   device_type: string | null;
   backed_up: boolean;
+  // Optional: a list read from a server older than these fields still renders.
+  authenticator_name?: string | null;
+  storage_kind?: 'synced' | 'device_bound' | 'unknown';
 };
 
 /** The list row's date, in one deterministic format for every locale. */
@@ -40,8 +43,26 @@ export function formatPasskeyDate(value: string): string {
   return format(parsed, 'PP');
 }
 
+/** The user's own name, else the authenticator's, else the generic default. */
 function passkeyLabel(passkey: PasskeySummary): string {
-  return passkey.name?.trim() || 'Passkey';
+  return passkey.name?.trim() || passkey.authenticator_name || 'Passkey';
+}
+
+const STORAGE_LABELS = { synced: 'Synced', device_bound: 'Device-bound', unknown: null };
+
+/**
+ * The row's second line: the authenticator when the label does not already name it, then where
+ * the passkey lives, then when it was added.
+ */
+function passkeyDetails(passkey: PasskeySummary): string {
+  const label = passkeyLabel(passkey);
+  return [
+    passkey.authenticator_name === label ? null : passkey.authenticator_name,
+    STORAGE_LABELS[passkey.storage_kind ?? 'unknown'],
+    `Added ${formatPasskeyDate(passkey.created_at)}`,
+  ]
+    .filter(part => part)
+    .join(' · ');
 }
 
 /**
@@ -188,7 +209,7 @@ export function PasskeysCard({
                       <div className="min-w-0">
                         <div className="truncate font-medium">{passkeyLabel(passkey)}</div>
                         <div className="text-muted-foreground text-sm">
-                          Added {formatPasskeyDate(passkey.created_at)}
+                          {passkeyDetails(passkey)}
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-2">

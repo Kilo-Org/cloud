@@ -395,6 +395,8 @@ function browserSignedOut(
  * own status and flags, and is never cached. Its logs name no account. Only a session the app
  * authorized for an unblocked account moves its idle clock.
  */
+type UtsBrowserSessionReadOptions = { freshIssuerRead?: boolean; touch?: false };
+
 async function resolveUtsBrowserSession(
   opts: RequiredPermissions,
   requestCookieHeader: string | null,
@@ -404,7 +406,7 @@ async function resolveUtsBrowserSession(
     user?: User | null;
     ssoAuthority?: SsoDomainAuthority;
   },
-  freshIssuerRead = false
+  { freshIssuerRead = false, touch }: UtsBrowserSessionReadOptions = {}
 ): Promise<BrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
   const environment =
@@ -516,6 +518,7 @@ async function resolveUtsBrowserSession(
       );
     }
     if (
+      touch !== false &&
       !isBlockedAccount(auth.user) &&
       !opts.allowRefusedAccountSelfCleanup &&
       bff.isBrowserSessionTouchDue(session)
@@ -679,7 +682,7 @@ async function resolveScopedBrowserSession(
   opts: RequiredPermissions,
   cookieHeader: string | null,
   utsOnly = false,
-  freshIssuerRead = false
+  options: UtsBrowserSessionReadOptions = {}
 ): Promise<BrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
   const secure = NEXTAUTH_URL.startsWith('https://') || process.env.VERCEL !== undefined;
@@ -688,7 +691,7 @@ async function resolveScopedBrowserSession(
     return null;
   }
   const canReusePreloadedUser =
-    !freshIssuerRead &&
+    !options.freshIssuerRead &&
     hasWarmScopedUtsSessionReadFn !== null &&
     hasWarmScopedUtsSessionReadFn(cookieHeader);
   const preloaded = canReusePreloadedUser
@@ -729,7 +732,7 @@ async function resolveScopedBrowserSession(
         user: preloadedUser?.user,
         ssoAuthority: preloadedUser?.ssoAuthority,
       },
-      freshIssuerRead
+      options
     );
     return { ...(result ?? browserSignedOut()), authorityRead };
   }
@@ -795,6 +798,27 @@ export async function readScopedUtsBrowserSession(
   if (resolved?.status !== 'signed_in' || resolved.family !== 'uts') return null;
   const { user, webSessionId } = resolved.auth;
   return webSessionId ? { status: 'active', user, userId: user.id, sessionId: webSessionId } : null;
+}
+
+/** Checks the exact published UTS generation without letting a DBSC refresh extend its idle life. */
+export async function checkScopedUtsBrowserSession(
+  cookieHeader: string | null
+): Promise<
+  | { status: 'active'; generation: string }
+  | { status: 'unavailable'; retryAfterSeconds: number | null }
+  | { status: 'inactive' }
+> {
+  const resolved = await resolveScopedBrowserSession({ adminOnly: false }, cookieHeader, true, {
+    freshIssuerRead: true,
+    touch: false,
+  });
+  if (resolved?.status === 'unavailable') {
+    return { status: 'unavailable', retryAfterSeconds: resolved.retryAfterSeconds };
+  }
+  const authority = resolved?.authorityRead;
+  if (resolved?.status !== 'signed_in' || resolved.family !== 'uts') return { status: 'inactive' };
+  if (authority?.kind !== 'current') return { status: 'inactive' };
+  return { status: 'active', generation: authority.authority.generation };
 }
 
 /** The browser decision without account data or credentials. */
@@ -2497,9 +2521,11 @@ async function resolveBrowserSession(
   { includeVerifiedExpiry, requestHeaders, freshIssuerRead }: SessionReadOptions = {}
 ): Promise<BrowserSessionResolution | null> {
   try {
-    const scoped = await resolveScopedBrowserSession(opts, cookieHeader, false, freshIssuerRead);
+    const scoped = await resolveScopedBrowserSession(opts, cookieHeader, false, {
+      freshIssuerRead,
+    });
     if (scoped !== null) return scoped;
-    const uts = await resolveUtsBrowserSession(opts, cookieHeader, undefined, freshIssuerRead);
+    const uts = await resolveUtsBrowserSession(opts, cookieHeader, undefined, { freshIssuerRead });
     if (uts !== null) return uts;
 
     const verified = includeVerifiedExpiry

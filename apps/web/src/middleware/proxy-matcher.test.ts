@@ -36,6 +36,10 @@ const MATCHER_CASES = [
   ['/favicon.ico', false],
   ['/_next/static/chunk.js', false],
   ['/_next/image?url=%2Flogo.png', false],
+  // Public avatar asset route (owns its own CSP and avoids Set-Cookie / generic app CSP).
+  ['/api/avatars', false],
+  ['/api/avatars/', false],
+  ['/api/avatars/12345678-1234-4234-8234-123456789abc', false],
   // AI Gateway `beforeFiles` rewrite sources (ai-gateway-rewrites.mjs).
   ['/api/gateway', false],
   ['/api/gateway/', false],
@@ -63,6 +67,7 @@ const MATCHER_CASES = [
   ['/api/up', false],
   ['/api/up/', false],
   // Strict boundaries: prefix-adjacent and non-rewrite routes still run.
+  ['/api/avatars-other', true],
   ['/api/gateway-other', true],
   ['/api/gateway-other/v1/models', true],
   ['/api/openrouter-other', true],
@@ -122,6 +127,7 @@ describe('proxy matcher', () => {
   test('AI Gateway and M2M exclusions appear in both matcher entries', () => {
     const [apiEntry, , catchAllEntry] = PROXY_MATCHER;
     for (const fragment of [
+      'avatars(?:/|$)',
       'gateway(?:/|$)',
       'openrouter(?:/|$)',
       'fim/completions/?$',

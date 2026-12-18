@@ -123,8 +123,15 @@ export type NetworkContext = {
 
 export type Ceremony = (typeof webauthnCeremony.enumValues)[number];
 
-/** A passkey as WebAuthn options list it (`excludeCredentials`, `allowCredentials`). */
-export type PasskeyDescriptor = { credentialId: Uint8Array; transports: string[] };
+/**
+ * A passkey as WebAuthn options list it (`excludeCredentials`, `allowCredentials`), with the
+ * backup-eligible flag its registration recorded.
+ */
+export type PasskeyDescriptor = {
+  credentialId: Uint8Array;
+  transports: string[];
+  backupEligible: boolean;
+};
 
 export type ChallengeInput = {
   ceremony: Ceremony;
@@ -136,6 +143,11 @@ export type ChallengeInput = {
   newUserHandle: Uint8Array | null;
   /** The session the page was rendered for, checked against the live session it reads. */
   expectedSessionId?: string;
+  /**
+   * A step-up that admits only device-bound passkeys (`UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY`,
+   * src/signin/passkey/hardware.ts).
+   */
+  deviceBoundOnly?: true;
 };
 
 export type ChallengeResult =
@@ -156,7 +168,9 @@ export type ChallengeResult =
         | 'limit_reached'
         | 'account_managed_by_web'
         | 'gate_required'
-        | 'session_mismatch';
+        | 'session_mismatch'
+        // A device-bound-only step-up for an account whose passkeys are all synced.
+        | 'hardware_passkey_required';
     };
 
 export type AssertionInput = {
@@ -175,6 +189,7 @@ export type StoredPasskey = {
   signCount: bigint;
   userHandle: Uint8Array;
   transports: string[];
+  backupEligible: boolean;
 };
 
 export type AssertionRead =

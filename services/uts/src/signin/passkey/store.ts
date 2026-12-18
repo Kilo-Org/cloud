@@ -45,6 +45,7 @@ import type {
 import { claimSessionDeniedAudit } from '../rate-store';
 import { writeSignInAudit, writeSignInNotice } from '../store-effects';
 import { base64url } from '../../token/credentials';
+import { deviceBound } from './hardware';
 
 const now = sql<string>`now()`;
 /** The challenge lifetime in SQL. */
@@ -216,6 +217,7 @@ export async function createChallenge(
     .select({
       credentialId: p.credentialId,
       transports: p.transports,
+      backupEligible: p.backupEligible,
       rpId: p.rpId,
       userHandle: p.userHandle,
     })
@@ -224,7 +226,11 @@ export async function createChallenge(
     .orderBy(p.addedAt);
   const passkeys = credentials
     .filter(key => key.rpId === input.rpId)
-    .map(({ credentialId, transports }) => ({ credentialId, transports }));
+    .map(({ credentialId, transports, backupEligible }) => ({
+      credentialId,
+      transports,
+      backupEligible,
+    }));
   if (input.ceremony === 'step_up') {
     if (passkeys.length === 0) {
       return {
@@ -234,8 +240,12 @@ export async function createChallenge(
         email: live.email,
       };
     }
+    // Under the hardware rule only a device-bound passkey may answer, and an account holding
+    // none gets no challenge, so a refused step-up never supersedes the session's pending one.
+    const allowed = input.deviceBoundOnly === true ? passkeys.filter(deviceBound) : passkeys;
+    if (allowed.length === 0) return { outcome: 'hardware_passkey_required' };
     await insertChallenge(tx, input, live.accountId, live.id, null);
-    return { outcome: 'created', registration: null, passkeys };
+    return { outcome: 'created', registration: null, passkeys: allowed };
   }
   if (credentials.length >= 20) return { outcome: 'limit_reached' };
   // No gate pass, no challenge: this early check avoids starting WebAuthn when no open
@@ -297,6 +307,7 @@ export async function readAssertion(
       signCount: p.signCount,
       userHandle: p.userHandle,
       transports: p.transports,
+      backupEligible: p.backupEligible,
     })
     .from(p)
     .where(

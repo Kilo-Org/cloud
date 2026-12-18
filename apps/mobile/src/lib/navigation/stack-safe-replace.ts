@@ -1,6 +1,5 @@
 import { type Href, type NativeStackNavigationProp, useNavigation, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { Platform } from 'react-native';
 
 /**
  * The `router.replace` call signature, so helpers that already take a router
@@ -107,7 +106,7 @@ export function useStackSafeReplace(): StackSafeReplaceRouter {
   const pendingSourcesRef = useRef<Map<string, PendingSource>>(new Map());
 
   useEffect(() => {
-    if (Platform.OS !== 'android') {
+    if (process.env.EXPO_OS === 'ios') {
       return undefined;
     }
     return navigation.addListener('transitionEnd', () => {
@@ -160,10 +159,11 @@ export function useStackSafeReplace(): StackSafeReplaceRouter {
       // `@react-navigation/native-stack` to promote the pushed route and its
       // successors into stacked page sheets on regular-width displays (iPad,
       // unfolded iPhone Duo), so iOS keeps the native atomic replace.
-      if (Platform.OS !== 'android') {
+      if (process.env.EXPO_OS === 'ios') {
         router.replace(href);
         return;
       }
+
       const state = navigation.getState();
       const sourceKey = state.routes[state.index]?.key ?? null;
       if (sourceKey !== null) {

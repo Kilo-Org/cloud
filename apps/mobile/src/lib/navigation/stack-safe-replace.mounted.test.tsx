@@ -1,6 +1,6 @@
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type StackSafeReplaceRouter, useStackSafeReplace } from './stack-safe-replace';
 
@@ -10,15 +10,10 @@ type State = { routes: Route[]; index: number };
 const pushMock = vi.hoisted(() => vi.fn());
 const replaceMock = vi.hoisted(() => vi.fn());
 const resetMock = vi.hoisted(() => vi.fn());
-const platform = vi.hoisted(() => ({ OS: 'android' as 'android' | 'ios' }));
 
 type Nav = { state: State; transitionEnd: (() => void) | undefined };
 
 const nav = vi.hoisted<Nav>(() => ({ state: { routes: [], index: 0 }, transitionEnd: undefined }));
-
-vi.mock('react-native', () => ({
-  Platform: platform,
-}));
 
 vi.mock('expo-router', () => {
   // Real expo-router returns the same router and navigator objects on every
@@ -84,7 +79,7 @@ function unmount(renderer: TestRenderer.ReactTestRenderer) {
 
 describe('useStackSafeReplace', () => {
   beforeEach(() => {
-    platform.OS = 'android';
+    vi.stubEnv('EXPO_OS', 'android');
     pushMock.mockReset();
     replaceMock.mockReset();
     resetMock.mockReset();
@@ -92,6 +87,10 @@ describe('useStackSafeReplace', () => {
     latestRouter = undefined;
     latestReplace = undefined;
     setStack([TABS, r('new-1', 'agent-chat/new')], 1);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it('pushes instead of replacing, so the stack never swaps both screens at once', () => {
@@ -349,8 +348,9 @@ describe('useStackSafeReplace', () => {
   });
 
   it('uses native router.replace on iOS so hand-offs from a modal never stack page sheets', () => {
-    platform.OS = 'ios';
+    vi.stubEnv('EXPO_OS', 'ios');
     setStack([TABS, r('tour-1', 'tour')], 1);
+
     const renderer = mount();
 
     latestReplace?.('/(app)/agent-chat/new?preselectRunOn=cloud');

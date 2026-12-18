@@ -202,7 +202,7 @@ test('task breakdowns reconcile across live, mixed, and complete daily windows',
           .reduce((sum, row) => sum + row.requestCount, 0)
       ).toBe('implementation' in counts ? counts.implementation : 0);
 
-      // The Usage totals read the complete day from `usage_daily`; task reads stay hourly.
+      // Non-task reads and the Usage totals read the complete day from `usage_daily`; task reads stay hourly.
       const { timeseries } = await caller.getTimeseries({ ...filters, metric: 'cost' });
       const general = await usageCaller.getTimeseries({ ...filters, metric: 'cost' });
       expect(timeseries).toEqual(general.timeseries);

@@ -981,6 +981,15 @@ const boxModelSchema = z.object({
     .optional(),
 });
 
+/** A fail-closed return can leave probes in flight; consume any rejection they could report. */
+const discardRejection = async (promise: Promise<unknown>): Promise<void> => {
+  try {
+    await promise;
+  } catch {
+    // The caller has already returned the measurement failure.
+  }
+};
+
 /** One frame's content box in its parent's viewport coordinates. */
 const readFrameContentBox = async (
   session: Pick<BrowserToolPageSession, 'send'>,
@@ -1016,6 +1025,44 @@ const intersectBox = (outer: ScreenshotBox, inner: ScreenshotBox): ScreenshotBox
   return { height: Math.max(0, bottom - top), left, top, width: Math.max(0, right - left) };
 };
 
+const readFrameContentBoxes = async (
+  session: Pick<BrowserToolPageSession, 'send'>,
+  backendNodeIds: ReadonlySet<number>
+): Promise<ReadonlyMap<number, ScreenshotBox>> => {
+  if (backendNodeIds.size === 0) {
+    return new Map();
+  }
+
+  const entries = await Promise.all(
+    Array.from(
+      backendNodeIds,
+      async backendNodeId =>
+        [backendNodeId, await readFrameContentBox(session, backendNodeId)] as const
+    )
+  );
+  const boxes = new Map<number, ScreenshotBox>();
+
+  for (const [backendNodeId, box] of entries) {
+    if (box !== undefined) {
+      boxes.set(backendNodeId, box);
+    }
+  }
+
+  return boxes;
+};
+
+const frameParentMap = (
+  frames: readonly BrowserAgentFrame[]
+): ReadonlyMap<string, string | undefined> => {
+  const parents = new Map<string, string | undefined>();
+
+  for (const frame of frames) {
+    parents.set(frame.id, frame.parentId);
+  }
+
+  return parents;
+};
+
 /**
  * The frames whose boxes clip one frame's region, innermost first. `undefined`
  * when an ancestor is missing from the frame list: its box is then unknown,
@@ -1023,15 +1070,9 @@ const intersectBox = (outer: ScreenshotBox, inner: ScreenshotBox): ScreenshotBox
  * capture fails instead.
  */
 const frameChain = (
-  frames: readonly BrowserAgentFrame[],
+  parents: ReadonlyMap<string, string | undefined>,
   frameId: string
 ): readonly string[] | undefined => {
-  const parents = new Map<string, string | undefined>();
-
-  for (const frame of frames) {
-    parents.set(frame.id, frame.parentId);
-  }
-
   const chain: string[] = [];
   let current: string | undefined = frameId;
 
@@ -1077,11 +1118,12 @@ export const readWithheldFrameBoxes = async (
       frames.filter(frame => frame.parentId !== undefined).map(frame => frame.id)
     ));
   const offset = options.offset ?? { x: 0, y: 0 };
+  const parents = frameParentMap(frames);
   const chains: { readonly chain: readonly string[]; readonly frame: WithheldFrame }[] = [];
   const ownerBackendNodeIds = new Set<number>();
 
   for (const frame of withheld) {
-    const chain = frameChain(frames, frame.frameId);
+    const chain = frameChain(parents, frame.frameId);
 
     if (chain === undefined) {
       return {
@@ -1104,13 +1146,7 @@ export const readWithheldFrameBoxes = async (
     chains.push({ chain, frame });
   }
 
-  const boxEntries = await Promise.all(
-    [...ownerBackendNodeIds].map(
-      async ownerBackendNodeId =>
-        [ownerBackendNodeId, await readFrameContentBox(session, ownerBackendNodeId)] as const
-    )
-  );
-  const boxByOwner = new Map(boxEntries);
+  const boxByOwner = await readFrameContentBoxes(session, ownerBackendNodeIds);
   const boxes: ScreenshotBox[] = [];
 
   for (const { chain, frame } of chains) {
@@ -1386,23 +1422,13 @@ export const readSensitiveFieldBoxes = async (
     return { boxes: [] };
   }
 
-  const owners =
-    options.owners ??
-    (await readFrameOwners(
-      session,
-      frames.filter(frame => frame.parentId !== undefined).map(frame => frame.id)
-    ));
   const offset = options.offset ?? { x: 0, y: 0 };
-  const boxes: ScreenshotBox[] = [];
-  const probes = await Promise.all(
-    readable.map(frame =>
-      readFrameSensitiveBoxes(session, frame.id, options.childSessions?.get(frame.id))
-    )
-  );
+  const parents = frameParentMap(frames);
+  const chains: { readonly chain: readonly string[]; readonly frame: BrowserAgentFrame }[] = [];
+  const neededFrameIds = new Set<string>();
 
-  for (const [index, frame] of readable.entries()) {
-    const probe = probes[index] ?? { boxes: [], scrollX: 0, scrollY: 0 };
-    const chain = frameChain(frames, frame.id);
+  for (const frame of readable) {
+    const chain = frameChain(parents, frame.id);
 
     if (chain === undefined) {
       return {
@@ -1410,6 +1436,43 @@ export const readSensitiveFieldBoxes = async (
       };
     }
 
+    chains.push({ chain, frame });
+
+    for (const frameId of chain) {
+      neededFrameIds.add(frameId);
+    }
+  }
+
+  const probePromise = Promise.all(
+    readable.map(frame =>
+      readFrameSensitiveBoxes(session, frame.id, options.childSessions?.get(frame.id))
+    )
+  );
+  void discardRejection(probePromise);
+
+  const owners = options.owners ?? (await readFrameOwners(session, [...neededFrameIds]));
+  const ownerBackendNodeIds = new Set<number>();
+
+  for (const { chain, frame } of chains) {
+    for (const frameId of chain) {
+      const ownerBackendNodeId = owners.get(frameId);
+
+      if (ownerBackendNodeId === undefined) {
+        return {
+          error: `The region of a ${frame.origin} form field could not be measured, so no screenshot was returned.`,
+        };
+      }
+
+      ownerBackendNodeIds.add(ownerBackendNodeId);
+    }
+  }
+
+  const boxByOwner = await readFrameContentBoxes(session, ownerBackendNodeIds);
+  const probes = await probePromise;
+  const boxes: ScreenshotBox[] = [];
+
+  for (const [index, { chain, frame }] of chains.entries()) {
+    const probe = probes[index] ?? { boxes: [], scrollX: 0, scrollY: 0 };
     let frameOriginX = 0;
     let frameOriginY = 0;
 
@@ -1422,8 +1485,7 @@ export const readSensitiveFieldBoxes = async (
         };
       }
 
-      // eslint-disable-next-line no-await-in-loop -- ancestor chain, one box per level
-      const box = await readFrameContentBox(session, ownerBackendNodeId);
+      const box = boxByOwner.get(ownerBackendNodeId);
 
       if (box === undefined) {
         return {

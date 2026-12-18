@@ -157,18 +157,23 @@ const VirtualizedModelList = ({
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const pendingFocusRef = useRef<PendingFocusTarget | null>(null);
   const lastFocusedRowRef = useRef<(RowFocusTarget & { rowKey: string }) | null>(null);
+  const getItemKey = useCallback((index: number) => rows[index]?.key ?? index, [rows]);
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLElement>({
     count: rows.length,
     estimateSize: estimateRowSize,
-    getItemKey: (index: number) => rows[index]?.key ?? index,
+    getItemKey,
     getScrollElement: () => scrollElement,
     measureElement: measureRowElement,
     overscan: ROW_OVERSCAN,
     scrollMargin,
   });
+  const trimmedSearch = search.trim();
   const selectedIndex = useMemo(
-    () => rows.findIndex(row => row.type === 'model' && row.model.id === model),
-    [model, rows]
+    () =>
+      model === '' || trimmedSearch.length > 0
+        ? -1
+        : rows.findIndex(row => row.type === 'model' && row.model.id === model),
+    [model, rows, trimmedSearch]
   );
   const previousSearchRef = useRef(search);
   const didScrollToSelectedRef = useRef(false);
@@ -627,7 +632,7 @@ export const ModelPicker = ({
   });
 
   const selectedOption = useMemo(
-    () => modelOptions.find(option => option.id === model),
+    () => (model === '' ? undefined : modelOptions.find(option => option.id === model)),
     [model, modelOptions]
   );
   // Always show the conversation's own model: its name when the catalog has it, its raw id

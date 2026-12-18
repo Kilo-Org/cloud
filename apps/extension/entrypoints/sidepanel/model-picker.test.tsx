@@ -1,4 +1,4 @@
-/* eslint-disable capitalized-comments, id-length, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, jest/no-conditional-expect, jest/no-conditional-in-test, max-lines, no-unused-expressions, sort-keys, vitest/prefer-import-in-mock, vitest/prefer-called-times -- test fixture constraints */
+/* eslint-disable capitalized-comments, id-length, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, jest/no-conditional-expect, jest/no-conditional-in-test, max-lines, no-unused-expressions, sort-keys, vitest/max-expects, vitest/prefer-import-in-mock, vitest/prefer-called-times -- test fixture constraints */
 /* eslint-disable import/first */
 // @vitest-environment jsdom
 
@@ -26,6 +26,7 @@ if (!('ResizeObserver' in globalThis)) {
 }
 
 const buildRowsSpy = vi.hoisted(() => vi.fn());
+const rowReadCounts = vi.hoisted(() => ({ key: 0, model: 0 }));
 
 vi.mock('./use-model-preferences', () => ({
   useModelPreferences: vi.fn(),
@@ -41,7 +42,30 @@ vi.mock('@/src/shared/model-picker-rows', async importOriginal => {
       ...args: Parameters<typeof actual.buildExtensionModelPickerRows>
     ) => {
       buildRowsSpy(...args);
-      return actual.buildExtensionModelPickerRows(...args);
+      const rows = actual.buildExtensionModelPickerRows(...args);
+      for (const row of rows) {
+        const { key } = row;
+        Object.defineProperty(row, 'key', {
+          configurable: true,
+          enumerable: true,
+          get: () => {
+            rowReadCounts.key += 1;
+            return key;
+          },
+        });
+        if (row.type === 'model') {
+          const { model } = row;
+          Object.defineProperty(row, 'model', {
+            configurable: true,
+            enumerable: true,
+            get: () => {
+              rowReadCounts.model += 1;
+              return model;
+            },
+          });
+        }
+      }
+      return rows;
     },
   };
 });
@@ -113,6 +137,33 @@ describe('model picker stored-model display', () => {
       expect(trigger.textContent).toContain('Loading models...');
       expect(trigger.dataset['modelId']).toBeUndefined();
     }
+  });
+
+  it('shows Loading models... with a populated catalog without reading option ids', () => {
+    let idReads = 0;
+    const modelOptions = Array.from({ length: 40 }, (_, index) => {
+      const option = gatewayModel(`org/model-${index}`, `Model ${index}`);
+      const { id } = option;
+      Object.defineProperty(option, 'id', {
+        configurable: true,
+        enumerable: true,
+        get: () => {
+          idReads += 1;
+          return id;
+        },
+      });
+      return option;
+    });
+
+    const { getByLabelText } = renderModelPicker({ model: '', modelOptions });
+
+    const trigger = getByLabelText('Model');
+    if (trigger instanceof HTMLButtonElement) {
+      expect(trigger.textContent).toContain('Loading models...');
+      expect(trigger.dataset['modelId']).toBeUndefined();
+    }
+
+    expect(idReads).toBe(0);
   });
 
   it('shows the catalog name when the catalog contains the stored model', () => {
@@ -445,6 +496,146 @@ describe('model picker virtualization', () => {
       return typeof arg === 'object' && arg !== null ? (arg as { top?: number }).top : undefined;
     });
     expect(scrollTops.some(top => typeof top === 'number' && top > 0)).toBe(true);
+  });
+
+  it('does not scan rows for the selected model while a search is active', () => {
+    const view = renderModelPicker({ model: 'org/model-239', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const search = view.getByLabelText('Search models');
+    rowReadCounts.model = 0;
+    fireEvent.change(search, { target: { value: 'model' } });
+
+    expect(document.querySelectorAll('[data-model-row]').length).toBeGreaterThan(0);
+    expect(rowReadCounts.model).toBeLessThan(catalogSize);
+  });
+
+  it('keeps row keys stable across unchanged rerenders and a scroll without scanning the catalog', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const mountedBefore = document.querySelectorAll('[data-index]').length;
+    const firstIndexBefore = document.querySelector<HTMLElement>('[data-index]')?.dataset['index'];
+    expect(mountedBefore).toBeGreaterThan(0);
+
+    rowReadCounts.key = 0;
+    view.rerender(modelPickerElement({ model: 'org/model-0', modelOptions: largeCatalog }));
+    view.rerender(modelPickerElement({ model: 'org/model-0', modelOptions: largeCatalog }));
+
+    expect(document.querySelectorAll('[data-index]')).toHaveLength(mountedBefore);
+    expect(document.querySelector<HTMLElement>('[data-index]')?.dataset['index']).toBe(
+      firstIndexBefore
+    );
+    expect(rowReadCounts.key).toBeLessThan(catalogSize / 2);
+
+    const dialog = view.getByRole('dialog', { name: 'Select model' });
+    rowReadCounts.key = 0;
+    dialog.scrollTop = 1200;
+    fireEvent.scroll(dialog);
+
+    const firstIndexAfter = document.querySelector<HTMLElement>('[data-index]')?.dataset['index'];
+    expect(Number(firstIndexAfter)).toBeGreaterThan(Number(firstIndexBefore));
+    expect(document.querySelectorAll('[data-index]').length).toBeLessThan(60);
+    expect(rowReadCounts.key).toBeLessThan(catalogSize / 2);
+  });
+
+  it('reorders favorites in place while keeping bounded mounts, labels, stars and selection', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    mockUseModelPreferences.mockReturnValue({
+      favorites: new Set(['org/model-200']),
+      refetch: vi.fn(),
+      status: 'ready',
+      toggleError: false,
+      toggleFavorite: vi.fn(),
+    });
+    view.rerender(modelPickerElement({ model: 'org/model-0', modelOptions: largeCatalog }));
+
+    const favoriteRow = document.querySelector<HTMLElement>(
+      'button[data-model-id="org/model-200"]'
+    );
+    const favoriteStar = document.querySelector<HTMLElement>(
+      'button[data-model-star="org/model-200"]'
+    );
+    const selectedRow = document.querySelector<HTMLElement>(
+      '[data-index] button[data-model-id="org/model-0"]'
+    );
+    expect(favoriteRow?.textContent).toContain('Model 200');
+    expect(favoriteStar?.getAttribute('aria-pressed')).toBe('true');
+    expect(selectedRow?.getAttribute('aria-current')).toBe('true');
+    expect(document.querySelectorAll('[data-model-row]').length).toBeLessThan(60);
+
+    const nodesBefore = document.querySelectorAll('[data-index]').length;
+    mockUseModelPreferences.mockReturnValue({
+      favorites: new Set(['org/model-100']),
+      refetch: vi.fn(),
+      status: 'ready',
+      toggleError: false,
+      toggleFavorite: vi.fn(),
+    });
+    view.rerender(modelPickerElement({ model: 'org/model-0', modelOptions: largeCatalog }));
+
+    const movedRow = document.querySelector<HTMLElement>('button[data-model-id="org/model-100"]');
+    const movedStar = document.querySelector<HTMLElement>(
+      'button[data-model-star="org/model-100"]'
+    );
+    const unfavoritedStar = document.querySelector<HTMLElement>(
+      'button[data-model-star="org/model-0"]'
+    );
+    expect(movedRow?.textContent).toContain('Model 100');
+    expect(movedStar?.getAttribute('aria-pressed')).toBe('true');
+    expect(unfavoritedStar?.getAttribute('aria-pressed')).toBe('false');
+    expect(document.querySelector<HTMLElement>('[data-model-row]')?.dataset['modelRow']).toBe(
+      'org/model-100'
+    );
+    expect(document.querySelector('[data-model-row="org/model-200"]')).toBeNull();
+    expect(
+      document
+        .querySelector<HTMLElement>('[data-index] button[data-model-id="org/model-0"]')
+        ?.getAttribute('aria-current')
+    ).toBe('true');
+    expect(document.querySelectorAll('[data-index]')).toHaveLength(nodesBefore);
+    expect(document.querySelectorAll('[data-model-row]').length).toBeLessThan(60);
+  });
+
+  it('replaces an equal-sized catalog with updated labels, stars and selection', () => {
+    const replacementCatalog = largeCatalog.map((_, index) =>
+      index === 0
+        ? gatewayModel('org/model-0', 'Fresh Model 0')
+        : gatewayModel(`next/model-${index}`, `Next Model ${index}`)
+    );
+    expect(replacementCatalog).toHaveLength(largeCatalog.length);
+
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+    const nodesBefore = document.querySelectorAll('[data-index]').length;
+
+    mockUseModelPreferences.mockReturnValue({
+      favorites: new Set(['next/model-3']),
+      refetch: vi.fn(),
+      status: 'ready',
+      toggleError: false,
+      toggleFavorite: vi.fn(),
+    });
+    view.rerender(modelPickerElement({ model: 'org/model-0', modelOptions: replacementCatalog }));
+
+    const selectedRow = document.querySelector<HTMLElement>(
+      '[data-index] button[data-model-id="org/model-0"]'
+    );
+    const freshRow = document.querySelector<HTMLElement>(
+      '[data-index] button[data-model-id="next/model-3"]'
+    );
+    const freshStar = document.querySelector<HTMLElement>('button[data-model-star="next/model-3"]');
+    expect(selectedRow?.textContent).toContain('Fresh Model 0');
+    expect(selectedRow?.getAttribute('aria-current')).toBe('true');
+    expect(freshRow?.textContent).toContain('Next Model 3');
+    expect(freshStar?.getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelector('[data-model-id="org/model-1"]')).toBeNull();
+    expect(document.querySelector('[data-model-row="org/model-1"]')).toBeNull();
+    expect(document.querySelectorAll('[data-index]')).toHaveLength(nodesBefore);
+    expect(document.querySelectorAll('[data-model-row]').length).toBeLessThan(60);
+    expect(document.querySelectorAll('[data-model-row]').length).toBeGreaterThan(0);
   });
 
   it('resets scroll position to the top when the search changes', () => {

@@ -102,52 +102,27 @@ const ConversationVirtualRow = ({
 }: {
   index: number;
   item: GroupedConversationItem;
-  measureElement: (element: HTMLElement) => void;
+  measureElement: (element: HTMLElement | null) => void;
   onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
   start: number;
   streamingMessageId?: string | undefined;
   tabLabels?: ReadonlyMap<number, string> | undefined;
-}): JSX.Element => {
-  const rowRef = useRef<HTMLDivElement | null>(null);
-
-  useLayoutEffect(() => {
-    const row = rowRef.current;
-
-    if (row === null) {
-      return;
-    }
-
-    measureElement(row);
-
-    const observer = new ResizeObserver(() => {
-      measureElement(row);
-    });
-
-    observer.observe(row);
-
-    return () => {
-      observer.disconnect();
-    };
-  }, [measureElement]);
-
-  return (
-    <div
-      className="absolute left-0 top-0 w-full pb-2"
-      data-index={index}
-      key={getConversationItemKey(item)}
-      ref={rowRef}
-      style={getVirtualRowStyle(start)}
-    >
-      <AgentConversationItemView
-        item={item}
-        onRetryError={onRetryError}
-        streamingMessageId={streamingMessageId}
-        tabLabels={tabLabels}
-      />
-    </div>
-  );
-};
-
+}): JSX.Element => (
+  <div
+    className="absolute left-0 top-0 w-full pb-2"
+    data-index={index}
+    key={getConversationItemKey(item)}
+    ref={measureElement}
+    style={getVirtualRowStyle(start)}
+  >
+    <AgentConversationItemView
+      item={item}
+      onRetryError={onRetryError}
+      streamingMessageId={streamingMessageId}
+      tabLabels={tabLabels}
+    />
+  </div>
+);
 export const ConversationList = ({
   emptyHint,
   items,

@@ -204,7 +204,7 @@ export function MemberRow({
     'currentDailyUsageUsd' in member ? member.currentDailyUsageUsd : null;
   // A money amount's symbol is neutral to the paragraph's direction, so each
   // run keeps its own left-to-right order inside the pair.
-  const dailyLimit = member.dailyUsageLimitUsd;
+  const dailyLimit = enableUsageLimits ? member.dailyUsageLimitUsd : null;
   const limitText =
     dailyLimit == null ? null : isolateLtrBidiText(formatPrefixedMoney(dailyLimit, i18n.language));
   const spendText =

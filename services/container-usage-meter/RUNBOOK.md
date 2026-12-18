@@ -131,8 +131,8 @@ The external Snowflake pipeline still needs an operator check.
 Native Cloudflare Containers compute uses the same organization consumption transaction as model usage.
 The transaction updates daily member usage and the paying organization's wallet, then advances Kilo Pass qualifying spend.
 The acting member is the session's trusted `identity.userId`. Native bot usage retains it in `metadata.billingUserId`.
-Bot actor identity and `onBehalfOf` remain unchanged. Seat-based organizations continue to ignore member limits.
-Other organizations use the smaller of wallet balance and remaining daily allowance, with the same $5 compute floor.
+Bot actor identity and `onBehalfOf` remain unchanged. Seat-based organizations opt into daily member limits.
+When limits apply, compute uses the smaller of wallet balance and remaining daily allowance, with the same $5 compute floor.
 An organization top-up does not restore a member's allowance. An owner or admin must adjust that limit when required.
 One heartbeat per running container can exceed the remaining wallet or member allowance before compute stops.
 

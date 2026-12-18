@@ -44,6 +44,7 @@ import {
 import { PREVIEW_MARKER_EXPIRES_HEADER } from '../shared/preview-headers.js';
 import { BROWSER_TAG, TUNNEL_TAG } from './browser-sockets.js';
 import { PreviewTunnel } from './preview-tunnel-do.js';
+import { TunnelState } from './tunnel-state.js';
 
 const STREAM = 0x8000_0000;
 
@@ -348,6 +349,64 @@ describe('PreviewTunnel open preparation', () => {
     const response = await instance.fetch(
       previewRequest(null, { [PREVIEW_MARKER_EXPIRES_HEADER]: expires })
     );
+
+    expect(response.status).toBe(401);
+    expect(await response.text()).toBe('Preview session expired');
+    expect(tunnel.sent).toHaveLength(0);
+  });
+
+  it('returns 401 without opening a stream when the session expires during the tunnel wait', async () => {
+    vi.useFakeTimers();
+    const { instance, tunnel } = setup();
+    let deliver!: (wait: { ok: true; tunnel: TunnelState }) => void;
+    const waiting = new Promise<{ ok: true; tunnel: TunnelState }>(resolve => {
+      deliver = resolve;
+    });
+    vi.spyOn(
+      instance as unknown as {
+        currentOrDemandedTunnel: () => Promise<{ ok: true; tunnel: TunnelState }>;
+      },
+      'currentOrDemandedTunnel'
+    ).mockReturnValue(waiting);
+    const request = previewRequest(null, {
+      [PREVIEW_MARKER_EXPIRES_HEADER]: String(Date.now() + 1_000),
+    });
+    const pending = instance.fetch(request);
+    await flushMicrotasks();
+
+    vi.advanceTimersByTime(1_000);
+    deliver({ ok: true, tunnel: new TunnelState(tunnel as unknown as WebSocket, 7) });
+    const response = await pending;
+
+    expect(response.status).toBe(401);
+    expect(await response.text()).toBe('Preview session expired');
+    expect(tunnel.sent).toHaveLength(0);
+  });
+
+  it('returns 401 for a WebSocket upgrade that expires during the tunnel wait', async () => {
+    vi.useFakeTimers();
+    const { instance, tunnel } = setup();
+    let deliver!: (wait: { ok: true; tunnel: TunnelState }) => void;
+    const waiting = new Promise<{ ok: true; tunnel: TunnelState }>(resolve => {
+      deliver = resolve;
+    });
+    vi.spyOn(
+      instance as unknown as {
+        currentOrDemandedTunnel: () => Promise<{ ok: true; tunnel: TunnelState }>;
+      },
+      'currentOrDemandedTunnel'
+    ).mockReturnValue(waiting);
+    const request = previewRequest(null, {
+      Upgrade: 'websocket',
+      Connection: 'Upgrade',
+      [PREVIEW_MARKER_EXPIRES_HEADER]: String(Date.now() + 1_000),
+    });
+    const pending = instance.fetch(request);
+    await flushMicrotasks();
+
+    vi.advanceTimersByTime(1_000);
+    deliver({ ok: true, tunnel: new TunnelState(tunnel as unknown as WebSocket, 7) });
+    const response = await pending;
 
     expect(response.status).toBe(401);
     expect(await response.text()).toBe('Preview session expired');

@@ -221,13 +221,14 @@ export class HttpTunnelStream implements TunnelStream {
   }
 
   private armExpiry(): void {
-    if (this.done || this.expiresAtMs === undefined) return;
-    const delay = this.expiresAtMs - Date.now();
+    const expiresAtMs = this.expiresAtMs;
+    if (this.done || expiresAtMs === undefined) return;
+    const delay = expiresAtMs - Date.now();
     this.expiryTimer = setTimeout(
       () => {
         this.expiryTimer = null;
         if (this.done) return;
-        if (this.expiresAtMs! > Date.now()) {
+        if (expiresAtMs > Date.now()) {
           this.armExpiry();
           return;
         }

@@ -7,6 +7,7 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import { validateBalanceOnly } from '../../balance-validation.js';
 import { getPgDb } from '../../db/pg.js';
+import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { environmentActorAccess } from '../../environment-build/access.js';
 import { resolveEnvironmentBuildTarget } from '../../environment-build/target.js';
 import { environmentBuildTargetPolicy, managedComputeSkipsBalance } from '../../v1/admission.js';
@@ -45,6 +46,7 @@ async function authorize(
   scope: Scope,
   required: Access
 ): Promise<EnvironmentReference> {
+  assertHostedTenant(effectiveHostedTenant(ctx), scope.kilocodeOrganizationId);
   const db = getPgDb(ctx.env);
   const actor = ctx.utsEnvironmentBuildReadUserId ?? ctx.userId;
   // A scoped personal read names no tenant, and an organization scope is never its environment.
@@ -199,6 +201,7 @@ export const getEnvironmentNetworkSecretPins = protectedProcedure
     if (ctx.utsEnvironmentBuildReadUserId !== undefined) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Environment write access required' });
     }
+    assertHostedTenant(effectiveHostedTenant(ctx), input.kilocodeOrganizationId);
     const owner: EnvironmentReference['owner'] = input.kilocodeOrganizationId
       ? { type: 'organization', id: input.kilocodeOrganizationId }
       : { type: 'user', id: ctx.userId };

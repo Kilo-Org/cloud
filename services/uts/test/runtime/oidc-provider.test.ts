@@ -682,6 +682,35 @@ describe('OIDC authorization code flow', () => {
     expect(seen[0]?.oidc?.promptCreate).toBe(true);
   });
 
+  it('completes prompt=create combined with acr_values=aal2 in one round trip', async () => {
+    const url = await authorizeUrl({
+      scope: 'openid',
+      prompt: 'create',
+      acr_values: UTS_ACR_AAL2,
+    });
+    const first = await call(
+      new Request(url),
+      withReauthKey(
+        oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: interacting([]) })
+      )
+    );
+    const cookie = first.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
+    expect(cookie).toContain('__Host-uts_oidc_reauth=');
+
+    const createdGrants = fakeGrants();
+    const second = await call(
+      new Request(url, { headers: { Cookie: cookie } }),
+      withReauthKey(
+        oauthDeps(createdGrants.access, {
+          clients: cimdClients,
+          handoff: approving(new Date(Date.now() + 1_000)),
+        })
+      )
+    );
+    expect(locationOf(second).searchParams.get('code')).not.toBeNull();
+    expect(second.headers.get('Set-Cookie')).toContain('__Host-uts_oidc_reauth=;');
+  });
+
   it('refuses prompt=create beside any other prompt value with a direct invalid_request', async () => {
     for (const prompt of [
       'none create',

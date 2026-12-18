@@ -1083,12 +1083,15 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
           'the authorization service is temporarily unavailable'
         );
       }
+      const stepUpStampPurpose =
+        oidc?.promptCreate === true ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE;
       const stamped = await readOidcReauthStamp(
         effectiveRequest,
         deps.oidcReauthKey,
         client.clientId,
         challenge.value,
-        nowMs
+        nowMs,
+        stepUpStampPurpose
       );
       if (stamped !== null) {
         stepUp = { acr: requiredAcr, afterMs: stamped };
@@ -1099,7 +1102,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
           deps.oidcReauthKey,
           client.clientId,
           challenge.value,
-          nowMs
+          nowMs,
+          stepUpStampPurpose
         );
       }
     }

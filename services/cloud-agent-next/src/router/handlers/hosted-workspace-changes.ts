@@ -58,9 +58,9 @@ type SessionHit<T> =
 /**
  * Probes the first session alone so the common single-hit case stays at one
  * RPC, then fills the remaining sessions in bounded concurrent batches. Within
- * a batch the first hit in session order wins, and later batches are not
- * dispatched. Errors are ignored when another session yields a hit, but
- * propagated when no session does.
+ * a batch the first hit in session order wins without waiting for later
+ * siblings, and later batches are not dispatched. Errors are ignored when
+ * another session yields a hit, but propagated when no session does.
  */
 async function findSession<T>(
   sessions: readonly WorkspaceRootSession[],
@@ -86,10 +86,16 @@ async function findSession<T>(
 
   for (let index = 0; index < remaining.length; index += SIBLING_PROBE_BATCH_SIZE) {
     const batch = remaining.slice(index, index + SIBLING_PROBE_BATCH_SIZE);
-    const settled = await Promise.allSettled(batch.map(session => probe(session)));
-    for (const [offset, outcome] of settled.entries()) {
+    const outcomes = batch.map(session =>
+      probe(session).then(
+        value => ({ status: 'fulfilled' as const, value }),
+        (reason: unknown) => ({ status: 'rejected' as const, reason })
+      )
+    );
+    for (let offset = 0; offset < outcomes.length; offset += 1) {
       const session = batch[offset];
-      if (session === undefined) continue;
+      const outcome = await outcomes[offset];
+      if (session === undefined || outcome === undefined) continue;
       if (outcome.status === 'fulfilled') {
         if (outcome.value !== null) {
           return { found: true, session, value: outcome.value };
@@ -331,7 +337,7 @@ async function refreshSibling(
   ctx: Pick<TRPCContext, 'env'>,
   workspace: CloudAgentWorkspaceSummary,
   siblings: readonly WorkspaceRootSession[],
-  firstError: unknown,
+  firstFailure: { error: unknown } | null,
   fallbackStatus: RefreshWorktreeChangesOutput['status'] | null
 ) {
   const found = await findSession(
@@ -343,7 +349,7 @@ async function refreshSibling(
     false
   );
   if (!found.found) {
-    if (firstError !== undefined) throw firstError;
+    if (firstFailure !== null) throw firstFailure.error;
     return {
       status: fallbackStatus ?? 'failed',
       changes: emptyChanges(workspace.workspaceId, 'not_captured'),
@@ -374,10 +380,10 @@ export const refreshHostedWorkspaceChanges = protectedProcedure
       );
     } catch (error) {
       if (siblings.length === 0) throw error;
-      return await refreshSibling(ctx, workspace, siblings, error, null);
+      return await refreshSibling(ctx, workspace, siblings, { error }, null);
     }
     if (refresh.status !== 'refreshed' && refresh.snapshot === null && siblings.length > 0) {
-      return await refreshSibling(ctx, workspace, siblings, undefined, refresh.status);
+      return await refreshSibling(ctx, workspace, siblings, null, refresh.status);
     }
     return await finishRefresh(ctx, workspace, first, refresh);
   });

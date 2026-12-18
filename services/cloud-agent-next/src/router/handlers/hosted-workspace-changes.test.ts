@@ -382,6 +382,40 @@ describe('getHostedWorkspaceChanges', () => {
     expect(stubs[seventh.cloudAgentSessionId]?.getWorktreeChangeStates).not.toHaveBeenCalled();
   });
 
+  it('returns the first batch hit without waiting for slower siblings', async () => {
+    const siblings = [
+      sessionWithId('workspace_sibling_fast', 0),
+      sessionWithId('workspace_sibling_slow', 1),
+    ];
+    type ProbeResult = {
+      snapshot: WorktreeChangesSnapshot | null;
+      states: ReturnType<typeof statesFor>;
+    };
+    const slow = deferred<ProbeResult>();
+    const files = [savedFile('fast-sibling.ts')];
+    const stubs: Record<string, ReturnType<typeof stub>> = {
+      [firstSession]: stub(),
+      [siblings[0]!.cloudAgentSessionId]: stub({
+        getWorktreeChangeStates: vi.fn().mockResolvedValue({
+          snapshot: snapshot(files),
+          states: statesFor(files),
+        }),
+      }),
+      [siblings[1]!.cloudAgentSessionId]: stub({
+        getWorktreeChangeStates: vi.fn(() => slow.promise),
+      }),
+    };
+    const test = fixture({
+      workspace: workspace({ sessions: [workspace().sessions[0]!, ...siblings] }),
+      stubs,
+    });
+
+    const result = await test.caller.getHostedWorkspaceChanges({ workspaceId });
+
+    expect(result.status).toBe('captured');
+    expect(result.comparisons?.[0]?.files[0]?.path).toBe('fast-sibling.ts');
+  });
+
   it('falls back to a healthy sibling when one root read fails', async () => {
     const files = [savedFile('src/app.ts')];
     const test = fixture({
@@ -705,5 +739,16 @@ describe('refreshHostedWorkspaceChanges', () => {
     expect(first.getWorktreeChangeStates).not.toHaveBeenCalled();
     expect(second.refreshWorktreeChanges).toHaveBeenCalledTimes(1);
     expect(second.getWorktreeChangeStates).toHaveBeenCalledTimes(2);
+  });
+
+  it('propagates an undefined refresh failure instead of reporting an empty workspace', async () => {
+    const first = stub({
+      refreshWorktreeChanges: vi.fn(() => Promise.reject(undefined)),
+    });
+    const test = fixture({ stubs: { [firstSession]: first, [secondSession]: stub() } });
+
+    await expect(test.caller.refreshHostedWorkspaceChanges({ workspaceId })).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
   });
 });

@@ -164,6 +164,7 @@ describe('AgentsSessionList polling and event handling', () => {
     expect(h.state.history).not.toHaveBeenCalled();
     expect(h.state.search).not.toHaveBeenCalled();
     expect(sessionListenerCount()).toBe(0);
+    expect(h.connectionListeners.size).toBe(0);
     expect(container.querySelector('[data-offline-grace-due-at]')).toBeNull();
 
     await flush(10_000);
@@ -180,6 +181,7 @@ describe('AgentsSessionList polling and event handling', () => {
     expect(h.state.activeSessions).toHaveBeenCalledOnce();
     expect(h.state.history).toHaveBeenCalledOnce();
     expect(sessionListenerCount()).toBe(4);
+    expect(h.connectionListeners.size).toBe(1);
     expect(container.querySelector('[data-offline-grace-due-at]')).not.toBeNull();
 
     await flush(5000);
@@ -206,6 +208,7 @@ describe('AgentsSessionList polling and event handling', () => {
     await flush();
 
     expect(sessionListenerCount()).toBe(0);
+    expect(h.connectionListeners.size).toBe(0);
     expect(h.state.unsubscribed).toHaveLength(4);
     expect(container.querySelector('[data-offline-grace-due-at]')).toBeNull();
     expect(container.textContent).not.toContain('Offline');
@@ -224,6 +227,7 @@ describe('AgentsSessionList polling and event handling', () => {
 
     expect(h.state.activeSessions).toHaveBeenCalledTimes(callsWhileHidden + 1);
     expect(sessionListenerCount()).toBe(4);
+    expect(h.connectionListeners.size).toBe(1);
     expect(container.querySelector('[data-offline-grace-due-at]')).not.toBeNull();
   });
 

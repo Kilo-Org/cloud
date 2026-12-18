@@ -43,13 +43,15 @@ export const ExtensionAgentsProvider = ({
   /** Retains the live user-web socket only while the Agents view is on screen. */
   isActive?: boolean;
   organizationId: string | null;
-}): JSX.Element => {
+}): JSX.Element | null => {
   const { apiBaseUrl } = credential;
   const sessionIngestWsUrl = getSessionIngestWsUrl();
 
   // Create-once via lazy useRef — matching web's CloudAgentProvider pattern.
+  // Defer allocation until the Agents view is first activated so Browser-mode
+  // side panels do not pay for hidden resources or mount the hidden subtree.
   const ref = useRef<ExtensionAgentsBaseContextValue | null>(null);
-  if (ref.current === null) {
+  if (ref.current === null && isActive) {
     const store = createStore();
     const getToken = (scope: ExtensionUtsScope): Promise<string> => credential.tokenFor(scope);
 
@@ -116,14 +118,14 @@ export const ExtensionAgentsProvider = ({
   }, []);
 
   const base = ref.current;
-  const contextValue = useMemo<ExtensionAgentsContextValue>(() => {
+  const contextValue = useMemo<ExtensionAgentsContextValue | null>(() => {
     if (base === null) {
-      throw new Error('ExtensionAgentsProvider failed to initialise its context');
+      return null;
     }
     return { ...base, isActive };
   }, [base, isActive]);
-  if (base === null) {
-    throw new Error('ExtensionAgentsProvider failed to initialise its context');
+  if (base === null || contextValue === null) {
+    return null;
   }
 
   return (

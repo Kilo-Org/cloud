@@ -521,7 +521,19 @@ describe('a WorkOS connection rollover', () => {
   }
 
   it('replaces the proven connection, revokes old sessions and preserves the new session on copy', async () => {
-    const { org, workosOrganization, snapshot, subject, providerSubject } = await seedConnection();
+    const {
+      org,
+      workosOrganization,
+      connection: oldConnection,
+      snapshot,
+      subject,
+      providerSubject,
+    } = await seedConnection();
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3)`,
+      [subject, `other-${providerSubject}`, oldConnection]
+    );
     const connection = `conn_${randomUUID()}`;
     authorityFixture.replaceConnection(org, connection);
     const body = relinkBody(subject, snapshot.primary_email, connection, 101, {
@@ -932,6 +944,13 @@ describe('the credential delete guard under relink evidence', () => {
     { mismatch: 'the replacement reuses the old connection', sameConnection: true },
     { mismatch: 'the audit does not confirm adding the replacement', workosAdded: false },
     { mismatch: 'the audit does not confirm keeping the identity', workosKept: false },
+    {
+      mismatch: 'the audit omits the replaced connection while claiming an add',
+      workosKept: false,
+      omitReplacedConnection: true,
+      omitReplacement: true,
+    },
+    { mismatch: 'deletion and addition come from separate receipts', splitEvidence: true },
   ])('refuses a connection rollover when $mismatch', async test => {
     const { connection: oldConnection, domain } = company();
     const accountBefore = account(domain);
@@ -955,18 +974,19 @@ describe('the credential delete guard under relink evidence', () => {
       workosEmail: email,
       workosConnectionId: connection,
     };
-    const forger = await forge(
-      subject,
-      {
-        ...insertEvidence,
-        workosAdded: test.workosAdded ?? true,
-        workosKept: test.workosKept ?? true,
-        workosReplacedConnectionId: test.wrongOldConnection
-          ? `conn_${randomUUID()}`
-          : oldConnection,
-      },
-      ref
-    );
+    const audit = {
+      ...insertEvidence,
+      workosAdded: test.splitEvidence ? false : (test.workosAdded ?? true),
+      workosKept: test.splitEvidence ? false : (test.workosKept ?? true),
+      ...(test.omitReplacedConnection || test.splitEvidence
+        ? {}
+        : {
+            workosReplacedConnectionId: test.wrongOldConnection
+              ? `conn_${randomUUID()}`
+              : oldConnection,
+          }),
+    };
+    const forger = await forge(subject, audit, ref);
     const deleted = await forger.query(
       `DELETE FROM uts.sign_in_methods WHERE account_id = $1 AND provider = 'workos'`,
       [subject]
@@ -975,7 +995,7 @@ describe('the credential delete guard under relink evidence', () => {
 
     if (!test.omitReplacement) {
       // Satisfy the insert guard independently when testing the delete guard's stricter evidence.
-      if (test.otherAccount || test.workosAdded === false)
+      if (test.otherAccount || test.workosAdded === false || test.splitEvidence)
         await writeRelinkEvidence(
           forger,
           replacementAccount.app_user_id,

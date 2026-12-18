@@ -80,6 +80,16 @@ const FEED_BACKFILL_CONNECT_TIMEOUT_MS = 5 * 1000;
  */
 export const HEAD_BACKFILL_WAIT_MS = 600;
 
+/**
+ * Total time a publish to a restarted object may spend authorizing and waiting for the backfill
+ * started on load, so a revoke that lands right after a deploy restarts both objects is answered
+ * by an object that vouches instead of failing as unpublished (a 503 on `/revoke`). The publisher
+ * gives each write `FEED_PUBLISH_DEADLINE_MS` (2 s) including a bundle mint that can take 500 ms,
+ * so 1 s leaves room for cold object load and RPC overhead. A slower backfill answers
+ * `vouching: false`, as before.
+ */
+export const PUBLISH_BACKFILL_WAIT_MS = 1000;
+
 export type FeedPublicKeysResult =
   | ({ status: 'ok' } & FeedPublicKeys)
   | { status: 'refused'; reason: 'unauthorized' }
@@ -210,26 +220,13 @@ export class UtsFeedDO extends DurableObject<Env> {
     if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured' };
-    if (!this.#ledger.vouches(Date.now()) && this.#initialBackfill !== null) {
-      const remainingMs = HEAD_BACKFILL_WAIT_MS - (Date.now() - startedAt);
-      let timedOut = remainingMs <= 0;
-      if (!timedOut) {
-        const waited = Promise.withResolvers<'timeout'>();
-        const timer = setTimeout(() => waited.resolve('timeout'), remainingMs);
-        try {
-          timedOut = (await Promise.race([this.#initialBackfill, waited.promise])) === 'timeout';
-        } finally {
-          clearTimeout(timer);
-        }
-      }
-      if (timedOut && !this.#ledger.vouches(Date.now())) {
-        console.error(
-          JSON.stringify({
-            event: 'uts_feed.head.startup_wait_timed_out',
-            elapsedMs: Date.now() - startedAt,
-          })
-        );
-      }
+    if ((await this.#awaitStartupBackfill(startedAt, HEAD_BACKFILL_WAIT_MS)) === 'timed_out') {
+      console.error(
+        JSON.stringify({
+          event: 'uts_feed.head.startup_wait_timed_out',
+          elapsedMs: Date.now() - startedAt,
+        })
+      );
     }
     const answer = await this.#ledger.head(
       { kid: phase.state.current.kid, signingKey: phase.signingKey },
@@ -297,9 +294,11 @@ export class UtsFeedDO extends DurableObject<Env> {
    * Adds the entries one revoking statement wrote; `stored` confirms the object holds them. When
    * they change a list whose head date already went out, the next backfill moves forward to the
    * start of the next second (`FeedLedger.backfillWantedAt`), so their head follows within about
-   * a second.
+   * a second. On a restarted object it first waits for the backfill started on load, within
+   * `PUBLISH_BACKFILL_WAIT_MS`, so `vouching` reflects that backfill.
    */
   async publish(entries: unknown, auth?: string): Promise<FeedPublishResult> {
+    const startedAt = Date.now();
     const gate = await this.#checkAuth('publish', auth);
     if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
     if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
@@ -308,6 +307,7 @@ export class UtsFeedDO extends DurableObject<Env> {
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     const parsed = FeedEntriesSchema.safeParse(entries);
     if (!parsed.success) return { status: 'refused', reason: 'invalid_entries' };
+    await this.#awaitStartupBackfill(startedAt, PUBLISH_BACKFILL_WAIT_MS);
     const now = Date.now();
     this.#ledger.take(parsed.data, now);
     // A retry may find the entries already merged after the previous alarm write failed.
@@ -366,6 +366,27 @@ export class UtsFeedDO extends DurableObject<Env> {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * While the object does not vouch, waits for the backfill started on load until `budgetMs`
+   * after `startedAt`. `timed_out`: the budget ran out and the object still does not vouch.
+   */
+  async #awaitStartupBackfill(startedAt: number, budgetMs: number): Promise<'done' | 'timed_out'> {
+    const initial = this.#initialBackfill;
+    if (this.#ledger.vouches(Date.now()) || initial === null) return 'done';
+    const remainingMs = budgetMs - (Date.now() - startedAt);
+    let timedOut = remainingMs <= 0;
+    if (!timedOut) {
+      const waited = Promise.withResolvers<'timeout'>();
+      const timer = setTimeout(() => waited.resolve('timeout'), remainingMs);
+      try {
+        timedOut = (await Promise.race([initial, waited.promise])) === 'timeout';
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return timedOut && !this.#ledger.vouches(Date.now()) ? 'timed_out' : 'done';
   }
 
   /** The entries and `rev` of one backfill read, or null when it failed or found more than the cap. */

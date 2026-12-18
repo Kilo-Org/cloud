@@ -1697,6 +1697,62 @@ describe('organization admin router', () => {
       }
     });
 
+    it('rejects changing the parent of a directory-bound organization', async () => {
+      const searchPrefix = `Admin Directory Parent Org ${crypto.randomUUID()}`;
+      const parent = await createTestOrganization(`${searchPrefix} parent`, adminUser.id, 0);
+      const child = await createTestOrganization(`${searchPrefix} child`, adminUser.id, 0);
+      const replacement = await createTestOrganization(
+        `${searchPrefix} replacement`,
+        adminUser.id,
+        0
+      );
+      const directoryId = `directory_${crypto.randomUUID()}`;
+
+      try {
+        await db
+          .update(organizations)
+          .set({
+            parent_organization_id: parent.id,
+            directory_id: directoryId,
+            directory_group_id: `directory_group_${crypto.randomUUID()}`,
+          })
+          .where(eq(organizations.id, child.id));
+
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await expect(
+          caller.organizations.admin.setParent({
+            organizationId: child.id,
+            parentOrganizationId: replacement.id,
+          })
+        ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        await expect(
+          caller.organizations.admin.setParent({
+            organizationId: child.id,
+            parentOrganizationId: null,
+          })
+        ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+        // An idempotent setParent that leaves the parent unchanged stays allowed.
+        await caller.organizations.admin.setParent({
+          organizationId: child.id,
+          parentOrganizationId: parent.id,
+        });
+        const [row] = await db
+          .select({ parent_organization_id: organizations.parent_organization_id })
+          .from(organizations)
+          .where(eq(organizations.id, child.id));
+        expect(row?.parent_organization_id).toBe(parent.id);
+      } finally {
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, child.id));
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [child.id, parent.id, replacement.id]));
+      }
+    });
+
     it('sets an existing organization as a child organization', async () => {
       const searchPrefix = `Admin Set Child Org ${crypto.randomUUID()}`;
       const parentOrganization = await createTestOrganization(

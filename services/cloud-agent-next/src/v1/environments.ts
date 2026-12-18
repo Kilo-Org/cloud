@@ -116,12 +116,17 @@ export async function requireEnvironmentAccess(
   environmentId: string,
   required: 'read' | 'manage'
 ): Promise<EnvironmentReference> {
-  const reference = await requireEnvironmentReference(env, auth, environmentId);
-  const access: EnvironmentActorAccess = await environmentActorAccess(
-    getPgDb(env),
-    reference.owner,
-    auth.principal.userId
-  );
+  if (!isUuid(environmentId)) throw notFound('No such environment');
+  const owner = environmentOwner(auth);
+  const referencePromise = readEnvironmentReference(getPgDb(env), environmentId);
+  const accessPromise =
+    owner.type === 'organization'
+      ? environmentActorAccess(getPgDb(env), owner, auth.principal.userId)
+      : Promise.resolve<EnvironmentActorAccess>('manage');
+  const [reference, access] = await Promise.all([referencePromise, accessPromise]);
+  if (reference === null || !sameOwner(reference.owner, owner)) {
+    throw notFound('No such environment');
+  }
   if (access === 'none') throw notFound('No such environment');
   if (required === 'manage' && access !== 'manage') {
     throw forbidden(
@@ -166,17 +171,16 @@ function gitLabCloneUrl(projectPath: string, instanceUrl: string): string {
   return `${baseUrl}/${cleanPath}.git`;
 }
 
-async function repositoryEntry(
-  db: WorkerDb,
-  owner: EnvironmentOwner,
-  selection: RepositorySelection
-): Promise<EnvironmentRepositoryEntry> {
+function repositoryEntry(
+  selection: RepositorySelection,
+  gitLabInstanceUrl: string | undefined
+): EnvironmentRepositoryEntry {
   switch (selection.platform) {
     case 'github':
       return { platform: 'github', repoFullName: selection.fullName };
     case 'gitlab': {
       const cloneUrl = canonicalGitLabCloneUrl(
-        gitLabCloneUrl(selection.projectPath, await gitLabInstanceUrl(db, owner))
+        gitLabCloneUrl(selection.projectPath, gitLabInstanceUrl ?? 'https://gitlab.com')
       );
       if (!cloneUrl) throw invalid('invalid_repository', 'Invalid GitLab project path');
       return {
@@ -200,7 +204,10 @@ async function repositoryEntries(
   owner: EnvironmentOwner,
   selections: readonly RepositorySelection[]
 ): Promise<EnvironmentRepositoryEntry[]> {
-  return await Promise.all(selections.map(selection => repositoryEntry(db, owner, selection)));
+  const gitLabUrl = selections.some(selection => selection.platform === 'gitlab')
+    ? await gitLabInstanceUrl(db, owner)
+    : undefined;
+  return selections.map(selection => repositoryEntry(selection, gitLabUrl));
 }
 
 function environmentPlatforms(environment: EnvironmentResponse): RepositoryPlatform[] {
@@ -412,28 +419,27 @@ export const environmentHandlers = {
     if (claim.kind === 'replay') {
       if (claim.status !== 201 || claim.resourceId === null) return replayResponse(claim);
       // A create replay must not advertise a resource that was deleted in between.
-      const existing = await getEnvironment(
-        getPgDb(c.env),
-        claim.resourceId,
-        environmentOwner(auth)
-      ).catch(error => {
-        if (isTrpcNotFound(error)) return null;
-        throw error;
-      });
-      if (existing == null) throw notFound('No such environment');
+      const reference = await readEnvironmentReference(getPgDb(c.env), claim.resourceId);
+      if (reference === null || !sameOwner(reference.owner, environmentOwner(auth))) {
+        throw notFound('No such environment');
+      }
       return replayResponse(claim, `/v1/environments/${claim.resourceId}`);
     }
     try {
       const database = getPgDb(c.env);
       // A lost acknowledgement leaves the claimed id behind; the same request recovers it.
-      const existing = await getEnvironment(database, claim.resourceId, owner).catch(error => {
-        if (isTrpcNotFound(error)) return null;
-        throw error;
-      });
-      if (existing != null) {
-        const createdBody = { id: existing.id };
-        await claim.complete({ status: 201, body: createdBody, resourceId: existing.id });
-        return json(createdBody, 201, { location: `/v1/environments/${existing.id}` });
+      // A newly admitted claim just generated that id, so there is no prior row to recover.
+      const reference = claim.newlyAdmitted
+        ? null
+        : await readEnvironmentReference(database, claim.resourceId);
+      if (reference !== null && sameOwner(reference.owner, owner)) {
+        const createdBody = { id: reference.environmentId };
+        await claim.complete({
+          status: 201,
+          body: createdBody,
+          resourceId: reference.environmentId,
+        });
+        return json(createdBody, 201, { location: `/v1/environments/${reference.environmentId}` });
       }
       const selections = body.repositories ?? (body.repository ? [body.repository] : []);
       if (body.repositories !== undefined) {
@@ -501,10 +507,19 @@ export const environmentHandlers = {
   'GET /v1/environments/:id': async c => {
     const auth = requireAuth(c);
     const id = c.req.param('id') ?? '';
-    await requireEnvironmentAccess(c.env, auth, id, 'read');
-    const environment = await getEnvironment(getPgDb(c.env), id, environmentOwner(auth)).catch(
-      mapConfigServiceFailure
-    );
+    if (!isUuid(id)) throw notFound('No such environment');
+    const owner = environmentOwner(auth);
+    const accessPromise =
+      owner.type === 'organization'
+        ? environmentActorAccess(getPgDb(c.env), owner, auth.principal.userId)
+        : Promise.resolve<EnvironmentActorAccess>('manage');
+    const environmentPromise = getEnvironment(getPgDb(c.env), id, owner).catch(error => {
+      if (isTrpcNotFound(error)) return null;
+      mapConfigServiceFailure(error);
+    });
+    const [access, environment] = await Promise.all([accessPromise, environmentPromise]);
+    if (environment === null || environment.isDraft) throw notFound('No such environment');
+    if (access === 'none') throw notFound('No such environment');
     return json(environmentResponseSchema.parse(environment));
   },
 

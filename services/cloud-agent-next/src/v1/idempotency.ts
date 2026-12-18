@@ -42,6 +42,7 @@ export type IdempotencyClaim =
   | {
       kind: 'fresh';
       resourceId: string;
+      newlyAdmitted: boolean;
       complete: (response: { status: number; body: unknown; resourceId?: string }) => Promise<void>;
       fail: () => Promise<void>;
     }
@@ -133,6 +134,7 @@ export async function claimIdempotency(
         requestSha256,
         operation: request.operation,
         parentId: request.parentId,
+        newlyAdmitted: claim.admission === 'admitted',
         expiresAt: Date.parse(claim.row.expires_at),
       });
     }
@@ -206,6 +208,7 @@ function freshClaim(
     requestSha256: string;
     operation: string;
     parentId?: string;
+    newlyAdmitted: boolean;
     expiresAt: number;
   }
 ): IdempotencyClaim {
@@ -213,6 +216,7 @@ function freshClaim(
   return {
     kind: 'fresh',
     resourceId,
+    newlyAdmitted: claim.newlyAdmitted,
     complete: async response => {
       const receipt = {
         responseStatus: response.status,

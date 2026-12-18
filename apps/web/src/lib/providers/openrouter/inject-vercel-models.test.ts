@@ -85,6 +85,31 @@ function nvidiaModel(): OpenRouterModel {
 }
 
 describe('injectVercelModels under OpenRouter providers', () => {
+  test('requires OpenRouter only for the provider without a matching Vercel endpoint', async () => {
+    const policy = { training: false, retainsPrompts: false, canPublish: false };
+    const data: ProviderModelData = [
+      { provider: provider('nvidia', 'NVIDIA', policy), models: [nvidiaModel()] },
+      { provider: provider('amazon-bedrock', 'Amazon Bedrock', policy), models: [nvidiaModel()] },
+      { provider: provider('groq', 'Groq', policy), models: [] },
+    ];
+    await injectSnapshotModels(
+      {
+        [MODEL_SLUG]: {
+          id: MODEL_SLUG,
+          name: 'NVIDIA Nemotron 3 Super',
+          endpoints: [{ provider_name: 'bedrock' }, { provider_name: 'groq' }],
+        },
+      },
+      data
+    );
+
+    expect(data.map(({ models }) => models[0]?.endpoint?.openrouter_required)).toEqual([
+      true,
+      undefined,
+      undefined,
+    ]);
+  });
+
   test('does not copy the source provider data policy onto injected offerings', async () => {
     const nvidia = nvidiaModel();
     const providerModelData = [
@@ -1024,6 +1049,8 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
       retainsPrompts: true,
     });
     // Non-standard variants keep their own policy since Vercel serves the standard variant.
+    expect(minimaxModel.endpoint?.openrouter_required).toBeUndefined();
+    expect(freeVariant.endpoint?.openrouter_required).toBe(true);
     expect(freeVariant.endpoint?.data_policy).toEqual({
       training: false,
       retainsPrompts: false,

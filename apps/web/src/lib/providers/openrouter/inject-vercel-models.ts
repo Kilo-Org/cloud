@@ -8,6 +8,7 @@ import {
   openRouterToVercelInferenceProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type {
+  OpenRouterEndpoint,
   OpenRouterModel,
   OpenRouterProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
@@ -175,11 +176,9 @@ function addVercelInferenceRegions(providerData: ProviderData, slug: string, end
  * Where OpenRouter and Vercel price a provider's model differently, the listing shows the higher
  * price. Free and other variants keep their own price, since Vercel serves the standard variant.
  */
-function raiseToVercelPricing(model: OpenRouterModel, endpoint: Endpoint) {
-  const listed = model.endpoint;
+function raiseToVercelPricing(listed: OpenRouterEndpoint, endpoint: Endpoint) {
   const vercelPricing = getModelDisplayPricing(endpoint.pricing);
-  if (!listed || listed.is_free || !vercelPricing) return;
-  if (listed.variant && listed.variant !== 'standard') return;
+  if (listed.is_free || !vercelPricing) return;
   const pricing = maxEndpointPricing(
     getModelDisplayPricing(listed.pricing) ?? listed.pricing,
     vercelPricing
@@ -192,10 +191,7 @@ function raiseToVercelPricing(model: OpenRouterModel, endpoint: Endpoint) {
  * the snapshot reports the worst guarantee across both gateways. Non-standard variants (such as
  * `:free`) keep their own policy, since Vercel serves the standard variant.
  */
-function mergeVercelEndpointDataPolicy(model: OpenRouterModel, dataPolicy: EndpointDataPolicy) {
-  const listed = model.endpoint;
-  if (!listed) return;
-  if (listed.variant && listed.variant !== 'standard') return;
+function mergeVercelEndpointDataPolicy(listed: OpenRouterEndpoint, dataPolicy: EndpointDataPolicy) {
   listed.data_policy = {
     ...listed.data_policy,
     training: listed.data_policy?.training === true || dataPolicy.training,
@@ -227,12 +223,17 @@ function addToOpenRouterProvider(
     const listed = providerData.models.filter(m => m.slug === offering.model.slug);
     if (listed.length > 0) {
       for (const model of listed) {
-        raiseToVercelPricing(model, endpoint);
+        const listedEndpoint = model.endpoint;
+        // Vercel serves only the standard variant.
+        if (!listedEndpoint || (listedEndpoint.variant && listedEndpoint.variant !== 'standard'))
+          continue;
+        delete listedEndpoint.openrouter_required;
+        raiseToVercelPricing(listedEndpoint, endpoint);
         // Where OpenRouter is restricted, only Vercel's own risk can add training back.
         const restricted = providerData.mixedTrainingModelIds?.has(
           getSnapshotModelVariantId(model)
         );
-        mergeVercelEndpointDataPolicy(model, restricted ? endpointPolicy : mergedPolicy);
+        mergeVercelEndpointDataPolicy(listedEndpoint, restricted ? endpointPolicy : mergedPolicy);
       }
       return;
     }
@@ -345,6 +346,10 @@ export async function injectVercelModels({
 }): Promise<void> {
   const openRouterProvidersByVercelId = new Map<string, ProviderData[]>();
   for (const providerData of providerModelData) {
+    // Only the original OpenRouter listings require it, until a matching Vercel endpoint is found.
+    for (const model of providerData.models) {
+      if (model.endpoint) model.endpoint.openrouter_required = true;
+    }
     const vercelProviderId = openRouterToVercelInferenceProviderId(providerData.provider.slug);
     openRouterProvidersByVercelId.set(vercelProviderId, [
       ...(openRouterProvidersByVercelId.get(vercelProviderId) ?? []),

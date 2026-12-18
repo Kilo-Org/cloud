@@ -568,7 +568,7 @@ void test('leader cancellation hands polling leadership to a follower and preser
           call.signal.addEventListener('abort', () => reject(call.signal.reason), { once: true });
         });
       }
-      return Response.json(sandbox);
+      return Response.json({ ...sandbox, status: 'stopped' });
     }
     if (call.method === 'POST' && call.url.pathname === `${sandboxPath}/start`) {
       starts++;
@@ -588,10 +588,10 @@ void test('leader cancellation hands polling leadership to a follower and preser
   await pending;
   leader.abort(reason);
   await assert.rejects(leaderWait, error => error === reason);
-  assert.equal((await followerWait).status, 'running');
+  await assert.rejects(followerWait, { code: 'sandbox_not_ready' });
   assert.equal(starts, 1);
   assert.equal(polls, 3);
-  assert.equal(followerBox.info.status, 'running');
+  assert.equal(followerBox.info.status, 'stopped');
 });
 
 void test('follower cancellation does not disturb shared readiness polling', async () => {
@@ -726,14 +726,19 @@ void test('leader cancellation during start does not poison remaining readiness 
   assert.equal(polls, 3);
 });
 
-void test('onReady joining an active starting wait promotes it to wake when stopped', async () => {
+void test('onReady starting waits share polling without waking a stopped sandbox', async () => {
   let polling = false;
   let polls = 0;
   let starts = 0;
   let started = false;
+  let fileReads = 0;
   let pollingStarted!: () => void;
   const pollPending = new Promise<void>(resolve => {
     pollingStarted = resolve;
+  });
+  let secondRead!: () => void;
+  const secondReadPending = new Promise<void>(resolve => {
+    secondRead = resolve;
   });
   let releasePoll!: () => void;
   const pollGate = new Promise<void>(resolve => {
@@ -756,6 +761,8 @@ void test('onReady joining an active starting wait promotes it to wake when stop
       return Response.json(lifecycle, { status: 202 });
     }
     if (call.method === 'GET' && call.url.pathname === `${sandboxPath}/files`) {
+      fileReads++;
+      if (fileReads === 2) secondRead();
       if (!started) return fail(503, 'sandbox_starting', { dispatched: false });
       return new Response('ok');
     }
@@ -769,10 +776,214 @@ void test('onReady joining an active starting wait promotes it to wake when stop
   const first = firstBox.files.readText('a.txt');
   await pollPending;
   const second = secondBox.files.readText('b.txt');
+  await secondReadPending;
+  await new Promise<void>(resolve => setImmediate(resolve));
   releasePoll();
-  assert.deepEqual(await Promise.all([first, second]), ['ok', 'ok']);
-  assert.equal(starts, 1);
+  const results = await Promise.allSettled([first, second]);
+  assert.ok(
+    results.every(
+      result => result.status === 'rejected' && result.reason.code === 'sandbox_not_ready'
+    )
+  );
+  assert.equal(starts, 0);
+  assert.equal(polls, 1);
+});
+
+void test('onReady operations do not wait for an active readiness flight', async () => {
+  let polling = false;
+  let polls = 0;
+  let pollStarted!: () => void;
+  const pollPending = new Promise<void>(resolve => {
+    pollStarted = resolve;
+  });
+  let releasePoll!: () => void;
+  const pollGate = new Promise<void>(resolve => {
+    releasePoll = resolve;
+  });
+  const { client } = mock(async call => {
+    if (call.method === 'GET' && call.url.pathname === sandboxPath) {
+      if (!polling) return Response.json(sandbox);
+      polls++;
+      pollStarted();
+      await pollGate;
+      return fail(400, 'bad_request', undefined, false);
+    }
+    if (call.method === 'GET' && call.url.pathname === `${sandboxPath}/files`) {
+      return new Response('ok');
+    }
+    return fail(400, 'unexpected');
+  });
+  const [waitingBox, actionBox] = await Promise.all([
+    client.sandboxes.get(sandboxId),
+    client.sandboxes.get(sandboxId),
+  ]);
+  polling = true;
+  const wait = waitingBox.waitReady({ pollIntervalMs: 60_000 });
+  await pollPending;
+  assert.equal(await actionBox.files.readText('a.txt', { timeoutMs: 500 }), 'ok');
+  assert.equal(polls, 1);
+  releasePoll();
+  await assert.rejects(wait, { code: 'bad_request', status: 400 });
+});
+
+void test('joining with a shorter poll interval shortens an active wait sleep', async () => {
+  let waiting = false;
+  let polls = 0;
+  let firstPolled!: () => void;
+  const firstPoll = new Promise<void>(resolve => {
+    firstPolled = resolve;
+  });
+  const { client } = mock(call => {
+    if (call.method === 'GET' && call.url.pathname === sandboxPath) {
+      if (!waiting) return Response.json(sandbox);
+      polls++;
+      if (polls === 1) {
+        firstPolled();
+        return Response.json({ ...sandbox, status: 'starting' });
+      }
+      return Response.json(sandbox);
+    }
+    return fail(400, 'unexpected');
+  });
+  const [longBox, shortBox] = await Promise.all([
+    client.sandboxes.get(sandboxId),
+    client.sandboxes.get(sandboxId),
+  ]);
+  const cancel = new AbortController();
+  waiting = true;
+  const longWait = longBox.waitReady({ pollIntervalMs: 60_000, signal: cancel.signal });
+  longWait.catch(() => undefined);
+  await firstPoll;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const shortWait = shortBox.waitReady({ pollIntervalMs: 1, timeoutMs: 500 });
+  try {
+    assert.equal((await shortWait).status, 'running');
+    assert.equal((await longWait).status, 'running');
+  } finally {
+    cancel.abort(new Error('cleanup'));
+  }
   assert.equal(polls, 2);
+});
+
+void test('aborting a wake-promoting waiter restores already-starting permissions', async () => {
+  let polling = false;
+  let polls = 0;
+  let starts = 0;
+  let pollStarted!: () => void;
+  const pollPending = new Promise<void>(resolve => {
+    pollStarted = resolve;
+  });
+  let releasePoll!: () => void;
+  const pollGate = new Promise<void>(resolve => {
+    releasePoll = resolve;
+  });
+  const { client } = mock(async call => {
+    if (call.method === 'GET' && call.url.pathname === sandboxPath) {
+      if (!polling) return Response.json(sandbox);
+      polls++;
+      if (polls === 1) {
+        pollStarted();
+        await pollGate;
+        return Response.json({ ...sandbox, status: 'stopped' });
+      }
+      return Response.json(sandbox);
+    }
+    if (call.method === 'GET' && call.url.pathname === `${sandboxPath}/files`) {
+      if (starts === 0) return fail(503, 'sandbox_starting', { dispatched: false });
+      return new Response('ok');
+    }
+    if (call.method === 'POST' && call.url.pathname === `${sandboxPath}/start`) {
+      starts++;
+      return Response.json(lifecycle, { status: 202 });
+    }
+    return fail(400, 'unexpected');
+  });
+  const [actionBox, waiterBox] = await Promise.all([
+    client.sandboxes.get(sandboxId),
+    client.sandboxes.get(sandboxId),
+  ]);
+  polling = true;
+  const action = actionBox.files.readText('a.txt');
+  await pollPending;
+  const waiter = new AbortController();
+  const reason = new Error('cancel wake waiter');
+  const waiterWait = waiterBox.waitReady({ pollIntervalMs: 1, signal: waiter.signal });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  waiter.abort(reason);
+  await assert.rejects(waiterWait, error => error === reason);
+  releasePoll();
+  await assert.rejects(action, { code: 'sandbox_not_ready' });
+  assert.equal(starts, 0);
+  assert.equal(polls, 1);
+});
+
+void test('leader cancellation during poll sleep hands sleep phase to a follower', async () => {
+  let waiting = false;
+  let polls = 0;
+  let firstPolled!: () => void;
+  const firstPoll = new Promise<void>(resolve => {
+    firstPolled = resolve;
+  });
+  const { client } = mock(call => {
+    if (call.method === 'GET' && call.url.pathname === sandboxPath) {
+      if (!waiting) return Response.json(sandbox);
+      polls++;
+      if (polls === 1) {
+        firstPolled();
+        return Response.json({ ...sandbox, status: 'starting' });
+      }
+      return Response.json(sandbox);
+    }
+    return fail(400, 'unexpected');
+  });
+  const [leaderBox, followerBox] = await Promise.all([
+    client.sandboxes.get(sandboxId),
+    client.sandboxes.get(sandboxId),
+  ]);
+  const leader = new AbortController();
+  const reason = new Error('leader cancelled during sleep');
+  waiting = true;
+  const leaderWait = leaderBox.waitReady({ pollIntervalMs: 250, signal: leader.signal });
+  const followerWait = followerBox.waitReady({ pollIntervalMs: 250 });
+  await firstPoll;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  leader.abort(reason);
+  await assert.rejects(leaderWait, error => error === reason);
+  assert.equal((await followerWait).status, 'running');
+  assert.equal(polls, 2);
+});
+
+void test('leader cancellation during shared start hands off to a remaining start waiter', async () => {
+  let starts = 0;
+  let startPending!: () => void;
+  const pending = new Promise<void>(resolve => {
+    startPending = resolve;
+  });
+  const { client } = mock(call => {
+    if (call.method === 'GET' && call.url.pathname === sandboxPath) return Response.json(sandbox);
+    if (call.method === 'POST' && call.url.pathname === `${sandboxPath}/start`) {
+      starts++;
+      if (starts === 1) {
+        startPending();
+        return new Promise<Response>((_, reject) => {
+          call.signal.addEventListener('abort', () => reject(call.signal.reason), { once: true });
+        });
+      }
+      return Response.json(lifecycle, { status: 202 });
+    }
+    return fail(400, 'unexpected');
+  });
+  const box = await client.sandboxes.get(sandboxId);
+  const cancel = new AbortController();
+  const reason = new Error('leader cancelled during start');
+  const first = box.start({ signal: cancel.signal });
+  const second = box.start();
+  await pending;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  cancel.abort(reason);
+  await assert.rejects(first, error => error === reason);
+  assert.deepEqual(await second, lifecycle);
+  assert.equal(starts, 2);
 });
 
 void test('create sends branch overrides for an environment and refuses two repos without one', async () => {

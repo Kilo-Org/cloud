@@ -8,6 +8,8 @@ type Lifecycle = z.output<typeof wire.lifecycle>;
 
 type WaitWaiter = {
   op: Operation;
+  interval: number;
+  mode: WaitMode;
   updateInfo?: (info: SandboxInfo) => void;
   settled: boolean;
   resolve: (info: SandboxInfo) => void;
@@ -20,6 +22,8 @@ type WaitFlight = {
   interval: number;
   mayWake: boolean;
   wakeIssued: boolean;
+  lastPollAt: number;
+  interruptSleep?: () => void;
   finished: boolean;
   running: boolean;
 };
@@ -101,18 +105,57 @@ function settleStartFlight(
   }
 }
 
+function refreshWaitFlight(flight: WaitFlight) {
+  let interval = Infinity;
+  let mayWake = false;
+  for (const waiter of flight.waiters) {
+    if (waiter.interval < interval) interval = waiter.interval;
+    if (waiter.mode === 'wake-if-stopped') mayWake = true;
+  }
+  const shortened = interval < flight.interval;
+  if (interval !== Infinity) flight.interval = interval;
+  flight.mayWake = mayWake;
+  if (shortened) flight.interruptSleep?.();
+}
+
+function sleepUntil(flight: WaitFlight, op: Operation, ms: number): Promise<void> {
+  if (op.signal.aborted) return Promise.reject(op.signal.reason);
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    let done = false;
+    const finish = (failed: boolean, reason?: unknown) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      op.signal.removeEventListener('abort', onAbort);
+      if (flight.interruptSleep === wake) flight.interruptSleep = undefined;
+      if (failed) reject(reason);
+      else resolve();
+    };
+    const wake = () => finish(false);
+    const onAbort = () => finish(true, op.signal.reason);
+    const timer = setTimeout(wake, Math.min(ms, 2_147_483_647));
+    op.signal.addEventListener('abort', onAbort, { once: true });
+    flight.interruptSleep = wake;
+  });
+}
+
 function attachWaitWaiter(
   transport: Transport,
   sandboxId: string,
   map: Map<string, WaitFlight>,
   flight: WaitFlight,
   op: Operation,
+  interval: number,
+  mode: WaitMode,
   updateInfo?: (info: SandboxInfo) => void
 ): Promise<SandboxInfo> {
   let waiter!: WaitWaiter;
   const promise = new Promise<SandboxInfo>((resolve, reject) => {
     waiter = {
       op,
+      interval,
+      mode,
       updateInfo,
       settled: false,
       resolve,
@@ -128,11 +171,15 @@ function attachWaitWaiter(
     if (index >= 0) flight.waiters.splice(index, 1);
     if (flight.waiters.length === 0) {
       flight.finished = true;
+      flight.interruptSleep?.();
       deleteWaitFlight(transport, sandboxId, map, flight);
+    } else {
+      refreshWaitFlight(flight);
     }
   };
   op.signal.addEventListener('abort', waiter.abort, { once: true });
   flight.waiters.push(waiter);
+  refreshWaitFlight(flight);
   if (!flight.running) {
     flight.running = true;
     void runWaitFlight(transport, sandboxId, map, flight).catch(() => undefined);
@@ -145,14 +192,14 @@ function joinExistingWaitFlight(
   sandboxId: string,
   op: Operation,
   mode: WaitMode,
+  interval: number,
   updateInfo?: (info: SandboxInfo) => void
 ): Promise<SandboxInfo> | undefined {
   if (op.signal.aborted) return Promise.reject(op.signal.reason);
   const map = waitFlights.get(transport);
   const flight = map?.get(sandboxId);
   if (!map || !flight || flight.finished || flight.waiters.length === 0) return undefined;
-  if (mode === 'wake-if-stopped' && !flight.wakeIssued) flight.mayWake = true;
-  return attachWaitWaiter(transport, sandboxId, map, flight, op, updateInfo);
+  return attachWaitWaiter(transport, sandboxId, map, flight, op, interval, mode, updateInfo);
 }
 
 function waitForReady(
@@ -174,16 +221,15 @@ function waitForReady(
     flight = {
       waiters: [],
       interval,
-      mayWake: mode === 'wake-if-stopped',
+      mayWake: false,
       wakeIssued: false,
+      lastPollAt: 0,
       finished: false,
       running: false,
     };
     map.set(sandboxId, flight);
-  } else if (mode === 'wake-if-stopped' && !flight.wakeIssued) {
-    flight.mayWake = true;
   }
-  return attachWaitWaiter(transport, sandboxId, map, flight, op, updateInfo);
+  return attachWaitWaiter(transport, sandboxId, map, flight, op, interval, mode, updateInfo);
 }
 
 function attachStartWaiter(
@@ -312,12 +358,13 @@ async function runWaitFlight(
         if (flight.finished) return;
         flight.wakeIssued = true;
       }
-      const sleepUntil = Date.now() + flight.interval;
-      while (Date.now() < sleepUntil) {
-        if (flight.finished || flight.waiters.length === 0) return;
+      flight.lastPollAt = Date.now();
+      while (!flight.finished && flight.waiters.length > 0) {
+        const remaining = flight.lastPollAt + flight.interval - Date.now();
+        if (remaining <= 0) break;
         const sleeper = flight.waiters[0];
         try {
-          await sleeper.op.sleep(sleepUntil - Date.now());
+          await sleepUntil(flight, sleeper.op, remaining);
         } catch (error) {
           if (sleeper.op.signal.aborted && !flight.finished && flight.waiters.length > 0) continue;
           if (flight.finished || flight.waiters.length === 0) return;
@@ -388,8 +435,6 @@ export function sandboxReadiness(
   }
 
   async function onReady<T>(op: Operation, action: () => Promise<T>): Promise<T> {
-    const active = joinExistingWaitFlight(transport, sandboxId, op, 'wake-if-stopped', updateInfo);
-    if (active) await active;
     let retried = false;
     for (;;) {
       try {
@@ -404,6 +449,7 @@ export function sandboxReadiness(
             sandboxId,
             op,
             'already-starting',
+            interval,
             updateInfo
           );
           if (joined) {

@@ -450,11 +450,15 @@ describe('IdleAuth text action affordance', () => {
     const more = findButton(renderer.root, 'More sign-in options');
 
     // A tappable control with no underline, chevron or button shape read as a
-    // plain bold sentence next to the underlined Terms and Privacy Policy links.
+    // plain bold sentence next to the underlined Terms and Privacy Policy links,
+    // and brand-accent ink made tertiary chrome compete with the primary CTA.
     expect(more.props.variant).toBe('link');
     expect(more.props.className as string).toContain('active:opacity-60');
     const label = more.findAll(n => typeof n.type === 'string' && (n.type as string) === 'Text')[0];
-    expect(label?.props.className as string).toContain('underline');
+    const labelClass = String(label?.props.className);
+    expect(labelClass).toContain('underline');
+    expect(labelClass).toContain('text-ink2');
+    expect(labelClass).not.toMatch(/(?:^|\s)text-primary(?:\s|$)/);
 
     act(() => {
       renderer.unmount();
@@ -1371,6 +1375,47 @@ describe('IdleAuth sign-in hierarchy', () => {
 
     const ordered = renderer.root.findAll(n => n === more || n === caption || links.includes(n));
     expect(ordered).toEqual([more, caption, ...links]);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('subdues More sign-in options and both legal links to secondary ink while the Continue CTA leads', async () => {
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+    const field = renderer.root.findByType('FormField');
+
+    // Empty email: the neutral Continue action is the field's next step, and
+    // the tertiary link chrome stays out of the brand accent.
+    expect(findButton(renderer.root, 'Continue with email').props.variant).toBe('secondary');
+
+    const moreLabel = findButton(renderer.root, 'More sign-in options').find(
+      n => typeof n.type === 'string' && (n.type as string) === 'Text'
+    );
+    expect(String(moreLabel.props.className)).toContain('text-ink2');
+    expect(String(moreLabel.props.className)).toContain('underline');
+    expect(String(moreLabel.props.className)).not.toMatch(/(?:^|\s)text-primary(?:\s|$)/);
+
+    for (const label of ['Terms of Service', 'Privacy Policy']) {
+      const linkLabel = findLink(renderer.root, label).find(
+        n => typeof n.type === 'string' && (n.type as string) === 'Text'
+      );
+      const className = String(linkLabel.props.className);
+      expect(className).toContain('text-ink2');
+      expect(className).toContain('underline');
+      expect(className).not.toMatch(/(?:^|\s)text-primary(?:\s|$)/);
+    }
+
+    // Entering an address promotes Continue in place; the tertiary links keep
+    // their subdued ink and underline instead of competing for the accent.
+    act(() => {
+      (field.props.onChangeText as (value: string) => void)('user@example.com');
+    });
+    const continueButton = findButton(renderer.root, 'Continue with email');
+    expect(continueButton.props.variant).toBe('default');
+    expect(continueButton.props.size).toBe('lg');
+    expect(String(moreLabel.props.className)).toContain('text-ink2');
+    expect(String(moreLabel.props.className)).not.toMatch(/(?:^|\s)text-primary(?:\s|$)/);
 
     act(() => {
       renderer.unmount();

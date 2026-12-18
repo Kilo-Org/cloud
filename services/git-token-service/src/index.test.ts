@@ -829,9 +829,7 @@ describe('GitTokenRPCEntrypoint Bitbucket session capability', () => {
   });
 
   async function issueCapability(
-    overrides: Partial<
-      typeof issueParams & { reviewScope: { pullRequestId?: number } }
-    > = {}
+    overrides: Partial<typeof issueParams & { reviewScope: { pullRequestId?: number } }> = {}
   ): Promise<string> {
     const result = await createService().issueBitbucketSessionCapability({
       ...issueParams,
@@ -1234,10 +1232,7 @@ describe('GitTokenRPCEntrypoint Bitbucket session capability', () => {
     const allowed = [
       ['GET', 'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42'],
       ['HEAD', 'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42'],
-      [
-        'POST',
-        'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42/comments',
-      ],
+      ['POST', 'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42/comments'],
       [
         'PUT',
         'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42/comments/30',
@@ -1257,10 +1252,7 @@ describe('GitTokenRPCEntrypoint Bitbucket session capability', () => {
     }
     const rejected = [
       ['POST', 'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests'],
-      [
-        'POST',
-        'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/43/comments',
-      ],
+      ['POST', 'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/43/comments'],
       [
         'PUT',
         'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42/comments/abc',

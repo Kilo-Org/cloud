@@ -435,7 +435,7 @@ describe('bb', () => {
     const requests: RecordedRequest[] = [];
     let branchReads = 0;
     const result = await execute(
-      ['pr', 'create', '--title', 'Forbidden pull request'],
+      ['pr', 'create', '--title', 'Unexpected pull request'],
       async (url, init) => {
         requests.push({ url, init });
         throw new Error(`unexpected request: ${init.method ?? 'GET'} ${url}`);

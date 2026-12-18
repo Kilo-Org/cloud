@@ -527,24 +527,23 @@ async function insertOrganizationMembership(
     .where(eq(kilocode_users.id, membership.userId))
     .limit(1);
   if (targetUser && !targetUser.isBot) {
-    // Lock the organization (and its parent, if any) FOR SHARE so concurrent
-    // addSsoDomain / removeSsoDomain / setParent FOR UPDATE transactions serialize
-    // against this membership admission.
+    // Lock the organization (and its parent, if any) FOR SHARE in ascending id order
+    // so concurrent addSsoDomain / removeSsoDomain / setParent FOR UPDATE transactions
+    // serialize against this membership admission without lock-order deadlocks.
     const [orgRow] = await tx
-      .select({
-        id: organizations.id,
-        parentOrganizationId: organizations.parent_organization_id,
-      })
+      .select({ parentOrganizationId: organizations.parent_organization_id })
       .from(organizations)
       .where(eq(organizations.id, membership.organizationId))
+      .limit(1);
+    const lockIds = orgRow?.parentOrganizationId
+      ? [membership.organizationId, orgRow.parentOrganizationId].sort()
+      : [membership.organizationId];
+    await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(inArray(organizations.id, lockIds))
+      .orderBy(asc(organizations.id))
       .for('share');
-    if (orgRow?.parentOrganizationId) {
-      await tx
-        .select({ id: organizations.id })
-        .from(organizations)
-        .where(eq(organizations.id, orgRow.parentOrganizationId))
-        .for('share');
-    }
     await assertHumanEmailEligibleForOrganizationSso(tx, {
       organizationId: membership.organizationId,
       email: targetUser.googleEmail,

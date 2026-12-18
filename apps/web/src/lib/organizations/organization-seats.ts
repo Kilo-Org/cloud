@@ -25,7 +25,6 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import {
   errorExceptInTest,
   logExceptInTest,

@@ -104,7 +104,12 @@ function makeWebpVp8L(width: number, height: number): Buffer {
   return buf;
 }
 
-function makeWebpVp8X(width: number, height: number, includePayload = true): Buffer {
+function makeWebpVp8X(
+  width: number,
+  height: number,
+  includePayload = true,
+  frameOptions?: { codec?: 'VP8 ' | 'VP8L'; width?: number; height?: number }
+): Buffer {
   const vp8xPayload = Buffer.alloc(10);
   const w = width - 1;
   const h = height - 1;
@@ -122,14 +127,30 @@ function makeWebpVp8X(width: number, height: number, includePayload = true): Buf
 
   const chunks = [vp8xChunk];
   if (includePayload) {
-    const vp8lChunk = Buffer.alloc(14);
-    vp8lChunk.write('VP8L', 0, 'ascii');
-    vp8lChunk.writeUInt32LE(5, 4);
-    vp8lChunk[8] = 0x2f;
-    const bits = ((width - 1) & 0x3fff) | (((height - 1) & 0x3fff) << 14);
-    vp8lChunk.writeUInt32LE(bits >>> 0, 9);
-    vp8lChunk[13] = 0x00;
-    chunks.push(vp8lChunk);
+    const codec = frameOptions?.codec ?? 'VP8L';
+    const frameWidth = frameOptions?.width ?? width;
+    const frameHeight = frameOptions?.height ?? height;
+    if (codec === 'VP8 ') {
+      const vp8Chunk = Buffer.alloc(18);
+      vp8Chunk.write('VP8 ', 0, 'ascii');
+      vp8Chunk.writeUInt32LE(10, 4);
+      vp8Chunk[8] = 0x00; // keyframe
+      vp8Chunk[11] = 0x9d;
+      vp8Chunk[12] = 0x01;
+      vp8Chunk[13] = 0x2a;
+      vp8Chunk.writeUInt16LE(frameWidth & 0x3fff, 14);
+      vp8Chunk.writeUInt16LE(frameHeight & 0x3fff, 16);
+      chunks.push(vp8Chunk);
+    } else {
+      const vp8lChunk = Buffer.alloc(14);
+      vp8lChunk.write('VP8L', 0, 'ascii');
+      vp8lChunk.writeUInt32LE(5, 4);
+      vp8lChunk[8] = 0x2f;
+      const bits = ((frameWidth - 1) & 0x3fff) | (((frameHeight - 1) & 0x3fff) << 14);
+      vp8lChunk.writeUInt32LE(bits >>> 0, 9);
+      vp8lChunk[13] = 0x00;
+      chunks.push(vp8lChunk);
+    }
   }
 
   const body = Buffer.concat(chunks);
@@ -288,7 +309,38 @@ describe('avatar validation and URL helpers', () => {
     expect(validateAvatarUpload(makeJpeg(16, 1024).toString('base64')).ok).toBe(true);
     expect(validateAvatarUpload(makeWebpVp8L(16, 16).toString('base64')).ok).toBe(true);
     expect(validateAvatarUpload(makeWebpVp8X(1024, 1024).toString('base64')).ok).toBe(true);
+    expect(
+      validateAvatarUpload(
+        makeWebpVp8X(64, 64, true, { codec: 'VP8 ', width: 64, height: 64 }).toString('base64')
+      ).ok
+    ).toBe(true);
     expect(validateAvatarUpload(makeWebpVp8X(1025, 512).toString('base64')).ok).toBe(false);
+  });
+
+  it('rejects VP8X WebP images whose embedded VP8 or VP8L frame dimensions mismatch the canvas', () => {
+    // Mismatched dimensions within bounds
+    expect(
+      validateAvatarUpload(
+        makeWebpVp8X(64, 64, true, { codec: 'VP8L', width: 128, height: 64 }).toString('base64')
+      ).ok
+    ).toBe(false);
+    expect(
+      validateAvatarUpload(
+        makeWebpVp8X(64, 64, true, { codec: 'VP8 ', width: 64, height: 128 }).toString('base64')
+      ).ok
+    ).toBe(false);
+
+    // Oversized (>1024 px) embedded frame hidden behind a 64x64 VP8X canvas
+    expect(
+      validateAvatarUpload(
+        makeWebpVp8X(64, 64, true, { codec: 'VP8L', width: 4096, height: 4096 }).toString('base64')
+      ).ok
+    ).toBe(false);
+    expect(
+      validateAvatarUpload(
+        makeWebpVp8X(64, 64, true, { codec: 'VP8 ', width: 4096, height: 4096 }).toString('base64')
+      ).ok
+    ).toBe(false);
   });
 
   it('builds production managed URLs accepted by validHttpsImageUrl and detects them', () => {

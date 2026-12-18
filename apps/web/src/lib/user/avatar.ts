@@ -323,10 +323,12 @@ function parseWebp(bytes: Buffer): DetectedImage | null {
       if (subNextOffset === null) return null;
 
       if (subType === 'VP8 ') {
-        if (!parseWebpVp8Chunk(bytes, subDataStart, subSize)) return null;
+        const frame = parseWebpVp8Chunk(bytes, subDataStart, subSize);
+        if (!frame || frame.width !== width || frame.height !== height) return null;
         hasImagePayload = true;
       } else if (subType === 'VP8L') {
-        if (!parseWebpVp8LChunk(bytes, subDataStart, subSize)) return null;
+        const frame = parseWebpVp8LChunk(bytes, subDataStart, subSize);
+        if (!frame || frame.width !== width || frame.height !== height) return null;
         hasImagePayload = true;
       }
 

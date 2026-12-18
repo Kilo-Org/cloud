@@ -35,7 +35,7 @@ export class SessionBlobCopyTooLargeError extends Error {
   }
 }
 
-function getBlobKey(sessionId: string, folderName: FolderName, filename: FileName): string {
+export function getBlobKey(sessionId: string, folderName: FolderName, filename: FileName): string {
   return `${folderName}/${sessionId}/${filename}.json`;
 }
 

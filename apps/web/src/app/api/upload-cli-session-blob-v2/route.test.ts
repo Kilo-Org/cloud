@@ -6,11 +6,15 @@ import { kilocode_users, cliSessions } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type * as CliSessionsModule from '@/lib/r2/cli-sessions';
 import { generateSignedUploadUrl } from '@/lib/r2/cli-sessions';
 import { eq } from 'drizzle-orm';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
-jest.mock('@/lib/r2/cli-sessions');
+jest.mock('@/lib/r2/cli-sessions', () => ({
+  ...jest.requireActual<typeof CliSessionsModule>('@/lib/r2/cli-sessions'),
+  generateSignedUploadUrl: jest.fn(),
+}));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedGenerateSignedUploadUrl = jest.mocked(generateSignedUploadUrl);
@@ -314,6 +318,111 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
     expect(response.status).toBe(404);
     const body = await response.json();
     expect(body.error).toBe('Session not found');
+    expect(mockedGenerateSignedUploadUrl).not.toHaveBeenCalled();
+
+    const [unchangedSession] = await db
+      .select({ task_metadata_blob_url: cliSessions.task_metadata_blob_url })
+      .from(cliSessions)
+      .where(eq(cliSessions.session_id, session.session_id));
+    expect(unchangedSession.task_metadata_blob_url).toBeNull();
+  });
+
+  test('uses one conditional update without a select and never signs on 404', async () => {
+    const user = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+    });
+
+    const selectSpy = jest.spyOn(db, 'select');
+    const transactionSpy = jest.spyOn(db, 'transaction');
+
+    try {
+      const missingResponse = await POST(
+        makeRequest({
+          session_id: '00000000-0000-0000-0000-000000000000',
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
+
+      expect(missingResponse.status).toBe(404);
+      expect(await missingResponse.json()).toEqual({ error: 'Session not found' });
+      expect(mockedGenerateSignedUploadUrl).not.toHaveBeenCalled();
+      expect(selectSpy).not.toHaveBeenCalled();
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+
+      const [session] = await db
+        .insert(cliSessions)
+        .values({
+          kilo_user_id: user.id,
+          title: 'Test Session',
+          created_on_platform: 'test',
+        })
+        .returning({ session_id: cliSessions.session_id });
+
+      const mockSignedUrl = 'https://r2.example.com/signed-upload-url';
+      mockedGenerateSignedUploadUrl.mockResolvedValue({
+        signedUrl: mockSignedUrl,
+        key: `sessions/${session.session_id}/task_metadata.json`,
+      });
+
+      const response = await POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        signed_url: mockSignedUrl,
+        session_id: session.session_id,
+        updated_at: expect.any(String),
+      });
+      expect(selectSpy).not.toHaveBeenCalled();
+      expect(transactionSpy).toHaveBeenCalledTimes(2);
+      expect(mockedGenerateSignedUploadUrl).toHaveBeenCalledTimes(1);
+    } finally {
+      selectSpy.mockRestore();
+      transactionSpy.mockRestore();
+    }
+  });
+
+  test('rolls back the blob_url update when signing fails', async () => {
+    const user = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+    });
+
+    const [session] = await db
+      .insert(cliSessions)
+      .values({
+        kilo_user_id: user.id,
+        title: 'Test Session',
+        created_on_platform: 'test',
+      })
+      .returning({ session_id: cliSessions.session_id });
+
+    mockedGenerateSignedUploadUrl.mockRejectedValue(new Error('R2 signing failed'));
+
+    await expect(
+      POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      )
+    ).rejects.toThrow('R2 signing failed');
+
+    const [unchangedSession] = await db
+      .select({ task_metadata_blob_url: cliSessions.task_metadata_blob_url })
+      .from(cliSessions)
+      .where(eq(cliSessions.session_id, session.session_id));
+    expect(unchangedSession.task_metadata_blob_url).toBeNull();
   });
 
   test('returns 200 with signed_url when successful', async () => {

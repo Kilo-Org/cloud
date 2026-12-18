@@ -141,6 +141,9 @@ const PUBLIC_V6 = ipv6('2606', '4700', '4700', '', '1111');
 const SINGLE_LABEL_HOST = joined('corp', 'box');
 const RESERVED_TLD_HOST = [joined('app', 'svc'), joined('inter', 'nal')].join('.');
 const LOCAL_SUFFIX_HOST = [joined('serv', 'er'), joined('loc', 'al')].join('.');
+const HOME_ARPA_HOST = [joined('rou', 'ter'), joined('home', '.arpa')].join('.');
+const LOCAL_DOMAIN_HOST = [joined('print', 'er'), joined('local', 'domain')].join('.');
+const LAN_HOST = [joined('na', 's'), joined('l', 'an')].join('.');
 
 describe('remote MCP server connection', () => {
   it('uses no auth header for type:none', async () => {
@@ -618,18 +621,22 @@ describe('remote MCP server connection', () => {
     expect(redirectingFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('rejects opaque redirect responses without following them', async () => {
+  it('rejects browser opaque redirects with a redirect-specific message', async () => {
     mocks.connect.mockResolvedValueOnce();
     mocks.listTools.mockResolvedValueOnce({ tools: [] });
     mocks.close.mockResolvedValueOnce();
-    const opaqueResponse = new Response(null, { status: 302 });
-    Object.defineProperty(opaqueResponse, 'type', { value: 'opaqueredirect' });
+    const opaqueResponse = new Response(null);
+    Object.defineProperties(opaqueResponse, {
+      headers: { value: new Headers() },
+      status: { value: 0 },
+      type: { value: 'opaqueredirect' },
+    });
     const opaqueFetch = vi.fn(() => Promise.resolve(opaqueResponse));
 
     await connectRemoteMcpServer({ fetch: opaqueFetch, server: baseServer() });
 
     await expect(transportFetch()('https://mcp.example.com/mcp')).rejects.toThrow(
-      /redirect was blocked/u
+      /redirects are not supported/u
     );
     // eslint-disable-next-line vitest/prefer-called-once -- prefer-called-times requires the explicit count.
     expect(opaqueFetch).toHaveBeenCalledTimes(1);
@@ -822,6 +829,9 @@ describe('remote MCP server connection', () => {
     endpoint(LOOPBACK_HOST),
     endpoint(SINGLE_LABEL_HOST),
     endpoint(RESERVED_TLD_HOST),
+    endpoint(HOME_ARPA_HOST),
+    endpoint(LOCAL_DOMAIN_HOST),
+    endpoint(LAN_HOST),
   ])('rejects non-public OAuth endpoint host %s', target => {
     expect(() => {
       assertAllowedRemoteMcpRequestUrl(new URL(target), new URL('https://mcp.example.com/'), {
@@ -859,10 +869,14 @@ describe('remote MCP server connection', () => {
       LOCAL_SUFFIX_HOST,
       RESERVED_TLD_HOST,
       `${LOOPBACK_HOST}.`,
+      HOME_ARPA_HOST,
+      LOCAL_DOMAIN_HOST,
+      LAN_HOST,
     ]) {
       expect(isNonPublicHostname(hostname)).toBe(true);
     }
     expect(isNonPublicHostname('mcp.example.com')).toBe(false);
+    expect(isNonPublicHostname(`mcp.${HOME_ARPA_HOST}.example.com`)).toBe(false);
     expect(isNonPublicHostname(PUBLIC_V4)).toBe(false);
     expect(isNonPublicHostname(PUBLIC_V6)).toBe(false);
   });

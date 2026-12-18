@@ -624,6 +624,8 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECT_HOPS = 5;
 const REDIRECT_BLOCKED_MESSAGE =
   'Remote MCP redirect was blocked because it leaves the configured server origin.';
+const OPAQUE_REDIRECT_MESSAGE =
+  'Remote MCP redirects are not supported because the redirect target cannot be read; use the final server URL.';
 
 const requestUrl = (input: RequestInfo | URL): URL => {
   if (input instanceof URL) {
@@ -673,7 +675,9 @@ const cancelResponseBody = async (response: Response): Promise<void> => {
  * endpoint when OAuth is configured), redirects are handled manually so a
  * cross-origin or downgrade Location is rejected before it is fetched, and
  * same-origin redirects keep standard Fetch method/body rules within a small
- * hop bound.
+ * hop bound. Browser Fetch hides the target of every redirect behind an opaque
+ * response, so those are rejected as unsupported redirects rather than being
+ * misreported as leaving the server origin.
  */
 const createTrustedFetch = (server: RemoteMcpServer, fetchFn: FetchLike): FetchLike => {
   const serverUrl = new URL(server.url);
@@ -729,7 +733,7 @@ const createTrustedFetch = (server: RemoteMcpServer, fetchFn: FetchLike): FetchL
       if (response.type === 'opaqueredirect') {
         // eslint-disable-next-line no-await-in-loop -- release stream before throwing.
         await cancelResponseBody(response);
-        throw new Error(REDIRECT_BLOCKED_MESSAGE);
+        throw new Error(OPAQUE_REDIRECT_MESSAGE);
       }
       if (!REDIRECT_STATUSES.has(response.status)) {
         return response;

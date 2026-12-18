@@ -173,7 +173,26 @@ const isNonPublicIpv6 = (hostname: string): boolean => {
   return first === 8194;
 };
 
-const NON_PUBLIC_TOP_LEVEL_LABELS = new Set(['localhost', 'local', 'internal']);
+const NON_PUBLIC_HOST_SUFFIXES = new Set([
+  'corp',
+  'home',
+  'home.arpa',
+  'internal',
+  'intranet',
+  'lan',
+  'local',
+  'localdomain',
+  'localhost',
+]);
+
+const hasNonPublicHostSuffix = (hostname: string): boolean => {
+  for (const suffix of NON_PUBLIC_HOST_SUFFIXES) {
+    if (hostname === suffix || hostname.endsWith(`.${suffix}`)) {
+      return true;
+    }
+  }
+  return false;
+};
 
 /**
  * True for loopback, private, link-local, unspecified, multicast, reserved, and
@@ -188,8 +207,7 @@ export const isNonPublicHostname = (rawHostname: string): boolean => {
   if (hostname === '') {
     return true;
   }
-  const topLevelLabel = hostname.slice(hostname.lastIndexOf('.') + 1);
-  if (NON_PUBLIC_TOP_LEVEL_LABELS.has(topLevelLabel)) {
+  if (hasNonPublicHostSuffix(hostname)) {
     return true;
   }
   const ipv4 = parseIpv4(hostname);

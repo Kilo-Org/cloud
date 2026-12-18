@@ -952,6 +952,21 @@ export class GitLabAuthenticationError extends Error {
 }
 
 /**
+ * The stored hook no longer exists on the GitLab project (HTTP 404). Callers
+ * that update a recorded hook directly can fall back to re-discovering it.
+ */
+export class GitLabWebhookNotFoundError extends Error {
+  constructor(
+    public projectId: string | number,
+    public hookId: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'GitLabWebhookNotFoundError';
+  }
+}
+
+/**
  * Custom error class for webhook permission issues
  * Thrown when user doesn't have Maintainer+ role on a project
  */
@@ -1220,6 +1235,14 @@ export async function updateProjectWebhook(
         projectId,
         response.status,
         `Insufficient permissions to update webhook for project ${projectId}. Requires Maintainer role or higher.`
+      );
+    }
+
+    if (response.status === 404) {
+      throw new GitLabWebhookNotFoundError(
+        projectId,
+        hookId,
+        `GitLab update webhook failed: ${response.status}`
       );
     }
 

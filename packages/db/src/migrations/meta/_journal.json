@@ -3592,6 +3592,13 @@
       "when": 1797610000000,
       "tag": "0512_platform_integrations_gitlab_webhook_secret_index",
       "breakpoints": true
+    },
+    {
+      "idx": 513,
+      "version": "7",
+      "when": 1797620000000,
+      "tag": "0513_exa_monthly_usage_user_month_covering_index",
+      "breakpoints": true
     }
   ]
 }

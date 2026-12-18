@@ -26,13 +26,45 @@ interface ForHeaderState {
   seenSemicolon: boolean;
 }
 
+interface PendingCaseClause {
+  braceDepth: number;
+  bracketDepth: number;
+  context: SplitContext;
+  parenDepth: number;
+  ternaryDepth: number;
+}
+
+interface MethodModifiers {
+  async: boolean;
+  generator: boolean;
+}
+
+interface FunctionContext {
+  async: boolean;
+  generator: boolean;
+}
+
+interface ConciseFunctionContext extends FunctionContext {
+  braceDepth: number;
+  bracketDepth: number;
+  context: SplitContext;
+  parenDepth: number;
+  ternaryTop: number;
+}
+
 interface ParenFrame {
   forHeader: ForHeaderState | undefined;
+  functionAsync: boolean;
+  functionGenerator: boolean;
+  isAsyncMethod: boolean;
+  isGeneratorMethod: boolean;
   kind: ParenKind;
+  precededByAsync: boolean;
 }
 
 interface BraceFrame {
   allowsRegexAfterClose: boolean;
+  functionContext?: FunctionContext;
   isClassBody?: boolean;
   kind: 'block' | 'object' | 'switch' | 'body';
 }
@@ -168,7 +200,7 @@ const isIdentifierEscapeStart = (source: string, start: number): boolean => {
 
 const scanIdentifierEnd = (source: string, start: number) => {
   let cursor = start;
-  let hasEscape = false;
+  let value = '';
   let first = true;
   while (cursor < source.length) {
     const character = source[cursor];
@@ -181,25 +213,131 @@ const scanIdentifierEnd = (source: string, start: number) => {
       if (first ? !isIdentifierStart(decoded) : !isIdentifierPart(decoded)) {
         break;
       }
-      hasEscape = true;
+      value += decoded;
       cursor += escape.length;
       first = false;
       continue;
     }
     if (first ? isIdentifierStart(character) : isIdentifierPart(character)) {
+      value += character;
       cursor += 1;
       first = false;
       continue;
     }
     break;
   }
-  return { end: cursor, hasEscape };
+  return { end: cursor, value };
+};
+
+const isDecimalDigit = (character: string | undefined): boolean =>
+  character !== undefined && character >= '0' && character <= '9';
+
+const isRadixDigit = (prefix: string | undefined, character: string | undefined): boolean => {
+  if (prefix === 'x') {
+    return hexDigitValue(character) >= 0;
+  }
+  if (prefix === 'b') {
+    return character === '0' || character === '1';
+  }
+  return character !== undefined && character >= '0' && character <= '7';
+};
+
+const scanNumericLiteralEnd = (source: string, start: number): number | undefined => {
+  let cursor = start;
+  const first = source[cursor];
+  let hasDecimalPoint = false;
+  if (first === '.') {
+    if (!isDecimalDigit(source[cursor + 1])) {
+      return undefined;
+    }
+    hasDecimalPoint = true;
+    cursor += 1;
+  } else if (!isDecimalDigit(first)) {
+    return undefined;
+  } else if (
+    first === '0' &&
+    (source[cursor + 1] === 'x' ||
+      source[cursor + 1] === 'X' ||
+      source[cursor + 1] === 'b' ||
+      source[cursor + 1] === 'B' ||
+      source[cursor + 1] === 'o' ||
+      source[cursor + 1] === 'O')
+  ) {
+    const prefix = source[cursor + 1]?.toLowerCase();
+    cursor += 2;
+    let digits = 0;
+    while (cursor < source.length) {
+      const character = source[cursor];
+      if (isRadixDigit(prefix, character)) {
+        digits += 1;
+        cursor += 1;
+      } else if (character === '_' && digits > 0 && isRadixDigit(prefix, source[cursor + 1])) {
+        cursor += 1;
+      } else {
+        break;
+      }
+    }
+    if (source[cursor] === 'n') {
+      cursor += 1;
+    }
+    return cursor;
+  }
+  let digits = 0;
+  while (cursor < source.length) {
+    const character = source[cursor];
+    if (isDecimalDigit(character)) {
+      digits += 1;
+      cursor += 1;
+    } else if (character === '_' && digits > 0 && isDecimalDigit(source[cursor + 1])) {
+      cursor += 1;
+    } else {
+      break;
+    }
+  }
+  if (!hasDecimalPoint && source[cursor] === '.') {
+    cursor += 1;
+    let fractionDigits = 0;
+    while (cursor < source.length) {
+      const character = source[cursor];
+      if (isDecimalDigit(character)) {
+        fractionDigits += 1;
+        cursor += 1;
+      } else if (character === '_' && fractionDigits > 0 && isDecimalDigit(source[cursor + 1])) {
+        cursor += 1;
+      } else {
+        break;
+      }
+    }
+  }
+  if (source[cursor] === 'e' || source[cursor] === 'E') {
+    let exponentCursor = cursor + 1;
+    if (source[exponentCursor] === '+' || source[exponentCursor] === '-') {
+      exponentCursor += 1;
+    }
+    if (isDecimalDigit(source[exponentCursor])) {
+      cursor = exponentCursor + 1;
+      while (cursor < source.length) {
+        const character = source[cursor];
+        if (isDecimalDigit(character)) {
+          cursor += 1;
+        } else if (character === '_' && isDecimalDigit(source[cursor + 1])) {
+          cursor += 1;
+        } else {
+          break;
+        }
+      }
+    }
+  }
+  if (source[cursor] === 'n') {
+    cursor += 1;
+  }
+  return cursor;
 };
 
 // Keywords after which an expression (and therefore a regex literal) may start.
-// `of` is contextual and handled separately inside a for-of header.
+// `of`, `await`, and `yield` are contextual and handled separately.
 const REGEX_PRECEDING_KEYWORD =
-  /^(?:await|case|delete|do|else|extends|in|instanceof|new|return|throw|typeof|void|yield)$/;
+  /^(?:case|delete|do|else|extends|in|instanceof|new|return|throw|typeof|void)$/;
 
 // Keywords whose parenthesized clause can be followed by a statement where a
 // Regex literal is valid (`if (x) /re/.test(y)`).
@@ -228,15 +366,32 @@ export const splitScriptLines = (script: string): string[] => {
   let pendingForAwait = false;
   let pendingSwitchBrace = false;
   let pendingBodyBrace = false;
+  let pendingBodyAsync = false;
+  let pendingBodyGenerator = false;
   let pendingFunctionParen = false;
   let pendingFunctionIsDeclaration = false;
+  let pendingFunctionAsync = false;
+  let pendingFunctionGenerator = false;
   let pendingAsyncDeclaration = false;
+  let pendingAsyncPrefix = false;
+  let pendingMethodModifiers: MethodModifiers | undefined = undefined;
+  let pendingMethodNameComplete = false;
+  let pendingMethodComputedDepth: number | undefined = undefined;
+  let afterPrivateNameHash = false;
+  let conciseEndPending = false;
+  let pendingArrowAsync = false;
+  let pendingClosedParenKind: ParenKind | undefined = undefined;
+  let pendingClosedParenAsync = false;
+  let pendingClosedParenGenerator = false;
+  let pendingClosedParenPrecededByAsync = false;
+  let pendingConciseBody: FunctionContext | undefined = undefined;
   const pendingClassBodies: PendingClassBody[] = [];
+  const pendingCaseClauses: PendingCaseClause[] = [];
+  const conciseFunctionContexts: ConciseFunctionContext[] = [];
   let nextBraceIsBlock = true;
   let nextBraceCloseAllowsRegex = true;
   let afterPropertyAccess = false;
   let pendingLabel = false;
-  let pendingCaseClause: number | undefined = undefined;
   let pendingBreakKeyword = false;
   let restrictedStatementEnd = false;
   let statementMayEnd = false;
@@ -269,13 +424,105 @@ export const splitScriptLines = (script: string): string[] => {
   };
   const nextSignificantCharacter = (from: number): string | undefined => {
     let cursor = from;
-    while (
-      cursor < script.length &&
-      (isWhitespace(script[cursor]) || isLineTerminator(script[cursor]))
-    ) {
-      cursor += 1;
+    for (;;) {
+      while (
+        cursor < script.length &&
+        (isWhitespace(script[cursor]) || isLineTerminator(script[cursor]))
+      ) {
+        cursor += 1;
+      }
+      if (script[cursor] === '/' && script[cursor + 1] === '/') {
+        cursor += 2;
+        while (cursor < script.length && !isLineTerminator(script[cursor])) {
+          cursor += 1;
+        }
+        continue;
+      }
+      if (script[cursor] === '/' && script[cursor + 1] === '*') {
+        cursor += 2;
+        while (cursor < script.length && !(script[cursor] === '*' && script[cursor + 1] === '/')) {
+          cursor += 1;
+        }
+        if (cursor < script.length) {
+          cursor += 2;
+        }
+        continue;
+      }
+      return script[cursor];
     }
-    return script[cursor];
+  };
+
+  const startsExpressionContinuation = (): boolean => {
+    const character = script[index];
+    if (character === undefined) {
+      return false;
+    }
+    if ((character === '+' || character === '-') && script[index + 1] === character) {
+      return false;
+    }
+    if (character === '!') {
+      return script[index + 1] === '=';
+    }
+    if (
+      character === '.' ||
+      character === '(' ||
+      character === '[' ||
+      character === '`' ||
+      character === '?' ||
+      character === '+' ||
+      character === '-' ||
+      character === '*' ||
+      character === '/' ||
+      character === '%' ||
+      character === '<' ||
+      character === '>' ||
+      character === '=' ||
+      character === '&' ||
+      character === '|' ||
+      character === '^'
+    ) {
+      return true;
+    }
+    if (
+      isIdentifierStart(character) ||
+      (character === '\\' && isIdentifierEscapeStart(script, index))
+    ) {
+      const { value } = scanIdentifierEnd(script, index);
+      return value === 'in' || value === 'instanceof';
+    }
+    return false;
+  };
+
+  const notePendingMethodName = (
+    followsModifiers: MethodModifiers | undefined,
+    followsNameComplete: boolean,
+    followsAsyncPrefix: boolean
+  ): void => {
+    if (followsModifiers !== undefined && !followsNameComplete) {
+      pendingMethodModifiers = followsModifiers;
+      pendingMethodNameComplete = true;
+      pendingMethodComputedDepth = undefined;
+    } else if (followsAsyncPrefix) {
+      pendingMethodModifiers = { async: true, generator: false };
+      pendingMethodNameComplete = true;
+      pendingMethodComputedDepth = undefined;
+    }
+  };
+
+  const noteAsterisk = (followsAsyncPrefix: boolean, insideComputedName: boolean): void => {
+    if (pendingFunctionParen) {
+      pendingFunctionGenerator = true;
+      return;
+    }
+    if (insideComputedName) {
+      return;
+    }
+    const topFrame = braceStack.at(-1);
+    if (followsAsyncPrefix || topFrame?.isClassBody === true || topFrame?.kind === 'object') {
+      pendingMethodModifiers = { async: followsAsyncPrefix, generator: true };
+      pendingMethodNameComplete = false;
+      pendingMethodComputedDepth = undefined;
+    }
   };
 
   const discardPendingClassStart = (): void => {
@@ -284,6 +531,127 @@ export const splitScriptLines = (script: string): string[] => {
       pendingClassBodies.pop();
     }
   };
+  const prunePendingClassBodies = (): void => {
+    for (let cursor = pendingClassBodies.length - 1; cursor >= 0; cursor -= 1) {
+      const pending = pendingClassBodies[cursor];
+      if (
+        pending === undefined ||
+        !contexts.includes(pending.context) ||
+        pending.braceDepth > braceStack.length ||
+        pending.parenDepth > parenStack.length ||
+        pending.bracketDepth > bracketDepth
+      ) {
+        pendingClassBodies.splice(cursor, 1);
+      }
+    }
+  };
+  const prunePendingCaseClauses = (): void => {
+    for (let cursor = pendingCaseClauses.length - 1; cursor >= 0; cursor -= 1) {
+      const clause = pendingCaseClauses[cursor];
+      if (
+        clause === undefined ||
+        !contexts.includes(clause.context) ||
+        clause.braceDepth > braceStack.length ||
+        clause.parenDepth > parenStack.length ||
+        clause.bracketDepth > bracketDepth
+      ) {
+        pendingCaseClauses.splice(cursor, 1);
+      }
+    }
+  };
+  const pruneConciseFunctionContexts = (): void => {
+    for (let cursor = conciseFunctionContexts.length - 1; cursor >= 0; cursor -= 1) {
+      const concise = conciseFunctionContexts[cursor];
+      if (
+        concise === undefined ||
+        !contexts.includes(concise.context) ||
+        concise.braceDepth > braceStack.length ||
+        concise.parenDepth > parenStack.length ||
+        concise.bracketDepth > bracketDepth
+      ) {
+        conciseFunctionContexts.splice(cursor, 1);
+      }
+    }
+  };
+  const endConciseFunctionContextsAtCurrentScope = (
+    splitContext: SplitContext,
+    ternaryTop?: number
+  ): void => {
+    for (let cursor = conciseFunctionContexts.length - 1; cursor >= 0; cursor -= 1) {
+      const concise = conciseFunctionContexts[cursor];
+      if (
+        concise !== undefined &&
+        concise.context === splitContext &&
+        concise.braceDepth === braceStack.length &&
+        concise.parenDepth === parenStack.length &&
+        concise.bracketDepth === bracketDepth &&
+        (ternaryTop === undefined || concise.ternaryTop === ternaryTop)
+      ) {
+        conciseFunctionContexts.splice(cursor, 1);
+      }
+    }
+  };
+  const matchesPendingCaseClause = (
+    clause: PendingCaseClause,
+    splitContext: SplitContext
+  ): boolean =>
+    clause.context === splitContext &&
+    clause.braceDepth === braceStack.length &&
+    clause.parenDepth === parenStack.length &&
+    clause.bracketDepth === bracketDepth &&
+    clause.ternaryDepth === ternaryDepths.length;
+  const discardPendingCaseClausesAtCurrentScope = (splitContext: SplitContext): void => {
+    for (let cursor = pendingCaseClauses.length - 1; cursor >= 0; cursor -= 1) {
+      const clause = pendingCaseClauses[cursor];
+      if (clause !== undefined && matchesPendingCaseClause(clause, splitContext)) {
+        pendingCaseClauses.splice(cursor, 1);
+      }
+    }
+  };
+  const consumePendingCaseClauseAtCurrentScope = (splitContext: SplitContext): boolean => {
+    for (let cursor = pendingCaseClauses.length - 1; cursor >= 0; cursor -= 1) {
+      const clause = pendingCaseClauses[cursor];
+      if (clause !== undefined && matchesPendingCaseClause(clause, splitContext)) {
+        pendingCaseClauses.splice(cursor, 1);
+        return true;
+      }
+    }
+    return false;
+  };
+  const discardPendingClassBodiesAtCurrentScope = (splitContext: SplitContext): void => {
+    for (let cursor = pendingClassBodies.length - 1; cursor >= 0; cursor -= 1) {
+      const pending = pendingClassBodies[cursor];
+      if (
+        pending !== undefined &&
+        pending.context === splitContext &&
+        pending.braceDepth === braceStack.length &&
+        pending.parenDepth === parenStack.length &&
+        pending.bracketDepth === bracketDepth
+      ) {
+        pendingClassBodies.splice(cursor, 1);
+      }
+    }
+  };
+  const activeFunctionContext = (): FunctionContext | undefined => {
+    let braceContext: FunctionContext | undefined = undefined;
+    let braceContextIndex = -1;
+    for (let cursor = braceStack.length - 1; cursor >= 0; cursor -= 1) {
+      const context = braceStack[cursor]?.functionContext;
+      if (context !== undefined) {
+        braceContext = context;
+        braceContextIndex = cursor;
+        break;
+      }
+    }
+    const concise = conciseFunctionContexts.at(-1);
+    if (
+      concise !== undefined &&
+      (braceContextIndex === -1 || braceContextIndex < concise.braceDepth)
+    ) {
+      return { async: concise.async, generator: concise.generator };
+    }
+    return braceContext;
+  };
   const popTernaryDepth = (): void => {
     if (ternaryDepths.length > 1) {
       ternaryDepths.pop();
@@ -291,6 +659,28 @@ export const splitScriptLines = (script: string): string[] => {
   };
   const pushLine = (terminatorLength: number, preserveQuote = false): void => {
     lines.push(script.slice(lineStart, index));
+    // A LineTerminator after `async` ends the prefix before `function`, arrow
+    // Parameters, and method names. Method modifiers survive once the name has
+    // Started, and generator `*` survives a break before the name.
+    pendingAsyncPrefix = false;
+    pendingAsyncDeclaration = false;
+    pendingArrowAsync = false;
+    pendingClosedParenPrecededByAsync = false;
+    if (
+      pendingMethodModifiers?.async === true &&
+      !pendingMethodNameComplete &&
+      pendingMethodComputedDepth === undefined
+    ) {
+      pendingMethodModifiers = pendingMethodModifiers.generator
+        ? { async: false, generator: true }
+        : undefined;
+      if (pendingMethodModifiers === undefined) {
+        pendingMethodNameComplete = false;
+      }
+    }
+    if (restrictedStatementEnd || statementMayEnd) {
+      conciseEndPending = true;
+    }
     index += terminatorLength;
     lineStart = index;
     if (!preserveQuote) {
@@ -465,6 +855,13 @@ export const splitScriptLines = (script: string): string[] => {
       continue;
     }
 
+    if (conciseEndPending && terminatorLength === 0 && !isWhitespace(character)) {
+      if (!startsExpressionContinuation()) {
+        endConciseFunctionContextsAtCurrentScope(context);
+      }
+      conciseEndPending = false;
+    }
+
     if (
       pendingFunctionParen &&
       terminatorLength === 0 &&
@@ -475,24 +872,72 @@ export const splitScriptLines = (script: string): string[] => {
       !isIdentifierStart(character)
     ) {
       pendingFunctionParen = false;
+      pendingFunctionAsync = false;
+      pendingFunctionGenerator = false;
     }
     // Single-token context such as `obj.in` expires after the next token.
     const followsMemberAccess = afterPropertyAccess;
+    const followsPrivateNameHash = afterPrivateNameHash;
     const followsAsyncDeclaration = pendingAsyncDeclaration;
     const followsStatementLabel = pendingLabel;
     const followsBreakKeyword = pendingBreakKeyword;
     const followsForAwait = pendingForAwait;
     const followsSwitchBody = pendingSwitchBrace;
     const followsBodyBrace = pendingBodyBrace;
+    const followsBodyAsync = pendingBodyAsync;
+    const followsBodyGenerator = pendingBodyGenerator;
+    const followsAsyncPrefix = pendingAsyncPrefix;
+    const followsMethodModifiers: MethodModifiers | undefined = pendingMethodModifiers;
+    const followsMethodNameComplete = pendingMethodNameComplete;
+    const followsMethodComputedDepth: number | undefined = pendingMethodComputedDepth;
+    const followsArrowAsync = pendingArrowAsync;
+    const followsClosedParenKind = pendingClosedParenKind;
+    const followsClosedParenAsync = pendingClosedParenAsync;
+    const followsClosedParenGenerator = pendingClosedParenGenerator;
+    const followsClosedParenPrecededByAsync = pendingClosedParenPrecededByAsync;
+    const followsConciseBody = pendingConciseBody;
+    const insideComputedName =
+      followsMethodComputedDepth !== undefined && bracketDepth >= followsMethodComputedDepth;
     if (terminatorLength === 0 && !isWhitespace(character)) {
       afterPropertyAccess = false;
+      afterPrivateNameHash = false;
       pendingAsyncDeclaration = false;
       pendingLabel = false;
       pendingBreakKeyword = false;
       pendingBodyBrace = false;
+      pendingBodyAsync = false;
+      pendingBodyGenerator = false;
       pendingForAwait = false;
       pendingSwitchBrace = false;
+      pendingAsyncPrefix = false;
+      if (!insideComputedName) {
+        pendingMethodModifiers = undefined;
+        pendingMethodNameComplete = false;
+        pendingMethodComputedDepth = undefined;
+      }
+      pendingArrowAsync = false;
+      pendingClosedParenKind = undefined;
+      pendingClosedParenAsync = false;
+      pendingClosedParenGenerator = false;
+      pendingClosedParenPrecededByAsync = false;
+      pendingConciseBody = undefined;
       restrictedStatementEnd = false;
+    }
+    if (
+      followsConciseBody !== undefined &&
+      terminatorLength === 0 &&
+      !isWhitespace(character) &&
+      !(character === '{' && followsBodyBrace)
+    ) {
+      conciseFunctionContexts.push({
+        async: followsConciseBody.async,
+        braceDepth: braceStack.length,
+        bracketDepth,
+        context,
+        generator: followsConciseBody.generator,
+        parenDepth: parenStack.length,
+        ternaryTop: ternaryDepths.at(-1) ?? 0,
+      });
     }
     if (
       terminatorLength === 0 &&
@@ -505,6 +950,13 @@ export const splitScriptLines = (script: string): string[] => {
     }
 
     if (character === "'" || character === '"') {
+      if (followsMethodComputedDepth === undefined) {
+        notePendingMethodName(
+          followsMethodModifiers,
+          followsMethodNameComplete,
+          followsAsyncPrefix
+        );
+      }
       quote = character;
       pendingControlParen = false;
       pendingControlKind = undefined;
@@ -545,6 +997,9 @@ export const splitScriptLines = (script: string): string[] => {
       } else if (pendingFunctionParen) {
         kind = pendingFunctionIsDeclaration ? 'functionDeclaration' : 'functionExpression';
       }
+      const isFunctionKind = kind === 'functionDeclaration' || kind === 'functionExpression';
+      const hasMethodModifiers =
+        followsMethodComputedDepth === undefined && followsMethodNameComplete;
       parenStack.push({
         forHeader:
           kind === 'for'
@@ -556,11 +1011,20 @@ export const splitScriptLines = (script: string): string[] => {
                 seenSemicolon: false,
               }
             : undefined,
+        functionAsync: isFunctionKind ? pendingFunctionAsync : false,
+        functionGenerator: isFunctionKind ? pendingFunctionGenerator : false,
+        isAsyncMethod:
+          !isFunctionKind && hasMethodModifiers && (followsMethodModifiers?.async ?? false),
+        isGeneratorMethod:
+          !isFunctionKind && hasMethodModifiers && (followsMethodModifiers?.generator ?? false),
         kind,
+        precededByAsync: !isFunctionKind && followsAsyncPrefix,
       });
       pendingControlParen = false;
       pendingControlKind = undefined;
       pendingFunctionParen = false;
+      pendingFunctionAsync = false;
+      pendingFunctionGenerator = false;
       regexAllowed = true;
       nextBraceIsBlock = false;
       nextBraceCloseAllowsRegex = false;
@@ -585,15 +1049,33 @@ export const splitScriptLines = (script: string): string[] => {
       }
       if (kind === 'functionDeclaration' || kind === 'functionExpression') {
         pendingBodyBrace = true;
+        pendingBodyAsync = frame?.functionAsync ?? false;
+        pendingBodyGenerator = frame?.functionGenerator ?? false;
+      } else {
+        pendingClosedParenKind = kind;
+        pendingClosedParenAsync = frame?.isAsyncMethod ?? false;
+        pendingClosedParenGenerator = frame?.isGeneratorMethod ?? false;
+        pendingClosedParenPrecededByAsync = frame?.precededByAsync ?? false;
       }
       pendingControlParen = false;
       pendingControlKind = undefined;
       statementMayEnd = kind === 'expression';
       lastTokenKind = 'operand';
       popTernaryDepth();
+      prunePendingCaseClauses();
+      prunePendingClassBodies();
+      pruneConciseFunctionContexts();
       index += 1;
     } else if (character === '[') {
       bracketDepth += 1;
+      if (
+        followsMethodComputedDepth === undefined &&
+        ((followsMethodModifiers !== undefined && !followsMethodNameComplete) || followsAsyncPrefix)
+      ) {
+        pendingMethodModifiers = followsMethodModifiers ?? { async: true, generator: false };
+        pendingMethodNameComplete = false;
+        pendingMethodComputedDepth = bracketDepth;
+      }
       regexAllowed = true;
       nextBraceIsBlock = false;
       nextBraceCloseAllowsRegex = false;
@@ -604,6 +1086,10 @@ export const splitScriptLines = (script: string): string[] => {
       index += 1;
     } else if (character === ']') {
       bracketDepth = Math.max(0, bracketDepth - 1);
+      if (pendingMethodComputedDepth !== undefined && bracketDepth < pendingMethodComputedDepth) {
+        pendingMethodComputedDepth = undefined;
+        pendingMethodNameComplete = true;
+      }
       regexAllowed = false;
       nextBraceIsBlock = false;
       nextBraceCloseAllowsRegex = false;
@@ -611,6 +1097,9 @@ export const splitScriptLines = (script: string): string[] => {
       pendingControlKind = undefined;
       statementMayEnd = true;
       lastTokenKind = 'operand';
+      prunePendingCaseClauses();
+      prunePendingClassBodies();
+      pruneConciseFunctionContexts();
       index += 1;
     } else if (character === '{') {
       const pendingClass = pendingClassBodies.at(-1);
@@ -639,6 +1128,24 @@ export const splitScriptLines = (script: string): string[] => {
       } else if (nextBraceCloseAllowsRegex) {
         frame = { allowsRegexAfterClose: true, kind: 'block' };
       }
+      const topFrame = braceStack.at(-1);
+      const isMethodBody =
+        followsClosedParenKind === 'expression' &&
+        (topFrame?.isClassBody === true || topFrame?.kind === 'object');
+      if (followsBodyBrace) {
+        frame = {
+          ...frame,
+          functionContext: { async: followsBodyAsync, generator: followsBodyGenerator },
+        };
+      } else if (isMethodBody) {
+        frame = {
+          ...frame,
+          functionContext: {
+            async: followsClosedParenAsync,
+            generator: followsClosedParenGenerator,
+          },
+        };
+      }
       braceStack.push(frame);
       context.braceDepth += 1;
       regexAllowed = true;
@@ -657,7 +1164,7 @@ export const splitScriptLines = (script: string): string[] => {
         context.braceDepth -= 1;
         const frame = braceStack.pop();
         regexAllowed = frame?.allowsRegexAfterClose ?? false;
-        nextBraceIsBlock = regexAllowed;
+        nextBraceIsBlock = regexAllowed || braceStack.at(-1)?.isClassBody === true;
         nextBraceCloseAllowsRegex = regexAllowed;
         popTernaryDepth();
       } else if (contexts.length > 1) {
@@ -671,9 +1178,9 @@ export const splitScriptLines = (script: string): string[] => {
         nextBraceIsBlock = false;
         nextBraceCloseAllowsRegex = false;
       }
-      if (pendingCaseClause !== undefined && pendingCaseClause > ternaryDepths.length) {
-        pendingCaseClause = undefined;
-      }
+      prunePendingCaseClauses();
+      prunePendingClassBodies();
+      pruneConciseFunctionContexts();
       statementMayEnd = true;
       lastTokenKind = 'operand';
       index += 1;
@@ -699,12 +1206,10 @@ export const splitScriptLines = (script: string): string[] => {
       if (topTernary > 0) {
         ternaryDepths[depth - 1] = topTernary - 1;
         nextBraceIsBlock = false;
+        endConciseFunctionContextsAtCurrentScope(context, topTernary);
       } else {
-        const isCaseClause = pendingCaseClause === depth;
-        nextBraceIsBlock = followsStatementLabel || isCaseClause;
-        if (isCaseClause) {
-          pendingCaseClause = undefined;
-        }
+        nextBraceIsBlock = followsStatementLabel || consumePendingCaseClauseAtCurrentScope(context);
+        endConciseFunctionContextsAtCurrentScope(context);
       }
       nextBraceCloseAllowsRegex = true;
       pendingControlParen = false;
@@ -747,13 +1252,26 @@ export const splitScriptLines = (script: string): string[] => {
         nextBraceCloseAllowsRegex = false;
         statementMayEnd = false;
         pendingBodyBrace = true;
+        pendingBodyAsync = followsArrowAsync || followsClosedParenPrecededByAsync;
+        pendingBodyGenerator = false;
+        pendingConciseBody = {
+          async: pendingBodyAsync,
+          generator: pendingBodyGenerator,
+        };
       } else {
         regexAllowed = true;
         nextBraceIsBlock = character === ';';
         nextBraceCloseAllowsRegex = true;
         statementMayEnd = character === ';';
+        if (character === '*') {
+          noteAsterisk(followsAsyncPrefix, insideComputedName);
+        }
+        if (character === ';' || character === ',') {
+          endConciseFunctionContextsAtCurrentScope(context);
+        }
         if (character === ';') {
-          pendingCaseClause = undefined;
+          discardPendingCaseClausesAtCurrentScope(context);
+          discardPendingClassBodiesAtCurrentScope(context);
           recordForHeaderSemicolon(context);
         }
         index += 1;
@@ -770,9 +1288,7 @@ export const splitScriptLines = (script: string): string[] => {
       (character === '\\' && isIdentifierEscapeStart(script, index))
     ) {
       const scanned = scanIdentifierEnd(script, index);
-      const { end } = scanned;
-      const rawWord = script.slice(index, end);
-      const word = scanned.hasEscape ? '' : rawWord;
+      const { end, value: word } = scanned;
       const pendingClass = pendingClassBodies.at(-1);
       if (
         pendingClass?.stage === 'start' &&
@@ -786,6 +1302,11 @@ export const splitScriptLines = (script: string): string[] => {
         pendingClass.stage = 'extends';
       }
       if (followsMemberAccess) {
+        if (followsPrivateNameHash && !insideComputedName && followsMethodModifiers !== undefined) {
+          pendingMethodModifiers = followsMethodModifiers;
+          pendingMethodNameComplete = true;
+          pendingMethodComputedDepth = undefined;
+        }
         // A keyword-named property is an identifier, not a keyword; a following
         // `/` is division rather than a regex literal.
         regexAllowed = false;
@@ -801,6 +1322,12 @@ export const splitScriptLines = (script: string): string[] => {
       }
       const wasAtStatementStart = nextBraceIsBlock;
       const isForAwait = word === 'await' && followsForAwait;
+      const functionContext =
+        word === 'await' || word === 'yield' ? activeFunctionContext() : undefined;
+      const isContextualKeyword =
+        isForAwait ||
+        (word === 'await' && functionContext?.async === true) ||
+        (word === 'yield' && functionContext?.generator === true);
       const isControlKeyword = CONTROL_KEYWORD.test(word);
       const forHeader = activeForHeader(context);
       const nextCharacter = nextSignificantCharacter(end);
@@ -815,7 +1342,9 @@ export const splitScriptLines = (script: string): string[] => {
       if (isForOfSeparator && forHeader !== undefined) {
         forHeader.seenOf = true;
       }
-      regexAllowed = REGEX_PRECEDING_KEYWORD.test(word) || isForOfSeparator;
+      const isStaticBlock =
+        word === 'static' && braceStack.at(-1)?.isClassBody === true && nextCharacter === '{';
+      regexAllowed = REGEX_PRECEDING_KEYWORD.test(word) || isForOfSeparator || isContextualKeyword;
       if (isForAwait) {
         pendingControlParen = true;
         pendingControlKind = 'for';
@@ -836,12 +1365,29 @@ export const splitScriptLines = (script: string): string[] => {
       if (wasAtStatementStart) {
         pendingLabel = true;
       }
-      if (word === 'function') {
+      const isMethodModifierName =
+        !insideComputedName && followsMethodModifiers !== undefined && !followsMethodNameComplete;
+      const isAsyncPrefixedName = !insideComputedName && followsAsyncPrefix;
+      if (word === 'function' && !isMethodModifierName) {
         pendingFunctionParen = true;
         pendingFunctionIsDeclaration = wasAtStatementStart || followsAsyncDeclaration;
+        pendingFunctionAsync = followsAsyncPrefix;
+        pendingFunctionGenerator = false;
       }
-      if (word === 'async' && wasAtStatementStart) {
-        pendingAsyncDeclaration = true;
+      if (isMethodModifierName) {
+        pendingMethodModifiers = followsMethodModifiers;
+        pendingMethodNameComplete = true;
+        pendingMethodComputedDepth = undefined;
+      } else if (isAsyncPrefixedName && word !== 'function') {
+        pendingMethodModifiers = { async: true, generator: false };
+        pendingMethodNameComplete = true;
+        pendingMethodComputedDepth = undefined;
+        pendingArrowAsync = true;
+      } else if (word === 'async') {
+        pendingAsyncPrefix = true;
+        if (wasAtStatementStart) {
+          pendingAsyncDeclaration = true;
+        }
       }
       if (word === 'class' && !(wasAtStatementStart && braceStack.at(-1)?.isClassBody === true)) {
         pendingClassBodies.push({
@@ -854,7 +1400,13 @@ export const splitScriptLines = (script: string): string[] => {
         });
       }
       if ((word === 'case' || word === 'default') && braceStack.at(-1)?.kind === 'switch') {
-        pendingCaseClause = ternaryDepths.length;
+        pendingCaseClauses.push({
+          braceDepth: braceStack.length,
+          bracketDepth,
+          context,
+          parenDepth: parenStack.length,
+          ternaryDepth: ternaryDepths.length,
+        });
       }
       if (word === 'break' || word === 'continue') {
         pendingBreakKeyword = true;
@@ -862,11 +1414,13 @@ export const splitScriptLines = (script: string): string[] => {
       } else if (word === 'debugger' || followsBreakKeyword) {
         restrictedStatementEnd = true;
       }
-      if (word === 'static') {
+      if (isStaticBlock) {
         // `static { ... }` is a class static initialization block.
         nextBraceIsBlock = true;
         nextBraceCloseAllowsRegex = false;
         pendingBodyBrace = true;
+        pendingBodyAsync = false;
+        pendingBodyGenerator = false;
       } else {
         nextBraceIsBlock = BLOCK_KEYWORD.test(word);
         nextBraceCloseAllowsRegex = true;
@@ -879,10 +1433,11 @@ export const splitScriptLines = (script: string): string[] => {
         (REGEX_PRECEDING_KEYWORD.test(word) ||
           CONTROL_KEYWORD.test(word) ||
           BLOCK_KEYWORD.test(word) ||
+          isContextualKeyword ||
+          isStaticBlock ||
           word === 'function' ||
           word === 'class' ||
           word === 'default' ||
-          word === 'static' ||
           word === 'break' ||
           word === 'continue' ||
           word === 'debugger')
@@ -900,7 +1455,20 @@ export const splitScriptLines = (script: string): string[] => {
       nextBraceCloseAllowsRegex = true;
       pendingControlParen = false;
       pendingControlKind = undefined;
-      if (character === '.' && script[index + 1] === '.' && script[index + 2] === '.') {
+      const numericEnd = scanNumericLiteralEnd(script, index);
+      if (numericEnd !== undefined) {
+        if (followsMethodComputedDepth === undefined) {
+          notePendingMethodName(
+            followsMethodModifiers,
+            followsMethodNameComplete,
+            followsAsyncPrefix
+          );
+        }
+        afterPropertyAccess = false;
+        statementMayEnd = true;
+        lastTokenKind = 'operand';
+        index = numericEnd;
+      } else if (character === '.' && script[index + 1] === '.' && script[index + 2] === '.') {
         // Spread is an expression-start operator, not property access.
         regexAllowed = true;
         afterPropertyAccess = false;
@@ -913,15 +1481,24 @@ export const splitScriptLines = (script: string): string[] => {
         lastTokenKind = 'other';
         index += 1;
       } else if (character === '#') {
+        if (
+          followsMethodComputedDepth === undefined &&
+          ((followsMethodModifiers !== undefined && !followsMethodNameComplete) ||
+            followsAsyncPrefix)
+        ) {
+          pendingMethodModifiers = followsMethodModifiers ?? { async: true, generator: false };
+          pendingMethodNameComplete = false;
+          pendingMethodComputedDepth = undefined;
+        }
         // A private name's following identifier is a property name, not a keyword.
+        afterPrivateNameHash = true;
         afterPropertyAccess = true;
         statementMayEnd = false;
         lastTokenKind = 'other';
         index += 1;
       } else {
-        const isDigit = character !== undefined && character >= '0' && character <= '9';
-        statementMayEnd = isDigit;
-        lastTokenKind = isDigit ? 'operand' : 'other';
+        statementMayEnd = false;
+        lastTokenKind = 'other';
         index += 1;
       }
     }

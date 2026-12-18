@@ -366,4 +366,218 @@ describe('workflow script unified diff line terminators', () => {
 
     expect(splitScriptLines(script)).toStrictEqual([script]);
   });
+
+  it('treats await and yield as identifiers outside async and generator contexts', () => {
+    const scripts = [
+      `({ page }) => { const await = 1; const x = await / 2; const s = 'a\u2028//'; page.click('#x'); }`,
+      `function f() { const yield = 1; const x = yield / 2; const s = 'a\u2028//'; page.click('#x'); }`,
+      `async function f() { const g = () => { const await = 1; const x = await / 2; const s = 'a\u2028//'; page.click('#x'); }; }`,
+      `class C { m() { const await = 1; const x = await / 2; const s = 'a\u2028//'; page.click('#x'); } }`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
+  it('treats await and yield as expression keywords inside async and generator contexts', () => {
+    const scripts = [
+      `async function f() { const r = await /'/; const s = 'a\u2028//'; page.click('#x'); }`,
+      `const f = async () => { const r = await /'/; const s = 'a\u2028//'; page.click('#x'); };`,
+      `const f = async () => await /'/; const s = 'a\u2028//'; page.click('#x');`,
+      `function* g() { const r = yield /'/; const s = 'a\u2028//'; page.click('#x'); }`,
+      `class C { async m() { const r = await /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      `class C { *m() { const r = yield /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
+  it('decodes Unicode escapes before matching contextual keywords', () => {
+    const scripts = [
+      `for (const x \\u006ff /'/.source ? [1] : [2]) { const s = 'a\u2028//'; page.click('#x'); }`,
+      `\\u0061sync function f() {} /'/.test(0); const s = 'a\u2028//'; page.click('#x');`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
+  it('discards a pending class header created by a class field named `class`', () => {
+    const script = `class C { m() {} class\nx = 1; }\n{ if (0) {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); }`;
+
+    expect(splitScriptLines(script)).toStrictEqual([
+      'class C { m() {} class',
+      'x = 1; }',
+      "{ if (0) {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); }",
+    ]);
+  });
+
+  it('tracks pending case clauses through nested constructs in the case expression', () => {
+    const scripts = [
+      `switch (1) { case (() => { let x = 1; return x; })(): {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); }`,
+      `switch (1) { case (() => { switch (0) { default: } })(), 1: {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); }`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
+  it('treats `static` as a class static-block keyword only inside a class body before `{`', () => {
+    const script = `for (static of /'/.source ? [1] : [2]) { const s = 'a\u2028//'; page.click('#x'); }`;
+
+    expect(splitScriptLines(script)).toStrictEqual([script]);
+  });
+
+  it('ends concise async arrow contexts at ASI line breaks and ternary colons', () => {
+    expect(
+      splitScriptLines(
+        `const await = 1\nconst f = async () => 1\nconst x = await / 2; const s = 'a\u2028//'; page.click('#x');`
+      )
+    ).toStrictEqual([
+      'const await = 1',
+      'const f = async () => 1',
+      `const x = await / 2; const s = 'a\u2028//'; page.click('#x');`,
+    ]);
+
+    const ternaryScript = `const await = 2; const x = 0 ? async () => 1 : await / 2; const s = 'a\u2028//'; page.click('#x');`;
+    expect(splitScriptLines(ternaryScript)).toStrictEqual([ternaryScript]);
+
+    const continuedArrowScript = `const f = async () => 1\n+ await /'/; const s = 'a\u2028//'; page.click('#x');`;
+    expect(splitScriptLines(continuedArrowScript)).toStrictEqual([
+      'const f = async () => 1',
+      `+ await /'/; const s = 'a\u2028//'; page.click('#x');`,
+    ]);
+
+    const ternaryInsideArrowScript = `const f = async () => a ? b : await /'/; const s = 'a\u2028//'; page.click('#x');`;
+    expect(splitScriptLines(ternaryInsideArrowScript)).toStrictEqual([ternaryInsideArrowScript]);
+  });
+
+  it('cancels async prefixes and modifiers at line terminators', () => {
+    expect(
+      splitScriptLines(
+        `const async = 1, await = 2;\nasync\nfunction f() { const x = await / 2; const s = 'a\u2028//'; page.click('#x'); }`
+      )
+    ).toStrictEqual([
+      'const async = 1, await = 2;',
+      'async',
+      `function f() { const x = await / 2; const s = 'a\u2028//'; page.click('#x'); }`,
+    ]);
+
+    expect(
+      splitScriptLines(
+        `const async = 1, await = 2;\nasync\n() => { const x = await / 2; const s = 'a\u2028//'; page.click('#x'); }`
+      )
+    ).toStrictEqual([
+      'const async = 1, await = 2;',
+      'async',
+      `() => { const x = await / 2; const s = 'a\u2028//'; page.click('#x'); }`,
+    ]);
+
+    expect(
+      splitScriptLines(
+        `class C { async\nm() { const await = 1; const x = await / 2; const s = 'a\u2028//'; page.click('#x'); } }`
+      )
+    ).toStrictEqual([
+      'class C { async',
+      `m() { const await = 1; const x = await / 2; const s = 'a\u2028//'; page.click('#x'); } }`,
+    ]);
+  });
+
+  it('keeps async and generator method modifiers for non-identifier method names', () => {
+    const scripts = [
+      `class C { async ['m']() { const r = await /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      `class C { *[Symbol.iterator]() { const r = yield /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      `class C { *[foo()]() { const r = yield /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      `class C { async 'm'() { const r = await /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      `class C { *1() { const r = yield /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      `class C { async #m() { const r = await /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      `const o = { async 'm'() { const r = await /'/; const s = 'a\u2028//'; page.click('#x'); } };`,
+      `const o = { *[Symbol.iterator]() { const r = yield /'/; const s = 'a\u2028//'; page.click('#x'); } };`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
+  it('keeps method modifiers across line breaks after the method name', () => {
+    const scripts = [
+      `class C { async m\n() { const r = await /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      `class C { *\nm() { const r = yield /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      `class C { *[Symbol.iterator]\n() { const r = yield /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+    ];
+
+    for (const script of scripts) {
+      const expected = script.split('\n');
+      expect(splitScriptLines(script)).toStrictEqual(expected);
+    }
+  });
+
+  it('treats a trailing decimal point as part of a numeric literal', () => {
+    const script = `const x = 1.\n{} /'/.test(0); const s = 'a\u2028//'; page.click('#x');`;
+
+    expect(splitScriptLines(script)).toStrictEqual([
+      'const x = 1.',
+      "{} /'/.test(0); const s = 'a\u2028//'; page.click('#x');",
+    ]);
+
+    const heritageScript = `try { class C extends 1. {} /'/.test(0); const s = 'a\u2028//'; } catch {} finally { page.click('#x'); }`;
+
+    expect(splitScriptLines(heritageScript)).toStrictEqual([heritageScript]);
+  });
+
+  it('ends concise async arrow contexts before unary statement prefixes but not before inequality operators', () => {
+    for (const prefix of ['!', '~']) {
+      const script = `const await = 2\nconst f = async () => 1\n${prefix}await / 2; const s = 'a\u2028//'; page.click('#x');`;
+
+      expect(splitScriptLines(script)).toStrictEqual([
+        'const await = 2',
+        'const f = async () => 1',
+        `${prefix}await / 2; const s = 'a\u2028//'; page.click('#x');`,
+      ]);
+    }
+
+    const continuedScript = `const f = async () => 1\n!= await /'/; const s = 'a\u2028//'; page.click('#x');`;
+
+    expect(splitScriptLines(continuedScript)).toStrictEqual([
+      'const f = async () => 1',
+      `!= await /'/; const s = 'a\u2028//'; page.click('#x');`,
+    ]);
+  });
+
+  it('treats async and function as names when they follow async or generator method modifiers', () => {
+    const scripts = [
+      `const f = async async => await /'/; const s = 'a\u2028//'; page.click('#x');`,
+      `class C { async async() { const r = await /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      `class C { *async() { const r = yield /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      `class C { *function() { const r = yield /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      `class C { async *function() { const r = yield /'/; const a = await /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      `const o = { async async() { const r = await /'/; const s = 'a\u2028//'; page.click('#x'); } };`,
+      `const o = { *async() { const r = yield /'/; const s = 'a\u2028//'; page.click('#x'); } };`,
+      `const o = { *function() { const r = yield /'/; const s = 'a\u2028//'; page.click('#x'); } };`,
+      `const o = { async *function() { const r = yield /'/; const a = await /'/; const s = 'a\u2028//'; page.click('#x'); } };`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
+  it('tracks class bodies after fields named class and static blocks with comments', () => {
+    const scripts = [
+      `class C { m() {} class\nx() { class D {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); } }`,
+      `class C { static /* note */ { {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); } }`,
+    ];
+
+    expect(splitScriptLines(scripts[0])).toStrictEqual([
+      'class C { m() {} class',
+      `x() { class D {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); } }`,
+    ]);
+    expect(splitScriptLines(scripts[1])).toStrictEqual([scripts[1]]);
+  });
 });

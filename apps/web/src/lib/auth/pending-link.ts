@@ -16,6 +16,7 @@ import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
+  accountMailboxProofStanding,
   getUserAuthProviders,
   linkAccountToExistingUser,
   type CreateOrUpdateUserArgs,
@@ -371,6 +372,8 @@ async function completePendingLinkByHash(
       assertAuthorized: async tx => {
         const [owner] = await tx
           .select({
+            id: kilocode_users.id,
+            google_user_email: kilocode_users.google_user_email,
             webSessionPepper: kilocode_users.web_session_pepper,
             apiTokenPepper: kilocode_users.api_token_pepper,
           })
@@ -384,6 +387,11 @@ async function completePendingLinkByHash(
         ) {
           return false;
         }
+        // Re-evaluate mailbox-proof standing under the account-row lock: a quarantine or a
+        // withdrawn proof committed after the caller's pre-check must refuse the attach.
+        const standing = await accountMailboxProofStanding(tx, owner);
+        if (standing.quarantined) return false;
+        if (row.email_code_allowed && !standing.verified) return false;
         const [pending] = await tx
           .select({ id: pending_auth_links.id })
           .from(pending_auth_links)

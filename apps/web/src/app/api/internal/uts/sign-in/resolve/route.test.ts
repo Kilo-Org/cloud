@@ -651,6 +651,118 @@ it('keeps the plain collision answer when the colliding account can enroll its m
   ).toEqual({ outcome: 'email_in_use' });
 });
 
+it('refuses a non-step-up collision on a quarantined account or a proof that fails closed', async () => {
+  const quarantineCases = [
+    async (fixture: { id: string; subject: string }) => {
+      await db.insert(uts_web_authority_versions).values({
+        stream: 'user',
+        subject: fixture.id,
+        source_version: 51,
+        mailbox_unconfirmed: true,
+      });
+    },
+    async (fixture: { id: string; subject: string }) => {
+      await db
+        .update(user_auth_provider)
+        .set({ uts_import_proof: 'not-json' as never })
+        .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+    },
+    async (fixture: { id: string; subject: string }) => {
+      await db
+        .update(user_auth_provider)
+        .set({
+          uts_import_proof: {
+            provider: 'google',
+            providerAccountId: 'other-subject',
+            subject: fixture.subject,
+            issuer: 'https://accounts.google.com',
+            clientId: 'fixture-google-client',
+            googleHostedDomain: null,
+            verifiedEmail: 'person@gmail.com',
+            observedAt: new Date(Date.now() - 60_000).toISOString(),
+            sourceEnvironment: 'production',
+          },
+        })
+        .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+    },
+  ];
+  for (const prepare of quarantineCases) {
+    const fixture = await seed('google');
+    await prepare(fixture);
+    expect(
+      await (
+        await call({ provider: 'github', subject: randomUUID(), emailHint: fixture.email })
+      ).json()
+    ).toEqual({ outcome: 'refused' });
+    expect(await providersOf(fixture.id)).toEqual(['google']);
+  }
+  const staging = await seed('google');
+  await db
+    .update(user_auth_provider)
+    .set({
+      uts_import_proof: {
+        provider: 'google',
+        providerAccountId: staging.subject,
+        subject: staging.subject,
+        issuer: 'https://accounts.google.com',
+        clientId: 'fixture-google-client',
+        googleHostedDomain: null,
+        verifiedEmail: staging.email,
+        observedAt: new Date(Date.now() - 60_000).toISOString(),
+        sourceEnvironment: 'staging',
+      },
+    })
+    .where(eq(user_auth_provider.kilo_user_id, staging.id));
+  admission.mockResolvedValueOnce({
+    ok: true,
+    deployment: { ...deployment, environment: 'production' },
+  });
+  expect(
+    await (
+      await call({ provider: 'github', subject: randomUUID(), emailHint: staging.email })
+    ).json()
+  ).toEqual({ outcome: 'refused' });
+  expect(await providersOf(staging.id)).toEqual(['google']);
+});
+
+it('withdraws proof for a step-up collision through a handoff receipt or invalid observation', async () => {
+  const withdrawn = await seed('google');
+  await db.insert(uts_auth_import_handoffs).values({
+    id: randomUUID(),
+    user_id: withdrawn.id,
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    cancelled: false,
+    receipt_provider: 'google',
+    receipt_method: withdrawn.subject,
+    receipt_at: new Date(Date.now() - 3_600_000).toISOString(),
+    hold_until: new Date(Date.now() - 3_600_000).toISOString(),
+  });
+  expect(
+    await (
+      await call(
+        { provider: 'github', subject: randomUUID(), emailHint: withdrawn.email },
+        stepUpHeaders()
+      )
+    ).json()
+  ).toEqual({ outcome: 'email_in_use', providers: ['google'] });
+
+  const malformed = await seed('google');
+  await db
+    .update(user_auth_provider)
+    .set({ uts_import_proof: 'not-json' as never })
+    .where(eq(user_auth_provider.kilo_user_id, malformed.id));
+  expect(
+    await (
+      await call(
+        { provider: 'github', subject: randomUUID(), emailHint: malformed.email },
+        stepUpHeaders()
+      )
+    ).json()
+  ).toEqual({ outcome: 'email_in_use', providers: ['google'] });
+  expect(await providersOf(withdrawn.id)).toEqual(['google']);
+  expect(await providersOf(malformed.id)).toEqual(['google']);
+});
+
 it('refuses a step-up collision the mailbox fences would refuse', async () => {
   const quarantined = await seed('linkedin');
   await db.insert(uts_web_authority_versions).values({
@@ -843,7 +955,7 @@ it('refuses a new email method for a hold-enrolled account instead of answering 
   expect(methods).toEqual([{ provider: 'linkedin' }]);
 });
 
-it('retries mailbox enrollment during an active import handoff hold and enrolls after it expires', async () => {
+it('retries mailbox enrollment during an active import handoff hold and keeps refusing after the receipt withdraws proof', async () => {
   const fixture = await seed('google');
   const handoffId = randomUUID();
   await db.insert(uts_auth_import_handoffs).values({
@@ -875,14 +987,106 @@ it('retries mailbox enrollment during an active import handoff hold and enrolls 
     })
     .where(eq(uts_auth_import_handoffs.id, handoffId));
   expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
-    outcome: 'ready',
-    accountId: fixture.id,
+    outcome: 'refused',
   });
   const afterHold = await db
     .select({ provider: user_auth_provider.provider })
     .from(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, fixture.id));
-  expect(afterHold).toContainEqual({ provider: 'email' });
+  expect(afterHold).toEqual([{ provider: 'google' }]);
+});
+
+it('enrolls the mailbox after a fresh proof supersedes the withdrawn handoff receipt', async () => {
+  const fixture = await seed('google');
+  const receiptAt = new Date(Date.now() - 3_600_000).toISOString();
+  await db.insert(uts_auth_import_handoffs).values({
+    id: randomUUID(),
+    user_id: fixture.id,
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    cancelled: false,
+    receipt_provider: 'google',
+    receipt_method: fixture.subject,
+    receipt_at: receiptAt,
+    hold_until: new Date(Date.now() - 3_600_000).toISOString(),
+  });
+  await db
+    .update(user_auth_provider)
+    .set({
+      uts_import_proof: {
+        provider: 'google',
+        providerAccountId: fixture.subject,
+        subject: fixture.subject,
+        issuer: 'https://accounts.google.com',
+        clientId: 'fixture-google-client',
+        googleHostedDomain: null,
+        verifiedEmail: fixture.email,
+        observedAt: new Date(Date.now() - 3_000_000).toISOString(),
+        sourceEnvironment: 'production',
+      },
+    })
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
+    outcome: 'ready',
+    accountId: fixture.id,
+  });
+});
+
+it('does not enroll through a non-production proof while serving production', async () => {
+  const seedWithStagingProof = async () => {
+    const fixture = await seed('google');
+    const proof = {
+      provider: 'google',
+      providerAccountId: fixture.subject,
+      subject: fixture.subject,
+      issuer: 'https://accounts.google.com',
+      clientId: 'fixture-google-client',
+      googleHostedDomain: null,
+      verifiedEmail: fixture.email,
+      observedAt: new Date(Date.now() - 60_000).toISOString(),
+      sourceEnvironment: 'staging',
+    };
+    await db
+      .update(user_auth_provider)
+      .set({ uts_import_proof: proof })
+      .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+    return fixture;
+  };
+  const development = await seedWithStagingProof();
+  expect(await (await call({ provider: 'email', subject: development.email })).json()).toEqual({
+    outcome: 'ready',
+    accountId: development.id,
+  });
+  const fixture = await seedWithStagingProof();
+  admission.mockResolvedValueOnce({
+    ok: true,
+    deployment: { ...deployment, environment: 'production' },
+  });
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
+    outcome: 'refused',
+  });
+  expect(
+    await db
+      .select({ provider: user_auth_provider.provider })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, fixture.id))
+  ).toEqual([{ provider: 'google' }]);
+});
+
+it('does not enroll through a malformed stored proof observation', async () => {
+  const fixture = await seed('google');
+  await db
+    .update(user_auth_provider)
+    .set({ uts_import_proof: 'not-json' as never })
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
+    outcome: 'refused',
+  });
+  expect(
+    await db
+      .select({ provider: user_auth_provider.provider })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, fixture.id))
+  ).toEqual([{ provider: 'google' }]);
 });
 
 it('does not commit a mailbox method when UTS already reserves the address', async () => {

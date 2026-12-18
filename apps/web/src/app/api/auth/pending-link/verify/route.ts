@@ -13,6 +13,7 @@ import {
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { accountHasVerifiedPrimaryAddress } from '@/lib/user';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import {
@@ -86,6 +87,9 @@ async function verifyPendingLinkCode(
   attempt.email = user.google_user_email;
   if (isBlockedAccount(user)) {
     return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
+  }
+  if (!(await accountHasVerifiedPrimaryAddress(row.kilo_user_id))) {
+    return NextResponse.json({ error: 'EMAIL_CODE_NOT_ALLOWED' }, { status: 403 });
   }
   const eligibility = await checkDomainSignInEligibility(user.google_user_email);
   if (!eligibility.ok) {

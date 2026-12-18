@@ -14,7 +14,11 @@ import {
   validHttpsImageUrl,
 } from '@/lib/user/profile-image-url';
 import { exactProviderKey } from '@/lib/auth/uts-signin-identity';
-import { mailboxEnrollment } from '@/lib/user/verified-address';
+import {
+  hasUntrustedMailboxProof,
+  mailboxEnrollment,
+  type MailboxHandoffReceipt,
+} from '@/lib/user/verified-address';
 import {
   deletionFenceVerdict,
   precomputeDeletionEmailHmac,
@@ -170,6 +174,7 @@ async function readMailboxEnrollState(
     pending_authority: boolean;
     correction_pending: boolean;
     handoff_hold: boolean;
+    handoff_receipts: MailboxHandoffReceipt[] | null;
     existing_method: { kilo_user_id: string; email: string } | null;
   }>(sql`
     SELECT
@@ -187,6 +192,17 @@ async function readMailboxEnrollState(
           AND ${uts_auth_import_handoffs.cancelled} = false
           AND ${uts_auth_import_handoffs.hold_until} > now()
       ) AS handoff_hold,
+      coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+          'provider', ${uts_auth_import_handoffs.receipt_provider},
+          'providerAccountId', ${uts_auth_import_handoffs.receipt_method},
+          'receiptAt', cast(${uts_auth_import_handoffs.receipt_at} as text)
+        ))
+        FROM ${uts_auth_import_handoffs}
+        WHERE ${uts_auth_import_handoffs.user_id} = ${accountId}
+          AND ${uts_auth_import_handoffs.cancelled} = false
+          AND ${uts_auth_import_handoffs.receipt_at} IS NOT NULL
+      ), '[]'::jsonb) AS handoff_receipts,
       (
         SELECT jsonb_build_object(
           'kilo_user_id', ${methods.kilo_user_id},
@@ -210,7 +226,7 @@ async function readMailboxEnrollState(
  * Only a caller that names the step-up capability learns which providers that account signs in
  * with, and only after every fence an email enrollment of the same mailbox would pass.
  */
-async function collisionOutcome(emailHint: string, stepUp: boolean) {
+async function collisionOutcome(emailHint: string, stepUp: boolean, servingProduction: boolean) {
   const email = getDeliveredEmailAddress(emailHint);
   const candidates = await db
     .select({
@@ -228,7 +244,34 @@ async function collisionOutcome(emailHint: string, stepUp: boolean) {
   if (candidates.length === 0) return missing;
   const [owner] = candidates;
   if (await ssoRequiredForEmail(owner.google_user_email)) return ssoRequired;
-  if (!stepUp) return emailInUse;
+  if (!stepUp) {
+    if (candidates.length !== 1 || getDeliveredEmailAddress(owner.google_user_email) !== email)
+      return emailInUse;
+    const [state, signInMethods] = await Promise.all([
+      readMailboxEnrollState(db, owner.id, email),
+      db.query.user_auth_provider.findMany({
+        where: eq(methods.kilo_user_id, owner.id),
+        columns: signInMethodColumns,
+      }),
+    ]);
+    if (
+      state?.auth_deleted ||
+      state?.auth_mailbox_unconfirmed ||
+      state?.auth_hold_required ||
+      state?.correction_pending
+    )
+      return enrollmentRefused('mailbox_quarantined');
+    if (state?.pending_authority || state?.handoff_hold) return retry;
+    const handoffReceipts = state?.handoff_receipts ?? [];
+    const enrollment = mailboxEnrollment(email, signInMethods, {
+      servingProduction,
+      handoffReceipts,
+    });
+    const options = { servingProduction, handoffReceipts };
+    if (enrollment.kind === 'step_up' && hasUntrustedMailboxProof(email, signInMethods, options))
+      return enrollmentRefused('mailbox_quarantined');
+    return emailInUse;
+  }
   if (candidates.length !== 1 || getDeliveredEmailAddress(owner.google_user_email) !== email)
     return enrollmentRefused('mailbox_ambiguous');
   const ownerRefusal = mailboxOwnerRefusal(owner);
@@ -247,6 +290,7 @@ async function collisionOutcome(emailHint: string, stepUp: boolean) {
   if (deletion === 'unavailable') return retry;
   if (deletion === 'active') return enrollmentRefused('deletion_requested');
   const enrollState = await readMailboxEnrollState(db, owner.id, email);
+  const handoffReceipts = enrollState?.handoff_receipts ?? [];
   if (enrollState?.auth_deleted || enrollState?.auth_mailbox_unconfirmed)
     return enrollmentRefused('mailbox_quarantined');
   if (enrollState?.pending_authority) return retry;
@@ -265,7 +309,10 @@ async function collisionOutcome(emailHint: string, stepUp: boolean) {
     where: eq(methods.kilo_user_id, owner.id),
     columns: signInMethodColumns,
   });
-  const enrollment = mailboxEnrollment(email, signInMethods);
+  const enrollment = mailboxEnrollment(email, signInMethods, {
+    servingProduction,
+    handoffReceipts,
+  });
   if (enrollment.kind === 'enrollable') return emailInUse;
   if (enrollment.providers.length === 0) return enrollmentRefused('primary_unverified');
   return { outcome: 'email_in_use', providers: enrollment.providers } as const;
@@ -324,7 +371,8 @@ function enrollmentRefused(reason: EnrollmentRefusal) {
 
 async function enrollMailbox(
   email: string,
-  recovery: RecoveryOwner | undefined
+  recovery: RecoveryOwner | undefined,
+  servingProduction: boolean
 ): Promise<
   | { id: string }
   | { outcome: 'step_up'; accountId: string; providers: UtsOAuthProvider[] }
@@ -429,7 +477,10 @@ async function enrollMailbox(
         where: eq(methods.kilo_user_id, id),
         columns: signInMethodColumns,
       });
-      const enrollment = mailboxEnrollment(email, signInMethods);
+      const enrollment = mailboxEnrollment(email, signInMethods, {
+        servingProduction,
+        handoffReceipts: enrollState?.handoff_receipts ?? [],
+      });
       if (enrollment.kind === 'step_up')
         return enrollment.providers.length > 0
           ? ({ outcome: 'step_up', accountId: id, providers: enrollment.providers } as const)
@@ -1041,7 +1092,11 @@ async function resolve(
   let id: string | undefined;
   let pendingWorkosRestorationFor: string | undefined;
   if (input.provider === 'email') {
-    const enrolled = await enrollMailbox(getDeliveredEmailAddress(input.subject), recovery);
+    const enrolled = await enrollMailbox(
+      getDeliveredEmailAddress(input.subject),
+      recovery,
+      environment === 'production'
+    );
     if ('outcome' in enrolled) {
       if (enrolled.outcome === 'refused') return refuse(enrolled.reason);
       if (enrolled.outcome !== 'step_up') return enrolled;
@@ -1094,7 +1149,8 @@ async function resolve(
       if (!method && input.emailHint) {
         const collision = await collisionOutcome(
           input.emailHint,
-          capabilities.has(UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP)
+          capabilities.has(UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP),
+          environment === 'production'
         );
         if (collision.outcome === 'refused') return refuse(`collision_${collision.reason}`);
         if (collision.outcome === 'email_in_use' && 'providers' in collision) {

@@ -1118,7 +1118,9 @@ describe('prepareWrapperBootstrapWorkspace', () => {
           expect(opts?.hardTimeoutMs).toBe(300_000);
           cloneResult = await runProcess('sh', ['-c', progressScript], {
             ...opts,
-            inactivityTimeoutMs: 400,
+            // Keep the inactivity bound above the hard bound so slow process startup
+            // cannot race the hard timeout this case exercises.
+            inactivityTimeoutMs: 2_000,
             hardTimeoutMs: 400,
           });
           return cloneResult;

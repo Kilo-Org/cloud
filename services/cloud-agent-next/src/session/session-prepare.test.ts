@@ -286,9 +286,11 @@ function makeDb(limitResults: (unknown[] | Error)[]): WorkerDb {
     if (result instanceof Error) throw result;
     return result;
   });
+  const where = vi.fn(() => ({ limit }));
   const select = vi.fn(() => ({
     from: vi.fn(() => ({
-      where: vi.fn(() => ({ limit })),
+      where,
+      innerJoin: vi.fn(() => ({ where })),
     })),
   }));
   return { select } as unknown as WorkerDb;

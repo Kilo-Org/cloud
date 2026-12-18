@@ -58,8 +58,8 @@ vi.mock('./db/pg.js', () => {
     getPgDb: vi.fn(() => ({
       mockedDb: true,
       select: vi.fn(() => ({
-        from: vi.fn((table: unknown) => ({
-          where: vi.fn(() => {
+        from: vi.fn((table: unknown) => {
+          const where = vi.fn(() => {
             if (tableName(table) === 'organizations') {
               return { limit: vi.fn(async () => []) };
             }
@@ -67,23 +67,27 @@ vi.mock('./db/pg.js', () => {
               limit: organizationMembershipLimitMock,
               orderBy: vi.fn(() => ({ limit: vi.fn(async () => []) })),
             });
-          }),
-          leftJoin: () => ({
-            where: () => ({
-              limit: async () => [
-                {
-                  billingEntitlement: {
-                    created_at: '2020-01-01T00:00:00.000Z',
-                    free_trial_end_at: '2020-01-15T00:00:00.000Z',
-                    require_seats: true,
-                    settings: {},
+          });
+          return {
+            where,
+            innerJoin: vi.fn(() => ({ where })),
+            leftJoin: () => ({
+              where: () => ({
+                limit: async () => [
+                  {
+                    billingEntitlement: {
+                      created_at: '2020-01-01T00:00:00.000Z',
+                      free_trial_end_at: '2020-01-15T00:00:00.000Z',
+                      require_seats: true,
+                      settings: {},
+                    },
+                    latestSeatPurchaseStatus: 'active',
                   },
-                  latestSeatPurchaseStatus: 'active',
-                },
-              ],
+                ],
+              }),
             }),
-          }),
-        })),
+          };
+        }),
       })),
     })),
   };

@@ -243,20 +243,20 @@ export async function renderProviders(params: {
   for (const data of providerModelData) {
     const { provider, models } = data;
     const mixed = mixedTrainingModels(provider, models, openRouterModels, params.zdrRoutes);
-    for (const id of mixed) {
+    for (const id of mixed.keys()) {
       const slugs = mixedProvidersByModel.get(id) ?? [];
       slugs.push(provider.slug);
       mixedProvidersByModel.set(id, slugs);
     }
-    data.mixedTrainingModelIds = mixed;
+    data.mixedTrainingModelIds = new Set(mixed.keys());
     for (const model of models) {
       if (!model.endpoint) continue;
-      const restricted = mixed.has(getSnapshotModelVariantId(model));
+      const restricted = mixed.get(getSnapshotModelVariantId(model));
       delete model.endpoint.provider_slug;
       if (restricted) model.endpoint.provider_display_name = provider.displayName;
       model.endpoint.data_policy = {
         training: restricted ? false : model.endpoint.data_policy?.training,
-        ...openRouterRetention(model, provider, openRouterModels, params.zdrRoutes),
+        ...openRouterRetention(model, provider, openRouterModels, params.zdrRoutes, restricted),
       };
     }
   }
@@ -506,7 +506,7 @@ export function stageTrainingRestrictions(
         model.endpoint?.data_policy &&
         pending.get(getSnapshotModelVariantId(model))?.includes(provider.slug)
       ) {
-        model.endpoint.data_policy.training = true;
+        model.endpoint.data_policy = { training: true, retainsPrompts: true };
       }
     }
   }

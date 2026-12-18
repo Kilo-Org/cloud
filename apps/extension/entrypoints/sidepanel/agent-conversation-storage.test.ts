@@ -1,14 +1,17 @@
 /* eslint-disable max-lines -- cohesive unit suite for conversation storage round-trip with schema validation */
 import { describe, expect, it, vi } from 'vitest';
 import {
+  createCompactionSummary,
   createConversationErrorEvent,
   createRemoteMcpToolCall,
   createSafeToolCall,
   createToolCall,
   createToolResult,
+  createUserMessage,
   createWebMcpToolCall,
   createWorkflowToolCall,
 } from '@/src/shared/agent-conversation';
+import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
 import { conversationEventsSchema } from './agent-conversation-schemas';
@@ -417,6 +420,102 @@ describe('retired browser tool migration on load', () => {
   });
 });
 
+describe('compaction-summary persistence', () => {
+  it('round-trips a compaction-summary event through storage schema validation', () => {
+    const summary = createCompactionSummary(`${SUMMARY_PREFIX}Earlier context`);
+    const store: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [summary, createUserMessage('next question')],
+          id: 'conversation-1',
+          title: 'Compacted chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+
+    const reloaded = normalizeStoredConversationStore(toPersistedConversationStore(store));
+
+    expect(reloaded?.conversations[0]?.events).toStrictEqual([
+      { id: summary.id, text: `${SUMMARY_PREFIX}Earlier context`, type: 'compaction-summary' },
+      {
+        id: reloaded?.conversations[0]?.events[1]?.id,
+        role: 'user',
+        text: 'next question',
+        type: 'message',
+      },
+    ]);
+  });
+
+  it('migrates a legacy leading assistant summary message to compaction-summary on load', () => {
+    const store = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [
+            {
+              id: 'ev-summary',
+              role: 'assistant',
+              text: `${SUMMARY_PREFIX}Earlier context`,
+              type: 'message',
+            },
+            {
+              id: 'ev-user',
+              role: 'user',
+              text: 'next question',
+              type: 'message',
+            },
+          ],
+          id: 'conversation-1',
+          title: 'Legacy compacted chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+
+    const reloaded = normalizeStoredConversationStore(store);
+
+    expect(reloaded?.conversations[0]?.events[0]).toStrictEqual({
+      id: 'ev-summary',
+      text: `${SUMMARY_PREFIX}Earlier context`,
+      type: 'compaction-summary',
+    });
+  });
+
+  it('does not migrate a non-leading assistant message that starts with the summary prefix', () => {
+    const store = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [
+            { id: 'ev-user-1', role: 'user', text: 'hello', type: 'message' },
+            {
+              id: 'ev-assistant',
+              role: 'assistant',
+              text: `${SUMMARY_PREFIX}quoted`,
+              type: 'message',
+            },
+          ],
+          id: 'conversation-1',
+          title: 'Legacy chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+
+    const reloaded = normalizeStoredConversationStore(store);
+
+    expect(reloaded?.conversations[0]?.events[1]).toMatchObject({
+      role: 'assistant',
+      type: 'message',
+    });
+  });
+});
+
 describe('schema rejection of unknown workflow-shaped tool', () => {
   it('rejects a tool-call with arguments and a name not in WorkflowToolName', () => {
     const result = conversationEventsSchema.safeParse([
@@ -700,6 +799,124 @@ describe('error event persistence round-trip', () => {
         retry: 'turn',
         title: 'Server busy.',
         type: 'error',
+      },
+    ]);
+  });
+});
+
+describe('discriminated event schema dispatch', () => {
+  it('dispatches on the event type without probing sibling branches', () => {
+    let typeReads = 0;
+    const event = {
+      detail: 'Insufficient credits',
+      id: 'ev-error-1',
+      title: "You're out of credits.",
+      get type() {
+        typeReads++;
+        return 'error';
+      },
+    };
+
+    const result = conversationEventsSchema.safeParse([event]);
+
+    expect(result.success).toBe(true);
+    // Discriminated dispatch reads the key to select a branch, then the selected schema reads it once.
+    expect(typeReads).toBeLessThanOrEqual(2);
+  });
+
+  it('rejects unknown event types', () => {
+    const result = conversationEventsSchema.safeParse([{ id: 'ev-unknown', type: 'unknown' }]);
+
+    expect(result.success).toBe(false);
+  });
+});
+
+describe('single-pass store hydration parse', () => {
+  it('does not re-run conversationEventsSchema.safeParse on validated store events', () => {
+    const event = createUserMessage('hello');
+    const persisted = toPersistedConversationStore({
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [event],
+          id: 'conversation-1',
+          title: 'Hydration chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    });
+    const safeParse = vi.spyOn(conversationEventsSchema, 'safeParse');
+
+    try {
+      const reloaded = normalizeStoredConversationStore(persisted);
+
+      expect(reloaded?.conversations[0]?.events).toHaveLength(1);
+      expect(safeParse).not.toHaveBeenCalled();
+    } finally {
+      safeParse.mockRestore();
+    }
+  });
+
+  it('preserves store and conversation references when nothing needs stripping', () => {
+    const store: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [createUserMessage('hello')],
+          id: 'conversation-1',
+          title: 'Unchanged chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+
+    expect(toPersistedConversationStore(store)).toBe(store);
+  });
+
+  it('keeps untouched conversation references when a screenshot is stripped elsewhere', () => {
+    const call = createToolCall({
+      arguments: { scale: 'css' },
+      name: 'kilo_browser_take_screenshot',
+      tabId: 1,
+    });
+    const result = createToolResult({
+      ok: true,
+      toolCallId: call.id,
+      value: { dataUrl: 'data:image/png;base64,c2VjcmV0', mediaType: 'image/png' },
+    });
+    const untouched: StoredAgentConversationStore['conversations'][number] = {
+      events: [createUserMessage('hello')],
+      id: 'conversation-1',
+      title: 'Unchanged chat',
+      updatedAt: '2026-06-30T00:00:00.000Z',
+    };
+    const changed: StoredAgentConversationStore['conversations'][number] = {
+      events: [call, result],
+      id: 'conversation-2',
+      title: 'Screenshot chat',
+      updatedAt: '2026-06-30T00:00:00.000Z',
+    };
+    const store: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [untouched, changed],
+      openConversationIds: ['conversation-1'],
+    };
+
+    const persisted = toPersistedConversationStore(store);
+
+    expect(persisted).not.toBe(store);
+    expect(persisted.conversations[0]).toBe(untouched);
+    expect(persisted.conversations[1]).not.toBe(changed);
+    expect(persisted.conversations[1]?.events).toStrictEqual([
+      call,
+      {
+        ...result,
+        value: {
+          mediaType: 'image/png',
+          note: 'Viewport screenshot omitted from persisted history.',
+        },
       },
     ]);
   });

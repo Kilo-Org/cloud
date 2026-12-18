@@ -2,8 +2,20 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { RevenueKpiResponse } from '@/lib/revenueKpi';
-import { getRevenueKpiData } from '@/lib/revenueKpi';
+import { getCachedRevenueKpiData } from '@/lib/revenueKpi';
 import { format, subDays } from 'date-fns';
+
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidCalendarDate(value: string): boolean {
+  if (!DATE_PATTERN.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return (
+    !Number.isNaN(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value &&
+    value >= '0001-01-01'
+  );
+}
 
 export async function GET(
   request: NextRequest
@@ -25,7 +37,17 @@ export async function GET(
   const startDate = startDateParam ?? format(defaultStart, 'yyyy-MM-dd');
   const endDate = endDateParam ?? format(defaultEnd, 'yyyy-MM-dd');
 
+  if (!isValidCalendarDate(startDate) || !isValidCalendarDate(endDate)) {
+    return NextResponse.json({ error: 'Invalid date. Use YYYY-MM-DD.' }, { status: 400 });
+  }
+  if (startDate > endDate) {
+    return NextResponse.json(
+      { error: 'Start date must be on or before end date.' },
+      { status: 400 }
+    );
+  }
+
   return NextResponse.json(
-    await getRevenueKpiData(includeFirstTopupCategories, startDate, endDate)
+    await getCachedRevenueKpiData(includeFirstTopupCategories, startDate, endDate)
   );
 }

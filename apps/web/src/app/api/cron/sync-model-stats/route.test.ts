@@ -1,12 +1,5 @@
-let mockEnabled = false;
 let mockMonitoredModels = ['fixture/monitored'];
 let mockMonitoredModelsError: Error | null = null;
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get ENKRYPT_SYNC_ENABLED() {
-    return mockEnabled;
-  },
-}));
 
 jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
   createScheduledJobRun: jest.fn(() => ({ runId: 'run-id' })),
@@ -98,7 +91,6 @@ describe('GET /api/cron/sync-model-stats', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mockEnabled = false;
     jest.replaceProperty(process, 'env', { ...process.env, CRON_SECRET: 'cron-secret' });
     mockMonitoredModels = [monitoredModel.id];
     mockMonitoredModelsError = null;
@@ -137,7 +129,7 @@ describe('GET /api/cron/sync-model-stats', () => {
       newModelIds: [monitoredModel.id],
       timestamp: expect.any(String),
     });
-    expect(syncOpenRouterModels).toHaveBeenCalledWith([monitoredModel], [monitoredModel.id]);
+    expect(syncOpenRouterModels).toHaveBeenCalledWith([monitoredModel], [monitoredModel.id], []);
     expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith({
       outcome: 'succeeded',
       preferred_model_count: 1,
@@ -250,31 +242,7 @@ describe('GET /api/cron/sync-model-stats', () => {
     expect(buildScheduledJobFailureEvent).toHaveBeenCalledWith({ runId: 'run-id' }, error);
   });
 
-  it('does not enroll mapped or enhanced-only models when disabled, preserving the overlay', async () => {
-    const raw = catalogModel('openai/gpt-oss-120b');
-    const enhanced = {
-      ...raw,
-      name: 'Synthetic public name',
-      pricing: { prompt: '0', completion: '0' },
-      retires_on: '2026-11-20',
-    };
-    const enhancedOnly = catalogModel('qwen/qwen3-8b');
-    jest.mocked(getRawOpenRouterModels).mockResolvedValue({ data: [monitoredModel, raw] });
-    jest.mocked(getEnhancedOpenRouterModels).mockResolvedValue({ data: [enhanced, enhancedOnly] });
-
-    expect((await GET(request())).status).toBe(200);
-    expect(syncOpenRouterModels).toHaveBeenCalledWith(
-      [
-        monitoredModel,
-        { ...raw, name: enhanced.name, pricing: enhanced.pricing, retires_on: '2026-11-20' },
-      ],
-      [monitoredModel.id]
-    );
-    expectExistingSyncCalls();
-  });
-
   it('enrolls only mapped public IDs, reuses raw metadata, and appends real enhanced-only records once', async () => {
-    mockEnabled = true;
     const raw = catalogModel('openai/gpt-oss-120b');
     const suppressed = catalogModel('z-ai/glm-4.5');
     const enhanced = {
@@ -321,7 +289,6 @@ describe('GET /api/cron/sync-model-stats', () => {
   });
 
   it('keeps overlapping and enhanced-only monitored IDs separate without expanding preferred metrics', async () => {
-    mockEnabled = true;
     const raw = catalogModel('openai/gpt-oss-120b');
     const enhancedOnly = catalogModel('qwen/qwen3-8b');
     const monitored = [raw.id, enhancedOnly.id];
@@ -339,7 +306,6 @@ describe('GET /api/cron/sync-model-stats', () => {
   });
 
   it('uses all reviewed mappings without adding them to the monitored registry', async () => {
-    mockEnabled = true;
     const models = ENKRYPT_MODEL_MAPPINGS.map(({ modelId }) => catalogModel(modelId));
     const ids = [...new Set(models.map(model => model.id))];
     jest.mocked(getEnhancedOpenRouterModels).mockResolvedValue({ data: [...models, ...models] });
@@ -355,7 +321,6 @@ describe('GET /api/cron/sync-model-stats', () => {
   });
 
   it('passes no additional targets when none of the mappings are publicly available', async () => {
-    mockEnabled = true;
     const suppressed = catalogModel('openai/gpt-oss-120b');
     jest.mocked(getRawOpenRouterModels).mockResolvedValue({ data: [monitoredModel, suppressed] });
 
@@ -371,7 +336,6 @@ describe('GET /api/cron/sync-model-stats', () => {
   it.each(['', 'Bearer invalid'])(
     'rejects unauthorized requests (%s) before doing work',
     async authorization => {
-      mockEnabled = true;
       const response = await GET(request(authorization));
 
       expect(response.status).toBe(401);
@@ -397,15 +361,9 @@ describe('GET /api/cron/sync-model-stats', () => {
     expect(invalidateModelStatsCache).not.toHaveBeenCalled();
   });
 
-  it.each([
-    [false, 'raw'],
-    [true, 'raw'],
-    [false, 'enhanced'],
-    [true, 'enhanced'],
-  ] as const)(
-    'emits a failure without invalidating when fetching fails before writes (enabled: %s, source: %s)',
-    async (enabled, source) => {
-      mockEnabled = enabled;
+  it.each(['raw', 'enhanced'] as const)(
+    'emits a failure without invalidating when fetching fails before writes (source: %s)',
+    async source => {
       const error = new Error('upstream failed');
       if (source === 'raw') jest.mocked(getRawOpenRouterModels).mockRejectedValueOnce(error);
       if (source === 'enhanced')

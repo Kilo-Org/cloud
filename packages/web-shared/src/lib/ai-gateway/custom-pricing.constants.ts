@@ -22,9 +22,7 @@ export function applyPricingTiers(
     ...pricing,
     prompt: formatPricePerToken(rates.input),
     completion: formatPricePerToken(rates.output),
-    ...(rates.reasoning !== undefined && {
-      internal_reasoning: formatPricePerToken(rates.reasoning),
-    }),
+    internal_reasoning: formatPricePerToken(rates.reasoning ?? rates.output),
     input_cache_read:
       rates.cache_read === undefined ? undefined : formatPricePerToken(rates.cache_read),
     input_cache_write:

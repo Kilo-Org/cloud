@@ -11,6 +11,7 @@ jest.mock('@/lib/integrations/gitlab-service', () => ({
   instanceUrlChanged: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@/lib/agent-config/db/agent-configs', () => ({
@@ -26,6 +27,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/oauth-credentials', () => ({
   getGitLabOAuthCredentials: jest.fn(),
 }));
 jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
   captureException: jest.fn(),
   captureMessage: jest.fn(),
 }));
@@ -214,5 +216,47 @@ describe('GET /api/integrations/gitlab/callback', () => {
         clientSecret: 'self-hosted-secret',
       }
     );
+  });
+
+  test('refuses an organization-scoped bearer token completing a personal flow', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'org-other',
+    } as never);
+    const state = await createGitLabOAuthState({ owner: { type: 'user', id: USER_ID } }, USER_ID);
+
+    const response = await callGitLabCallback(
+      makeRequest(
+        `/api/integrations/gitlab/callback?code=anything&state=${encodeURIComponent(state)}`
+      )
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedExchangeGitLabOAuthCode).not.toHaveBeenCalled();
+  });
+
+  test('refuses a personal-scope-only bearer token completing an organization flow', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      utsPersonalScopeOnly: true,
+    } as never);
+    const state = await createGitLabOAuthState(
+      { owner: { type: 'org', id: 'org-gitlab-123' } },
+      USER_ID
+    );
+
+    const response = await callGitLabCallback(
+      makeRequest(
+        `/api/integrations/gitlab/callback?code=anything&state=${encodeURIComponent(state)}`
+      )
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedExchangeGitLabOAuthCode).not.toHaveBeenCalled();
   });
 });

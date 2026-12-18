@@ -787,14 +787,13 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
 
   async #admitRpc(auth: unknown, route: InternalRpcRouteContract) {
     const { data } = gitTokenRpcPropsSchema.safeParse(this.secretsCtx.props);
-    const mode = this.env.GIT_TOKEN_RPC_AUTH_MODE;
     const admission = await gitTokenRpcReceiver.admit(auth, this.env, route, {
       waitUntil: promise => this.ctx.waitUntil(promise),
-      mode,
+      mode: 'enforce',
       expectedCaller: data?.caller,
     });
     if (admission.status !== 'admitted') return admission.status;
-    if (data?.caller === undefined && (auth !== undefined || mode === 'enforce')) {
+    if (data?.caller === undefined) {
       console.warn(
         JSON.stringify({
           event: 'internal_rpc_sts_refused',

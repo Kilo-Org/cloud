@@ -1,7 +1,7 @@
 import type { Part, TextPart } from '@kilocode/app-shared/opencode';
 import type { ReadonlyPart } from '../types';
 import { partSettledAt } from '../part-utils';
-import { isPreviewOfStoredTool } from '../tool-detail-marker';
+import { isPreviewOfStoredTool, TOOL_DETAIL_MARKER_FIELD } from '../tool-detail-marker';
 import type { SessionSubscriptionKey } from './types';
 
 function messageIdKey(value: string): string {
@@ -28,6 +28,70 @@ function insertSortedBy<T>(arr: readonly T[], item: T, key: (value: T) => string
   }
   result.splice(low, 0, item);
   return result;
+}
+
+function compareStringIds(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Merge two ascending unique id lists in O(n + m), keeping the base's order on ties. */
+function mergeSortedIds(base: readonly string[], additions: readonly string[]): string[] {
+  const merged: string[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < base.length && j < additions.length) {
+    const a = base[i];
+    const b = additions[j];
+    if (a === undefined || b === undefined) break;
+    if (compareStringIds(a, b) <= 0) {
+      merged.push(a);
+      i += 1;
+    } else {
+      merged.push(b);
+      j += 1;
+    }
+  }
+  for (; i < base.length; i++) {
+    const id = base[i];
+    if (id !== undefined) merged.push(id);
+  }
+  for (; j < additions.length; j++) {
+    const id = additions[j];
+    if (id !== undefined) merged.push(id);
+  }
+  return merged;
+}
+
+/**
+ * Fold a batch's message-id edits into the ordered id list once. `ops` maps a
+ * message id to its last operation in the batch (`true` insert, `false`
+ * delete). A delete-only batch costs one O(N) filter; a batch with insertions
+ * sorts only the new ids and merges them into the base in O(N log N).
+ */
+function applyMessageIdBatch(base: readonly string[], ops: ReadonlyMap<string, boolean>): string[] {
+  let anyInsert = false;
+  const removed = new Set<string>();
+  for (const [id, inserted] of ops) {
+    if (inserted) anyInsert = true;
+    else removed.add(id);
+  }
+  let retained = base as string[];
+  if (removed.size > 0) {
+    const filtered = base.filter(id => !removed.has(id));
+    if (filtered.length !== base.length) retained = filtered;
+  }
+  if (!anyInsert) return retained;
+  const present = new Set(retained);
+  const additions: string[] = [];
+  for (const [id, inserted] of ops) {
+    if (inserted && !present.has(id)) {
+      present.add(id);
+      additions.push(id);
+    }
+  }
+  if (additions.length === 0) return retained;
+  additions.sort(compareStringIds);
+  return mergeSortedIds(retained, additions);
 }
 
 /**
@@ -284,7 +348,14 @@ function upsertPartDroppingStaleSyntheticParts(
     }
     // A later history page or replay may carry a bounded preview of a tool call
     // this storage already holds in full; keep the complete copy.
-    if (existing !== undefined && isPreviewOfStoredTool(existing, part)) return arr;
+    if (
+      existing !== undefined &&
+      existing.type === 'tool' &&
+      part.type === 'tool' &&
+      Reflect.get(part, TOOL_DETAIL_MARKER_FIELD) != null &&
+      isPreviewOfStoredTool(existing, part)
+    )
+      return arr;
     // The rejection paths above drop the incoming part, so they must not pay
     // for a copy of it.
     const nextPart = clonePart(part);
@@ -484,8 +555,13 @@ function createSubscriberRegistry(): SubscriberRegistry {
   const subscribers = new Map<string, Set<() => void>>();
   const notify = (key: SessionSubscriptionKey): void => {
     const subs = subscribers.get(key);
-    if (subs) {
-      for (const cb of subs) cb();
+    if (!subs) return;
+    for (const cb of subs) {
+      try {
+        cb();
+      } catch (error) {
+        console.error(`[Storage] Subscriber threw for ${key}:`, error);
+      }
     }
   };
   return {
@@ -526,6 +602,7 @@ export {
   createSeedTextPart,
   createSubscriberRegistry,
   forgetPartUpdateTime,
+  applyMessageIdBatch,
   insertSortedBy,
   isSupportedDeltaField,
   messageIdsKey,

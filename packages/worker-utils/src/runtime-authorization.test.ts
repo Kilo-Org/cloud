@@ -57,15 +57,18 @@ function adapters(): RuntimeAuthorizationAdapters {
 async function admission(
   options: {
     userId?: string;
+    authorizationUserId?: string;
     source?: 'user' | 'automation';
     audience?: string | string[];
     expiresInSeconds?: number;
     env?: string | undefined;
     deviceSessionId?: string;
+    factoryGrantId?: string;
   } = {}
 ) {
   const source = options.source ?? 'user';
   const userId = options.userId ?? 'user';
+  const authorizationUserId = options.authorizationUserId ?? 'user';
   return signModernKiloToken({
     userId,
     pepper: principals.get(userId)?.apiTokenPepper ?? null,
@@ -89,8 +92,9 @@ async function admission(
         : { deviceSessionId: options.deviceSessionId }),
       runtimeAdmission: {
         source,
-        authorizationUserId: 'user',
-        authorizationPepper: 'user-pepper',
+        factoryGrantId: options.factoryGrantId,
+        authorizationUserId,
+        authorizationPepper: principals.get(authorizationUserId)?.apiTokenPepper ?? null,
       },
     },
   });
@@ -135,6 +139,26 @@ describe('runtime authorization', () => {
     liveDeviceSessions.clear();
   });
   afterEach(() => vi.useRealTimers());
+  it('binds Factory runtime authority to the consenting user, never a bot or interactive admission', async () => {
+    const factoryGrantId = crypto.randomUUID();
+    const create = async (source: 'user' | 'automation', userId: string) => {
+      const { token } = await admission({
+        factoryGrantId,
+        source,
+        userId,
+        authorizationUserId: userId,
+      });
+      return createRuntimeAuthorization({ ...commonInput, token });
+    };
+    await expect(create('automation', 'user')).resolves.toMatchObject({
+      authorization: {
+        bindings: { factoryGrantId, userMembershipId: 'membership-user' },
+        source: { admissionSource: 'automation' },
+      },
+    });
+    await expect(create('user', 'user')).rejects.toThrow('Invalid runtime admission');
+    await expect(create('automation', 'bot')).rejects.toThrow('Invalid runtime admission');
+  });
   it('creates a bound authorization and issues one runtime-only token per destination', async () => {
     const control = await admission();
     const result = await createRuntimeAuthorization({

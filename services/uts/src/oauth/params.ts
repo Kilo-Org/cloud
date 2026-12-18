@@ -1,10 +1,14 @@
 import {
+  UTS_ACR_VALUES,
   UTS_MAX_TOKENS_PER_CALL,
   UtsScopeSchema,
+  type UtsAcr,
   type UtsEnvironment,
   audienceOfResource,
   audienceOfScope,
   endpointScopesOfResource,
+  isOidcScope,
+  oidcScopeOfWire,
 } from '@kilocode/uts-contracts';
 import { readMediaBody } from '../request-body';
 
@@ -40,7 +44,7 @@ export function paramsOf(search: URLSearchParams): Params {
 const MAX_FORM_BYTES = 16 * 1024;
 
 export type FormRead =
-  | { status: 'ok'; params: Params }
+  | { status: 'ok'; params: Params; searchParams: URLSearchParams }
   | { status: 'invalid'; description: string };
 
 /** Reads an `application/x-www-form-urlencoded` POST body (RFC 6749 sections 4.1.3 and 6). */
@@ -54,7 +58,8 @@ export async function readForm(request: Request): Promise<FormRead> {
   if (body.status === 'unreadable') {
     return { status: 'invalid', description: 'the body could not be read' };
   }
-  return { status: 'ok', params: paramsOf(new URLSearchParams(body.text)) };
+  const searchParams = new URLSearchParams(body.text);
+  return { status: 'ok', params: paramsOf(searchParams), searchParams };
 }
 
 /**
@@ -65,6 +70,64 @@ export function parseScopes(value: string, max: number): string[] | null {
   const scopes = value.split(' ');
   if (scopes.length > max || new Set(scopes).size !== scopes.length) return null;
   return scopes.every(scope => UtsScopeSchema.safeParse(scope).success) ? scopes : null;
+}
+
+/**
+ * A requested `scope` value: `parseScopes`, except that the OIDC words (`openid`, `email`) map to
+ * the one internal OIDC scope they name together (`oidcScopeOfWire`). Preserves the client's
+ * supplied order (placing the mapped OIDC scope where `openid` appeared) so `/token` mints
+ * `issued_tokens[0]` / `access_token` in the requested order; `/authorize` sorts canonically for
+ * storage. Null when a word repeats, an OIDC word set names no OIDC scope (`email` without
+ * `openid`), another word is no UTS scope, or more than `max` remain.
+ */
+export function parseRequestedScopes(value: string, max: number): string[] | null {
+  const words = value.split(' ');
+  if (new Set(words).size !== words.length) return null;
+  const oidc = oidcScopeOfWire(words);
+  if (oidc === 'invalid') return null;
+  const scopes: string[] = [];
+  for (const word of words) {
+    if (word === 'email') continue;
+    if (word === 'openid') {
+      if (oidc !== null) scopes.push(oidc);
+      continue;
+    }
+    // A client names OIDC only by its wire words, never the internal scope they map to.
+    if (isOidcScope(word) || !UtsScopeSchema.safeParse(word).success) return null;
+    scopes.push(word);
+  }
+  if (scopes.length === 0 || scopes.length > max) return null;
+  return scopes;
+}
+
+/** The longest `acr_values` accepted: far above any list naming the levels UTS offers. */
+const MAX_ACR_VALUES_LENGTH = 1024;
+
+/** One authentication context class reference: RFC 6749 NQCHAR, so it quotes safely in a challenge. */
+const ACR_REFERENCE = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
+
+/**
+ * What an `acr_values` request asks for (OIDC Core 3.1.2.1, RFC 9470 section 4): `required` is the
+ * weakest requested level UTS offers, which any sign-in at that level or above satisfies;
+ * `unmet` names none UTS offers; `invalid` breaks the shape (references separated by single
+ * spaces, each NQCHAR and named once, at most 1024 characters).
+ */
+export type AcrRequest =
+  | { status: 'required'; acr: UtsAcr }
+  | { status: 'unmet' }
+  | { status: 'invalid' };
+
+export function acrRequestOf(value: string): AcrRequest {
+  const references = value.split(' ');
+  if (
+    value.length > MAX_ACR_VALUES_LENGTH ||
+    new Set(references).size !== references.length ||
+    references.some(reference => !ACR_REFERENCE.test(reference))
+  ) {
+    return { status: 'invalid' };
+  }
+  const acr = UTS_ACR_VALUES.find(level => references.includes(level));
+  return acr === undefined ? { status: 'unmet' } : { status: 'required', acr };
 }
 
 /**
@@ -88,7 +151,12 @@ export function audiencesOfResources(
  * RFC 8707 `invalid_target`: a scope whose audience is not among the named resources, or a named
  * resource that no scope belongs to.
  */
-export function targetMismatch(scopes: readonly string[], audiences: readonly string[]): boolean {
+export function targetMismatch(
+  requested: readonly string[],
+  audiences: readonly string[]
+): boolean {
+  // An OIDC scope names the issuer's identity claims, never an RFC 8707 resource.
+  const scopes = requested.filter(scope => !isOidcScope(scope));
   const scopeAudiences = new Set(scopes.map(audienceOfScope));
   return (
     scopes.some(scope => !audiences.includes(audienceOfScope(scope))) ||
@@ -102,10 +170,11 @@ export function targetMismatch(scopes: readonly string[], audiences: readonly st
  * their advertised scopes; origin and URN resources admit any scope of their audience.
  */
 export function resourceTargetMismatch(
-  scopes: readonly string[],
+  requested: readonly string[],
   resources: readonly string[],
   environment: UtsEnvironment
 ): boolean {
+  const scopes = requested.filter(scope => !isOidcScope(scope));
   const allowsScope = (resource: string, scope: string): boolean => {
     const endpointScopes = endpointScopesOfResource(resource, environment);
     if (endpointScopes !== null) return endpointScopes.includes(scope);

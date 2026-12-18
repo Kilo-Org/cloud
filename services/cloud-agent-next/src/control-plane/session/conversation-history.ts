@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, lt, or, sql } from 'drizzle-orm';
 import {
   kilo2ConversationMessageSchema,
   kilo2ConversationSourceSchema,
@@ -99,7 +99,7 @@ export function readKilo2MessagesPage(
     updateCursor: input.queries.getUpdateCursor(),
     totalCostMicrodollars: input.queries.getTotalCostMicrodollars(sessionId, kiloSessionId),
   };
-  const size = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+  const size = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
   const preview = input.toolDisplay === 'preview';
   // The caller's appended rows stay outside the hard cap; the soft budget still
   // decides when a page stops early.
@@ -127,7 +127,39 @@ export function readKilo2MessagesPage(
     | { messageCount: number; cursor: HistoryCursor; omittedItemCount: number }
     | undefined;
   let more = rows.length > limit;
-  for (const row of rows.slice(0, limit)) {
+  const candidates = rows.slice(0, limit);
+  const payloads = new Map<number, string>();
+  const readPayloads = (ids: number[]) => {
+    // Durable Object SQLite allows 100 bound parameters per query; stay well below it.
+    for (let start = 0; start < ids.length; start += 64) {
+      const chunk = ids.slice(start, start + 64);
+      const loaded = db
+        .select({ id: events.id, payload: events.payload })
+        .from(events)
+        .where(inArray(events.id, chunk))
+        .all();
+      for (const entry of loaded) payloads.set(entry.id, entry.payload);
+    }
+  };
+  const prefetch = (startIndex: number) => {
+    const remaining = Math.min(softBudget, pageLimit) - bytes;
+    const ids: number[] = [];
+    let requested = 0;
+    for (let index = startIndex; index < candidates.length; index++) {
+      const candidate = candidates[index];
+      if (!candidate) break;
+      // Oversized preview rows are checked alone, and rows past either budget are never read.
+      if (preview && bytes + candidate.bytes > softBudget) break;
+      if (page.messages.length && bytes + candidate.bytes > softBudget) break;
+      if (bytes + candidate.bytes > pageLimit) break;
+      const cost = candidate.bytes + 1;
+      if (ids.length > 0 && requested + cost > remaining) break;
+      ids.push(candidate.id);
+      requested += cost;
+    }
+    if (ids.length > 0) readPayloads(ids);
+  };
+  for (const [index, row] of candidates.entries()) {
     const key: HistoryCursor = {
       version: 1,
       sessionId,
@@ -137,12 +169,29 @@ export function readKilo2MessagesPage(
       messageId: row.messageId,
       rowId: row.id,
     };
+    // Once the page is past the soft budget, no further row can fit; stop before reading it.
+    if (page.messages.length && bytes > softBudget) {
+      more = true;
+      break;
+    }
     // A stored row above the budget is read only when its projection may fit.
-    const read = () =>
-      db.select({ payload: events.payload }).from(events).where(eq(events.id, row.id)).get();
-    let stored = !preview || bytes + row.bytes <= softBudget ? undefined : read();
-    let parsed = stored === undefined ? undefined : parseMessage(stored.payload, preview, row);
-    const rowBytes = parsed?.success ? size(displayItem(parsed.data.properties)) : row.bytes;
+    const oversizedPreview = preview && bytes + row.bytes > softBudget;
+    let parsed: ReturnType<typeof parseMessage> | undefined;
+    let item: ReturnType<typeof displayItem> | undefined;
+    let itemBytes: number | undefined;
+    if (oversizedPreview) {
+      const stored = db
+        .select({ payload: events.payload })
+        .from(events)
+        .where(eq(events.id, row.id))
+        .get();
+      parsed = stored ? parseMessage(stored.payload, preview, row) : undefined;
+      if (parsed?.success) {
+        item = displayItem(parsed.data.properties);
+        itemBytes = size(item);
+      }
+    }
+    const rowBytes = itemBytes ?? row.bytes;
     if (page.messages.length && bytes + rowBytes > softBudget) {
       more = true;
       break;
@@ -152,8 +201,12 @@ export function readKilo2MessagesPage(
       page.omittedItemCount++;
       continue;
     }
-    stored ??= read();
-    parsed ??= stored ? parseMessage(stored.payload, preview, row) : undefined;
+    if (!oversizedPreview) {
+      if (!payloads.has(row.id)) prefetch(index);
+      const payload = payloads.get(row.id);
+      payloads.delete(row.id);
+      parsed = payload === undefined ? undefined : parseMessage(payload, preview, row);
+    }
     if (
       !parsed?.success ||
       parsed.data.properties.sessionID !== kiloSessionId ||
@@ -162,9 +215,10 @@ export function readKilo2MessagesPage(
       page.omittedItemCount++;
       continue;
     }
-    const item = displayItem(parsed.data.properties);
+    item ??= displayItem(parsed.data.properties);
+    itemBytes ??= size(item);
     page.messages.push(item);
-    bytes += size(item) + 1;
+    bytes += itemBytes + 1;
     if (preview && (item.message.type === 'user' || item.message.type === 'synthetic')) {
       turnBoundary = {
         messageCount: page.messages.length,
@@ -183,6 +237,7 @@ export function readKilo2MessagesPage(
   return page;
 }
 
+const encoder = new TextEncoder();
 const storedMessageSchema = z.object({ properties: kilo2ConversationMessageSchema });
 
 function parseMessage(

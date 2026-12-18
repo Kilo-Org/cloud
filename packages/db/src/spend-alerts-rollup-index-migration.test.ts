@@ -1,8 +1,7 @@
 /**
- * The spend-alert hourly rollup scans `microdollar_usage` over a `created_at`
- * range and reads exactly `kilo_user_id`, `organization_id` and `cost`, so a
- * covering index whose leading column is `created_at` makes that scan
- * index-only. Two properties of the generated migration need to keep holding:
+ * The retired global sweep used a covering index over a `created_at` range.
+ * Fresh databases still replay its original build before retiring it. Two
+ * properties of that migration need to keep holding:
  *
  *  - the index is built CONCURRENTLY. A plain `CREATE INDEX` takes a
  *    write-blocking lock for the whole build on a ~1.6B-row table.
@@ -28,15 +27,15 @@ const ORDERED_COLUMNS = '"created_at","kilo_user_id","organization_id","cost"';
 
 type JournalEntry = { idx: number; tag: string };
 
-function readRollupMigration(): { tag: string; sql: string } {
+function readRollupMigration(tag = INDEX_MIGRATION_TAG): { tag: string; sql: string } {
   const migrationsDir = path.join(__dirname, 'migrations');
   const journal = JSON.parse(
     fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
   ) as { entries: JournalEntry[] };
 
-  const entry = journal.entries.find(candidate => candidate.tag.endsWith(INDEX_MIGRATION_TAG));
+  const entry = journal.entries.find(candidate => candidate.tag.endsWith(tag));
   if (!entry) {
-    throw new Error(`journal is missing ${INDEX_MIGRATION_TAG}`);
+    throw new Error(`journal is missing ${tag}`);
   }
   return {
     tag: entry.tag,
@@ -45,6 +44,20 @@ function readRollupMigration(): { tag: string; sql: string } {
 }
 
 describe('spend-alert rollup covering index migration', () => {
+  it('retires the covering index outside the transaction without blocking usage writes', () => {
+    const { sql } = readRollupMigration('retire_spend_alert_hourly');
+    const statements = sql.split('--> statement-breakpoint').map(statement => statement.trim());
+    const drop = statements.indexOf(`DROP INDEX CONCURRENTLY IF EXISTS "${INDEX_NAME}";`);
+    const begin = statements.indexOf('BEGIN;');
+    expect(statements[0]).toBe('COMMIT;');
+    expect(drop).toBeGreaterThan(0);
+    expect(begin).toBeGreaterThan(drop);
+    // A failed table drop must roll back with the journal write. Do not remove
+    // unexpected dependent objects, or disable row security separately.
+    expect(statements.indexOf('DROP TABLE IF EXISTS "spend_alert_hourly";')).toBeGreaterThan(begin);
+    expect(sql).not.toMatch(/CASCADE|ALTER TABLE|DROP INDEX (?!CONCURRENTLY)/i);
+  });
+
   it('builds the covering index concurrently over the scanned columns in order', () => {
     const { sql } = readRollupMigration();
 

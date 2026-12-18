@@ -1,5 +1,7 @@
 import { createHmac } from 'crypto';
 import { NextRequest } from 'next/server';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { LEGACY_BOT_CALLBACK_TOKEN_CUTOFF_MS } from '@/lib/bot/callback-token';
 
@@ -21,14 +23,15 @@ function legacyBotCallbackToken(botRequestId: string, secret = BOT_CALLBACK_SECR
 const afterCallbacks: Array<() => Promise<void> | void> = [];
 const mockMarkTerminal = jest.fn<Promise<boolean>, [unknown]>(async () => true);
 const mockUpdateValues: Array<Record<string, unknown>> = [];
+const mockUpdateWhereConditions: unknown[] = [];
 const mockBotInitialize = jest.fn();
 const mockGetPlatformIntegration = jest.fn();
 const mockStartProcessingIndicator = jest.fn();
+const mockStopIndicator = jest.fn(async (_options: { handedOff?: boolean }) => {});
+const mockThreadStartTyping = jest.fn(async () => {});
 let platformIntegrationId: string | null = '00000000-0000-4000-8000-000000000002';
 let requestUserMessage = 'Fix the flaky test';
 let requestCreatedAt: string | Date = '2026-09-07T00:00:00.000Z';
-
-class MockPlatformIntegrationUnavailableError extends Error {}
 
 jest.mock('next/server', () => ({
   ...jest.requireActual('next/server'),
@@ -63,7 +66,12 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
     update: () => ({
       set: (values: Record<string, unknown>) => {
         mockUpdateValues.push(values);
-        return { where: () => ({ returning: async () => [{ id: 'request-1' }] }) };
+        return {
+          where: (condition: unknown) => {
+            mockUpdateWhereConditions.push(condition);
+            return { returning: async () => [{ id: 'request-1' }] };
+          },
+        };
       },
     }),
   },
@@ -73,19 +81,25 @@ jest.mock('@/lib/bot/cloud-agent-session-groups', () => ({
     cloud_agent_session_id: 'session-1',
     status: 'pending',
   })),
-  getBotRequestCloudAgentSessionGroupReadiness: jest.fn(),
-  claimBotRequestCloudAgentSessionGroupContinuation: jest.fn(),
+  tryClaimBotRequestCloudAgentSessionGroupContinuation: jest.fn(async () => ({
+    status: 'claimed',
+    sessions: [],
+  })),
 }));
 jest.mock('@/lib/bot/request-logging', () => ({
   markBotRequestCloudAgentSessionTerminalStrict: (input: unknown) => mockMarkTerminal(input),
-  recordBotRequestCloudAgentSessionResultErrorStrict: jest.fn(),
-  recordBotRequestCloudAgentSessionResultStrict: jest.fn(),
 }));
-jest.mock('@/lib/bot/platform-helpers', () => ({
-  PlatformIntegrationUnavailableError: MockPlatformIntegrationUnavailableError,
-  PlatformIntegrationNotFoundError: class PlatformIntegrationNotFoundError extends Error {},
-  getPlatformIntegrationById: (...args: unknown[]) => mockGetPlatformIntegration(...args),
-}));
+jest.mock('@/lib/bot/platform-helpers', () => {
+  class PlatformIntegrationUnavailableError extends Error {}
+  class PlatformIntegrationNotFoundError extends Error {}
+  return {
+    PlatformIntegrationUnavailableError,
+    PlatformIntegrationNotFoundError,
+    getPlatformIntegrationById: (...args: unknown[]) => mockGetPlatformIntegration(...args),
+    isBotUserAccountAvailable: jest.fn(() => true),
+    canKiloUserAccessPlatformIntegration: jest.fn(async () => true),
+  };
+});
 jest.mock('@/lib/bot', () => {
   const bot = {
     initialize: (...args: unknown[]) => mockBotInitialize(...args),
@@ -107,12 +121,15 @@ import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runti
 import type { BotRequestCloudAgentSession } from '@kilocode/db/schema';
 import {
   getBotRequestCloudAgentSession,
-  getBotRequestCloudAgentSessionGroupReadiness,
-  claimBotRequestCloudAgentSessionGroupContinuation,
+  tryClaimBotRequestCloudAgentSessionGroupContinuation,
 } from '@/lib/bot/cloud-agent-session-groups';
-import { recordBotRequestCloudAgentSessionResultStrict } from '@/lib/bot/request-logging';
 import type * as RequestLogging from '@/lib/bot/request-logging';
 import { runBotAgent } from '@/lib/bot/agent-runner';
+import {
+  PlatformIntegrationUnavailableError,
+  canKiloUserAccessPlatformIntegration,
+  isBotUserAccountAvailable,
+} from '@/lib/bot/platform-helpers';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { captureException } from '@sentry/nextjs';
 import type { PlatformBot } from '@/lib/bot';
@@ -121,19 +138,30 @@ import { MAX_ITERATIONS } from '@/lib/bot/constants';
 beforeEach(() => {
   afterCallbacks.length = 0;
   mockUpdateValues.length = 0;
-  mockMarkTerminal.mockClear();
+  mockUpdateWhereConditions.length = 0;
+  mockMarkTerminal.mockReset();
   mockMarkTerminal.mockImplementation(async () => true);
   jest.mocked(getBotRequestCloudAgentSession).mockResolvedValue({
     cloud_agent_session_id: 'session-1',
     status: 'running',
   } as BotRequestCloudAgentSession);
+  jest.mocked(tryClaimBotRequestCloudAgentSessionGroupContinuation).mockReset();
+  jest.mocked(tryClaimBotRequestCloudAgentSessionGroupContinuation).mockResolvedValue({
+    status: 'claimed',
+    sessions: [],
+  });
   mockBotInitialize.mockClear();
   platformIntegrationId = '00000000-0000-4000-8000-000000000002';
   requestCreatedAt = '2026-09-07T00:00:00.000Z';
   mockGetPlatformIntegration.mockRejectedValue(
-    new MockPlatformIntegrationUnavailableError('disconnected')
+    new PlatformIntegrationUnavailableError('disconnected')
   );
-  mockStartProcessingIndicator.mockResolvedValue(async () => {});
+  mockBotInitialize.mockClear();
+  mockGetPlatformIntegration.mockClear();
+  mockStartProcessingIndicator.mockClear();
+  mockStopIndicator.mockClear();
+  mockThreadStartTyping.mockClear();
+  mockStartProcessingIndicator.mockResolvedValue(mockStopIndicator);
 });
 
 describe('completed callback continuation', () => {
@@ -179,6 +207,11 @@ describe('completed callback continuation', () => {
     claimed = false;
     requestUserMessage = 'Fix the flaky test';
     mockPost.mockClear();
+    mockBotInitialize.mockClear();
+    mockGetPlatformIntegration.mockClear();
+    mockStartProcessingIndicator.mockClear();
+    mockStopIndicator.mockClear();
+    mockThreadStartTyping.mockClear();
     consoleLog = jest.spyOn(console, 'log').mockImplementation(() => {});
     consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
     jest.mocked(captureException).mockClear();
@@ -187,7 +220,7 @@ describe('completed callback continuation', () => {
     jest.mocked(bot.thread).mockReturnValue({
       id: 'thread',
       post: mockPost,
-      startTyping: jest.fn(),
+      startTyping: mockThreadStartTyping,
       adapter: {},
     } as unknown as ReturnType<typeof bot.thread>);
     jest
@@ -208,35 +241,40 @@ describe('completed callback continuation', () => {
         cloudAgentSessionId: string;
         status: BotRequestCloudAgentSession['status'];
         errorMessage?: string;
+        finalMessage?: string;
+        resultError?: string;
       };
       const session = sessions.get(params.cloudAgentSessionId);
       if (session) {
         session.status = params.status;
         session.error_message = params.errorMessage ?? null;
+        if (
+          params.finalMessage !== undefined &&
+          !session.final_message &&
+          !session.final_message_error
+        ) {
+          session.final_message = params.finalMessage;
+          session.final_message_error = params.resultError ?? null;
+        }
       }
       return true;
     });
-    jest.mocked(recordBotRequestCloudAgentSessionResultStrict).mockReset();
-    jest.mocked(recordBotRequestCloudAgentSessionResultStrict).mockImplementation(async params => {
-      const session = sessions.get(params.cloudAgentSessionId);
-      if (!session) return false;
-      session.final_message = params.finalMessage;
-      session.final_message_error = params.resultError ?? null;
-      return true;
-    });
-    jest.mocked(getBotRequestCloudAgentSessionGroupReadiness).mockImplementation(async () => {
-      const rows = [...sessions.values()];
-      const waitingSessions = rows.filter(session => session.status === 'running');
-      return waitingSessions.length
-        ? { status: 'waiting-for-terminal', sessions: rows, waitingSessions }
-        : { status: 'ready', sessions: rows };
-    });
-    jest.mocked(claimBotRequestCloudAgentSessionGroupContinuation).mockReset();
-    jest.mocked(claimBotRequestCloudAgentSessionGroupContinuation).mockImplementation(async () => {
-      if (claimed) return false;
-      claimed = true;
-      return true;
-    });
+    jest.mocked(tryClaimBotRequestCloudAgentSessionGroupContinuation).mockClear();
+    jest
+      .mocked(tryClaimBotRequestCloudAgentSessionGroupContinuation)
+      .mockImplementation(async () => {
+        const rows = [...sessions.values()];
+        const waitingSessions = rows.filter(session => session.status === 'running');
+        if (waitingSessions.length > 0) return { status: 'waiting', sessions: rows };
+        const missingResults = rows.filter(
+          session =>
+            session.status === 'completed' && !session.final_message && !session.final_message_error
+        );
+        if (missingResults.length > 0) return { status: 'waiting', sessions: rows };
+        if (claimed) return { status: 'already-claimed', sessions: rows };
+        claimed = true;
+        return { status: 'claimed', sessions: rows };
+      });
   });
 
   afterEach(() => {
@@ -263,7 +301,7 @@ describe('completed callback continuation', () => {
       expect(mockPost).toHaveBeenCalledWith({ markdown: 'Bot synthesized response' });
       expect(mockUpdateValues).toContainEqual(expect.objectContaining({ status: 'completed' }));
       if (kind === 'tracked') {
-        expect(recordBotRequestCloudAgentSessionResultStrict).toHaveBeenCalledWith(
+        expect(mockMarkTerminal).toHaveBeenCalledWith(
           expect.objectContaining({
             finalMessage: expect.stringContaining('Partial activity evidence'),
             resultError: 'missing-final-summary',
@@ -327,7 +365,8 @@ describe('completed callback continuation', () => {
     addSession('session-2');
     await deliver({ recentActivity: 'partial sibling evidence' });
     expect(runBotAgent).not.toHaveBeenCalled();
-    expect(claimBotRequestCloudAgentSessionGroupContinuation).not.toHaveBeenCalled();
+    expect(tryClaimBotRequestCloudAgentSessionGroupContinuation).toHaveBeenCalledTimes(1);
+    expect(mockGetPlatformIntegration).not.toHaveBeenCalled();
     await deliver({
       cloudAgentSessionId: 'session-2',
       lastAssistantMessageText: 'genuine sibling summary',
@@ -376,13 +415,51 @@ describe('completed callback continuation', () => {
     expect(JSON.stringify(markdown)).not.toContain('PRIVATE RAW ACTIVITY');
   });
 
+  test.each([
+    [
+      'the requester account is unavailable',
+      () => jest.mocked(isBotUserAccountAvailable).mockReturnValueOnce(false),
+    ],
+    [
+      'integration access is revoked',
+      () => jest.mocked(canKiloUserAccessPlatformIntegration).mockResolvedValueOnce(false),
+    ],
+  ])('fails callback cleanly when %s', async (_label, revoke) => {
+    addSession();
+    revoke();
+
+    await deliver({ lastAssistantMessageText: 'genuine final summary' });
+
+    expect(runBotAgent).not.toHaveBeenCalled();
+    expect(mockUpdateValues).toContainEqual(
+      expect.objectContaining({
+        status: 'error',
+        error_message: expect.not.stringMatching(/blocked|disabled/i),
+      })
+    );
+    expect(mockPost).toHaveBeenCalledWith({
+      markdown: expect.not.stringMatching(/blocked|disabled/i),
+    });
+  });
+
+  test('scopes revoked-access failure to the callback session for legacy callbacks', async () => {
+    jest.mocked(canKiloUserAccessPlatformIntegration).mockResolvedValueOnce(false);
+
+    await deliver({ lastAssistantMessageText: 'genuine final summary' });
+
+    expect(runBotAgent).not.toHaveBeenCalled();
+    const condition = mockUpdateWhereConditions.at(-1) as SQL | undefined;
+    expect(condition).toBeDefined();
+    expect(new PgDialect().sqlToQuery(condition as SQL).params).toContain('session-1');
+  });
+
   test('preserves the genuine final response path', async () => {
     addSession();
     await deliver({
       lastAssistantMessageText: 'genuine final summary',
       recentActivity: 'ignored evidence',
     });
-    expect(recordBotRequestCloudAgentSessionResultStrict).toHaveBeenCalledWith(
+    expect(mockMarkTerminal).toHaveBeenCalledWith(
       expect.objectContaining({
         finalMessage: 'genuine final summary',
         resultError: undefined,
@@ -441,7 +518,7 @@ describe('completed callback continuation', () => {
       expect(prompt).toContain(`Summary${'x'.repeat(11_992)}…`);
       expect(prompt).not.toContain(longSummary);
       if (kind === 'tracked') {
-        expect(recordBotRequestCloudAgentSessionResultStrict).toHaveBeenCalledWith(
+        expect(mockMarkTerminal).toHaveBeenCalledWith(
           expect.objectContaining({ finalMessage: longSummary })
         );
       }
@@ -518,10 +595,12 @@ describe('completed callback continuation', () => {
 
   test('preserves database result failures without leaking fallback context to telemetry', async () => {
     addSession();
-    jest
-      .mocked(recordBotRequestCloudAgentSessionResultStrict)
-      .mockRejectedValue(new Error('query contains PRIVATE RAW ACTIVITY'));
+    mockMarkTerminal.mockRejectedValueOnce(new Error('query contains PRIVATE RAW ACTIVITY'));
     await deliver({ recentActivity: 'PRIVATE RAW ACTIVITY' });
+    expect(mockGetPlatformIntegration).toHaveBeenCalledTimes(1);
+    expect(mockPost).toHaveBeenCalledWith({
+      markdown: 'Cloud Agent callback processing failed while saving session state.',
+    });
     expect(runBotAgent).not.toHaveBeenCalled();
     expect(mockUpdateValues).toContainEqual(expect.objectContaining({ status: 'error' }));
     expect(mockPost).toHaveBeenCalledWith({
@@ -567,6 +646,41 @@ describe('completed callback continuation', () => {
     await deliver({ recentActivity: 'PRIVATE RAW ACTIVITY' });
     expect(JSON.stringify(consoleLog.mock.calls)).not.toContain('PRIVATE RAW ACTIVITY');
     expect(captureException).not.toHaveBeenCalled();
+  });
+
+  test('exits non-claiming tracked callbacks before platform loading or indicators', async () => {
+    addSession();
+    addSession('session-2');
+    await deliver({ lastAssistantMessageText: 'finished' });
+    expect(mockMarkTerminal).toHaveBeenCalledTimes(1);
+    expect(tryClaimBotRequestCloudAgentSessionGroupContinuation).toHaveBeenCalledTimes(1);
+    expect(mockGetPlatformIntegration).not.toHaveBeenCalled();
+    expect(mockBotInitialize).not.toHaveBeenCalled();
+    expect(mockStartProcessingIndicator).not.toHaveBeenCalled();
+    expect(mockStopIndicator).not.toHaveBeenCalled();
+    expect(mockThreadStartTyping).not.toHaveBeenCalled();
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  test('claims tracked callbacks with one combined update and one indicator handoff', async () => {
+    addSession();
+    await deliver({ lastAssistantMessageText: 'genuine final summary' });
+    expect(mockMarkTerminal).toHaveBeenCalledTimes(1);
+    expect(mockMarkTerminal).toHaveBeenCalledWith(
+      expect.objectContaining({ finalMessage: 'genuine final summary' })
+    );
+    expect(tryClaimBotRequestCloudAgentSessionGroupContinuation).toHaveBeenCalledTimes(1);
+    expect(mockGetPlatformIntegration).toHaveBeenCalledTimes(1);
+    expect(mockStartProcessingIndicator).toHaveBeenCalledTimes(1);
+    expect(mockStopIndicator).toHaveBeenCalledTimes(1);
+    expect(mockStopIndicator).toHaveBeenCalledWith({ handedOff: false });
+    expect(mockThreadStartTyping).not.toHaveBeenCalled();
+
+    await deliver({ lastAssistantMessageText: 'genuine final summary' });
+    expect(mockGetPlatformIntegration).toHaveBeenCalledTimes(1);
+    expect(mockStartProcessingIndicator).toHaveBeenCalledTimes(1);
+    expect(mockStopIndicator).toHaveBeenCalledTimes(1);
+    expect(mockThreadStartTyping).not.toHaveBeenCalled();
   });
 });
 

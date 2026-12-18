@@ -31,8 +31,16 @@ import { identifyClient } from '../oauth/clients';
  */
 
 const SKEW_SECONDS = 60;
-/** RFC 6750 section 2.1: `Bearer` and a b64token. */
-export const BEARER = /^Bearer ([A-Za-z0-9\-._~+/]+=*)$/;
+/** RFC 6750 section 2.1: `Bearer` (any case, RFC 9110 section 11.1), 1*SP, and a b64token. */
+export const BEARER = /^Bearer +([A-Za-z0-9\-._~+/]+=*)$/i;
+
+/** RFC 9068 section 4: `at+jwt` or its full media type `application/at+jwt`, in any case. */
+function isAccessTokenTyp(typ: unknown): boolean {
+  return (
+    typeof typ === 'string' &&
+    typ.toLowerCase().replace(/^application\//, '') === UTS_ACCESS_TOKEN_TYPE
+  );
+}
 
 export type KeyLookup =
   | { status: 'found'; key: UtsPublicJwk }
@@ -295,7 +303,7 @@ type AccessTokenCheck =
 const importedKeyCache = new Map<string, CryptoKey>();
 const IMPORTED_KEY_CACHE_MAX = 128;
 
-async function importKeyCached(kid: string, jwk: UtsPublicJwk) {
+export async function importKeyCached(kid: string, jwk: UtsPublicJwk) {
   const cacheKey = `${kid}:${jwk.x}`;
   const cached = importedKeyCache.get(cacheKey);
   if (cached !== undefined) return cached;
@@ -325,7 +333,7 @@ export async function verifyUtsAccessToken(
     return { status: 'invalid' };
   }
   const kid = UtsTokenKidSchema.safeParse(header.kid);
-  if (header.alg !== 'EdDSA' || header.typ !== UTS_ACCESS_TOKEN_TYPE || !kid.success) {
+  if (header.alg !== 'EdDSA' || !isAccessTokenTyp(header.typ) || !kid.success) {
     return { status: 'invalid' };
   }
   const found = await keys(kid.data);
@@ -336,8 +344,8 @@ export async function verifyUtsAccessToken(
   try {
     const verified = await jwtVerify(token, await importKeyCached(kid.data, found.key), {
       algorithms: ['EdDSA'],
-      typ: UTS_ACCESS_TOKEN_TYPE,
       issuer: config.endpoints.issuer,
+
       audience,
       clockTolerance: SKEW_SECONDS,
       currentDate: new Date(nowSeconds * 1000),

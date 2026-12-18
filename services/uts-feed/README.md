@@ -81,34 +81,40 @@ this Worker's deployed name as `props.caller`) and serves (`src/revocation.ts`):
 
 - **Head** (a compact JWS, `typ: kilo-feed-head+jwt`, payload `{iat, list_hash}`): each isolate
   reads one of the two feed objects first, chosen once for the isolate, so both objects share
-  the reads. An object gets 1 second to answer, then the other object is read. An object that
-  failed, answered `unavailable`, or answered a head over 20 seconds old is skipped for 30 seconds,
-  unless both failed. A head's `iat` is the start of its object's last good backfill. The head
+  the reads. An object gets 1.4 seconds to answer, and the other object is also read after 0.3
+  seconds while the first is still silent. An object that failed, answered `unavailable`, or answered
+  a head over 20 seconds old is skipped for 30 seconds, unless both failed. A head's `iat` is the
+  start of its object's last good backfill. The head
   stays only in each isolate for 5 seconds, keyed by environment and cache segment, and its `iat`
   and hash are read from the head itself; a cached head past 20 seconds is not served. Both
   failing answers `unavailable`; both refusing to load answers `misconfigured`.
 - **List** by its hash: from the data center's cache (10 minutes) when its bytes still hash to the
   name, otherwise from the objects in the isolate's order; bytes that do not match the hash are
   refused and the other object is read; objects skipped after a failure are read last. `not_found`
-  only when every object holds no such list.
+  only when every object holds no such list. A batched list read (`serveLists`) fetches all changed
+  shard hashes in one `FeedReads.lists` call per object (at most two object RPCs, one per object,
+  instead of one per shard), with the same per-hash hash verification, cache and `not_found` rules.
 - **Bootstrap**: the key set, the head and the list it covers in one answer, whole or not at all.
 - **Key set over RPC** (`FeedReader.jwks()`): the held key set and its two ages, with no feed-object
   read; `unavailable` while no signer key is held.
 
 Transports (`@kilocode/uts-contracts`, the shapes of `@kilocode/verify`'s ports):
 
-- Workers bind the named entrypoint `FeedReader` (`jwks()`, `head()`, `list(hash)`, `bootstrap()`)
-  with their own deployed name as `props.caller`; `services/uts/test/repo` fails any other caller
+- Workers bind the named entrypoint `FeedReader` (`jwks()`, `head()`, `list(hash)`,
+  `lists(hashes)`, `bootstrap()`) with their own deployed name as `props.caller`;
+  `services/uts/test/repo` fails any other caller
   value. The production feed admits only `cloud-agent-next`, `event-service`, `git-token-service`,
-  `kilo-ai-attribution` (key set, head, list and bootstrap only), `kilo-chat`, `kilo-mcp`,
-  `notifications`, `session-ingest`, `session-sync`, `sts` (key set, head, list and bootstrap only),
-  and `user-data-export`. Local development accepts any well-formed caller name except
-  that `sts`, `sts-local`, and `kilo-ai-attribution` stay limited to the four
-  verifier methods. `feedReaderSources(binding)` adapts the answers to the verifier's ports.
+  `kilo-ai-attribution` (key set, head, list, lists and bootstrap only), `kilo-chat`, `kilo-mcp`,
+  `notifications`, `session-ingest`, `session-sync`, `sts` (key set, head, list, lists and
+  bootstrap only), and `user-data-export`. Local development accepts any well-formed caller name
+  except that `sts`, `sts-local`, and `kilo-ai-attribution` stay limited to the five verifier
+  methods. `feedReaderSources(binding)` adapts the answers to the verifier's ports.
 - HTTPS (`httpsFeedSources(origin, fetcher)`): `GET /revocation/head` (`application/jwt`),
-  `GET /revocation/list/<hash>`, `GET /revocation/bootstrap` (`{jwks, key_ages, head, list}`, the
-  list as base64url of its exact bytes); 503 with `Retry-After: 5` when no object answers, 500 on
-  a deploy error. The fetcher adds the caller's STS token to every request.
+  `GET /revocation/list/<hash>`, `GET /revocation/lists?hashes=<hash>,<hash>` (NDJSON, one list
+  JSON or `null` per hash in request order), `GET /revocation/bootstrap`
+  (`{jwks, key_ages, head, list}`, the list as base64url of its exact bytes); 503 with
+  `Retry-After: 5` when no object answers, 500 on a deploy error. The fetcher adds the caller's
+  STS token to every request.
 
 ### Authenticated HTTPS feed
 
@@ -137,8 +143,9 @@ public.
   10 seconds without reading the feed. The public key set and Worker RPC access are not limited
   by this binding.
 - **Upstream reads.** Concurrent HTTPS misses for the head or the same list hash share one fill
-  per isolate. The Worker briefly reuses fresh heads and verified lists while the shared cache
-  updates, but a new request does not reuse an earlier failure or missing-list answer. An additional
+  per isolate; batched list misses share one fill per hash and issue one feed-object list call per
+  object for the whole batch. The Worker briefly reuses fresh heads and verified lists while the
+  shared cache updates, but a new request does not reuse an earlier failure or missing-list answer. An additional
   approximate production limit targets 40 fills per 10 seconds per location, keyed per verified
   workload and route (`${workload}:${route}`). An exhausted or unavailable fill limiter returns 503
   with `Retry-After: 10`; it does not affect cache hits, public JWKS, or RPC. The HTTPS verifier

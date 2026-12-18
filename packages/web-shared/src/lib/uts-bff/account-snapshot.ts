@@ -26,8 +26,8 @@ import {
   isUtsBaseImportProvider,
   WebMirrorImportRequestSchema,
   type WebMirrorImportRequest,
-  aaguidOrNull,
   googleEmailIsAuthoritative,
+  rfc9562AaguidOrNull,
   type AccountImportContinuityRead,
   type AccountImportRequest,
 } from '@kilocode/uts-contracts';
@@ -146,15 +146,18 @@ const METHOD_ROWS = UTS_LEGACY_IMPORT_METHOD_LIMIT + 1;
 /** The passkey cap of the pre-mirror import, whose passkeys are not capped by the mirror limit. */
 const LEGACY_PASSKEY_CAP = UTS_LEGACY_IMPORT_PASSKEY_LIMIT;
 /**
- * Effects that revoke credentials without changing the method set. One must settle before a mirror
- * snapshot publishes, or its delayed delivery ends the sessions the replacement issues. A method
- * removal is the opposite: the snapshot must publish first, because a removal that lands ahead of
- * its replacement can quarantine an account whose last mirrored method it removes.
+ * Effects that must settle before a mirror snapshot publishes, or their delayed delivery ends the
+ * sessions the replacement issues: those that revoke credentials without changing the method set,
+ * and a credential reset or WorkOS relink, which carries the account's whole method set itself. A
+ * single method removal is the opposite: the snapshot must publish first, because a removal that
+ * lands ahead of its replacement can quarantine an account whose last mirrored method it removes.
  */
 const SESSION_ENDING_AUTHORITY_EFFECTS = [
   'end-browser-sessions',
   'end-device-sessions',
   'revoke-api-credentials',
+  'credential-reset',
+  'workos-relink',
 ] as const;
 
 type MethodChecks = { needsRegistration: boolean; refreshesPrimary: boolean; primaryEmail: string };
@@ -1136,8 +1139,9 @@ function buildSnapshot(
       transports: credential.transports ?? [],
       backup_eligible: credential.device_type === 'multiDevice',
       backed_up: credential.backed_up,
-      // Web stores this metadata as text; keep only what enrollment would record.
-      aaguid: aaguidOrNull(credential.aaguid),
+      // Web stores this metadata as text. Only an RFC 9562 UUID travels until every UTS receiver
+      // takes any canonical AAGUID (`rfc9562AaguidOrNull`).
+      aaguid: rfc9562AaguidOrNull(credential.aaguid),
       name: credential.name ?? 'Passkey',
       user_handle: userHandle,
       created_at: new Date(credential.created_at).toISOString(),

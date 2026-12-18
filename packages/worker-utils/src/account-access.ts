@@ -6,6 +6,7 @@ import {
   organization_memberships,
   organization_seats_purchases,
   organization_service_accounts,
+  organization_sso_domains,
   organization_user_limits,
   organization_user_usage,
   organizations,
@@ -84,7 +85,7 @@ export type OrganizationPayerFamily = {
   payerRootCreatedAt: string;
   /** `free_trial_end_at` of the root organization, null when it has no trial end. */
   payerRootFreeTrialEndAt: string | null;
-  /** `sso_domain` of the root organization, null when it has none. */
+  /** Lexicographically first SSO domain of the live root organization, null when it has none. */
   payerRootSsoDomain: string | null;
   /** Sum of `microdollars_used` over the root and its children. */
   payerMicrodollarsUsed: number;
@@ -106,7 +107,12 @@ const organizationFamily = sql`(
     root.id as root_organization_id,
     root.created_at as root_created_at,
     root.free_trial_end_at as root_free_trial_end_at,
-    root.sso_domain as root_sso_domain,
+    (
+      select min(sso.domain)
+      from ${organization_sso_domains} sso
+      where sso.organization_id = root.id
+        and root.deleted_at is null
+    ) as root_sso_domain,
     coalesce(sum(member.microdollars_used), 0) as microdollars_used,
     coalesce(sum(member.total_microdollars_acquired), 0) as total_microdollars_acquired
   from organizations root
@@ -143,6 +149,7 @@ const organizationFamilyHasPaidCredits = sql`exists (
   select 1
   from ${credit_transactions} paid
   where paid.organization_id in ${organizationFamilyMemberIds}
+    and paid.organization_id is not null
     and paid.is_free = false
     and paid.amount_microdollars > 0
 )`;

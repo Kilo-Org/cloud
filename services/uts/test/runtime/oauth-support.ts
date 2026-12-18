@@ -8,7 +8,8 @@ import type { OAuthDeps, SecretDeps } from '../../src/oauth/routes';
 import type { FeedEntry } from '../../src/revocation/entries';
 import type { FeedPublish, PublishOutcome } from '../../src/revocation/publish';
 import type { ScopeRegistry } from '../../src/scopes/policy';
-import { signerAccess } from '../../src/token/mint';
+import { shardAccessTokenKeys } from '../../src/signer-keys';
+import { idTokenSignerAccess, signerAccess } from '../../src/token/mint';
 import { unavailableAuthorityPorts } from '../db/sso-stub';
 import { config, env, noSignInMethods } from './test-env';
 
@@ -83,6 +84,7 @@ export function fakeGrants(implementation: Partial<GrantStore> = {}) {
     introspect: recorded('introspect', calls, implementation.introspect),
     exchangeDelegated: recorded('exchangeDelegated', calls, implementation.exchangeDelegated),
     exchangeHomeWidget: recorded('exchangeHomeWidget', calls, implementation.exchangeHomeWidget),
+    consumeJti: recorded('consumeJti', calls, implementation.consumeJti),
   };
   const access: GrantsAccess = work => work(store);
   return { access, calls };
@@ -229,6 +231,8 @@ export function oauthDeps(
       now: Date.now,
     },
     sign: signerAccess(env, config),
+    signIdToken: idTokenSignerAccess(env, config),
+    signerKeys: shardAccessTokenKeys(env, config),
     scopes: testScopes,
     publish: recordingPublisher().publish,
     tickets: { config, tickets: unexpectedStore },

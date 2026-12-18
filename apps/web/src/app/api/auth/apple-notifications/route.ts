@@ -117,6 +117,7 @@ async function handleAppleEvent(
       ),
     ] as const;
     const apply = async (tx: DrizzleTransaction, subject: string, capture = false) => {
+      // oxlint-disable-next-line drizzle/credential-delete-owner -- credential-removal apple identity
       const [deleted] = await tx
         .delete(user_auth_provider)
         .where(and(appleKey, eq(user_auth_provider.kilo_user_id, subject)))
@@ -189,16 +190,23 @@ async function handleAppleEvent(
 
 const MAX_NOTIFICATION_BODY_BYTES = 64 * 1024;
 
-const FORM_CONTENT_TYPES: Record<string, true> = {
-  'application/x-www-form-urlencoded': true,
-  'multipart/form-data': true,
+type BodyEncoding = 'json' | 'form';
+
+const BODY_ENCODINGS: Record<string, BodyEncoding> = {
+  'application/json': 'json',
+  'application/x-www-form-urlencoded': 'form',
+  'multipart/form-data': 'form',
 };
 
-/** True when the media type of `contentType` is a form encoding, ignoring parameters. */
-function isFormContentType(contentType: string): boolean {
+/** The encoding of `contentType`'s media type, ignoring parameters; null when unsupported. */
+function bodyEncoding(contentType: string): BodyEncoding | null {
   const [mediaType] = contentType.split(';', 1);
-  return FORM_CONTENT_TYPES[mediaType.trim().toLowerCase()] === true;
+  const key = mediaType.trim().toLowerCase();
+  return Object.hasOwn(BODY_ENCODINGS, key) ? BODY_ENCODINGS[key] : null;
 }
+
+/** Apple's documented JSON notification body. */
+const jsonNotificationSchema = z.object({ payload: z.string().min(1) });
 
 class NotificationBodyTooLargeError extends Error {}
 
@@ -237,29 +245,49 @@ export async function POST(request: NextRequest) {
   };
   return auditAuthRoute(auditRequest, attempt, async () => {
     const contentType = request.headers.get('content-type');
-    if (!contentType || !isFormContentType(contentType)) {
+    const encoding = contentType ? bodyEncoding(contentType) : null;
+    if (!contentType || !encoding) {
       attempt.failureReason = 'unsupported_content_type';
       return NextResponse.json({ error: 'Unsupported content type' }, { status: 400 });
     }
 
-    // Form parsing answers a client error on its own, without reaching the
-    // server-fault path below.
-    let formData: FormData;
+    let body: Uint8Array;
     try {
-      const body = await readBoundedBody(request);
-      formData = await new Response(Buffer.from(body), {
-        headers: { 'content-type': contentType },
-      }).formData();
+      body = await readBoundedBody(request);
     } catch (error) {
       if (error instanceof NotificationBodyTooLargeError) {
         attempt.failureReason = 'payload_too_large';
         return NextResponse.json({ error: 'Payload too large' }, { status: 400 });
       }
-      attempt.failureReason = 'invalid_form_data';
-      return NextResponse.json({ error: 'Invalid form data' }, { status: 400 });
+      attempt.failureReason = 'invalid_body';
+      return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
     }
 
-    const payload = formData.get('payload');
+    // Body parsing answers a client error on its own, without reaching the
+    // server-fault path below.
+    let payload: unknown;
+    if (encoding === 'json') {
+      let json: unknown;
+      try {
+        json = JSON.parse(Buffer.from(body).toString('utf8'));
+      } catch {
+        attempt.failureReason = 'invalid_json';
+        return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
+      }
+      const parsed = jsonNotificationSchema.safeParse(json);
+      payload = parsed.success ? parsed.data.payload : undefined;
+    } else {
+      try {
+        const formData = await new Response(Buffer.from(body), {
+          headers: { 'content-type': contentType },
+        }).formData();
+        payload = formData.get('payload');
+      } catch {
+        attempt.failureReason = 'invalid_form_data';
+        return NextResponse.json({ error: 'Invalid form data' }, { status: 400 });
+      }
+    }
+
     if (typeof payload !== 'string') {
       attempt.failureReason = 'missing_payload';
       return NextResponse.json({ error: 'Missing payload' }, { status: 400 });

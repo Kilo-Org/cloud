@@ -510,9 +510,9 @@ describe('Session Sync descendant authorization', () => {
     await spyDescendant(f, false);
     // A foreign claim neither authorizes nor denies: with no stored lineage the uploader gets the
     // retryable answer, so a later retry can still prove the session.
-    await expect(
-      f.service.authorizeUpload({ handle: f.handle, sessionID: childId })
-    ).rejects.toThrow('Native session ownership is not available');
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
+      retryable: 'ownership_unproven',
+    });
 
     await spyDescendant(f, true);
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
@@ -525,9 +525,9 @@ describe('Session Sync descendant authorization', () => {
     const f = await fixture();
     postgres({ roots: [[memberCloudSessionId, f.kiloSessionId]] });
     await spyDescendant(f, false);
-    await expect(
-      f.service.authorizeUpload({ handle: f.handle, sessionID: childId })
-    ).rejects.toThrow('Native session ownership is not available');
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
+      retryable: 'ownership_unproven',
+    });
   });
 
   it('names the lineage RPC step when the root ancestry check fails', async () => {
@@ -579,10 +579,10 @@ describe('Session Sync descendant authorization', () => {
     postgres({});
     await spyDescendant(f, false);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    await expect(
-      f.service.authorizeUpload({ handle: f.handle, sessionID: childId })
-    ).rejects.toThrow('Native session ownership is not available');
-    // The rejection is the designed retry for a capture that arrives before the ancestry event;
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
+      retryable: 'ownership_unproven',
+    });
+    // The result is the designed retry for a capture that arrives before the ancestry event;
     // it must not read like a lineage dependency failure.
     const failures = warnings(warn).filter(
       line => line['event'] === 'session_sync_upload_authorization_failed'
@@ -591,7 +591,6 @@ describe('Session Sync descendant authorization', () => {
       {
         event: 'session_sync_upload_authorization_failed',
         step: 'ownership_unproven',
-        errorName: 'Error',
       },
     ]);
   });
@@ -699,9 +698,9 @@ describe('Session Sync bulk descendant authorization', () => {
     postgres({});
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const startedAt = Date.now();
-    await expect(
-      f.service.authorizeUpload({ handle: f.handle, sessionID: nativeId() })
-    ).rejects.toThrow('Native session ownership is not available');
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: nativeId() })).toEqual({
+      retryable: 'ownership_unproven',
+    });
     const elapsed = Date.now() - startedAt;
     // The wait is bounded by the authorization budget, not by the caller's retry.
     expect(elapsed).toBeGreaterThanOrEqual(500);
@@ -709,7 +708,6 @@ describe('Session Sync bulk descendant authorization', () => {
     expect(warnings(warn)).toContainEqual({
       event: 'session_sync_upload_authorization_failed',
       step: 'ownership_unproven',
-      errorName: 'Error',
     });
   });
 
@@ -721,9 +719,9 @@ describe('Session Sync bulk descendant authorization', () => {
     await publish(f.stub, stranger, undefined);
     await publish(f.stub, child, stranger);
     const startedAt = Date.now();
-    await expect(f.service.authorizeUpload({ handle: f.handle, sessionID: child })).rejects.toThrow(
-      'Native session ownership is not available'
-    );
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: child })).toEqual({
+      retryable: 'ownership_unproven',
+    });
     // A complete chain that ends at another session is settled: it can never prove this root.
     expect(Date.now() - startedAt).toBeLessThan(800);
   });

@@ -22,7 +22,6 @@ import type { GatewaySettingsRouting } from '@kilocode/web-shared/lib/ai-gateway
 import type { OrganizationModelAudience } from '@kilocode/app-shared/organizations';
 import { fingerprintEnkryptScore } from '@kilocode/web-shared/lib/model-stats/enkrypt-fingerprint';
 
-let mockPublicationEnabled = true;
 let mockAutoEnabled = false;
 let mockContext: OrganizationGroupPolicyContext;
 let mockCatalog: OpenRouterModelsResponse & { fixtureCatalogMarker: string };
@@ -123,11 +122,6 @@ const mockKiloRouteIneligibleCandidates = jest.fn(
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', () => ({
   requireCustomLlmsById: async () => new Map(),
   isCustomLlm: async (modelId: string) => modelId === 'vendor/claude-custom',
-}));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get ENKRYPT_PUBLICATION_ENABLED() {
-    return mockPublicationEnabled;
-  },
 }));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
@@ -303,7 +297,6 @@ beforeEach(async () => {
   mockFetch = jest
     .spyOn(globalThis, 'fetch')
     .mockRejectedValue(new Error('Unexpected network request'));
-  mockPublicationEnabled = true;
   mockAutoEnabled = false;
   mockKiloRouteIneligible = [];
   mockVercelModelIds = new Set(['vendor/model']);
@@ -452,19 +445,6 @@ describe('organization model producer publication', () => {
           expect(mockReadRows).toHaveBeenCalledTimes(2);
         }
       );
-    });
-
-    it('honors publication disable after earlier annotation without another query', async () => {
-      await primeAnnotatedCatalog();
-      const pending = pauseAt(stage);
-      const response = resultFor();
-      await pending.entered;
-      mockPublicationEnabled = false;
-      pending.release();
-      const result = await response;
-      for (const model of result.data) expect(model).not.toHaveProperty('enkrypt');
-      expect(mockCatalog.data[0].enkrypt).toBeDefined();
-      expect(mockReadRows).toHaveBeenCalledTimes(1);
     });
   });
 

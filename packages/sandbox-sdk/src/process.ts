@@ -1,6 +1,7 @@
 import { routes } from './endpoints.js';
 import {
   SandboxError,
+  childOperation,
   invalidResponse,
   parseResponse,
   pollInterval,
@@ -121,15 +122,79 @@ export function processHandle(
 
 export type Process = ReturnType<typeof processHandle>;
 
+const emptyBytes = new Uint8Array(0);
+
+function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
+  const fromBase64 = (Uint8Array as unknown as { fromBase64?: (value: string) => Uint8Array })
+    .fromBase64;
+  if (fromBase64) return fromBase64.call(Uint8Array, data) as Uint8Array<ArrayBuffer>;
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+function trailingIncompleteLength(window: Uint8Array): number {
+  let lead = window.length - 1;
+  let continuations = 0;
+  while (lead >= 0 && continuations < 3 && (window[lead] & 0xc0) === 0x80) {
+    continuations++;
+    lead--;
+  }
+  if (lead < 0) return 0;
+  const first = window[lead];
+  let expected: number;
+  if (first >= 0xc2 && first <= 0xdf) expected = 2;
+  else if (first >= 0xe0 && first <= 0xef) expected = 3;
+  else if (first >= 0xf0 && first <= 0xf4) expected = 4;
+  else return 0;
+  const present = window.length - lead;
+  if (present >= expected) return 0;
+  if (present > 1) {
+    const second = window[lead + 1];
+    if (first === 0xe0 && second < 0xa0) return 0;
+    if (first === 0xed && second > 0x9f) return 0;
+    if (first === 0xf0 && second < 0x90) return 0;
+    if (first === 0xf4 && second > 0x8f) return 0;
+  }
+  return present;
+}
+
 function outputAccumulator(onOutput: ExecOptions['onOutput']) {
   let next = 0;
   let truncated = false;
   const outputGaps: OutputGap[] = [];
   const channels = {
-    stdout: { buffer: new TextDecoder(), live: new TextDecoder(), text: '', bytes: 0 },
-    stderr: { buffer: new TextDecoder(), live: new TextDecoder(), text: '', bytes: 0 },
+    stdout: {
+      buffer: new TextDecoder(),
+      live: undefined as TextDecoder | undefined,
+      text: '',
+      bytes: 0,
+      tail: emptyBytes,
+    },
+    stderr: {
+      buffer: new TextDecoder(),
+      live: undefined as TextDecoder | undefined,
+      text: '',
+      bytes: 0,
+      tail: emptyBytes,
+    },
   };
   const streams = ['stdout', 'stderr'] as const;
+
+  async function flush(stream: (typeof streams)[number]) {
+    const channel = channels[stream];
+    const text = channel.buffer.decode();
+    channel.text += text;
+    if (channel.live) {
+      const pending = channel.live.decode();
+      if (pending) await onOutput?.(stream, pending);
+      channel.live = undefined;
+    } else if (text) {
+      await onOutput?.(stream, text);
+    }
+    channel.tail = emptyBytes;
+  }
 
   async function gap(record: OutputGap) {
     if (record.toSeq < next) return;
@@ -142,12 +207,25 @@ function outputAccumulator(onOutput: ExecOptions['onOutput']) {
     }
     next = record.toSeq + 1;
     truncated = true;
-    for (const stream of streams) {
-      const channel = channels[stream];
-      channel.text += channel.buffer.decode();
-      const pending = channel.live.decode();
-      if (pending) await onOutput?.(stream, pending);
+    for (const stream of streams) await flush(stream);
+  }
+
+  function trackTail(
+    channel: (typeof channels)['stdout'] | (typeof channels)['stderr'],
+    bytes: Uint8Array
+  ) {
+    if (!bytes.length) return;
+    let window: Uint8Array;
+    if (bytes.length >= 3) {
+      window = bytes.subarray(bytes.length - 3);
+    } else {
+      window = new Uint8Array(channel.tail.length + bytes.length);
+      window.set(channel.tail);
+      window.set(bytes, channel.tail.length);
+      if (window.length > 3) window = window.subarray(window.length - 3);
     }
+    const pending = trailingIncompleteLength(window);
+    channel.tail = pending ? window.slice(window.length - pending) : emptyBytes;
   }
 
   async function chunk(record: ProcessChunk) {
@@ -160,31 +238,45 @@ function outputAccumulator(onOutput: ExecOptions['onOutput']) {
     }
     let bytes: Uint8Array<ArrayBuffer>;
     try {
-      bytes = Uint8Array.from(atob(record.data), char => char.charCodeAt(0));
+      bytes = decodeBase64(record.data);
     } catch {
       throw invalidResponse('The sandbox API returned invalid process output.');
     }
     next = record.seq + 1;
+    if (!bytes.length) return;
     const channel = channels[record.stream];
     const kept = bytes.subarray(0, maxOutputBytes - channel.bytes);
+    if (kept.length !== bytes.length) truncated = true;
     if (kept.length) {
       channel.bytes += kept.length;
-      channel.text += channel.buffer.decode(kept, { stream: true });
+      const text = channel.buffer.decode(kept, { stream: true });
+      channel.text += text;
+      if (!channel.live && kept.length === bytes.length) {
+        if (text) await onOutput?.(record.stream, text);
+        if (onOutput) trackTail(channel, bytes);
+        return;
+      }
     }
-    if (kept.length !== bytes.length) truncated = true;
-    if (onOutput) {
-      const text = channel.live.decode(bytes, { stream: true });
+    if (!onOutput) return;
+    if (!channel.live) {
+      channel.live = new TextDecoder();
+      let seed = bytes;
+      if (channel.tail.length) {
+        seed = new Uint8Array(channel.tail.length + bytes.length);
+        seed.set(channel.tail);
+        seed.set(bytes, channel.tail.length);
+      }
+      channel.tail = emptyBytes;
+      const text = channel.live.decode(seed, { stream: true });
       if (text) await onOutput(record.stream, text);
+      return;
     }
+    const text = channel.live.decode(bytes, { stream: true });
+    if (text) await onOutput(record.stream, text);
   }
 
   async function result(pid: string, exit: ProcessExit): Promise<ExecResult> {
-    for (const stream of streams) {
-      const channel = channels[stream];
-      channel.text += channel.buffer.decode();
-      const pending = channel.live.decode();
-      if (pending) await onOutput?.(stream, pending);
-    }
+    for (const stream of streams) await flush(stream);
     return {
       pid,
       exitCode: exit.exitCode,
@@ -220,7 +312,8 @@ async function streamFrames(
   if (!response.body) return;
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  let line = '';
+  let parts: string[] = [];
+  let length = 0;
   try {
     for (;;) {
       let read: ReadableStreamReadResult<Uint8Array>;
@@ -234,17 +327,34 @@ async function streamFrames(
         // A disconnected stream may leave an incomplete frame. Only newline-terminated frames count.
         return;
       }
-      const lines = (line + decoder.decode(read.value, { stream: true })).split('\n');
-      line = lines.pop() ?? '';
-      if (line.length > maxLineLength)
-        throw invalidResponse('The process output frame is too large.');
-      for (const frame of lines) {
-        if (frame.length > maxLineLength)
+      const text = decoder.decode(read.value, { stream: true });
+      let start = 0;
+      for (;;) {
+        const newline = text.indexOf('\n', start);
+        if (newline === -1) break;
+        const segment = text.slice(start, newline);
+        if (length + segment.length > maxLineLength)
           throw invalidResponse('The process output frame is too large.');
+        let frame: string;
+        if (parts.length) {
+          parts.push(segment);
+          frame = parts.join('');
+          parts = [];
+          length = 0;
+        } else {
+          frame = segment;
+        }
+        start = newline + 1;
         if (!frame.trim()) continue;
         const parsed = parseFrame(frame);
         const exit = await op.run(() => consume(parsed));
         if (exit) return exit;
+      }
+      if (start < text.length) {
+        const rest = text.slice(start);
+        length += rest.length;
+        if (length > maxLineLength) throw invalidResponse('The process output frame is too large.');
+        parts.push(rest);
       }
     }
   } finally {
@@ -342,21 +452,41 @@ export async function execute(
 
       const processId = pid;
       const params = { sandboxId, pid: processId };
-      let terminal: ProcessExit | undefined;
-      for (;;) {
+      async function outputPage(from: number) {
         const page = await transport.json(op, routes.processOutput, wire.processOutput, {
           params,
-          query: { from: result.next() },
+          query: { from },
         });
-        const previous = result.next();
         for (const chunk of page.chunks) await op.run(() => result.chunk(chunk));
-
+      }
+      async function pollRecovery(from: number) {
+        const poll = childOperation(op);
+        try {
+          return await Promise.all([
+            transport.json(poll, routes.processOutput, wire.processOutput, {
+              params,
+              query: { from },
+            }),
+            transport.json(poll, routes.process, wire.process, { params }),
+          ]);
+        } finally {
+          poll.dispose();
+        }
+      }
+      let terminal: ProcessExit | undefined;
+      for (;;) {
         if (terminal) {
           const final = terminal;
-          if (result.next() === previous) return op.run(() => result.result(processId, final));
-          continue; // Drain output published before the terminal state.
+          // Drain output published before the terminal state.
+          for (;;) {
+            const previous = result.next();
+            await outputPage(previous);
+            if (result.next() === previous) return op.run(() => result.result(processId, final));
+          }
         }
-        const info = await transport.json(op, routes.process, wire.process, { params });
+        const previous = result.next();
+        const [page, info] = await pollRecovery(previous);
+        for (const chunk of page.chunks) await op.run(() => result.chunk(chunk));
         if (isTerminal(info)) {
           if (info.pid !== processId || info.status === 'lost') {
             throw new SandboxError(
@@ -370,8 +500,17 @@ export async function execute(
             exitCode: info.exitCode,
             signal: info.signal,
           });
-        } else if (page.chunks.length === 0 || result.next() === previous) {
+          continue;
+        }
+        if (result.next() === previous) {
           await op.sleep(interval);
+          continue;
+        }
+        // Drain advancing output pages without redundant process status checks.
+        for (;;) {
+          const nextFrom = result.next();
+          await outputPage(nextFrom);
+          if (result.next() === nextFrom) break;
         }
       }
     },

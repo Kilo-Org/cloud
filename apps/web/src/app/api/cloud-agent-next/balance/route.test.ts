@@ -7,6 +7,7 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 
 const mockVerify = jest.fn();
+const mockResolveOrganizationSsoPolicy = jest.fn();
 jest.mock('@kilocode/verify', () => ({ createVerifier: () => ({ verify: mockVerify }) }));
 jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
   utsEnvironmentTransport: () => ({
@@ -23,6 +24,10 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) =>
+    mockResolveOrganizationSsoPolicy(...args),
+}));
 
 const auth = jest.mocked(getUserFromAuth);
 const balance = jest.mocked(getBalanceAndOrgSettings);
@@ -34,6 +39,10 @@ it('requires Cloud Agent audience authentication and uses the authorized organiz
   auth.mockResolvedValue({ user, organizationId: 'org_123' } as Awaited<
     ReturnType<typeof getUserFromAuth>
   >);
+  mockResolveOrganizationSsoPolicy.mockResolvedValue({
+    status: 'not_required',
+    organizationId: 'org_123',
+  });
   balance.mockResolvedValue({ balance: 12 } as Awaited<
     ReturnType<typeof getBalanceAndOrgSettings>
   >);
@@ -41,8 +50,78 @@ it('requires Cloud Agent audience authentication and uses the authorized organiz
   const response = await GET();
 
   expect(auth).toHaveBeenCalledWith({ adminOnly: false, expectedAudience: 'cloud-agent-next' });
+  expect(mockResolveOrganizationSsoPolicy).toHaveBeenCalledWith('org_123');
   expect(balance).toHaveBeenCalledWith('org_123', user);
   expect(await response.json()).toEqual({ balance: 12, isDepleted: false });
+});
+
+it('skips organization SSO checks for personal balances', async () => {
+  const user = { id: 'user_123' };
+  auth.mockResolvedValue({ user } as Awaited<ReturnType<typeof getUserFromAuth>>);
+  balance.mockResolvedValue({ balance: 12 } as Awaited<
+    ReturnType<typeof getBalanceAndOrgSettings>
+  >);
+
+  const response = await GET();
+
+  expect(response.status).toBe(200);
+  expect(mockResolveOrganizationSsoPolicy).not.toHaveBeenCalled();
+  expect(balance).toHaveBeenCalledWith(undefined, user);
+});
+
+it('admits an organization-bound non-UTS token', async () => {
+  const user = { id: 'user_123' };
+  auth.mockResolvedValue({
+    user,
+    organizationId: 'org_123',
+    signedOrganizationId: 'org_123',
+  } as Awaited<ReturnType<typeof getUserFromAuth>>);
+  balance.mockResolvedValue({ balance: 12 } as Awaited<
+    ReturnType<typeof getBalanceAndOrgSettings>
+  >);
+
+  const response = await GET();
+
+  expect(response.status).toBe(200);
+  expect(mockResolveOrganizationSsoPolicy).not.toHaveBeenCalled();
+  expect(balance).toHaveBeenCalledWith('org_123', user);
+});
+
+it.each(['required', 'misconfigured'] as const)(
+  'refuses a header-resolved organization when SSO policy is %s',
+  async status => {
+    const user = { id: 'user_123' };
+    auth.mockResolvedValue({ user, organizationId: 'org_123' } as Awaited<
+      ReturnType<typeof getUserFromAuth>
+    >);
+    mockResolveOrganizationSsoPolicy.mockResolvedValue({
+      status,
+      organizationId: 'org_123',
+      ...(status === 'required'
+        ? { source: 'self', sourceOrganizationId: 'org_123', domains: ['example.com'] }
+        : { reason: 'ambiguous_domain' }),
+    });
+
+    const response = await GET();
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(balance).not.toHaveBeenCalled();
+  }
+);
+
+it('fails closed when the header-resolved organization SSO policy cannot be read', async () => {
+  const user = { id: 'user_123' };
+  auth.mockResolvedValue({ user, organizationId: 'org_123' } as Awaited<
+    ReturnType<typeof getUserFromAuth>
+  >);
+  mockResolveOrganizationSsoPolicy.mockRejectedValue(new Error('policy lookup failed'));
+
+  const response = await GET();
+
+  expect(response.status).toBe(503);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(balance).not.toHaveBeenCalled();
 });
 
 it.each([401, 403])(

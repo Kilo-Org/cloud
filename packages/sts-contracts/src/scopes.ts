@@ -1,7 +1,10 @@
 import { AudienceSchema, ScopeSchema, scopeAudience } from './token';
 import {
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
+  STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_POSTHOG_READ,
+  STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
@@ -48,6 +51,7 @@ import {
   STS_UTS_TICKETS_REDEEM,
   STS_UTS_TOKEN_EXCHANGE,
   STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE,
+  STS_UTS_WORKFLOW_GRANT_VERIFY,
   STS_UTS_WORKFLOW_TOKEN_MINT,
   STS_UTS_WORK_GRANT_DERIVE,
   STS_UTS_WORK_GRANT_REVOKE,
@@ -106,6 +110,7 @@ export {
   STS_UTS_TICKETS_REDEEM,
   STS_UTS_TOKEN_EXCHANGE,
   STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE,
+  STS_UTS_WORKFLOW_GRANT_VERIFY,
   STS_UTS_WORKFLOW_TOKEN_MINT,
   STS_UTS_WORK_GRANT_DERIVE,
   STS_UTS_WORK_GRANT_REVOKE,
@@ -989,6 +994,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_UTS_BOT_TOKEN_MINT,
   STS_UTS_CI_BOT_ACCOUNT_PROVISION,
   STS_UTS_WORKFLOW_TOKEN_MINT,
+  STS_UTS_WORKFLOW_GRANT_VERIFY,
   STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE,
   STS_UTS_KEYS_REVOKE_KID,
   STS_UTS_RECOVERY_CLEAR,
@@ -1106,10 +1112,17 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   // `kwf-scanner` in production (never to `web` or untrusted fixer VMs).
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
 
-  // Internal Read Proxy Axiom APL and Postgres EXPLAIN read scopes; granted ONLY to
-  // `kwf-scanner` in production (never to `web` or untrusted fixer VMs).
+  // Internal Read Proxy Axiom APL, Postgres EXPLAIN, and cloud billing/usage read scopes;
+  // granted ONLY to `kwf-scanner` in production (never to `web` or untrusted fixer VMs).
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
+  STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  // Internal Read Proxy PostHog feature-flag read (`internal-read-proxy:posthog.read`); granted
+  // ONLY to `kwf-scanner` and `kwf-fixer-launcher` in production (never to `web`).
+  STS_INTERNAL_READ_PROXY_POSTHOG_READ,
+  // Internal Read Proxy Pylon support-issue read (`internal-read-proxy:pylon.read`); granted
+  // ONLY to `kwf-scanner` in production (never to `web` or untrusted fixer VMs).
+  STS_INTERNAL_READ_PROXY_PYLON_READ,
 ];
 
 export const STS_SCOPE_REGISTRY: StsScopeRegistry = Object.fromEntries(

@@ -1555,6 +1555,83 @@ describe('queue', () => {
     error.mockRestore();
   });
 
+  it('stops reading a malformed multi-chunk payload after the first tokenizer error', async () => {
+    const ingest = vi.fn(async () => ({ changes: [] }));
+    mockIngestWithR2(ingest);
+
+    const limit = vi.fn(async () => [{ session_id: 'ses_malformed_chunks' }]);
+    const where = vi.fn(() => ({ limit }));
+    const from = vi.fn(() => ({ where }));
+    const select = vi.fn(() => ({ from }));
+    vi.mocked(getWorkerDb).mockReturnValue({ select } as never);
+
+    const chunks = [
+      encoder.encode(
+        '{"data":[{"type":"message","data":{"id":"msg_1"}},{"type":"message","data":{"id":"'
+      ),
+      encoder.encode('\u0000'),
+      ...Array.from({ length: 8 }, (_, i) => encoder.encode(`,"chunk_${i}"`)),
+    ];
+    let readIndex = 0;
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const chunk = chunks[readIndex++];
+        if (chunk === undefined) controller.close();
+        else controller.enqueue(chunk);
+      },
+      cancel,
+    });
+    const deleteObject = vi.fn(async () => undefined);
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: {
+        get: vi.fn(async () => ({ body })),
+        put: vi.fn(async () => undefined),
+        delete: deleteObject,
+      },
+    } as never;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await queue(
+      {
+        messages: [
+          {
+            body: {
+              r2Key: 'staging/malformed-chunks',
+              kiloUserId: 'usr_malformed_chunks',
+              sessionId: 'ses_malformed_chunks',
+              ingestVersion: 1,
+              ingestedAt: 1,
+            },
+            attempts: 1,
+            ack,
+            retry,
+          },
+        ],
+      } as never,
+      env,
+      { waitUntil: vi.fn() } as unknown as ExecutionContext
+    );
+
+    const tokenizerErrors = error.mock.calls.filter(
+      ([message]) => message === 'Tokenizer error in queue consumer'
+    );
+    expect(tokenizerErrors).toHaveLength(1);
+    expect(error).toHaveBeenCalledWith(
+      'Staged ingest object is not parseable JSON',
+      expect.objectContaining({ r2Key: 'staging/malformed-chunks' })
+    );
+    expect(readIndex).toBeLessThan(chunks.length);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    expect(deleteObject).toHaveBeenCalledWith('staging/malformed-chunks');
+    error.mockRestore();
+  });
+
   it('flushes already-committed metadata changes when a later chunk fails', async () => {
     // First chunk (128 items) commits and reports a metadata change; the second
     // chunk's ingest fails. The committed change must reach Postgres before the

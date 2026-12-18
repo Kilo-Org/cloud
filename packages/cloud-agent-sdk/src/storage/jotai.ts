@@ -4,7 +4,7 @@ import type { createStore } from 'jotai';
 import type { Part } from '@kilocode/app-shared/opencode';
 import type { ReadonlyPart } from '../types';
 import type { MessageInfo } from '../types';
-import type { SessionStorage } from './types';
+import type { SessionStorage, SessionSubscriptionKey } from './types';
 import {
   clearStorage,
   deleteMessageFromStorage,
@@ -13,6 +13,7 @@ import {
 } from './lifecycle';
 import type { PartsSnapshot } from './helpers';
 import {
+  applyMessageIdBatch,
   appendPartTextChunks,
   createPartViewCache,
   createReadonlyPartView,
@@ -20,6 +21,7 @@ import {
   insertSortedBy,
   isSupportedDeltaField,
   messageIdKey,
+  messageIdsKey,
   publishPartsChanged,
   readPartsSnapshot,
   upsertPartDroppingStaleSyntheticParts,
@@ -28,6 +30,7 @@ import {
 type JotaiStore = ReturnType<typeof createStore>;
 
 type JotaiSessionStorage = SessionStorage & {
+  batch<T>(fn: () => T): T;
   atoms: {
     messageIds: Atom<string[]>;
     messages: Atom<Map<string, MessageInfo>>;
@@ -35,6 +38,12 @@ type JotaiSessionStorage = SessionStorage & {
     parts: Atom<Map<string, Part[]>>;
     partsRevision: Atom<number>;
   };
+};
+
+type CommitPayload = {
+  messageIds?: string[];
+  messagesRevision?: boolean;
+  partsRevision?: boolean;
 };
 
 function createJotaiStorage(
@@ -63,6 +72,15 @@ function createJotaiStorage(
   const partsMap = new Map<string, Part[]>();
   const partsAtom = atom<Map<string, Part[]>>(partsMap);
   const partsRevisionAtom = atom(0);
+  // One Jotai transaction for every multi-atom publication. A storage change
+  // that touches the id list and one or both revisions commits through this
+  // write atom so subscribed derived atoms evaluate once against consistent
+  // state instead of once per `store.set`.
+  const commitAtom = atom(null, (_get, set, payload: CommitPayload) => {
+    if (payload.messageIds !== undefined) set(messageIdsAtom, payload.messageIds);
+    if (payload.messagesRevision) set(messagesRevisionAtom, r => r + 1);
+    if (payload.partsRevision) set(partsRevisionAtom, r => r + 1);
+  });
 
   const partsSnapshot: PartsSnapshot = new Map<string, readonly ReadonlyPart[] | null>();
   // Immutable views of the stored parts, per message and kept across snapshot
@@ -71,7 +89,117 @@ function createJotaiStorage(
   // Ordering evidence of the last accepted update per part, owned next to the
   // parts it describes (see `upsertPartDroppingStaleSyntheticParts`).
   const partEvidence = new Map<string, number>();
-  const subscribers = createSubscriberRegistry();
+  const rawSubscribers = createSubscriberRegistry();
+
+  // The last committed ordered message id list. Mutations outside a batch
+  // update it eagerly; inside a batch they record operations in
+  // `pendingMessageIdOps` and fold them once when the batch exits.
+  let messageIds: string[] = [];
+  let pendingMessageIdOps: Map<string, boolean> | null = null;
+
+  let batchDepth = 0;
+  let pendingMessageIdsChanged = false;
+  let pendingMessagesRevision = false;
+  let pendingPartsRevision = false;
+  let pendingMessageIdsNotification = false;
+  const pendingMessageNotifications = new Set<string>();
+  const pendingPartsNotifications = new Set<string>();
+
+  /** Visible ids, including operations recorded earlier in an open batch. */
+  function visibleMessageIds(): string[] {
+    return pendingMessageIdOps ? applyMessageIdBatch(messageIds, pendingMessageIdOps) : messageIds;
+  }
+
+  function notifyMessageIds(): void {
+    pendingMessageIdsNotification = true;
+  }
+
+  function notifyMessage(messageId: string): void {
+    pendingMessageNotifications.add(messageId);
+  }
+
+  function notifyParts(messageId: string): void {
+    pendingPartsNotifications.add(messageId);
+  }
+
+  // Lifecycle steps and helpers call through this registry. Inside a batch it
+  // queues deduplicated notifications; flushPending drains them on exit.
+  const subscribers = {
+    subscribe: (key: SessionSubscriptionKey, callback: () => void) =>
+      rawSubscribers.subscribe(key, callback),
+    notify(key: SessionSubscriptionKey): void {
+      if (key === messageIdsKey) {
+        notifyMessageIds();
+        return;
+      }
+      if (key.startsWith('message:')) {
+        notifyMessage(key.slice('message:'.length));
+        return;
+      }
+      if (key.startsWith('parts:')) notifyParts(key.slice('parts:'.length));
+    },
+    notifyMessageIds,
+    notifyMessage,
+    notifyParts,
+  };
+
+  function markMessagesRevision(): void {
+    pendingMessagesRevision = true;
+  }
+
+  function markPartsRevision(): void {
+    pendingPartsRevision = true;
+  }
+
+  function recordMessageId(id: string, inserted: boolean): void {
+    pendingMessageIdsChanged = true;
+    if (batchDepth > 0) {
+      if (!pendingMessageIdOps) pendingMessageIdOps = new Map();
+      pendingMessageIdOps.set(id, inserted);
+      return;
+    }
+    messageIds = inserted
+      ? insertSortedBy(messageIds, id, messageIdKey)
+      : messageIds.filter(existing => existing !== id);
+  }
+
+  function replaceMessageIds(ids: string[]): void {
+    messageIds = ids;
+    pendingMessageIdOps = null;
+    pendingMessageIdsChanged = true;
+  }
+
+  function flushPending(): void {
+    if (batchDepth > 0) return;
+    if (pendingMessageIdOps) {
+      const next = applyMessageIdBatch(messageIds, pendingMessageIdOps);
+      pendingMessageIdOps = null;
+      messageIds = next;
+    }
+    const commitMessageIds = pendingMessageIdsChanged;
+    const commitMessagesRevision = pendingMessagesRevision;
+    const commitPartsRevision = pendingPartsRevision;
+    const notifyIds = pendingMessageIdsNotification;
+    const messageNotifications = [...pendingMessageNotifications];
+    const partsNotifications = [...pendingPartsNotifications];
+    pendingMessageIdsChanged = false;
+    pendingMessagesRevision = false;
+    pendingPartsRevision = false;
+    pendingMessageIdsNotification = false;
+    pendingMessageNotifications.clear();
+    pendingPartsNotifications.clear();
+
+    if (commitMessageIds || commitMessagesRevision || commitPartsRevision) {
+      store.set(commitAtom, {
+        ...(commitMessageIds ? { messageIds } : {}),
+        ...(commitMessagesRevision ? { messagesRevision: true } : {}),
+        ...(commitPartsRevision ? { partsRevision: true } : {}),
+      });
+    }
+    for (const messageId of messageNotifications) rawSubscribers.notifyMessage(messageId);
+    for (const messageId of partsNotifications) rawSubscribers.notifyParts(messageId);
+    if (notifyIds) rawSubscribers.notifyMessageIds();
+  }
 
   // Coalesced delta publication. `applyPartDelta` buffers the incoming chunk
   // and schedules one flush; the flush applies every buffered chunk for a part
@@ -84,14 +212,6 @@ function createJotaiStorage(
   // and quadratic over a long reasoning/text stream).
   const pendingTextDeltas = new Map<string, Map<string, string[]>>();
   let flushScheduled = false;
-
-  function bumpMessagesRevision(): void {
-    store.set(messagesRevisionAtom, r => r + 1);
-  }
-
-  function bumpPartsRevision(): void {
-    store.set(partsRevisionAtom, r => r + 1);
-  }
 
   /** Apply one publication's worth of buffered chunks to a single part. */
   function applyBufferedDeltaBatch(messageId: string, partId: string, chunks: string[]): void {
@@ -134,10 +254,11 @@ function createJotaiStorage(
       applyPendingTextDeltas(messageId);
       touched.add(messageId);
     }
-    bumpPartsRevision();
+    markPartsRevision();
     for (const messageId of touched) {
       publishPartsChanged(partsSnapshot, subscribers, messageId);
     }
+    flushPending();
   }
 
   function scheduleFlush(): void {
@@ -152,10 +273,13 @@ function createJotaiStorage(
       remove: messageId => {
         messagesMap.delete(messageId);
       },
+      removeId: messageId => {
+        recordMessageId(messageId, false);
+      },
       clear: () => messagesMap.clear(),
-      ids: () => store.get(messageIdsAtom),
+      ids: () => visibleMessageIds(),
       setIds: ids => {
-        store.set(messageIdsAtom, ids);
+        replaceMessageIds([...ids]);
       },
     },
     parts: {
@@ -175,8 +299,8 @@ function createJotaiStorage(
     evidence: partEvidence,
     subscribers,
     beforeStructuralChange: flushPendingDeltas,
-    publishPartsRevision: bumpPartsRevision,
-    publishMessagesRevision: bumpMessagesRevision,
+    publishPartsRevision: markPartsRevision,
+    publishMessagesRevision: markMessagesRevision,
   };
 
   const storage: JotaiSessionStorage = {
@@ -192,17 +316,19 @@ function createJotaiStorage(
       flushPendingDeltas();
       const existing = messagesMap.get(info.id);
       messagesMap.set(info.id, info);
-      bumpMessagesRevision();
+      markMessagesRevision();
       if (existing) {
-        subscribers.notifyMessage(info.id);
+        notifyMessage(info.id);
       } else {
-        store.set(messageIdsAtom, insertSortedBy(store.get(messageIdsAtom), info.id, messageIdKey));
-        subscribers.notifyMessageIds();
+        recordMessageId(info.id, true);
+        notifyMessageIds();
+        notifyMessage(info.id);
       }
+      flushPending();
     },
 
     getMessageIds() {
-      return [...store.get(messageIdsAtom)];
+      return [...visibleMessageIds()];
     },
 
     getMessageInfo(messageId) {
@@ -224,8 +350,9 @@ function createJotaiStorage(
       // hands back the caller's own array: nothing changed, so publish nothing.
       if (nextArr === arr) return;
       partsMap.set(messageId, nextArr);
-      bumpPartsRevision();
+      markPartsRevision();
       publishPartsChanged(partsSnapshot, subscribers, messageId);
+      flushPending();
     },
 
     applyPartDelta(messageId, partId, field, delta) {
@@ -254,6 +381,7 @@ function createJotaiStorage(
 
     deletePart(messageId, partId) {
       deletePartFromStorage(storage, containers, messageId, partId);
+      flushPending();
     },
 
     getParts(messageId) {
@@ -280,10 +408,39 @@ function createJotaiStorage(
 
     clear() {
       clearStorage(storage, containers);
+      flushPending();
     },
 
     deleteMessage(messageId) {
       deleteMessageFromStorage(storage, containers, messageId);
+      flushPending();
+    },
+
+    batch<T>(fn: () => T): T {
+      batchDepth += 1;
+      let result: T | undefined;
+      let failed = false;
+      let failure: unknown;
+      try {
+        result = fn();
+      } catch (error) {
+        failed = true;
+        failure = error;
+      }
+      batchDepth -= 1;
+      if (batchDepth === 0) {
+        if (failed) {
+          try {
+            flushPending();
+          } catch (flushError) {
+            console.error('[Storage] Failed to flush batch after error:', flushError);
+          }
+          throw failure;
+        }
+        flushPending();
+      }
+      if (failed) throw failure;
+      return result as T;
     },
   };
   return storage;

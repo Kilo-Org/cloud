@@ -35,10 +35,17 @@ type Identity = {
   /** The WorkOS organization the profile named; null for every other provider. */
   workosOrganizationId: string | null;
 };
+export type ProviderSessionBinding = {
+  issuer: string;
+  clientId: string;
+  sid: string;
+};
+
 type SessionInput = {
   environment: UtsEnvironment;
   network: NetworkContext;
   sessionTokenHash: Uint8Array;
+  providerSession?: ProviderSessionBinding;
 };
 type Result = { outcome: 'signed_in'; signedIn: SignedIn } | { outcome: AccountRefusal };
 
@@ -205,12 +212,10 @@ async function signInAccount(
  * SSO. A failed authority read throws retryable, so a sign-in method the organization may refuse
  * never runs on a guess.
  */
-export async function ssoRequiredForSignIn(
-  db: UtsDb,
+export async function ssoDecisionForAccount(
   sso: SsoAuthority | null,
-  subject: SignInSubject
+  account: { id: string; email: string | null } | null
 ): Promise<SsoDecision> {
-  const account = await signInAccount(db, subject);
   if (account === null) return { checkedAccountId: null, checkedDomain: '', required: false };
   const domain = ssoDomain(account.email);
   if (domain === '' || account.email === null)
@@ -222,6 +227,14 @@ export async function ssoRequiredForSignIn(
     required: requiresSso(domainAuthority),
     domainAuthority,
   };
+}
+
+export async function ssoRequiredForSignIn(
+  db: UtsDb,
+  sso: SsoAuthority | null,
+  subject: SignInSubject
+): Promise<SsoDecision> {
+  return ssoDecisionForAccount(sso, await signInAccount(db, subject));
 }
 
 export async function lockAccount(tx: UtsDb, accountId: string) {
@@ -273,12 +286,15 @@ export async function openBrowserSession(
     .from(accounts)
     .where(and(eq(accounts.id, accountId), subjectNotRevoked(tx, accounts.id, now)));
   if (!unrevoked) throw authorityUnavailable();
+  const providerSession = input.providerSession;
   const { rows } = await tx.execute<{ id: string; auth_time: Date }>(sql`
     insert into ${b} (${col(b.accountId)}, ${col(b.tokenHash)}, ${col(b.authTime)}, ${col(b.amr)},
       ${col(b.idleExpiresAt)}, ${col(b.expiresAt)}, ${col(b.userAgent)}, ${col(b.clientIp)},
-      ${col(b.asn)}, ${col(b.country)}, ${col(b.city)})
+      ${col(b.asn)}, ${col(b.country)}, ${col(b.city)}, ${col(b.providerIssuer)},
+      ${col(b.providerClientId)}, ${col(b.providerSid)})
     values (${accountId}, ${tokenHash}, now(), array[${method}::uts.auth_method],
-      now() + ${browserSessionIdleInterval}, now() + ${browserSessionAbsoluteInterval}, ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city})
+      now() + ${browserSessionIdleInterval}, now() + ${browserSessionAbsoluteInterval}, ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city},
+      ${providerSession?.issuer ?? null}, ${providerSession?.clientId ?? null}, ${providerSession?.sid ?? null})
     returning ${b.id}, ${b.authTime}
   `);
   await recordBrowserSignIn(tx, {

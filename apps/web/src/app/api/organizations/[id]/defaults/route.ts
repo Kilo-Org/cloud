@@ -4,17 +4,26 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bear
 import type { NextRequest } from 'next/server';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
-import { getModelIdToProviderSlugsIndex } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import {
+  getModelIdToProviderSlugsIndex,
+  getProviderSlugsForModels,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import {
   KILO_AUTO_FREE_MODEL,
   ORG_AUTO_MODEL,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { isOrganizationAutoConfigured } from '@kilocode/web-shared/lib/organizations/organization-auto-model';
-import { getOrganizationGroupPolicyContext } from '@kilocode/web-shared/lib/organizations/organization-group-policy-context.server';
+import {
+  getOrganizationGroupPolicyContext,
+  type OrganizationGroupPolicyContext,
+} from '@kilocode/web-shared/lib/organizations/organization-group-policy-context.server';
 import {
   evaluateEffectiveModelAccessPolicy,
   getEffectiveModelDecision,
+  type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import type { ProviderLookup } from '@kilocode/web-shared/lib/model-allow.server';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 
 type DefaultsResponse = {
   defaultModel: string;
@@ -23,6 +32,22 @@ type DefaultsResponse = {
   // paid model; a null value signals no free model is permitted.
   defaultFreeModel: string | null;
 };
+
+function getFallbackAllowListCandidates(policy: EffectiveOrganizationModelPolicy): string[] {
+  const candidates: string[] = [];
+  if (policy.memberGrant.mode === 'selected') {
+    candidates.push(...policy.memberGrant.modelAllowList);
+  }
+  const includesOrganizationBaseline =
+    policy.memberGrant.mode === 'organization_baseline' ||
+    (policy.memberGrant.mode === 'selected' && policy.memberGrant.includeOrganizationBaseline);
+  if (includesOrganizationBaseline && policy.organizationModelAllowList) {
+    candidates.push(...policy.organizationModelAllowList);
+  }
+  return [...new Set(candidates)].filter(
+    modelId => !modelId.includes('*') && modelId !== ORG_AUTO_MODEL.id
+  );
+}
 
 export async function GET(
   request: NextRequest,
@@ -48,25 +73,59 @@ export async function GET(
   // Get organization's default model setting
   let defaultModel = organization.settings?.default_model;
 
-  const policy = evaluateEffectiveModelAccessPolicy(
-    await getOrganizationGroupPolicyContext({
-      organizationId: policyOrganizationId,
-      // `getAuthorizedOrgContext` also authorizes Kilo admins and parent-organization
-      // owners, who hold no membership row here. They belong to no group, so they
-      // resolve against organization-level policy rather than being rejected.
-      subject: { type: 'member', kiloUserId: user.id, allowNonMember: true },
-      // Evaluate against the organization this request already authorized, so the
-      // deny list and provider allow-list driving these defaults are the ones the
-      // endpoint resolved rather than a second read of the same row.
-      organization,
-    })
-  );
-  const isAllowed = async (modelId: string) =>
-    (await getEffectiveModelDecision(policy, modelId)).allowed;
+  // Non-enterprise organizations always evaluate to an unrestricted model
+  // grant, so skip the group-policy transaction entirely. Enterprise policy
+  // reads are read-only and go to a replica.
+  const policyContext: OrganizationGroupPolicyContext =
+    organization.plan === 'enterprise'
+      ? await getOrganizationGroupPolicyContext({
+          organizationId: policyOrganizationId,
+          // `getAuthorizedOrgContext` also authorizes Kilo admins and parent-organization
+          // owners, who hold no membership row here. They belong to no group, so they
+          // resolve against organization-level policy rather than being rejected.
+          subject: { type: 'member', kiloUserId: user.id, allowNonMember: true },
+          // Evaluate against the organization this request already authorized, so the
+          // deny list and provider allow-list driving these defaults are the ones the
+          // endpoint resolved rather than a second read of the same row.
+          organization,
+          fromDb: readDb,
+        })
+      : {
+          organization,
+          defaultPolicies: [],
+          groups: [],
+          policyRevision: 0,
+        };
+  const policy = evaluateEffectiveModelAccessPolicy(policyContext);
+  const isAllowed = async (modelId: string, providerLookup?: ProviderLookup) =>
+    (await getEffectiveModelDecision(policy, modelId, providerLookup)).allowed;
 
+  const evaluatedFallbackModelIds = new Set<string>();
   const findFirstAllowedModel = async (modelIds: readonly string[]) => {
+    const candidates: string[] = [];
     for (const modelId of modelIds) {
-      if (await isAllowed(modelId)) {
+      // Keyed by the exact id: provider routing differs between variants such
+      // as `x/y` and `x/y:free`, so a denied variant must not suppress its sibling.
+      if (evaluatedFallbackModelIds.has(modelId)) continue;
+      evaluatedFallbackModelIds.add(modelId);
+      candidates.push(modelId);
+    }
+    if (candidates.length === 0) {
+      return undefined;
+    }
+
+    // Lazily resolve providers for the whole candidate batch at most once. If
+    // every tested model is decided before provider resolution (for example by
+    // an early allow/deny rule), the batch lookup never runs.
+    let providersPromise: Promise<ReadonlyMap<string, ReadonlySet<string>>> | undefined;
+    const providerLookup: ProviderLookup = async modelId => {
+      providersPromise ??= getProviderSlugsForModels(candidates);
+      const providers = await providersPromise;
+      return providers.get(modelId) ?? new Set();
+    };
+
+    for (const modelId of candidates) {
+      if (await isAllowed(modelId, providerLookup)) {
         return modelId;
       }
     }
@@ -75,25 +134,16 @@ export async function GET(
   };
 
   const findFirstAllowedModelFromOpenRouter = async () => {
-    const openRouterModels = await getEnhancedOpenRouterModels({ countryCode: null });
-    for (const model of openRouterModels.data ?? []) {
-      if (await isAllowed(model.id)) {
-        return model.id;
-      }
-    }
-
-    return undefined;
+    const openRouterModels = await getEnhancedOpenRouterModels({
+      countryCode: null,
+      fromDb: readDb,
+    });
+    return await findFirstAllowedModel((openRouterModels.data ?? []).map(model => model.id));
   };
 
   const findFirstAllowedModelFromDbSnapshot = async () => {
     const index = await getModelIdToProviderSlugsIndex();
-    for (const modelId of index.keys()) {
-      if (await isAllowed(modelId)) {
-        return modelId;
-      }
-    }
-
-    return undefined;
+    return await findFirstAllowedModel([...index.keys()]);
   };
 
   // If organization has a default model set, validate it against allowed models.
@@ -129,6 +179,10 @@ export async function GET(
       defaultModel = PRIMARY_DEFAULT_MODEL;
     } else {
       defaultModel = await findFirstAllowedModel([PRIMARY_DEFAULT_MODEL]);
+
+      if (!defaultModel) {
+        defaultModel = await findFirstAllowedModel(getFallbackAllowListCandidates(policy));
+      }
 
       if (!defaultModel) {
         defaultModel = await findFirstAllowedModelFromDbSnapshot();

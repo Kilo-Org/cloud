@@ -268,6 +268,7 @@ async function streamSessionItems(
         if (!(await onItem(rawItem))) return { parseError: null, complete: false };
       }
 
+      if (extractor.getParseError()) break;
       if (result.done) break;
     }
 

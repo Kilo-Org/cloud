@@ -165,7 +165,7 @@ export class KiloChatService extends WorkerEntrypoint<Env> {
       async (): Promise<PostMessageAsUserResult> => {
         const options = {
           waitUntil: (p: Promise<unknown>) => this.ctx.waitUntil(p),
-          mode: this.env.KILO_CHAT_RPC_AUTH_MODE,
+          mode: 'enforce',
           expectedCaller: POST_MESSAGE_RPC_ROUTE.workloads[0],
         };
         const admission = await kiloChatRpcReceiver.admit(
@@ -192,7 +192,7 @@ export class KiloChatService extends WorkerEntrypoint<Env> {
     return await withLogTags({ source: 'kilo-chat-rpc:destroySandboxData' }, async () => {
       const admission = await kiloChatRpcReceiver.admit(auth, this.env, DESTROY_SANDBOX_RPC_ROUTE, {
         waitUntil: p => this.ctx.waitUntil(p),
-        mode: this.env.KILO_CHAT_RPC_AUTH_MODE,
+        mode: 'enforce',
         expectedCaller: DESTROY_SANDBOX_RPC_ROUTE.workloads[0],
       });
       if (admission.status !== 'admitted') {

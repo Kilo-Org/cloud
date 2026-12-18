@@ -265,17 +265,23 @@ describe('blockUser (integration)', () => {
     const spent = await createAppShellHandoff({
       userId: user.id,
       targetPath: '/app-shell/github-app',
+      utsSessionId: 'uts-session-1',
     });
-    await expect(consumeAppShellHandoff(spent)).resolves.not.toBeNull();
+    await expect(
+      consumeAppShellHandoff(spent, async () => ({ userId: user.id, sessionId: 'uts-session-1' }))
+    ).resolves.not.toBeNull();
     const pending = await createAppShellHandoff({
       userId: user.id,
       targetPath: '/app-shell/connected-accounts',
+      utsSessionId: 'uts-session-1',
     });
 
     const didBlock = await blockUser({ kiloUserId: user.id, reason: 'hand-off block' });
 
     expect(didBlock).toBe(true);
-    await expect(consumeAppShellHandoff(pending)).resolves.toBeNull();
+    await expect(
+      consumeAppShellHandoff(pending, async () => ({ userId: user.id, sessionId: 'uts-session-1' }))
+    ).resolves.toBeNull();
     const remaining = await db
       .select({
         targetPath: app_shell_handoff_tokens.target_path,

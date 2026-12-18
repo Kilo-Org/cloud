@@ -436,7 +436,7 @@ export async function handleBrowserSessionRequest(
     const caller = await authenticateBrowserSessionCall(
       form.params,
       await deps.keys(),
-      `${deps.config.endpoints.issuer}${pathname}`,
+      deps.config.endpoints.issuer,
       nowMs,
       deps.windows
     );

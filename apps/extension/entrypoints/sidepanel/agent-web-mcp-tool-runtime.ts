@@ -37,6 +37,7 @@ const isRecordObject = (value: unknown): value is Record<string, unknown> =>
 const isWebMcpDiscoveryResult = (value: unknown): value is WebMcpDiscoveryResult =>
   isRecordObject(value) &&
   stringSchema.safeParse(value['documentId']).success &&
+  (value['tabOrigin'] === undefined || stringSchema.safeParse(value['tabOrigin']).success) &&
   Array.isArray(value['tools']);
 
 /*

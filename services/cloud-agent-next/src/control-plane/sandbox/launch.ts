@@ -86,6 +86,8 @@ import {
   type SnapshotStartSelection,
 } from './snapshot-start.js';
 import { workspaceComputeAdmission, type WorkspaceLeaseState } from './workspace-lease.js';
+import type { FreshBillingAdmission } from '../../v1/admission.js';
+import type { ProviderBillingAdmission } from '../../sandbox-control/provider.js';
 import { workspacePlacementInput } from './workspace-placement.js';
 import type { WorkspacePrepareState } from './workspace-prepare.js';
 import {
@@ -182,10 +184,17 @@ export type LaunchOwners = SnapshotStartOwners & {
   lease: WorkspaceLeaseState;
   provider: Pick<
     ProviderRuntime,
-    'allocationName' | 'bind' | 'build' | 'containment' | 'harness' | 'leaseMs' | 'setHarness'
+    | 'adapter'
+    | 'allocationName'
+    | 'bind'
+    | 'build'
+    | 'containment'
+    | 'harness'
+    | 'leaseMs'
+    | 'setHarness'
   >;
   wrapper: Pick<WrapperLink, 'expect' | 'expected'>;
-  stop: Pick<WorkspaceStopState, 'inFlight' | 'read'>;
+  stop: Pick<WorkspaceStopState, 'factoryGrantDenied' | 'inFlight' | 'read'>;
   prepare: Pick<WorkspacePrepareState, 'authorizes'>;
   teardown: RetainedWorkspaceReleaseState;
   routes: {
@@ -207,8 +216,9 @@ export async function ensureCompute(
 ): Promise<void> {
   await platform.enqueue(async () => {
     const state = await owners.allocation.read();
+    let freshAdmission: FreshBillingAdmission | undefined;
     if (requiresSandboxV1(db)) {
-      await assertV1ComputeAdmission(platform, db, owners);
+      freshAdmission = await assertV1ComputeAdmission(platform, db, owners, state.allocationId);
       const workspace = requireLiveWorkspace(readWorkspaceSpec(db));
       if (
         state.kind === 'stopped' &&
@@ -221,6 +231,7 @@ export async function ensureCompute(
     if (state.kind === 'stopped') {
       const workspace = readWorkspaceSpec(db);
       const workspaceOwned = isSandboxV1Workspace(workspace);
+      const allocationId = crypto.randomUUID();
       const pin = pinFromInput(
         { sandboxId: platform.sandboxId, env: platform.env() },
         workspaceOwned ? workspacePlacementInput(workspace, platform.sandboxId) : input,
@@ -228,14 +239,16 @@ export async function ensureCompute(
         workspaceOwned ? (owners.workspace.networkSecretGrants() ?? []) : []
       );
       const provider = owners.provider.build(pin);
+      let billingAdmission: ProviderBillingAdmission | undefined;
       // The native meter can reuse this admitted start when the provider creates the container.
       if (workspaceOwned && provider.admitStart !== undefined) {
         try {
-          await withTimeout(
-            provider.admitStart(pin.billing ?? undefined),
-            5_000,
-            'Container billing admission timed out'
-          );
+          billingAdmission =
+            (await withTimeout(
+              provider.admitStart(pin.billing ?? undefined),
+              5_000,
+              'Container billing admission timed out'
+            )) ?? undefined;
         } catch (error) {
           if (getContainerCapacityFailureReason(error) === 'container_limit_reached') {
             throw startRefusal(
@@ -251,7 +264,21 @@ export async function ensureCompute(
           );
         }
       }
+      if (workspaceOwned && billingAdmission?.billingGeneration !== undefined) {
+        owners.lease.recordBillingAdmission({
+          allocationId,
+          admitted: true,
+          ...(freshAdmission === undefined ? {} : { policy: freshAdmission.policy }),
+          billingGeneration: billingAdmission.billingGeneration,
+        });
+      }
       await owners.provider.bind(pin, provider);
+      await platform.dispatch({
+        type: 'ensure',
+        at: Date.now(),
+        allocationId,
+      });
+      return;
     }
     await platform.dispatch({
       type: 'ensure',
@@ -264,10 +291,13 @@ export async function ensureCompute(
 async function assertV1ComputeAdmission(
   platform: Platform,
   db: LaunchDatabase,
-  owners: LaunchOwners
-): Promise<void> {
-  const admission = await workspaceComputeAdmission(platform, db, owners);
-  if (admission.ok) return;
+  owners: LaunchOwners,
+  allocationId?: string | null
+): Promise<FreshBillingAdmission | undefined> {
+  if (owners.stop.factoryGrantDenied())
+    throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
+  const admission = await workspaceComputeAdmission(platform, db, owners, allocationId);
+  if (admission.ok) return admission.freshAdmission;
   if (admission.retryable)
     throw startRefusal('compute_admission_unavailable', 'Compute admission is unavailable', true);
   throw startRefusal(
@@ -289,6 +319,7 @@ export async function runCreate(
     const state = await owners.allocation.read();
     if (state.kind !== 'creating' || state.allocationId !== allocationId) return;
     let createdRef: string | null = null;
+    let createFreshAdmission: FreshBillingAdmission | undefined;
     let billingAdmissionDeadlineAt: number | undefined;
     let billingAdmissionTimedOut = false;
     let logSnapshotCreateFailure: ((willRetry: boolean) => void) | undefined;
@@ -331,7 +362,7 @@ export async function runCreate(
       const startupCommand = await startupCommandFor(createDeadline);
       const launchEnv = await wrapperLaunchEnv(platform, credential, allocationId, pin.provider);
       if (pin.billing) await assertContainerAccountAvailable(platform.env(), pin.billing);
-      await assertV1ComputeAdmission(platform, db, owners);
+      createFreshAdmission = await assertV1ComputeAdmission(platform, db, owners, allocationId);
       const retainedWorkspace = owners.provider.adapter().retainedWorkspace;
       let restoringRetainedDisk = false;
       if (retainedWorkspace && owners.teardown.retained()) {
@@ -537,6 +568,33 @@ export async function runCreate(
       if ('unresolved' in created) {
         willRetrySnapshotCreate = await dispatchCreateFailed(platform, db, owners, allocationId);
         return;
+      }
+      if (
+        requiresSandboxV1(db) &&
+        owners.lease.readBillingAdmission(allocationId) === undefined &&
+        createFreshAdmission !== undefined
+      ) {
+        try {
+          const projection = await owners.provider.adapter().getBillingProjection?.();
+          const generation = projection?.admittedGeneration;
+          if (generation !== undefined && generation.length > 0) {
+            const current = await owners.allocation.read();
+            if (current.kind === 'creating' && current.allocationId === allocationId) {
+              owners.lease.recordBillingAdmission({
+                allocationId,
+                admitted: true,
+                policy: createFreshAdmission.policy,
+                billingGeneration: generation,
+              });
+            }
+          }
+        } catch {
+          logControlDiagnostic(
+            'sandbox_v1_billing_generation_unavailable',
+            { sandboxId: platform.sandboxId, allocationId, phase: 'record' },
+            'warn'
+          );
+        }
       }
       // Persist the ref before launch so an accepted `hello` never sees null.
       createdRef = created.providerRef;
@@ -818,7 +876,7 @@ export async function runCreate(
       if (createdRef !== null) {
         const latest = await owners.allocation.read();
         if (latest.kind === 'creating' && latest.allocationId === allocationId) {
-          await owners.provider.stopRef(createdRef, allocationId);
+          if (!(await stopFailedLaunch(platform, db, owners, createdRef, allocationId))) return;
         }
       }
       willRetrySnapshotCreate = await dispatchCreateFailed(
@@ -977,6 +1035,27 @@ async function dispatchCreateFailed(
   return next.kind === 'creating' && next.allocationId === nextAllocationId;
 }
 
+async function stopFailedLaunch(
+  platform: Platform,
+  db: LaunchDatabase,
+  owners: LaunchOwners,
+  providerRef: string,
+  allocationId: string
+): Promise<boolean> {
+  const { confirmed } = await owners.provider.stopRef(providerRef, allocationId);
+  if (confirmed || readWorkspaceSpec(db)?.spec.factoryGrantId === undefined) return true;
+  await platform.enqueue(async () => {
+    const current = await owners.allocation.read();
+    if (current.kind !== 'creating' || current.allocationId !== allocationId) return;
+    await platform.dispatch({
+      type: 'provider-failed',
+      at: Date.now(),
+      reason: 'sandbox_create_failed',
+    });
+  });
+  return false;
+}
+
 async function dispatchResult(platform: Platform, event: AllocationEvent): Promise<void> {
   await platform.enqueue(() => platform.dispatch(event));
 }
@@ -1108,8 +1187,9 @@ export async function reconcileLaunch(
         );
       });
       if (cleanup) return;
-      await owners.provider.stopRef(state.providerRef, state.allocationId);
-      await dispatchCreateFailed(platform, db, owners, state.allocationId);
+      if (await stopFailedLaunch(platform, db, owners, state.providerRef, state.allocationId)) {
+        await dispatchCreateFailed(platform, db, owners, state.allocationId);
+      }
     }
   } finally {
     owners.launch.end();

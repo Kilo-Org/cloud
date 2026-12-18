@@ -243,7 +243,6 @@
     "resendCode": "Skicka koden igen",
     "termsPrefix": "Genom att fortsätta godkänner du våra ",
     "termsInSentence": "Användarvillkor",
-    "terms": "Villkor",
     "termsConnector": " och ",
     "termsSuffix": ".",
     "moreSignInOptions": "Fler inloggningsalternativ",
@@ -3337,11 +3336,9 @@
     "aiProvidersTitle": "Leverantörer av AI-modeller",
     "gatewayTitle": "Kilo Gateway (vår servertjänst)",
     "crashReportingTitle": "Kraschrapportering",
-    "crashReportingNote": "Kraschrapporter innehåller inga skärmbilder om du inte har aktiverat den valfria delningen (se nedan). Vi registrerar aldrig skärmens vyhierarki.",
+    "crashReportingNote": "Kraschrapporter innehåller aldrig skärmbilder eller skärmens vyhierarki.",
     "productAnalyticsTitle": "Produktanalys",
     "productAnalyticsNote": "Innehållet i dina prompter och konversationer skickas aldrig till produktanalysen.",
-    "errorScreenshotsTitle": "Skärmbilder vid fel och sessionsuppspelning",
-    "errorScreenshotsNote": "Text och bilder maskeras på din enhet innan något skickas.",
     "installAttributionTitle": "Installationskälla",
     "voiceTranscriptionTitle": "Taltranskribering",
     "retentionPrefix": "Fullständig information om lagringstider, dina rättigheter och kontaktuppgifter finns i",
@@ -3379,12 +3376,6 @@
     "productAnalyticsWhat": "Händelser i appen (när den öppnas, vilka skärmar som visas och vilka funktioner som används), enhetstyp och appversion.",
     "productAnalyticsWhy": "För att mäta appens prestanda och förstå hur funktionerna används.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Maskerade skärmbilder när ett fel inträffar och maskerade inspelningar av ett litet urval av sessioner.",
-    "errorScreenshotsWhy": "För att se vad appen visade när något gick fel.",
-    "performanceProfilingTitle": "Prestandaprofilering",
-    "performanceProfilingWhat": "CPU-profiler från ett litet urval sessioner, med funktionsnamn och anropsstackar.",
-    "performanceProfilingWhy": "Hitta och åtgärda koden som gör appen långsam.",
-    "performanceProfilingNote": "Profilerna fångar funktionsnamn och anropsstackar, aldrig dina prompter eller konversationernas innehåll.",
     "installAttributionWhat": "Installationskälla och kampanjidentifierare.",
     "installAttributionWhy": "För att förstå vilka kanaler som ger nya användare.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3888,8 @@
     "signInTimedOut": "Inloggningen tog för lång tid. Försök igen.",
     "tooManySignInAttempts": "För många inloggningsförsök. Vänta ett tag och försök igen.",
     "emailLinkSent": "Vi har skickat en inloggningslänk till din e-post. Öppna den för att logga in, eller använd ”$t(login.moreSignInOptions)”.",
-    "emailCodesStopped": "Inloggningskoder är tillfälligt otillgängliga för den här e-postadressen. Använd inloggningslänken i din inkorg eller ”$t(login.moreSignInOptions)”."
+    "emailCodesStopped": "Inloggningskoder är tillfälligt otillgängliga för den här e-postadressen. Använd inloggningslänken i din inkorg eller ”$t(login.moreSignInOptions)”.",
+    "grantLimit": "För många aktiva inloggningar. Logga ut från en enhet på app.kilo.ai/account/sessions och försök igen om ungefär 20 minuter."
   },
   "models": {
     "auto": {

@@ -3,7 +3,10 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { drainPendingReadProxyRevocations } from '@/lib/internal-read-proxy/revocation-outbox';
 import { GET } from './route';
 
-jest.mock('@kilocode/web-shared/lib/server-secret', () => ({ readServerSecret: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/server-secret'),
+  readServerSecret: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: jest.fn(() => jest.fn()),
 }));

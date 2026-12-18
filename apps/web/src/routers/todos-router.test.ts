@@ -1,4 +1,26 @@
-import { beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import type * as OrganizationUtils from '@kilocode/web-shared/routers/organizations/utils';
+import type { ensureOrganizationAccess as EnsureOrganizationAccessFn } from '@kilocode/web-shared/routers/organizations/utils';
+import type { todosRouter as TodosRouterValue } from './todos-router';
+
+let activeTransactionDepth = 0;
+let ensureCallsInsideTransaction = 0;
+
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual<typeof OrganizationUtils>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  return {
+    ...actual,
+    ensureOrganizationAccess: jest.fn(
+      (...args: Parameters<typeof actual.ensureOrganizationAccess>) => {
+        if (activeTransactionDepth > 0) ensureCallsInsideTransaction++;
+        return actual.ensureOrganizationAccess(...args);
+      }
+    ),
+  };
+});
+
+import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import {
   cli_sessions_v2,
   organization_memberships,
@@ -12,7 +34,9 @@ import {
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { todosRouter } from './todos-router';
+
+let todosRouter: typeof TodosRouterValue;
+let ensureOrganizationAccess: typeof EnsureOrganizationAccessFn;
 
 const USER_ID = 'oauth/github|todo-owner';
 const OTHER_USER_ID = 'oauth/github|other-todo-owner';
@@ -58,7 +82,121 @@ async function openTitles(listId: string) {
     .map(item => item.title);
 }
 
+type QueryCounts = {
+  execute: number;
+  select: number;
+  insert: number;
+  update: number;
+  delete: number;
+};
+const QUERY_METHODS = ['execute', 'select', 'insert', 'update', 'delete'] as const;
+
+async function observeTransaction(run: () => Promise<unknown>) {
+  const queries: QueryCounts = { execute: 0, select: 0, insert: 0, update: 0, delete: 0 };
+  let outerDbCallsInsideTransaction = 0;
+  let transactions = 0;
+  ensureCallsInsideTransaction = 0;
+  const ensureMock = jest.mocked(ensureOrganizationAccess);
+  ensureMock.mockClear();
+
+  const originalTransaction = db.transaction.bind(db);
+  const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation((callback, config) => {
+    transactions++;
+    return originalTransaction(async tx => {
+      activeTransactionDepth++;
+      try {
+        const wrapped = new Proxy(tx, {
+          get(target, property) {
+            const value: unknown = Reflect.get(target, property, target);
+            if (typeof value !== 'function') return value;
+            if (QUERY_METHODS.includes(property as (typeof QUERY_METHODS)[number])) {
+              return (...args: unknown[]) => {
+                queries[property as keyof QueryCounts]++;
+                return (value as (...a: unknown[]) => unknown).apply(target, args);
+              };
+            }
+            return value.bind(target);
+          },
+        });
+        return await callback(wrapped);
+      } finally {
+        activeTransactionDepth--;
+      }
+    }, config);
+  });
+
+  const dbMethods = db as unknown as Record<string, (...args: unknown[]) => unknown>;
+  const methodSpies = QUERY_METHODS.map(method => {
+    const original = dbMethods[method];
+    if (!original) throw new Error(`Missing db method ${method}`);
+    const bound = original.bind(db);
+    return jest.spyOn(dbMethods, method).mockImplementation((...args: unknown[]) => {
+      if (activeTransactionDepth > 0) outerDbCallsInsideTransaction++;
+      return bound(...args);
+    });
+  });
+
+  try {
+    await run();
+  } finally {
+    for (const spy of methodSpies) spy.mockRestore();
+    transactionSpy.mockRestore();
+  }
+
+  return {
+    transactions,
+    queries,
+    ensureCalls: ensureMock.mock.calls.length,
+    ensureCallsInsideTransaction,
+    outerDbCallsInsideTransaction,
+  };
+}
+
+async function captureSelectSql(run: () => Promise<unknown>): Promise<string[]> {
+  const sqls: string[] = [];
+  const dbMethods = db as unknown as Record<string, (...args: unknown[]) => unknown>;
+  const originalSelect = dbMethods.select;
+  if (!originalSelect) throw new Error('Missing db.select');
+  const boundSelect = originalSelect.bind(db);
+  const wrap = (builder: object): object =>
+    new Proxy(builder, {
+      get(target, property) {
+        const value: unknown = Reflect.get(target, property, target);
+        if (property === 'then') {
+          const sqlValue =
+            typeof (target as { toSQL?: () => { sql: string } }).toSQL === 'function'
+              ? (target as { toSQL: () => { sql: string } }).toSQL().sql
+              : null;
+          if (sqlValue !== null) sqls.push(sqlValue);
+          if (typeof value !== 'function') return value;
+          return (...args: unknown[]) =>
+            (value as (...a: unknown[]) => unknown).apply(target, args);
+        }
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) => {
+          const result: unknown = (value as (...a: unknown[]) => unknown).apply(target, args);
+          return result !== null && typeof result === 'object' ? wrap(result) : result;
+        };
+      },
+    });
+  const selectSpy = jest
+    .spyOn(dbMethods, 'select')
+    .mockImplementation((...args: unknown[]) =>
+      wrap(boundSelect(...(args as Parameters<typeof db.select>)) as object)
+    );
+  try {
+    await run();
+  } finally {
+    selectSpy.mockRestore();
+  }
+  return sqls;
+}
+
 beforeAll(async () => {
+  // Load these after the module mock is registered: this transform does not
+  // hoist `jest.mock` above static imports.
+  ({ todosRouter } = await import('./todos-router'));
+  ({ ensureOrganizationAccess } = await import('@kilocode/web-shared/routers/organizations/utils'));
   user = await insertTestUser({ id: USER_ID, is_admin: false });
   otherUser = await insertTestUser({ id: OTHER_USER_ID, is_admin: false });
   await db.insert(organizations).values([
@@ -491,5 +629,166 @@ describe('todos deletion', () => {
     expect((await caller.items.get({ id: item.id })).sessions).toEqual([]);
     // The link keeps its session identity without a foreign key, so the reader hides it by join.
     expect((await readLinks()).map(link => link.session_id)).toEqual([session.session_id]);
+  });
+});
+
+describe('todos move edge cases', () => {
+  it('rejects self and cross-scope neighbours and short-circuits no-op moves', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ organizationId: ORGANIZATION_ID, name: 'Org' });
+    const otherList = await caller.lists.create({ organizationId: ORGANIZATION_ID, name: 'Other' });
+    const personalList = await caller.lists.create({ name: 'Personal' });
+    const item = await caller.items.create({ listId: list.id, title: 'Item' });
+    const otherItem = await caller.items.create({ listId: otherList.id, title: 'Other item' });
+    const personalItem = await caller.items.create({
+      listId: personalList.id,
+      title: 'Personal item',
+    });
+
+    await expect(caller.lists.move({ id: list.id, beforeId: list.id })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    await expect(caller.items.move({ id: item.id, beforeId: item.id })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    await expect(caller.items.move({ id: item.id, beforeId: otherItem.id })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    await expect(
+      caller.items.move({ id: item.id, beforeId: personalItem.id })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    const itemNoop = await caller.items.move({ id: item.id, beforeId: null, afterId: null });
+    expect(itemNoop.position).toBe(item.position);
+    const listNoop = await caller.lists.move({ id: list.id, beforeId: null, afterId: null });
+    expect(listNoop.position).toBe(list.position);
+  });
+});
+
+describe('todos transaction structure', () => {
+  it('authorizes outside advisory-locked transactions and bounds transaction queries', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ organizationId: ORGANIZATION_ID, name: 'Org' });
+    const otherList = await caller.lists.create({
+      organizationId: ORGANIZATION_ID,
+      name: 'Other org',
+    });
+    const itemA = await caller.items.create({ listId: list.id, title: 'A' });
+    const itemB = await caller.items.create({ listId: list.id, title: 'B' });
+    const session = await insertSession({ organization_id: ORGANIZATION_ID });
+
+    const bounded = [
+      {
+        name: 'lists.move',
+        run: () => caller.lists.move({ id: otherList.id, beforeId: list.id, afterId: null }),
+        transactions: 1,
+        queries: { execute: 1, select: 2, insert: 0, update: 1, delete: 0 },
+      },
+      {
+        name: 'items.create',
+        run: () => caller.items.create({ listId: list.id, title: 'C' }),
+        transactions: 1,
+        queries: { execute: 1, select: 1, insert: 1, update: 0, delete: 0 },
+      },
+      {
+        name: 'items.move',
+        run: () => caller.items.move({ id: itemA.id, beforeId: itemB.id, afterId: null }),
+        transactions: 1,
+        queries: { execute: 1, select: 2, insert: 0, update: 1, delete: 0 },
+      },
+      {
+        name: 'items.linkSession',
+        run: () =>
+          caller.items.linkSession({
+            id: itemA.id,
+            sessionId: session.session_id,
+            origin: 'linked',
+          }),
+        transactions: 0,
+        queries: { execute: 0, select: 0, insert: 0, update: 0, delete: 0 },
+      },
+    ];
+
+    for (const testCase of bounded) {
+      const observed = await observeTransaction(testCase.run);
+      expect(observed.transactions).toBe(testCase.transactions);
+      expect(observed.queries).toEqual(testCase.queries);
+      expect(observed.ensureCalls).toBe(1);
+      expect(observed.ensureCallsInsideTransaction).toBe(0);
+      expect(observed.outerDbCallsInsideTransaction).toBe(0);
+    }
+
+    const listNoop = await observeTransaction(() =>
+      caller.lists.move({ id: list.id, beforeId: null, afterId: null })
+    );
+    expect(listNoop.transactions).toBe(0);
+    expect(listNoop.ensureCalls).toBe(1);
+
+    const itemNoop = await observeTransaction(() =>
+      caller.items.move({ id: itemA.id, beforeId: null, afterId: null })
+    );
+    expect(itemNoop.transactions).toBe(0);
+    expect(itemNoop.ensureCalls).toBe(1);
+  });
+
+  it('checks organization access at most once for the remaining org-scoped mutations', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ organizationId: ORGANIZATION_ID, name: 'Org' });
+    const item = await caller.items.create({ listId: list.id, title: 'Item' });
+    const session = await insertSession({ organization_id: ORGANIZATION_ID });
+
+    const operations = [
+      {
+        name: 'lists.update',
+        run: () => caller.lists.update({ id: list.id, name: 'Renamed' }),
+      },
+      {
+        name: 'items.update',
+        run: () => caller.items.update({ id: item.id, title: 'Renamed item' }),
+      },
+      {
+        name: 'items.linkSession',
+        run: () =>
+          caller.items.linkSession({
+            id: item.id,
+            sessionId: session.session_id,
+            origin: 'linked',
+          }),
+      },
+      {
+        name: 'items.unlinkSession',
+        run: () => caller.items.unlinkSession({ id: item.id, sessionId: session.session_id }),
+      },
+      {
+        name: 'items.delete',
+        run: () => caller.items.delete({ id: item.id }),
+      },
+    ];
+
+    for (const operation of operations) {
+      const observed = await observeTransaction(operation.run);
+      expect(observed.ensureCalls).toBe(1);
+      expect(observed.ensureCallsInsideTransaction).toBe(0);
+      expect(observed.outerDbCallsInsideTransaction).toBe(0);
+    }
+  });
+
+  it('loads linked sessions without joining item and list tables', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ organizationId: ORGANIZATION_ID, name: 'Org' });
+    const item = await caller.items.create({ listId: list.id, title: 'Item' });
+    const session = await insertSession({ organization_id: ORGANIZATION_ID });
+    await caller.items.linkSession({
+      id: item.id,
+      sessionId: session.session_id,
+      origin: 'linked',
+    });
+
+    const sqls = await captureSelectSql(() => caller.items.get({ id: item.id }));
+    const linkedSessionsSql = sqls.find(query => query.includes('todo_item_sessions'));
+    expect(linkedSessionsSql).toBeDefined();
+    expect(linkedSessionsSql).toContain('cli_sessions_v2');
+    expect(linkedSessionsSql).not.toMatch(/\btodo_items\b/);
+    expect(linkedSessionsSql).not.toMatch(/\btodo_lists\b/);
   });
 });

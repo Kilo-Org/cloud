@@ -205,13 +205,21 @@ describe('usage consumer', () => {
     let monotonic = 100;
     vi.spyOn(performance, 'now').mockImplementation(() => monotonic);
     const wall = vi.spyOn(Date, 'now').mockReturnValue(10_000);
-    const held = Promise.withResolvers<Response>();
-    fetch.mockReturnValueOnce(held.promise).mockImplementationOnce(async () => {
-      monotonic = 1400;
-      return new Response(null, { status: 429 });
-    });
+    const first = Promise.withResolvers<Response>();
+    const second = Promise.withResolvers<Response>();
+    fetch
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockImplementationOnce(async () => {
+        monotonic = 1400;
+        return new Response(null, { status: 429 });
+      });
     const later = { ...usage, core: { ...usage.core, id: '4f2504e0-4f89-11d3-9a0c-0305e82c3302' } };
-    const messages = [message(), { ...message(later), id: 'queue-2', attempts: 3 }];
+    const messages = [
+      message(),
+      { ...message(), id: 'queue-2' },
+      { ...message(later), id: 'queue-3', attempts: 3 },
+    ];
     messages.forEach(msg => {
       msg.timestamp = new Date(9_000);
     });
@@ -225,20 +233,22 @@ describe('usage consumer', () => {
         return error;
       }
     );
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     expect(finished).toBe(false);
     monotonic = 1350;
     wall.mockReturnValue(10_200);
-    held.resolve(acknowledgement());
+    first.resolve(acknowledgement());
+    second.resolve(acknowledgement());
     expect(await work).toMatchObject({ message: 'Usage writer overloaded (HTTP 429/503)' });
     expect(messages[0].ack).toHaveBeenCalledOnce();
-    expect(messages[1].retry).toHaveBeenCalledOnce();
+    expect(messages[1].ack).toHaveBeenCalledOnce();
+    expect(messages[2].retry).toHaveBeenCalledOnce();
     expect(
       processingLogs().find(
         log => log.event === 'usage_ingest_processing' && log.usage_id === later.core.id
       )
     ).toMatchObject({
-      queue_message_id: 'queue-2',
+      queue_message_id: 'queue-3',
       delivery_attempts: 3,
       handler_entry_queue_age_ms: 1000,
       slot_wait_ms: 1250,
@@ -266,20 +276,25 @@ describe('usage consumer', () => {
     let monotonic = 100;
     vi.spyOn(performance, 'now').mockImplementation(() => monotonic);
     const wall = vi.spyOn(Date, 'now').mockReturnValue(10_000);
-    const held = Promise.withResolvers<Response>();
-    fetch.mockReturnValueOnce(held.promise).mockResolvedValueOnce(acknowledgement());
-    const messages = [message(), message()];
+    const first = Promise.withResolvers<Response>();
+    const second = Promise.withResolvers<Response>();
+    fetch
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockResolvedValueOnce(acknowledgement());
+    const messages = [message(), message(), message()];
     messages.forEach(msg => {
       msg.timestamp = new Date(9_400);
     });
     const work = worker.queue(batch(messages), env);
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     monotonic = 600;
     wall.mockReturnValue(10_600);
-    held.resolve(acknowledgement());
+    first.resolve(acknowledgement());
+    second.resolve(acknowledgement());
     await work;
     expect(
-      processingLogs().filter(log => log.event === 'usage_ingest_processing')[1]
+      processingLogs().filter(log => log.event === 'usage_ingest_processing')[2]
     ).toMatchObject({
       handler_entry_queue_age_ms: 600,
       slot_wait_ms: 500,
@@ -288,7 +303,7 @@ describe('usage consumer', () => {
     });
   });
 
-  it('waits for each validated acknowledgement before ACK and the next write', async () => {
+  it('waits for each validated acknowledgement before ACK', async () => {
     const { fetch, logs, processingLogs } = setup();
     const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
     const timestamp = Date.parse(usage.core.created_at);
@@ -306,20 +321,19 @@ describe('usage consumer', () => {
       msg.timestamp = new Date(timestamp + 1500);
     });
     const work = worker.queue(batch(messages), env);
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     expect(messages[0].ack).not.toHaveBeenCalled();
     expect(messages[1].ack).not.toHaveBeenCalled();
     expect(processingLogs().filter(log => log.event === 'usage_ingest_processing')).toEqual([]);
     expect(JSON.parse(fetch.mock.calls[0][1]?.body as string)).toEqual(wireUsage);
-    clock.mockReturnValue(375);
-    vi.spyOn(Date, 'now').mockReturnValue(timestamp + 2275);
-    first.resolve(acknowledgement());
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-    expect(messages[0].ack).toHaveBeenCalledExactlyOnceWith();
-    expect(messages[1].ack).not.toHaveBeenCalled();
     expect(JSON.parse(fetch.mock.calls[1][1]?.body as string)).toEqual(
       toUsageRecordWireBody(secondEvent)
     );
+    clock.mockReturnValue(375);
+    vi.spyOn(Date, 'now').mockReturnValue(timestamp + 2275);
+    first.resolve(acknowledgement());
+    await vi.waitFor(() => expect(messages[0].ack).toHaveBeenCalledExactlyOnceWith());
+    expect(messages[1].ack).not.toHaveBeenCalled();
     clock.mockReturnValue(500);
     vi.spyOn(Date, 'now').mockReturnValue(timestamp + 2400);
     second.resolve(acknowledgement('duplicate', secondEvent.core.id));
@@ -355,9 +369,9 @@ describe('usage consumer', () => {
         usage_id: secondEvent.core.id,
         queue_message_id: messages[1].id,
         delivery_attempts: 1,
-        queue_wait_ms: 775,
+        queue_wait_ms: 500,
         event_age_ms: 2400,
-        writer_duration_ms: 125,
+        writer_duration_ms: 400,
       },
     ]);
     expect(logs[0]).not.toHaveBeenCalled();
@@ -588,19 +602,14 @@ describe('usage consumer', () => {
     );
   });
 
-  it.each(['1', '2'])('keeps ACKs on logging failure with parallelism %s', async parallelism => {
+  it('keeps ACKs on logging failure', async () => {
     const { fetch, logs } = setup();
     fetch.mockImplementation(async () => acknowledgement());
     logs[1].mockImplementation(value => {
       if (String(value).startsWith('{')) throw new Error('synthetic logging failure');
     });
     const messages = [message(), message()];
-    await expect(
-      worker.queue(batch(messages), {
-        ...env,
-        USAGE_INGEST_PARALLELISM: parallelism,
-      })
-    ).resolves.toBeUndefined();
+    await expect(worker.queue(batch(messages), env)).resolves.toBeUndefined();
     expect(fetch).toHaveBeenCalledTimes(2);
     for (const msg of messages) {
       expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
@@ -616,28 +625,6 @@ describe('bounded parallel usage processing', () => {
       core: { ...usage.core, id: `4f2504e0-4f89-41d3-9a0c-0305e82c330${index}` },
     }));
   }
-  const parallelEnv = { ...env, USAGE_INGEST_PARALLELISM: '2' };
-
-  it.each([undefined, '1', '', '0', '-1', '3', '200', '2.0', 'unexpected'])(
-    'defaults parallelism %s to one outstanding write',
-    async parallelism => {
-      const { fetch } = setup();
-      const first = Promise.withResolvers<Response>();
-      fetch.mockReturnValueOnce(first.promise).mockResolvedValue(acknowledgement());
-      const messages = [message(), message()];
-      const work = worker.queue(batch(messages), { ...env, USAGE_INGEST_PARALLELISM: parallelism });
-      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-      expect(messages[0].ack).not.toHaveBeenCalled();
-      first.resolve(acknowledgement());
-      await work;
-      expect(fetch).toHaveBeenCalledTimes(2);
-      for (const msg of messages) {
-        expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
-        expect(msg.retry).not.toHaveBeenCalled();
-      }
-    }
-  );
-
   it('caps outstanding writes at two with out-of-order completion', async () => {
     const { fetch, processingLogs } = setup();
     const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
@@ -653,7 +640,7 @@ describe('bounded parallel usage processing', () => {
     const messages = inputEvents.map(event => message(event));
     const input = batch(messages);
     let finished = false;
-    const work = Promise.resolve(worker.queue(input, parallelEnv)).then(() => {
+    const work = Promise.resolve(worker.queue(input, env)).then(() => {
       finished = true;
     });
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
@@ -714,7 +701,7 @@ describe('bounded parallel usage processing', () => {
       const messages = inputEvents.map((event, index) => message(index === 3 ? null : event));
       const input = batch(messages);
       let finished = false;
-      const work = Promise.resolve(worker.queue(input, parallelEnv)).then(
+      const work = Promise.resolve(worker.queue(input, env)).then(
         () => {
           finished = true;
           return undefined;
@@ -766,7 +753,7 @@ describe('bounded parallel usage processing', () => {
       },
     });
     let finished = false;
-    const work = Promise.resolve(worker.queue(batch(messages), parallelEnv)).catch(error => {
+    const work = Promise.resolve(worker.queue(batch(messages), env)).catch(error => {
       finished = true;
       return error;
     });
@@ -791,7 +778,7 @@ describe('bounded parallel usage processing', () => {
     messages[0].ack.mockImplementation(() => {
       throw new Error('ack failed');
     });
-    await expect(worker.queue(batch(messages), parallelEnv)).rejects.toThrow('ack failed');
+    await expect(worker.queue(batch(messages), env)).rejects.toThrow('ack failed');
     for (const msg of messages) {
       expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
       expect(msg.retry).not.toHaveBeenCalled();
@@ -801,7 +788,7 @@ describe('bounded parallel usage processing', () => {
 
   it('completes an empty batch without writer calls', async () => {
     const { fetch } = setup();
-    await worker.queue(batch([]), parallelEnv);
+    await worker.queue(batch([]), env);
     expect(fetch).not.toHaveBeenCalled();
   });
 });
@@ -846,12 +833,7 @@ describe('overload with simultaneous unexpected processing or disposition failur
         });
       const input = batch(messages);
       let finished = false;
-      const work = Promise.resolve(
-        worker.queue(input, {
-          ...env,
-          USAGE_INGEST_PARALLELISM: '2',
-        })
-      ).then(
+      const work = Promise.resolve(worker.queue(input, env)).then(
         () => {
           finished = true;
           return undefined;
@@ -899,12 +881,7 @@ describe('overload with simultaneous unexpected processing or disposition failur
       },
     });
     const input = batch(messages);
-    const failure = await Promise.resolve(
-      worker.queue(input, {
-        ...env,
-        USAGE_INGEST_PARALLELISM: '2',
-      })
-    ).catch(error => error);
+    const failure = await Promise.resolve(worker.queue(input, env)).catch(error => error);
     expect(failure).toBe(unexpected);
     expect(messages[1].retry).toHaveBeenCalledExactlyOnceWith();
     expect(messages[1].ack).not.toHaveBeenCalled();
@@ -963,9 +940,7 @@ describe('native retry classification and launch budget', () => {
         attempts: index + 1,
       }));
       let finished = false;
-      const work = Promise.resolve(
-        worker.queue(batch(messages), { ...env, USAGE_INGEST_PARALLELISM: '2' })
-      ).catch(error => {
+      const work = Promise.resolve(worker.queue(batch(messages), env)).catch(error => {
         finished = true;
         return error;
       });
@@ -1034,7 +1009,7 @@ describe('native retry classification and launch budget', () => {
     }
   );
 
-  it('stops launching a growing batch in parallelism1 fallback without shortening any HTTP timeout', async () => {
+  it('stops launching after the invocation budget without shortening any HTTP timeout', async () => {
     const { fetch } = setup();
     let now = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => now);
@@ -1062,7 +1037,7 @@ describe('native retry classification and launch budget', () => {
     const pending = Array.from({ length: 6 }, () => Promise.withResolvers<Response>());
     pending.forEach(item => fetch.mockReturnValueOnce(item.promise));
     const messages = Array.from({ length: 6 }, () => message());
-    const work = worker.queue(batch(messages), { ...env, USAGE_INGEST_PARALLELISM: '2' });
+    const work = worker.queue(batch(messages), env);
     for (let wave = 0; wave < 3; wave++) {
       await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes((wave + 1) * 2));
       now = (wave + 1) * 160_000;

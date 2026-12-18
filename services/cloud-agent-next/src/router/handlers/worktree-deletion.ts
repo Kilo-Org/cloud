@@ -26,6 +26,7 @@ import { getSandboxSessionStub } from '../../sandbox-session/session-stub';
 import { getSandboxControlStub } from '../../sandbox-control/stub';
 import { isControlSession } from '../../session-identity';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub';
+import { invalidateWorkspaceAuthorityStatus } from '../../session/workspace-authority-renewal';
 import { workspaceSessionIdForScope } from '../../cloud-agent-authority';
 import {
   worktreeDeleteResultSchema,
@@ -279,6 +280,7 @@ async function deleteWorktreeResourcesForOwner(
     if (workspaceSessionId !== undefined) {
       setStage('end_workspace_authority');
       await getWorkspaceStub(env, params.kiloUserId, workspaceSessionId).markDeleted();
+      invalidateWorkspaceAuthorityStatus(params.kiloUserId, workspaceSessionId);
     }
     if (state.completed) {
       outcome = 'replayed';

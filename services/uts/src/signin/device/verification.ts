@@ -24,6 +24,7 @@ import {
   deviceMessagePage,
   deviceNoPasskeyBlocked,
   escapeHtml,
+  grantLimitManageHref,
   signInPage,
   unavailablePage,
   page,
@@ -656,7 +657,8 @@ async function renderDeviceLookup(
             source: effectiveSource,
             deviceCodeId: read.deviceCodeId,
           }),
-          organization
+          organization,
+          requestNetwork(request).country
         );
       }
       case 'pending_third_party': {
@@ -738,7 +740,10 @@ async function renderDeviceLookup(
             organizations: new Map(organizations),
             lines,
             picker,
-          }
+          },
+          undefined,
+          undefined,
+          requestNetwork(request).country
         );
       }
       case 'no_session':
@@ -894,8 +899,18 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
       })
     );
     const status = DECISION_STATUS[outcome];
+    // The grant cap names the page where the user removes a device, or an app, to free a slot.
+    const manageUrl =
+      outcome === 'grant_limit'
+        ? grantLimitManageHref(
+            deps.config.environment,
+            thirdParty === undefined ? 'first_party' : 'third_party'
+          )
+        : null;
     return jsonResponse(
-      status === 200 ? { outcome } : { error: outcome },
+      status === 200
+        ? { outcome }
+        : { error: outcome, ...(manageUrl === null ? {} : { manage_url: manageUrl }) },
       status,
       outcome === 'rate_limited' ? { 'Retry-After': '60' } : {}
     );

@@ -255,18 +255,37 @@ describe('repository environment service', () => {
 
       await createHoldsLock;
 
+      // A second environment write takes the same shared organization lock and
+      // must not block behind the first create.
+      const secondCreate = db.transaction(async tx => {
+        await lockActiveOrganization(tx, organization.id);
+        await tx.insert(cloud_agent_environments).values({
+          owned_by_organization_id: organization.id,
+          name: 'concurrent',
+          platform: 'github',
+          repo_full_name: 'acme/concurrent',
+        });
+      });
+      const sharedOutcome = await Promise.race([
+        secondCreate.then(() => 'done' as const),
+        new Promise<'blocked'>(resolve => setTimeout(() => resolve('blocked'), 500)),
+      ]);
+
       const softDelete = markOrganizationAsDeleted(organization.id);
-      const outcome = await Promise.race([
+      const deleteOutcome = await Promise.race([
         softDelete.then(() => 'done' as const),
         new Promise<'blocked'>(resolve => setTimeout(() => resolve('blocked'), 500)),
       ]);
-      // Without the `for update`, the soft delete would take the row and finish
-      // while the create transaction still holds it.
-      expect(outcome).toBe('blocked');
 
       releaseCreate();
       await createTransaction;
+      await secondCreate;
       await softDelete;
+
+      // `FOR SHARE` still serialises against the exclusive `FOR UPDATE` of a
+      // soft delete, while concurrent shared locks no longer queue behind it.
+      expect(sharedOutcome).toBe('done');
+      expect(deleteOutcome).toBe('blocked');
 
       const [organizationRow] = await db
         .select({ deletedAt: organizations.deleted_at })

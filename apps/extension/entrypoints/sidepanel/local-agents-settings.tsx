@@ -4,9 +4,9 @@ import type { JSX } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   LOCAL_AGENT_CONTROLLERS_STORAGE_KEY,
-  loadLocalAgentConnectedAgents,
+  loadLocalAgentControllers,
 } from '@/src/shared/local-agents/registry';
-import type { LocalAgentConnectedAgent } from '@/src/shared/local-agents/registry';
+import type { LocalAgentController } from '@/src/shared/local-agents/registry';
 import {
   LOCAL_AGENT_PAIRING_NOTICE_STORAGE_KEY,
   loadPairingNotice,
@@ -61,9 +61,12 @@ const PERMISSION_WAIT_MS = 2000;
  * cannot grant at install time without disabling the extension for every
  * existing user. A refusal or a prompt nobody answers is not an error: the
  * native endpoint reports `host_missing`, the loopback endpoint still works, and
- * every step still runs — but without `downloads` no download can be held or
- * cancelled, so a file a step does start is reported as possibly saved instead
- * of being guarded.
+ * every step still runs. Without `downloads` no download can be held or
+ * cancelled, though Chrome still guards HTTP(S) document download responses via
+ * the `chrome.debugger` response interceptor (`intercept` tier); only
+ * non-interceptable downloads (`blob:`, `data:`, `<a download>`) on Chrome, or
+ * browsers without debugger interception such as Firefox, fall through to being
+ * reported as possibly saved.
  */
 const requestLocalAgentPermissions = async (): Promise<void> => {
   const settled = Promise.withResolvers<void>();
@@ -83,7 +86,7 @@ const requestLocalAgentPermissions = async (): Promise<void> => {
 
 export const LocalAgentsSettings = (): JSX.Element => {
   const [enabled, setEnabled] = useState<boolean | undefined>();
-  const [agents, setAgents] = useState<LocalAgentConnectedAgent[]>([]);
+  const [controllers, setControllers] = useState<LocalAgentController[]>([]);
   const [status, setStatus] = useState<LocalAgentEndpointStatus[]>([]);
   /* When the status was read: a paired CLI's reachability is judged against it, not against render time. */
   const [statusReadAt, setStatusReadAt] = useState(0);
@@ -96,15 +99,15 @@ export const LocalAgentsSettings = (): JSX.Element => {
 
   const refresh = useCallback(async () => {
     try {
-      const [settings, nextAgents, nextStatus, nextNotice] = await Promise.all([
+      const [settings, nextControllers, nextStatus, nextNotice] = await Promise.all([
         loadLocalAgentSettings(storage),
-        loadLocalAgentConnectedAgents(storage),
+        loadLocalAgentControllers(storage),
         loadLocalAgentStatus(storage),
         loadPairingNotice(storage),
       ]);
 
       setEnabled(settings.enabled);
-      setAgents(nextAgents);
+      setControllers(nextControllers);
       setStatus(nextStatus);
       setStatusReadAt(Date.now());
       setPairingNotice(nextNotice);
@@ -172,7 +175,7 @@ export const LocalAgentsSettings = (): JSX.Element => {
     })();
   }, []);
 
-  const view = deriveLocalAgentsSettingsView({ agents, enabled, now: statusReadAt, status });
+  const view = deriveLocalAgentsSettingsView({ controllers, enabled, now: statusReadAt, status });
 
   return (
     <section
@@ -220,7 +223,7 @@ export const LocalAgentsSettings = (): JSX.Element => {
         <p className="type-body mt-2 text-foreground-muted">{IDLE_HINT}</p>
       ) : null}
 
-      {view.controllerGroups.length > 0 ? (
+      {view.controllers.length > 0 ? (
         <>
           <div className="mt-3 flex items-center justify-between gap-2">
             <p className="type-label text-foreground-muted">Connected agents</p>
@@ -235,23 +238,26 @@ export const LocalAgentsSettings = (): JSX.Element => {
             </button>
           </div>
           <ul className="mt-2 flex flex-col gap-2">
-            {view.controllerGroups.map(group => (
+            {view.controllers.map(controller => (
               <li
                 className="min-w-0 rounded-md border border-border bg-surface-background p-2"
-                key={group.controllerId}
+                key={controller.controllerId}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="type-label truncate text-foreground" title={group.controllerId}>
-                      {group.controllerId.slice(0, 8)}
+                    <p
+                      className="type-label truncate text-foreground"
+                      title={controller.controllerId}
+                    >
+                      {controller.controllerId.slice(0, 8)}
                     </p>
-                    <p className="type-body text-foreground-muted">{group.transport}</p>
+                    <p className="type-body text-foreground-muted">{controller.transport}</p>
                   </div>
                   <button
-                    aria-label={`${DISCONNECT_LABEL} ${group.controllerId.slice(0, 8)}`}
+                    aria-label={`${DISCONNECT_LABEL} ${controller.controllerId.slice(0, 8)}`}
                     className={secondaryButtonClass}
                     onClick={() => {
-                      onCommand({ controllerId: group.controllerId, kind: 'disconnect' });
+                      onCommand({ controllerId: controller.controllerId, kind: 'disconnect' });
                     }}
                     type="button"
                   >
@@ -259,15 +265,15 @@ export const LocalAgentsSettings = (): JSX.Element => {
                   </button>
                 </div>
                 <ul className="mt-2 flex flex-col gap-1">
-                  {group.agents.map(agent => (
-                    <li className="min-w-0" key={agent.sessionHandle}>
+                  {controller.sessions.map(session => (
+                    <li className="min-w-0" key={session.sessionHandle}>
                       <p className="type-body truncate text-foreground">
-                        {agent.title === '' ? agent.sessionId : agent.title}
+                        {session.title === '' ? session.sessionId : session.title}
                       </p>
-                      <p className="type-label truncate text-foreground-muted" title={agent.cwd}>
-                        {agent.cwd}
+                      <p className="type-label truncate text-foreground-muted" title={session.cwd}>
+                        {session.cwd}
                       </p>
-                      <p className="type-label text-foreground-muted">CLI {agent.cliVersion}</p>
+                      <p className="type-label text-foreground-muted">CLI {session.cliVersion}</p>
                     </li>
                   ))}
                 </ul>

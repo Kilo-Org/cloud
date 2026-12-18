@@ -177,11 +177,17 @@ async function attestFreshAppleKey(challenge: string): Promise<AdmissionPayload>
     AppIntegrity.attestKeyAsync(keyId, challenge)
   );
 
-  // Store only after a successful attestation. A stored id whose attestation
-  // never reached the server would assert against a key the server does not know.
-  await SecureStore.setItemAsync(ATTEST_KEY_ID_KEY, keyId);
-
+  // The key id is persisted only once an endpoint has stored the key
+  // server-side. Storing it here would make the next request assert against a
+  // key the server has never seen and be refused with ADMISSION_REQUIRED.
   return { platform: 'ios', kind: 'attestation', challenge, payload, keyId };
+}
+
+/** Persist a fresh iOS App Attest key id once a server endpoint has stored it. */
+export async function persistAttestKey(keyId: string): Promise<void> {
+  if (Platform.OS === 'ios') {
+    await SecureStore.setItemAsync(ATTEST_KEY_ID_KEY, keyId);
+  }
 }
 
 // The Play Integrity token provider is prepared once per app launch. Hold the
@@ -282,11 +288,11 @@ async function getAndroidAdmission(challenge: string): Promise<AdmissionPayload>
 /**
  * Drop the stored key id when the server refuses admission.
  *
- * The client stores the key id as soon as `attestKeyAsync` resolves, which says
- * nothing about whether the server accepted and persisted the key. When it did
- * not, every later sign-in asserts against a key the server has never seen and
- * is refused forever. Clearing the id makes the next attempt re-attest, which
- * Apple still has to sign, so this weakens nothing.
+ * The client stores the key id after a token request the server accepted. When
+ * the server still refuses an assertion, every later sign-in would otherwise
+ * assert against the refused key and be refused forever. Clearing the id makes
+ * the next attempt re-attest, which Apple still has to sign, so this weakens
+ * nothing.
  */
 export async function clearAttestKeyOnRefusal(errorCode: string | undefined): Promise<void> {
   if (errorCode === 'ADMISSION_REQUIRED' && Platform.OS === 'ios') {

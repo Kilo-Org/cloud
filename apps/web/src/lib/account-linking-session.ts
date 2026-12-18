@@ -1,9 +1,8 @@
 import 'server-only';
 import { cookies, headers } from 'next/headers';
 import { createHash, randomUUID } from 'node:crypto';
-import jwt from 'jsonwebtoken';
 import { z } from 'zod';
-import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { signPurposeJwt, verifyPurposeJwt } from '@/lib/auth/purpose-jwt-secret';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
@@ -13,14 +12,14 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 
-const LINKING_COOKIE_NAME = 'account-linking-session';
+export const LINKING_COOKIE_NAME = 'account-linking-session';
 const LINKING_COOKIE_MAX_AGE = 60 * 15; // 15 minutes
 const LINKING_TOKEN_PURPOSE = 'account-linking';
-const jwtSigningAlgorithm = 'HS256';
 
-// The linking cookie is signed with the shared NextAuth secret, so the claims
-// must carry their own purpose and pass a strict shape check before a callback
-// may act on them.
+// The linking cookie is signed with its own key derived from the NextAuth secret
+// (`purpose-jwt-secret.ts`); a cookie minted before that key separation is
+// signed with the shared secret itself, so the claims still carry their own
+// purpose and pass a strict shape check before a callback may act on them.
 //
 // The link belongs to the browser session that started it: the cookie carries
 // a hash of that session's id (the id itself never reaches the browser), and
@@ -77,13 +76,10 @@ export async function createAccountLinkingSession(params: {
     createdAt: Date.now(),
   };
 
-  const signedToken = jwt.sign(
+  const signedToken = await signPurposeJwt(
+    'account-linking-session',
     { ...session, tokenPurpose: LINKING_TOKEN_PURPOSE },
-    await readNextAuthSecret(),
-    {
-      algorithm: jwtSigningAlgorithm,
-      expiresIn: LINKING_COOKIE_MAX_AGE,
-    }
+    LINKING_COOKIE_MAX_AGE
   );
 
   const cookieStore = await cookies();
@@ -160,11 +156,9 @@ async function readAccountLinkingSession(peek: boolean, expectedFingerprint?: st
   if (expectedFingerprint !== undefined && fingerprint !== expectedFingerprint) return null;
   if (!peek) await clearAccountLinkingSession();
 
-  let payload: string | jwt.JwtPayload;
+  let payload: unknown;
   try {
-    payload = jwt.verify(sessionCookie.value, await readNextAuthSecret(), {
-      algorithms: [jwtSigningAlgorithm],
-    });
+    payload = await verifyPurposeJwt('account-linking-session', sessionCookie.value);
   } catch (error) {
     console.error('[ACCOUNT-LINKING] Error verifying account linking session JWT:', error);
     return null;

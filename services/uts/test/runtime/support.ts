@@ -73,6 +73,13 @@ export async function utsFeed() {
         if (bytes === undefined) throw new Error('unknown list hash');
         return bytes;
       },
+      async lists(hashes) {
+        return hashes.map(hash => {
+          const bytes = lists.get(hash);
+          if (bytes === undefined) throw new Error('unknown list hash');
+          return bytes;
+        });
+      },
     } satisfies RevocationFeedSource,
   };
   return feed;

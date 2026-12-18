@@ -1,7 +1,15 @@
 import { NextResponse } from 'next/server';
+import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import {
+  assertOrganizationSso,
+  type InteractiveOrganizationSsoContext,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   checkFirewallRateLimit,
   firewallRateLimitHeaders,
@@ -9,11 +17,13 @@ import {
 } from '@/lib/auth/firewall-rate-limit';
 import {
   findOrganizationMembers,
+  isDirectOrganizationMember,
+  OrganizationMemberSearchEmailSchema,
   OrganizationMemberSearchQuerySchema,
 } from '@/lib/organizations/organization-member-search';
 import { PAGES_AUTH_MEMBERS_GRANT, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
 import { isPagesMemberSearchEnabled } from '@/lib/pages-auth/pages-directory';
-import { isPagesMemberSearchProofFor } from '@/lib/pages-auth/pages-member-search-proof';
+import { verifyPagesMemberSearchProof } from '@/lib/pages-auth/pages-member-search-proof';
 
 /**
  * Vercel Firewall rules this route counts against. Both must exist in the
@@ -46,6 +56,7 @@ const common = {
 
 const RequestSchema = z.union([
   z.object({ ...common, query: OrganizationMemberSearchQuerySchema }).strict(),
+  z.object({ ...common, email: OrganizationMemberSearchEmailSchema }).strict(),
   z.object({ ...common, member_id: UserIdSchema }).strict(),
 ]);
 
@@ -60,13 +71,18 @@ function refuse(status: number, error: string) {
  * A Pages deployment calls this from its server with a scoped STS token for the `pages-dev`
  * workload as a bearer credential, and one of:
  *
+ *     POST /api/pages-auth/organization-members
  *     { audience, searcher_id, organization_id, proof, query }
+ *     { audience, searcher_id, organization_id, proof, email }
  *     { audience, searcher_id, organization_id, proof, member_id }
  *
  * `proof` is the `member_search_proof` from the searcher's exchange. `query`
  * is 2 to 100 characters after trimming and matches the start of any word of
- * a name. `member_id` resolves one pick at grant time, so Pages never grants an
- * id or name its browser sent.
+ * a name. `email` is a complete email address matched case-insensitively
+ * against direct members of `organization_id` (returning only `{ id, name,
+ * image_url }`, never echoing addresses or confirming non-members). `member_id`
+ * resolves one pick at grant time, so Pages never grants an id or name its
+ * browser sent.
  *
  * The answer is `{ "members": [{ "id", "name", "image_url" }] }`, at most 10,
  * and empty when nobody matches. `image_url` is null when the account has
@@ -80,8 +96,12 @@ function refuse(status: number, error: string) {
  * a caller that is not a configured deployment; 401 `invalid_proof` for a proof
  * that is forged, expired, or minted for another person or deployment; 429,
  * with `Retry-After`, and 503 from the rate limits, per searcher first, then
- * per deployment; 403 `not_a_member` when the searcher's account is missing or
- * blocked, or holds no membership of its own in a live organization.
+ * per deployment; 403 `account_unavailable` when the searcher's account is
+ * missing or blocked, or its email domain is blacklisted; 403 `not_a_member`
+ * when the searcher holds no membership of its own in a live organization;
+ * 403 `sso_required` when the organization's live SSO policy refuses the
+ * searcher's sign-in; 503 `temporarily_unavailable` when that policy cannot be
+ * read.
  */
 export const POST = withRestTiming(
   '/api/pages-auth/organization-members',
@@ -97,9 +117,11 @@ export const POST = withRestTiming(
     const caller = await pagesAuthCaller(request, audience, PAGES_AUTH_MEMBERS_GRANT);
     if ('refusal' in caller) return caller.refusal;
 
-    if (!(await isPagesMemberSearchProofFor(input.proof, { userId: searcherId, audience }))) {
-      return refuse(401, 'invalid_proof');
-    }
+    const verifiedProof = await verifyPagesMemberSearchProof(input.proof, {
+      userId: searcherId,
+      audience,
+    });
+    if (!verifiedProof) return refuse(401, 'invalid_proof');
 
     // The credential and the proof both validated: this is an accepted caller.
     observeInternalAuth('web', 'pages_auth_organization_members', caller.auth, caller.caller);
@@ -130,10 +152,48 @@ export const POST = withRestTiming(
     );
     if (deploymentRefusal) return deploymentRefusal;
 
+    const searcher = await findUserById(searcherId);
+    if (!searcher || isBlockedAccount(searcher) || (await isUserBlacklistedByDomain(searcher))) {
+      return refuse(403, 'account_unavailable');
+    }
+
+    const organizationId = input.organization_id.toLowerCase();
+    if (!(await isDirectOrganizationMember(searcherId, organizationId))) {
+      return refuse(403, 'not_a_member');
+    }
+
+    const browserSso = verifiedProof.browserSso;
+    const ssoContext: InteractiveOrganizationSsoContext =
+      browserSso.amr === undefined
+        ? { browserSso }
+        : {
+            userBearerFamily: 'uts',
+            utsInteractiveSso: {
+              amr: browserSso.amr,
+              ...(browserSso.workosOrganizationId === undefined
+                ? {}
+                : { ssoOrganizationId: browserSso.workosOrganizationId }),
+            },
+          };
+    try {
+      await assertOrganizationSso(ssoContext, organizationId);
+    } catch (error) {
+      if (!(error instanceof TRPCError)) throw error;
+      if (error.code === 'FORBIDDEN') return refuse(403, 'sso_required');
+      if (error.code === 'SERVICE_UNAVAILABLE') {
+        return refuse(503, 'temporarily_unavailable');
+      }
+      throw error;
+    }
+
     const members = await findOrganizationMembers(
       searcherId,
-      input.organization_id,
-      'query' in input ? { query: input.query } : { memberId: input.member_id }
+      organizationId,
+      'query' in input
+        ? { query: input.query }
+        : 'email' in input
+          ? { email: input.email }
+          : { memberId: input.member_id }
     );
     if (!members) return refuse(403, 'not_a_member');
 

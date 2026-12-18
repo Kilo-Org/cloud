@@ -82,6 +82,9 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   // app-internal hand-off, not an API for agents.
   // Native reconnect reconciles this installation's push and live activity registrations.
   'user.lookupDeliveryRegistrations': true,
+  // Self-serve avatar upload/removal accepts binary image payloads and is an interactive profile UI action.
+  'user.uploadAvatar': true,
+  'user.removeAvatar': true,
 };
 
 /**

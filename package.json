@@ -20,7 +20,7 @@
     "env:check": "tsx packages/env-config/src/cli.ts check-files --visibility public --docs ENVIRONMENT.md",
     "env:plan": "tsx packages/env-config/src/cli.ts plan --visibility public",
     "test:web-rewrites": "node --test apps/web/ai-gateway-rewrites.test.mjs",
-    "test:oxlint-plugins": "tsx --test tools/oxlint/anti-slop/test/*.test.ts",
+    "test:oxlint-plugins": "tsx --test tools/oxlint/*/test/*.test.ts",
     "test:setup-smoke": "pnpm --filter web run test:setup-smoke",
     "test:mobile-artifacts": "node --test scripts/inspect-mobile-artifacts.test.mjs",
     "test:mobile-sbom": "node --test scripts/mobile-sbom.test.mjs scripts/mobile-sbom-cyclonedx.test.mjs scripts/mobile-sbom-pnpm.test.mjs scripts/mobile-sbom-ipa.test.mjs scripts/mobile-sbom-aab.test.mjs",

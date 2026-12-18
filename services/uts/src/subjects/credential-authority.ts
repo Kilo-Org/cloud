@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { and, eq, exists, isNotNull, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { IdentityStoreError, type UtsDb } from '../db/client';
-import { accounts, passkeyCredentials, signInMethods } from '../db/schema';
+import { accounts, passkeyCredentials, pendingMailboxMoves, signInMethods } from '../db/schema';
 import type { FeedMode } from '../grants/end';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { ssoAuthorityForConnection, ssoAuthorityForDomain } from '../sso-authority/ports';
@@ -114,6 +115,45 @@ export async function lockCredentialMailbox(tx: UtsDb, email: string) {
   await lockMailboxes(tx, email);
 }
 
+const MailboxConflictsRow = z.object({
+  otherPending: z.boolean(),
+  anyPending: z.boolean(),
+  holder: z.boolean(),
+  otherMethod: z.boolean(),
+});
+
+/**
+ * Who else claims `email`, read in one statement once its mailbox lock is held: a pending move of
+ * this subject or of the address (`otherPending` when another subject's), another account's
+ * primary address, and another account's `email` sign-in method for it.
+ */
+export async function mailboxConflicts(tx: UtsDb, subject: string, email: string) {
+  const p = pendingMailboxMoves;
+  const m = signInMethods;
+  const {
+    rows: [row],
+  } = await tx.execute(sql`
+    SELECT
+      EXISTS (
+        SELECT 1 FROM ${p}
+        WHERE (subject = ${subject} OR primary_email = ${email}) AND subject <> ${subject}
+      ) AS "otherPending",
+      EXISTS (
+        SELECT 1 FROM ${p}
+        WHERE subject = ${subject} OR primary_email = ${email}
+      ) AS "anyPending",
+      EXISTS (
+        SELECT 1 FROM ${accounts}
+        WHERE primary_email = ${email} AND id <> ${subject}
+      ) AS holder,
+      EXISTS (
+        SELECT 1 FROM ${m}
+        WHERE provider = 'email' AND provider_subject = ${email} AND account_id <> ${subject}
+      ) AS "otherMethod"
+  `);
+  return MailboxConflictsRow.parse(row);
+}
+
 /**
  * What the live authority says about the policy that must hold the address domain. `orgId` is
  * null when the policy requires SSO but its authority cannot be applied: an importer refuses
@@ -211,14 +251,14 @@ export async function remainingMethods(
     )
       sso = true;
   }
-  if (sso) return { ...found, ssoRequired, sso: true, ssoUnknown: false, usable: true };
+  if (sso) return { ...found, ssoRequired, sso: true, usable: true };
   // A local method that already makes the account usable decides on its own, so a failed live read
   // of a WorkOS connection never blocks an operation it cannot affect. It never stands in for the
   // SSO strength a live answer proves.
   if (!ssoRequired && (found.passkey || found.method))
-    return { ...found, ssoRequired, sso: false, ssoUnknown: sawRetry, usable: true };
+    return { ...found, ssoRequired, sso: false, usable: true };
   if (sawRetry) throw remainingAuthorityUnavailable();
-  return { ...found, ssoRequired, sso: false, ssoUnknown: false, usable: false };
+  return { ...found, ssoRequired, sso: false, usable: false };
 }
 
 export async function containCredentialRecovery(

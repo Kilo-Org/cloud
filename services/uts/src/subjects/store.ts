@@ -8,12 +8,14 @@ import {
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
   type CredentialRemovalRequest,
+  type CredentialResetRequest,
   type MembershipRemovedRequest,
   type SubjectOperation,
   type UtsEnvironment,
   type WebMirrorImportRequest,
+  type WorkosRelinkRequest,
 } from '@kilocode/uts-contracts';
-import type { IdentityStore } from '../db/client';
+import { IdentityStoreError, type IdentityStore } from '../db/client';
 import type { FeedEntry } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
 import { accountEmail } from '../sso-authority/prefetch';
@@ -21,20 +23,24 @@ import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { ssoAuthorityForConnection, ssoAuthorityForOrganization } from '../sso-authority/ports';
 import { abortedImport, importAccountRows } from './account-import';
 import {
+  remainingAuthorityUnavailable,
   requiredSsoOrganization,
   resolveUnmirroredWorkos,
   unmirroredWorkosOf,
   workosAnswerOf,
   type RequiredSso,
   type SsoRequirement,
+  type WorkosAnswer,
 } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
+import { syncCredentialReset } from './credential-reset';
 import { authorityHold, cancelHold } from './hold-store';
 import { syncPrimaryEmail } from './mailbox-sync';
 import { syncMembershipRemoval } from './membership-removal';
 import { freshReadiness } from './readiness-store';
 import { applySubjectOperation } from './revoke-store';
 import { advanceWebInvalidationFloor } from './web-invalidation-floor';
+import { syncWorkosRelink } from './workos-relink';
 import {
   reconcileWebAccount,
   type MirrorAuthority,
@@ -118,6 +124,10 @@ export type CredentialRemovalInput = Caller & {
   mirrorReconciliation?: boolean;
 };
 
+export type CredentialResetInput = Caller & { request: CredentialResetRequest };
+
+export type WorkosRelinkInput = Caller & { request: WorkosRelinkRequest };
+
 export type MembershipRemovalInput = Caller & { request: MembershipRemovedRequest };
 
 export type SyncRow =
@@ -155,6 +165,8 @@ export type SubjectStore = {
   ): Promise<MirrorImportRow>;
   syncPrimaryEmail(input: EmailSyncInput): Promise<SyncRow>;
   syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
+  syncCredentialReset(input: CredentialResetInput): Promise<SyncRow>;
+  syncWorkosRelink(input: WorkosRelinkInput): Promise<SyncRow>;
   syncMembershipRemoval(input: MembershipRemovalInput): Promise<SyncRow>;
   authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldAnswer>;
   cancelHold(
@@ -400,6 +412,65 @@ export function identityStoreSubjects(
           );
         return result;
       });
+    },
+
+    syncCredentialReset: async input => {
+      const required = await requiredSsoOrganization(
+        ports.sso ?? null,
+        input.request.primary_email
+      );
+      return await store.transaction(async tx => {
+        const result = await syncCredentialReset(
+          tx,
+          input,
+          required.kind === 'unavailable' ? null : required
+        );
+        if ('feedEntries' in result)
+          await advanceWebInvalidationFloor(
+            tx,
+            input.request.subject,
+            input.request.source_version,
+            input.request.operation_id
+          );
+        return result;
+      });
+    },
+
+    syncWorkosRelink: async input => {
+      const connectionId = input.request.workos_connection_id;
+      // A relink that names no proven connection can never keep its method: nothing to ask.
+      const connection: WorkosAnswer =
+        connectionId === null
+          ? { kind: 'unusable' }
+          : workosAnswerOf(
+              ports.sso
+                ? await ssoAuthorityForConnection(ports.sso, connectionId)
+                : { kind: 'unavailable' },
+              connectionId
+            );
+      try {
+        return await store.transaction(async tx => {
+          const result = await syncWorkosRelink(tx, input, connection);
+          if ('feedEntries' in result)
+            await advanceWebInvalidationFloor(
+              tx,
+              input.request.subject,
+              input.request.source_version,
+              input.request.operation_id
+            );
+          return result;
+        });
+      } catch (error) {
+        // Another account took the identity after the relink read its holders. The retry reads
+        // that holder and quarantines this account instead of failing for good.
+        if (
+          error instanceof IdentityStoreError &&
+          error.sqlState === '23505' &&
+          error.constraint === 'sign_in_methods_provider_subject_key'
+        )
+          throw remainingAuthorityUnavailable();
+        throw error;
+      }
     },
 
     // A membership change moves no account authority Web copies, so it advances no floor.

@@ -101,20 +101,36 @@ describe('Coding Plan usage cache', () => {
     );
   });
 
-  it('validates the assigned credential before serving a cache hit', async () => {
+  it('skips credential lookup when serving a cache hit', async () => {
     mockedRedisGet.mockResolvedValue(JSON.stringify(snapshot));
 
     await expect(getCodingPlanUsageResponse('user-id', subscription)).resolves.toMatchObject({
       fetchedAt: snapshot.fetchedAt,
     });
-    expect(mockedGetAssignedCodingPlanApiKey).toHaveBeenCalledTimes(1);
+    expect(mockedGetAssignedCodingPlanApiKey).not.toHaveBeenCalled();
     expect(mockedGetMiniMaxUsage).not.toHaveBeenCalled();
+  });
 
+  it('rejects a corrupt inventory assignment before touching Redis', async () => {
+    await expect(
+      getCodingPlanUsageResponse('user-id', { ...subscription, hasAssignedInventory: false })
+    ).rejects.toBeInstanceOf(CodingPlanUsageUnavailableError);
+    await expect(
+      getCodingPlanUsageResponse('user-id', { ...subscription, keyInventoryId: null })
+    ).rejects.toBeInstanceOf(CodingPlanUsageUnavailableError);
+
+    expect(mockedRedisGet).not.toHaveBeenCalled();
+    expect(mockedGetAssignedCodingPlanApiKey).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing assigned credential on a cache miss without caching', async () => {
     mockedGetAssignedCodingPlanApiKey.mockResolvedValueOnce(null);
+
     await expect(getCodingPlanUsageResponse('user-id', subscription)).rejects.toBeInstanceOf(
       CodingPlanUsageUnavailableError
     );
-    expect(mockedRedisGet).toHaveBeenCalledTimes(1);
+    expect(mockedRedisSet).not.toHaveBeenCalled();
+    expect(mockedGetMiniMaxUsage).not.toHaveBeenCalled();
   });
 
   it('treats malformed and unavailable Redis entries as cache misses', async () => {
@@ -160,6 +176,7 @@ describe('Coding Plan usage cache', () => {
     ]);
 
     expect(first).toEqual(second);
+    expect(mockedGetAssignedCodingPlanApiKey).toHaveBeenCalledTimes(1);
     expect(mockedRedisGet).toHaveBeenCalledTimes(1);
     expect(mockedGetMiniMaxUsage).toHaveBeenCalledTimes(1);
     expect(mockedRedisSet).toHaveBeenCalledTimes(1);

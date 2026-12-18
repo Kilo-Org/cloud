@@ -29,11 +29,11 @@
     "DIRECT_INGEST_MAX_BYTES": "4194304",
     "SESSION_SHARE_TOKEN_MIN_IAT": "0",
     "WORKER_ENV": "production",
-    "SESSION_INGEST_RPC_AUTH_MODE": "enforce",
     "STS_ENVIRONMENT": "production",
   },
   "observability": {
     "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
     // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
     // (services/sts/test/repo/worker-configs.ts).
     "traces": { "enabled": false },

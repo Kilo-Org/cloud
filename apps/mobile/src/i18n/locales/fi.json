@@ -243,7 +243,6 @@
     "resendCode": "Lähetä koodi uudelleen",
     "termsPrefix": "Jatkamalla hyväksyt ",
     "termsInSentence": "Palveluehdot",
-    "terms": "Käyttöehdot",
     "termsConnector": " ja ",
     "termsSuffix": ".",
     "moreSignInOptions": "Lisää kirjautumisvaihtoehtoja",
@@ -3337,11 +3336,9 @@
     "aiProvidersTitle": "AI-mallien tarjoajat",
     "gatewayTitle": "Kilo Gateway (taustajärjestelmämme)",
     "crashReportingTitle": "Kaatumisraportointi",
-    "crashReportingNote": "Kaatumisraportit eivät sisällä näyttökuvia, ellei valinnainen jakaminen ole käytössä (katso alta). Emme koskaan tallenna näyttösi näkymähierarkiaa.",
+    "crashReportingNote": "Kaatumisraportit eivät koskaan sisällä näyttökuvia tai näyttösi näkymähierarkiaa.",
     "productAnalyticsTitle": "Tuoteanalytiikka",
     "productAnalyticsNote": "Tuoteanalytiikkaan ei lähetetä kehote- tai keskustelusisältöä.",
-    "errorScreenshotsTitle": "Virhetilanteiden näyttökuvat ja istuntojen toisto",
-    "errorScreenshotsNote": "Teksti ja kuvat peitetään laitteellasi ennen kuin mitään lähetetään.",
     "installAttributionTitle": "Asennuslähteen tunnistus",
     "voiceTranscriptionTitle": "Puheentunnistus",
     "retentionPrefix": "Tarkat tiedot säilytysajoista, oikeuksistasi ja yhteydenotosta:",
@@ -3379,12 +3376,6 @@
     "productAnalyticsWhat": "Sovelluksen tapahtumat (avaukset, katsotut näkymät, ominaisuuksien käyttö), laitetyyppi, sovellusversio.",
     "productAnalyticsWhy": "Sovelluksen suorituskyvyn mittaamiseen ja ominaisuuksien käytön ymmärtämiseen.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Peitetyt näyttökuvat virhetilanteista ja peitetyt tallenteet pienen otoksen istunnoista.",
-    "errorScreenshotsWhy": "Sen selvittämiseen, mitä sovellus näytti virhetilanteessa.",
-    "performanceProfilingTitle": "Suorituskyvyn profilointi",
-    "performanceProfilingWhat": "CPU-profiileja pienen otoksen istunnoista, mukaan lukien funktionimet ja kutsupinot.",
-    "performanceProfilingWhy": "Sovellusta hidastavan koodin etsimiseen ja korjaamiseen.",
-    "performanceProfilingNote": "Profiilit tallentavat funktionimet ja kutsupinot, ei koskaan kehotteitasi tai keskustelujen sisältöä.",
     "installAttributionWhat": "Asennuslähde ja kampanjatunnisteet.",
     "installAttributionWhy": "Sen selvittämiseen, mistä kanavista uudet käyttäjät tulevat.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3888,8 @@
     "signInTimedOut": "Kirjautuminen aikakatkaistiin. Yritä uudelleen.",
     "tooManySignInAttempts": "Liian monta kirjautumisyritystä. Odota hetki ja yritä uudelleen.",
     "emailLinkSent": "Lähetimme kirjautumislinkin sähköpostiisi. Avaa se kirjautuaksesi sisään tai valitse ”$t(login.moreSignInOptions)”.",
-    "emailCodesStopped": "Kirjautumiskoodit eivät ole tilapäisesti käytettävissä tälle sähköpostille. Käytä saapuneissa olevaa kirjautumislinkkiä tai valitse ”$t(login.moreSignInOptions)”."
+    "emailCodesStopped": "Kirjautumiskoodit eivät ole tilapäisesti käytettävissä tälle sähköpostille. Käytä saapuneissa olevaa kirjautumislinkkiä tai valitse ”$t(login.moreSignInOptions)”.",
+    "grantLimit": "Liian monta aktiivista kirjautumista. Kirjaudu ulos laitteelta osoitteessa app.kilo.ai/account/sessions ja yritä uudelleen noin 20 minuutin kuluttua."
   },
   "models": {
     "auto": {

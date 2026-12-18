@@ -23,12 +23,12 @@ import { CodeChallengeSchema } from '../oauth/pkce';
 import { sha256 } from '../token/credentials';
 
 /**
- * `kilo-web` client authentication (design 5.1; RFC 7523 section 2.2, `private_key_jwt`): a JWT
- * signed with Ed25519 under a key whose public half the UTS var `KILO_WEB_CLIENT_JWKS` lists (one
- * or two keys, so a rotation has no gap). The assertion's `iss` and `sub` are `kilo-web`, its
- * `aud` is the exact URL of the endpoint called and nothing else, it lives at most 300 seconds,
- * and the statement it authorizes records its `jti` under the key's RFC 7638 thumbprint, so it is
- * accepted once.
+ * `kilo-web` client authentication (design 5.1; RFC 7523 section 2.2 as updated by RFC 10070
+ * section 4, `private_key_jwt`): a JWT signed with Ed25519 under a key whose public half the UTS
+ * var `KILO_WEB_CLIENT_JWKS` lists (one or two keys, so a rotation has no gap). Its `typ` is
+ * `client-authentication+jwt`, its `iss` and `sub` are `kilo-web`, its `aud` is a single value
+ * equal to the issuer identifier, it lives at most 300 seconds, and the statement it authorizes
+ * records its `jti` under the key's RFC 7638 thumbprint, so it is accepted once.
  */
 
 /** Clock skew the checks allow, as the verifier library does (design 7). */
@@ -107,19 +107,32 @@ const HeaderSchema = z.strictObject({
   typ: z.string().optional(),
 });
 
+/**
+ * The one `typ` a `private_key_jwt` client assertion may carry: `client-authentication+jwt`
+ * (RFC 7523 as updated by RFC 10070 section 4). Any other `typ`, or an absent `typ`, is refused so
+ * one kind of `kilo-web` JWT never passes as another.
+ */
+const CLIENT_ASSERTION_TYPS: ReadonlySet<string | undefined> = new Set([
+  'client-authentication+jwt',
+]);
+
+/** The one `typ` a browser recovery request carries. */
+const RECOVERY_REQUEST_TYPS: ReadonlySet<string | undefined> = new Set([
+  KILO_WEB_RECOVERY_REQUEST_TYP,
+]);
+
 /** A `jti` the statement can store: 16 to 128 URL-safe characters. */
 const JtiSchema = z.string().regex(/^[A-Za-z0-9._~-]{16,128}$/);
 const Seconds = z.number().int().positive();
 
 /**
  * The claims of a client assertion, built once for the isolate instead of once per call. The
- * audience is checked in plain code against the endpoint URL, which every caller passes, so a
- * wrong audience is refused exactly as the literal asserted before.
+ * audience is checked in plain code against the issuer identifier every caller passes.
  */
 const ClientAssertionClaimsSchema = z.looseObject({
   iss: z.literal(KILO_WEB_CLIENT_ID),
   sub: z.literal(KILO_WEB_CLIENT_ID),
-  aud: z.string().min(1),
+  aud: z.union([z.string().min(1), z.array(z.string().min(1)).length(1)]),
   iat: Seconds,
   exp: Seconds,
   jti: JtiSchema,
@@ -129,13 +142,13 @@ const ClientAssertionClaimsSchema = z.looseObject({
 type Verified = { claims: unknown; use: { jkt: Uint8Array; exp: number } };
 
 /**
- * Verifies `jwt`'s signature, `iss`, `exp` and `nbf` under one of `keys` with the expected `typ`
- * (null: absent or `JWT`). The caller checks the other claims. Null for any failure.
+ * Verifies `jwt`'s signature, `iss`, `exp` and `nbf` under one of `keys` with a `typ` in `typs`
+ * (`undefined`: absent). The caller checks the other claims. Null for any failure.
  */
 async function verifyJwt(
   jwt: string,
   keys: ClientKeys,
-  typ: string | null,
+  typs: ReadonlySet<string | undefined>,
   nowSeconds: number
 ): Promise<Verified | null> {
   let header;
@@ -145,10 +158,8 @@ async function verifyJwt(
     return null;
   }
   if (!header.success) return null;
-  const headerTyp = header.data.typ;
-  const typOk = typ === null ? headerTyp === undefined || headerTyp === 'JWT' : headerTyp === typ;
   const key = keys.get(header.data.kid);
-  if (!typOk || key === undefined) return null;
+  if (!typs.has(header.data.typ) || key === undefined) return null;
   try {
     const { payload } = await jwtVerify(jwt, key.key, {
       algorithms: ['EdDSA'],
@@ -194,14 +205,21 @@ export type ClientAuthentication =
   | { status: 'unavailable' }
   | { status: 'authenticated'; assertion: JtiUse; recovery?: BrowserRecoveryBinding };
 
+/** One audience value, as a string or a one-element array, equal to the issuer identifier. */
+function audienceOk(aud: string | string[], issuer: string): boolean {
+  const value = Array.isArray(aud) ? (aud.length === 1 ? aud[0] : undefined) : aud;
+  return value === issuer;
+}
+
 /**
- * Checks a request's `kilo-web` client assertion for the endpoint `audience`. A `client_id`, when
- * sent, must be `kilo-web` (RFC 7523 section 3). A repeated or partial assertion is refused.
+ * Checks a request's `kilo-web` client assertion for `issuer` (RFC 7523 / RFC 10070 section 4).
+ * A `client_id`, when sent, must be `kilo-web` (RFC 7523 section 3). A repeated or partial
+ * assertion is refused.
  */
 export async function authenticateWebClient(
   params: Params,
   keys: WebClientKeys,
-  audience: string,
+  issuer: string,
   nowSeconds: number
 ): Promise<ClientAuthentication> {
   const type = params.one('client_assertion_type');
@@ -218,12 +236,12 @@ export async function authenticateWebClient(
   ) {
     return { status: 'refused' };
   }
-  const verified = await verifyJwt(assertion.value, keys.keys, null, nowSeconds);
+  const verified = await verifyJwt(assertion.value, keys.keys, CLIENT_ASSERTION_TYPS, nowSeconds);
   if (verified === null) return { status: 'refused' };
   const claims = ClientAssertionClaimsSchema.safeParse(verified.claims);
   if (
     !claims.success ||
-    claims.data.aud !== audience ||
+    !audienceOk(claims.data.aud, issuer) ||
     !lifetimeOk(
       claims.data.iat,
       claims.data.exp,
@@ -243,11 +261,11 @@ export async function authenticateWebClient(
 export async function authenticateBrowserSessionCall(
   params: Params,
   keys: WebClientKeys,
-  audience: string,
+  issuer: string,
   nowMs: number,
   windows: HandleWindows
 ): Promise<Response | { handleHash: Uint8Array; assertion: JtiUse }> {
-  const auth = await authenticateWebClient(params, keys, audience, Math.floor(nowMs / 1000));
+  const auth = await authenticateWebClient(params, keys, issuer, Math.floor(nowMs / 1000));
   if (auth.status === 'unavailable') return webClientUnavailable();
   if (auth.status !== 'authenticated') return invalidClient();
   const handleParam = params.one('session_handle');
@@ -274,12 +292,7 @@ export async function verifyBrowserRecoveryRequest(
   nowMs: number
 ) {
   if (request.length > 1536) return null;
-  const verified = await verifyJwt(
-    request,
-    keys,
-    KILO_WEB_RECOVERY_REQUEST_TYP,
-    Math.floor(nowMs / 1000)
-  );
+  const verified = await verifyJwt(request, keys, RECOVERY_REQUEST_TYPS, Math.floor(nowMs / 1000));
   if (verified === null) return null;
   const claims = z
     .strictObject({

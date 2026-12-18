@@ -12,6 +12,7 @@ import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 import { requestContext } from '../request-context.js';
 import { authenticateV1, type V1Auth } from './auth.js';
+import { assertFactoryRepository } from './factory-workflow.js';
 import { readChangeFile, readChangesCapture } from './changes.js';
 import type { V1Size } from './admission.js';
 import {
@@ -132,6 +133,14 @@ function idempotentHeaders(key: string | null): Record<string, string> {
   return key === null ? {} : { 'idempotency-key': key };
 }
 
+function creationKey(request: Request, auth: V1Auth): string | null {
+  const key = readIdempotencyKey(request);
+  if (auth.factory && key === null) {
+    throw invalid('invalid_idempotency_key', 'Workflow requests require an Idempotency-Key');
+  }
+  return key;
+}
+
 /** Registers every `/v1` route. The route table and the scope map are the same list. */
 export function registerV1Routes(app: Hono<HonoContext>): void {
   const handlers: Readonly<Record<V1RouteId, V1Handler>> = {
@@ -177,12 +186,13 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         createSandboxSchema,
         await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES)
       );
+      if (auth.factory) assertFactoryRepository(auth.factory, body);
       await assertWorkspaceInputOwnership(c.env, auth.principal, body);
       const repositories = body.repositories ?? [];
       if (body.environmentId === undefined && repositories.length > 1) {
         throw invalid('unsupported_repositories', 'One repository per sandbox is supported');
       }
-      const key = readIdempotencyKey(c.req.raw);
+      const key = creationKey(c.req.raw, auth);
       const claim =
         key === null
           ? null
@@ -190,12 +200,23 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
               userId: auth.principal.userId,
               orgId: auth.principal.orgId,
               operation: 'sandboxes.create',
+              parentId: auth.factory?.grantId,
               key,
               intent: body,
               // The stored answer may be an R2 artifact. Check the sandbox still
               // exists for this caller before the artifact is read, so a delete
               // replays the route's 404 rather than an unavailable artifact.
               beforeReplay: async resourceId => {
+                if (auth.factory) {
+                  if (resourceId === null) throw notFound('No such sandbox');
+                  await requireSandbox(c.env, auth, resourceId).catch((error: unknown) => {
+                    if (error instanceof V1Failure && error.code === 'workspace_deleting') {
+                      throw notFound('No such sandbox');
+                    }
+                    throw error;
+                  });
+                  return;
+                }
                 if (resourceId === null) return;
                 const row = await loadWorkspaceForOwner(
                   c.env,
@@ -410,9 +431,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const auth = requireAuth(c);
       const handle = await requireSandbox(c.env, auth, id);
       await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
-      const processes = await handle.control.getWorkspaceProcesses();
-      const process = processes.find(item => item.pid === pid);
-      if (process === undefined) throw notFound('No such process');
+      const process = await handle.control.getWorkspaceProcess(pid);
+      if (process === null) throw notFound('No such process');
       return json(processInfo(process));
     },
 
@@ -617,7 +637,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const body = parseBody(createChatSchema, await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES));
       if (body.model === undefined) throw invalid('model_required', 'A model is required');
       const handle = await requireSandbox(c.env, auth, id);
-      const key = readIdempotencyKey(c.req.raw);
+      const key = creationKey(c.req.raw, auth);
       const claim =
         key === null
           ? null
@@ -740,7 +760,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       if (body.model === undefined) throw invalid('model_required', 'A model is required');
       const chat = await requireChat(c.env, auth, id);
       const row = await requireSandbox(c.env, auth, chat.worktreeId);
-      const key = readIdempotencyKey(c.req.raw);
+      const key = creationKey(c.req.raw, auth);
       const claim =
         key === null
           ? null

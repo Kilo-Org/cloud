@@ -129,6 +129,9 @@ const unusedFeedReads = {
   list: async () => {
     throw new Error('unexpected feed list read');
   },
+  lists: async () => {
+    throw new Error('unexpected feed lists read');
+  },
 };
 
 const jwksRequest = (init?: RequestInit) =>

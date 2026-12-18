@@ -1,4 +1,5 @@
 import { AwsScmContainmentError } from '../../scm-broker/aws-policy.js';
+import { WorkspaceScmUnavailableError } from './workspace-scm-grant.js';
 import {
   environmentReferenceSchema,
   type SessionEnvironmentReference,
@@ -573,6 +574,10 @@ export function grantIssueFailure(
   if (error instanceof AwsScmContainmentError) {
     return { reason: error.reason, stage: admissionFailureStage(error, fallbackStage) };
   }
+  if (error instanceof WorkspaceScmUnavailableError) {
+    // A chat on a sandbox v1 workspace uses only the workspace grant, and none serves it now.
+    return { reason: 'repository_access_failed', stage: 'workspace_scm_grant_unavailable' };
+  }
   return { reason: 'workspace_setup_failed', stage: admissionFailureStage(error, fallbackStage) };
 }
 
@@ -945,6 +950,9 @@ export async function onRouteFailed(
           gitOperation: wrapperFailure.gitFailure.operation,
           gitRoute: wrapperFailure.gitFailure.route,
           gitTermination: wrapperFailure.gitFailure.termination,
+          ...(wrapperFailure.gitFailure.errorClass === undefined
+            ? {}
+            : { gitErrorClass: wrapperFailure.gitFailure.errorClass }),
           ...(wrapperFailure.gitFailure.httpStatus === undefined
             ? {}
             : { httpStatus: wrapperFailure.gitFailure.httpStatus }),

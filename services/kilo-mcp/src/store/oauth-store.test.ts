@@ -679,7 +679,7 @@ describe('production token routing (real provider + DO SQLite)', () => {
     const atDay = (day: number) => SESSION_START_MS + day * 24 * 60 * 60 * 1000;
 
     beforeEach(() => {
-      vi.useFakeTimers();
+      vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(SESSION_START_MS);
     });
 
@@ -758,7 +758,7 @@ describe('production token routing (real provider + DO SQLite)', () => {
     const atSecond = (second: number) => SESSION_START_MS + second * 1000;
 
     beforeEach(() => {
-      vi.useFakeTimers();
+      vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(SESSION_START_MS);
     });
 

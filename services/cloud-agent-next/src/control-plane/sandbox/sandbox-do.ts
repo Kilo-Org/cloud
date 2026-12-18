@@ -30,6 +30,17 @@ import {
 import type { ControlPlaneScmForwardAdmissionResult } from '../../shared/control-plane-protocol.js';
 import { z } from 'zod';
 import {
+  readFactoryChatClaim,
+  releaseFactoryChatReservation,
+  reserveFactoryChat,
+  type FactoryChatReservation,
+} from './factory-chat.js';
+import {
+  factoryStopFenceSchema,
+  type FactoryStopFence,
+  type FactoryStopResult,
+} from '../factory-stop.js';
+import {
   readWorkspaceSnapshot,
   readWorkspaceSnapshotAllocation,
   readWorkspaceSnapshotRaw,
@@ -207,8 +218,12 @@ import {
   createAllocation,
   type AllocationEventOwners,
 } from './allocation-events.js';
-import { createWorkspaceLeaseState, workspaceComputeAdmission } from './workspace-lease.js';
-import { createWorkspaceStopState, stopWorkspace } from './workspace-stop.js';
+import { createWorkspaceLeaseState, previewWorkspaceComputeAdmission } from './workspace-lease.js';
+import {
+  createWorkspaceStopState,
+  requestFactoryAllocationStop,
+  stopWorkspace,
+} from './workspace-stop.js';
 import { createProviderRuntime } from './provider-runtime.js';
 
 import { listScopeGrants, readScopeGrant, scopeGrantId, writeScopeGrant } from './scope-grants.js';
@@ -702,6 +717,31 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async getAllocationState(): Promise<AllocationView> {
     await this.initialized;
     return this.allocationView(await this.owners.allocation.read());
+  }
+
+  async stopFactoryAllocation(input: FactoryStopFence): Promise<FactoryStopResult> {
+    await this.initialized;
+    const fence = factoryStopFenceSchema.parse(input);
+    return this.enqueue(async () => {
+      const workspace = readWorkspaceSpec(this.db);
+      const claim = readFactoryChatClaim(this.ctx.storage.kv);
+      if (
+        fence.sandboxId !== this.platform.sandboxId ||
+        !isSandboxV1Workspace(workspace) ||
+        workspace?.spec.factoryGrantId !== fence.grantId ||
+        claim?.grantId !== fence.grantId ||
+        claim.sessionId !== fence.sessionId ||
+        claim.kiloSessionId !== fence.kiloSessionId
+      )
+        return 'not_owned';
+      return requestFactoryAllocationStop(
+        this.platform,
+        this.ctx.storage,
+        this.db,
+        this.owners,
+        fence
+      );
+    });
   }
 
   /**
@@ -1285,31 +1325,39 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if ((await this.owners.sessions.owner()) !== scope.ownerId) return { status: 'not_running' };
     const workspace = readWorkspaceSpec(this.db);
     const workspaceOwned = workspace !== null && isSandboxV1Workspace(workspace);
+    const allocation = await this.owners.allocation.read();
     if (workspaceOwned) {
       if (
         workspace.workspaceId !== scope.scopeId ||
         workspace.spec.owner.userId !== scope.ownerId ||
         workspace.spec.owner.orgId !== scope.organizationId ||
         workspace.desiredState !== 'ready' ||
-        !(await workspaceComputeAdmission(this.platform, this.db, this.owners)).ok
+        !(
+          await previewWorkspaceComputeAdmission(
+            this.platform,
+            this.db,
+            this.owners,
+            allocation.allocationId
+          )
+        ).ok
       )
         return { status: 'not_running' };
     } else if (!hasPreviewWorkspaceBinding(await listRoutes(this.db), scope)) {
       return { status: 'not_running' };
     }
-    const allocation = await this.owners.allocation.read();
-    if (workspaceOwned && (allocation.kind !== 'connected' || allocation.allocationId === null)) {
+    const current = workspaceOwned ? await this.owners.allocation.read() : allocation;
+    if (workspaceOwned && (current.kind !== 'connected' || current.allocationId === null)) {
       return { status: 'not_running' };
     }
     const target = resolvePreviewTarget({
-      allocationKind: allocation.kind,
-      allocationId: allocation.allocationId,
-      providerRef: allocation.providerRef,
+      allocationKind: current.kind,
+      allocationId: current.allocationId,
+      providerRef: current.providerRef,
       provider: this.owners.provider.kind(),
       logicalSandboxId: this.sandboxId,
     });
-    return workspaceOwned && target.status === 'ok' && allocation.allocationId !== null
-      ? { ...target, allocationGeneration: allocation.allocationId }
+    return workspaceOwned && target.status === 'ok' && current.allocationId !== null
+      ? { ...target, allocationGeneration: current.allocationId }
       : target;
   }
 
@@ -1790,6 +1838,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
         ) {
           return null;
         }
+        const factoryGrantId = readWorkspaceSpec(this.db)?.spec.factoryGrantId;
+        if (factoryGrantId !== undefined) {
+          const claim = readFactoryChatClaim(this.ctx.storage.kv);
+          return claim?.grantId === factoryGrantId &&
+            claim.sessionId === input.sessionId &&
+            claim.kiloSessionId === input.kiloSessionId
+            ? fence
+            : null;
+        }
         if (typeof input.handle !== 'string' || input.handle.length === 0) return fence;
         const match = await lookupAcceptedHandle(this.ctx.storage, input.handle, fence);
         if (match === undefined) return fence;
@@ -2031,6 +2088,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     destination?: RuntimeTokenDestination;
   }): Promise<ScopeHandleResolution> {
     await this.initialized;
+    if (readWorkspaceSpec(this.db)?.spec.factoryGrantId !== undefined) return { type: 'denied' };
     if (
       typeof input?.handle !== 'string' ||
       input.handle.length === 0 ||
@@ -2472,6 +2530,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
+  async claimFactoryChat(
+    input: FactoryChatReservation
+  ): Promise<ReturnType<typeof reserveFactoryChat>> {
+    await this.initialized;
+    return reserveFactoryChat(this.ctx.storage, this.db, input);
+  }
+
+  async releaseFactoryChat(
+    input: Parameters<typeof releaseFactoryChatReservation>[1]
+  ): Promise<void> {
+    await this.initialized;
+    releaseFactoryChatReservation(this.ctx.storage, input);
+  }
+
   /** Starts one durable process; nothing streams until the caller credits it. */
   async startWorkspaceProcess(
     input: Parameters<WorkspaceProcesses['start']>[0]
@@ -2498,6 +2570,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async closeWorkspaceTerminal(terminalId: string): ReturnType<V1Terminals['close']> {
     await this.initialized;
     return this.terminals.close(terminalId);
+  }
+
+  async getWorkspaceProcess(processId: string): Promise<SandboxProcessRecord | null> {
+    await this.initialized;
+    return this.processes.get(processId);
   }
 
   async getWorkspaceProcesses(): Promise<SandboxProcessRecord[]> {

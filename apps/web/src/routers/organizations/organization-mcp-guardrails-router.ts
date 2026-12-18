@@ -677,31 +677,61 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
     .query(async ({ input }) => {
       await requireGuardrailsOrganization(input.organizationId);
       const events = organization_mcp_connect_events;
-      const lastSeen = sql`max(${events.created_at})`;
-      const usersWith = (decision: OrganizationMcpConnectDecision) =>
-        sql<number>`count(distinct ${events.kilo_user_id}) filter (where ${events.decision} = ${decision})`.mapWith(
-          Number
-        );
-      const rows = await db
-        .select({
-          identityKey: events.identity_key,
-          target: sql<OrganizationMcpConnectTarget>`(array_agg(${events.target} order by ${events.created_at} desc))[1]`,
-          serverName: sql<
-            string | null
-          >`(array_agg(${events.server_name} order by ${events.created_at} desc))[1]`,
-          clients: sql<string[]>`array_agg(distinct ${events.client})`,
-          allowedUsers: usersWith('allowed'),
-          deniedUsers: usersWith('denied'),
-          lastSeenAt: sql<string | Date>`${lastSeen}`.mapWith(toIsoString),
-        })
-        .from(events)
-        .where(connectionFilters(input.organizationId, input))
-        .groupBy(events.identity_key)
-        .orderBy(desc(lastSeen), asc(events.identity_key))
-        .limit(CONNECTIONS_PAGE_SIZE + 1)
-        .offset(input.cursor);
+      const filter = connectionFilters(input.organizationId, input);
+      const { rows } = await db.execute<{
+        identityKey: string;
+        target: OrganizationMcpConnectTarget;
+        serverName: string | null;
+        clients: string[];
+        allowedUsers: string | number;
+        deniedUsers: string | number;
+        lastSeenAt: string | Date;
+      }>(sql`
+        WITH paged_connections AS (
+          SELECT
+            ${events.identity_key} AS identity_key,
+            array_agg(DISTINCT ${events.client}) AS clients,
+            count(DISTINCT ${events.kilo_user_id}) FILTER (WHERE ${events.decision} = 'allowed') AS allowed_users,
+            count(DISTINCT ${events.kilo_user_id}) FILTER (WHERE ${events.decision} = 'denied') AS denied_users,
+            max(${events.created_at}) AS last_seen_at
+          FROM ${events}
+          WHERE ${filter}
+          GROUP BY ${events.identity_key}
+          ORDER BY max(${events.created_at}) DESC, ${events.identity_key} ASC
+          LIMIT ${CONNECTIONS_PAGE_SIZE + 1}
+          OFFSET ${input.cursor}
+        )
+        SELECT
+          paged_connections.identity_key AS "identityKey",
+          latest.target AS target,
+          latest.server_name AS "serverName",
+          paged_connections.clients AS clients,
+          paged_connections.allowed_users AS "allowedUsers",
+          paged_connections.denied_users AS "deniedUsers",
+          paged_connections.last_seen_at AS "lastSeenAt"
+        FROM paged_connections
+        INNER JOIN LATERAL (
+          SELECT ${events.target} AS target, ${events.server_name} AS server_name
+          FROM ${events}
+          WHERE ${filter}
+            AND ${events.identity_key} = paged_connections.identity_key
+            AND ${events.created_at} <= paged_connections.last_seen_at
+          ORDER BY ${events.created_at} DESC
+          LIMIT 1
+        ) latest ON TRUE
+        ORDER BY paged_connections.last_seen_at DESC, paged_connections.identity_key ASC
+      `);
+      const mapped = rows.map(row => ({
+        identityKey: row.identityKey,
+        target: row.target,
+        serverName: row.serverName,
+        clients: row.clients,
+        allowedUsers: Number(row.allowedUsers),
+        deniedUsers: Number(row.deniedUsers),
+        lastSeenAt: toIsoString(row.lastSeenAt),
+      }));
 
-      const page = rows.slice(0, CONNECTIONS_PAGE_SIZE);
+      const page = mapped.slice(0, CONNECTIONS_PAGE_SIZE);
       const allowed =
         page.length === 0
           ? []
@@ -725,7 +755,7 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
           isOnAllowedList: allowedKeys.has(row.identityKey),
         })),
         nextCursor:
-          rows.length > CONNECTIONS_PAGE_SIZE ? input.cursor + CONNECTIONS_PAGE_SIZE : null,
+          mapped.length > CONNECTIONS_PAGE_SIZE ? input.cursor + CONNECTIONS_PAGE_SIZE : null,
       };
     }),
 
@@ -735,33 +765,38 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
       await requireGuardrailsOrganization(input.organizationId);
       const events = organization_mcp_connect_events;
       const lastSeen = sql`max(${events.created_at})`;
-      const rows = await db
+      const aggregated = db
         .select({
           userId: events.kilo_user_id,
-          name: kilocode_users.google_user_name,
-          email: kilocode_users.google_user_email,
           client: events.client,
           decision: events.decision,
-          connects: count(),
-          lastSeenAt: sql<string | Date>`${lastSeen}`.mapWith(toIsoString),
+          connects: count().as('connects'),
+          lastSeenAt: sql<string | Date>`${lastSeen}`.as('lastSeenAt'),
         })
         .from(events)
-        .leftJoin(kilocode_users, eq(kilocode_users.id, events.kilo_user_id))
         .where(
           and(
             connectionFilters(input.organizationId, input),
             eq(events.identity_key, input.identityKey)
           )
         )
-        .groupBy(
-          events.kilo_user_id,
-          kilocode_users.google_user_name,
-          kilocode_users.google_user_email,
-          events.client,
-          events.decision
-        )
+        .groupBy(events.kilo_user_id, events.client, events.decision)
         .orderBy(desc(lastSeen), asc(events.kilo_user_id))
-        .limit(CONNECTION_USERS_LIMIT);
+        .limit(CONNECTION_USERS_LIMIT)
+        .as('connection_user_groups');
+      const rows = await db
+        .select({
+          userId: aggregated.userId,
+          name: kilocode_users.google_user_name,
+          email: kilocode_users.google_user_email,
+          client: aggregated.client,
+          decision: aggregated.decision,
+          connects: sql<number>`${aggregated.connects}`.mapWith(Number),
+          lastSeenAt: sql<string | Date>`${aggregated.lastSeenAt}`.mapWith(toIsoString),
+        })
+        .from(aggregated)
+        .leftJoin(kilocode_users, eq(kilocode_users.id, aggregated.userId))
+        .orderBy(desc(sql`${aggregated.lastSeenAt}`), asc(aggregated.userId));
       return { users: rows };
     }),
 

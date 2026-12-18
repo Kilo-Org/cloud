@@ -1,11 +1,25 @@
-import { UTS_ACCESS_TOKEN_TYPE_URN } from '@kilocode/uts-contracts';
+import {
+  UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_TOKEN_PATH,
+  resourceOriginOf,
+} from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
-import { oauthError } from '../oauth/errors';
+import { verifyDpopProof } from '../oauth/dpop';
+import { invalidDpopProof, oauthError } from '../oauth/errors';
 import type { Params } from '../oauth/params';
 import type { OAuthDeps } from '../oauth/routes';
 import { jsonResponse } from '../responses';
 import { orgMembershipOf } from '../sso-authority/ports';
-import { exchangeWorkloadOidcToken } from './endpoint';
+import {
+  type IsServiceAccountActive,
+  type SignWorkloadInferenceToken,
+  WORKLOAD_OIDC_AUDIENCE,
+  type WorkloadOidcMintError,
+  type WorkloadOidcMintResult,
+  exchangeWorkloadOidcToken,
+  namesWorkloadInferenceTarget,
+} from './endpoint';
+import { exchangeIdJagAssertion } from './id-jag';
 
 export type WorkloadOidcStoreAccess = <Result>(
   work: (store: IdentityStore) => Promise<Result>
@@ -22,7 +36,17 @@ export async function handleWorkloadOidcGrant(
   const serviceAccountId = params.one('service_account_id');
   const scope = params.one('scope');
   const expiresInRaw = params.one('expires_in');
+  const requestedTokenType = params.one('requested_token_type');
+  const audienceParam = params.one('audience');
+  const resources = params.all('resource');
 
+  // RFC 8693, section 2.1: this grant mints no delegation, so an actor token is refused.
+  if (
+    params.one('actor_token').status !== 'absent' ||
+    params.one('actor_token_type').status !== 'absent'
+  ) {
+    return oauthError('invalid_request', 400, 'actor_token is not supported');
+  }
   if (subjectToken.status !== 'present' || !subjectToken.value.trim()) {
     return oauthError('invalid_request', 400, 'subject_token is required');
   }
@@ -37,6 +61,27 @@ export async function handleWorkloadOidcGrant(
   }
   if (expiresInRaw.status === 'repeated') {
     return oauthError('invalid_request', 400, 'expires_in must not be repeated');
+  }
+  if (
+    requestedTokenType.status === 'repeated' ||
+    (requestedTokenType.status === 'present' &&
+      requestedTokenType.value !== UTS_ACCESS_TOKEN_TYPE_URN)
+  ) {
+    return oauthError('invalid_request', 400, 'requested_token_type must be an access token');
+  }
+  if (audienceParam.status === 'repeated') {
+    return oauthError('invalid_target', 400, 'audience must not be repeated');
+  }
+  const gatewayOrigin = resourceOriginOf(deps.config.environment, WORKLOAD_OIDC_AUDIENCE);
+  if (
+    audienceParam.status === 'present' &&
+    audienceParam.value !== WORKLOAD_OIDC_AUDIENCE &&
+    audienceParam.value !== gatewayOrigin
+  ) {
+    return oauthError('invalid_target', 400, 'audience must name the AI gateway');
+  }
+  if (resources.length > 0 && !namesWorkloadInferenceTarget(resources, deps.config.environment)) {
+    return oauthError('invalid_target', 400, 'resource must name the AI gateway inference target');
   }
 
   let expiresIn: number | undefined;
@@ -59,48 +104,127 @@ export async function handleWorkloadOidcGrant(
         scope: scope.status === 'present' ? scope.value : undefined,
         expiresIn,
       },
-      isServiceAccountActive: async (orgId, botUserId) => {
-        const membership = await orgMembershipOf(deps.ports.orgs, botUserId, orgId);
-        return membership.kind === 'ok';
-      },
-      signInferenceToken: async claims => {
-        const now = Math.floor(Date.now() / 1000);
-        const grantId = crypto.randomUUID();
-        const signed = await deps.sign(grantId, [
-          {
-            iss: deps.config.endpoints.issuer,
-            env: deps.config.environment,
-            sub: claims.sub,
-            aud: claims.aud,
-            org: claims.org,
-            scope: claims.scope,
-            iat: now,
-            exp: now + claims.expiresInSeconds,
-            jti: crypto.randomUUID(),
-            client_id: 'workload-oidc',
-            amr: ['oidc'],
-          },
-        ]);
-        if (signed.status !== 'signed' || !signed.tokens[0]) {
-          throw new Error('Failed to sign workload OIDC inference token');
-        }
-        return signed.tokens[0];
-      },
+      isServiceAccountActive: serviceAccountStatus(deps),
+      signInferenceToken: inferenceTokenSigner(deps),
     })
   );
+  return mintResponse(result, { issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN });
+}
 
-  if (!result.ok) {
-    return oauthError(result.error, result.status, result.description);
+/**
+ * The RFC 7523 JWT bearer grant with an Identity Assertion JWT Authorization Grant (ID-JAG) as its
+ * `assertion` (src/oidc-exchange/id-jag.ts). The client names itself with `client_id`, which the
+ * ID-JAG's `client_id` claim must equal, and proves the ID-JAG's `cnf.jkt` key with a DPoP proof
+ * for `POST` at the token endpoint. The answer is a plain access token response: no refresh token
+ * and no `issued_token_type`.
+ */
+export async function handleIdJagGrant(
+  request: Request,
+  params: Params,
+  deps: OAuthDeps,
+  withStore: WorkloadOidcStoreAccess
+): Promise<Response> {
+  const assertion = params.one('assertion');
+  const clientId = params.one('client_id');
+  const scope = params.one('scope');
+  const resources = params.all('resource');
+  if (assertion.status !== 'present' || !assertion.value.trim()) {
+    return oauthError('invalid_request', 400, 'assertion is required once');
   }
+  if (clientId.status !== 'present' || !clientId.value) {
+    return oauthError('invalid_request', 400, 'client_id is required once');
+  }
+  if (scope.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'scope must not be repeated');
+  }
+  if (resources.length > 0 && !namesWorkloadInferenceTarget(resources, deps.config.environment)) {
+    return oauthError('invalid_target', 400, 'resource must name the AI gateway inference target');
+  }
+  const dpop = await verifyDpopProof(
+    request,
+    'POST',
+    `${deps.config.endpoints.issuer}${UTS_TOKEN_PATH}`,
+    Math.floor(Date.now() / 1000)
+  );
 
+  const result = await withStore(store =>
+    exchangeIdJagAssertion({
+      store,
+      utsIssuer: deps.config.endpoints.issuer,
+      environment: deps.config.environment,
+      request: {
+        assertion: assertion.value,
+        clientId: clientId.value,
+        scope: scope.status === 'present' ? scope.value : undefined,
+        resources,
+        dpop,
+      },
+      isServiceAccountActive: serviceAccountStatus(deps),
+      signInferenceToken: inferenceTokenSigner(deps),
+    })
+  );
+  return mintResponse(result, {});
+}
+
+function serviceAccountStatus(deps: OAuthDeps): IsServiceAccountActive {
+  return async (orgId, botUserId) => {
+    const membership = await orgMembershipOf(deps.ports.orgs, botUserId, orgId);
+    if (membership.kind === 'unavailable') return 'unavailable';
+    return membership.kind === 'ok' ? 'active' : 'inactive';
+  };
+}
+
+/** The managed service account's inference token, which the gateway admits as `workload-oidc`. */
+function inferenceTokenSigner(deps: OAuthDeps): SignWorkloadInferenceToken {
+  return async claims => {
+    const now = Math.floor(Date.now() / 1000);
+    const grantId = crypto.randomUUID();
+    const signed = await deps.sign(grantId, [
+      {
+        iss: deps.config.endpoints.issuer,
+        env: deps.config.environment,
+        sub: claims.sub,
+        aud: claims.aud,
+        org: claims.org,
+        scope: claims.scope,
+        iat: now,
+        exp: now + claims.expiresInSeconds,
+        jti: crypto.randomUUID(),
+        client_id: 'workload-oidc',
+        amr: ['oidc'],
+      },
+    ]);
+    if (signed.status !== 'signed' || !signed.tokens[0]) {
+      throw new Error('Failed to sign workload OIDC inference token');
+    }
+    return signed.tokens[0];
+  };
+}
+
+function mintResponse(
+  result: WorkloadOidcMintResult | WorkloadOidcMintError,
+  extra: { issued_token_type?: string }
+): Response {
+  if (!result.ok && result.error === 'invalid_dpop_proof') {
+    return invalidDpopProof(result.description);
+  }
+  if (!result.ok) {
+    return oauthError(
+      result.error,
+      result.status,
+      result.description,
+      result.status === 503 ? { 'Retry-After': '2' } : undefined
+    );
+  }
   return jsonResponse(
     {
       access_token: result.accessToken,
-      issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+      ...extra,
       token_type: 'Bearer',
       expires_in: result.expiresIn,
       scope: result.scope,
     },
-    200
+    200,
+    { Pragma: 'no-cache' }
   );
 }

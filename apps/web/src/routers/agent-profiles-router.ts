@@ -1,6 +1,9 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -298,6 +301,34 @@ function getOwner(organizationId: string | undefined, userId: string): ProfileOw
   return { type: 'user', id: userId };
 }
 
+type ProfileAccess = 'read' | 'manage';
+
+/**
+ * Resolve the profile owner for a procedure whose organization target is
+ * optional. A credential bound to an organization may only act in that
+ * organization, so an omitted or mismatched target is refused before any
+ * membership lookup or database access — otherwise it would fall through to
+ * the caller's personal namespace. Personal credentials keep their personal
+ * behavior when organizationId is omitted.
+ */
+async function resolveProfileOwner(
+  ctx: Parameters<typeof ensureOrganizationAccess>[0] & {
+    utsSignedOrganizationId?: string;
+  },
+  organizationId: string | undefined,
+  access: ProfileAccess
+): Promise<ProfileOwner> {
+  assertSignedOrganizationScope(ctx, organizationId);
+  if (organizationId) {
+    if (access === 'read') {
+      await ensureOrganizationAccess(ctx, organizationId);
+    } else {
+      await ensureOrganizationManageAccess(ctx, organizationId);
+    }
+  }
+  return getOwner(organizationId, ctx.user.id);
+}
+
 /**
  * Decode the base64 archive supplied by the client. The encoded-length budget
  * is enforced on the raw string before any base64 decoding or archive work, so
@@ -336,10 +367,7 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileSummarySchema))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileService.listProfiles(db, owner);
     }),
 
@@ -390,10 +418,7 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(ProfileResponseSchema)
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileService.getProfile(db, input.profileId, owner);
     }),
 
@@ -410,10 +435,7 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(ProfileSummarySchema)
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileService.getProfileOverview(db, input.profileId, owner);
     }),
 
@@ -429,10 +451,7 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileAgentResponseSchema))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileAgentsService.getProfileAgents(db, input.profileId, owner);
     }),
 
@@ -448,10 +467,7 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileVarResponseSchema))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileVarsService.listVars(db, input.profileId, owner);
     }),
 
@@ -461,10 +477,7 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileCommandResponseSchema))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileCommandsService.listCommands(db, input.profileId, owner);
     }),
 
@@ -474,10 +487,7 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileMcpServerResponseSchema))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileMcpService.getProfileMcpServers(db, input.profileId, owner);
     }),
 
@@ -487,10 +497,7 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileSkillResponseSchema))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileSkillsService.getProfileSkills(db, input.profileId, owner);
     }),
 
@@ -500,10 +507,7 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileKiloCommandResponseSchema))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileKiloCommandsService.getProfileKiloCommands(db, input.profileId, owner);
     }),
 
@@ -519,10 +523,7 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileInstructionResponseSchema))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileInstructionsService.getProfileInstructions(db, input.profileId, owner);
     }),
 
@@ -548,10 +549,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         return await profileService.createProfileWithContent(
           db,
@@ -599,10 +597,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileService.updateProfile(db, input.profileId, owner, {
         name: input.name,
         description: input.description,
@@ -619,10 +614,7 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      const owner = getOwner(input.organizationId, ctx.user.id);
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         await profileService.deleteProfile(db, input.profileId, owner);
         return { success: true };
@@ -650,10 +642,7 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileService.setDefaultProfile(db, input.profileId, owner);
       return { success: true };
     }),
@@ -666,10 +655,7 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileService.clearDefaultProfile(db, input.profileId, owner);
       return { success: true };
     }),
@@ -687,10 +673,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileVarsService.setVar(
         db,
         publicKey,
@@ -717,10 +700,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileVarsService.deleteVar(db, input.profileId, input.key, owner);
       return { success: true };
     }),
@@ -737,10 +717,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileCommandsService.setCommands(db, input.profileId, input.commands, owner);
       return { success: true };
     }),
@@ -759,10 +736,7 @@ export const agentProfilesRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await repoBindingService.bindProfileToRepo(
         db,
         owner,
@@ -785,10 +759,7 @@ export const agentProfilesRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await repoBindingService.unbindRepo(db, owner, input.repoFullName, input.platform);
     }),
 
@@ -803,10 +774,7 @@ export const agentProfilesRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return repoBindingService.listBindings(db, owner);
     }),
 
@@ -827,10 +795,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         return await profileMcpService.createMcpServer(
           db,
@@ -867,10 +832,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         await profileMcpService.updateMcpServer(
           db,
@@ -905,10 +867,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileMcpService.deleteMcpServer(db, input.profileId, input.mcpServerId, owner);
       return { success: true };
     }),
@@ -927,10 +886,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileMcpService.setMcpEnabled(
         db,
         input.profileId,
@@ -956,10 +912,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       return profileSkillsService.createCustomSkill(
         db,
         input.profileId,
@@ -986,10 +939,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         return await profileSkillsService.createSkillsShSkill(
           db,
@@ -1021,10 +971,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileSkillsService.updateSkill(
         db,
         input.profileId,
@@ -1054,10 +1001,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileSkillsService.deleteSkill(db, input.profileId, input.skillId, owner);
       return { success: true };
     }),
@@ -1076,10 +1020,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileSkillsService.setSkillEnabled(
         db,
         input.profileId,
@@ -1105,10 +1046,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         return await profileAgentsService.createAgent(
           db,
@@ -1144,10 +1082,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         await profileAgentsService.updateAgent(
           db,
@@ -1185,10 +1120,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileAgentsService.deleteAgent(db, input.profileId, input.agentId, owner);
       return { success: true };
     }),
@@ -1204,10 +1136,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         return await profileKiloCommandsService.createKiloCommand(
           db,
@@ -1245,10 +1174,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         await profileKiloCommandsService.updateKiloCommand(
           db,
@@ -1286,10 +1212,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileKiloCommandsService.deleteKiloCommand(
         db,
         input.profileId,
@@ -1310,10 +1233,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileKiloCommandsService.setKiloCommandEnabled(
         db,
         input.profileId,
@@ -1334,10 +1254,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileKiloCommandsService.reorderKiloCommands(
         db,
         input.profileId,
@@ -1362,10 +1279,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       return profileInstructionsService.createInstruction(
         db,
         input.profileId,
@@ -1387,10 +1301,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileInstructionsService.updateInstruction(
         db,
         input.profileId,
@@ -1414,10 +1325,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileInstructionsService.deleteInstruction(
         db,
         input.profileId,
@@ -1441,10 +1349,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileInstructionsService.setInstructionEnabled(
         db,
         input.profileId,
@@ -1472,10 +1377,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(ConfigImportPreviewSchema)
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       const parsed = parseLocalConfigArchive(decodeImportArchive(input.archive));
       return profileImportService.buildImportPreview(db, input.profileId, parsed, owner);
     }),
@@ -1496,10 +1398,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       if (IMPORT_CATEGORIES.every(category => input.selection[category].length === 0)) {
         throw new TRPCError({
           code: 'BAD_REQUEST',

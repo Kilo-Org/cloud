@@ -128,6 +128,7 @@ export const noticeKind = uts.enum('notice_kind', [
   'suspicious_sign_in',
   'sign_in_code_stopped',
   'bot_key_flagged',
+  'credential_leaked',
 ]);
 export const revocationKind = uts.enum('revocation_kind', [
   'subject',
@@ -192,6 +193,8 @@ export const subjectOperation = uts.enum('subject_operation', [
   'membership_sync',
   'sso_organization_sync',
   'credential_removal_sync',
+  'credential_reset_sync',
+  'workos_relink_sync',
 ]);
 export const ticketPurpose = uts.enum('ticket_purpose', [
   'sign_in',
@@ -421,11 +424,18 @@ export const deviceSessions = uts.table(
      * form as `browser_sessions.sso_organization_id`. Null for a sign-in without SSO.
      */
     ssoOrganizationId: text('sso_organization_id'),
+    /** Upstream OIDC session binding inherited from the originating browser session (Back-Channel Logout). */
+    providerIssuer: text('provider_issuer'),
+    providerClientId: text('provider_client_id'),
+    providerSid: text('provider_sid'),
   },
   table => [
     index('device_sessions_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'active'::uts.session_status)`),
+    index('device_sessions_provider_sid_idx')
+      .using('btree', table.providerIssuer, table.providerClientId, table.providerSid)
+      .where(sql`((status = 'active'::uts.session_status) AND (provider_sid IS NOT NULL))`),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],
@@ -448,6 +458,10 @@ export const deviceSessions = uts.table(
     check(
       'device_sessions_status_shape',
       sql`(((status = 'active'::uts.session_status) AND (revoked_at IS NULL) AND (revoke_reason IS NULL)) OR ((status = 'revoked'::uts.session_status) AND (revoked_at IS NOT NULL) AND (revoke_reason IS NOT NULL)))`
+    ),
+    check(
+      'device_sessions_provider_sid_shape',
+      sql`((num_nonnulls(provider_issuer, provider_client_id, provider_sid) = ANY (ARRAY[0, 3])) AND ((provider_issuer IS NULL) OR ((length(provider_issuer) >= 1) AND (length(provider_issuer) <= 2048))) AND ((provider_client_id IS NULL) OR ((length(provider_client_id) >= 1) AND (length(provider_client_id) <= 512))) AND ((provider_sid IS NULL) OR ((length(provider_sid) >= 1) AND (length(provider_sid) <= 512))))`
     ),
   ]
 );
@@ -609,6 +623,8 @@ export const secretCrudConfirmations = uts.table(
     unique('secret_crud_confirmations_challenge_hash_key').on(table.challengeHash),
     unique('secret_crud_confirmations_code_hash_key').on(table.confirmationCodeHash),
     index('secret_crud_confirmations_expires_idx').using('btree', table.expiresAt),
+    index('secret_crud_confirmations_browser_session_idx').using('btree', table.browserSessionId),
+    index('secret_crud_confirmations_account_idx').using('btree', table.accountId),
     foreignKey({
       columns: [table.browserSessionId],
       foreignColumns: [browserSessions.id],
@@ -697,16 +713,31 @@ export const thirdPartyConsents = uts.table(
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
     selectedSsoActivation: uuid('selected_sso_activation'),
     serviceAccountId: text('service_account_id'),
+    /**
+     * The RFC 8707 resources the consent was given for (CIMD section 10.12): canonical, unique and
+     * in ascending byte order. Null for a consent that named no resource, and for device codes.
+     */
+    resources: text('resources').array(),
+    /**
+     * A consent given for a request with RFC 9396 `authorization_details`: it approved that
+     * request only, so it never approves a later request without the user reviewing it again.
+     */
+    requiresReview: boolean('requires_review').notNull().default(false),
   },
   table => [
     check(
       'third_party_consents_service_account_id_check',
       sql`((service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128) AND (service_account_id ~~ 'bot-sa-%'::text)))`
     ),
+    check(
+      'third_party_consents_resources_valid',
+      sql`((resources IS NULL) OR uts.is_resource_set(resources))`
+    ),
     index('third_party_consents_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'active'::uts.credential_status)`),
-    // third_party_consents_active_key uses NULLS NOT DISTINCT (custom SQL).
+    // third_party_consents_active_key uses NULLS NOT DISTINCT (custom SQL) over account_id,
+    // client_id, org_id, scopes, selected_sso_activation, service_account_id and resources.
     index('third_party_consents_client_idx').using('btree', table.clientId),
     foreignKey({
       columns: [table.accountId],
@@ -777,6 +808,9 @@ export const refreshGrants = uts.table(
     index('refresh_grants_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'active'::uts.grant_status)`),
+    index('refresh_grants_account_revoked_idx')
+      .using('btree', table.accountId, table.revokedAt.desc().nullsFirst())
+      .where(sql`(revoked_at IS NOT NULL)`),
     index('refresh_grants_device_session_idx').using('btree', table.deviceSessionId),
     uniqueIndex('refresh_grants_live_widget_key')
       .using('btree', table.parentGrantId)
@@ -861,15 +895,24 @@ export const thirdPartyGrantFamilies = uts.table(
     /** The WorkOS organization the SSO sign-in behind this grant proved; not the selected one. */
     ssoOrganizationId: text('sso_organization_id'),
     serviceAccountId: text('service_account_id'),
+    /** The RFC 9396 details the user approved with the code (`UtsAuthorizationDetailsSchema`). */
+    authorizationDetails: jsonb('authorization_details'),
   },
   table => [
     check(
       'third_party_grant_families_service_account_id_check',
       sql`((service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128) AND (service_account_id ~~ 'bot-sa-%'::text)))`
     ),
+    check(
+      'third_party_grant_families_authorization_details_check',
+      sql`((authorization_details IS NULL) OR ((jsonb_typeof(authorization_details) = 'array'::text) AND (octet_length((authorization_details)::text) <= 4096)))`
+    ),
     index('third_party_grant_families_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'active'::uts.grant_status)`),
+    index('third_party_grant_families_account_revoked_idx')
+      .using('btree', table.accountId, table.revokedAt.desc().nullsFirst())
+      .where(sql`(revoked_at IS NOT NULL)`),
     index('third_party_grant_families_client_idx')
       .using('btree', table.clientId)
       .where(sql`(status = 'active'::uts.grant_status)`),
@@ -1391,11 +1434,22 @@ export const authorizationCodes = uts.table(
     selectedSsoOrganization: text('selected_sso_organization'),
     selectedSsoActivation: uuid('selected_sso_activation'),
     serviceAccountId: text('service_account_id'),
+    nonce: text('nonce'),
+    /** The RFC 9396 details of a third-party request (`UtsAuthorizationDetailsSchema`). */
+    authorizationDetails: jsonb('authorization_details'),
   },
   table => [
     check(
+      'authorization_codes_authorization_details_check',
+      sql`((authorization_details IS NULL) OR ((jsonb_typeof(authorization_details) = 'array'::text) AND (octet_length((authorization_details)::text) <= 4096)))`
+    ),
+    check(
       'authorization_codes_service_account_id_check',
       sql`((service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128) AND (service_account_id ~~ 'bot-sa-%'::text)))`
+    ),
+    check(
+      'authorization_codes_nonce_check',
+      sql`((nonce IS NULL) OR ((length(nonce) >= 1) AND (length(nonce) <= 512) AND (nonce !~ '[[:cntrl:]]'::text)))`
     ),
     index('authorization_codes_browser_session_idx')
       .using('btree', table.browserSessionId)
@@ -1404,6 +1458,11 @@ export const authorizationCodes = uts.table(
       .using('btree', table.consentId)
       .where(sql`(consent_id IS NOT NULL)`),
     index('authorization_codes_expires_idx').using('btree', table.expiresAt),
+    index('authorization_codes_account_expires_idx').using(
+      'btree',
+      table.accountId,
+      table.expiresAt
+    ),
     index('authorization_codes_issued_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'issued'::uts.code_status)`),
@@ -1911,6 +1970,8 @@ export const signInPendingSignups = uts.table(
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
     consumedAt: timestamp('consumed_at', { withTimezone: true, mode: 'string' }),
     vercelJa4: text('vercel_ja4'),
+    providerIssuer: text('provider_issuer'),
+    providerSid: text('provider_sid'),
   },
   table => [
     unique('sign_in_pending_signups_admission_key').on(table.admissionId),
@@ -1943,6 +2004,10 @@ export const signInPendingSignups = uts.table(
     check(
       'sign_in_pending_signups_vercel_ja4',
       sql`((vercel_ja4 IS NULL) OR (vercel_ja4 ~ '^[a-z0-9_]{1,128}$'::text))`
+    ),
+    check(
+      'sign_in_pending_signups_provider_sid_shape',
+      sql`((num_nonnulls(provider_issuer, provider_sid) = ANY (ARRAY[0, 2])) AND ((provider_issuer IS NULL) OR ((length(provider_issuer) >= 1) AND (length(provider_issuer) <= 2048))) AND ((provider_sid IS NULL) OR ((length(provider_sid) >= 1) AND (length(provider_sid) <= 512))))`
     ),
   ]
 );
@@ -1985,11 +2050,18 @@ export const browserSessions = uts.table(
     selectedSsoActivation: uuid('selected_sso_activation'),
     /** The step-up purpose the handle's ceremony proved; no authority on its own. */
     handleStepUpPurpose: text('handle_step_up_purpose'),
+    /** Upstream OIDC session binding from the verified sign-in ID token (Back-Channel Logout). */
+    providerIssuer: text('provider_issuer'),
+    providerClientId: text('provider_client_id'),
+    providerSid: text('provider_sid'),
   },
   table => [
     index('browser_sessions_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'active'::uts.session_status)`),
+    index('browser_sessions_provider_sid_idx')
+      .using('btree', table.providerIssuer, table.providerClientId, table.providerSid)
+      .where(sql`((status = 'active'::uts.session_status) AND (provider_sid IS NOT NULL))`),
     index('browser_sessions_cleanup_idx').using(
       'btree',
       sql`GREATEST(LEAST(idle_expires_at, expires_at, COALESCE(revoked_at, 'infinity'::timestamp with time zone)), COALESCE(cleanup_kept_at, '-infinity'::timestamp with time zone))`
@@ -2036,6 +2108,10 @@ export const browserSessions = uts.table(
     check(
       'browser_sessions_sso_shape',
       sql`(((sso_connection_id IS NULL) OR ('sso'::uts.auth_method = ANY (amr))) AND ((sso_organization_id IS NULL) OR (sso_connection_id IS NOT NULL)))`
+    ),
+    check(
+      'browser_sessions_provider_sid_shape',
+      sql`((num_nonnulls(provider_issuer, provider_client_id, provider_sid) = ANY (ARRAY[0, 3])) AND ((provider_issuer IS NULL) OR ((length(provider_issuer) >= 1) AND (length(provider_issuer) <= 2048))) AND ((provider_client_id IS NULL) OR ((length(provider_client_id) >= 1) AND (length(provider_client_id) <= 512))) AND ((provider_sid IS NULL) OR ((length(provider_sid) >= 1) AND (length(provider_sid) <= 512))))`
     ),
   ]
 );
@@ -2134,6 +2210,9 @@ export const signIns = uts.table(
   },
   table => [
     index('sign_ins_account_idx').using('btree', table.accountId, table.signedInAt),
+    index('sign_ins_browser_session_idx')
+      .using('btree', table.browserSessionId)
+      .where(sql`(browser_session_id IS NOT NULL)`),
     index('sign_ins_notice_idx')
       .using('btree', table.noticeId)
       .where(sql`(notice_id IS NOT NULL)`),
@@ -2259,6 +2338,7 @@ export const subjectOperations = uts.table(
     credentialRecoveryRequired: boolean('credential_recovery_required')
       .notNull()
       .default(sql`false`),
+    requestDigest: bytea('request_digest'),
   },
   table => [
     index('subject_operations_target_source_version_idx').using(
@@ -2280,6 +2360,10 @@ export const subjectOperations = uts.table(
       sql`(jsonb_typeof(feed_entries) = 'array'::text)`
     ),
     check('subject_operations_retention', sql`(expires_at = (created_at + '7 days'::interval))`),
+    check(
+      'subject_operations_request_digest_check',
+      sql`((request_digest IS NULL) OR (octet_length(request_digest) = 32))`
+    ),
   ]
 );
 
@@ -2634,6 +2718,7 @@ export const workflowGrants = uts.table(
     /** The WorkOS connection and organization the SSO sign-in behind this grant proved. */
     ssoConnectionId: text('sso_connection_id'),
     ssoOrganizationId: text('sso_organization_id'),
+    factoryBinding: jsonb('factory_binding'),
   },
   table => [
     index('workflow_grants_account_idx').using('btree', table.accountId),
@@ -2910,6 +2995,8 @@ export const worktreeRuntimeGrants = uts.table(
       'btree',
       sql`((destination ->> 'destinationSessionId'::text))`
     ),
+    index('worktree_runtime_grants_browser_session_idx').using('btree', table.browserSessionId),
+    index('worktree_runtime_grants_account_org_idx').using('btree', table.accountId, table.orgId),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],
@@ -2950,6 +3037,8 @@ export const workspaceSidebarGrants = uts.table(
     endedAt: timestamp('ended_at', { withTimezone: true, mode: 'string' }),
   },
   table => [
+    index('workspace_sidebar_grants_browser_session_idx').using('btree', table.browserSessionId),
+    index('workspace_sidebar_grants_account_org_idx').using('btree', table.accountId, table.orgId),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],
@@ -2997,6 +3086,50 @@ export const dpopProofs = uts.table(
     index('dpop_proofs_expires_idx').using('btree', table.expiresAt),
     primaryKey({ columns: [table.jkt, table.jti], name: 'dpop_proofs_pkey' }),
     check('dpop_proofs_jti_check', sql`((length(jti) >= 16) AND (length(jti) <= 128))`),
+  ]
+);
+
+/**
+ * Processed upstream OIDC Back-Channel Logout Token receipts (`jti` replay protection + feed replay).
+ * Write-once by `uts_app` (`INSERT` only, no `UPDATE`) and retained until `expires_at` (`exp + 5s`).
+ */
+export const backchannelLogoutTokens = uts.table(
+  'backchannel_logout_tokens',
+  {
+    issuer: text().notNull(),
+    clientId: text('client_id').notNull(),
+    jti: text().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+    feedEntries: jsonb('feed_entries')
+      .$type<FeedEntry[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+  },
+  table => [
+    primaryKey({
+      columns: [table.issuer, table.clientId, table.jti],
+      name: 'backchannel_logout_tokens_pkey',
+    }),
+    index('backchannel_logout_tokens_expires_idx').using('btree', table.expiresAt),
+    check(
+      'backchannel_logout_tokens_issuer_check',
+      sql`((length(issuer) >= 1) AND (length(issuer) <= 2048))`
+    ),
+    check(
+      'backchannel_logout_tokens_client_id_check',
+      sql`((length(client_id) >= 1) AND (length(client_id) <= 512))`
+    ),
+    check(
+      'backchannel_logout_tokens_jti_check',
+      sql`((length(jti) >= 1) AND (length(jti) <= 512))`
+    ),
+    check(
+      'backchannel_logout_tokens_feed_entries_check',
+      sql`(jsonb_typeof(feed_entries) = 'array'::text)`
+    ),
   ]
 );
 
@@ -3227,6 +3360,9 @@ export const oidcTrustPolicies = uts.table(
       .where(sql`(status = 'active'::text)`),
     index('oidc_trust_policies_bot_issuer_active_idx')
       .using('btree', table.botUserId, table.issuer)
+      .where(sql`(status = 'active'::text)`),
+    index('oidc_trust_policies_org_created_active_idx')
+      .using('btree', table.orgId, table.createdAt.desc().nullsFirst())
       .where(sql`(status = 'active'::text)`),
     check('oidc_trust_policies_name_check', sql`((length(name) >= 1) AND (length(name) <= 100))`),
     check(

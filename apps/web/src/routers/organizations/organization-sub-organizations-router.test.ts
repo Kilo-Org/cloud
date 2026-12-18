@@ -10,6 +10,8 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createPendingAgreement } from '@/lib/kilo-pass-org/service';
@@ -322,6 +324,88 @@ describe('organization sub-organizations router', () => {
     });
     expect(result.pageInfo).toMatchObject({ page: 1, pageSize: 25, total: 10, pageCount: 1 });
     expect(result.people.some(person => person.kiloUserId === bot.id)).toBe(false);
+  });
+
+  it('collapses people into a single materialized CTE query and keeps out-of-range pages consistent', async () => {
+    const caller = await createCallerForUser(owner.id);
+    const firstPage = await caller.organizations.subOrganizations.people({
+      organizationId: parent.id,
+    });
+
+    const executeSpy = jest.spyOn(db, 'execute');
+    try {
+      const outOfRange = await caller.organizations.subOrganizations.people({
+        organizationId: parent.id,
+        page: 99,
+        pageSize: 10,
+      });
+
+      expect(firstPage.pageInfo.total).toBeGreaterThan(0);
+      expect(outOfRange.people).toEqual([]);
+      expect(outOfRange.children.map(child => child.id)).toEqual([childA.id, childB.id]);
+      expect(outOfRange.pageInfo).toEqual({
+        page: 99,
+        pageSize: 10,
+        total: firstPage.pageInfo.total,
+        pageCount: Math.ceil(firstPage.pageInfo.total / 10),
+      });
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+
+      const statement = executeSpy.mock.calls[0]?.[0];
+      expect(statement).toBeDefined();
+      const { sql: text } = new PgDialect().sqlToQuery(statement as SQL);
+      expect(text).toMatch(/scoped_organizations AS MATERIALIZED/i);
+      expect(text).toMatch(/person_events AS MATERIALIZED/i);
+      expect(text).toMatch(/identities AS MATERIALIZED/i);
+      expect(text).toMatch(/paged_identities AS MATERIALIZED/i);
+      expect(text).toMatch(/SELECT count\(\*\)::int FROM identities/i);
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
+
+  it('rejects an invalid sub-organization filter and short-circuits person events', async () => {
+    const caller = await createCallerForUser(owner.id);
+    const executeSpy = jest.spyOn(db, 'execute');
+    try {
+      for (const invalidId of [parent.id, unrelatedOrganization.id]) {
+        executeSpy.mockClear();
+        await expect(
+          caller.organizations.subOrganizations.people({
+            organizationId: parent.id,
+            subOrganizationId: invalidId,
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: 'Selected organization must be a current sub-organization',
+        });
+        expect(executeSpy).toHaveBeenCalledTimes(1);
+        const statement = executeSpy.mock.calls[0]?.[0];
+        const { sql: text } = new PgDialect().sqlToQuery(statement as SQL);
+        expect(text).toMatch(/EXISTS \(\s*SELECT 1 FROM scoped_organizations/i);
+      }
+
+      await db
+        .update(organizations)
+        .set({ deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, childB.id));
+      executeSpy.mockClear();
+      await expect(
+        caller.organizations.subOrganizations.people({
+          organizationId: parent.id,
+          subOrganizationId: childB.id,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Selected organization must be a current sub-organization',
+      });
+    } finally {
+      executeSpy.mockRestore();
+      await db
+        .update(organizations)
+        .set({ deleted_at: null })
+        .where(eq(organizations.id, childB.id));
+    }
   });
 
   it('searches, filters, and orders aggregate people on the server', async () => {

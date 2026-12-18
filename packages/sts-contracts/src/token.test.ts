@@ -306,6 +306,7 @@ describe('STS scope registry', () => {
           'uts:bot-token.mint',
           'uts:ci-bot-account.provision',
           'uts:workflow-token.mint',
+          'uts:workflow-grant.verify',
           'uts:workflow-grant.migrate-git-forge',
           'uts:keys.revoke-kid',
           'uts:recovery.clear',
@@ -467,7 +468,10 @@ describe('STS scope registry', () => {
           'internal-read-proxy:subjects.revoke',
           'internal-read-proxy:sentry.read',
           'internal-read-proxy:axiom.read',
+          'internal-read-proxy:billing.read',
           'internal-read-proxy:db.explain',
+          'internal-read-proxy:posthog.read',
+          'internal-read-proxy:pylon.read',
         ],
       },
 

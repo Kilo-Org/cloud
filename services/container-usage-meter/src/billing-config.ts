@@ -1,10 +1,3 @@
-import {
-  workerSecretsFor,
-  type BundleBinding,
-  type SecretsExecutionContext,
-} from '@kilocode/secrets-client';
-import { containerUsageMeterBrokerProof, type ContainerUsageMeterSecretsEnv } from './secrets';
-
 export const MINIMUM_REMAINING_MICRODOLLARS = 5_000_000;
 const DEFAULT_WARN_REMAINING_MICRODOLLARS = 10_000_000;
 const CLOUD_AGENT_SERVICE = 'cloud-agent-next';
@@ -19,7 +12,6 @@ export type BillingConfig = {
   services: ReadonlySet<string>;
   userIds: ReadonlySet<string>;
   orgIds: ReadonlySet<string>;
-  cloudAgentUserIds: ReadonlySet<string>;
   cloudAgentOrgIds: ReadonlySet<string>;
   cloudAgentExemptOrgIds: ReadonlySet<string>;
   cloudAgentShadowUserIds: ReadonlySet<string>;
@@ -33,12 +25,11 @@ export const SHADOW_ONLY_BILLING_CONFIG: BillingConfig = {
   services: new Set(),
   userIds: new Set(),
   orgIds: new Set(),
-  cloudAgentUserIds: new Set(),
   cloudAgentOrgIds: new Set(),
   cloudAgentExemptOrgIds: new Set(),
   cloudAgentShadowUserIds: new Set(),
   cloudAgentShadowOrgIds: new Set(),
-  cloudAgentConfigValid: false,
+  cloudAgentConfigValid: true,
   warnRemainingMicrodollars: DEFAULT_WARN_REMAINING_MICRODOLLARS,
   enabled: false,
 };
@@ -55,25 +46,7 @@ type BillingEnvironment = {
   CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS?: string;
 };
 
-export type BillingConfigEnv = BillingEnvironment &
-  Pick<ContainerUsageMeterSecretsEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'WORKER_ENV'> & {
-    STS?: BundleBinding;
-    CONTAINER_BILLING_CLOUD_AGENT_USER_IDS?: string;
-  };
-
-export async function loadBillingConfig(
-  env: BillingConfigEnv,
-  ctx: SecretsExecutionContext
-): Promise<BillingConfig> {
-  const allowlist =
-    env.WORKER_ENV === 'development'
-      ? env.CONTAINER_BILLING_CLOUD_AGENT_USER_IDS
-      : await workerSecretsFor(env.STS, { brokerProof: containerUsageMeterBrokerProof(env) }).get(
-          'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS',
-          ctx
-        );
-  return billingConfigFromEnv(env, allowlist);
-}
+export type BillingConfigEnv = BillingEnvironment;
 
 function parseRequiredAllowlist(value: string | undefined): ReadonlySet<string> | null {
   if (!value) return null;
@@ -106,7 +79,7 @@ function parseCloudAgentIdAllowlist(
   value: string | undefined,
   options: {
     idType: 'org' | 'user';
-    allowWildcardOutsideProduction: boolean;
+    wildcard: 'global' | 'nonproduction' | 'never';
     environment: string | undefined;
   }
 ): ParsedCloudAgentIdList {
@@ -120,7 +93,7 @@ function parseCloudAgentIdAllowlist(
       return { values: new Set(), invalid: true, acceptedWildcard: false };
     }
     if (WILDCARD_PATTERN.test(item)) {
-      if (item !== '*' || !options.allowWildcardOutsideProduction) {
+      if (item !== '*' || options.wildcard === 'never') {
         return { values: new Set(), invalid: true, acceptedWildcard: false };
       }
       wildcard = true;
@@ -136,7 +109,7 @@ function parseCloudAgentIdAllowlist(
     }
     values.add(item);
   }
-  if (wildcard && !allowsWildcard(options.environment)) {
+  if (wildcard && options.wildcard === 'nonproduction' && !allowsWildcard(options.environment)) {
     return { values: new Set(), invalid: true, acceptedWildcard: false };
   }
   return { values, invalid: false, acceptedWildcard: wildcard };
@@ -146,34 +119,30 @@ function allowsWildcard(environment: string | undefined): boolean {
   return environment === 'development';
 }
 
-function isCloudAgentService(service: string): boolean {
+export function isCloudAgentService(service: string): boolean {
   return service === CLOUD_AGENT_SERVICE || service.startsWith(CLOUD_AGENT_SERVICE_PREFIX);
 }
 
-/**
- * Invalid configuration deliberately leaves affected usage in shadow mode.
- * Legacy payer lists remain independent during the compatibility rollout.
- */
-export function billingConfigFromEnv(
-  env: BillingEnvironment,
-  cloudAgentUserAllowlist?: string
-): BillingConfig {
+export function billingConfigFromEnv(env: BillingEnvironment): BillingConfig {
   const services = parseServiceAllowlist(env.CONTAINER_BILLING_SERVICES);
   const userIds = parsePayerAllowlist(env.CONTAINER_BILLING_USER_IDS);
   const orgIds = parsePayerAllowlist(env.CONTAINER_BILLING_ORG_IDS);
-  const cloudAgentUserIds = parsePayerAllowlist(cloudAgentUserAllowlist);
-  const cloudAgentOrgIds = parsePayerAllowlist(env.CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS);
+  const enrollment = parseCloudAgentIdAllowlist(env.CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS, {
+    idType: 'org',
+    wildcard: 'global',
+    environment: env.WORKER_ENV,
+  });
   const cloudAgentExemptOrgIds = parseCloudAgentIdAllowlist(
     env.CONTAINER_BILLING_CLOUD_AGENT_EXEMPT_ORG_IDS,
-    { idType: 'org', allowWildcardOutsideProduction: false, environment: env.WORKER_ENV }
+    { idType: 'org', wildcard: 'never', environment: env.WORKER_ENV }
   );
   const cloudAgentShadowUserIds = parseCloudAgentIdAllowlist(
     env.CONTAINER_BILLING_CLOUD_AGENT_SHADOW_USER_IDS,
-    { idType: 'user', allowWildcardOutsideProduction: true, environment: env.WORKER_ENV }
+    { idType: 'user', wildcard: 'nonproduction', environment: env.WORKER_ENV }
   );
   const cloudAgentShadowOrgIds = parseCloudAgentIdAllowlist(
     env.CONTAINER_BILLING_CLOUD_AGENT_SHADOW_ORG_IDS,
-    { idType: 'org', allowWildcardOutsideProduction: true, environment: env.WORKER_ENV }
+    { idType: 'org', wildcard: 'nonproduction', environment: env.WORKER_ENV }
   );
   const warnRemainingMicrodollars = Number(env.CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS);
   const validThreshold =
@@ -185,29 +154,23 @@ export function billingConfigFromEnv(
     orgIds !== null &&
     (userIds.size > 0 || orgIds.size > 0) &&
     validThreshold;
-  const cloudAgentEnabled =
-    services !== null &&
-    services.has(CLOUD_AGENT_SERVICE) &&
-    cloudAgentUserIds !== null &&
-    cloudAgentOrgIds !== null &&
-    (cloudAgentUserIds.size > 0 || cloudAgentOrgIds.size > 0) &&
-    validThreshold;
-  const cloudAgentLegacyListsValid = cloudAgentUserIds !== null && cloudAgentOrgIds !== null;
   const cloudAgentConfigValid =
     services !== null &&
+    validThreshold &&
+    env.CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS !== undefined &&
+    !enrollment.invalid &&
     !cloudAgentExemptOrgIds.invalid &&
     !cloudAgentShadowUserIds.invalid &&
     !cloudAgentShadowOrgIds.invalid;
+  const cloudAgentEnabled =
+    cloudAgentConfigValid &&
+    services?.has(CLOUD_AGENT_SERVICE) === true &&
+    enrollment.values.size > 0;
   const config: BillingConfig = {
     services: services ?? SHADOW_ONLY_BILLING_CONFIG.services,
     userIds: userIds ?? SHADOW_ONLY_BILLING_CONFIG.userIds,
     orgIds: orgIds ?? SHADOW_ONLY_BILLING_CONFIG.orgIds,
-    cloudAgentUserIds: cloudAgentLegacyListsValid
-      ? cloudAgentUserIds
-      : SHADOW_ONLY_BILLING_CONFIG.cloudAgentUserIds,
-    cloudAgentOrgIds: cloudAgentLegacyListsValid
-      ? cloudAgentOrgIds
-      : SHADOW_ONLY_BILLING_CONFIG.cloudAgentOrgIds,
+    cloudAgentOrgIds: enrollment.values,
     cloudAgentExemptOrgIds: cloudAgentExemptOrgIds.values,
     cloudAgentShadowUserIds: cloudAgentShadowUserIds.values,
     cloudAgentShadowOrgIds: cloudAgentShadowOrgIds.values,
@@ -225,11 +188,8 @@ export function billingConfigFromEnv(
       ...(services?.has('gastown') && userIds === null ? ['CONTAINER_BILLING_USER_IDS'] : []),
       ...(services?.has('gastown') && orgIds === null ? ['CONTAINER_BILLING_ORG_IDS'] : []),
       ...(services?.has(CLOUD_AGENT_SERVICE) &&
-      (cloudAgentUserIds === null || cloudAgentOrgIds === null)
-        ? [
-            ...(cloudAgentUserIds === null ? ['CONTAINER_BILLING_CLOUD_AGENT_USER_IDS'] : []),
-            ...(cloudAgentOrgIds === null ? ['CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS'] : []),
-          ]
+      (enrollment.invalid || env.CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS === undefined)
+        ? ['CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS']
         : []),
       ...(cloudAgentExemptOrgIds.invalid ? ['CONTAINER_BILLING_CLOUD_AGENT_EXEMPT_ORG_IDS'] : []),
       ...(cloudAgentShadowUserIds.invalid ? ['CONTAINER_BILLING_CLOUD_AGENT_SHADOW_USER_IDS'] : []),
@@ -240,7 +200,7 @@ export function billingConfigFromEnv(
         event: 'container_billing_configuration',
         enabled: config.enabled,
         services: [...config.services],
-        cloudAgentUsersEnrolled: config.cloudAgentUserIds.size > 0,
+        cloudAgentUsersEnrolled: config.cloudAgentOrgIds.has('*'),
         cloudAgentOrganizationsEnrolled: config.cloudAgentOrgIds.size > 0,
         warnRemainingMicrodollars: config.warnRemainingMicrodollars,
       })
@@ -286,12 +246,15 @@ export function billingModeFor(
     ? config.services.has(CLOUD_AGENT_SERVICE)
     : config.services.has(service);
   if (!config.enabled || !serviceEnabled) return 'shadow';
-  const payerIds = cloudAgentService
-    ? subject.type === 'user'
-      ? config.cloudAgentUserIds
-      : config.cloudAgentOrgIds
-    : subject.type === 'user'
-      ? config.userIds
-      : config.orgIds;
-  return payerIds.has(subject.id) || (cloudAgentService && payerIds.has('*')) ? 'paid' : 'shadow';
+  if (cloudAgentService) {
+    if (!config.cloudAgentConfigValid) return 'shadow';
+    // Explicit IDs are organization-only. A single wildcard enrolls both payer types.
+    return config.cloudAgentOrgIds.has('*') ||
+      (subject.type === 'org' && config.cloudAgentOrgIds.has(subject.id))
+      ? 'paid'
+      : 'shadow';
+  }
+  return (subject.type === 'user' ? config.userIds : config.orgIds).has(subject.id)
+    ? 'paid'
+    : 'shadow';
 }

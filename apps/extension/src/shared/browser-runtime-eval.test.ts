@@ -40,14 +40,18 @@ const createFakeTabsApi = (): BrowserTabsApi => {
 };
 
 const createRuntime = () => {
+  const worlds: ('ISOLATED' | 'MAIN')[] = [];
   const scriptingApi: BrowserScriptingApi = {
-    executeScript: <InjectionResult>(_details: {
+    executeScript: <InjectionResult>(details: {
       readonly args: string[];
       readonly func: (...args: string[]) => InjectionResult;
       readonly target: { readonly tabId: number; readonly documentIds?: string[] };
       readonly world: 'ISOLATED' | 'MAIN';
-    }): Promise<BrowserScriptingInjectionResult[]> =>
-      Promise.resolve([{ documentId: 'doc-1', result: 'ok' }]),
+    }): Promise<BrowserScriptingInjectionResult[]> => {
+      worlds.push(details.world);
+
+      return Promise.resolve([{ documentId: 'doc-1', result: 'ok' }]);
+    },
   };
   const leases = createTabLeaseRegistry({});
   const runtime = createBrowserRuntime({
@@ -57,23 +61,36 @@ const createRuntime = () => {
     tabsApi: createFakeTabsApi(),
   });
 
-  return { leases, runtime };
+  return { leases, runtime, worlds };
 };
 
 describe('browser runtime workflow eval', () => {
   it("runs every page of a run under the run's one caller and frees the tab when it is disposed", async () => {
-    const { leases, runtime } = createRuntime();
+    const { leases, runtime, worlds } = createRuntime();
     const run = workflow('run-1');
 
-    await expect(
-      runtime.evalInTab({ caller: run, code: 'return 1;', tabId: TAB_ID })
-    ).resolves.toMatchObject({ ok: true });
+    const first = await runtime.evalInTab({ caller: run, code: 'return 1;', tabId: TAB_ID });
+    expect({
+      holder: leases.holder(TAB_ID)?.caller,
+      result: first,
+      worlds: [...worlds],
+    }).toMatchObject({
+      holder: run,
+      result: { ok: true },
+      worlds: ['ISOLATED'],
+    });
 
     // Between pages the run still owns the tab; the next page is the same caller, so it is granted.
-    expect(leases.holder(TAB_ID)?.caller).toStrictEqual(run);
-    await expect(
-      runtime.evalInTab({ caller: run, code: 'return 2;', tabId: TAB_ID })
-    ).resolves.toMatchObject({ ok: true });
+    const second = await runtime.evalInTab({ caller: run, code: 'return 2;', tabId: TAB_ID });
+    expect({
+      holder: leases.holder(TAB_ID)?.caller,
+      result: second,
+      worlds: [...worlds],
+    }).toMatchObject({
+      holder: run,
+      result: { ok: true },
+      worlds: ['ISOLATED', 'ISOLATED'],
+    });
 
     // A different caller queues behind the run: the run still holds the tab, which is why the second page above worked.
     const other = runtime.evalInTab({

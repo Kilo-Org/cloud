@@ -220,8 +220,11 @@ test('checkResourceShrinking returns true when the sentinel is absent', () => {
 
 test('bundleBufferContains matches UTF-8 and UTF-16LE bytes', () => {
   const utf16Buffer = Buffer.from(BUNDLE_CONTENT, 'utf16le');
-  assert.equal(bundleBufferContains(Buffer.from(BUNDLE_CONTENT, 'utf8'), 'maskAllText'), true);
-  assert.equal(bundleBufferContains(utf16Buffer, 'maskAllText'), true);
+  assert.equal(
+    bundleBufferContains(Buffer.from(BUNDLE_CONTENT, 'utf8'), 'consent-accepted-'),
+    true
+  );
+  assert.equal(bundleBufferContains(utf16Buffer, 'consent-accepted-'), true);
   assert.equal(bundleBufferContains(utf16Buffer, 'us.i.posthog.com'), true);
   assert.equal(bundleBufferContains(utf16Buffer, 'absent-marker'), false);
 });
@@ -247,13 +250,13 @@ test('inspectJsBundles reports all needles and hasDebugId for a UTF-16LE jsbundl
   assert.equal(result.hasDebugId, true);
 });
 
-test('inspectJsBundles lacks maskAllText when the bundle omits it', () => {
+test('inspectJsBundles lacks consent-accepted- when the bundle omits it', () => {
   const content = [
-    ...INSPECT_JS_NEEDLES.filter(needle => needle !== 'maskAllText'),
+    ...INSPECT_JS_NEEDLES.filter(needle => needle !== 'consent-accepted-'),
     'debugId',
   ].join(' ');
   const result = withFixture([['index.jsbundle', content]], inspectJsBundles);
-  assert.equal(result.needlesFound.includes('maskAllText'), false);
+  assert.equal(result.needlesFound.includes('consent-accepted-'), false);
 });
 
 test('inspectJsBundles reports hasDebugId false when debug-id markers are absent', () => {

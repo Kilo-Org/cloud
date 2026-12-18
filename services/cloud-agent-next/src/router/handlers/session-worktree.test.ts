@@ -334,7 +334,10 @@ function fixture(options?: {
     ...(options?.botId ? { botId: options.botId } : {}),
     request: { headers } as Request,
     env: {
-      CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('shadow') },
+      CONTAINER_USAGE_METER: {
+        getBillingMode: vi.fn().mockResolvedValue('shadow'),
+        getBillingPolicy: vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false }),
+      },
       INTERNAL_API_SECRET: INTERNAL_SECRET,
       ...(options?.omitNextAuthSecret
         ? {}

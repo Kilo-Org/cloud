@@ -167,6 +167,7 @@ describe('workspace authority adoption', () => {
       authorizationId: stored.id,
       worktreeId: worktreeFor(root),
       organizationId: null,
+      delegationExpiresAt: stored.delegationExpiresAt,
     });
     const page = await workspace.listChildren({ limit: 10 });
     expect(page.sessions.map(entry => entry.cloudAgentSessionId)).toEqual(children);

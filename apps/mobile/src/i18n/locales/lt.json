@@ -245,7 +245,6 @@
     "resendCode": "Siųsti kodą iš naujo",
     "termsPrefix": "Tęsdami sutinkate su mūsų ",
     "termsInSentence": "Paslaugų teikimo sąlygomis",
-    "terms": "Naudojimo sąlygos",
     "termsConnector": " ir ",
     "termsSuffix": ".",
     "moreSignInOptions": "Daugiau prisijungimo parinkčių",
@@ -3463,11 +3462,9 @@
     "aiProvidersTitle": "AI modelių teikėjai",
     "gatewayTitle": "Kilo Gateway (mūsų serverinė dalis)",
     "crashReportingTitle": "Strigčių ataskaitos",
-    "crashReportingNote": "Strigčių ataskaitose nėra ekrano vaizdų, nebent įjungtas neprivalomas bendrinimas (žr. žemiau). Niekada nefiksuojame ekrano rodinių hierarchijos.",
+    "crashReportingNote": "Strigčių ataskaitose niekada nebūna ekrano vaizdų ar ekrano rodinių hierarchijos.",
     "productAnalyticsTitle": "Naudojimo analizė",
     "productAnalyticsNote": "Užklausų ir pokalbių turinys nesiunčiamas naudojimo analizei.",
-    "errorScreenshotsTitle": "Ekrano kopijos įvykus klaidai ir sesijų įrašai",
-    "errorScreenshotsNote": "Prieš siunčiant bet kokius duomenis, tekstas ir paveikslėliai užmaskuojami jūsų įrenginyje.",
     "installAttributionTitle": "Įdiegimo šaltinio nustatymas",
     "voiceTranscriptionTitle": "Balso transkribavimas",
     "retentionPrefix": "Visus saugojimo terminus, jūsų teises ir kontaktinę informaciją rasite",
@@ -3505,12 +3502,6 @@
     "productAnalyticsWhat": "Programėlės įvykiai (paleidimai, peržiūrėti ekranai, funkcijų naudojimas), įrenginio tipas ir programėlės versija.",
     "productAnalyticsWhy": "Programėlės našumui matuoti ir funkcijų naudojimui suprasti.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Užmaskuotos ekrano kopijos įvykus klaidai ir nedidelės dalies sesijų įrašai su užmaskuotu turiniu.",
-    "errorScreenshotsWhy": "Pamatyti, ką programėlė rodė įvykus trikčiai.",
-    "performanceProfilingTitle": "Našumo profiliavimas",
-    "performanceProfilingWhat": "CPU profiliai iš nedidelės dalies sesijų, įskaitant funkcijų pavadinimus ir iškvietimų krūvas.",
-    "performanceProfilingWhy": "Rasti ir pataisyti kodą, kuris lėtina programėlę.",
-    "performanceProfilingNote": "Profiliai fiksuoja funkcijų pavadinimus ir iškvietimų krūvas, niekada – jūsų užklausas ar pokalbių turinį.",
     "installAttributionWhat": "Įdiegimo šaltinis ir kampanijų identifikatoriai.",
     "installAttributionWhy": "Suprasti, kurie kanalai pritraukia naujus naudotojus.",
     "installAttributionWho": "AppsFlyer.",
@@ -4037,7 +4028,8 @@
     "signInTimedOut": "Prisijungimui skirtas laikas baigėsi. Bandyk dar kartą.",
     "tooManySignInAttempts": "Per daug bandymų prisijungti. Palauk ir bandyk dar kartą.",
     "emailLinkSent": "Išsiuntėme prisijungimo nuorodą į tavo el. paštą. Atidaryk ją, kad prisijungtum, arba naudok „$t(login.moreSignInOptions)“.",
-    "emailCodesStopped": "Prisijungimo kodai šiuo metu nepasiekiami šiam el. pašto adresui. Naudok prisijungimo nuorodą savo pašto dėžutėje arba „$t(login.moreSignInOptions)“."
+    "emailCodesStopped": "Prisijungimo kodai šiuo metu nepasiekiami šiam el. pašto adresui. Naudok prisijungimo nuorodą savo pašto dėžutėje arba „$t(login.moreSignInOptions)“.",
+    "grantLimit": "Per daug aktyvių prisijungimų. Atsijunk nuo įrenginio adresu app.kilo.ai/account/sessions ir bandyk dar kartą maždaug po 20 minučių."
   },
   "models": {
     "auto": {

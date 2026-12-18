@@ -83,4 +83,27 @@ enum HomeWidgetUtsPolicy {
   ) -> Bool {
     accessExpiresAt > now + renewalMargin || refreshExpiresAt > now
   }
+
+  /// RFC 9449 section 8: the nonce a `DPoP-Nonce` response header names for
+  /// the issuer's next proof. A missing or blank header names none.
+  static func dpopNonce(_ header: String?) -> String? {
+    guard let header, !header.allSatisfy(\.isWhitespace) else { return nil }
+    return header
+  }
+
+  /// The nonce a token response asks the next attempt to prove with, or nil
+  /// when the response is final. Only a 400 `use_dpop_nonce` refusal that
+  /// names a nonce is answered, and only once: a second refusal is final.
+  static func nonceRetry(status: Int, error: String?, nonceHeader: String?, retried: Bool) -> String? {
+    guard !retried, status == 400, error == "use_dpop_nonce" else { return nil }
+    return dpopNonce(nonceHeader)
+  }
+
+  /// The claims of a token-endpoint DPoP proof. Every proof carries its own
+  /// `jti` and `iat`, and names the server nonce only when the issuer gave one.
+  static func proofClaims(htu: String, iat: Int, jti: String, nonce: String?) -> [String: Any] {
+    var claims: [String: Any] = ["htm": "POST", "htu": htu, "iat": iat, "jti": jti]
+    if let nonce = dpopNonce(nonce) { claims["nonce"] = nonce }
+    return claims
+  }
 }

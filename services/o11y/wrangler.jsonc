@@ -12,7 +12,7 @@
   // https://developers.cloudflare.com/workers/observability/traces/spans-and-attributes/
   "observability": {
     "enabled": true,
-    "logs": { "enabled": true, "invocation_logs": true },
+    "logs": { "enabled": true, "invocation_logs": false },
     "traces": { "enabled": false },
   },
   "logpush": true,

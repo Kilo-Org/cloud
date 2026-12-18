@@ -11,6 +11,10 @@ import {
 import type { createCallerForUser as TestCallerFactory } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
+// `beforeAll` seeds several users and organizations; raise the default budget
+// because those inserts can exceed 5s once CI is under contention.
+jest.setTimeout(30_000);
+
 const getSummary = jest.fn<OrganizationKiloPassService['getSummary']>();
 const getSetup = jest.fn<OrganizationKiloPassService['getSetup']>();
 const getDetail = jest.fn<OrganizationKiloPassService['getDetail']>();

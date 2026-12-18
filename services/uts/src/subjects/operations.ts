@@ -10,6 +10,7 @@ import {
   AuthorityHoldReferenceSchema,
   type AuthorityKind,
   CredentialRemovalRequestSchema,
+  CredentialResetRequestSchema,
   EmailSyncRequestSchema,
   MembershipRemovedRequestSchema,
   type SubjectOperation,
@@ -17,6 +18,7 @@ import {
   type SubjectOperationResult,
   type UtsEnvironment,
   type WebMirrorImportRequest,
+  WorkosRelinkRequestSchema,
   reasonAllowed,
 } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
@@ -240,6 +242,20 @@ async function syncOf(
       if (!parsed.success) return null;
       const request = parsed.data;
       const row = await deps.subjects(store => store.syncCredentialRemoval({ ...caller, request }));
+      return { operationId: request.operation_id, row };
+    }
+    case 'credential-reset': {
+      const parsed = CredentialResetRequestSchema.safeParse(body);
+      if (!parsed.success) return null;
+      const request = parsed.data;
+      const row = await deps.subjects(store => store.syncCredentialReset({ ...caller, request }));
+      return { operationId: request.operation_id, row };
+    }
+    case 'workos-relink': {
+      const parsed = WorkosRelinkRequestSchema.safeParse(body);
+      if (!parsed.success) return null;
+      const request = parsed.data;
+      const row = await deps.subjects(store => store.syncWorkosRelink({ ...caller, request }));
       return { operationId: request.operation_id, row };
     }
     case 'membership-removed': {

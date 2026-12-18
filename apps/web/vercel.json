@@ -262,11 +262,6 @@
       "path": "/api/cron/drain-spend-alert-deliveries",
       "requestMethod": "GET"
     },
-    "prune-spend-alert-hourly": {
-      "schedule": "0 1 * * *",
-      "path": "/api/cron/prune-spend-alert-hourly",
-      "requestMethod": "GET"
-    },
     "maintenance-notices": {
       "schedule": "*/15 * * * *",
       "path": "/api/cron/maintenance-notices",

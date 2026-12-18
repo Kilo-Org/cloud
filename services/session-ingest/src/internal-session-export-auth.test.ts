@@ -64,28 +64,27 @@ describe('GET /internal/session/:sessionId/export STS admission (SI-STS-01)', ()
    * Omits `X-Kilo-User-Id`, so an admitted request stops at the handler's 400 before any
    * storage read: 400 proves admission, 401 proves refusal.
    */
-  function requestExport(mode: string, headers: Record<string, string> = {}) {
+  function requestExport(headers: Record<string, string> = {}) {
     return app.request(
       ROUTE,
       { headers },
       {
         WORKER_ENV: 'production',
-        SESSION_INGEST_RPC_AUTH_MODE: mode,
         STS_ENVIRONMENT: 'production',
       } as never,
       { props: { caller: 'cloud-agent-next' }, waitUntil: () => undefined } as never
     );
   }
 
-  it.each(['expand', 'enforce'])('admits a valid STS token in %s mode', async mode => {
-    const response = await requestExport(mode, {
+  it('admits a valid STS token', async () => {
+    const response = await requestExport({
       'X-Kilo-Service-Authorization': `Bearer ${await token()}`,
     });
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: 'Missing X-Kilo-User-Id' });
   });
 
-  describe.each(['expand', 'enforce'])('in %s mode', mode => {
+  describe('refusal', () => {
     it.each([
       ['a wrong scope', () => token({ scope: 'different:scope' })],
       ['a wrong workload', () => token({ sub: 'service:web', client_id: 'web', req: 'web' })],
@@ -94,48 +93,22 @@ describe('GET /internal/session/:sessionId/export STS admission (SI-STS-01)', ()
         async () => token({}, (await generateKeyPair('EdDSA')).privateKey),
       ],
     ] as const)('refuses a token with %s', async (_label, mint) => {
-      const response = await requestExport(mode, {
+      const response = await requestExport({
         'X-Kilo-Service-Authorization': `Bearer ${await mint()}`,
       });
       expect(response.status).toBe(401);
     });
 
     it('refuses a malformed service authorization header', async () => {
-      const response = await requestExport(mode, {
+      const response = await requestExport({
         'X-Kilo-Service-Authorization': 'Basic not-a-bearer',
       });
       expect(response.status).toBe(401);
     });
   });
 
-  it('refuses a tokenless call in enforce mode', async () => {
-    const response = await requestExport('enforce');
+  it('refuses a tokenless call', async () => {
+    const response = await requestExport();
     expect(response.status).toBe(401);
-  });
-
-  it('admits a tokenless call in expand mode and logs internal_rpc_legacy_tokenless', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const response = await requestExport('expand');
-    expect(response.status).toBe(400);
-    const events = log.mock.calls
-      .map(([line]) => String(line))
-      .filter(line => line.startsWith('{'))
-      .map(line => JSON.parse(line) as unknown);
-    expect(events).toContainEqual({
-      event: 'internal_rpc_legacy_tokenless',
-      receiver: 'session-ingest',
-      route: 'internalSessionExport',
-      caller: 'cloud-agent-next',
-    });
-  });
-
-  it('defaults to expand when the mode is unset', async () => {
-    const response = await app.request(
-      ROUTE,
-      {},
-      { WORKER_ENV: 'production' } as never,
-      { props: { caller: 'cloud-agent-next' }, waitUntil: () => undefined } as never
-    );
-    expect(response.status).toBe(400);
   });
 });

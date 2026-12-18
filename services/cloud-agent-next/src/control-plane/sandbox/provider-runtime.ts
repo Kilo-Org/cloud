@@ -20,6 +20,7 @@ import { writeProviderPin } from './allocation-store.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { defaultPin, readProviderPin } from './provider-pin.js';
+import { isSandboxV1Workspace, readWorkspaceSpec } from './workspace-spec.js';
 import type { WorkspaceStopState } from './workspace-stop.js';
 
 const RUNTIME_HARNESS_KEY = 'runtime_harness';
@@ -188,7 +189,7 @@ export type ProviderRuntime = ReturnType<typeof createProviderRuntime>;
 /** The owners a provider stop asks. Each answer is read when it is used. */
 export type ProviderRuntimeOwners = {
   allocation: { read(): Promise<AllocationState> };
-  stop: Pick<WorkspaceStopState, 'read'>;
+  stop: Pick<WorkspaceStopState, 'read' | 'factory'>;
   provider: ProviderRuntime;
 };
 
@@ -204,27 +205,42 @@ export type ProviderLeaseOwners = {
  */
 export async function runProviderStop(
   platform: Platform,
-  owners: ProviderRuntimeOwners,
+  db: ProviderRuntimeDatabase,
+  owners: ProviderRuntimeOwners & { launch: { busy(): boolean } },
+  allocationId: string | null,
   stopAttempt: number
 ): Promise<void> {
   const state = await owners.allocation.read();
-  if (state.kind !== 'stopping' || state.stopAttempt !== stopAttempt || state.stopPending) return;
+  if (
+    state.kind !== 'stopping' ||
+    state.allocationId !== allocationId ||
+    state.stopAttempt !== stopAttempt ||
+    state.stopPending
+  )
+    return;
   const intent: ProviderAllocationIntent = {
     intentId: state.allocationId ?? '',
     createdAt: Date.now(),
     allocationName: owners.provider.allocationName(),
+    containment: owners.provider.containment(),
   };
   let confirmed = false;
   let verifiedStopEpoch: number | undefined;
   try {
     const stop = await owners.stop.read();
+    const factory = owners.stop.factory();
+    const factoryStop = factory?.allocationId === allocationId ? factory : undefined;
     const retained = owners.provider.adapter().retainedWorkspace;
     const verifiedDisk = stop.retainedDisk;
     const verified =
       verifiedDisk !== undefined &&
       verifiedDisk.providerRef === state.providerRef &&
-      verifiedDisk.allocationId === state.allocationId;
+      verifiedDisk.allocationId === state.allocationId &&
+      (factoryStop?.forceAt == null || Date.now() < factoryStop.forceAt);
     if (verified) verifiedStopEpoch = stop.epoch;
+    const workspace = owners.launch.busy() ? readWorkspaceSpec(db) : null;
+    const launching =
+      isSandboxV1Workspace(workspace) && workspace?.spec.factoryGrantId !== undefined;
     const result = await withTimeout(
       verified
         ? (retained?.stopVerified?.(verifiedDisk.providerRef) ??
@@ -233,7 +249,8 @@ export async function runProviderStop(
       platform.timers().providerStopAttemptMs,
       'Sandbox stop timed out'
     );
-    confirmed = result === 'terminal';
+    // A launch already in flight can reach the provider after a terminal stop reply.
+    confirmed = result === 'terminal' && !launching;
   } catch {
     confirmed = false;
   }

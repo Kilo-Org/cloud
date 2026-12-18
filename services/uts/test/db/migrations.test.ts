@@ -1,7 +1,7 @@
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   DRIZZLE_DIR,
   MIGRATIONS_DIR,
@@ -56,6 +56,61 @@ describe('identity-store migrations', () => {
     );
     expect(owners.rows.map(row => row.owner)).toEqual(['uts_owner']);
   });
+
+  it('retries the Factory binding migration without blocking readers, then applies after contention', async () => {
+    const index = migrations.findIndex(migration =>
+      migration.name.endsWith('_factory_workflow_binding.sql')
+    );
+    expect(index).toBeGreaterThan(0);
+    const { name } = migrations[index];
+    const empty = await TestDatabase.create('empty');
+    try {
+      const admin = await empty.connect();
+      await applyMigrations(admin, migrations.slice(0, index));
+      const blocker = await empty.connectAsOwner();
+      const reader = await empty.connect();
+      await reader.query("SET lock_timeout = '250ms'");
+      const {
+        rows: [migrator],
+      } = await admin.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      await blocker.query('BEGIN; LOCK TABLE uts.workflow_grants IN ACCESS SHARE MODE');
+      const pending = migrations.slice(0, index + 1);
+      const blocked = applyMigrations(admin, pending).then(
+        result => ({ result }),
+        error => ({ error })
+      );
+      try {
+        await vi.waitFor(async () => {
+          const { rows } = await reader.query<{ wait_event: string }>(
+            'SELECT wait_event FROM pg_stat_activity WHERE pid = $1',
+            [migrator.pid]
+          );
+          expect(['PgSleep', 'relation']).toContain(rows[0]?.wait_event);
+        });
+        await reader.query('SET ROLE uts_owner');
+        expect((await reader.query('SELECT id FROM uts.workflow_grants')).rows).toEqual([]);
+        expect(await blocked).toMatchObject({ error: { code: '55P03' } });
+        expect(
+          (await admin.query('SELECT name FROM uts_migrations.applied WHERE name = $1', [name]))
+            .rows
+        ).toEqual([]);
+        expect(
+          await sqlStateOf(() => reader.query('SELECT factory_binding FROM uts.workflow_grants'))
+        ).toBe('42703');
+      } finally {
+        await blocker.query('ROLLBACK');
+        await blocked;
+      }
+      expect(await applyMigrations(admin, pending)).toMatchObject({ applied: [name] });
+      const app = await empty.connect('uts_app_a');
+      const { rows } = await app.query(`SELECT
+        has_column_privilege('uts.workflow_grants', 'factory_binding', 'INSERT') AS insert,
+        has_column_privilege('uts.workflow_grants', 'factory_binding', 'UPDATE') AS update`);
+      expect(rows).toEqual([{ insert: true, update: false }]);
+    } finally {
+      await empty.drop();
+    }
+  }, 60_000);
 
   it('set the 10-second idle limit for every session and take TEMP from PUBLIC', async () => {
     const admin = await db.connect();

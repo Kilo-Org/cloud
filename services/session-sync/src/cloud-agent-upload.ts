@@ -1,6 +1,7 @@
 import {
   cloudAgentRunnerAuthorizationSchema,
   cloudAgentSyncAuthorizationSchema,
+  cloudAgentSyncUploadRetrySchema,
   cloudAgentSyncUploadSession,
   isCloudAgentSyncHandle,
   RUNTIME_PROXY_ORIGIN_HEADER,
@@ -9,7 +10,7 @@ import {
   type HostedProducer,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
+import { clientGeoContext, networkIdentity } from '@kilocode/worker-utils/client-geo';
 import { withTimeout } from '@kilocode/worker-utils';
 import type { Principal } from './protocol';
 import { jsonResponse } from './metrics';
@@ -19,6 +20,62 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 export type CloudAgentUploadEnv = Partial<SessionSyncSecretsEnv> & {
   CLOUD_AGENT_SYNC_AUTH?: CloudAgentSyncAuthorizationBinding;
 };
+
+/**
+ * The Cloud Agent binding caps its own upload authorization at 4.5 s; leave room for a cold
+ * Worker start and the RPC hop without outlasting the SDK's 15 s request deadline.
+ */
+export const CLOUD_AGENT_UPLOAD_AUTHORIZATION_TIMEOUT_MS = 7_000;
+
+/** Repeated denials from one network and reason log at most once per window. */
+const PRESENCE_DENIAL_LOG_INTERVAL_MS = 60_000;
+const PRESENCE_DENIAL_LOG_MAX_KEYS = 64;
+const presenceDenialLogAt = new Map<string, number>();
+let presenceThrottleSalt: bigint | undefined;
+
+/** Test seam: forgets the presence-runner denial log throttle state. */
+export function resetPresenceDenialLogThrottle(): void {
+  presenceDenialLogAt.clear();
+}
+
+function throttleNetworkToken(request: Request): string {
+  const rawIp =
+    request.headers.get('cf-connecting-ip')?.trim() ||
+    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+    null;
+  const network = networkIdentity(rawIp);
+  if (network !== null) {
+    if (presenceThrottleSalt === undefined) {
+      presenceThrottleSalt = crypto.getRandomValues(new BigUint64Array(1))[0] ?? 0n;
+    }
+    let hash = 0xcbf29ce484222325n ^ presenceThrottleSalt;
+    for (let i = 0; i < network.length; i += 1) {
+      hash ^= BigInt(network.charCodeAt(i));
+      hash = BigInt.asUintN(64, hash * 0x100000001b3n);
+    }
+    return hash.toString(36);
+  }
+  const cf = (request as Request & { cf?: { asn?: unknown; country?: unknown } }).cf;
+  const asn = typeof cf?.asn === 'number' ? String(cf.asn) : '-';
+  const country = typeof cf?.country === 'string' ? cf.country : '-';
+  return `${asn}:${country}`;
+}
+
+function shouldLogPresenceDenial(key: string, now: number): boolean {
+  const last = presenceDenialLogAt.get(key);
+  if (last !== undefined && now - last < PRESENCE_DENIAL_LOG_INTERVAL_MS) return false;
+  if (presenceDenialLogAt.size >= PRESENCE_DENIAL_LOG_MAX_KEYS) {
+    for (const [other, at] of presenceDenialLogAt) {
+      if (now - at >= PRESENCE_DENIAL_LOG_INTERVAL_MS) presenceDenialLogAt.delete(other);
+    }
+    if (presenceDenialLogAt.size >= PRESENCE_DENIAL_LOG_MAX_KEYS) {
+      const oldest = presenceDenialLogAt.keys().next().value;
+      if (oldest !== undefined) presenceDenialLogAt.delete(oldest);
+    }
+  }
+  presenceDenialLogAt.set(key, now);
+  return true;
+}
 
 function failure(status: number, code: string, message: string): Response {
   return jsonResponse(
@@ -40,6 +97,8 @@ async function resolve(
   if (!env.CLOUD_AGENT_SYNC_AUTH)
     return failure(503, 'auth_unavailable', 'Cloud Agent upload authorization is unavailable');
   const { originProof, ...credential } = input;
+  const startedAt = Date.now();
+  let timedOut = false;
   try {
     const result = await withTimeout(
       env.CLOUD_AGENT_SYNC_AUTH.authorizeUpload({
@@ -47,22 +106,66 @@ async function resolve(
         // Older Cloud Agent bindings reject unknown fields, including undefined ones.
         ...(originProof === undefined ? {} : { originProof }),
       }),
-      5_000,
-      'Cloud Agent upload authorization timed out'
+      CLOUD_AGENT_UPLOAD_AUTHORIZATION_TIMEOUT_MS,
+      'Cloud Agent upload authorization timed out',
+      () => {
+        timedOut = true;
+      }
     );
     if (result === null)
       return failure(401, 'invalid_credential', 'The Cloud Agent credential is invalid or expired');
+    const retry = cloudAgentSyncUploadRetrySchema.safeParse(result);
+    if (retry.success) {
+      // Pending descendant lineage is the designed retry, not an auth dependency outage.
+      console.warn({
+        event: 'session_sync_cloud_agent_upload_authorization_retry',
+        operation: 'cloud-agent-upload',
+        retryable: retry.data.retryable,
+        durationMs: Date.now() - startedAt,
+      });
+      return failure(503, 'auth_unavailable', 'Cloud Agent upload authorization is unavailable');
+    }
     const parsed = cloudAgentSyncAuthorizationSchema.safeParse(result);
     if (!parsed.success || parsed.data.expiresAt <= Date.now())
       return failure(503, 'auth_unavailable', 'Cloud Agent upload authorization is unavailable');
     return parsed.data;
   } catch (error) {
+    const { errorClass, reason } = classifyDependencyError(error, timedOut);
     console.error('Session sync auth dependency failure', {
       operation: 'cloud-agent-upload',
-      errorClass: error instanceof Error ? error.name : typeof error,
+      errorClass,
+      reason,
+      durationMs: Date.now() - startedAt,
     });
     return failure(503, 'auth_unavailable', 'Cloud Agent upload authorization is unavailable');
   }
+}
+
+function classifyDependencyError(
+  error: unknown,
+  timedOut: boolean
+): { errorClass: string; reason: 'deadline' | 'dependency_timeout' | 'binding_error' } {
+  const errorClass =
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    typeof error.name === 'string' &&
+    error.name.length > 0
+      ? error.name
+      : error instanceof Error
+        ? error.name
+        : typeof error;
+  if (timedOut) return { errorClass, reason: 'deadline' };
+  const message =
+    typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    typeof error.message === 'string'
+      ? error.message
+      : '';
+  const isDependencyTimeout =
+    errorClass === 'TimeoutError' || /\b(?:timed out|timeout|deadline exceeded)\b/i.test(message);
+  return { errorClass, reason: isDependencyTimeout ? 'dependency_timeout' : 'binding_error' };
 }
 
 function principal(authorization: { userID: string; organizationID?: string }): Principal {
@@ -155,20 +258,27 @@ export async function authorizeCloudAgentPresenceRunner(
     }
   | Response
 > {
-  // The context is built only when a rejection is logged, and the line is scheduled rather than
-  // awaited: a cold STS bundle must not delay the refusal it describes. A minted ticket costs
-  // nothing at all.
+  // The context is built only when a rejection is considered, and the line is scheduled rather
+  // than awaited: a cold STS bundle must not delay the refusal it describes. Repeated denials from
+  // one network and reason log once per window so a hammering client cannot flood logs. A minted
+  // ticket costs nothing at all.
   const reject = (status: number, code: string, reason: string, message: string) => {
-    const log = (async () => {
-      console.warn({
-        event: 'cloud_agent_presence_runner_denied',
-        reason,
-        code,
-        ...(await clientGeoContext(request, { hashKey: await clientGeoHashKey(env, ctx) })),
-      });
-    })();
-    if (ctx !== undefined) ctx.waitUntil(log);
-    else void log;
+    const throttleKey = `${reason}|${code}|${throttleNetworkToken(request)}`;
+    if (shouldLogPresenceDenial(throttleKey, Date.now())) {
+      const log = (async () => {
+        const context = await clientGeoContext(request, {
+          hashKey: await clientGeoHashKey(env, ctx),
+        });
+        console.warn({
+          event: 'cloud_agent_presence_runner_denied',
+          reason,
+          code,
+          ...context,
+        });
+      })();
+      if (ctx !== undefined) ctx.waitUntil(log);
+      else void log;
+    }
     return failure(status, code, message);
   };
   const invalid = (reason: string) =>

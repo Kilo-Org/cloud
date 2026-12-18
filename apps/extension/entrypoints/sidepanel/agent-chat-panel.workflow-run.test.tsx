@@ -1,0 +1,315 @@
+/* @vitest-environment jsdom */
+/* eslint-disable capitalized-comments, id-length, import/no-namespace, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, max-dependencies, max-lines, no-unsafe-type-assertion, no-useless-undefined, require-await, sort-keys, vitest/no-hooks, vitest/prefer-import-in-mock -- The scripted runner fixture captures the workflow tool context across the panel's workflow-run effect. */
+/* eslint-disable import/first */
+import { createElement } from 'react';
+import { getDefaultStore } from 'jotai';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, waitFor } from '@testing-library/react';
+import type * as AgentConversationStorageModule from './agent-conversation-storage';
+import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
+import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
+import type { AgentWorkflow } from '@/src/shared/agent-workflows';
+import type { EvalTabResult, InspectableTab } from '@/src/shared/tab-debugger';
+
+interface CapturedRunOptions {
+  readonly workflowToolContext?: {
+    readonly selectedTabId: number;
+    readonly selectedTabTitle: string;
+    readonly selectedTabUrl: string;
+  };
+}
+
+const fixture = vi.hoisted(() => ({
+  conversationStore: undefined as StoredAgentConversationStore | undefined,
+  runAgentOptions: undefined as CapturedRunOptions | undefined,
+  snapshotActiveTabId: 2 as number | undefined,
+  snapshotError: undefined as Error | undefined,
+  snapshotTabs: [] as InspectableTab[],
+  workflowToolCallArgs: undefined as readonly unknown[] | undefined,
+  workflowToolResult: { ok: true, value: { done: true } } as EvalTabResult,
+  workflows: [] as AgentWorkflow[],
+}));
+
+vi.mock('#imports', () => ({
+  browser: {
+    runtime: { sendMessage: vi.fn(async () => undefined) },
+    tabs: { query: vi.fn(async () => []) },
+  },
+  storage: {
+    getItem: vi.fn(async () => null),
+    removeItem: vi.fn(async () => undefined),
+    setItem: vi.fn(async () => undefined),
+    watch: vi.fn(() => () => {
+      /* No-op unwatch */
+    }),
+  },
+}));
+
+vi.mock('./account-credential-context', () => ({
+  useAccountCredential: () => ({
+    apiBaseUrl: 'https://api.example.test',
+    identity: 'identity-1',
+    tokenFor: async () => 'token',
+  }),
+}));
+
+vi.mock('./agent-conversation-storage', async importOriginal => {
+  const actual = await importOriginal<typeof AgentConversationStorageModule>();
+
+  return {
+    ...actual,
+    useStoredAgentConversations: () => [
+      fixture.conversationStore,
+      (
+        update:
+          | StoredAgentConversationStore
+          | ((current: StoredAgentConversationStore) => StoredAgentConversationStore)
+      ) => {
+        if (typeof update === 'function') {
+          const currentStore = fixture.conversationStore;
+          if (currentStore !== undefined) {
+            fixture.conversationStore = update(currentStore);
+          }
+          return;
+        }
+
+        fixture.conversationStore = update;
+      },
+      true,
+      true,
+    ],
+  };
+});
+
+vi.mock('./agent-draft-storage', () => ({
+  hydrateStoredDrafts: async () => ({}),
+  persistDraft: vi.fn(),
+}));
+
+vi.mock('./agent-llm-turn-runner', () => ({
+  runAgentLlmTurn: async (options: CapturedRunOptions) => {
+    fixture.runAgentOptions = options;
+  },
+}));
+
+vi.mock('./agent-workflow-runtime', () => ({
+  claimTab: vi.fn(async () => true),
+  evalInTab: vi.fn(),
+  getTabUrl: vi.fn(),
+  navigateTab: vi.fn(),
+}));
+
+vi.mock('./agent-workflow-tool-runtime', () => ({
+  executeWorkflowToolCall: async (...args: unknown[]) => {
+    fixture.workflowToolCallArgs = args;
+    return fixture.workflowToolResult;
+  },
+}));
+
+vi.mock('./browser-tab-takeover-card', () => ({
+  BrowserTabTakeOverCard: () => null,
+}));
+
+vi.mock('./browser-tool-runtime', () => ({
+  disposeBrowserCaller: vi.fn(async () => undefined),
+  releaseBrowserCaller: vi.fn(async () => undefined),
+}));
+
+vi.mock('./context-donut', () => ({
+  ContextDonut: () => null,
+}));
+
+vi.mock('./conversation-history-button', () => ({
+  ConversationHistoryButton: () => null,
+}));
+
+vi.mock('./conversation-list', () => ({
+  ConversationList: () => null,
+}));
+
+vi.mock('./conversation-tabs', () => ({
+  ConversationTabs: () => null,
+}));
+
+vi.mock('./message-composer', () => ({
+  MessageComposer: () => null,
+}));
+
+vi.mock('./agent-footer-controls', () => ({
+  AgentFooterControls: () => null,
+}));
+
+vi.mock('./remote-mcp-client', () => ({
+  refreshRemoteMcpServersOnMount: async () => undefined,
+}));
+
+vi.mock('./use-agent-memories', () => ({
+  useAgentMemories: () => ({
+    isLoaded: true,
+    loadError: false,
+    memories: [],
+    pendingDraft: undefined,
+    reload: vi.fn(),
+  }),
+}));
+
+vi.mock('./use-agent-workflows', () => ({
+  useAgentWorkflows: () => ({
+    isLoaded: true,
+    loadError: false,
+    reload: vi.fn(),
+    workflows: fixture.workflows,
+  }),
+}));
+
+vi.mock('./use-gateway-models', () => ({
+  useGatewayModels: () => ({
+    isLoading: false,
+    modelLoadError: undefined,
+    modelOptions: [
+      {
+        contextLength: 128_000,
+        id: 'model-1',
+        isPreferred: true,
+        name: 'Model One',
+        variants: ['low'],
+      },
+    ],
+    refetchModels: vi.fn(async () => ({})),
+  }),
+}));
+
+vi.mock('./use-tab-debugger', () => {
+  const emptyTabs: InspectableTab[] = [];
+
+  return {
+    fetchTabDebuggerSnapshot: async () => {
+      if (fixture.snapshotError !== undefined) {
+        throw fixture.snapshotError;
+      }
+
+      return { activeTabId: fixture.snapshotActiveTabId, tabs: fixture.snapshotTabs };
+    },
+    getActiveTabId: async () => fixture.snapshotActiveTabId,
+    useTabDebugger: () => ({
+      activeTabId: fixture.snapshotActiveTabId,
+      inspectableTabs: emptyTabs,
+      isLoadingTabs: false,
+      tabDebuggerError: undefined,
+    }),
+  };
+});
+
+vi.mock('@/src/shared/agent-workflows-storage', () => ({
+  loadWorkflowSettings: async () => ({
+    allowWorkflowsInSafeMode: true,
+    autoApproveWorkflowChanges: true,
+    autoApproveWorkflowRuns: true,
+  }),
+}));
+
+vi.mock('@/src/shared/remote-mcp-storage', () => ({
+  loadRemoteMcpStore: async () => ({ servers: [] }),
+}));
+
+vi.mock('@/src/shared/web-mcp-settings', () => ({
+  loadWebMcpSettings: async () => ({ allowWebMcpInSafeMode: false }),
+}));
+
+import { compactingConversationIdsAtom, runningConversationIdsAtom } from './agent-chat-atoms';
+import { AgentChatPanel } from './agent-chat-panel';
+import { workflowRunRequestAtom } from './workflow-settings-state';
+
+const workflow: AgentWorkflow = {
+  approvedScriptHash: 'abc123',
+  createdAt: 1_700_000_000_000,
+  description: 'Test workflow',
+  id: 'wf-1',
+  name: 'Order pizza',
+  scopeOrigin: 'https://fresh.test',
+  script: 'return 1;',
+  updatedAt: 1_700_000_000_000,
+};
+
+const createConversationStore = (): StoredAgentConversationStore => ({
+  activeConversationId: 'conversation-1',
+  conversations: [
+    {
+      events: [],
+      id: 'conversation-1',
+      mode: 'safe',
+      model: 'model-1',
+      selectedTabId: 2,
+      thinkingEffort: 'low',
+      title: 'Conversation 1',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ],
+  openConversationIds: ['conversation-1'],
+});
+
+const renderPanel = () =>
+  render(
+    createElement(AgentChatPanel, {
+      auth: { email: 'test@example.test', identity: 'identity-1' },
+      isVisible: true,
+      organizationId: undefined,
+    })
+  );
+
+const getConversationEvents = (): readonly AgentConversationEvent[] =>
+  fixture.conversationStore?.conversations[0]?.events ?? [];
+
+describe('panel workflow runs', () => {
+  beforeEach(() => {
+    fixture.conversationStore = createConversationStore();
+    fixture.runAgentOptions = undefined;
+    fixture.snapshotActiveTabId = 2;
+    fixture.snapshotError = undefined;
+    fixture.snapshotTabs = [{ id: 2, title: 'Fresh Tab', url: 'https://fresh.test/orders' }];
+    fixture.workflowToolCallArgs = undefined;
+    fixture.workflowToolResult = { ok: true, value: { done: true } };
+    fixture.workflows = [workflow];
+
+    const store = getDefaultStore();
+    store.set(workflowRunRequestAtom, undefined);
+    store.set(runningConversationIdsAtom, []);
+    store.set(compactingConversationIdsAtom, []);
+  });
+
+  afterEach(() => {
+    getDefaultStore().set(workflowRunRequestAtom, undefined);
+  });
+
+  it('passes the fresh snapshot tab to the started turn', async () => {
+    getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+
+    renderPanel();
+
+    await waitFor(() => {
+      expect(fixture.runAgentOptions).toBeDefined();
+    });
+
+    expect(fixture.runAgentOptions?.workflowToolContext?.selectedTabId).toBe(2);
+    expect(fixture.runAgentOptions?.workflowToolContext?.selectedTabTitle).toBe('Fresh Tab');
+    expect(fixture.runAgentOptions?.workflowToolContext?.selectedTabUrl).toBe(
+      'https://fresh.test/orders'
+    );
+  });
+
+  it('surfaces a failed fresh snapshot instead of dropping the run', async () => {
+    fixture.snapshotError = new Error('tab lookup failed');
+    getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+
+    renderPanel();
+
+    await waitFor(() => {
+      expect(getConversationEvents().some(event => event.type === 'error')).toBe(true);
+    });
+
+    const errorEvent = getConversationEvents().find(event => event.type === 'error');
+    expect(errorEvent).toMatchObject({ title: "Couldn't start the workflow." });
+    expect(fixture.workflowToolCallArgs).toBeUndefined();
+    expect(fixture.runAgentOptions).toBeUndefined();
+  });
+});

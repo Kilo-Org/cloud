@@ -44,7 +44,7 @@ import {
   environmentRepositoryListSchema,
   toEnvironmentRepositoryEntry,
 } from '@/lib/cloud-agent/environment-repository-input';
-import { getOwner, requireActiveOrganization } from '@/lib/cloud-agent/environment-owner';
+import { getOwner } from '@/lib/cloud-agent/environment-owner';
 import { awsNetworkSecretStore } from '@/lib/byoc/aws-connection';
 import { environmentBuildClientFor } from '@/lib/cloud-agent-next/environment-build-client';
 import {
@@ -269,7 +269,6 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
-        await requireActiveOrganization(input.organizationId);
       }
       const owner = getOwner(input.organizationId, ctx.user.id);
       const repository = await listRepositoryIdentity(
@@ -287,7 +286,6 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
-        await requireActiveOrganization(input.organizationId);
       }
       const owner = getOwner(input.organizationId, ctx.user.id);
       return listEnvironmentsForOwner(db, owner);
@@ -299,7 +297,6 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
-        await requireActiveOrganization(input.organizationId);
       }
       const owner = getOwner(input.organizationId, ctx.user.id);
       return getEnvironment(db, input.environmentId, owner);
@@ -536,7 +533,6 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
-        await requireActiveOrganization(input.organizationId);
       }
       const builds = await environmentBuildClientFor(
         ctx.user,

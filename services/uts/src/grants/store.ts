@@ -1,9 +1,11 @@
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  type UtsAuthorizationDetails,
   type UtsDecisionBinding,
   type UtsEnvironment,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
+import type { JtiUse } from '../bff/client-auth';
 import type { IdentityStore } from '../db/client';
 import type { clientKind } from '../db/tables';
 import type { DpopProof } from '../oauth/dpop';
@@ -32,6 +34,7 @@ import {
   type PersonalDomainSsoMode,
   type PersonalGrantSso,
 } from './personal-sso';
+import { consumeJtiUse } from './refresh-queries';
 import { refreshThirdParty, revokeRefresh } from './third-party-refresh';
 import { exchangeWidget } from './widget';
 
@@ -69,6 +72,13 @@ export type IssueCodeInput = {
   authTime: Date;
   amr: readonly string[];
   serviceAccountId?: string | null;
+  /**
+   * The OIDC `nonce` (OIDC Core 3.1.2.1), stored only beside an OIDC scope; null or absent
+   * otherwise (the native sign-in never requests an OIDC scope).
+   */
+  nonce?: string | null;
+  /** The RFC 9396 `authorization_details` the user approved, stored only for a third-party code. */
+  authorizationDetails?: UtsAuthorizationDetails | null;
 };
 
 /**
@@ -94,7 +104,8 @@ export type ExchangeCodeInput = TokenSelection & {
   environment: UtsEnvironment;
   codeHash: Uint8Array;
   clientId: string;
-  redirectUri: string;
+  /** Null only when a single-URI CIMD third-party client omitted `redirect_uri` (OAuth 2.1 §4.1.1). */
+  redirectUri: string | null;
   codeChallenge: string;
   binding:
     | {
@@ -156,6 +167,16 @@ export type Minted = {
   grantExpiresAt?: Date;
   /** The signed approval-decision binding, from the consumed confirmation record only. */
   decisionBinding?: UtsDecisionBinding;
+  /**
+   * The ID Token inputs of an authorization code exchange that chose an OIDC scope (OIDC Core
+   * 3.1.3.3): the code's `nonce`, and the primary email when the scope grants `email`.
+   */
+  oidc?: { nonce: string | null; email: { address: string; verified: boolean } | null };
+  /**
+   * The RFC 9396 `authorization_details` of a third-party grant authorized with them: the token
+   * response returns them and every token carries them as its `authorization_details` claim.
+   */
+  authorizationDetails?: UtsAuthorizationDetails;
 };
 
 type SelectionFailure = 'invalid_grant' | 'invalid_scope' | 'invalid_target';
@@ -205,8 +226,8 @@ export type RevokeResult = {
 export type IntrospectInput = {
   tokenHash: Uint8Array;
   clientId: string;
-  /** The verified DPoP proof of a first-party request; null for a third-party client. */
-  proof: DpopProof | null;
+  /** The verified DPoP proof of a first-party request (RFC 7662 section 2.1). */
+  proof: DpopProof;
 };
 export type ActiveRefreshToken = {
   kind: (typeof clientKind.enumValues)[number];
@@ -293,6 +314,11 @@ export type GrantStore = {
   introspect(input: IntrospectInput): Promise<IntrospectResult>;
   exchangeDelegated(input: DelegatedExchangeInput): Promise<DelegatedExchangeResult>;
   exchangeHomeWidget(input: HomeWidgetExchangeInput): Promise<HomeWidgetExchangeResult>;
+  /**
+   * Records a single-use id (a `kilo-web` client assertion or a pushed authorization request) in
+   * the `dpop_proofs` ledger until it expires; false when the id was used before.
+   */
+  consumeJti(use: JtiUse): Promise<boolean>;
 };
 
 /** Runs `work` with the grant store of one request's identity-store connection. */
@@ -377,11 +403,7 @@ export function identityStoreGrants(
     revoke: input => store.transaction(tx => revokeRefresh(tx, input)),
 
     async introspect(input) {
-      const binding = await store.drizzle(db =>
-        input.proof === null
-          ? thirdPartyBindingByToken(db, input.tokenHash)
-          : grantBindingByToken(db, input.tokenHash)
-      );
+      const binding = await store.drizzle(db => grantBindingByToken(db, input.tokenHash));
       const [authority, personal] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
@@ -429,5 +451,7 @@ export function identityStoreGrants(
       const personal = await personalSsoOf(parent);
       return store.transaction(tx => exchangeWidget(tx, input, authority, personal));
     },
+
+    consumeJti: use => store.drizzle(db => consumeJtiUse(db, use)),
   };
 }

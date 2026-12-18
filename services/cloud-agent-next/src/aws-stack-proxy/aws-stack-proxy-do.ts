@@ -20,6 +20,7 @@ import {
   AwsStackProxyProofError,
   verifyAwsStackProxyProof,
 } from '@kilocode/worker-utils/aws-stack-proxy-proof';
+import { markRetryable } from '../utils/retryable-registry.js';
 import { logger } from '../logger.js';
 import type { Env } from '../types.js';
 import { answerStackProxyRequest } from './stack-proxy-requests.js';
@@ -104,6 +105,11 @@ function nonce() {
  * SCM decisions, which go to the grant's owner. The proxy proves its instance role once per link.
  */
 export class AwsStackProxy extends DurableObject<Env> {
+  static {
+    // oxlint-disable-next-line typescript/unbound-method -- The runtime marks the original prototype function.
+    markRetryable(this.prototype.releaseHealth);
+  }
+
   private grants: Map<string, AwsStackProxyGrant> | undefined;
   private activeLinkCache: ActiveLink | null | undefined;
   /** Body-carrying decisions in flight. Interleaved handlers share it, so it bounds memory. */
@@ -307,6 +313,31 @@ export class AwsStackProxy extends DurableObject<Env> {
       await this.ctx.storage.delete(keys.slice(start, start + DELETE_BATCH));
   }
 
+  /** A snapshot alone cannot prove that the proxy has applied it. */
+  async releaseHealth(account: string, region: string) {
+    const stack = await this.stackAuthority();
+    if (!stack || stack.accountId !== account || stack.region !== region) return null;
+    const active = await this.loadActiveLink();
+    if (!active) return null;
+    const heartbeat = await this.ctx.storage.get<number>(KEYS.freshSentAt);
+    const socket = this.readyLink(active.seq);
+    const link = socket && this.link(socket);
+    if (
+      link?.phase !== 'ready' ||
+      !link.acknowledged ||
+      !heartbeat ||
+      heartbeat <= active.connectedAt ||
+      Date.now() - heartbeat >= AWS_STACK_PROXY_FRESHNESS_MS
+    )
+      return null;
+    return {
+      version: active.proxyVersion,
+      protocol: active.protocolVersion,
+      connectedAt: active.connectedAt,
+      heartbeat,
+    };
+  }
+
   /** Current live proxy link status for stack verification and settings display. */
   async status(): Promise<AwsProxyStatus> {
     const active = await this.loadActiveLink();
@@ -448,11 +479,14 @@ export class AwsStackProxy extends DurableObject<Env> {
         .map(([key]) => key);
       if (settled.length) await this.ctx.storage.delete(settled);
     }
+    // A heartbeat can arrive in the same millisecond as the snapshot, so keep
+    // the renewal timestamp strictly after the snapshot it acknowledges.
+    const renewedAt = Math.max(Date.now(), link.snapshotAt + 1);
     const sent = this.send(socket, {
       type: 'renew',
       freshForMs: AWS_STACK_PROXY_FRESHNESS_MS,
     });
-    if (sent) await this.ctx.storage.put(KEYS.freshSentAt, Date.now());
+    if (sent) await this.ctx.storage.put(KEYS.freshSentAt, renewedAt);
   }
 
   /** The proxy names a sandbox and allocation; only a matching grant row authorizes the request. */

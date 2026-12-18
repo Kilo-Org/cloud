@@ -490,3 +490,239 @@ test('a delta for an id the transcript does not hold returns the input array unc
   expect(projection.messages).toBe(messages);
   expect(projection.changed).toEqual([]);
 });
+
+type ContentPart = NonNullable<NativeSnapshotMessage['message']['content']>[number];
+
+function trackedPart(part: ContentPart, reads: string[]): ContentPart {
+  return new Proxy(part, {
+    get(target, key, receiver) {
+      if (typeof key === 'string') reads.push(key);
+      return Reflect.get(target, key, receiver);
+    },
+  });
+}
+
+function trackedAnswer(
+  reads: string[],
+  toolStatus: 'streaming' | 'running' = 'streaming'
+): NativeSnapshotMessage {
+  return {
+    seq: 1,
+    message: {
+      id: 'msg_answer',
+      type: 'assistant',
+      agent: 'plan',
+      model: { providerID: 'vendor', id: 'model' },
+      time: { created: 1 },
+      content: [
+        { type: 'text', text: 'answer' },
+        { type: 'reasoning', text: 'thought' },
+        trackedPart({ type: 'text', text: 'untouched text' }, reads),
+        trackedPart({ type: 'reasoning', text: 'untouched reasoning' }, reads),
+        {
+          type: 'tool',
+          id: 'call',
+          name: 'shell',
+          time: { created: 1 },
+          state:
+            toolStatus === 'running'
+              ? { status: 'running', input: {}, metadata: {} }
+              : { status: 'streaming', input: '' },
+        },
+      ],
+    },
+  };
+}
+
+test('content-only frames preserve untouched part references without reading them', () => {
+  const cases: Array<[string, Record<string, unknown>, 'streaming' | 'running']> = [
+    ['session.text.started', { ordinal: 0 }, 'streaming'],
+    ['session.text.delta', { ordinal: 0, delta: '!' }, 'streaming'],
+    ['session.text.ended', { ordinal: 0, text: 'final' }, 'streaming'],
+    ['session.reasoning.started', { ordinal: 0 }, 'streaming'],
+    ['session.reasoning.delta', { ordinal: 0, delta: '?' }, 'streaming'],
+    ['session.reasoning.ended', { ordinal: 0, text: 'final' }, 'streaming'],
+    ['session.tool.input.started', { id: 'call', name: 'shell' }, 'streaming'],
+    ['session.tool.input.delta', { id: 'call', delta: 'x' }, 'streaming'],
+    ['session.tool.input.ended', { id: 'call', text: '{}' }, 'streaming'],
+    ['session.tool.called', { id: 'call', input: {}, executed: true }, 'streaming'],
+    ['session.tool.progress', { id: 'call', metadata: { progress: 1 } }, 'running'],
+    ['session.tool.success', { id: 'call', executed: true, content: [] }, 'running'],
+    [
+      'session.tool.failed',
+      { id: 'call', executed: true, error: { type: 'a', message: 'b' } },
+      'streaming',
+    ],
+  ];
+  for (const [type, payload, toolStatus] of cases) {
+    const reads: string[] = [];
+    const messages = [trackedAnswer(reads, toolStatus)];
+    const originalContent = messages[0]?.message.content;
+    const projection = projectNativeEvent(
+      messages,
+      frame(type, { assistantMessageID: 'msg_answer', ...payload }, 2)
+    );
+    expect(reads).toEqual([]);
+    expect(projection.changed).toHaveLength(1);
+    const nextContent = projection.changed?.[0]?.message.content;
+    expect(nextContent?.[2]).toBe(originalContent?.[2]);
+    expect(nextContent?.[3]).toBe(originalContent?.[3]);
+  }
+});
+
+test('top-level step frames keep the content array reference without reading its parts', () => {
+  const cases: Array<[string, Record<string, unknown>]> = [
+    [
+      'session.step.started',
+      {
+        assistantMessageID: 'msg_answer',
+        started: 5,
+        agent: 'build',
+        model: { providerID: 'vendor', id: 'model' },
+      },
+    ],
+    ['session.step.streamed', { assistantMessageID: 'msg_answer' }],
+    ['session.step.ended', { assistantMessageID: 'msg_answer', finish: 'stop', cost: 1, tokens }],
+    [
+      'session.step.failed',
+      {
+        assistantMessageID: 'msg_answer',
+        finish: 'error',
+        error: { type: 'a', message: 'b' },
+      },
+    ],
+    [
+      'session.retry.scheduled',
+      {
+        assistantMessageID: 'msg_answer',
+        attempt: 1,
+        at: 5,
+        error: { type: 'a', message: 'b' },
+      },
+    ],
+  ];
+  for (const [type, payload] of cases) {
+    const reads: string[] = [];
+    const messages = [trackedAnswer(reads)];
+    const originalContent = messages[0]?.message.content;
+    const projection = projectNativeEvent(messages, frame(type, payload, 2));
+    expect(reads).toEqual([]);
+    expect(projection.changed).toHaveLength(1);
+    expect(projection.changed?.[0]?.message.content).toBe(originalContent);
+  }
+});
+
+test('starting a new step closes the prior assistant without reading its content parts', () => {
+  const reads: string[] = [];
+  const messages = [trackedAnswer(reads)];
+  const originalContent = messages[0]?.message.content;
+  const projection = projectNativeEvent(
+    messages,
+    frame(
+      'session.step.started',
+      {
+        assistantMessageID: 'msg_new',
+        started: 9,
+        agent: 'build',
+        model: { providerID: 'vendor', id: 'model' },
+      },
+      2
+    )
+  );
+  expect(reads).toEqual([]);
+  expect(projection.messages[0]?.message.content).toBe(originalContent);
+  expect(projection.messages[1]?.message.id).toBe('msg_new');
+});
+
+test('tool progress and lifecycle frames update only the targeted part', () => {
+  const reads: string[] = [];
+  const running = [trackedAnswer(reads, 'running')];
+  const progressed = projectNativeEvent(
+    running,
+    frame(
+      'session.tool.progress',
+      { assistantMessageID: 'msg_answer', id: 'call', metadata: { progress: 2 } },
+      2
+    )
+  );
+  expect(progressed.changed?.[0]?.message.content?.[4]?.state).toEqual({
+    status: 'running',
+    input: {},
+    metadata: { progress: 2 },
+  });
+  expect(progressed.changed?.[0]?.message.content?.[2]).toBe(running[0]?.message.content?.[2]);
+
+  const completed = projectNativeEvent(
+    progressed.messages,
+    frame(
+      'session.tool.success',
+      { assistantMessageID: 'msg_answer', id: 'call', executed: true, content: [] },
+      3
+    )
+  );
+  expect(completed.changed?.[0]?.message.content?.[4]).toEqual({
+    type: 'tool',
+    id: 'call',
+    name: 'shell',
+    executed: true,
+    time: { created: 1, completed: 3 },
+    state: { status: 'completed', input: {}, content: [] },
+  });
+});
+
+test('late and out-of-state tool frames preserve no-op, incomplete, and error behavior', () => {
+  const reads: string[] = [];
+  const messages = [trackedAnswer(reads)];
+  const completed = applyNativeEvent(
+    messages,
+    frame(
+      'session.step.ended',
+      { assistantMessageID: 'msg_answer', finish: 'stop', cost: 1, tokens },
+      2
+    )
+  );
+  const lateProgress = projectNativeEvent(
+    completed,
+    frame(
+      'session.tool.progress',
+      { assistantMessageID: 'msg_answer', id: 'call', metadata: { progress: 1 } },
+      3
+    )
+  );
+  expect(lateProgress.messages).toBe(completed);
+  expect(lateProgress.changed).toEqual([]);
+
+  const lateDelta = projectNativeEvent(
+    completed,
+    frame(
+      'session.tool.input.delta',
+      { assistantMessageID: 'msg_answer', id: 'call', delta: 'late' },
+      4
+    )
+  );
+  expect(lateDelta.messages).toBe(completed);
+  expect(lateDelta.changed).toEqual([]);
+
+  const missing = projectNativeEvent(
+    messages,
+    frame(
+      'session.tool.success',
+      { assistantMessageID: 'msg_answer', id: 'absent', executed: true, content: [] },
+      5
+    )
+  );
+  expect(missing.changed).toHaveLength(1);
+  expect(missing.changed?.[0]).toEqual({ ...messages[0], incomplete: true });
+  expect(missing.messages[0]?.message).toBe(messages[0]?.message);
+
+  const outOfState = projectNativeEvent(
+    messages,
+    frame(
+      'session.tool.success',
+      { assistantMessageID: 'msg_answer', id: 'call', executed: true, content: [] },
+      6
+    )
+  );
+  expect(outOfState.changed?.[0]).toEqual(messages[0]);
+  expect(outOfState.messages[0]).not.toBe(messages[0]);
+});

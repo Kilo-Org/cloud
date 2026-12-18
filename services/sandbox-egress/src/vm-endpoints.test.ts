@@ -1,4 +1,6 @@
 import { once } from 'node:events';
+import { request as httpRequest } from 'node:http';
+import { connect } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES,
@@ -17,7 +19,7 @@ const grant: AwsStackProxyGrant = {
 };
 const handle = 'header.payload.signature';
 
-async function serve(granted: boolean) {
+async function serve(granted: boolean, options: { now?: () => number } = {}) {
   const launch = vi.fn(async (_grant: AwsStackProxyGrant) => Response.json({ argv: ['wrapper'] }));
   const stopped = vi.fn(async (_grant: AwsStackProxyGrant) => {});
   const gitSign = vi.fn(
@@ -26,10 +28,15 @@ async function serve(granted: boolean) {
         status: 200,
       })
   );
-  const lookup = vi.fn((source: string | undefined) =>
-    granted && source?.endsWith('127.0.0.1') ? grant : undefined
-  );
+  const otherGrant: AwsStackProxyGrant = { ...grant, address: '127.0.0.2' };
+  const lookup = vi.fn((source: string | undefined) => {
+    if (!granted) return undefined;
+    if (source?.endsWith('127.0.0.1')) return grant;
+    if (source?.endsWith('127.0.0.2')) return otherGrant;
+    return undefined;
+  });
   const server = createVmEndpointServer({
+    now: options.now,
     lookup,
     certificateAuthority: () => '-----BEGIN CERTIFICATE-----\n',
     launch,
@@ -45,7 +52,19 @@ async function serve(granted: boolean) {
     method = 'GET',
     init: { body?: BodyInit; headers?: Record<string, string> } = {}
   ) => fetch(`http://127.0.0.1:${address.port}${path}`, { method, ...init });
-  return { server, call, launch, stopped, gitSign };
+  const callFrom = (localAddress: string, path: string, method = 'GET') =>
+    new Promise<number>((resolve, reject) => {
+      const req = httpRequest(
+        { host: '127.0.0.1', port: address.port, path, method, localAddress },
+        res => {
+          res.resume();
+          res.once('end', () => resolve(res.statusCode ?? 0));
+        }
+      );
+      req.once('error', reject);
+      req.end();
+    });
+  return { server, call, callFrom, port: address.port, launch, stopped, gitSign };
 }
 
 describe('stack proxy VM endpoints', () => {
@@ -177,6 +196,187 @@ describe('stack proxy VM endpoints', () => {
       expect((await first).status).toBe(200);
       expect((await second).status).toBe(200);
     } finally {
+      f.server.close();
+    }
+  });
+
+  it('bounds concurrent launch handlers per source without blocking other sources', async () => {
+    const f = await serve(true);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    f.launch.mockImplementation(async (g: AwsStackProxyGrant) => {
+      if (g.address === '127.0.0.1') await gate;
+      return Response.json({ argv: ['wrapper'] });
+    });
+    try {
+      const pending = [f.call('/launch'), f.call('/launch'), f.call('/launch'), f.call('/launch')];
+      await vi.waitFor(() => expect(f.launch).toHaveBeenCalledTimes(4));
+      expect((await f.call('/launch')).status).toBe(429);
+      expect(f.launch).toHaveBeenCalledTimes(4);
+      expect(await f.callFrom('127.0.0.2', '/launch')).toBe(200);
+      release();
+      for (const p of pending) expect((await p).status).toBe(200);
+      expect((await f.call('/launch')).status).toBe(200);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('bounds concurrent stopped handlers per source and releases slots on completion', async () => {
+    const f = await serve(true);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    f.stopped.mockImplementation(async () => {
+      await gate;
+    });
+    try {
+      const pending = [
+        f.call('/stopped', 'POST'),
+        f.call('/stopped', 'POST'),
+        f.call('/stopped', 'POST'),
+        f.call('/stopped', 'POST'),
+      ];
+      await vi.waitFor(() => expect(f.stopped).toHaveBeenCalledTimes(4));
+      expect((await f.call('/stopped', 'POST')).status).toBe(429);
+      expect(f.stopped).toHaveBeenCalledTimes(4);
+      release();
+      for (const p of pending) expect((await p).status).toBe(204);
+      expect((await f.call('/stopped', 'POST')).status).toBe(204);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('bounds concurrent ca.pem handlers for a busy source without blocking others', async () => {
+    const f = await serve(true);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    f.launch.mockImplementation(async (g: AwsStackProxyGrant) => {
+      if (g.address === '127.0.0.1') await gate;
+      return Response.json({ argv: ['wrapper'] });
+    });
+    try {
+      const pending = [f.call('/launch'), f.call('/launch'), f.call('/launch'), f.call('/launch')];
+      await vi.waitFor(() => expect(f.launch).toHaveBeenCalledTimes(4));
+      expect((await f.call('/ca.pem')).status).toBe(429);
+      expect(await f.callFrom('127.0.0.2', '/ca.pem')).toBe(200);
+      release();
+      for (const p of pending) expect((await p).status).toBe(200);
+      expect((await f.call('/ca.pem')).status).toBe(200);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('releases in-flight slots when launch or stopped handlers reject', async () => {
+    const f = await serve(true);
+    try {
+      for (let i = 0; i < 4; i++) {
+        f.launch.mockRejectedValueOnce(new Error('launch failed'));
+        expect((await f.call('/launch')).status).toBe(503);
+      }
+      expect((await f.call('/launch')).status).toBe(200);
+      for (let i = 0; i < 4; i++) {
+        f.stopped.mockRejectedValueOnce(new Error('stopped failed'));
+        expect((await f.call('/stopped', 'POST')).status).toBe(503);
+      }
+      expect((await f.call('/stopped', 'POST')).status).toBe(204);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('does not gain rate credit when the rate-limit clock moves backwards', async () => {
+    let current = 10_000;
+    const f = await serve(true, { now: () => current });
+    try {
+      for (let i = 0; i < 20; i++) expect((await f.call('/launch')).status).toBe(200);
+      current = 0;
+      const limited = await f.call('/launch');
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get('retry-after')).toBe('1');
+      current = 11_000;
+      expect((await f.call('/launch')).status).toBe(200);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('rate-limits launch bursts per source and recovers as credit refills', async () => {
+    let current = 0;
+    const f = await serve(true, { now: () => current });
+    try {
+      for (let i = 0; i < 20; i++) expect((await f.call('/launch')).status).toBe(200);
+      const limited = await f.call('/launch');
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get('retry-after')).toBeTruthy();
+      expect(await f.callFrom('127.0.0.2', '/launch')).toBe(200);
+      current += 1_000;
+      expect((await f.call('/launch')).status).toBe(200);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('rate-limits stopped and ca.pem bursts per source', async () => {
+    let current = 0;
+    const f = await serve(true, { now: () => current });
+    try {
+      for (let i = 0; i < 5; i++) expect((await f.call('/stopped', 'POST')).status).toBe(204);
+      const limitedStop = await f.call('/stopped', 'POST');
+      expect(limitedStop.status).toBe(429);
+      expect(limitedStop.headers.get('retry-after')).toBeTruthy();
+      current += 10_000;
+      expect((await f.call('/stopped', 'POST')).status).toBe(204);
+      for (let i = 0; i < 30; i++) expect((await f.call('/ca.pem')).status).toBe(200);
+      const limitedCa = await f.call('/ca.pem');
+      expect(limitedCa.status).toBe(429);
+      expect(limitedCa.headers.get('retry-after')).toBeTruthy();
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('caps active TCP connections per source below the global connection limit', async () => {
+    const f = await serve(true);
+    const sockets: ReturnType<typeof connect>[] = [];
+    let closed = 0;
+    const open = (localAddress: string) =>
+      new Promise<ReturnType<typeof connect>>(resolve => {
+        const socket = connect({ host: '127.0.0.1', port: f.port, localAddress });
+        sockets.push(socket);
+        socket.once('close', () => {
+          closed += 1;
+        });
+        // Server-capped sockets are destroyed without ever connecting; settle either way
+        // without leaving a losing once() promise to reject later.
+        socket.once('connect', () => resolve(socket));
+        socket.once('close', () => resolve(socket));
+        socket.once('error', () => resolve(socket));
+        socket.on('error', () => {});
+      });
+    const stillOpen = async (socket: ReturnType<typeof connect>) => {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return !socket.destroyed;
+    };
+    try {
+      for (let i = 0; i < 20; i++) await open('127.0.0.1');
+      await vi.waitFor(() => expect(closed).toBeGreaterThanOrEqual(4), { timeout: 2_000 });
+      expect(sockets.length - closed).toBeLessThan(20);
+      const other = await open('127.0.0.2');
+      expect(await stillOpen(other)).toBe(true);
+      for (const socket of sockets) socket.destroy();
+      await vi.waitFor(() => expect(closed).toBe(sockets.length), { timeout: 2_000 });
+      const reopened = await open('127.0.0.1');
+      expect(await stillOpen(reopened)).toBe(true);
+    } finally {
+      for (const socket of sockets) socket.destroy();
       f.server.close();
     }
   });

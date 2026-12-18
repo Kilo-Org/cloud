@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import {
   credit_transactions,
   organization_service_fee_exemptions,
@@ -6,15 +6,39 @@ import {
 } from '@kilocode/db/schema';
 import { format } from 'date-fns';
 
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { cleanupDbForTest, db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
-import { getRevenueKpiData, type RevenueKpiData } from '@/lib/revenueKpi';
+import {
+  getCachedRevenueKpiData,
+  getRevenueKpiData,
+  invalidateRevenueKpiCache,
+  type RevenueKpiData,
+} from '@/lib/revenueKpi';
 import { SERVICE_FEE_VERSION } from '@kilocode/web-shared/lib/service-fees/constants';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 beforeEach(async () => {
   await cleanupDbForTest();
+  invalidateRevenueKpiCache();
 });
+
+afterEach(() => {
+  invalidateRevenueKpiCache();
+  jest.restoreAllMocks();
+});
+
+function collectSqlStrings(value: unknown, seen = new WeakSet<object>()): string[] {
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.flatMap(item => collectSqlStrings(item, seen));
+  if (value && typeof value === 'object') {
+    if (seen.has(value)) return [];
+    seen.add(value);
+    return Object.values(value as Record<string, unknown>).flatMap(item =>
+      collectSqlStrings(item, seen)
+    );
+  }
+  return [];
+}
 
 function dayKey(row: RevenueKpiData): string {
   const value = row.transaction_day as unknown;
@@ -187,6 +211,53 @@ describe('getRevenueKpiData service fee reporting', () => {
     });
   });
 
+  test('keeps cross-boundary multiplier matches while pushing date bounds', async () => {
+    const user = await insertTestUser();
+
+    await db.insert(credit_transactions).values([
+      {
+        kilo_user_id: user.id,
+        amount_microdollars: 100_000_000,
+        is_free: false,
+        stripe_payment_id: 'ch_cross_boundary',
+        created_at: '2025-06-02T23:59:58.000Z',
+      },
+      {
+        kilo_user_id: user.id,
+        amount_microdollars: 1_000_000,
+        is_free: true,
+        credit_category: 'multiplier-promo',
+        created_at: '2025-06-03T00:00:02.000Z',
+      },
+      {
+        kilo_user_id: user.id,
+        amount_microdollars: 50_000_000,
+        is_free: false,
+        stripe_payment_id: 'ch_outside_range',
+        created_at: '2025-06-01T12:00:00.000Z',
+      },
+    ]);
+    const executeSpy = jest.spyOn(readDb, 'execute');
+
+    const { data } = await getRevenueKpiData(false, '2025-06-02', '2025-06-03');
+    const byDay = new Map(data.map(row => [dayKey(row), row]));
+
+    expect([...byDay.keys()]).toEqual(['2025-06-02', '2025-06-03']);
+    expect(byDay.get('2025-06-02')).toMatchObject({
+      paid_transaction_count: 1,
+      multiplied_transaction_count: 1,
+      multiplied_total_dollars: 100,
+      unmultiplied_transaction_count: 0,
+    });
+    expect(byDay.get('2025-06-03')).toMatchObject({
+      free_transaction_count: 1,
+      free_total_dollars: 1,
+    });
+    const sqlText = collectSqlStrings(executeSpy.mock.calls[0]?.[0]).join(' ');
+    expect(sqlText).toMatch(/FROM public\.credit_transactions\s+WHERE created_at >=/);
+    expect(sqlText).toContain('EXISTS (');
+  });
+
   test('returns zero-valued service fee fields for legacy-only ranges', async () => {
     const user = await insertTestUser();
 
@@ -211,5 +282,46 @@ describe('getRevenueKpiData service fee reporting', () => {
       service_fee_missed_count: 0,
       service_fee_exempt_count: 0,
     });
+  });
+});
+
+describe('getCachedRevenueKpiData', () => {
+  test('caches identical reads, deduplicates in-flight requests, and invalidates', async () => {
+    const executeSpy = jest.spyOn(readDb, 'execute');
+
+    const [first, concurrent] = await Promise.all([
+      getCachedRevenueKpiData(false, '2025-04-01', '2025-04-01'),
+      getCachedRevenueKpiData(false, '2025-04-01', '2025-04-01'),
+    ]);
+    const cached = await getCachedRevenueKpiData(false, '2025-04-01', '2025-04-01');
+
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    expect(concurrent).toBe(first);
+    expect(cached).toBe(first);
+
+    invalidateRevenueKpiCache();
+    await getCachedRevenueKpiData(false, '2025-04-01', '2025-04-01');
+    expect(executeSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test('expires entries after the TTL and never caches rejected queries', async () => {
+    const executeSpy = jest.spyOn(readDb, 'execute');
+    let now = Date.UTC(2025, 3, 1);
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+
+    await getCachedRevenueKpiData(false, '2025-04-01', '2025-04-01');
+    now += 300_001;
+    await getCachedRevenueKpiData(false, '2025-04-01', '2025-04-01');
+    expect(executeSpy).toHaveBeenCalledTimes(2);
+
+    invalidateRevenueKpiCache();
+    executeSpy.mockRejectedValueOnce(new Error('read replica unavailable'));
+    await expect(getCachedRevenueKpiData(false, '2025-04-01', '2025-04-01')).rejects.toThrow(
+      'read replica unavailable'
+    );
+    executeSpy.mockRestore();
+    const freshSpy = jest.spyOn(readDb, 'execute');
+    await getCachedRevenueKpiData(false, '2025-04-01', '2025-04-01');
+    expect(freshSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -24,7 +24,7 @@ import {
 } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
 import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
+import { readCloudAgentNextSecret, secretReadFailure } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import { validateKiloToken } from '../validate-kilo-token.js';
 import { logger } from '../logger.js';
@@ -967,7 +967,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
         c.env,
         'NEXTAUTH_SECRET',
         executionCtx
-      ).catch(() => null);
+      ).catch((error: unknown) => {
+        if (secretReadFailure(error)?.retryable) throw error;
+        return null;
+      });
       result = await validateKiloToken(authHeader ?? null, {
         secret: nextAuthSecret,
         connectionString: c.env.HYPERDRIVE.connectionString,

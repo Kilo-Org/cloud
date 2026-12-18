@@ -243,7 +243,6 @@
     "resendCode": "ኮዱን እንደገና ይላኩ",
     "termsPrefix": "ሲቀጥሉ የሚከተሉትን ይቀበላሉ፦ ",
     "termsInSentence": "የአገልግሎት ውሎች",
-    "terms": "ውሎች",
     "termsConnector": " እና ",
     "termsSuffix": "።",
     "moreSignInOptions": "ተጨማሪ የመግቢያ አማራጮች",
@@ -3337,11 +3336,9 @@
     "aiProvidersTitle": "የAI ሞዴል አቅራቢዎች",
     "gatewayTitle": "Kilo Gateway (የአገልጋይ ስርዓታችን)",
     "crashReportingTitle": "የብልሽት ሪፖርት",
-    "crashReportingNote": "አማራጭ ማጋራትን ካላበሩ፣ የብልሽት ሪፖርቶች የማያ ገጽ ቀረጻ አያካትቱም (ከታች ይመልከቱ)። በማያ ገጽዎ ላይ ያሉ የእይታ ክፍሎችን ተዋረድ በፍጹም አንመዘግብም።",
+    "crashReportingNote": "የብልሽት ሪፖርቶች የማያ ገጽ ቀረጻዎችን ወይም በማያ ገጽዎ ላይ ያሉ የእይታ ክፍሎችን ተዋረድ በፍጹም አያካትቱም።",
     "productAnalyticsTitle": "የአጠቃቀም ትንታኔ",
     "productAnalyticsNote": "የጥያቄ ወይም የውይይት ይዘት ለአጠቃቀም ትንታኔ አይላክም።",
-    "errorScreenshotsTitle": "የስህተት ማያ ገጽ ምስሎችና የክፍለ ጊዜ ዳግም እይታ",
-    "errorScreenshotsNote": "ጽሑፍ እና ምስሎች ማንኛውም ነገር ከመላኩ በፊት በመሣሪያዎ ላይ ይደበቃሉ።",
     "installAttributionTitle": "የመተግበሪያውን ምንጭ መለየት",
     "voiceTranscriptionTitle": "ድምጽን ወደ ጽሑፍ መቀየር",
     "retentionPrefix": "ስለ ውሂብ ማቆያ ጊዜዎች፣ መብቶችዎና የመገናኛ መረጃ ሙሉ ዝርዝር እዚህ ያገኛሉ፦",
@@ -3379,12 +3376,6 @@
     "productAnalyticsWhat": "የመተግበሪያ ክስተቶች (መከፈት፣ የታዩ ገጾች፣ የተግባር አጠቃቀም)፣ የመሣሪያ ዓይነት፣ የመተግበሪያ ስሪት።",
     "productAnalyticsWhy": "የመተግበሪያውን አፈጻጸም ለመለካትና ተግባሮቹ እንዴት ጥቅም ላይ እንደሚውሉ ለመረዳት።",
     "productAnalyticsWho": "PostHog።",
-    "errorScreenshotsWhat": "ስህተት ሲከሰት የሚነሱ ይዘታቸው የተሸፈነ የማያ ገጽ ምስሎች፣ እና ከጥቂት ናሙና ክፍለ ጊዜዎች የተወሰዱ ይዘታቸው የተሸፈነ ቀረጻዎች።",
-    "errorScreenshotsWhy": "ችግር ሲከሰት መተግበሪያው ምን እንዳሳየ ለማየት።",
-    "performanceProfilingTitle": "የአፈጻጸም መገለጫ",
-    "performanceProfilingWhat": "ከጥቂት ናሙና ክፍለ ጊዜዎች የተወሰዱ የCPU መገለጫዎች፣ የተግባር ስሞችንና የጥሪ ስታኮችን ጨምሮ።",
-    "performanceProfilingWhy": "መተግበሪያውን የሚያዘገይን ኮድ ለማግኘትና ለማስተካከል።",
-    "performanceProfilingNote": "መገለጫዎች የተግባር ስሞችንና የጥሪ ስታኮችን ብቻ ይይዛሉ፤ የጥያቄዎችዎንም ሆነ የውይይት ይዘትን አይይዙም።",
     "installAttributionWhat": "መተግበሪያውን ያገኙበት ምንጭ እና የማስታወቂያ ዘመቻ መለያዎች።",
     "installAttributionWhy": "አዲስ ተጠቃሚዎች በየትኞቹ መንገዶች እንደሚመጡ ለማወቅ።",
     "installAttributionWho": "AppsFlyer።",
@@ -3897,7 +3888,8 @@
     "signInTimedOut": "ለመግባት የተፈቀደው ጊዜ አልቋል። እንደገና ሞክር።",
     "tooManySignInAttempts": "በጣም ብዙ የመግቢያ ሙከራዎች ተደርገዋል። ትንሽ ጠብቅና እንደገና ሞክር።",
     "emailLinkSent": "የመግቢያ አገናኝ ወደ ኢሜይልህ ልከናል። ለመግባት ክፈተው፣ ወይም '$t(login.moreSignInOptions)'ን ተጠቀም።",
-    "emailCodesStopped": "የመግቢያ ኮዶች ለዚህ ኢሜይል ለጊዜው አይገኙም። በመግቢያ ሳጥንህ ውስጥ ያለውን የመግቢያ አገናኝ ተጠቀም ወይም '$t(login.moreSignInOptions)'ን ተጠቀም።"
+    "emailCodesStopped": "የመግቢያ ኮዶች ለዚህ ኢሜይል ለጊዜው አይገኙም። በመግቢያ ሳጥንህ ውስጥ ያለውን የመግቢያ አገናኝ ተጠቀም ወይም '$t(login.moreSignInOptions)'ን ተጠቀም።",
+    "grantLimit": "በጣም ብዙ ንቁ መግቢያዎች አሉ። በ app.kilo.ai/account/sessions ላይ ከአንድ መሣሪያ ውጣና ከ20 ደቂቃ ገደማ በኋላ እንደገና ሞክር።"
   },
   "models": {
     "auto": {

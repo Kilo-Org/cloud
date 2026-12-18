@@ -3,6 +3,7 @@
 import { adminFetch } from '@/lib/admin/admin-fetch';
 
 import { Button } from '@/components/ui/button';
+import { formatUtcDateTime } from '@/components/usage-analytics/format';
 import { useQuery } from '@tanstack/react-query';
 import type { UserDetailProps } from '@/types/admin';
 import { useState, useMemo } from 'react';
@@ -40,6 +41,21 @@ type TableColumn<T> = {
   visible: boolean;
 };
 
+const bucketLabels = { day: 'Day', week: 'Week starting', month: 'Month' };
+const utcDay = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', dateStyle: 'medium' });
+const utcMonth = new Intl.DateTimeFormat(undefined, {
+  timeZone: 'UTC',
+  month: 'short',
+  year: 'numeric',
+});
+
+function formatBucket(value: string | null | undefined, grouping: Exclude<TimeDimension, 'total'>) {
+  if (!value) return 'N/A';
+  // Week and month keys include a PostgreSQL midnight suffix. All keys start with the UTC date.
+  const date = new Date(value.slice(0, 10));
+  return (grouping === 'month' ? utcMonth : utcDay).format(date);
+}
+
 const formatMicrodollars = (microdollars: number | null | undefined) =>
   `$${((microdollars ?? 0) / 1_000_000).toFixed(6)}`;
 
@@ -54,8 +70,8 @@ const createMicrodollarUsageColumns = (
   {
     id: 'created_at',
     key: 'created_at',
-    title: 'Created At',
-    render: row => (row.created_at ? new Date(row.created_at).toISOString() : 'N/A'),
+    title: 'Created at (UTC)',
+    render: row => (row.created_at ? formatUtcDateTime(row.created_at, 'millisecond') : 'N/A'),
     visible: true,
   },
   {
@@ -385,7 +401,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
     feature: false,
   });
   const [view, setView] = useState<ViewMode>('grouped');
-  const [page, setPage] = useState(1);
+  const [cursorStack, setCursorStack] = useState<string[]>([]);
   // Typed filters apply only on submit, so each keystroke does not start a query.
   const [draftFilters, setDraftFilters] = useState<UsageFilterInputs>(EMPTY_FILTERS);
   const [filters, setFilters] = useState<UsageFilterInputs>(EMPTY_FILTERS);
@@ -394,11 +410,13 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
     setDraftFilters(prev => ({ ...prev, sessionId }));
     setFilters(prev => ({ ...prev, sessionId }));
     setView('raw');
-    setPage(1);
+    setCursorStack([]);
   };
   const [columns, setColumns] = useState(() => createMicrodollarUsageColumns(showSession));
   const [showColumnDropdown, setShowColumnDropdown] = useState(false);
 
+  const page = cursorStack.length + 1;
+  const cursor = cursorStack[cursorStack.length - 1];
   const dimensions = OTHER_DIMENSIONS.filter(key => selected[key]);
   const groupBy = [timeGrouping, ...dimensions].join(',');
   // The grouped view reads the daily rollups, which take only a relative window.
@@ -415,15 +433,17 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
     queryKey:
       view === 'grouped'
         ? ['admin-user-usage', id, 'grouped', groupedWindow, groupBy]
-        : ['admin-user-usage', id, view, filterQuery, view === 'raw' ? page : 0],
+        : ['admin-user-usage', id, view, filterQuery, view === 'raw' ? page : 0, cursor],
     queryFn: async ({ signal }): Promise<ApiResponse> => {
       const userParam = `userId=${encodeURIComponent(id)}`;
+      const rawParams = new URLSearchParams({ page: String(page), limit: '40' });
+      if (cursor) rawParams.set('cursor', cursor);
       const endpoint =
         view === 'grouped'
           ? `/admin/api/users/heuristic-analysis/grouped?${userParam}&since=${groupedWindow}&groupBy=${groupBy}`
           : view === 'sessions'
             ? `/admin/api/users/heuristic-analysis/sessions?${userParam}&${filterQuery}`
-            : `/admin/api/users/heuristic-analysis/raw?${userParam}&${filterQuery}&page=${page}&limit=40`;
+            : `/admin/api/users/heuristic-analysis/raw?${userParam}&${filterQuery}&${rawParams}`;
 
       const response = await adminFetch(endpoint, { signal });
       if (!response.ok) {
@@ -445,7 +465,6 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
   const fmt = {
     currency: (d: number | null) => (d ? `$${d.toFixed(4)}` : '$0.0000'),
     number: (n: number | null) => (n ? n.toLocaleString() : '0'),
-    date: (s: string | null) => (s ? new Date(s).toISOString() : 'N/A'),
   };
 
   const setColumnVisibility = (columnId: string, visible: boolean) => {
@@ -462,7 +481,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
 
   const changeView = (next: ViewMode) => {
     setView(next);
-    setPage(1);
+    setCursorStack([]);
   };
 
   const timeGroupingControls = (
@@ -509,7 +528,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
         value={view === 'grouped' ? groupedWindow : range}
         onChange={e => {
           setRange(e.target.value as RangeChoice);
-          setPage(1);
+          setCursorStack([]);
         }}
         className="rounded border px-2 py-1 text-sm"
       >
@@ -545,7 +564,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
       onSubmit={e => {
         e.preventDefault();
         setFilters(draftFilters);
-        setPage(1);
+        setCursorStack([]);
       }}
     >
       {range === 'custom' && (
@@ -624,7 +643,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
         onClick={() => {
           setDraftFilters(EMPTY_FILTERS);
           setFilters(EMPTY_FILTERS);
-          setPage(1);
+          setCursorStack([]);
         }}
       >
         Clear
@@ -676,9 +695,9 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
       {view === 'grouped' && data && 'coverage' in data && (
         <p className="text-muted-foreground text-sm">
           {data.coverage
-            ? `Grouped usage covers ${data.coverage.startDate} until ${data.coverage.endDate}; usage outside that window appears only in the session and raw views.`
-            : 'Grouped usage has not been built yet; usage appears only in the session and raw views.'}{' '}
-          Usage in sales demo organizations is not included.
+            ? `Grouped usage covers ${formatUtcDateTime(data.coverage.startDate)} to ${formatUtcDateTime(data.coverage.endDate)} UTC. Switch to By session or Raw requests for usage outside this range.`
+            : 'Grouped usage isn’t available yet. Switch to By session or Raw requests to see individual requests.'}{' '}
+          Grouped totals exclude sales demo organizations.
         </p>
       )}
       {view !== 'grouped' && filterControls}
@@ -691,7 +710,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
             onClick={() => {
               setDraftFilters(prev => ({ ...prev, sessionId: '' }));
               setFilters(prev => ({ ...prev, sessionId: '' }));
-              setPage(1);
+              setCursorStack([]);
             }}
           >
             Show all sessions
@@ -760,16 +779,22 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => setPage(p => Math.max(1, p - 1))}
-                    disabled={paginatedData.pagination.page <= 1}
+                    onClick={() => setCursorStack(stack => stack.slice(0, -1))}
+                    disabled={paginatedData.pagination.page <= 1 || cursorStack.length === 0}
                   >
                     Previous
                   </Button>
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => setPage(p => p + 1)}
-                    disabled={!paginatedData.pagination.hasMore}
+                    onClick={() => {
+                      const nextCursor = paginatedData.pagination.nextCursor;
+                      if (!nextCursor) return;
+                      setCursorStack(stack => [...stack, nextCursor]);
+                    }}
+                    disabled={
+                      !paginatedData.pagination.hasMore || !paginatedData.pagination.nextCursor
+                    }
                   >
                     Next
                   </Button>
@@ -790,8 +815,8 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
               <thead>
                 <tr className="border-b">
                   <th className="px-1 text-left">Session</th>
-                  <th className="px-1 text-left">First Request</th>
-                  <th className="px-1 text-left">Last Request</th>
+                  <th className="px-1 text-left">First request (UTC)</th>
+                  <th className="px-1 text-left">Last request (UTC)</th>
                   <th className="px-1 text-right">Requests</th>
                   <th className="px-1 text-right">Cost</th>
                   <th className="px-1 text-right">Input Tokens</th>
@@ -821,8 +846,12 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
                           <span className="text-muted-foreground">No session</span>
                         )}
                       </td>
-                      <td className="px-1">{fmt.date(session.firstAt)}</td>
-                      <td className="px-1">{fmt.date(session.lastAt)}</td>
+                      <td className="px-1">
+                        {session.firstAt ? formatUtcDateTime(session.firstAt) : 'N/A'}
+                      </td>
+                      <td className="px-1">
+                        {session.lastAt ? formatUtcDateTime(session.lastAt) : 'N/A'}
+                      </td>
                       <td className="px-1 text-right">{fmt.number(session.count)}</td>
                       <td className="px-1 text-right">
                         {formatMicrodollars(session.costDollars * 1_000_000)}
@@ -859,7 +888,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
               <thead>
                 <tr className="border-b">
                   {timeGrouping !== 'total' && (
-                    <th className="px-1 text-left capitalize">{timeGrouping}</th>
+                    <th className="px-1 text-left">{bucketLabels[timeGrouping]} (UTC)</th>
                   )}
                   {dimensions.map(key => (
                     <th key={key} className="px-1 text-left">
@@ -877,7 +906,9 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
                   const { groups } = item;
                   return (
                     <tr key={JSON.stringify(groups)} className="border-b">
-                      {timeGrouping !== 'total' && <td className="px-1">{groups[timeGrouping]}</td>}
+                      {timeGrouping !== 'total' && (
+                        <td className="px-1">{formatBucket(groups[timeGrouping], timeGrouping)}</td>
+                      )}
                       {dimensions.map(key => (
                         <td key={key} className="max-w-sm px-1 wrap-anywhere">
                           {groups[key] ?? (key === 'organization' ? 'Personal' : 'N/A')}

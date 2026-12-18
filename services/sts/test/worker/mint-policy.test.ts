@@ -15,6 +15,8 @@ import {
   STS_UTS_PAT_LOOKUP,
   STS_UTS_SANDBOX_GRANT_ISSUE,
   STS_UTS_SANDBOX_TOKEN_MINT,
+  STS_UTS_WORKFLOW_GRANT_VERIFY,
+  STS_UTS_WORKFLOW_TOKEN_MINT,
   STS_SCOPE_REGISTRY,
   type MintRequest,
   type StsEnvironment,
@@ -442,6 +444,27 @@ function productionSigner(): { requests: TokenSignRequest[]; lookups: string[] }
   });
   return { requests, lookups };
 }
+
+it.each(['factory', 'cloud-agent-next'])(
+  'refuses Factory workflow scopes to hosted %s',
+  async workload => {
+    const { requests } = productionSigner();
+    for (const grant of [STS_UTS_WORKFLOW_TOKEN_MINT, STS_UTS_WORKFLOW_GRANT_VERIFY]) {
+      expect(await mintAsShipped('production', workload, grant)).toEqual({
+        status: 'ok',
+        tokens: [
+          {
+            ...grant,
+            status: 'denied',
+            reason: refusalReason('production', workload, grant.audience),
+          },
+        ],
+      });
+    }
+    expect(requests).toEqual([]);
+    vi.restoreAllMocks();
+  }
+);
 
 describe('AI Attribution admin grants of the shipped web policy', () => {
   const ADMIN_GRANTS = [STS_AI_ATTRIBUTION_ADMIN_READ, STS_AI_ATTRIBUTION_ADMIN_WRITE];

@@ -2,20 +2,83 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_briefing_context_preferences,
   agent_briefing_preferences,
+  agent_briefing_snapshots,
   cli_sessions_v2,
   organization_memberships,
+  organization_sso_domains,
+  organizations,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { eq } from 'drizzle-orm';
+import { buildBriefingSnapshot } from '@/lib/agent-briefing/evidence';
+import { emptySummary } from '@/lib/agent-briefing/store';
 import { agentBriefingRouter } from './agent-briefing-router';
+
+const mockResolveEffectiveOrganizationSsoPolicies = jest.fn<Promise<unknown>, unknown[]>();
 
 jest.mock('@/lib/agent-briefing/summary', () => ({
   estimateBriefingSummary: jest.fn().mockResolvedValue({ canGenerate: true }),
   verifyBriefingEstimate: jest.fn().mockResolvedValue(undefined),
 }));
 
-beforeEach(cleanupDbForTest);
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  );
+  return {
+    ...actual,
+    resolveEffectiveOrganizationSsoPolicies: (...args: unknown[]) =>
+      mockResolveEffectiveOrganizationSsoPolicies(...args),
+  };
+});
+
+const actualResolveEffectiveOrganizationSsoPolicies = jest.requireActual<{
+  resolveEffectiveOrganizationSsoPolicies: (...args: unknown[]) => Promise<unknown>;
+}>(
+  '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+).resolveEffectiveOrganizationSsoPolicies;
+
+beforeEach(async () => {
+  await cleanupDbForTest();
+  mockResolveEffectiveOrganizationSsoPolicies.mockReset();
+  mockResolveEffectiveOrganizationSsoPolicies.mockImplementation((...args: unknown[]) =>
+    actualResolveEffectiveOrganizationSsoPolicies(...args)
+  );
+});
+
+async function insertBriefingReport(options: {
+  userId: string;
+  organizationId: string | null;
+  cutoffAt: string;
+  localDate: string;
+}) {
+  const [row] = await db
+    .insert(agent_briefing_snapshots)
+    .values({
+      kilo_user_id: options.userId,
+      context_key: options.organizationId ?? 'personal',
+      organization_id: options.organizationId,
+      timezone: 'UTC',
+      language: 'en',
+      local_date: options.localDate,
+      night_start_at: options.cutoffAt,
+      cutoff_at: options.cutoffAt,
+      morning_end_at: new Date(Date.now() + 3600_000).toISOString(),
+      captured_at: options.cutoffAt,
+      published_at: options.cutoffAt,
+      expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      facts: buildBriefingSnapshot([]),
+      summary: { ...emptySummary, status: 'ready', text: 'Briefing report' },
+    })
+    .returning();
+  if (!row) throw new Error('Missing briefing snapshot fixture');
+  return row;
+}
+
+async function addSsoDomain(organizationId: string, domain: string) {
+  await db.insert(organization_sso_domains).values({ organization_id: organizationId, domain });
+}
 it('reads context settings without opting in or initializing a schedule', async () => {
   const user = await insertTestUser();
   const preferences = await agentBriefingRouter
@@ -207,4 +270,167 @@ it('refuses context settings after membership revocation', async () => {
       .createCaller({ user })
       .updateContextPreferences({ organizationId: org.id, enabled: false })
   ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+});
+
+it('filters SSO-enforced organization briefings from unscoped all and omitted listings', async () => {
+  const user = await insertTestUser();
+  const ssoOrg = await createTestOrganization('Briefing SSO org', user.id, 0);
+  await addSsoDomain(ssoOrg.id, 'briefing-sso.example');
+  const otherOrg = await createTestOrganization('Briefing non-SSO org', user.id, 0);
+  const now = Date.now();
+  const ssoReport = await insertBriefingReport({
+    userId: user.id,
+    organizationId: ssoOrg.id,
+    cutoffAt: new Date(now).toISOString(),
+    localDate: 'sso-day',
+  });
+  const otherReport = await insertBriefingReport({
+    userId: user.id,
+    organizationId: otherOrg.id,
+    cutoffAt: new Date(now - 1000).toISOString(),
+    localDate: 'other-day',
+  });
+  const personalReport = await insertBriefingReport({
+    userId: user.id,
+    organizationId: null,
+    cutoffAt: new Date(now - 2000).toISOString(),
+    localDate: 'personal-day',
+  });
+
+  const nonSsoCaller = agentBriefingRouter.createCaller({ user, browserSso: {} });
+  for (const input of [undefined, { scope: 'all' as const }]) {
+    const result = await nonSsoCaller.list(input);
+    expect(result.reports.map(report => report.id)).toEqual([otherReport.id, personalReport.id]);
+  }
+
+  const ssoBrowserCaller = agentBriefingRouter.createCaller({
+    user,
+    browserSso: { ssoOrganizationId: ssoOrg.id },
+  });
+  expect((await ssoBrowserCaller.list()).reports.map(report => report.id)).toEqual([
+    ssoReport.id,
+    otherReport.id,
+    personalReport.id,
+  ]);
+
+  const nonSsoUtsCaller = agentBriefingRouter.createCaller({
+    user,
+    userBearerFamily: 'uts',
+    utsInteractiveSso: { amr: ['pwd'] },
+    browserSso: { ssoOrganizationId: ssoOrg.id },
+  });
+  expect((await nonSsoUtsCaller.list()).reports.map(report => report.id)).toEqual([
+    otherReport.id,
+    personalReport.id,
+  ]);
+
+  const ssoUtsCaller = agentBriefingRouter.createCaller({
+    user,
+    userBearerFamily: 'uts',
+    utsInteractiveSso: { amr: ['sso'] },
+  });
+  expect((await ssoUtsCaller.list()).reports.map(report => report.id)).toEqual([
+    ssoReport.id,
+    otherReport.id,
+    personalReport.id,
+  ]);
+});
+
+it('requires organization access and SSO for an explicit organizationId outside personal scope', async () => {
+  const user = await insertTestUser();
+  const ssoOrg = await createTestOrganization('Explicit SSO org', user.id, 0);
+  await addSsoDomain(ssoOrg.id, 'explicit-sso.example');
+  const ssoReport = await insertBriefingReport({
+    userId: user.id,
+    organizationId: ssoOrg.id,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'explicit-day',
+  });
+
+  const nonSsoCaller = agentBriefingRouter.createCaller({ user, browserSso: {} });
+  for (const input of [
+    { scope: 'all' as const, organizationId: ssoOrg.id },
+    { organizationId: ssoOrg.id },
+  ]) {
+    await expect(nonSsoCaller.list(input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+  }
+
+  const ssoBrowserCaller = agentBriefingRouter.createCaller({
+    user,
+    browserSso: { ssoOrganizationId: ssoOrg.id },
+  });
+  expect(
+    (await ssoBrowserCaller.list({ scope: 'all', organizationId: ssoOrg.id })).reports.map(
+      report => report.id
+    )
+  ).toEqual([ssoReport.id]);
+});
+
+it('filters SSO-blocked briefings before pagination so they cannot consume the page limit', async () => {
+  const user = await insertTestUser();
+  const ssoOrg = await createTestOrganization('Paged SSO org', user.id, 0);
+  await addSsoDomain(ssoOrg.id, 'paged-sso.example');
+  const now = Date.now();
+  await insertBriefingReport({
+    userId: user.id,
+    organizationId: ssoOrg.id,
+    cutoffAt: new Date(now).toISOString(),
+    localDate: 'paged-sso-day',
+  });
+  const personalReport = await insertBriefingReport({
+    userId: user.id,
+    organizationId: null,
+    cutoffAt: new Date(now - 1000).toISOString(),
+    localDate: 'paged-personal-day',
+  });
+
+  const result = await agentBriefingRouter.createCaller({ user }).list({ scope: 'all', limit: 1 });
+  expect(result.reports.map(report => report.id)).toEqual([personalReport.id]);
+  expect(result.nextCursor).toBeNull();
+});
+
+it('inherits a parent organization SSO policy when filtering briefing contexts', async () => {
+  const user = await insertTestUser();
+  const parentOrg = await createTestOrganization('Briefing SSO parent', user.id, 0);
+  await addSsoDomain(parentOrg.id, 'briefing-parent-sso.example');
+  const childOrg = await createTestOrganization('Briefing SSO child', user.id, 0);
+  await db
+    .update(organizations)
+    .set({ parent_organization_id: parentOrg.id })
+    .where(eq(organizations.id, childOrg.id));
+  const childReport = await insertBriefingReport({
+    userId: user.id,
+    organizationId: childOrg.id,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'child-day',
+  });
+
+  expect((await agentBriefingRouter.createCaller({ user }).list()).reports).toEqual([]);
+  const matchedCaller = agentBriefingRouter.createCaller({
+    user,
+    browserSso: { ssoOrganizationId: parentOrg.id },
+  });
+  expect((await matchedCaller.list()).reports.map(report => report.id)).toEqual([childReport.id]);
+});
+
+it('fails closed with SERVICE_UNAVAILABLE when SSO policy lookup fails', async () => {
+  const user = await insertTestUser();
+  await createTestOrganization('Unavailable SSO org', user.id, 0);
+  mockResolveEffectiveOrganizationSsoPolicies.mockRejectedValueOnce(
+    new Error('synthetic policy failure')
+  );
+
+  await expect(agentBriefingRouter.createCaller({ user }).list()).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Organization SSO policy is unavailable',
+  });
+});
+
+it('performs no SSO policy lookup for a user without organization memberships', async () => {
+  const user = await insertTestUser();
+  await agentBriefingRouter.createCaller({ user }).list();
+  expect(mockResolveEffectiveOrganizationSsoPolicies).not.toHaveBeenCalled();
 });

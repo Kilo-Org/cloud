@@ -2,8 +2,8 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
-import { computePriceLabel, formatComputePrice } from '@/lib/cloud-agent/compute-price';
-import { usePersonalComputeBillingMode } from '@/hooks/usePersonalComputeBillingMode';
+import { computePolicyLabel, formatComputePrice } from '@/lib/cloud-agent/compute-price';
+import { useComputePolicy } from '@/hooks/useComputePolicy';
 import { sandboxComputeInstance } from './sandbox-status';
 import { computeInstanceLabel } from './compute-runs';
 
@@ -19,18 +19,16 @@ export function SandboxComputeRate({
   const rates = useQuery(
     trpc.computeBilling.rates.queryOptions(undefined, { enabled: instance !== null })
   );
-  const billingMode = usePersonalComputeBillingMode(organizationId ? null : instance);
+  const status = useComputePolicy(instance, organizationId);
   if (instance === null) return null;
   const rate = rates.data?.find(rate => rate.instance === instance);
   return (
     <section className="space-y-2 border-t pt-3 text-xs">
-      <h3 className="font-medium">
-        {billingMode ? computePriceLabel(billingMode) : 'Compute rate'}
-      </h3>
+      <h3 className="font-medium">Compute at next start</h3>
       <dl className="flex items-baseline justify-between gap-4">
         <dt className="text-muted-foreground">{computeInstanceLabel(instance)}</dt>
         <dd className="text-right tabular-nums">
-          {rates.isPending ? 'Loading rate…' : formatComputePrice(rate?.hourlyUsd)}
+          {status ? (computePolicyLabel(status) ?? formatComputePrice(rate?.hourlyUsd)) : '—'}
         </dd>
       </dl>
       <p className="text-muted-foreground">

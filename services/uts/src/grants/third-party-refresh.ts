@@ -32,7 +32,10 @@ import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
 import { noPersonalGrantSso, personalGrantSsoAllows, type PersonalGrantSso } from './personal-sso';
 import { readThirdPartyRefresh, selectTokenScopes } from './refresh-queries';
-import { THIRD_PARTY_REFRESH_IDLE_INTERVAL } from './third-party-family';
+import {
+  THIRD_PARTY_REFRESH_IDLE_INTERVAL,
+  storedAuthorizationDetails,
+} from './third-party-family';
 import type {
   RevokeInput,
   RevokeResult,
@@ -141,10 +144,15 @@ export async function familyOrgAuthorityIsCurrent(
     connection: string | null;
     organization: string | null;
   },
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  options?: { versionFenceChecked?: boolean }
 ): Promise<boolean> {
   if (family.orgId === null) return true;
-  if (await authorityAnswerFenced(tx, family.accountId, authority)) return false;
+  if (
+    !options?.versionFenceChecked &&
+    (await authorityAnswerFenced(tx, family.accountId, authority))
+  )
+    return false;
   if (family.amr.includes('device_grant')) {
     const requirement = selectedOrgSsoRequirement(authority);
     if (requirement === 'not_member') return false;
@@ -242,7 +250,7 @@ export async function refreshThirdParty(
     !personalGrantSsoAllows(
       personal,
       { connection: grant.connection, organization: grant.organization },
-      { flow: 'third_party_refresh', clientKind: 'third_party' }
+      { flow: 'third_party_refresh', clientKind: 'third_party', grantId: grant.id }
     )
   )
     return { outcome: 'invalid_grant', feedEntries: [] };
@@ -306,6 +314,7 @@ export async function refreshThirdParty(
     scopes: chosen.scopes,
     tokenIds,
     refreshExpiresAt: new Date(rotated.expiresAt),
+    ...storedAuthorizationDetails(grant.authorizationDetails),
   };
 }
 

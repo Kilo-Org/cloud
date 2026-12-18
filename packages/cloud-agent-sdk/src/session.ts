@@ -452,6 +452,9 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
   }
 
   const sink: TransportSink = {
+    batch<T>(fn: () => T): T {
+      return storage.batch ? storage.batch(fn) : fn();
+    },
     onChatEvent(event) {
       // Keep one event's failure from taking the events after it: report and
       // carry on rather than surfacing a session error for a single chat
@@ -558,10 +561,11 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
         }
         if (
           !config.transport.fetchSnapshot &&
+          !config.transport.fetchSnapshotPage &&
           !resolved.cloudAgentSessionId.startsWith('workspace_')
         ) {
           throw new Error(
-            'CloudAgentSession transport.fetchSnapshot is required for Cloud Agent sessions'
+            'CloudAgentSession transport.fetchSnapshot or transport.fetchSnapshotPage is required for Cloud Agent sessions'
           );
         }
         if (!config.transport.api) {
@@ -592,9 +596,9 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
         });
       }
       case 'read-only': {
-        if (!config.transport.fetchSnapshot) {
+        if (!config.transport.fetchSnapshot && !config.transport.fetchSnapshotPage) {
           throw new Error(
-            'CloudAgentSession transport.fetchSnapshot is required for read-only sessions'
+            'CloudAgentSession transport.fetchSnapshot or transport.fetchSnapshotPage is required for read-only sessions'
           );
         }
         return createCliHistoricalTransport({

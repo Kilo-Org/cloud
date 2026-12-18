@@ -14,10 +14,17 @@ import { z } from 'zod';
 /** Read-only upstream credentials the STS policy grants this Worker. */
 export type InternalReadProxySecretName =
   | 'IRP_AXIOM_QUERY_TOKEN'
+  | 'IRP_AXIOM_AUDIT_READ_TOKEN'
   | 'IRP_SENTRY_READ_TOKEN'
+  | 'IRP_POSTHOG_READ_TOKEN'
   | 'IRP_R2_ACCESS_KEY_ID'
   | 'IRP_R2_SECRET_ACCESS_KEY'
   | 'IRP_CF_AE_READ_TOKEN'
+  | 'IRP_CF_BILLING_READ_TOKEN'
+  | 'IRP_VERCEL_BILLING_TOKEN'
+  | 'IRP_AWS_COST_ACCESS_KEY_ID'
+  | 'IRP_AWS_COST_SECRET_ACCESS_KEY'
+  | 'IRP_PYLON_READ_TOKEN'
   | 'IRP_DO_RPC_HMAC_KEY'
   | 'IRP_DO_RPC_HMAC_KEY_PREVIOUS';
 
@@ -274,9 +281,10 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
       text.indexOf('kilo_irp_') !== -1 ||
       text.indexOf('xaat-') !== -1 ||
       text.indexOf('xapt-') !== -1 ||
-      text.indexOf('sntry') !== -1,
+      text.indexOf('sntry') !== -1 ||
+      text.indexOf('phx_') !== -1,
     pattern:
-      /kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]+|xaat-[A-Za-z0-9_-]+|xapt-[A-Za-z0-9_-]+|sntry[su]_[A-Za-z0-9_=-]+/g,
+      /kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]+|xaat-[A-Za-z0-9_-]+|xapt-[A-Za-z0-9_-]+|sntry[su]_[A-Za-z0-9_=-]+|phx_[A-Za-z0-9_-]+/g,
     replacement: SECRET,
   },
   {

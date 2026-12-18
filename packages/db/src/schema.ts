@@ -468,6 +468,18 @@ export const credit_transactions = pgTable(
         sql`${table.organization_id} IS NOT NULL AND ${table.refund_principal_microdollars} IS NOT NULL`
       )
       .concurrently(),
+    index('IDX_credit_transactions_user_kiloclaw_hosting_created')
+      .on(table.kilo_user_id, table.created_at, table.amount_microdollars)
+      .where(
+        sql`${table.organization_id} IS NULL AND ${table.amount_microdollars} < 0 AND ${table.credit_category} LIKE 'kiloclaw-subscription%'`
+      )
+      .concurrently(),
+    index('IDX_credit_transactions_org_paid_positive')
+      .on(table.organization_id)
+      .where(
+        sql`${table.organization_id} IS NOT NULL AND ${table.is_free} = false AND ${table.amount_microdollars} > 0`
+      )
+      .concurrently(),
   ]
 );
 
@@ -641,6 +653,18 @@ export const kilocode_users = pgTable(
      * usage": accounts that predate the column start false even when they have usage.
      */
     has_usage: boolean().default(false).notNull(),
+
+    /**
+     * Set when the user explicitly edits their display name via profile settings. Null means
+     * interactive WorkOS SSO sign-ins may keep `google_user_name` synced with IdP renames.
+     */
+    display_name_edited_at: timestamp({ withTimezone: true, mode: 'string' }),
+
+    /**
+     * Set when the user uploads a custom avatar via profile settings. Null means
+     * OAuth/SSO sign-ins may sync `google_user_image_url` from the identity provider.
+     */
+    avatar_edited_at: timestamp({ withTimezone: true, mode: 'string' }),
   },
   table => [
     unique('UQ_b1afacbcf43f2c7c4cb9f7e7faa').on(table.google_user_email),
@@ -707,6 +731,28 @@ export const kilocode_users = pgTable(
 );
 
 export type User = typeof kilocode_users.$inferSelect;
+
+/**
+ * Self-serve custom profile avatars uploaded on `/profile`, served publicly at
+ * `/api/avatars/[id]`. Each user keeps at most one active row; uploading replaces
+ * prior rows and account erasure removes them.
+ */
+export const user_avatars = pgTable(
+  'user_avatars',
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    user_id: text()
+      .notNull()
+      .references(() => kilocode_users.id, { onDelete: 'cascade' }),
+    content_type: text().notNull(),
+    data_base64: text().notNull(),
+    size_bytes: integer().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [uniqueIndex('UQ_user_avatars_user_id').on(table.user_id)]
+);
+
+export type UserAvatar = typeof user_avatars.$inferSelect;
 
 /**
  * One row per web sign-out confirmation that rotated `web_session_pepper`. The receipt makes a
@@ -1743,6 +1789,14 @@ export const deleted_user_email_tombstones = pgTable('deleted_user_email_tombsto
 });
 
 export type DeletedUserEmailTombstone = typeof deleted_user_email_tombstones.$inferSelect;
+
+// Survives erasure of a previously blocked account. No user reference, email or raw subject.
+export const blocked_openai_identities = pgTable('blocked_openai_identities', {
+  provider_account_hmac: text().primaryKey(),
+  // A fresh reference on each reservation keeps old log entries from releasing a later block.
+  reservation_id: uuid().defaultRandom().notNull().unique(),
+  created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+});
 
 export const impact_attribution_touches = pgTable(
   'impact_attribution_touches',
@@ -3011,8 +3065,8 @@ export type MicrodollarUsage = typeof microdollar_usage.$inferSelect;
 // Storage parameters that Drizzle cannot declare: migration 0384 sets
 // `autovacuum_vacuum_insert_scale_factor = 0` and
 // `autovacuum_vacuum_insert_threshold = 500000`, so insert-triggered vacuum
-// keeps the newest pages all-visible for index-only scans such as the
-// spend-alert hourly rollup. Migration 0436 adds `autovacuum_freeze_min_age = 0`
+// keeps the newest pages all-visible for index-only scans.
+// Migration 0436 adds `autovacuum_freeze_min_age = 0`
 // and `autovacuum_vacuum_cost_delay = 20` so those vacuums also freeze, in
 // throttled steps. `schema.test.ts` asserts them.
 export const microdollar_usage = pgTable(
@@ -3045,18 +3099,6 @@ export const microdollar_usage = pgTable(
   },
   table => [
     index('idx_created_at').on(table.created_at),
-    // Covering index for the spend-alert hourly rollup: it scans
-    // `created_at >= $from AND created_at <= $now` and reads exactly
-    // `kilo_user_id`, `organization_id` and `cost`, so leading with
-    // `created_at` and carrying those three payload columns lets Postgres
-    // satisfy the scan index-only. Drizzle 0.45's PgIndexBuilder cannot
-    // declare `INCLUDE`, and this composite is size-equivalent to one (both
-    // store the payload columns per entry). Built CONCURRENTLY because
-    // `microdollar_usage` is ~1.6B rows; `idx_created_at` stays in place so
-    // the table is never left without a `created_at` index during the build.
-    index('idx_microdollar_usage_created_at_rollup')
-      .on(table.created_at, table.kilo_user_id, table.organization_id, table.cost)
-      .concurrently(),
     // Also serves the usage writer's first-usage probe index-only (`created_at` is in the key).
     index('idx_kilo_user_id_created_at2').on(table.kilo_user_id, table.created_at),
     index('idx_microdollar_usage_organization_id')
@@ -3141,6 +3183,17 @@ export const usage_hourly_hours = pgTable('usage_hourly_hours', {
   rows: integer().notNull(),
   built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 });
+
+// Independent inserts keep billing transactions from contending on a shared hour.
+// A successful build deletes only the signals it claimed before scanning.
+export const usage_hourly_late_arrivals = pgTable(
+  'usage_hourly_late_arrivals',
+  {
+    hour: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    claim_id: uuid(),
+  },
+  table => [index('IDX_usage_hourly_late_arrivals_hour').on(table.hour)]
+);
 
 // Auto-routing usage with task labels, which have their own grain and rebuild lifecycle.
 export const auto_routing_usage_hourly = pgTable(
@@ -5456,6 +5509,12 @@ export const platform_integrations = pgTable(
       .on(table.github_installation_id)
       .concurrently()
       .where(isNotNull(table.github_installation_id)),
+    index('IDX_platform_integrations_gitlab_webhook_secret')
+      .on(sql`("metadata"->>'webhook_secret')`, table.id)
+      .concurrently()
+      .where(
+        sql`${table.platform} = 'gitlab' AND ${table.metadata}->>'webhook_secret' IS NOT NULL`
+      ),
     index('IDX_platform_integrations_owned_by_org_platform').on(
       table.owned_by_organization_id,
       table.platform
@@ -7384,6 +7443,22 @@ export const cloud_agent_code_reviews = pgTable(
     // Indexes for ownership lookups
     index('idx_cloud_agent_code_reviews_owned_by_org_id').on(table.owned_by_organization_id),
     index('idx_cloud_agent_code_reviews_owned_by_user_id').on(table.owned_by_user_id),
+    // Partial in-flight owner indexes: review dispatch counts active work and
+    // selects reconsiderable candidates per owner while holding an advisory
+    // lock, so scan only the owner's pending/queued/running rows instead of
+    // its full review history.
+    index('idx_cloud_agent_code_reviews_org_in_flight')
+      .on(table.owned_by_organization_id, table.status, table.created_at)
+      .concurrently()
+      .where(
+        sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.status} IN ('pending', 'queued', 'running')`
+      ),
+    index('idx_cloud_agent_code_reviews_user_in_flight')
+      .on(table.owned_by_user_id, table.status, table.created_at)
+      .concurrently()
+      .where(
+        sql`${table.owned_by_user_id} IS NOT NULL AND ${table.status} IN ('pending', 'queued', 'running')`
+      ),
     // Indexes for session and status lookups
     index('idx_cloud_agent_code_reviews_session_id').on(table.session_id),
     index('idx_cloud_agent_code_reviews_cli_session_id').on(table.cli_session_id),
@@ -8126,6 +8201,16 @@ export const cli_sessions_v2 = pgTable(
     // concurrently — `cli_sessions_v2` is large.
     index('IDX_cli_sessions_v2_git_url_pr_number')
       .on(table.git_url, table.pr_number)
+      .concurrently(),
+    // Supports the live-roster reads (`readLiveRoster`) and organization claim
+    // invalidation (`clearLiveRosterOrganizationClaims`). Both filter claimed
+    // rows (`live_roster_claim_incarnation IS NOT NULL`) by owner and tenant,
+    // and the roster read also requires an unexpired lease, so the partial
+    // index keeps unclaimed session history out and skips expired claims in
+    // the B-tree. Built concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_live_roster_active')
+      .on(table.kilo_user_id, table.organization_id, table.live_roster_lease_expires_at)
+      .where(sql`${table.live_roster_claim_incarnation} is not null`)
       .concurrently(),
   ]
 );
@@ -10075,6 +10160,18 @@ export const security_agent_commands = pgTable(
       table.finding_id,
       table.created_at.desc()
     ),
+    index('idx_security_agent_commands_org_active_created')
+      .on(table.owned_by_organization_id, table.created_at.desc().nullsFirst())
+      .concurrently()
+      .where(
+        sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.status} IN ('accepted', 'running')`
+      ),
+    index('idx_security_agent_commands_user_active_created')
+      .on(table.owned_by_user_id, table.created_at.desc().nullsFirst())
+      .concurrently()
+      .where(
+        sql`${table.owned_by_user_id} IS NOT NULL AND ${table.status} IN ('accepted', 'running')`
+      ),
     // Retry identity, one index per owner branch: an operation key is unique
     // per owner only, and the owner column of the other branch is NULL, which
     // a single composite unique index would treat as distinct and never
@@ -10203,6 +10300,10 @@ export const security_audit_log = pgTable(
     index('IDX_security_audit_log_user_occurred')
       .on(table.owned_by_user_id, table.occurred_at, table.id)
       .where(sql`${table.owned_by_user_id} IS NOT NULL AND ${table.occurred_at} IS NOT NULL`),
+    index('IDX_security_audit_log_finding_occurred')
+      .on(table.finding_id, sql`COALESCE(${table.occurred_at}, ${table.created_at})`)
+      .where(sql`${table.finding_id} IS NOT NULL`)
+      .concurrently(),
   ]
 );
 
@@ -12795,8 +12896,8 @@ export type UserNotificationHistory = typeof user_notification_history.$inferSel
 export type NewUserNotificationHistory = typeof user_notification_history.$inferInsert;
 
 // ─── Spend Alerts ─────────────────────────────────────────────────────
-// Owner-scoped spend alert configuration, the hourly counter the sweep rolls
-// up, and the durable delivery outbox. `scope_key` is `user:<kilocode_users.id>`
+// Owner-scoped spend alert configuration, rule state, and the durable delivery
+// outbox. `scope_key` is `user:<kilocode_users.id>`
 // or `org:<organizations.id>`; a settings row sets exactly one of the two
 // scope foreign keys. Push delivery reuses the existing mobile push
 // infrastructure, and `user_notification_preferences.spend_alerts_enabled` is
@@ -12879,27 +12980,6 @@ export const spend_alert_rule_state = pgTable('spend_alert_rule_state', {
 
 export type SpendAlertRuleState = typeof spend_alert_rule_state.$inferSelect;
 export type NewSpendAlertRuleState = typeof spend_alert_rule_state.$inferInsert;
-
-// Per-hour rollup of an owner's spend, maintained by the sweep. The unique
-// (scope_key, hour_start) index is the conflict target the sweep upserts on.
-export const spend_alert_hourly = pgTable(
-  'spend_alert_hourly',
-  {
-    scope_key: text().notNull(),
-    hour_start: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
-    cost_microdollars: bigint({ mode: 'number' }).default(0).notNull(),
-    updated_at: timestamp({ withTimezone: true, mode: 'string' })
-      .defaultNow()
-      .notNull()
-      .$onUpdateFn(() => sql`now()`),
-  },
-  table => [
-    uniqueIndex('uq_spend_alert_hourly_scope_hour').on(table.scope_key, table.hour_start),
-    index('IDX_spend_alert_hourly_hour_start').on(table.hour_start),
-  ]
-);
-
-export type SpendAlertHourly = typeof spend_alert_hourly.$inferSelect;
 
 // Durable outbox for alerts handed to the existing email and push senders.
 // `dedupe_key` makes a replayed sweep a no-op, and the pending index is the
@@ -13316,6 +13396,9 @@ export const container_usage_interval = pgTable(
   },
   table => [
     index('IDX_container_usage_interval_sweep').on(table.status, table.last_seen_at),
+    index('IDX_container_usage_interval_instance_started')
+      .on(table.instance_id, table.started_at.desc().nullsFirst())
+      .concurrently(),
     index('IDX_container_usage_interval_session')
       .on(table.session_id)
       .concurrently()
@@ -13635,6 +13718,16 @@ export const analytics_event_outbox = pgTable(
       table.status,
       table.next_attempt_at
     ),
+    // Terminal purge reads delivered and failed rows past retention in
+    // timestamp order without touching active rows.
+    index('IDX_analytics_event_outbox_delivered_purge')
+      .on(table.delivered_at)
+      .where(sql`${table.status} = 'delivered'`)
+      .concurrently(),
+    index('IDX_analytics_event_outbox_failed_purge')
+      .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
   ]
 );
 
@@ -13848,6 +13941,16 @@ export const bouncer_credit_event_outbox = pgTable(
       table.next_attempt_at
     ),
     index('IDX_bouncer_credit_event_outbox_user_id').on(table.user_id),
+    // Terminal purge reads delivered and failed rows past retention in
+    // timestamp order without touching active rows.
+    index('IDX_bouncer_credit_event_outbox_delivered_purge')
+      .on(table.delivered_at)
+      .where(sql`${table.status} = 'delivered'`)
+      .concurrently(),
+    index('IDX_bouncer_credit_event_outbox_failed_purge')
+      .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
   ]
 );
 

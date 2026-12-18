@@ -1,12 +1,16 @@
-/* eslint-disable max-lines -- one registry record serves connections, Disconnect refusals and stopped handles, and each case reads its own storage */
-import { describe, expect, it } from 'vitest';
+/* eslint-disable max-lines, vitest/max-expects -- one registry record serves connections, Disconnect refusals and stopped handles, and each case reads its own storage */
+import { describe, expect, it, vi } from 'vitest';
 import { LOCAL_AGENT_ERROR_CODES } from './jsonrpc';
 import {
+  DEFAULT_CACHE_TTL_MS,
+  LOCAL_AGENT_CONTROLLERS_STORAGE_KEY,
+  MAX_CACHED_CONTROLLERS,
+  MAX_CACHED_SESSIONS,
   createLocalAgentControllerRegistry,
-  loadLocalAgentConnectedAgents,
   loadLocalAgentControllers,
+  localAgentControllersSchema,
 } from './registry';
-import type { LocalAgentStorageArea } from './storage';
+import type { LocalAgentStorageArea, LocalAgentStorageKey } from './storage';
 
 const CONTROLLER_ID = '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
 const SECOND_CONTROLLER_ID = '11111111-2222-4333-8444-555555555555';
@@ -38,6 +42,28 @@ const createRegistry = (storage = createMemoryStorage()) => ({
   storage,
 });
 
+const countRegistryStorage = (storage: LocalAgentStorageArea) => {
+  let reads = 0;
+  let writes = 0;
+  const counted: LocalAgentStorageArea = {
+    ...storage,
+    getItem: key => {
+      reads += Number(key === LOCAL_AGENT_CONTROLLERS_STORAGE_KEY);
+
+      return storage.getItem(key);
+    },
+    setItem: (key, value) => {
+      writes += Number(key === LOCAL_AGENT_CONTROLLERS_STORAGE_KEY);
+
+      return storage.setItem(key, value);
+    },
+  };
+
+  return { reads: () => reads, storage: counted, writes: () => writes };
+};
+
+const countRegistryReads = (storage: LocalAgentStorageArea) => countRegistryStorage(storage);
+
 const SESSION = { cliVersion: '1', cwd: '/tmp', sessionId: 's', title: 't' };
 
 describe('controller registry', () => {
@@ -53,14 +79,20 @@ describe('controller registry', () => {
     });
 
     expect(opened.sessionHandle).toMatch(/^[\da-f-]{36}$/u);
-    await expect(loadLocalAgentConnectedAgents(storage)).resolves.toStrictEqual([
+    await expect(loadLocalAgentControllers(storage)).resolves.toStrictEqual([
       {
-        cliVersion: '1.2.3',
+        connectedAt: 1000,
         controllerId: CONTROLLER_ID,
-        cwd: '/Users/igor/Projects/kilo',
-        sessionHandle: opened.sessionHandle,
-        sessionId: 'session-1',
-        title: 'Fix the tests',
+        sessions: [
+          {
+            cliVersion: '1.2.3',
+            cwd: '/Users/igor/Projects/kilo',
+            openedAt: 1000,
+            sessionHandle: opened.sessionHandle,
+            sessionId: 'session-1',
+            title: 'Fix the tests',
+          },
+        ],
         transport: 'loopback',
       },
     ]);
@@ -78,8 +110,8 @@ describe('controller registry', () => {
     });
 
     await expect(registry.closeSession(CONTROLLER_ID, opened.sessionHandle)).resolves.toBe(true);
-    await expect(registry.listConnectedAgents()).resolves.toStrictEqual([]);
-    await expect(registry.listControllers()).resolves.toHaveLength(1);
+    const [kept] = await registry.listControllers();
+    expect(kept?.sessions).toStrictEqual([]);
   });
 
   it('names the controller that owns a session handle', async () => {
@@ -103,11 +135,17 @@ describe('controller registry', () => {
       title: 't2',
     });
 
-    await expect(registry.sessionOwner(first.sessionHandle)).resolves.toBe(CONTROLLER_ID);
-    await expect(registry.sessionOwner(second.sessionHandle)).resolves.toBe(SECOND_CONTROLLER_ID);
+    await expect(registry.lookupSession(first.sessionHandle)).resolves.toStrictEqual({
+      controllerId: CONTROLLER_ID,
+      kind: 'owned',
+    });
+    await expect(registry.lookupSession(second.sessionHandle)).resolves.toStrictEqual({
+      controllerId: SECOND_CONTROLLER_ID,
+      kind: 'owned',
+    });
     await expect(
-      registry.sessionOwner('99999999-8888-4777-8666-555555555555')
-    ).resolves.toBeUndefined();
+      registry.lookupSession('99999999-8888-4777-8666-555555555555')
+    ).resolves.toStrictEqual({ kind: 'missing' });
   });
 
   it('refuses session.open for a controller that never announced itself', async () => {
@@ -164,7 +202,7 @@ describe('controller registry', () => {
     expect(revoked.map(entry => entry.controllerId).toSorted()).toStrictEqual(
       [CONTROLLER_ID, SECOND_CONTROLLER_ID, THIRD_CONTROLLER_ID].toSorted()
     );
-    await expect(loadLocalAgentConnectedAgents(storage)).resolves.toStrictEqual([]);
+    await expect(loadLocalAgentControllers(storage)).resolves.toStrictEqual([]);
   });
 
   it('serialises concurrent writes so no session is lost', async () => {
@@ -184,7 +222,8 @@ describe('controller registry', () => {
     );
 
     expect(new Set(handles.map(handle => handle.sessionHandle)).size).toBe(3);
-    await expect(registry.listConnectedAgents()).resolves.toHaveLength(3);
+    const [controller] = await registry.listControllers();
+    expect(controller?.sessions).toHaveLength(3);
   });
 
   it('remembers a Stop all in storage, so a restarted worker still knows it, and nothing else', async () => {
@@ -210,8 +249,12 @@ describe('controller registry', () => {
       storage,
     });
 
-    await expect(restarted.wasStopped(stopped.sessionHandle)).resolves.toBe(true);
-    await expect(restarted.wasStopped(dropped.sessionHandle)).resolves.toBe(false);
+    await expect(restarted.lookupSession(stopped.sessionHandle)).resolves.toStrictEqual({
+      kind: 'stopped',
+    });
+    await expect(restarted.lookupSession(dropped.sessionHandle)).resolves.toStrictEqual({
+      kind: 'missing',
+    });
   });
 
   it('keeps the stopped-handle memory bounded', async () => {
@@ -233,8 +276,12 @@ describe('controller registry', () => {
       await registry.takeAllSessions();
     }
 
-    await expect(registry.wasStopped(String(handles[0]))).resolves.toBe(false);
-    await expect(registry.wasStopped(String(handles.at(-1)))).resolves.toBe(true);
+    await expect(registry.lookupSession(String(handles[0]))).resolves.toStrictEqual({
+      kind: 'missing',
+    });
+    await expect(registry.lookupSession(String(handles.at(-1)))).resolves.toStrictEqual({
+      kind: 'stopped',
+    });
   });
 
   it('drops a disconnected controller and refuses it after a restart', async () => {
@@ -267,19 +314,53 @@ describe('controller registry', () => {
     await registry.revokeController(CONTROLLER_ID);
     await registry.removeController(CONTROLLER_ID);
 
-    await expect(createRegistry(storage).registry.wasStopped(opened.sessionHandle)).resolves.toBe(
-      true
-    );
+    await expect(
+      createRegistry(storage).registry.lookupSession(opened.sessionHandle)
+    ).resolves.toStrictEqual({ kind: 'stopped' });
   });
 
-  it('answers "not stopped" when storage cannot be read', async () => {
+  it('returns stopped before owned when a handle is in both sets', async () => {
+    const { registry, storage } = createRegistry();
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'loopback' });
+    const opened = await registry.openSession(CONTROLLER_ID, SESSION);
+    const stored = localAgentControllersSchema.parse(
+      storage.items.get(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY)
+    );
+
+    storage.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, {
+      ...stored,
+      stopped: [opened.sessionHandle],
+    });
+    registry.invalidate();
+
+    await expect(registry.lookupSession(opened.sessionHandle)).resolves.toStrictEqual({
+      kind: 'stopped',
+    });
+  });
+
+  it('reads storage once per session lookup', async () => {
+    const counted = countRegistryReads(createMemoryStorage());
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage: counted.storage,
+    });
+
+    await registry.lookupSession(crypto.randomUUID());
+    expect(counted.reads()).toBe(1);
+  });
+
+  it('surfaces a storage failure from a session lookup', async () => {
     const storage = createMemoryStorage();
     const { registry } = createRegistry({
       ...storage,
       getItem: () => Promise.reject(new Error('storage unavailable')),
     });
 
-    await expect(registry.wasStopped(crypto.randomUUID())).resolves.toBe(false);
+    await expect(registry.lookupSession(crypto.randomUUID())).rejects.toThrow(
+      'storage unavailable'
+    );
   });
 
   it('keeps refusing a disconnected controller through Stop all until its CLI connection ends', async () => {
@@ -298,6 +379,259 @@ describe('controller registry', () => {
     await expect(
       registry.registerController({ controllerId: CONTROLLER_ID, transport: 'loopback' })
     ).resolves.toBe(true);
+  });
+
+  it('coalesces concurrent cold reads into one storage read and one parse', async () => {
+    const counted = countRegistryStorage(createMemoryStorage());
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage: counted.storage,
+    });
+    const parse = vi.spyOn(localAgentControllersSchema, 'safeParse');
+
+    const handle = crypto.randomUUID();
+    const lookups = await Promise.all([
+      registry.lookupSession(handle),
+      registry.lookupSession(handle),
+      registry.lookupSession(handle),
+    ]);
+
+    expect(lookups).toStrictEqual([{ kind: 'missing' }, { kind: 'missing' }, { kind: 'missing' }]);
+    expect(counted.reads()).toBe(1);
+    // eslint-disable-next-line vitest/prefer-called-times -- a single parse per cold burst reads clearer as once
+    expect(parse).toHaveBeenCalledOnce();
+    parse.mockRestore();
+  });
+
+  it('serves warm reads without storage reads, parses, or queued writes', async () => {
+    const counted = countRegistryStorage(createMemoryStorage());
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage: counted.storage,
+    });
+    const parse = vi.spyOn(localAgentControllersSchema, 'safeParse');
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    const opened = await registry.openSession(CONTROLLER_ID, SESSION);
+    await registry.revokeController(SECOND_CONTROLLER_ID);
+    const readsBefore = counted.reads();
+    const writesBefore = counted.writes();
+    const parsesBefore = parse.mock.calls.length;
+
+    await expect(registry.lookupSession(opened.sessionHandle)).resolves.toStrictEqual({
+      controllerId: CONTROLLER_ID,
+      kind: 'owned',
+    });
+    await expect(registry.lookupSession(crypto.randomUUID())).resolves.toStrictEqual({
+      kind: 'missing',
+    });
+    await expect(registry.listControllers()).resolves.toHaveLength(1);
+    await expect(
+      registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' })
+    ).resolves.toBe(true);
+    await expect(
+      registry.registerController({ controllerId: SECOND_CONTROLLER_ID, transport: 'native' })
+    ).resolves.toBe(false);
+    await expect(registry.removeController(THIRD_CONTROLLER_ID)).resolves.toBeNull();
+    await expect(registry.takeAllSessions()).resolves.not.toHaveLength(0);
+    const writesAfterStop = counted.writes();
+    await expect(registry.takeAllSessions()).resolves.toStrictEqual([]);
+
+    expect(counted.writes()).toBe(writesAfterStop);
+    expect(counted.reads()).toBe(readsBefore);
+    expect(counted.writes()).toBe(writesBefore + 1);
+    expect(parse).toHaveBeenCalledTimes(parsesBefore);
+    parse.mockRestore();
+  });
+
+  it('returns copies of cached controllers so callers cannot corrupt the snapshot', async () => {
+    const { registry } = createRegistry();
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    const opened = await registry.openSession(CONTROLLER_ID, SESSION);
+    const first = await registry.listControllers();
+    const [firstController] = first;
+
+    firstController?.sessions.splice(0);
+    first.length = 0;
+    const second = await registry.listControllers();
+
+    expect(second).toHaveLength(1);
+    expect(second[0]?.sessions).toStrictEqual([
+      expect.objectContaining({ sessionHandle: opened.sessionHandle }),
+    ]);
+    await expect(registry.lookupSession(opened.sessionHandle)).resolves.toStrictEqual({
+      controllerId: CONTROLLER_ID,
+      kind: 'owned',
+    });
+  });
+
+  it('reads a warm snapshot before a synchronous invalidation without touching storage', async () => {
+    const counted = countRegistryStorage(createMemoryStorage());
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage: counted.storage,
+    });
+
+    await registry.listControllers();
+    const readsBefore = counted.reads();
+    const lookup = registry.lookupSession(crypto.randomUUID());
+    registry.invalidate();
+
+    await expect(lookup).resolves.toStrictEqual({ kind: 'missing' });
+    expect(counted.reads()).toBe(readsBefore);
+  });
+
+  it('reloads the registry after its cache TTL expires', async () => {
+    let clock = 1000;
+    const counted = countRegistryStorage(createMemoryStorage());
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => clock,
+      storage: counted.storage,
+    });
+
+    await registry.lookupSession(crypto.randomUUID());
+    await registry.lookupSession(crypto.randomUUID());
+    expect(counted.reads()).toBe(1);
+
+    clock += DEFAULT_CACHE_TTL_MS;
+    await registry.lookupSession(crypto.randomUUID());
+    expect(counted.reads()).toBe(2);
+  });
+
+  it('does not cache snapshots above the controller or session bounds', async () => {
+    const sessions = (count: number) =>
+      Array.from({ length: count }, () => ({
+        cliVersion: '1',
+        cwd: '/tmp',
+        openedAt: 1000,
+        sessionHandle: crypto.randomUUID(),
+        sessionId: crypto.randomUUID(),
+        title: 't',
+      }));
+    const tooManyControllers = Array.from({ length: MAX_CACHED_CONTROLLERS + 1 }, () => ({
+      connectedAt: 1000,
+      controllerId: crypto.randomUUID(),
+      sessions: [],
+      transport: 'native' as const,
+    }));
+    const oversizeStates = [
+      { controllers: tooManyControllers, revoked: [], stopped: [] },
+      {
+        controllers: [
+          {
+            connectedAt: 1000,
+            controllerId: CONTROLLER_ID,
+            sessions: sessions(MAX_CACHED_SESSIONS + 1),
+            transport: 'native' as const,
+          },
+        ],
+        revoked: [],
+        stopped: [],
+      },
+    ];
+
+    for (const state of oversizeStates) {
+      const seeded = createMemoryStorage();
+      seeded.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, state);
+      const counted = countRegistryStorage(seeded);
+      const registry = createLocalAgentControllerRegistry({
+        createHandle: () => crypto.randomUUID(),
+        now: () => 1000,
+        storage: counted.storage,
+      });
+
+      // eslint-disable-next-line no-await-in-loop -- each bound is checked on its own registry
+      await registry.lookupSession(crypto.randomUUID());
+      // eslint-disable-next-line no-await-in-loop -- see above
+      await registry.lookupSession(crypto.randomUUID());
+      expect(counted.reads()).toBe(2);
+    }
+  });
+
+  it('reloads after an explicit invalidation', async () => {
+    const counted = countRegistryStorage(createMemoryStorage());
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage: counted.storage,
+    });
+
+    await registry.listControllers();
+    await registry.listControllers();
+    expect(counted.reads()).toBe(1);
+
+    registry.invalidate();
+    await registry.listControllers();
+    expect(counted.reads()).toBe(2);
+  });
+
+  it('invalidates the cache when a write fails', async () => {
+    const storage = createMemoryStorage();
+    const counted = countRegistryStorage(storage);
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage: counted.storage,
+    });
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    await registry.listControllers();
+    const readsBefore = counted.reads();
+    const baseStorage: LocalAgentStorageArea = { ...counted.storage };
+    const baseSetItem = (key: LocalAgentStorageKey, value: unknown) =>
+      baseStorage.setItem(key, value);
+
+    counted.storage.setItem = () => Promise.reject(new Error('write failed'));
+
+    await expect(registry.openSession(CONTROLLER_ID, SESSION)).rejects.toThrow('write failed');
+    counted.storage.setItem = baseSetItem;
+
+    await expect(registry.listControllers()).resolves.toHaveLength(1);
+    expect(counted.reads()).toBe(readsBefore + 1);
+  });
+
+  it('makes reads wait for an in-flight write so a racing lookup sees it', async () => {
+    const storage = createMemoryStorage();
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage,
+    });
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    const opened = await registry.openSession(CONTROLLER_ID, SESSION);
+    const write = Promise.withResolvers<void>();
+    const baseStorage: LocalAgentStorageArea = { ...storage };
+    const baseSetItem = (key: LocalAgentStorageKey, value: unknown) =>
+      baseStorage.setItem(key, value);
+
+    storage.setItem = async (key, value) => {
+      await write.promise;
+
+      return baseSetItem(key, value);
+    };
+
+    const revoked = registry.revokeController(CONTROLLER_ID);
+    let lookedUp = false;
+    const lookup = (async () => {
+      const result = await registry.lookupSession(opened.sessionHandle);
+      lookedUp = true;
+
+      return result;
+    })();
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(lookedUp).toBe(false);
+
+    write.resolve();
+    await revoked;
+    await expect(lookup).resolves.toStrictEqual({ kind: 'stopped' });
   });
 
   it('keeps only the most recent refusals', async () => {

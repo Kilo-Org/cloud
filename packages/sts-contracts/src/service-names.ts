@@ -20,6 +20,7 @@ export const STS_UTS_DELEGATION_RENEW = stsScope('uts', 'delegation-renew');
 export const STS_UTS_BOT_TOKEN_MINT = stsScope('uts', 'bot-token.mint');
 export const STS_UTS_CI_BOT_ACCOUNT_PROVISION = stsScope('uts', 'ci-bot-account.provision');
 export const STS_UTS_WORKFLOW_TOKEN_MINT = stsScope('uts', 'workflow-token.mint');
+export const STS_UTS_WORKFLOW_GRANT_VERIFY = stsScope('uts', 'workflow-grant.verify');
 export const STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE = stsScope(
   'uts',
   'workflow-grant.migrate-git-forge'
@@ -122,6 +123,18 @@ export const STS_INTERNAL_READ_PROXY_AXIOM_READ = stsScope(
 export const STS_INTERNAL_READ_PROXY_DB_EXPLAIN = stsScope(
   INTERNAL_READ_PROXY_AUDIENCE,
   'db.explain'
+);
+export const STS_INTERNAL_READ_PROXY_BILLING_READ = stsScope(
+  INTERNAL_READ_PROXY_AUDIENCE,
+  'billing.read'
+);
+export const STS_INTERNAL_READ_PROXY_POSTHOG_READ = stsScope(
+  INTERNAL_READ_PROXY_AUDIENCE,
+  'posthog.read'
+);
+export const STS_INTERNAL_READ_PROXY_PYLON_READ = stsScope(
+  INTERNAL_READ_PROXY_AUDIENCE,
+  'pylon.read'
 );
 
 export const STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ = stsScope(

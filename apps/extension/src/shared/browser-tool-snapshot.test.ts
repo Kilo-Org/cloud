@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /* eslint-disable max-lines, require-await, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/no-useless-undefined, vitest/prefer-describe-function-title -- Fake CDP session records verbatim commands; Runtime.evaluate is executed in jsdom for the DOM fallback. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import {
   buildBrowserAriaSnapshot,
@@ -29,20 +29,24 @@ const createFakeSession = ({
   axUnsupported = false,
   boxes = {},
   refs = {},
+  selectorTargets = {},
 }: {
   axNodes?: readonly BrowserAriaNode[];
   axUnsupported?: boolean;
   boxes?: Record<number, { content: number[]; height: number; width: number }>;
   refs?: Record<string, number>;
+  selectorTargets?: Record<string, string>;
 } = {}): {
   commands: RecordedCommand[];
   registeredRefs: BrowserToolRefEntry[][];
   registerOptions: ({ readonly merge?: boolean } | undefined)[];
+  resolveCalls: string[];
   session: BrowserToolPageSession;
 } => {
   const commands: RecordedCommand[] = [];
   const registeredRefs: BrowserToolRefEntry[][] = [];
   const registerOptions: ({ readonly merge?: boolean } | undefined)[] = [];
+  const resolveCalls: string[] = [];
 
   const session: BrowserToolPageSession = {
     attach: async () => undefined,
@@ -54,6 +58,13 @@ const createFakeSession = ({
       registerOptions.push(options);
     },
     resolveTarget: async (target: string) => {
+      resolveCalls.push(target);
+      const selector = selectorTargets[target];
+
+      if (selector !== undefined) {
+        return { kind: 'selector', nodeId: 42, selector };
+      }
+
       const backendNodeId = refs[target];
 
       return backendNodeId === undefined ? undefined : { backendNodeId, kind: 'ref', ref: target };
@@ -91,7 +102,7 @@ const createFakeSession = ({
     },
   };
 
-  return { commands, registerOptions, registeredRefs, session };
+  return { commands, registerOptions, registeredRefs, resolveCalls, session };
 };
 
 const axNode = (node: {
@@ -325,6 +336,104 @@ describe('captureBrowserAriaSnapshot', () => {
     expect(capture.text).toContain('- heading "Hello"[level=1]');
     expect(capture.text).toContain('- button "Go" [ref=e1]');
     expect(capture.refs).toStrictEqual([{ ref: 'e1', selector: 'html > body > main > button' }]);
+  });
+
+  it('treats page-controlled input types and tag names as unknown roles', async () => {
+    document.body.innerHTML =
+      '<input type="constructor"><input type="__proto__"><constructor>Text</constructor><input>';
+    const { session } = createFakeSession({ axUnsupported: true });
+
+    const capture = await captureBrowserAriaSnapshot(session, {});
+
+    expect(capture.text).toBe(
+      ['- textbox [ref=e1]', '- textbox [ref=e2]', '- text: Text', '- textbox [ref=e3]'].join('\n')
+    );
+  });
+
+  it('does not emit hidden descendant text as a text leaf', async () => {
+    document.body.innerHTML =
+      '<div>Hi<span style="display:none">secret</span></div><section><button aria-hidden="true">Hidden</button></section>';
+    const { session } = createFakeSession({ axUnsupported: true });
+
+    const capture = await captureBrowserAriaSnapshot(session, {});
+
+    expect(capture.text).toBe('(no accessibility nodes)');
+  });
+
+  it('measures boxes only for lines that use them', async () => {
+    document.body.innerHTML =
+      '<div><p>idle</p><span aria-hidden="true">Hidden</span></div><button>Go</button>';
+    const measured: string[] = [];
+    const measure = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function measureBox(this: HTMLElement) {
+        measured.push(this.tagName);
+        return new DOMRect(0, 0, 0, 0);
+      });
+    const { session } = createFakeSession({ axUnsupported: true });
+
+    try {
+      const capture = await captureBrowserAriaSnapshot(session, { boxes: true });
+
+      expect(capture.text).toBe(
+        ['- paragraph "idle" [box=0,0,0,0]', '- button "Go" [ref=e1] [box=0,0,0,0]'].join('\n')
+      );
+    } finally {
+      measure.mockRestore();
+    }
+
+    expect(measured).toStrictEqual(['P', 'BUTTON']);
+  });
+
+  it('checks visibility once per element', async () => {
+    document.body.innerHTML = '<main><button>Go</button></main>';
+    const computedStyle = vi.spyOn(globalThis, 'getComputedStyle');
+    const { session } = createFakeSession({ axUnsupported: true });
+
+    try {
+      const capture = await captureBrowserAriaSnapshot(session, {});
+      const checked = computedStyle.mock.calls.map(([element]) => element.tagName);
+
+      expect(capture.text).toBe('- button "Go" [ref=e1]');
+      expect(checked).toStrictEqual(['BODY', 'MAIN', 'BUTTON']);
+    } finally {
+      computedStyle.mockRestore();
+    }
+  });
+
+  it('includes the document root in selectors', async () => {
+    document.body.innerHTML = '';
+    document.documentElement.setAttribute('aria-label', 'Root');
+    document.documentElement.setAttribute('role', 'button');
+    const { session } = createFakeSession({
+      axUnsupported: true,
+      selectorTargets: { html: 'html' },
+    });
+
+    try {
+      const capture = await captureBrowserAriaSnapshot(session, { target: 'html' });
+
+      expect(capture.text).toBe('- button "Root" [ref=e1]');
+      expect(capture.refs).toStrictEqual([{ ref: 'e1', selector: 'html' }]);
+    } finally {
+      document.documentElement.removeAttribute('aria-label');
+      document.documentElement.removeAttribute('role');
+    }
+  });
+
+  it('reuses the resolved target selector when falling back to the DOM walker', async () => {
+    document.body.innerHTML =
+      '<main><section id="target"><label>Name <input></label><button aria-hidden="true">Hidden</button><button>Go</button></section><button>Other</button></main>';
+
+    const { resolveCalls, session } = createFakeSession({
+      axUnsupported: true,
+      selectorTargets: { '#target': '#target' },
+    });
+
+    const capture = await captureBrowserAriaSnapshot(session, { target: '#target' });
+
+    expect(capture.text).toBe(['- textbox "Name" [ref=e1]', '- button "Go" [ref=e2]'].join('\n'));
+    expect(resolveCalls).toStrictEqual(['#target']);
   });
 
   it('nests the DOM fallback lines only under printed lines too', async () => {

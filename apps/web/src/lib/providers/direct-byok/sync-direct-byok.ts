@@ -11,6 +11,9 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import {
   ModalitySchema,
+  applyModelsDevPricing,
+  loadModelsDevPricingCatalog,
+  modelsDevPricingSource,
   ModelsDevProviderSchema,
   loadModelsDevCatalog,
   modelsDevCatalogSource,
@@ -57,6 +60,7 @@ const MODELS_DEV_OPENROUTER_ID = 'openrouter';
 
 type SyncContext = {
   getModelsDevCatalog(): Promise<ModelsDevCatalog>;
+  pricingCatalog: Promise<ModelsDevCatalog | null>;
   getCatalogModelIdsByCanonicalId(): Promise<ReadonlyMap<string, string>>;
 };
 
@@ -155,17 +159,24 @@ export function mapModelsDevModelsToCatalogIds(
   return catalogModelIds;
 }
 
-async function getCatalogModelIds(
+async function getModelsDevMetadata(
   providerId: DirectUserByokInferenceProviderId,
   ctx: SyncContext
-): Promise<ReadonlyMap<string, string>> {
+): Promise<ReadonlyMap<string, Pick<DirectByokModel, 'catalog_model_id' | 'pricing'>>> {
   const modelsDevId = getModelsDevId(providerId);
   if (!modelsDevId) return new Map();
   const entry = (await ctx.getModelsDevCatalog())[modelsDevId];
   if (!entry) return new Map();
-  return mapModelsDevModelsToCatalogIds(
-    ModelsDevProviderSchema.parse(entry),
-    await ctx.getCatalogModelIdsByCanonicalId()
+  const provider = ModelsDevProviderSchema.parse(entry);
+  applyModelsDevPricing(provider, modelsDevId, await ctx.pricingCatalog);
+  const ids = mapModelsDevModelsToCatalogIds(provider, await ctx.getCatalogModelIdsByCanonicalId());
+  // Some providers list available models via their own API. Match their prices by upstream id,
+  // even when the model has no corresponding OpenRouter catalog entry.
+  return new Map(
+    Object.values(provider.models).map(model => [
+      model.id,
+      { catalog_model_id: ids.get(model.id), pricing: model.cost },
+    ])
   );
 }
 
@@ -244,24 +255,18 @@ const FETCHERS: ReadonlyArray<ProviderFetcher> = [
 ];
 
 export const directByokMetadataSources: ReadonlyArray<MetadataSource<unknown>> = [
+  modelsDevPricingSource,
   ...new Map(
     FETCHERS.flatMap(fetcher => fetcher.metadataSources).map(source => [source.url, source])
   ).values(),
 ];
 
 async function syncProvider(fetcher: ProviderFetcher, ctx: SyncContext): Promise<number> {
-  const [fetched, catalogModelIds] = await Promise.all([
+  const [fetched, metadata] = await Promise.all([
     fetcher.fetch(ctx),
-    getCatalogModelIds(fetcher.providerId, ctx),
+    getModelsDevMetadata(fetcher.providerId, ctx),
   ]);
-  const models: DirectByokModel[] = [];
-
-  for (const raw of fetched) {
-    models.push({
-      ...normalizeRawModel(raw),
-      catalog_model_id: catalogModelIds.get(raw.id),
-    });
-  }
+  const models = fetched.map(raw => ({ ...normalizeRawModel(raw), ...metadata.get(raw.id) }));
 
   const synced_at = new Date().toISOString();
   await db
@@ -283,6 +288,7 @@ export async function syncDirectByokModels(): Promise<
   const getModelsDevCatalog = () => (catalogPromise ??= loadModelsDevCatalog());
   const ctx: SyncContext = {
     getModelsDevCatalog,
+    pricingCatalog: loadModelsDevPricingCatalog(),
     getCatalogModelIdsByCanonicalId() {
       catalogModelIdsPromise ??= getModelsDevCatalog().then(indexCatalogModelIdsByCanonicalId);
       return catalogModelIdsPromise;

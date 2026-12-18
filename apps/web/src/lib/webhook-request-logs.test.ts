@@ -107,6 +107,19 @@ it('constrains organization lookups without restricting the bot owner', async ()
   }
 });
 
+it('constrains organization lookups to the execution user when provided', async () => {
+  await getWebhookRequestLogs(undefined, 'org-id', 'trigger', requestId, {
+    executionUserId: 'creator-id',
+  });
+  expect(mockFrom.mock.calls).toEqual([[cliSessions], [cli_sessions_v2]]);
+  for (const [where] of mockWhere.mock.calls) {
+    const query = new PgDialect().sqlToQuery(where);
+    expect(query.sql).toContain('"organization_id" =');
+    expect(query.sql).toContain('"kilo_user_id" =');
+    expect(query.params).toEqual(['cloud-session', 'org-id', 'creator-id']);
+  }
+});
+
 it('converts v1 persisted UI messages into logs and a structured transcript', async () => {
   mockLimit.mockResolvedValueOnce([{ blobUrl: 'blob-key' }]);
   jest.mocked(getBlobContent).mockResolvedValue([

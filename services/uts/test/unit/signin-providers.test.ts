@@ -145,7 +145,6 @@ describe('configuration', () => {
         SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
         SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
         SIGNIN_GITHUB_CLIENT_ID: 'github-client',
-        SIGNIN_APPLE_ENABLED: 'true',
         SIGNIN_APPLE_CLIENT_ID: 'apple-client',
         SIGNIN_APPLE_TEAM_ID: 'TEAM',
       }),
@@ -199,7 +198,6 @@ describe('configuration', () => {
     expect(blank.providers.github).toEqual({ status: 'off' });
     const partial = readSignInConfig(
       signInInput({
-        SIGNIN_APPLE_ENABLED: 'true',
         SIGNIN_APPLE_CLIENT_ID: 'apple-client',
         SIGNIN_APPLE_TEAM_ID: '  ',
         SIGNIN_APPLE_KEY_ID: 'KEY',
@@ -542,13 +540,36 @@ describe('OpenID Connect identity', () => {
       clientAuth: 'client_secret_basic',
       resource: 'https://api.openai.com/v1',
     });
-    const calls = oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1' }));
-    await providerIdentity(spec, secret, callback);
+    const calls = oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1', sid: 'sid_openai_1' }));
+    const result = await providerIdentity(spec, secret, callback);
+    expect(result).toMatchObject({
+      status: 'ok',
+      identity: { subject: 'u', sid: 'sid_openai_1' },
+    });
     const headers = new Headers(calls[0].init?.headers);
     expect(headers.get('Authorization')).toBe(`Basic ${btoa('client-1:shh')}`);
     const body = new URLSearchParams(bodyOf(calls[0]));
     expect(body.get('resource')).toBe('https://api.openai.com/v1');
     expect(body.has('client_secret')).toBe(false);
+  });
+
+  it('omits sid when blank or containing NUL and preserves opaque sid verbatim without trimming', async () => {
+    const spec = testSpec({
+      clientAuth: 'client_secret_basic',
+      resource: 'https://api.openai.com/v1',
+    });
+    for (const badSid of ['   ', 'sid\u0000bad']) {
+      oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1', sid: badSid }));
+      const result = await providerIdentity(spec, secret, callback);
+      expect(result.status).toBe('ok');
+      if (result.status === 'ok') {
+        expect(result.identity.sid).toBeUndefined();
+      }
+      vi.restoreAllMocks();
+    }
+    oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1', sid: ' sid_padded ' }));
+    const padded = await providerIdentity(spec, secret, callback);
+    expect(padded).toMatchObject({ status: 'ok', identity: { sid: ' sid_padded ' } });
   });
 
   it('refuses a wrong nonce, a wrong audience and another issuer', async () => {

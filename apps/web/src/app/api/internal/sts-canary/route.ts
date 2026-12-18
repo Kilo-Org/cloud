@@ -15,10 +15,10 @@ import { createStsCanaryHandler, stsCanaryConfiguration } from '@/lib/sts-canary
  * with that token, never with the internal API secret.
  */
 
-// The slowest run is a 5 s key-set fetch, a 30 s mint attempt, then four 10 s calls to usage-ingest
-// with the 30 s denied mint alongside them, then a 2 s write of the held tokens, 77 s; usage-ingest
-// waits 80 s. `STS_CANARY_ROUTE_MAX_DURATION_SECONDS` in `@kilocode/sts-contracts` states the
-// arithmetic; Next.js needs the literal here.
+// The slowest run is a 7.5 s key-set fetch, a 30 s mint attempt, then four 10 s calls to
+// usage-ingest with the 30 s denied mint alongside them, then a 2 s write of the held tokens,
+// 79.5 s; usage-ingest waits 82.5 s. `STS_CANARY_ROUTE_MAX_DURATION_SECONDS` in
+// `@kilocode/sts-contracts` states the arithmetic; Next.js needs the literal here.
 export const maxDuration = 90;
 
 let handler: ((request: Request) => Promise<Response>) | null = null;

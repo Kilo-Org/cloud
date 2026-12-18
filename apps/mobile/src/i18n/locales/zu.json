@@ -243,7 +243,6 @@
     "resendCode": "Thumela ikhodi futhi",
     "termsPrefix": "Ngokuqhubeka, wamukela lokhu okulandelayo kwethu: ",
     "termsInSentence": "Imigomo yesevisi",
-    "terms": "Imigomo",
     "termsConnector": " kanye ",
     "termsSuffix": ".",
     "moreSignInOptions": "Ezinye izinketho zokungena",
@@ -3337,11 +3336,9 @@
     "aiProvidersTitle": "Abahlinzeki bamamodeli e-AI",
     "gatewayTitle": "I-Kilo Gateway (uhlelo lwethu lwangemuva)",
     "crashReportingTitle": "Ukubika ukuphahlazeka",
-    "crashReportingNote": "Imibiko yokuphahlazeka ayifaki izithombe-skrini ngaphandle uma uvule ukwabelana ongazikhethela kona (bona ngezansi). Asilokothi siqophe ukwakheka kwezingxenye eziboniswa esikrinini sakho.",
+    "crashReportingNote": "Imibiko yokuphahlazeka ayilokothi ifake izithombe-skrini noma ukwakheka kwezingxenye eziboniswa esikrinini sakho.",
     "productAnalyticsTitle": "Ukuhlaziywa kokusetshenziswa komkhiqizo",
     "productAnalyticsNote": "Akukho okuqukethwe yizicelo noma izingxoxo okuthunyelwa ekuhlaziyweni kokusetshenziswa komkhiqizo.",
-    "errorScreenshotsTitle": "Izithombe-skrini zamaphutha nokudlalwa kabusha kweseshini",
-    "errorScreenshotsNote": "Umbhalo nezithombe kuyafihlwa edivayisini yakho ngaphambi kokuba kuthunyelwe noma yini.",
     "installAttributionTitle": "Ukuhlonza umthombo wokufakwa",
     "voiceTranscriptionTitle": "Ukuguqulwa kwenkulumo ibe umbhalo",
     "retentionPrefix": "Imininingwane ephelele yezikhathi zokugcinwa kwedatha, amalungelo akho nemininingwane yokuxhumana itholakala lapha:",
@@ -3379,12 +3376,6 @@
     "productAnalyticsWhat": "Izehlakalo zohlelo lokusebenza (ukuvulwa, izikrini ezibukiwe, ukusetshenziswa kwezici), uhlobo lwedivayisi nenguqulo yohlelo lokusebenza.",
     "productAnalyticsWhy": "Ukulinganisa ukusebenza kohlelo lokusebenza nokuqonda ukuthi izici zisetshenziswa kanjani.",
     "productAnalyticsWho": "I-PostHog.",
-    "errorScreenshotsWhat": "Izithombe-skrini lapho kwenzeka iphutha nokurekhodiwe kweziseshini ezimbalwa ezikhethiwe, okufihliwe kukho umbhalo nezithombe.",
-    "errorScreenshotsWhy": "Ukubona ukuthi uhlelo lokusebenza belubonisa ini lapho kwenzeka inkinga.",
-    "performanceProfilingTitle": "Ukwenza amaphrofayili okusebenza",
-    "performanceProfilingWhat": "Amaphrofayili e-CPU kusuka esampulini encane leziseshini, ahlanganisa amagama emisebenzi nezitaki zokubiza.",
-    "performanceProfilingWhy": "Ukuthola nokulungisa ikhodi ehlisa ijubane lohlelo lokusebenza.",
-    "performanceProfilingNote": "Amaphrofayili abamba kuphela amagama emisebenzi nezitaki zokubiza, hhayi izicelo zakho noma okuqukethwe kwezingxoxo zakho.",
     "installAttributionWhat": "Umthombo wokufakwa nezikhombi zomkhankaso.",
     "installAttributionWhy": "Ukuqonda ukuthi yiziphi izindlela eziletha abasebenzisi abasha.",
     "installAttributionWho": "I-AppsFlyer.",
@@ -3897,7 +3888,8 @@
     "signInTimedOut": "Ukungena kuphelelwe yisikhathi. Sicela uzame futhi.",
     "tooManySignInAttempts": "Imizamo eminingi kakhulu yokungena. Sicela ulinde bese uzama futhi.",
     "emailLinkSent": "Sithumele isixhumanisi sokungena ku-imeyili yakho. Sivule ukuze ungene, noma usebenzise '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Amakhodi okungena awatholakali okwesikhashana kule imeyili. Sebenzisa isixhumanisi sokungena esikubhokisini lakho lokungenayo noma '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Amakhodi okungena awatholakali okwesikhashana kule imeyili. Sebenzisa isixhumanisi sokungena esikubhokisini lakho lokungenayo noma '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Ukungena okuningi kakhulu okusebenzayo. Phuma kudivayisi ku-app.kilo.ai/account/sessions bese uzama futhi emizuzwini engaba ngu-20."
   },
   "models": {
     "auto": {

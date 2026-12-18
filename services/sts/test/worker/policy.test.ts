@@ -12,10 +12,15 @@ import {
   STS_UTS_GRANTS_LIVE_READ,
   STS_UTS_RECOVERY_CLEAR,
   STS_UTS_SIGNUP_JA4_WRITE,
+  STS_UTS_WORKFLOW_GRANT_VERIFY,
+  STS_UTS_WORKFLOW_TOKEN_MINT,
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
+  STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_POSTHOG_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
+  STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
 } from '@kilocode/sts-contracts';
@@ -23,6 +28,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { policyChangedEvent } from '../../src/audit/events';
 import { resolveWorkloadSecrets } from '../../src/bundle/resolve';
+import { CLOUDFLARE_DEPLOY_PINS, type CloudflareDeployPins } from '../../src/constants';
 import { loadPolicies } from '../../src/policy/load';
 import { policyIndex } from '../../src/policy';
 import { PolicySnapshotSchema, bundleFolder } from '../../src/policy/schema';
@@ -618,6 +624,16 @@ dynamic:
       loadPolicies({
         'ci-deploy-sts.yaml': deploy('ci-deploy-sts', 'deploy-sts.yml', 'sts', tag),
       })
+    ).toThrow(/must map its reserved script sts to the reserved script tag/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-sts.yaml': deploy(
+          'ci-deploy-sts',
+          'deploy-sts.yml',
+          'sts',
+          '1c85818c62ee49379f27b2592db9330a'
+        ),
+      })
     ).not.toThrow();
     // The dedicated tag VALUES are pinned too: another workload may not borrow the sts
     // production tag under a different script name, in any environment.
@@ -712,16 +728,31 @@ dynamic:
     maxActive: 2
     maxPerHour: 12
 `;
-    const base = loadPolicies({
-      'ci-deploy-x.yaml': deploy('Workers Containers Write'),
+    const pinsWithName = (name: string): CloudflareDeployPins => ({
+      ...CLOUDFLARE_DEPLOY_PINS,
+      allowedGroups: [
+        ...CLOUDFLARE_DEPLOY_PINS.allowedGroups.filter(
+          group => group.id !== 'bdbcd690c763475a985e8641dddc09f7'
+        ),
+        { id: 'bdbcd690c763475a985e8641dddc09f7', name, scope: 'account' },
+      ],
     });
-    const renamed = loadPolicies({
-      'ci-deploy-x.yaml': deploy('Workers Routes Write'),
-    });
+    const base = loadPolicies(
+      { 'ci-deploy-x.yaml': deploy('Workers Containers Write') },
+      { cloudflareDeployPins: pinsWithName('Workers Containers Write') }
+    );
+    const renamed = loadPolicies(
+      { 'ci-deploy-x.yaml': deploy('Workers Routes Write') },
+      { cloudflareDeployPins: pinsWithName('Workers Routes Write') }
+    );
     expect(base.snapshot('production')[0]?.dynamic).not.toEqual(
       renamed.snapshot('production')[0]?.dynamic
     );
     expect(await base.hash('production')).not.toBe(await renamed.hash('production'));
+    // Under the default canonical pins, a declared name that differs from the pinned name is refused.
+    expect(() => loadPolicies({ 'ci-deploy-x.yaml': deploy('Workers Routes Write') })).toThrow(
+      'is not an allowed deploy group'
+    );
   });
 
   it('moves the policy hash for a limit or tag change, and not for grant list order', async () => {
@@ -2131,9 +2162,15 @@ describe('dual-accept grants of the shipped policies', () => {
     });
   });
 
-  it('grants exactly the production Web secrets the reader enrolls', () => {
+  it('grants the enrolled Web secrets and the previous signing release grants', () => {
     const granted = policyIndex.get('production', 'web')?.secrets ?? [];
-    expect([...granted].sort()).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
+    expect([...granted].sort()).toEqual(
+      [
+        ...WEB_PRODUCTION_SECRET_NAMES,
+        'GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_CREDENTIALS',
+        'GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_ROLE_ARN',
+      ].sort()
+    );
   });
 
   it('grants exactly the production Gateway secrets the reader enrolls', () => {
@@ -2372,6 +2409,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:accounts.read': 'UTS',
     'uts:grants.live.read': 'UTS',
     'uts:workflow-token.mint': 'UTS',
+    'uts:workflow-grant.verify': 'UTS',
     'uts:workflow-grant.migrate-git-forge': 'UTS',
     'uts:keys.revoke-kid': 'UTS',
     'uts:recovery.clear': 'UTS credential-recovery clear',
@@ -2405,10 +2443,16 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       'internal-read-proxy demotion revocation; granted to web in production only',
     [STS_INTERNAL_READ_PROXY_AXIOM_READ.scope]:
       'internal-read-proxy Axiom APL read; granted to kwf-scanner in production only',
+    [STS_INTERNAL_READ_PROXY_BILLING_READ.scope]:
+      'internal-read-proxy cloud billing/usage read; granted to kwf-scanner in production only',
     [STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope]:
       'internal-read-proxy Postgres EXPLAIN read; granted to kwf-scanner in production only',
     [STS_INTERNAL_READ_PROXY_SENTRY_READ.scope]:
       'internal-read-proxy Sentry read; granted to kwf-scanner in production only',
+    [STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope]:
+      'internal-read-proxy PostHog read; granted to kwf-scanner and kwf-fixer-launcher in production only',
+    [STS_INTERNAL_READ_PROXY_PYLON_READ.scope]:
+      'internal-read-proxy Pylon support-issue read; granted to kwf-scanner in production only',
     [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope]:
       'reverse eligibility callback; granted to internal-read-proxy in production only',
     'kiloclaw:platform.status.read': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
@@ -2585,7 +2629,6 @@ describe('Bouncer Watch credentials', () => {
       'ci-kilo-bench-eval',
       'ci-kilo-bench-frontier',
       'ci-kilo-bench-smoke',
-      'ci-kilocode-docs-sync',
       'ci-kilocode-landing-review-bot',
       'ci-kilocode-publish-version',
       'ci-kilocode-v2-port-tracker',
@@ -2648,7 +2691,7 @@ describe('the shipped KWF security workload policies', () => {
             checks: 'read',
             statuses: 'read',
           },
-      maxPerHour: 60,
+      maxPerHour: 240,
     })
   );
 
@@ -2670,9 +2713,9 @@ describe('the shipped KWF security workload policies', () => {
     [
       'kwf-fixer-launcher',
       '100757197578204354553',
-      [],
+      [STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope],
       launcherGrants,
-      ['KWF_EVGENY_REVIEW_SECRET', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
+      ['KWF_EVGENY_REVIEW_SECRET', 'KWF_SLACK_ALERT_WEBHOOK_URL', 'KWF_SLACK_FEED_WEBHOOK_URL'],
     ],
     [
       'kwf-scanner',
@@ -2680,12 +2723,15 @@ describe('the shipped KWF security workload policies', () => {
       [
         'uts:bot-token.mint',
         STS_INTERNAL_READ_PROXY_AXIOM_READ.scope,
+        STS_INTERNAL_READ_PROXY_BILLING_READ.scope,
         STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope,
         STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
+        STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope,
+        STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
       ],
 
       scannerGrants,
-      ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+      ['KWF_ORCAROUTER_API_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
   ])(
     'limits %s to its own production identity and grants',
@@ -2910,12 +2956,14 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     }
   });
 
-  it('grants internal-read-proxy:axiom.read, db.explain, and sentry.read ONLY to kwf-scanner in production', () => {
+  it('grants internal-read-proxy:axiom.read, billing.read, db.explain, sentry.read, and pylon.read ONLY to kwf-scanner in production', () => {
     expect(policyIndex.get('production', 'kwf-janitor-sentry')).toBeNull();
     for (const entry of [
       STS_INTERNAL_READ_PROXY_AXIOM_READ,
+      STS_INTERNAL_READ_PROXY_BILLING_READ,
       STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
       STS_INTERNAL_READ_PROXY_SENTRY_READ,
+      STS_INTERNAL_READ_PROXY_PYLON_READ,
     ]) {
       expect(STS_SCOPE_REGISTRY[entry.audience].scopes).toContain(entry.scope);
       expect(
@@ -2934,6 +2982,25 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     }
   });
 
+  it('grants internal-read-proxy:posthog.read ONLY to kwf-scanner and kwf-fixer-launcher in production', () => {
+    const entry = STS_INTERNAL_READ_PROXY_POSTHOG_READ;
+    expect(STS_SCOPE_REGISTRY[entry.audience].scopes).toContain(entry.scope);
+    expect(
+      policyIndex
+        .forEnvironment('production')
+        .filter(policy => policy.scopes.includes(entry.scope))
+        .map(policy => policy.workload)
+        .sort()
+    ).toEqual(['kwf-fixer-launcher', 'kwf-scanner']);
+    expect(
+      policyIndex
+        .forEnvironment('development')
+        .filter(policy => policy.scopes.includes(entry.scope))
+    ).toEqual([]);
+    expect(policyIndex.get('production', 'kwf-fixer')?.scopes ?? []).not.toContain(entry.scope);
+    expect(policyIndex.get('production', 'web')?.scopes ?? []).not.toContain(entry.scope);
+  });
+
   it('grants internal-read-proxy only its read-only upstream credentials, in production only', () => {
     const production = policyIndex.get('production', 'internal-read-proxy');
     expect(production?.identity).toEqual({ kind: 'worker-binding' });
@@ -2943,13 +3010,20 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope,
     ]);
     expect([...(production?.secrets ?? [])].sort()).toEqual([
+      'IRP_AWS_COST_ACCESS_KEY_ID',
+      'IRP_AWS_COST_SECRET_ACCESS_KEY',
+      'IRP_AXIOM_AUDIT_READ_TOKEN',
       'IRP_AXIOM_QUERY_TOKEN',
       'IRP_CF_AE_READ_TOKEN',
+      'IRP_CF_BILLING_READ_TOKEN',
       'IRP_DO_RPC_HMAC_KEY',
       'IRP_DO_RPC_HMAC_KEY_PREVIOUS',
+      'IRP_POSTHOG_READ_TOKEN',
+      'IRP_PYLON_READ_TOKEN',
       'IRP_R2_ACCESS_KEY_ID',
       'IRP_R2_SECRET_ACCESS_KEY',
       'IRP_SENTRY_READ_TOKEN',
+      'IRP_VERCEL_BILLING_TOKEN',
     ]);
     expect(production?.dynamic).toEqual([]);
     expect(policyIndex.get('development', 'internal-read-proxy')).toBeNull();
@@ -3240,25 +3314,26 @@ describe('the UTS grant liveness grant of the shipped policies', () => {
   });
 });
 
-describe('the workflow-token mint grant of the shipped policies', () => {
-  const SCOPE = 'uts:workflow-token.mint';
+describe.each([
+  { grant: STS_UTS_WORKFLOW_TOKEN_MINT, productionWorkloads: ['web'] },
+  { grant: STS_UTS_WORKFLOW_GRANT_VERIFY, productionWorkloads: [] },
+])('shipped $grant.scope policy', ({ grant, productionWorkloads }) => {
+  it.each(STS_ENVIRONMENTS)(
+    'grants only the intended production workloads access (%s)',
+    environment => {
+      expect(STS_SCOPE_REGISTRY.uts.scopes).toContain(grant.scope);
+      const holders = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(grant.scope))
+        .map(policy => policy.workload)
+        .sort();
+      expect(holders).toEqual(environment === 'production' ? productionWorkloads : []);
+    }
+  );
+});
 
-  it.each(STS_ENVIRONMENTS)('grants it to Web in production only (%s)', environment => {
-    expect(STS_SCOPE_REGISTRY.uts.scopes).toContain(SCOPE);
-    const holders = policyIndex
-      .forEnvironment(environment)
-      .filter(policy => policy.scopes.includes(SCOPE))
-      .map(policy => policy.workload)
-      .sort();
-    expect(holders).toEqual(environment === 'production' ? ['web'] : []);
-  });
-
-  it('pairs it with the uts audience the Web mint presents', () => {
-    expect(policyIndex.get('production', 'web')).toMatchObject({
-      audiences: expect.arrayContaining(['uts']),
-      scopes: expect.arrayContaining([SCOPE]),
-    });
-  });
+it('pairs the web workflow-token mint grant with the UTS audience', () => {
+  expect(policyIndex.get('production', 'web')?.audiences).toContain('uts');
 });
 
 describe('the retired git-forge migration grant of the shipped policies', () => {

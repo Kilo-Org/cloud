@@ -9,6 +9,7 @@ import {
 } from '@kilocode/db/schema';
 import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor';
 import { mintOperatorBrowserToken, utsRefusalCode } from '@/lib/admin/operator-browser-token';
+import { UTS_RECOVERY_OPERATION_CONFLICT_MESSAGE } from '@/lib/admin/uts-recovery-messages';
 import {
   addAdminAuditMetadata,
   inputFieldTarget,
@@ -52,6 +53,8 @@ function refusalError(error: string, httpStatus: number): TRPCError {
         code: 'PRECONDITION_FAILED',
         message: 'A mailbox move is unresolved for this account. Settle it before clearing.',
       });
+    case 'operation_conflict':
+      return new TRPCError({ code: 'CONFLICT', message: UTS_RECOVERY_OPERATION_CONFLICT_MESSAGE });
     case 'stale_version':
       return new TRPCError({
         code: 'CONFLICT',
@@ -125,7 +128,12 @@ async function readRecoveryPreconditions(tx: DrizzleTransaction, userId: string)
       and(
         eq(uts_web_authority_outbox.stream, 'user'),
         eq(uts_web_authority_outbox.subject, userId),
-        inArray(uts_web_authority_outbox.kind, ['credential-removal', 'email']),
+        inArray(uts_web_authority_outbox.kind, [
+          'credential-removal',
+          'credential-reset',
+          'email',
+          'workos-relink',
+        ]),
         isNull(uts_web_authority_outbox.dead_reason)
       )
     )
@@ -134,7 +142,7 @@ async function readRecoveryPreconditions(tx: DrizzleTransaction, userId: string)
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
       message:
-        'A credential removal is still queued for this account. Let it settle before clearing, or it would recreate the quarantine.',
+        'A sign-in method change is still queued for this account. Let it settle before clearing, or it would recreate the quarantine.',
     });
   }
   return webAuthorityEnabled() ? (authority?.sourceVersion ?? 0) : 0;

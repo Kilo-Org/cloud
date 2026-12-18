@@ -382,6 +382,7 @@ export function confirmedTransientCloudflareErrorKind(error: unknown) {
   if (kind === 'storage_internal_reset') {
     return confirmedStorageInternalReset(message) ? kind : undefined;
   }
+  if (kind === 'network_lost') return kind;
   return undefined;
 }
 

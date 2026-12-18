@@ -242,7 +242,6 @@
     "resendCode": "Kirim ulang kode",
     "termsPrefix": "Dengan melanjutkan, kamu menyetujui ",
     "termsInSentence": "Ketentuan layanan",
-    "terms": "Ketentuan",
     "termsConnector": " dan ",
     "termsSuffix": ".",
     "moreSignInOptions": "Opsi masuk lainnya",
@@ -2742,11 +2741,9 @@
     "aiProvidersTitle": "Penyedia model AI",
     "gatewayTitle": "Kilo Gateway (server kami)",
     "crashReportingTitle": "Laporan aplikasi berhenti mendadak",
-    "crashReportingNote": "Laporan aplikasi berhenti mendadak hanya menyertakan tangkapan layar jika berbagi opsional diaktifkan (lihat di bawah). Kami tidak pernah merekam hierarki tampilan layarmu.",
+    "crashReportingNote": "Laporan aplikasi berhenti mendadak tidak pernah menyertakan tangkapan layar atau hierarki tampilan layarmu.",
     "productAnalyticsTitle": "Analitik produk",
     "productAnalyticsNote": "Konten instruksi dan percakapan tidak dikirim ke layanan analitik produk.",
-    "errorScreenshotsTitle": "Tangkapan layar kesalahan dan rekaman sesi",
-    "errorScreenshotsNote": "Teks dan gambar disamarkan di perangkatmu sebelum data dikirim.",
     "installAttributionTitle": "Pelacakan sumber pemasangan",
     "voiceTranscriptionTitle": "Transkripsi suara",
     "retentionPrefix": "Rincian masa penyimpanan, hakmu, dan informasi kontak tercantum dalam",
@@ -2784,12 +2781,6 @@
     "productAnalyticsWhat": "Aktivitas dalam aplikasi (aplikasi dibuka, layar dilihat, fitur digunakan), jenis perangkat, dan versi aplikasi.",
     "productAnalyticsWhy": "Untuk mengukur kinerja aplikasi dan memahami cara fitur digunakan.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Tangkapan layar saat terjadi kesalahan dan rekaman dari sebagian kecil sesi. Konten tangkapan layar dan rekaman disamarkan.",
-    "errorScreenshotsWhy": "Untuk melihat tampilan aplikasi saat terjadi masalah.",
-    "performanceProfilingTitle": "Pembuatan profil kinerja",
-    "performanceProfilingWhat": "Profil CPU dari sebagian kecil sesi, termasuk nama fungsi dan call stack.",
-    "performanceProfilingWhy": "Menemukan dan memperbaiki kode yang membuat aplikasi lambat.",
-    "performanceProfilingNote": "Profil mencakup nama fungsi dan call stack, tidak pernah instruksi atau isi percakapan Anda.",
     "installAttributionWhat": "Sumber pemasangan aplikasi dan pengenal kampanye.",
     "installAttributionWhy": "Untuk memahami saluran yang mendatangkan pengguna baru.",
     "installAttributionWho": "AppsFlyer.",
@@ -3837,7 +3828,8 @@
     "signInTimedOut": "Waktu untuk masuk telah habis. Coba lagi.",
     "tooManySignInAttempts": "Terlalu banyak percobaan masuk. Tunggu sebentar dan coba lagi.",
     "emailLinkSent": "Kami telah mengirim tautan masuk ke emailmu. Buka tautan tersebut untuk masuk, atau gunakan '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Kode masuk sementara tidak tersedia untuk email ini. Gunakan tautan masuk di kotak masukmu atau '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Kode masuk sementara tidak tersedia untuk email ini. Gunakan tautan masuk di kotak masukmu atau '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Terlalu banyak sesi masuk aktif. Keluar dari salah satu perangkat di app.kilo.ai/account/sessions dan coba lagi dalam sekitar 20 menit."
   },
   "models": {
     "auto": {

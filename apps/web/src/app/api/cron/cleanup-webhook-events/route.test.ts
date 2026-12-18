@@ -23,6 +23,7 @@ import { webhook_event_signatures } from '@kilocode/db/schema';
 import { sql } from 'drizzle-orm';
 import {
   provisionWebhookEventPartitions,
+  webhookEventPartitionIndexName,
   webhookEventPartitionName,
 } from '@/lib/integrations/db/webhook-event-partitions';
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
@@ -175,6 +176,54 @@ describe('GET /api/cron/cleanup-webhook-events', () => {
     } finally {
       await db.execute(sql.raw(`DROP TABLE IF EXISTS ${blocked}`));
       await provisionWebhookEventPartitions(db);
+    }
+  });
+
+  it('reconciles a missing leaf index through the maintenance route', async () => {
+    const todayPartition = webhookEventPartitionName(new Date());
+    const indexName = webhookEventPartitionIndexName(todayPartition);
+    await provisionWebhookEventPartitions(db);
+    await db.execute(sql.raw(`DROP INDEX IF EXISTS "public"."${indexName}"`));
+
+    const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.partitionIndexesCreated).toContain(indexName);
+    expect(body.partitionErrors).toEqual([]);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'succeeded',
+        created_partition_index_count: 1,
+      })
+    );
+  });
+
+  it('continues provisioning and retention when index reconciliation fails', async () => {
+    const expiredPartition = 'webhook_events_v2_2020_01_10';
+    await provisionWebhookEventPartitions(db, new Date('2020-01-10T00:00:00.000Z'));
+    const todayPartition = webhookEventPartitionName(new Date());
+    const indexName = webhookEventPartitionIndexName(todayPartition);
+    await provisionWebhookEventPartitions(db);
+    await db.execute(sql.raw(`DROP INDEX IF EXISTS "public"."${indexName}"`));
+    await db.execute(sql.raw(`CREATE TABLE public."${indexName}" (id int)`));
+
+    try {
+      const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
+      const body = await response.json();
+
+      expect(response.status).toBe(500);
+      expect(body.partitionsDropped).toContain(expiredPartition);
+      expect(body.partitionErrors).toEqual([expect.stringContaining(`index ${indexName}`)]);
+      const { rows } = await db.execute<{ name: string }>(sql`
+        SELECT c.relname AS name FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+        WHERE i.inhparent = 'public.webhook_events_v2'::regclass
+      `);
+      const names = rows.map(row => row.name);
+      expect(names).not.toContain(expiredPartition);
+      expect(names).toContain(todayPartition);
+    } finally {
+      await db.execute(sql.raw(`DROP TABLE IF EXISTS public."${indexName}"`));
     }
   });
 

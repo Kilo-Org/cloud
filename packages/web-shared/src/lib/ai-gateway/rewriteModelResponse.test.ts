@@ -68,7 +68,7 @@ const freeUsageContext = {
   requested_model: 'upstream-model',
   provider: 'openrouter',
   is_free: true,
-  custom_llm_pricing: null,
+  pricing: null,
   user_byok: false,
   api_kind: 'chat_completions',
 } satisfies RewriteResponseParams['usageContext'];
@@ -167,6 +167,10 @@ function dataObjects(sse: string): unknown[] {
   return dataPayloads(sse)
     .filter(payload => payload !== '[DONE]')
     .map(payload => JSON.parse(payload));
+}
+
+function makeStreamObserver() {
+  return { onError: jest.fn(), onReadError: jest.fn(), onCancel: jest.fn() };
 }
 
 const rewriteChatCompletionsWithoutTransforms: typeof rewriteModelResponse_Messages = params =>
@@ -435,7 +439,7 @@ describe.each(timeoutEffortRequests)('$name timeout effort guidance', ({ request
       kind: request.kind,
       isFree: false,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: {
         usage_id: crypto.randomUUID(),
         user: null,
@@ -1540,8 +1544,9 @@ describe('rewriteModelResponse_ChatCompletions', () => {
 
     test('cancels upstream and closes immediately after [DONE]', async () => {
       const capture = makeCapture();
+      const streamObserver = makeStreamObserver();
       const body =
-        'data: {"id":"gen-chat","model":"upstream-model","choices":[]}\n\n' +
+        'data: {"id":"gen-chat","model":"upstream-model","choices":[{"index":0,"delta":{},"finish_reason":"length"}]}\n\n' +
         'data: [DONE]\n\n' +
         'data: {"id":"ignored","model":"upstream-model","choices":[]}\n\n';
       const { response: upstream, cancel } = hangingSseResponse(body);
@@ -1554,14 +1559,22 @@ describe('rewriteModelResponse_ChatCompletions', () => {
         vercelRequestId: 'iad1::terminal-request',
         reasoningEffort: null,
         responseTransforms: null,
+        streamObserver,
       });
       const sse = await readOutputStream(result);
 
       expect(dataObjects(sse)).toEqual([
-        { id: ignoredResponseIds.usageId, model: 'upstream-model', choices: [] },
+        {
+          id: ignoredResponseIds.usageId,
+          model: 'upstream-model',
+          choices: [{ index: 0, delta: {}, finish_reason: 'length' }],
+        },
       ]);
       expect(dataPayloads(sse)).toContain('[DONE]');
       expect(cancel).toHaveBeenCalledTimes(1);
+      expect(streamObserver.onError).not.toHaveBeenCalled();
+      expect(streamObserver.onReadError).not.toHaveBeenCalled();
+      expect(streamObserver.onCancel).not.toHaveBeenCalled();
       expect(capture.setBody).toHaveBeenCalledWith(body);
       expect(capture.setReadError).not.toHaveBeenCalled();
       expect(mockedLog).toHaveBeenCalledWith(
@@ -2097,12 +2110,23 @@ describe('rewriteModelResponse_Responses', () => {
     expect(dataPayloads(sse)).not.toContain('[DONE]');
   });
 
-  test.each(['response.completed', 'response.incomplete', 'response.failed'])(
-    'forwards %s, cancels upstream, and closes without waiting for EOF',
-    async type => {
+  test.each([
+    { type: 'response.completed' },
+    {
+      type: 'response.incomplete',
+      response: { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } },
+    },
+    {
+      type: 'response.failed',
+      response: { status: 'failed', error: { code: 'server_error', message: 'Overloaded' } },
+    },
+  ] as const)(
+    'forwards $type, cancels upstream, and closes without waiting for EOF',
+    async event => {
       const capture = makeCapture();
+      const streamObserver = makeStreamObserver();
       const body =
-        `event: ${type}\ndata: ${JSON.stringify({ type })}\n\n` +
+        `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n` +
         'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"ignored"}\n\n';
       const { response: upstream, cancel } = hangingSseResponse(body);
 
@@ -2113,18 +2137,26 @@ describe('rewriteModelResponse_Responses', () => {
         capture,
         vercelRequestId: null,
         reasoningEffort: null,
+        streamObserver,
       });
       const sse = await readOutputStream(result);
 
-      expect(dataObjects(sse)).toEqual([{ type }]);
+      expect(dataObjects(sse)).toEqual([event]);
       expect(cancel).toHaveBeenCalledTimes(1);
       expect(capture.setBody).toHaveBeenCalledWith(body);
       expect(capture.setReadError).not.toHaveBeenCalled();
+      if (event.type === 'response.failed') {
+        expect(streamObserver.onError).toHaveBeenCalledWith(event.response.error);
+      } else {
+        expect(streamObserver.onError).not.toHaveBeenCalled();
+      }
+      expect(streamObserver.onReadError).not.toHaveBeenCalled();
+      expect(streamObserver.onCancel).not.toHaveBeenCalled();
       expect(mockedLog).toHaveBeenCalledWith(
         '[rewriteModelResponse] received terminal stream event',
         {
           kind: 'responses',
-          eventType: type,
+          eventType: event.type,
           generationId: '<none>',
           vercelRequestId: '<none>',
         }
@@ -2334,7 +2366,7 @@ describe('Vercel provider metadata rewriting', () => {
             kind: shape.kind,
             isFree: false,
             userByok: false,
-            customLlmPricing: null,
+            pricing: null,
             logging: makeLogging(),
             responseTransforms: null,
           });
@@ -2365,7 +2397,7 @@ describe('Vercel provider metadata rewriting', () => {
         kind: 'chat_completions',
         isFree: false,
         userByok: false,
-        customLlmPricing: null,
+        pricing: null,
         logging: makeLogging(),
         responseTransforms: null,
       });
@@ -2388,7 +2420,7 @@ describe('Vercel provider metadata rewriting', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -2428,7 +2460,7 @@ describe.each(usageShapes)('$kind custom model reasoning prices', shape => {
         api_kind: shape.kind,
         user_byok: false,
         is_free: false,
-        custom_llm_pricing: [{ start_context_length: 0, input: 1, output: 2, reasoning: 5 }],
+        pricing: [{ start_context_length: 0, input: 1, output: 2, reasoning: 5 }],
       },
       { ...shape.tokens, ...details }
     );
@@ -2439,7 +2471,8 @@ describe.each(usageShapes)('$kind custom model reasoning prices', shape => {
 
 describe.each(usageShapes)('$kind billed usage normalization', shape => {
   describe.each([false, true])('stream=%s', stream => {
-    test('prefers a precise direct quote over metadata', async () => {
+    test('reports direct BYOK inference in dollars without charging credits', async () => {
+      const reasoning = { reasoning_tokens: 100_000 };
       const { payload } = await rewriteUsageFixture(
         shape,
         stream,
@@ -2449,7 +2482,33 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
           is_free: false,
           user_byok: true,
           api_kind: shape.kind,
-          custom_llm_pricing: null,
+          pricing: [{ ...CUSTOM_LLM_TIERS[0], reasoning: 4.75 }],
+        },
+        {
+          ...shape.tokens,
+          ...(shape.kind === 'chat_completions' && { completion_tokens_details: reasoning }),
+          ...(shape.kind === 'responses' && { output_tokens_details: reasoning }),
+          ...(shape.kind === 'messages' && { output_tokens_details: { thinking_tokens: 100_000 } }),
+        }
+      );
+      expect(payload.usage).toMatchObject({
+        cost: 0,
+        is_byok: true,
+        cost_details: { upstream_inference_cost: 2.519167 },
+      });
+    });
+
+    test('prefers a precise direct quote over both metadata and token estimates', async () => {
+      const { payload } = await rewriteUsageFixture(
+        shape,
+        stream,
+        {
+          requested_model: 'provider/model',
+          provider: 'direct-byok',
+          is_free: false,
+          user_byok: true,
+          api_kind: shape.kind,
+          pricing: CUSTOM_LLM_TIERS,
         },
         { ...shape.tokens, opencode: { list_cost: 0.0000001 } },
         { provider_metadata: { gateway: { marketCost: '0.5' } } }
@@ -2472,7 +2531,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
           is_free: false,
           user_byok: true,
           api_kind: shape.kind,
-          custom_llm_pricing: null,
+          pricing: CUSTOM_LLM_TIERS,
         },
         { ...shape.tokens, cost: 0, opencode }
       );
@@ -2483,6 +2542,36 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
         cost_details: { upstream_inference_cost: 0 },
       });
       expect(payload.usage.opencode).toEqual(opencode);
+    });
+
+    test('estimates direct inference independently of nested BYOK gateway extras', async () => {
+      const gateway = {
+        cost: '0.002',
+        routing: {
+          modelAttempts: [
+            { success: true, providerAttempts: [{ success: true, credentialType: 'byok' }] },
+          ],
+        },
+      };
+      const { payload } = await rewriteUsageFixture(
+        shape,
+        stream,
+        {
+          requested_model: 'provider/model',
+          provider: 'direct-byok',
+          is_free: false,
+          user_byok: true,
+          api_kind: shape.kind,
+          pricing: CUSTOM_LLM_TIERS,
+        },
+        { ...shape.tokens },
+        { provider_metadata: { gateway } }
+      );
+      expect(payload.usage).toMatchObject({
+        cost: 0,
+        is_byok: true,
+        cost_details: { upstream_inference_cost: 2.419167 },
+      });
     });
 
     test.each([
@@ -2500,7 +2589,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             is_free: false,
             user_byok: true,
             api_kind: shape.kind,
-            custom_llm_pricing: null,
+            pricing: CUSTOM_LLM_TIERS,
           },
           {
             ...shape.tokens,
@@ -2531,7 +2620,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             model: 'acme/custom-model',
             isFree: false,
             userByok: false,
-            customLlmPricing: CUSTOM_LLM_TIERS,
+            pricing: CUSTOM_LLM_TIERS,
             cost: 2.419167,
           },
           {
@@ -2539,10 +2628,10 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             model: 'acme/custom-model',
             isFree: false,
             userByok: true,
-            customLlmPricing: CUSTOM_LLM_TIERS,
+            pricing: CUSTOM_LLM_TIERS,
             cost: 0,
           },
-        ])('$name', async ({ model, isFree, userByok, customLlmPricing, cost }) => {
+        ])('$name', async ({ model, isFree, userByok, pricing, cost }) => {
           const usesMetadataCost = provider === 'vercel' && shape.kind !== 'chat_completions';
           // On BYOK, OpenRouter charges its 5% fee and Vercel charges nothing.
           const gatewayCost = upstreamByok ? (provider === 'openrouter' ? 0.06 : 0) : 1.2;
@@ -2581,7 +2670,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
               requested_model: model,
               provider,
               is_free: isFree,
-              custom_llm_pricing: customLlmPricing ?? null,
+              pricing: pricing ?? null,
               user_byok: userByok,
               api_kind: shape.kind,
             },
@@ -2639,7 +2728,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             requested_model: 'openai/gpt-5',
             provider,
             is_free: false,
-            custom_llm_pricing: null,
+            pricing: null,
             user_byok: false,
             api_kind: shape.kind,
           },
@@ -2665,7 +2754,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             requested_model: model,
             provider,
             is_free: false,
-            custom_llm_pricing: null,
+            pricing: null,
             user_byok: false,
             api_kind: shape.kind,
           },
@@ -2696,7 +2785,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             requested_model: 'openai/gpt-5',
             provider: 'vercel',
             is_free: false,
-            custom_llm_pricing: null,
+            pricing: null,
             user_byok: false,
             api_kind: shape.kind,
           },
@@ -2732,7 +2821,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             requested_model: 'openai/gpt-5',
             provider: 'vercel',
             is_free: false,
-            custom_llm_pricing: null,
+            pricing: null,
             user_byok: userByok,
             api_kind: shape.kind,
           },
@@ -2807,7 +2896,7 @@ test.each(['openrouter', 'vercel'] as const)(
         requested_model: 'acme/custom-model',
         provider,
         is_free: false,
-        custom_llm_pricing: CUSTOM_LLM_TIERS,
+        pricing: CUSTOM_LLM_TIERS,
         user_byok: false,
         api_kind: 'messages',
       },
@@ -2848,7 +2937,7 @@ test.each(['provider_metadata', 'providerMetadata'])(
         requested_model: 'requested-model',
         provider: 'vercel',
         is_free: false,
-        custom_llm_pricing: null,
+        pricing: null,
         user_byok: false,
         api_kind: 'messages',
       },
@@ -2924,7 +3013,7 @@ describe.each(usageShapes.filter(shape => shape.kind !== 'chat_completions'))(
             requested_model: 'requested-model',
             provider: 'vercel',
             is_free: false,
-            custom_llm_pricing: null,
+            pricing: null,
             user_byok: false,
             api_kind: shape.kind,
           },
@@ -2963,7 +3052,7 @@ describe.each([
     'chat_completions',
     rewriteChatCompletionsWithoutTransforms,
     'data: {"id":"gen-chat","choices":[]}\n\n',
-    'data: {"error":{"code":429,"message":"rate limited"}}\n\n',
+    { error: { code: 429, message: 'rate limited' } },
     'gen-chat',
   ],
   [
@@ -2971,7 +3060,7 @@ describe.each([
     'messages',
     rewriteModelResponse_Messages,
     'event: message_start\ndata: {"type":"message_start","message":{"id":"gen-message","usage":{"input_tokens":1,"output_tokens":0}}}\n\n',
-    'event: error\ndata: {"type":"error","error":{"type":"api_error","message":"rate limited"}}\n\n',
+    { type: 'error', error: { type: 'api_error', message: 'rate limited' } },
     'gen-message',
   ],
   [
@@ -2979,15 +3068,37 @@ describe.each([
     'responses',
     rewriteModelResponse_Responses,
     'event: response.created\ndata: {"type":"response.created","response":{"id":"gen-response"}}\n\n',
-    'event: error\ndata: {"type":"error","error":{"type":"server_error","message":"rate limited"}}\n\n',
+    { type: 'error', error: { type: 'server_error', message: 'rate limited' } },
     'gen-response',
   ],
 ] as const)(
   '%s terminal stream errors',
   (_name, kind, rewrite, initialEvent, errorEvent, generationId) => {
-    test('logs the error event and closes without waiting for EOF', async () => {
+    test('does not report a null error placeholder as a stream failure', async () => {
+      const streamObserver = makeStreamObserver();
+      const result = await rewrite({
+        responseIds: ignoredResponseIds,
+        response: sseResponse('data: {"type":"error","error":null}\n\n'),
+        usageContext: freeUsageContext,
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+        streamObserver,
+      });
+
+      expect(await readOutputStream(result)).toContain('"error":null');
+      expect(streamObserver.onError).not.toHaveBeenCalled();
+      expect(streamObserver.onReadError).not.toHaveBeenCalled();
+    });
+
+    test('reports and logs the error event and closes without waiting for EOF', async () => {
       const capture = makeCapture();
-      const body = initialEvent + errorEvent + 'data: {"ignored":true}\n\n';
+      const streamObserver = makeStreamObserver();
+      const eventLine = 'type' in errorEvent ? 'event: error\n' : '';
+      const body =
+        initialEvent +
+        `${eventLine}data: ${JSON.stringify(errorEvent)}\n\n` +
+        'data: {"ignored":true}\n\n';
       const { response: upstream, cancel } = hangingSseResponse(body);
 
       const result = await rewrite({
@@ -2997,6 +3108,7 @@ describe.each([
         capture,
         vercelRequestId: 'iad1::error-request',
         reasoningEffort: null,
+        streamObserver,
       });
       const sse = await readOutputStream(result);
 
@@ -3005,6 +3117,9 @@ describe.each([
       expect(cancel).toHaveBeenCalledTimes(1);
       expect(capture.setBody).toHaveBeenCalledWith(body);
       expect(capture.setReadError).not.toHaveBeenCalled();
+      expect(streamObserver.onError).toHaveBeenCalledWith(errorEvent.error);
+      expect(streamObserver.onReadError).not.toHaveBeenCalled();
+      expect(streamObserver.onCancel).not.toHaveBeenCalled();
       expect(mockedLog).toHaveBeenCalledWith(
         '[rewriteModelResponse] received terminal stream event',
         {
@@ -3033,6 +3148,31 @@ function makeLogging(overrides?: Partial<RequestLoggingParams>): RequestLoggingP
 }
 
 describe('rewriteModelResponse', () => {
+  test('reports the whole Responses error event when the code is top-level', async () => {
+    const streamObserver = makeStreamObserver();
+    const event = { type: 'error', code: 'rate_limit_exceeded', message: 'Rate limited' };
+    const result = await rewriteModelResponse({
+      response: sseResponse(`event: error\ndata: ${JSON.stringify(event)}\n\n`),
+      model: 'requested-model',
+      providerId: 'openrouter',
+      kind: 'responses',
+      isFree: true,
+      userByok: false,
+      pricing: null,
+      logging: makeLogging({
+        user: null,
+        request: { kind: 'responses', body: { model: 'requested-model', input: 'Hello' } },
+      }),
+      responseTransforms: null,
+      streamObserver,
+    });
+
+    expect(dataObjects(await readOutputStream(result))).toEqual([event]);
+    expect(streamObserver.onError).toHaveBeenCalledWith(event);
+    expect(streamObserver.onReadError).not.toHaveBeenCalled();
+    expect(streamObserver.onCancel).not.toHaveBeenCalled();
+  });
+
   describe.each(usageShapes)('$kind authoritative request context', shape => {
     test.each([
       { isFree: false, userByok: false, cost: 1.2 },
@@ -3049,7 +3189,7 @@ describe('rewriteModelResponse', () => {
         kind: shape.kind,
         isFree,
         userByok,
-        customLlmPricing: null,
+        pricing: null,
         logging: makeLogging({
           request: {
             kind: shape.kind,
@@ -3081,7 +3221,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging({ organization_id: KILO_ORGANIZATION_ID }),
       responseTransforms: null,
     });
@@ -3111,7 +3251,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging({ organization_id: '00000000-0000-0000-0000-000000000000' }),
       responseTransforms: null,
     });
@@ -3136,7 +3276,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: true,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -3156,7 +3296,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: true,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -3178,7 +3318,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
-      customLlmPricing: CUSTOM_LLM_TIERS,
+      pricing: CUSTOM_LLM_TIERS,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -3198,7 +3338,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging({ organization_id: '00000000-0000-0000-0000-000000000000' }),
       responseTransforms: null,
     });
@@ -3215,7 +3355,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -3234,7 +3374,7 @@ describe('rewriteModelResponse', () => {
         kind: 'chat_completions',
         isFree: false,
         userByok: false,
-        customLlmPricing: null,
+        pricing: null,
         logging: makeLogging({
           user: { id: 'test-user', google_user_email: email } as RequestLoggingParams['user'],
         }),
@@ -3254,7 +3394,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: true,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -3272,7 +3412,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: true,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -3440,7 +3580,7 @@ describe('api_request_log_2 storage', () => {
         kind,
         isFree: true,
         userByok: false,
-        customLlmPricing: null,
+        pricing: null,
         logging,
         responseTransforms: null,
       });
@@ -3480,7 +3620,7 @@ describe('api_request_log_2 storage', () => {
       kind: 'responses',
       isFree: false,
       userByok: true,
-      customLlmPricing: null,
+      pricing: null,
       logging: storageLogging({
         request: { kind: 'responses', body: { model, input: 'Hello', stream } },
       }),
@@ -3597,7 +3737,7 @@ describe('api_request_log_2 storage', () => {
       kind: request.kind,
       isFree: true,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: storageLogging({ request, enkrypt }),
       responseTransforms: null,
     });
@@ -3644,7 +3784,7 @@ describe('api_request_log_2 storage', () => {
         kind: 'chat_completions',
         isFree: true,
         userByok: false,
-        customLlmPricing: null,
+        pricing: null,
         logging: storageLogging({ enkrypt }),
         responseTransforms: null,
       });
@@ -3677,7 +3817,7 @@ describe('api_request_log_2 storage', () => {
       kind: 'chat_completions',
       isFree: true,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging,
       responseTransforms: null,
     });
@@ -3844,6 +3984,7 @@ describe('request log capture', () => {
     '%s: records a read error with the chunks received before the stream failed',
     async (_name, rewrite) => {
       const capture = makeCapture();
+      const streamObserver = makeStreamObserver();
       const receivedChunks = 'data: {"id":"gen-1","choices":[]}\n\n';
 
       const result = await rewrite({
@@ -3853,12 +3994,16 @@ describe('request log capture', () => {
         capture,
         vercelRequestId: null,
         reasoningEffort: null,
+        streamObserver,
       });
       await readOutputStream(result);
 
       expect(capture.setReadError).toHaveBeenCalledTimes(1);
       expect(capture.setReadError).toHaveBeenCalledWith(expect.any(Error), receivedChunks);
       expect(capture.setBody).not.toHaveBeenCalled();
+      expect(streamObserver.onReadError).toHaveBeenCalled();
+      expect(streamObserver.onError).not.toHaveBeenCalled();
+      expect(streamObserver.onCancel).not.toHaveBeenCalled();
     }
   );
 
@@ -3929,6 +4074,7 @@ describe('request log capture', () => {
     '%s: records the chunks received before the response stream is cancelled',
     async (_name, rewrite) => {
       const capture = makeCapture();
+      const streamObserver = makeStreamObserver();
       const receivedChunks = 'data: {"id":"gen-1","choices":[]}\n\n';
       const { response: upstream } = hangingSseResponse(receivedChunks);
 
@@ -3939,6 +4085,7 @@ describe('request log capture', () => {
         capture,
         vercelRequestId: null,
         reasoningEffort: null,
+        streamObserver,
       });
       const reader = result.body?.getReader();
       await reader?.read();
@@ -3947,6 +4094,7 @@ describe('request log capture', () => {
       expect(capture.setReadError).toHaveBeenCalledTimes(1);
       expect(capture.setReadError).toHaveBeenCalledWith(expect.any(Error), receivedChunks);
       expect(capture.setBody).not.toHaveBeenCalled();
+      expect(streamObserver.onCancel).toHaveBeenCalled();
     }
   );
 });
@@ -4740,7 +4888,7 @@ describe('response ids', () => {
             kind,
             isFree: false,
             userByok: false,
-            customLlmPricing: null,
+            pricing: null,
             logging,
             responseTransforms: null,
           });

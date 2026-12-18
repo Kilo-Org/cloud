@@ -10,7 +10,10 @@ import {
 import { findUserBySignInCodeEmail } from '@/lib/user';
 import { consumeSignInTicket, readSignInTicket } from '@/lib/auth/passkey';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
-import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
+import {
+  persistVerifiedNativeAdmission,
+  verifyNativeAdmissionOrRefuse,
+} from '@/lib/auth/native-admission-gate';
 import {
   admitPasskeyManagementCaller,
   discardPasskeyManagementAuthorization,
@@ -76,12 +79,10 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
 
   // The device proof is verified before any code, ticket, or grant is touched,
   // so a refused device leaves no side effect behind.
-  const admission = await verifyNativeAdmissionOrRefuse(data);
+  const admission = await verifyNativeAdmissionOrRefuse(data, { recovery: true });
   if (!admission.ok) return admission.response;
-  const { existingKeyUserId } = admission.verification;
-  if (existingKeyUserId && existingKeyUserId !== user.id) {
-    return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
-  }
+  const persisted = await persistVerifiedNativeAdmission(user.id, admission.verification);
+  if (!persisted.ok) return persisted.response;
 
   // The proof must resolve to the account the bearer names. The passkey ticket
   // is read here and redeemed only once the request is going to succeed: a

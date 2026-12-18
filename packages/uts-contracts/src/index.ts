@@ -1,7 +1,9 @@
 export * from './account';
 export * from './account-import-continuity';
 export * from './account-operator';
+export * from './acr';
 export * from './attestation';
+export * from './authorization-details';
 export * from './automation-runtime';
 export * from './bot-token';
 export * from './browser-sessions';
@@ -21,6 +23,7 @@ export * from './native-signin';
 export * from './oauth';
 export * from './org-pending-interactions';
 export * from './orgs';
+export * from './passkey-aaguid';
 export * from './preview-session';
 export * from './read-capped';
 export * from './revocation';

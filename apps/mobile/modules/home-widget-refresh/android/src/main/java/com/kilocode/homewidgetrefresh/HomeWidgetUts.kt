@@ -15,6 +15,7 @@ import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 internal object HomeWidgetUts {
   private const val SCOPE = "kilo-api:home-widget.use"
@@ -25,6 +26,14 @@ internal object HomeWidgetUts {
   private const val BASE64 = Base64.NO_PADDING or Base64.NO_WRAP or Base64.URL_SAFE
   class Refused : Exception()
   class Expired : Exception()
+
+  /**
+   * RFC 9449 section 8: the latest `DPoP-Nonce` each issuer's token endpoint
+   * answered with, so the next refresh proves with it without a refusal round trip.
+   */
+  private val serverNonces = ConcurrentHashMap<String, String>()
+
+  private class Reply(val status: Int, val body: JSONObject, val nonce: String?)
 
   data class Target(val key: String, val environment: String, val issuer: String, val web: String)
 
@@ -96,13 +105,17 @@ internal object HomeWidgetUts {
     }
   }
 
-  fun tokenProof(target: Target): String {
+  fun tokenProof(target: Target, nonce: String? = null): String {
     val store = keyStore()
     val key = store.getKey(target.key, null) as PrivateKey
     val public = store.getCertificate(target.key).publicKey as ECPublicKey
     val header = JSONObject().put("typ", "dpop+jwt").put("alg", "ES256").put("jwk", jwk(public))
-    val claims = JSONObject().put("htm", "POST").put("htu", target.issuer + "/token")
-      .put("iat", System.currentTimeMillis() / 1000).put("jti", UUID.randomUUID().toString())
+    val claims = JSONObject(HomeWidgetUtsPolicy.proofClaims(
+      htu = target.issuer + "/token",
+      iat = System.currentTimeMillis() / 1000,
+      jti = UUID.randomUUID().toString(),
+      nonce = nonce,
+    ))
     val message = encoded(header.toString().toByteArray(Charsets.UTF_8)) + "." + encoded(claims.toString().toByteArray(Charsets.UTF_8))
     val der = Signature.getInstance("SHA256withECDSA").run {
       initSign(key)
@@ -154,17 +167,16 @@ internal object HomeWidgetUts {
     replacementMargin = REPLACEMENT_MARGIN,
   )
 
-  fun renew(grant: JSONObject, config: JSONObject): JSONObject {
-    // Local expiry means the app must exchange a replacement, not that the
-    // session was refused. The caller keeps the cached snapshot for it.
-    if (grant.optLong("refreshExpiresAt", 0) <= System.currentTimeMillis()) throw Expired()
-    val target = target(grant.getString("key"))
-    val connection = post(target, "/token", mapOf(
-      "grant_type" to "refresh_token", "refresh_token" to grant.getString("refreshToken"),
-      "scope" to SCOPE, "resource" to "urn:kilo:service:kilo-api",
-    ), tokenProof(target))
-    val body = try {
+  /**
+   * One token request with a proof of its own. A `DPoP-Nonce` the response names
+   * becomes the issuer's latest, whatever the status.
+   */
+  private fun send(target: Target, fields: Map<String, String>, nonce: String?): Reply {
+    val connection = post(target, "/token", fields, tokenProof(target, nonce))
+    try {
       val status = connection.responseCode
+      val fresh = HomeWidgetUtsPolicy.dpopNonce(connection.getHeaderField("DPoP-Nonce"))
+      if (fresh != null) serverNonces[target.issuer] = fresh
       val stream = if (status == 200) connection.inputStream else connection.errorStream
       val bytes = requireNotNull(stream).use { input ->
         val buffer = ByteArray(32_769)
@@ -177,15 +189,34 @@ internal object HomeWidgetUts {
         buffer.copyOf(offset)
       }
       check(bytes.size <= 32_768)
-      val response = JSONObject(String(bytes, Charsets.UTF_8))
-      if (status == 400 && response.optString("error") in setOf("invalid_grant", "invalid_scope")) {
-        // A local deadline already passed is ordinary expiry; otherwise the issuer revoked it.
-        if (grant.optLong("refreshExpiresAt", 0) <= System.currentTimeMillis()) throw Expired()
-        throw Refused()
-      }
-      check(status == 200)
-      response
+      return Reply(status, JSONObject(String(bytes, Charsets.UTF_8)), fresh)
     } finally { connection.disconnect() }
+  }
+
+  fun renew(grant: JSONObject, config: JSONObject): JSONObject {
+    // Local expiry means the app must exchange a replacement, not that the
+    // session was refused. The caller keeps the cached snapshot for it.
+    if (grant.optLong("refreshExpiresAt", 0) <= System.currentTimeMillis()) throw Expired()
+    val target = target(grant.getString("key"))
+    val fields = mapOf(
+      "grant_type" to "refresh_token", "refresh_token" to grant.getString("refreshToken"),
+      "scope" to SCOPE, "resource" to "urn:kilo:service:kilo-api",
+    )
+    var reply = send(target, fields, serverNonces[target.issuer])
+    var retried = false
+    // A `use_dpop_nonce` refusal is answered once, with a fresh proof naming its nonce.
+    while (true) {
+      val nonce = HomeWidgetUtsPolicy.nonceRetry(reply.status, reply.body.optString("error"), reply.nonce, retried) ?: break
+      retried = true
+      reply = send(target, fields, nonce)
+    }
+    if (reply.status == 400 && reply.body.optString("error") in setOf("invalid_grant", "invalid_scope")) {
+      // A local deadline already passed is ordinary expiry; otherwise the issuer revoked it.
+      if (grant.optLong("refreshExpiresAt", 0) <= System.currentTimeMillis()) throw Expired()
+      throw Refused()
+    }
+    check(reply.status == 200)
+    val body = reply.body
     val token = body.getString("access_token")
     val issued = body.getJSONArray("issued_tokens")
     check(!body.has("refresh_token") && !body.has("refresh_token_expires_in") && issued.length() == 1)

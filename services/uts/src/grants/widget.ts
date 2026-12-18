@@ -122,6 +122,7 @@ export async function exchangeWidget(
     const decision = personalGrantSsoDecision(personal, proof, {
       flow: 'home_widget',
       clientKind: 'first_party',
+      grantId: parent.id,
     });
     if (!decision.ok) {
       if (decision.reason === 'domain_sso' && requestedOrg !== null)

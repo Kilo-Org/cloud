@@ -85,7 +85,7 @@ const INVALID_PREFIX_CHAR = /[\u0000-\u0020\u007f\ud800-\udfff\\]/u;
  * ledger transaction.
  */
 const SAFE_ATTR_VALUE_FORBIDDEN =
-  /kilo_irp_|kilo_pat_|kilo_bot_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/i;
+  /kilo_irp_|kilo_pat_|kilo_bot_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|phx_|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/i;
 // Case-sensitive: avoids false positives on lowercase `task-…` or `surveyj.users.id` identifiers
 // in SQL previews while keeping provider key prefixes and `eyJ` JWT headers strict.
 const SAFE_ATTR_VALUE_FORBIDDEN_EXACT =

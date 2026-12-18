@@ -311,8 +311,10 @@ export async function getWebhookRequestLogs(
   userId: string | undefined,
   organizationId: string | undefined,
   triggerId: string,
-  requestId: string
+  requestId: string,
+  options?: { executionUserId?: string }
 ): Promise<WebhookRequestLogs> {
+  const executionUserId = options?.executionUserId;
   const result = await getWorkerRequest(userId, organizationId, triggerId, requestId);
   if (!result.success) {
     throw new TRPCError({
@@ -337,7 +339,12 @@ export async function getWebhookRequestLogs(
       and(
         eq(cliSessions.cloud_agent_session_id, cloudAgentSessionId),
         organizationId
-          ? eq(cliSessions.organization_id, organizationId)
+          ? and(
+              eq(cliSessions.organization_id, organizationId),
+              ...(executionUserId !== undefined
+                ? [eq(cliSessions.kilo_user_id, executionUserId)]
+                : [])
+            )
           : and(eq(cliSessions.kilo_user_id, userId ?? ''), isNull(cliSessions.organization_id))
       )
     )
@@ -379,7 +386,12 @@ export async function getWebhookRequestLogs(
       and(
         eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId),
         organizationId
-          ? eq(cli_sessions_v2.organization_id, organizationId)
+          ? and(
+              eq(cli_sessions_v2.organization_id, organizationId),
+              ...(executionUserId !== undefined
+                ? [eq(cli_sessions_v2.kilo_user_id, executionUserId)]
+                : [])
+            )
           : and(
               eq(cli_sessions_v2.kilo_user_id, userId ?? ''),
               isNull(cli_sessions_v2.organization_id)

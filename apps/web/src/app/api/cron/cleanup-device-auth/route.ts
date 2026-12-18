@@ -1,6 +1,5 @@
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   buildScheduledJobFailureEvent,
   buildScheduledJobSuccessEvent,
@@ -27,17 +26,16 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
  * Cron job endpoint to cleanup expired device authorization requests
  */
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  // Verify authorization
   const authHeader = request.headers.get('authorization');
-
-  // Check if authorization header matches the secret
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    sentryLogger(
-      'cron',
-      'warning'
-    )(`SECURITY: ${authHeader ? 'Invalid' : 'Missing'} CRON job authorization`);
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) {
+    if (refusal.status === 401) {
+      sentryLogger(
+        'cron',
+        'warning'
+      )(`SECURITY: ${authHeader ? 'Invalid' : 'Missing'} CRON job authorization`);
+    }
+    return refusal;
   }
 
   const run = createScheduledJobRun({

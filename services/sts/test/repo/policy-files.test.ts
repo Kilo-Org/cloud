@@ -86,6 +86,24 @@ describe('policy files', () => {
     expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
   });
 
+  it('keeps the identity digest of a policy that requires a protected ref', async () => {
+    const sources = shippedPolicySources();
+    const source = sources['ci-deploy-sts.yaml'];
+    if (source === undefined) throw new Error('missing ci-deploy-sts.yaml');
+    const unpinned = source.replace('  requireRefProtected: true\n', '');
+    expect(unpinned).not.toBe(source);
+    const digest = async (text: string) => {
+      const policy = loadPolicies({ ...sources, 'ci-deploy-sts.yaml': text }).get(
+        'production',
+        'ci-deploy-sts'
+      );
+      if (policy === null) throw new Error('missing ci-deploy-sts');
+      return policyIdentityDigest(policy);
+    };
+    // A digest change would revoke every live deploy token minted under the policy.
+    expect(await digest(source)).toBe(await digest(unpinned));
+  });
+
   it('hashes the compiled policies exactly as the YAML sources hash', async () => {
     const fromSources = loadPolicies(shippedPolicySources());
     const workloads = fromSources.all().map(policy => policy.workload);
@@ -195,6 +213,7 @@ describe('policy files', () => {
   it('grants only the assigned bundle secrets to each KWF workload', () => {
     const policies = loadPolicies(shippedPolicySources());
     const slackOnly = ['KWF_SLACK_ALERT_WEBHOOK_URL'];
+    const scannerOnly = ['KWF_ORCAROUTER_API_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'];
     const secretsOf = (workload: string) => {
       const policy = policies.get('production', workload);
       if (policy === null) throw new Error(`${workload}: missing production policy`);
@@ -270,8 +289,11 @@ describe('policy files', () => {
     expect(secretsOf('kwf-fixer-launcher')).toEqual([
       'KWF_EVGENY_REVIEW_SECRET',
       'KWF_SLACK_ALERT_WEBHOOK_URL',
+      'KWF_SLACK_FEED_WEBHOOK_URL',
     ]);
-    for (const workload of ['kwf-scanner', 'kwf-fixer', 'ci-kwf-infra-drift']) {
+    expect(secretsOf('kwf-scanner')).toEqual(scannerOnly);
+
+    for (const workload of ['kwf-fixer', 'ci-kwf-infra-drift']) {
       expect(secretsOf(workload)).toEqual(slackOnly);
       for (const forbidden of [
         'KWF_GITHUB_PAT',
@@ -358,7 +380,7 @@ describe('policy files', () => {
         permissions: ciRepos[repository]
           ? { ...basePermissions, workflows: 'write' }
           : basePermissions,
-        maxPerHour: 60,
+        maxPerHour: 240,
       }))
     );
   });

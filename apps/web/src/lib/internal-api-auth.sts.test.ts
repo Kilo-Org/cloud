@@ -157,7 +157,7 @@ const JWKS_URLS = [LOCAL_STS_ISSUER, STS_ISSUERS.production].map(issuer => `${is
 const mockStsConfig = jest.requireMock<{ STS_URL: string }>(
   '@kilocode/web-shared/lib/config.server'
 );
-const SWITCHES = ['KILO_API_BEARER_ACCEPT', 'VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+const SWITCHES = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
 const savedEnv = Object.fromEntries(SWITCHES.map(name => [name, process.env[name]]));
 const nativeFetch = globalThis.fetch;
 

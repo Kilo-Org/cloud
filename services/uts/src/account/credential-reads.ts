@@ -151,24 +151,16 @@ export async function readPats(
   sessionSso?: OrgAuthority | null
 ) {
   // The holder's original WorkOS connection must still be live, exactly as the issuer read
-  // enforces for the browser session itself (the PAT statement below stays one snapshot).
-  if (sessionSso !== undefined) {
-    const [holder] = await accountSession(db, input).limit(1);
-    if (holder === undefined) return undefined;
-    if (
-      !originalConnectionLive(sessionSso, {
-        connection: holder.selectedSsoConnection,
-        organization: holder.selectedSsoOrganization,
-      })
-    )
-      return undefined;
-  }
+  // enforces for the browser session itself; projecting it from the same holder CTE keeps
+  // session liveness, SSO proof, and PAT listing in one statement and one snapshot.
   const session = db.$with('holder').as(accountSession(db, input));
   const pats = personalAccessTokens;
   const scope = input.orgId === null ? sql`` : sql`and ${pats.orgId} = ${input.orgId}::uuid`;
   const [row] = await db
     .with(session)
     .select({
+      selectedSsoConnection: session.selectedSsoConnection,
+      selectedSsoOrganization: session.selectedSsoOrganization,
       pats: sql<unknown>`coalesce((select jsonb_agg(jsonb_build_object(
       'id', ${pats.id}, 'name', ${pats.name}, 'audience', ${pats.audience},
       'scope', ${pats.scope}, 'scopes', coalesce(${pats.scopes}, ARRAY[${pats.scope}::text]), 'org', ${pats.orgId},
@@ -180,7 +172,16 @@ export async function readPats(
     })
     .from(session)
     .limit(1);
-  return row;
+  if (row === undefined) return undefined;
+  if (
+    sessionSso !== undefined &&
+    !originalConnectionLive(sessionSso, {
+      connection: row.selectedSsoConnection,
+      organization: row.selectedSsoOrganization,
+    })
+  )
+    return undefined;
+  return { pats: row.pats };
 }
 
 /** What a bot-key list answered: the keys, or the caller the session or policy refused. */
@@ -188,6 +189,44 @@ export type BotKeyRead =
   | { outcome: 'listed'; keys: unknown }
   | { outcome: 'invalid_session' }
   | { outcome: 'org_sso_required' };
+
+/** What a session validation answered: live under a matching SSO proof, or its refusal. */
+export type OrgSessionCheck =
+  | { outcome: 'valid' }
+  | { outcome: 'invalid_session' }
+  | { outcome: 'org_sso_required' };
+
+/**
+ * Whether the caller's session is live, its original WorkOS connection is still live, and an
+ * organization whose live policy requires SSO receives a session that carries its proof. Read-only:
+ * callers that only need authorization (OIDC policies) pay for one session lookup, without locking
+ * session rows or reading the organization's bot keys.
+ */
+export async function validateOrgSession(
+  db: UtsDb,
+  input: AccountSession,
+  authority: OrgAuthority | null,
+  sessionSso?: OrgAuthority | null
+): Promise<OrgSessionCheck> {
+  const [holder] = await accountSession(db, input).limit(1);
+  if (holder === undefined) return { outcome: 'invalid_session' };
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: holder.selectedSsoConnection,
+      organization: holder.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'invalid_session' };
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: holder.selectedSsoConnection,
+      organization: holder.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'org_sso_required' };
+  return { outcome: 'valid' };
+}
 
 /**
  * The live organization bot keys of the caller's organization. The caller's own session proves
@@ -206,23 +245,8 @@ export async function readBotKeys(
   // for this transaction, so the live-session check and the bot-key query below cannot be
   // split by a concurrent sign-out.
   await lockAccountSession(db, input);
-  const [holder] = await accountSession(db, input).limit(1);
-  if (holder === undefined) return { outcome: 'invalid_session' };
-  if (
-    !originalConnectionLive(sessionSso, {
-      connection: holder.selectedSsoConnection,
-      organization: holder.selectedSsoOrganization,
-    })
-  )
-    return { outcome: 'invalid_session' };
-  if (
-    authority !== null &&
-    !proofMatches(authority, {
-      connection: holder.selectedSsoConnection,
-      organization: holder.selectedSsoOrganization,
-    })
-  )
-    return { outcome: 'org_sso_required' };
+  const check = await validateOrgSession(db, input, authority, sessionSso);
+  if (check.outcome !== 'valid') return check;
   const keys = orgBotKeys;
   const live = and(
     eq(keys.orgId, input.orgId),

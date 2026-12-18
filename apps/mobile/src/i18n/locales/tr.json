@@ -243,7 +243,6 @@
     "resendCode": "Kodu yeniden gönder",
     "termsPrefix": "Devam ederek şunları kabul etmiş olursun: ",
     "termsInSentence": "Hizmet koşulları",
-    "terms": "Koşullar",
     "termsConnector": " ve ",
     "termsSuffix": ".",
     "moreSignInOptions": "Daha fazla oturum açma seçeneği",
@@ -2775,11 +2774,9 @@
     "aiProvidersTitle": "Yapay zekâ modeli sağlayıcıları",
     "gatewayTitle": "Kilo Gateway (sunucu tarafımız)",
     "crashReportingTitle": "Çökme raporları",
-    "crashReportingNote": "İsteğe bağlı paylaşım açık değilse çökme raporları ekran görüntüsü içermez (aşağıya bak). Ekranındaki görünüm hiyerarşisini asla kaydetmeyiz.",
+    "crashReportingNote": "Çökme raporları ekran görüntüsü veya ekranındaki görünüm hiyerarşisini asla içermez.",
     "productAnalyticsTitle": "Ürün analizi",
     "productAnalyticsNote": "Ürün analizi için hiçbir istem veya konuşma içeriği gönderilmez.",
-    "errorScreenshotsTitle": "Hata anındaki ekran görüntüleri ve oturum kayıtları",
-    "errorScreenshotsNote": "Herhangi bir veri gönderilmeden önce metinler ve görseller cihazında maskelenir.",
     "installAttributionTitle": "Yükleme kaynağını belirleme",
     "voiceTranscriptionTitle": "Sesi metne dönüştürme",
     "retentionPrefix": "Saklama süreleri, hakların ve iletişim bilgileri şu belgede açıklanır:",
@@ -2817,12 +2814,6 @@
     "productAnalyticsWhat": "Uygulama olayları (açılışlar, görüntülenen ekranlar, özellik kullanımı), cihaz türü, uygulama sürümü.",
     "productAnalyticsWhy": "Uygulama performansını ölçmek ve özelliklerin nasıl kullanıldığını anlamak için.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Hata anında alınan maskelenmiş ekran görüntüleri ve az sayıda oturumdan alınan maskelenmiş kayıtlar.",
-    "errorScreenshotsWhy": "Bir sorun oluştuğunda uygulamanın ne gösterdiğini görmek için.",
-    "performanceProfilingTitle": "Performans profilleme",
-    "performanceProfilingWhat": "Az sayıda oturumdan CPU profilleri; işlev adları ve çağrı yığınları dahil.",
-    "performanceProfilingWhy": "Uygulamayı yavaşlatan kodu bulup düzeltmek.",
-    "performanceProfilingNote": "Profiller işlev adlarını ve çağrı yığınlarını yakalar, asla istemlerinizi veya konuşma içeriğinizi yakalamaz.",
     "installAttributionWhat": "Yükleme kaynağı ve kampanya tanımlayıcıları.",
     "installAttributionWhy": "Hangi kanalların yeni kullanıcı getirdiğini anlamak için.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3888,8 @@
     "signInTimedOut": "Oturum açma işlemi zaman aşımına uğradı. Lütfen tekrar dene.",
     "tooManySignInAttempts": "Çok fazla oturum açma denemesi yapıldı. Lütfen biraz bekle ve tekrar dene.",
     "emailLinkSent": "E-postana bir oturum açma bağlantısı gönderdik. Oturum açmak için bağlantıyı aç ya da '$t(login.moreSignInOptions)' seçeneğini kullan.",
-    "emailCodesStopped": "Bu e-posta için oturum açma kodları geçici olarak kullanılamıyor. Gelen kutundaki oturum açma bağlantısını ya da '$t(login.moreSignInOptions)' seçeneğini kullan."
+    "emailCodesStopped": "Bu e-posta için oturum açma kodları geçici olarak kullanılamıyor. Gelen kutundaki oturum açma bağlantısını ya da '$t(login.moreSignInOptions)' seçeneğini kullan.",
+    "grantLimit": "Çok fazla aktif oturum var. app.kilo.ai/account/sessions adresinden bir cihazdaki oturumu kapat ve yaklaşık 20 dakika sonra tekrar dene."
   },
   "models": {
     "auto": {

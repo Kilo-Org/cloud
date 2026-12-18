@@ -18,6 +18,7 @@ import {
   readBrowserContinuation,
   consumeBrowserContinuation,
   markBrowserEndRotation,
+  releaseBrowserAuthority,
   retireBrowserAuthority,
   ownsBrowserReservation,
   completedBrowserEnd,
@@ -79,6 +80,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserContinuation: jest.fn(),
   consumeBrowserContinuation: jest.fn(),
   markBrowserEndRotation: jest.fn(),
+  releaseBrowserAuthority: jest.fn(),
   retireBrowserAuthority: jest.fn(),
   ownsBrowserReservation: jest.fn(),
   completedBrowserEnd: jest.fn(),
@@ -122,6 +124,8 @@ async function prepare(cookie?: string) {
   const response = await call({ action: 'prepare', revokeAllBrowsers: true }, cookie);
   expect(response.status).toBe(200);
   expect(response.headers.getSetCookie()).toEqual([]);
+  // A prepared receipt signs nothing out yet, so the cache stays.
+  expect(response.headers.get('Clear-Site-Data')).toBeNull();
   const data = await response.json();
   expect(data).toEqual({ status: 'prepared', receipt: expect.any(String) });
   expect(JSON.stringify(data)).not.toContain(oldUser.id);
@@ -239,6 +243,21 @@ beforeEach(() => {
     authority = { ...authority, reservation_rotated: true };
     return true;
   });
+  // The real release clears only this operation's reservation, and never a rotated one.
+  jest.mocked(releaseBrowserAuthority).mockImplementation(async (expected, receipt) => {
+    if (
+      expected.generation === authority.generation &&
+      authority.reservation_hash === receipt &&
+      !authority.reservation_rotated
+    )
+      authority = {
+        ...authority,
+        reservation_hash: null,
+        reservation_action: null,
+        reservation_rotated: false,
+        reservation_expires_at: null,
+      };
+  });
   jest
     .mocked(ownsBrowserReservation)
     .mockImplementation(
@@ -286,6 +305,8 @@ test('flag-on sign-out retires a verified unscoped NextAuth session with or with
   expect(local.status).toBe(200);
   expect(await local.json()).toEqual({ status: 'ended' });
   expect(local.headers.getSetCookie()).toEqual(expectedCookies);
+  // The legacy sign-out completes in one step, so its `ended` answer clears the cache.
+  expect(local.headers.get('Clear-Site-Data')).toBe('"cache"');
   expect(revokeWebSessions).not.toHaveBeenCalled();
 
   jest.mocked(readBrowserAuthority).mockResolvedValueOnce({ kind: 'initial', authority: initial });
@@ -314,6 +335,7 @@ test('flag-on sign-out retires a verified unscoped NextAuth session with or with
   const unavailable = await call({ action: 'prepare', revokeAllBrowsers: true }, deletedHeader);
   expect(unavailable.status).toBe(503);
   expect(unavailable.headers.getSetCookie()).toEqual([]);
+  expect(unavailable.headers.get('Clear-Site-Data')).toBeNull();
   expect(getUserFromAuth).not.toHaveBeenCalled();
   expect(revokeWebSessions).toHaveBeenCalledTimes(1);
 });
@@ -898,6 +920,7 @@ test('in production a sign out everywhere ends the account by subject under one 
   const unconfirmed = await call(await prepare());
   expect(unconfirmed.status).toBe(503);
   expect(unconfirmed.headers.getSetCookie()).toEqual([]);
+  expect(unconfirmed.headers.get('Clear-Site-Data')).toBeNull();
   expect(retireBrowserAuthority).not.toHaveBeenCalled();
 
   // Its reservation expires; a new sign out everywhere still ends the others by subject.
@@ -905,6 +928,7 @@ test('in production a sign out everywhere ends the account by subject under one 
   const confirmed = await call(await prepare());
   expect(confirmed.status).toBe(200);
   expect(confirmed.headers.getSetCookie()).toEqual([clearedOld]);
+  expect(confirmed.headers.get('Clear-Site-Data')).toBe('"cache"');
   expect(jest.mocked(endUtsBrowserSessionsOf).mock.calls).toEqual([
     ['production', oldUser.id, 'old-generation'],
     ['production', oldUser.id, 'old-generation'],
@@ -1071,6 +1095,14 @@ test.each([
     expect(revokeWebSessions).not.toHaveBeenCalled();
     expect(endBrowserSession).not.toHaveBeenCalled();
     expect(retireBrowserAuthority).not.toHaveBeenCalled();
+    if (state === 'ordinary expiry') {
+      // The refused end-all rotated nothing, so its reservation is given back.
+      expect(authority).toMatchObject({
+        reservation_hash: null,
+        reservation_action: null,
+        reservation_expires_at: null,
+      });
+    }
   }
 );
 
@@ -1171,5 +1203,26 @@ test('a revoked browser whose session pepper is stale cannot commit sign-out-eve
   expect(refusedCommit.status).toBe(409);
   expect(revokeWebSessions).not.toHaveBeenCalled();
   expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
+  // The refused end-all rotated nothing, so it gives its reservation back: a later sign-in on
+  // this browser can claim the row instead of answering 503 until the reservation expires.
+  expect(authority).toMatchObject({
+    reservation_hash: null,
+    reservation_action: null,
+    reservation_rotated: false,
+    reservation_expires_at: null,
+  });
+});
+
+test('a failed reservation release on a refused end-all answers retry instead of throwing', async () => {
+  jest.mocked(getUserFromAuth).mockResolvedValue({ user: null } as never);
+  jest.mocked(releaseBrowserAuthority).mockRejectedValue(new Error('synthetic database fault'));
+  const commit = await prepare();
+
+  const response = await call(commit);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ status: 'retry' });
+  expect(releaseBrowserAuthority).toHaveBeenCalledTimes(1);
+  expect(revokeWebSessions).not.toHaveBeenCalled();
   expect(retireBrowserAuthority).not.toHaveBeenCalled();
 });

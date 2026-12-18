@@ -38,12 +38,21 @@ export const buildExtensionModelPickerRows = ({
   readonly search: string;
 }): ExtensionModelPickerRow[] => {
   const query = search.toLowerCase().trim();
-  const filtered = models.filter(model => matchesSearch(model, query));
+  const favorites: KiloGatewayModelOption[] = [];
+  const recommended: KiloGatewayModelOption[] = [];
+  const allModels: KiloGatewayModelOption[] = [];
 
-  const favorites = filtered.filter(model => favoriteIds.has(model.id));
-  const rest = filtered.filter(model => !favoriteIds.has(model.id));
-  const recommended = rest.filter(model => model.isPreferred);
-  const allModels = rest.filter(model => !model.isPreferred);
+  for (const model of models) {
+    if (matchesSearch(model, query)) {
+      if (favoriteIds.has(model.id)) {
+        favorites.push(model);
+      } else if (model.isPreferred) {
+        recommended.push(model);
+      } else {
+        allModels.push(model);
+      }
+    }
+  }
 
   const rows: ExtensionModelPickerRow[] = [];
 

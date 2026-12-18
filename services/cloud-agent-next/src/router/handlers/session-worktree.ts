@@ -1974,7 +1974,13 @@ const createHostedWorkspaceSessionHandler = protectedProcedure
             },
             agent: input.agent,
           },
-          { env: ctx.env, userId: ctx.userId, botId: ctx.botId, authToken: ctx.authToken },
+          {
+            env: ctx.env,
+            executionCtx: ctx.executionCtx,
+            userId: ctx.userId,
+            botId: ctx.botId,
+            authToken: ctx.authToken,
+          },
           'createHostedWorkspaceSession'
         );
       } catch (error) {
@@ -2139,7 +2145,12 @@ export async function createWorkspaceCallbackSession(input: {
           cloudAgentSessionId: progress.cloudAgentSessionId,
           turn: { type: 'prompt', id: input.messageId, prompt: input.prompt },
         },
-        { env: ctx.env, userId: ctx.userId, authToken: ctx.authToken },
+        {
+          env: ctx.env,
+          executionCtx: ctx.executionCtx,
+          userId: ctx.userId,
+          authToken: ctx.authToken,
+        },
         'workspace_callback'
       );
     } catch (error) {

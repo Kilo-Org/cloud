@@ -345,7 +345,7 @@ export function EditWebhookTriggerContent({
           </div>
           <p className="text-muted-foreground mt-2">
             {creatorRunLock
-              ? 'This trigger runs as its creator. Only the creator, an organization owner, or an admin can edit it.'
+              ? 'This trigger runs as its creator. Only the trigger creator can edit it.'
               : 'Your organization role does not allow editing webhook triggers.'}
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
@@ -363,7 +363,7 @@ export function EditWebhookTriggerContent({
             <CardTitle className="text-lg">Trigger Details</CardTitle>
             <CardDescription>
               {creatorRunLock
-                ? 'Editing is restricted to the trigger creator, organization owners, and admins.'
+                ? 'Editing is restricted to the trigger creator.'
                 : 'Ask an organization owner or admin if this trigger needs a change.'}
             </CardDescription>
           </CardHeader>

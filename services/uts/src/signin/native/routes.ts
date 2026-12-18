@@ -51,6 +51,7 @@ import { emailHashes, newCode } from '../email/codes';
 import { sendSignInEmail } from '../email/delivery';
 import { mailAddress } from '../email/address';
 import { requestNetwork } from '../network';
+import { grantLimitDescription } from '../pages';
 import { anonymousWriteRefusal, anonymousWriteRetryAfter } from '../limits';
 import type { SignInAccess } from '../store';
 import { recipientAllowed, type SignInConfig } from '../providers/config';
@@ -110,6 +111,7 @@ const STATUS: Readonly<Record<UtsNativeSignInError, number>> = {
   invalid_scope: 400,
   invalid_target: 400,
   invalid_grant: 400,
+  grant_limit: 400,
   link_required: 400,
   sso_required: 403,
   email_unverified: 403,
@@ -460,7 +462,7 @@ async function settledCode(
       return refusal('invalid_grant', 'the account cannot authorize this organization');
     }
     if (outcome.outcome === 'grant_limit') {
-      return refusal('invalid_grant', 'too many grants; disconnect an existing sign-in and retry');
+      return refusal('grant_limit', grantLimitDescription(deps.config.environment, 'first_party'));
     }
     if (outcome.outcome !== 'issued') {
       return refusal(
@@ -789,7 +791,14 @@ export async function handleNativeEmailStart(
       code,
     });
     if (sent !== 'sent') {
-      return sent === 'retryable'
+      console.error(
+        JSON.stringify({
+          event: 'uts.signin.mail_failed',
+          result: sent.outcome,
+          ...(sent.reason === undefined ? {} : { reason: sent.reason }),
+        })
+      );
+      return sent.outcome === 'retryable'
         ? retryLater()
         : refusal('delivery_failed', 'the sign-in email could not be sent');
     }

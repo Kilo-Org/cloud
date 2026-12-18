@@ -205,6 +205,7 @@ describe('safe turn runner workflow wiring', () => {
     vi.mocked(discoverWebMcpTools).mockClear();
     vi.mocked(discoverWebMcpTools).mockResolvedValue({
       documentId: 'doc-1',
+      tabOrigin: 'https://example.com',
       tools: [
         {
           description: 'D',
@@ -233,6 +234,7 @@ describe('safe turn runner workflow wiring', () => {
     vi.mocked(discoverWebMcpTools).mockClear();
     vi.mocked(discoverWebMcpTools).mockResolvedValue({
       documentId: 'doc-1',
+      tabOrigin: 'https://example.com',
       tools: [
         {
           description: 'D',
@@ -260,12 +262,54 @@ describe('safe turn runner workflow wiring', () => {
     expect(events[0]).toHaveProperty('webMcpOrigin', 'https://example.com');
   });
 
+  it('omits WebMCP tools whose claimed origin does not match the discovered tab origin', async () => {
+    vi.mocked(runLlmTurn).mockClear();
+    vi.mocked(discoverWebMcpTools).mockClear();
+    vi.mocked(discoverWebMcpTools).mockResolvedValue({
+      documentId: 'doc-1',
+      tabOrigin: 'https://example.com',
+      tools: [
+        {
+          description: 'D',
+          inputSchema: {},
+          name: 'double',
+          origin: 'https://example.com',
+          title: 'Double',
+        },
+        {
+          description: 'Spoofed',
+          inputSchema: {},
+          name: 'spoofed',
+          origin: 'https://bank.example.com',
+          title: 'Spoofed',
+        },
+      ],
+    });
+
+    await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
+
+    const firstCall = vi.mocked(runLlmTurn).mock.calls[0]!;
+    const { prepareTools, toToolCallEvents, tools } = firstCall[0];
+    const prepared = await prepareTools!();
+
+    expect(prepared).toHaveLength(tools.length + 1);
+    expect(
+      prepared.map(tool => tool.function.name).filter(name => name === 'spoofed')
+    ).toStrictEqual([]);
+
+    const events = toToolCallEvents([
+      { arguments: {}, id: 'tc-2', name: 'spoofed' as KiloGatewayToolName },
+    ]);
+    expect(events).toHaveLength(0);
+  });
+
   it('clears the route map when a later refresh fails, returning only fixed tools', async () => {
     vi.mocked(runLlmTurn).mockClear();
     vi.mocked(discoverWebMcpTools).mockClear();
     vi.mocked(discoverWebMcpTools)
       .mockResolvedValueOnce({
         documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
         tools: [
           {
             description: 'D',
@@ -515,6 +559,7 @@ describe('dangerous turn runner workflow wiring', () => {
     vi.mocked(discoverWebMcpTools).mockClear();
     vi.mocked(discoverWebMcpTools).mockResolvedValue({
       documentId: 'doc-1',
+      tabOrigin: 'https://example.com',
       tools: [
         {
           description: 'D',
@@ -544,6 +589,7 @@ describe('dangerous turn runner workflow wiring', () => {
     vi.mocked(discoverWebMcpTools)
       .mockResolvedValueOnce({
         documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
         tools: [
           {
             description: 'D',
@@ -695,5 +741,48 @@ describe('dangerous turn runner workflow wiring', () => {
     expect(firstCall[0].tooManyToolRoundsMessage).toBe(
       'The model requested too many tool rounds. Send another message to continue.'
     );
+  });
+
+  it('routes mcp_* calls through remoteMcpRoutes and still emits an event for a missing route', async () => {
+    vi.mocked(runLlmTurn).mockClear();
+
+    await runAgentLlmTurn(
+      buildOptions({
+        mode: 'dangerous',
+        remoteMcpRoutes: new Map([
+          [
+            'mcp_acme_search',
+            {
+              gatewayToolName: 'mcp_acme_search',
+              remoteToolName: 'search',
+              serverId: 'server-1',
+              serverName: 'Acme',
+            },
+          ],
+        ]),
+      })
+    );
+
+    const firstCall = vi.mocked(runLlmTurn).mock.calls[0]!;
+    const events = firstCall[0].toToolCallEvents([
+      { arguments: { query: 'hi' }, id: 'call-1', name: 'mcp_acme_search' },
+      { arguments: {}, id: 'call-2', name: 'mcp_missing_tool' },
+    ]);
+
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({
+      arguments: { query: 'hi' },
+      name: 'mcp_acme_search',
+      providerToolCallId: 'call-1',
+      remoteToolName: 'search',
+      serverId: 'server-1',
+      serverName: 'Acme',
+    });
+    expect(events[1]).toMatchObject({
+      name: 'mcp_missing_tool',
+      remoteToolName: '',
+      serverId: '',
+      serverName: '',
+    });
   });
 });

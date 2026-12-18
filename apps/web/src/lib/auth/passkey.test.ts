@@ -16,6 +16,9 @@ import {
   passkey_challenges,
   passkey_credentials,
   passkey_management_authorizations,
+  organization_memberships,
+  organization_sso_domains,
+  organizations,
   passkey_sign_in_tickets,
   uts_account_import_outbox,
   uts_web_authority_outbox,
@@ -24,6 +27,7 @@ import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 
 import {
@@ -47,6 +51,7 @@ import {
   deletePasskey,
   listPasskeysForUser,
   readSignInTicket,
+  readSignInTicketWithUserAndSsoAuthority,
   renamePasskey,
   verifyAuthentication,
   verifyNativeRegistration,
@@ -283,6 +288,27 @@ describe('passkey', () => {
       expect(credential.transports).toEqual(['internal']);
       expect(credential.device_type).toBe('singleDevice');
       expect(credential.backed_up).toBe(false);
+      // A zeroed AAGUID names no authenticator, so the passkey stays unnamed.
+      expect(credential.name).toBeNull();
+    });
+
+    it('names a new passkey after the authenticator its AAGUID lists', async () => {
+      const authenticator = createTestAuthenticator();
+      const { challengeId, options } = await createRegistrationOptions(userId, userEmail);
+
+      const credential = await verifyRegistration(
+        userId,
+        challengeId,
+        buildRegistrationResponse(authenticator, {
+          challenge: options.challenge,
+          aaguid: Buffer.from('cb69481e8ff7403993ec0a2729a154a8', 'hex'),
+        }),
+        SESSION_PEPPER,
+        await enrollmentCode()
+      );
+
+      expect(credential.aaguid).toBe('cb69481e-8ff7-4039-93ec-0a2729a154a8');
+      expect(credential.name).toBe('YubiKey 5 Series');
     });
 
     it('refuses a response signed for a different challenge', async () => {
@@ -870,6 +896,94 @@ describe('passkey', () => {
       expect(consumed?.kilo_user_id).toBe(userId);
       expect(await consumeSignInTicket(ticket)).toBeNull();
       expect(await readSignInTicket(ticket)).toBeNull();
+    });
+
+    it('reads the ticket, its user, and live SSO authority in one joined read', async () => {
+      const domain = `${randomUUID()}.example.com`;
+      const email = `passkey-sso@${domain}`;
+      const [previousUser] = await db
+        .select({ google_user_email: kilocode_users.google_user_email })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId));
+      await db
+        .update(kilocode_users)
+        .set({ google_user_email: email })
+        .where(eq(kilocode_users.id, userId));
+      const organization = await createTestOrganization(`Passkey SSO ${domain}`, userId, 0);
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain,
+      });
+      try {
+        const ticket = await createSignInTicket(userId);
+
+        const resolved = await readSignInTicketWithUserAndSsoAuthority(ticket);
+
+        expect(resolved?.ticket.kilo_user_id).toBe(userId);
+        expect(resolved?.user?.id).toBe(userId);
+        expect(resolved?.user?.google_user_email).toBe(email);
+        expect(resolved?.ssoAuthority).toEqual({
+          status: 'required',
+          domain,
+          sourceOrganizationId: organization.id,
+          workosOrganizationId: null,
+        });
+      } finally {
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, organization.id));
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, organization.id));
+        await db.delete(organizations).where(eq(organizations.id, organization.id));
+        await db
+          .update(kilocode_users)
+          .set({ google_user_email: previousUser?.google_user_email ?? userEmail })
+          .where(eq(kilocode_users.id, userId));
+      }
+    });
+
+    it('reads a ticket whose user row was deleted with a null user', async () => {
+      const missingUserId = `missing-${randomUUID()}`;
+      try {
+        const ticket = await createSignInTicket(missingUserId);
+
+        const resolved = await readSignInTicketWithUserAndSsoAuthority(ticket);
+
+        expect(resolved?.ticket.kilo_user_id).toBe(missingUserId);
+        expect(resolved?.user).toBeNull();
+        expect(resolved?.ssoAuthority).toBeUndefined();
+        expect(await consumeSignInTicket(ticket)).not.toBeNull();
+      } finally {
+        await db
+          .delete(passkey_sign_in_tickets)
+          .where(eq(passkey_sign_in_tickets.kilo_user_id, missingUserId));
+      }
+    });
+
+    it('leaves gmail tickets to the live resolver without a preloaded authority', async () => {
+      const email = `passkey-${randomUUID()}@gmail.com`;
+      const [previousUser] = await db
+        .select({ google_user_email: kilocode_users.google_user_email })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId));
+      await db
+        .update(kilocode_users)
+        .set({ google_user_email: email })
+        .where(eq(kilocode_users.id, userId));
+      try {
+        const ticket = await createSignInTicket(userId);
+
+        const resolved = await readSignInTicketWithUserAndSsoAuthority(ticket);
+
+        expect(resolved?.user?.google_user_email).toBe(email);
+        expect(resolved?.ssoAuthority).toBeUndefined();
+      } finally {
+        await db
+          .update(kilocode_users)
+          .set({ google_user_email: previousUser?.google_user_email ?? userEmail })
+          .where(eq(kilocode_users.id, userId));
+      }
     });
 
     it('refuses an expired ticket', async () => {

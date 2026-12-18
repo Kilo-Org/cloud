@@ -2,7 +2,11 @@ import { createCallerForUser, createUtsBearerCallerForUser } from '@/routers/tes
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { cli_sessions_v2, organization_sso_domains } from '@kilocode/db/schema';
+import {
+  cli_sessions_v2,
+  organization_memberships,
+  organization_sso_domains,
+} from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { KILO_EXTENSION_CLIENT_ID, KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
 import type { Organization, User } from '@kilocode/db/schema';
@@ -193,10 +197,19 @@ describe('UTS personal-only Agent history guards', () => {
     });
     fetchSpy = jest.spyOn(global, 'fetch');
 
-    await expect(
-      uts.activeSessions.list({ organizationId: ssoOrganization.id })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    expect(fetchSpy).not.toHaveBeenCalled();
+    try {
+      await expect(
+        uts.activeSessions.list({ organizationId: ssoOrganization.id })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, ssoOrganization.id));
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, ssoOrganization.id));
+    }
   });
 
   it('keeps the legacy explicit-organization active list unchanged', async () => {

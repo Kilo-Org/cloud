@@ -13,6 +13,7 @@ import {
   retiredNextAuthSessionCookies,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { expiredDbscCookies } from '@kilocode/web-shared/lib/uts-bff/dbsc';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
   endInitialBrowserSession,
@@ -24,6 +25,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import { endUtsBrowserSessionsFor, signOutEndedSession } from '@/lib/auth/uts-sign-out-everywhere';
+import { SIGN_OUT_CLEAR_SITE_DATA } from '@/lib/auth/sign-out-scope';
 import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
@@ -69,13 +71,18 @@ async function readExpectedUserId(
  * caller needs no second, unbound NextAuth sign-out request: between the two requests another tab
  * could sign in, and the second request would then discard that newer session's cookie. The
  * `x-kilo-session-cleared` header tells a current caller no second NextAuth sign-out is needed.
+ * The DBSC bound cookie the request presented expires with them.
  */
 function revokedBrowserSessionResponse(cookieHeader: string | null): NextResponse {
   const response = NextResponse.json(successResult({ revoked: true }));
-  for (const setCookie of retiredNextAuthSessionCookies(cookieHeader)) {
+  for (const setCookie of [
+    ...retiredNextAuthSessionCookies(cookieHeader),
+    ...expiredDbscCookies(cookieHeader),
+  ]) {
     response.headers.append('set-cookie', setCookie);
   }
   response.headers.set('x-kilo-session-cleared', '1');
+  response.headers.set('Clear-Site-Data', SIGN_OUT_CLEAR_SITE_DATA);
   return response;
 }
 
@@ -114,7 +121,7 @@ async function revokeLocalWebSession(userId: string, webSessionId: string): Prom
  */
 function localNoSessionResponse(): NextResponse {
   return NextResponse.json(successResult({ revoked: false }), {
-    headers: { 'x-kilo-session-cleared': '1' },
+    headers: { 'x-kilo-session-cleared': '1', 'Clear-Site-Data': SIGN_OUT_CLEAR_SITE_DATA },
   });
 }
 

@@ -155,21 +155,36 @@ function routerBody(overrides: Record<string, unknown> = {}) {
 
 const BASE_URL = 'http://localhost:3000/api/auto-routing/custom-routers';
 
-function request(path: string, init: { method?: string; body?: unknown } = {}) {
+function request(
+  path: string,
+  init: {
+    method?: string;
+    body?: unknown;
+    headers?: Record<string, string | undefined>;
+  } = {}
+) {
+  const headers = new Headers({ 'sec-fetch-site': 'same-origin' });
+  if (init.body !== undefined) headers.set('content-type', 'application/json');
+  for (const [name, value] of Object.entries(init.headers ?? {})) {
+    if (value === undefined) headers.delete(name);
+    else headers.set(name, value);
+  }
   return new NextRequest(`${BASE_URL}${path}`, {
     method: init.method ?? 'GET',
-    headers: init.body === undefined ? undefined : { 'content-type': 'application/json' },
+    headers,
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   });
 }
 
 const params = (scope: string, slug: string) => ({ params: Promise.resolve({ scope, slug }) });
 
-function signIn(user: User, organizationId?: string) {
+function signIn(user: User, organizationId?: string, signedOrganizationId?: string) {
   mockedGetUserFromAuth.mockResolvedValue({
     user,
     authFailedResponse: null,
+    credential: 'session',
     ...(organizationId ? { organizationId } : {}),
+    ...(signedOrganizationId ? { signedOrganizationId } : {}),
   } as never);
 }
 
@@ -247,6 +262,92 @@ describe('/api/auto-routing/custom-routers', () => {
 
   afterEach(async () => {
     await cleanupDbForTest();
+  });
+
+  test('refuses a cookie-authenticated sibling-origin router write before creating it', async () => {
+    const response = await createRouter(
+      request('', {
+        method: 'POST',
+        body: routerBody(),
+        headers: { origin: 'https://sibling.example', 'sec-fetch-site': 'same-site' },
+      })
+    );
+
+    expect(await errorOf(response)).toEqual({
+      status: 403,
+      body: { error: { code: 'forbidden', message: 'Cross-origin request refused' } },
+    });
+    expect(await db.select().from(auto_routing_custom_routers)).toEqual([]);
+  });
+
+  test.each([
+    ['text/plain', 'text/plain'],
+    ['form encoding', 'application/x-www-form-urlencoded'],
+    ['an absent content type', undefined],
+  ])('refuses a cookie-authenticated router write with %s', async (_label, contentType) => {
+    const response = await createRouter(
+      request('', {
+        method: 'POST',
+        body: routerBody(),
+        headers: { 'content-type': contentType },
+      })
+    );
+
+    expect(await errorOf(response)).toEqual({
+      status: 415,
+      body: {
+        error: {
+          code: 'invalid_request',
+          message: 'Content-Type must be application/json',
+        },
+      },
+    });
+    expect(await db.select().from(auto_routing_custom_routers)).toEqual([]);
+  });
+
+  test('accepts cookie-authenticated JSON content type with charset', async () => {
+    const response = await createRouter(
+      request('', {
+        method: 'POST',
+        body: routerBody(),
+        headers: { 'content-type': 'Application/JSON; charset=utf-8' },
+      })
+    );
+
+    expect(response.status).toBe(201);
+  });
+
+  test('keeps a cookie-authenticated DELETE accepted without a content type', async () => {
+    await create(routerBody({ slug: 'coding' }));
+
+    const response = await deleteRouter(
+      request('/user/coding', { method: 'DELETE' }),
+      params('user', 'coding')
+    );
+
+    expect(response.status).toBe(204);
+  });
+
+  test('keeps a bearer-authenticated router write exempt from browser checks', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      credential: 'human_bearer',
+    } as never);
+
+    const response = await createRouter(
+      request('', {
+        method: 'POST',
+        body: routerBody(),
+        headers: {
+          origin: 'https://evil.example',
+          'sec-fetch-site': 'cross-site',
+          'content-type': undefined,
+        },
+      })
+    );
+
+    expect(response.status).toBe(201);
   });
 
   test('explains how to add a personal model whose only provider requires BYOK', async () => {
@@ -869,6 +970,100 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(listed.body.routers.map(router => router.modelId)).toEqual([
         'kilo-auto/custom/coding',
       ]);
+    });
+
+    test('a legacy organization-bound bearer token cannot list or mutate personal routers', async () => {
+      const organization = await createTestOrganization('Acme', user.id, 0);
+      await create(routerBody());
+      await create(
+        routerBody({ scope: 'org', slug: 'team' }),
+        `?organizationId=${organization.id}`
+      );
+      signIn(user, organization.id, organization.id);
+
+      const listed = await list();
+      expect(listed.status).toBe(200);
+      expect(listed.body.routers.map(router => router.modelId)).toEqual([
+        'kilo-auto/custom/org/team',
+      ]);
+      expect(listed.body.canCreate).toBe(true);
+
+      expect(
+        await errorOf(await getRouter(request('/user/coding'), params('user', 'coding')))
+      ).toMatchObject({ status: 404, body: { error: { code: 'router_not_found' } } });
+      expect(
+        (
+          await updateRouter(
+            request('/user/coding', { method: 'PATCH', body: { name: 'Stolen' } }),
+            params('user', 'coding')
+          )
+        ).status
+      ).toBe(404);
+      expect(
+        (
+          await deleteRouter(
+            request('/user/coding', { method: 'DELETE' }),
+            params('user', 'coding')
+          )
+        ).status
+      ).toBe(404);
+      expect((await create(routerBody({ scope: 'user', slug: 'stolen' }))).status).toBe(404);
+      expect(
+        (
+          await registerClientEntry(
+            request('/user/coding/client-entries', {
+              method: 'POST',
+              body: { entry: clientEntry('qwen3:8b') },
+            }),
+            params('user', 'coding')
+          )
+        ).status
+      ).toBe(404);
+      expect(
+        (
+          await removeClientEntry(
+            request('/user/coding/client-entries?provider=ollama&model=qwen3%3A8b', {
+              method: 'DELETE',
+            }),
+            params('user', 'coding')
+          )
+        ).status
+      ).toBe(404);
+      const [row] = await db
+        .select()
+        .from(auto_routing_custom_routers)
+        .where(eq(auto_routing_custom_routers.slug, 'coding'));
+      expect(row?.name).toBe('Coding');
+      expect((await getRouter(request('/org/team'), params('org', 'team'))).status).toBe(200);
+    });
+
+    test('a legacy organization-bound bearer token validates its tenant selector and edit rights', async () => {
+      const organization = await createTestOrganization('Acme', user.id, 0);
+      const other = await createTestOrganization('Other', user.id, 0);
+      const member = await insertTestUser();
+      await addUserToOrganization(organization.id, member.id, 'member');
+      await create(
+        routerBody({ scope: 'org', slug: 'team' }),
+        `?organizationId=${organization.id}`
+      );
+      signIn(member);
+      await create(routerBody());
+      signIn(member, organization.id, organization.id);
+
+      const listed = await list();
+      expect(listed.status).toBe(200);
+      expect(listed.body.routers.map(router => [router.modelId, router.canEdit])).toEqual([
+        ['kilo-auto/custom/org/team', false],
+      ]);
+      expect(listed.body.canCreate).toBe(false);
+
+      expect((await list(`?organizationId=${organization.id.toUpperCase()}`)).status).toBe(200);
+      expect(
+        await errorOf(await listRouters(request(`?organizationId=${other.id}`)))
+      ).toMatchObject({ status: 403, body: { error: { code: 'forbidden' } } });
+      expect(await errorOf(await listRouters(request('?organizationId=not-a-uuid')))).toMatchObject(
+        { status: 400, body: { error: { code: 'invalid_request' } } }
+      );
     });
   });
 

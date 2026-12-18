@@ -93,13 +93,13 @@ describe('session-ingest wrangler.jsonc', () => {
     expect(production.logpush).toBe(true);
     expect(production.observability).toEqual({
       enabled: true,
+      logs: { enabled: true, invocation_logs: false },
       traces: { enabled: false },
     });
     expect(production.placement).toEqual({ mode: 'smart' });
     expect(production.vars).toEqual({
       ...VARS,
       WORKER_ENV: 'production',
-      SESSION_INGEST_RPC_AUTH_MODE: 'enforce',
       STS_ENVIRONMENT: 'production',
     });
     expect(boundKinds(production)).toEqual([

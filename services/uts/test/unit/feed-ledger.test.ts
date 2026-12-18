@@ -23,7 +23,7 @@ import {
   FEED_LIST_KEEP_MS,
   FEED_MAX_OLD_LIST_BYTES,
   FEED_RECENT_READ_MAX_GAP_MS,
-  FEED_RECENT_WINDOW_MS,
+  FEED_SIZE_REPORT_INTERVAL_MS,
   FeedLedger,
   type HeadSigner,
   type SignedHead,
@@ -136,13 +136,10 @@ describe('startBackfill', () => {
     expect(ledger.startBackfill(T0 + FEED_BACKFILL_STALL_MS)).toEqual({ kind: 'all' });
   });
 
-  it('reads the last 20 minutes after a recent good read, and everything after a long gap', () => {
-    const ledger = backfilled();
+  it('reads feed_seq deltas after a recent good read, and everything after a long gap', () => {
+    const ledger = backfilled([], T0, 12);
     const next = T0 + 5000;
-    expect(ledger.startBackfill(next)).toEqual({
-      kind: 'recent',
-      since: new Date(next - FEED_RECENT_WINDOW_MS),
-    });
+    expect(ledger.startBackfill(next)).toEqual({ kind: 'since', afterSeq: 12 });
     ledger.endBackfill(next, null, next);
     const gap = T0 + FEED_RECENT_READ_MAX_GAP_MS;
     expect(ledger.startBackfill(gap)).toEqual({ kind: 'all' });
@@ -522,5 +519,46 @@ describe('shards', () => {
     expect(ledger.list(whole.hash, replacedAt)?.hash).toBe(whole.hash);
     // The rebuilt whole was cached and the cap re-enforced: the generation no longer retained.
     expect(ledger.list(whole.hash, replacedAt)).toBeNull();
+  });
+});
+
+describe('sizeReport', () => {
+  it('reports nothing before the first good backfill', () => {
+    const ledger = new FeedLedger();
+    ledger.take([grant('g-1')], T0);
+    expect(ledger.sizeReport(T0)).toBeNull();
+  });
+
+  it('reports the size once per interval with the shards replaced since the last report', () => {
+    const first = [grant('g-1'), grant('g-2')];
+    const ledger = backfilled(first);
+    // The first backfill's load into the empty ledger is not churn.
+    expect(ledger.sizeReport(T0)).toEqual({
+      entries: 2,
+      listBytes: serializeList(first).bytes,
+      shardsChanged: 0,
+    });
+
+    // Three new entries in one rebuild, two of them in the same shard: the count is shards, not
+    // rebuilds or entries.
+    const added = [grant('g-3'), grant('g-8'), grant('g-4')];
+    const all = [...first, ...added];
+    const before = serializeShards(first);
+    const changed = serializeShards(all).filter(
+      (shard, index) => shard.hash !== before[index]?.hash
+    ).length;
+    expect(changed).toBe(2);
+    backfill(ledger, T0 + 1_000, added);
+    expect(ledger.sizeReport(T0 + FEED_SIZE_REPORT_INTERVAL_MS - 1)).toBeNull();
+    expect(ledger.sizeReport(T0 + FEED_SIZE_REPORT_INTERVAL_MS)).toEqual({
+      entries: 5,
+      listBytes: serializeList(all).bytes,
+      shardsChanged: changed,
+    });
+    expect(ledger.sizeReport(T0 + 2 * FEED_SIZE_REPORT_INTERVAL_MS)).toEqual({
+      entries: 5,
+      listBytes: serializeList(all).bytes,
+      shardsChanged: 0,
+    });
   });
 });

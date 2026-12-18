@@ -17,6 +17,7 @@ import {
   createPendingIntegration,
   findIntegrationByInstallationId,
   findGitLabIntegrationByWebhookToken,
+  isPlatformIntegrationOwnerActive,
   findGitHubBotLinkIntegrations,
   suspendIntegration,
   suspendIntegrationForOwner,
@@ -1774,6 +1775,108 @@ describe('findGitLabIntegrationByWebhookToken', () => {
     await insertGitLabIntegration({ metadata: { auth_type: 'oauth' } });
 
     expect(await findGitLabIntegrationByWebhookToken('secret-known')).toBeNull();
+  });
+});
+
+describe('isPlatformIntegrationOwnerActive', () => {
+  afterEach(cleanupDbForTest);
+
+  test('accepts an active organization owner', async () => {
+    const organizationId = crypto.randomUUID();
+    await db.insert(organizations).values({ id: organizationId, name: 'Active org' });
+
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: organizationId,
+        owned_by_user_id: null,
+      })
+    ).resolves.toBe(true);
+  });
+
+  test('rejects a soft-deleted organization owner', async () => {
+    const organizationId = crypto.randomUUID();
+    await db.insert(organizations).values({
+      id: organizationId,
+      name: 'Deleted org',
+      deleted_at: new Date().toISOString(),
+    });
+
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: organizationId,
+        owned_by_user_id: null,
+      })
+    ).resolves.toBe(false);
+  });
+
+  test('rejects a missing organization owner', async () => {
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: crypto.randomUUID(),
+        owned_by_user_id: null,
+      })
+    ).resolves.toBe(false);
+  });
+
+  test('accepts an unblocked personal owner', async () => {
+    const user = await insertTestUser();
+
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: null,
+        owned_by_user_id: user.id,
+      })
+    ).resolves.toBe(true);
+  });
+
+  test('rejects a personal owner blocked by timestamp', async () => {
+    const user = await insertTestUser({ blocked_at: new Date().toISOString() });
+
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: null,
+        owned_by_user_id: user.id,
+      })
+    ).resolves.toBe(false);
+  });
+
+  test('rejects a personal owner blocked by reason', async () => {
+    const user = await insertTestUser({ blocked_reason: 'terms violation' });
+
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: null,
+        owned_by_user_id: user.id,
+      })
+    ).resolves.toBe(false);
+  });
+
+  test('rejects a missing personal owner', async () => {
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: null,
+        owned_by_user_id: 'missing-user',
+      })
+    ).resolves.toBe(false);
+  });
+
+  test('rejects malformed owner columns', async () => {
+    const organizationId = crypto.randomUUID();
+    const user = await insertTestUser();
+    await db.insert(organizations).values({ id: organizationId, name: 'Malformed org' });
+
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: organizationId,
+        owned_by_user_id: user.id,
+      })
+    ).resolves.toBe(false);
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: null,
+        owned_by_user_id: null,
+      })
+    ).resolves.toBe(false);
   });
 });
 

@@ -18,8 +18,9 @@ export function runtimeAuthorizationMaximumLifetimeMs(resourceKind: RuntimeResou
 export const RuntimeAdmissionSourceSchema = z.enum(['user', 'automation']);
 export type RuntimeAdmissionSource = z.infer<typeof RuntimeAdmissionSourceSchema>;
 
-export const RuntimeAdmissionSchema = z.object({
+export const RuntimeAdmissionSchema = z.strictObject({
   source: RuntimeAdmissionSourceSchema,
+  factoryGrantId: z.uuid().optional(),
   authorizationUserId: z.string().min(1),
   authorizationPepper: z.string().nullable(),
 });
@@ -128,6 +129,7 @@ export const RuntimeAuthorizationSchema = z
          * keeps its own lifetime; see `requireBindings`.
          */
         deviceSessionId: z.string().min(1).optional(),
+        factoryGrantId: z.uuid().optional(),
       })
       .strict(),
     source: z

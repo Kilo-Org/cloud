@@ -106,18 +106,17 @@ const pageEntries: [string, BrowserToolHandler][] = PAGE_BROWSER_TOOL_NAMES.map(
   (args, session, options) => runPageBrowserTool(name, args, session, pageToolOptions(options)),
 ]);
 
-/**
- * One handler per upstream `browser_*` tool, keyed by the upstream name. The
- * read, interact and page families each contribute their tools; the page
- * family's `browser_webmcp_list`, which reads the live page, overrides the read
- * family's variant, which is what collapses 8 + 8 + 11 family entries onto
- * the contract's 26 tools.
- */
-export const BROWSER_TOOL_HANDLERS: Record<string, BrowserToolHandler> = Object.fromEntries([
-  ...readEntries,
-  ...interactEntries,
-  ...pageEntries,
-]);
+/** One handler per upstream `browser_*` tool; overlapping family registrations throw. */
+export const BROWSER_TOOL_HANDLERS: Record<string, BrowserToolHandler> = (() => {
+  const handlers = new Map<string, BrowserToolHandler>();
+  for (const [name, handler] of [...readEntries, ...interactEntries, ...pageEntries]) {
+    if (handlers.has(name)) {
+      throw new Error(`Duplicate handler for browser tool: ${name}.`);
+    }
+    handlers.set(name, handler);
+  }
+  return Object.fromEntries(handlers);
+})();
 
 export interface BrowserToolHandlerCoverage {
   /** Contract tools no handler implements. */
@@ -263,18 +262,24 @@ export const runKiloBrowserTool = async ({
     if (session.backend === 'scripting' && !TAB_ONLY_TOOL_NAMES.has(upstreamName)) {
       const scope = options?.agentScope;
       const readFrames = options?.readFrames ?? createAgentFrameReader(session);
-      const result = await session.callTool(
-        toolName,
-        parsedArgs.data,
-        scope === undefined ? undefined : { ...scope, readFrames }
-      );
 
-      // The capture shows every frame and field on the page; an agent sees only what it may read.
       if (upstreamName !== 'browser_take_screenshot' || scope === undefined) {
-        return result;
+        return await session.callTool(
+          toolName,
+          parsedArgs.data,
+          scope === undefined ? undefined : { ...scope, readFrames }
+        );
       }
 
-      const inventory = await readFrames();
+      // Agent captures hide every frame and field the scope withholds; frame discovery overlaps the capture.
+      const [result, inventory] = await Promise.all([
+        session.callTool(toolName, parsedArgs.data, { ...scope, readFrames }),
+        readFrames(),
+      ]);
+
+      if (!result.ok) {
+        return result;
+      }
 
       return await maskIsolatedAgentScreenshot({
         capture: result,

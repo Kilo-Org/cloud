@@ -78,7 +78,6 @@ async function withRuntime(
     harness = server;
     const { url } = await server.listen();
     const env = () => server.getWorker<Env>().getEnv();
-    expect((await env()).USAGE_INGEST_HEDGE_MODE).toBe('on');
     await run({
       publish: (path, body) =>
         fetch(new URL(path, url), {

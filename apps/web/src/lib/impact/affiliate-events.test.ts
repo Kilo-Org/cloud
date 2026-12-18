@@ -12,6 +12,7 @@ const originalFetch = global.fetch;
 const mockInfoLogger = jest.fn();
 const mockWarningLogger = jest.fn();
 const mockErrorLogger = jest.fn();
+const mockWarnExceptInTest = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: (_scope: string, level: string) => {
@@ -19,6 +20,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
     if (level === 'warning') return mockWarningLogger;
     return mockInfoLogger;
   },
+  warnExceptInTest: (...args: unknown[]) => mockWarnExceptInTest(...args),
 }));
 
 describe('affiliate-events', () => {
@@ -1092,5 +1094,119 @@ describe('affiliate-events', () => {
       stripe_charge_id: 'ch_sale_test_123',
       payload_json: expect.objectContaining({ disputeId: 'dp_before_sale' }),
     });
+  });
+
+  it('prunes pending sale reversals older than the reconciliation TTL', async () => {
+    const { dispatchQueuedAffiliateEvents } = await import('@/lib/impact/affiliate-events');
+
+    await db.insert(pending_impact_sale_reversals).values({
+      stripe_charge_id: 'ch_expired_pending',
+      dispute_id: 'dp_expired_pending',
+      amount: 29,
+      currency: 'usd',
+      event_date: new Date('2026-01-01T10:00:00.000Z').toISOString(),
+      created_at: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString(),
+    });
+
+    await dispatchQueuedAffiliateEvents();
+
+    const pendingAfter = await db.select().from(pending_impact_sale_reversals);
+    expect(pendingAfter).toHaveLength(0);
+  });
+
+  it('gates pending sale reversal retries by exponential backoff while attempting fresh rows', async () => {
+    const { dispatchQueuedAffiliateEvents } = await import('@/lib/impact/affiliate-events');
+    const recentAttemptAt = new Date(Date.now() - 10 * 1000).toISOString();
+
+    await db.insert(pending_impact_sale_reversals).values([
+      {
+        stripe_charge_id: 'ch_recent_attempt',
+        dispute_id: 'dp_recent_attempt',
+        amount: 29,
+        currency: 'usd',
+        event_date: new Date('2026-04-10T10:00:00.000Z').toISOString(),
+        attempt_count: 2,
+        last_attempt_at: recentAttemptAt,
+      },
+      {
+        stripe_charge_id: 'ch_fresh_pending',
+        dispute_id: 'dp_fresh_pending',
+        amount: 29,
+        currency: 'usd',
+        event_date: new Date('2026-04-10T10:00:00.000Z').toISOString(),
+      },
+      {
+        stripe_charge_id: 'ch_backoff_elapsed',
+        dispute_id: 'dp_backoff_elapsed',
+        amount: 29,
+        currency: 'usd',
+        event_date: new Date('2026-04-10T10:00:01.000Z').toISOString(),
+        attempt_count: 1,
+        last_attempt_at: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+      },
+    ]);
+
+    await dispatchQueuedAffiliateEvents();
+
+    const pendingAfter = await db.select().from(pending_impact_sale_reversals);
+    const byChargeId = new Map(pendingAfter.map(row => [row.stripe_charge_id, row]));
+
+    const recentAttempt = byChargeId.get('ch_recent_attempt');
+    expect(recentAttempt?.attempt_count).toBe(2);
+    expect(Date.parse(recentAttempt?.last_attempt_at ?? '')).toBe(Date.parse(recentAttemptAt));
+    expect(byChargeId.get('ch_fresh_pending')?.attempt_count).toBe(1);
+    expect(byChargeId.get('ch_backoff_elapsed')?.attempt_count).toBe(2);
+
+    const warnedChargeIds = mockWarnExceptInTest.mock.calls.map(
+      ([, fields]) => (fields as { stripe_charge_id?: string } | undefined)?.stripe_charge_id
+    );
+    expect(warnedChargeIds).toEqual(
+      expect.arrayContaining(['ch_fresh_pending', 'ch_backoff_elapsed'])
+    );
+    expect(warnedChargeIds).not.toContain('ch_recent_attempt');
+    expect(mockWarningLogger).not.toHaveBeenCalledWith(
+      'Pending Impact sale reversal still waiting for sale row',
+      expect.anything()
+    );
+  });
+
+  it('deletes pending placeholder when parent sale exists but reversal requires manual follow-up', async () => {
+    const { user, saleEvent } = await createQueuedSaleEvent({
+      stripeChargeId: 'ch_terminal_pending_mapping',
+    });
+    const { dispatchQueuedAffiliateEvents } = await import('@/lib/impact/affiliate-events');
+
+    await db
+      .update(user_affiliate_events)
+      .set({
+        delivery_state: 'delivered',
+        claimed_at: new Date('2026-04-09T10:10:00.000Z').toISOString(),
+        next_retry_at: null,
+      })
+      .where(eq(user_affiliate_events.id, saleEvent.id));
+
+    await db.insert(pending_impact_sale_reversals).values({
+      stripe_charge_id: 'ch_terminal_pending_mapping',
+      dispute_id: 'dp_terminal_pending_mapping',
+      amount: 29,
+      currency: 'usd',
+      event_date: new Date('2026-04-10T10:00:00.000Z').toISOString(),
+    });
+
+    await dispatchQueuedAffiliateEvents();
+
+    const pendingAfter = await db.select().from(pending_impact_sale_reversals);
+    expect(pendingAfter).toHaveLength(0);
+    const reversalEvents = (await getUserAffiliateEvents(user.id)).filter(
+      row => row.event_type === 'sale_reversal'
+    );
+    expect(reversalEvents).toHaveLength(0);
+    expect(mockWarningLogger).toHaveBeenCalledWith(
+      'Impact sale reversal requires manual follow-up because delivered sale mapping is missing',
+      expect.objectContaining({
+        stripe_charge_id: 'ch_terminal_pending_mapping',
+        dispute_id: 'dp_terminal_pending_mapping',
+      })
+    );
   });
 });

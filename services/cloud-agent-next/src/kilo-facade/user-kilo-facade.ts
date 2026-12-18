@@ -691,7 +691,12 @@ async function admitBasicPrompt(params: {
   try {
     return await preflightAndAdmitPromptMessage(
       { cloudAgentSessionId: params.cloudAgentSessionId, ...command },
-      { env: params.env, userId: params.userId, authToken: params.authToken },
+      {
+        env: params.env,
+        executionCtx: params.ctx,
+        userId: params.userId,
+        authToken: params.authToken,
+      },
       'kilo.prompt_async',
       () =>
         admitPrompt({
@@ -1737,7 +1742,12 @@ async function admitHostedCommand(params: {
   try {
     admission = await preflightAndAdmitPromptMessage(
       { cloudAgentSessionId: params.cloudAgentSessionId, ...command },
-      { env: params.env, userId: params.userId, authToken: params.authToken },
+      {
+        env: params.env,
+        executionCtx: params.ctx,
+        userId: params.userId,
+        authToken: params.authToken,
+      },
       'kilo.command',
       () =>
         admitPrompt({

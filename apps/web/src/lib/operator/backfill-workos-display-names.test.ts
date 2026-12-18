@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 
 import { authorizeInternalStsOnlyRequest, OPERATOR_SCOPES } from '@/lib/internal-api-auth';
+import { OperatorBatchError } from './operator-route';
 import {
   BackfillWorkosDisplayNamesArgsSchema,
   directoryUserCandidateName,
@@ -12,8 +13,10 @@ import {
   type BackfillWorkosDisplayNamesDeps,
   type ExistingOrgMember,
   type PlannedDisplayNameUpdate,
-  type WorkosDirectorySyncClient,
+  type WorkosBackfillClient,
+  type WorkosDirectoryRecord,
   type WorkosDirectoryUserRecord,
+  type WorkosOrganizationRecord,
 } from './backfill-workos-display-names';
 import { POST } from '@/app/api/internal/operator/backfill-workos-display-names/route';
 
@@ -327,9 +330,24 @@ describe('backfill-workos-display-names helpers', () => {
 });
 
 describe('resolveOrganizationDirectoryId', () => {
-  const makeClient = (directories: { id: string }[]): WorkosDirectorySyncClient => ({
-    listDirectories: jest.fn(async () => ({ data: directories })),
-    listUsers: jest.fn(),
+  const makeClient = (
+    directories: WorkosDirectoryRecord[],
+    options: {
+      orgByExternalId?: WorkosOrganizationRecord | null;
+      orgsByDomain?: WorkosOrganizationRecord[];
+    } = {}
+  ): WorkosBackfillClient => ({
+    directorySync: {
+      listDirectories: jest.fn(async () => ({ data: directories })),
+      listUsers: jest.fn(),
+    },
+    organizations: {
+      getOrganizationByExternalId: jest.fn(async () => {
+        if (options.orgByExternalId) return options.orgByExternalId;
+        throw Object.assign(new Error('Not Found'), { status: 404 });
+      }),
+      listOrganizations: jest.fn(async () => ({ data: options.orgsByDomain ?? [] })),
+    },
   });
 
   it('uses organizations.directory_id directly and rejects mismatched explicit directoryId', async () => {
@@ -341,7 +359,7 @@ describe('resolveOrganizationDirectoryId', () => {
         client
       )
     ).resolves.toBe('directory_123');
-    expect(client.listDirectories).not.toHaveBeenCalled();
+    expect(client.directorySync.listDirectories).not.toHaveBeenCalled();
 
     await expect(
       resolveOrganizationDirectoryId(
@@ -349,11 +367,15 @@ describe('resolveOrganizationDirectoryId', () => {
         'directory_other',
         client
       )
-    ).rejects.toThrow('directory_mismatch');
+    ).rejects.toMatchObject({ code: 'directory_mismatch', status: 400 });
   });
 
-  it('resolves via WorkOS listDirectories when externalOrgId is set without directory_id', async () => {
-    const single = makeClient([{ id: 'directory_only' }]);
+  it('resolves via WorkOS listDirectories when externalOrgId is set without directory_id and ignores inactive directories', async () => {
+    const single = makeClient([
+      { id: 'directory_old', state: 'inactive' },
+      { id: 'directory_only', state: 'active' },
+      { id: 'directory_deleting', state: 'deleting' },
+    ]);
     await expect(
       resolveOrganizationDirectoryId(
         { id: ORG_ID, directoryId: null, externalOrgId: 'org_123' },
@@ -362,14 +384,17 @@ describe('resolveOrganizationDirectoryId', () => {
       )
     ).resolves.toBe('directory_only');
 
-    const multi = makeClient([{ id: 'directory_a' }, { id: 'directory_b' }]);
+    const multi = makeClient([
+      { id: 'directory_a', state: 'active' },
+      { id: 'directory_b', state: 'active' },
+    ]);
     await expect(
       resolveOrganizationDirectoryId(
         { id: ORG_ID, directoryId: null, externalOrgId: 'org_123' },
         undefined,
         multi
       )
-    ).rejects.toThrow('directory_ambiguous');
+    ).rejects.toMatchObject({ code: 'directory_ambiguous', status: 409 });
     await expect(
       resolveOrganizationDirectoryId(
         { id: ORG_ID, directoryId: null, externalOrgId: 'org_123' },
@@ -383,15 +408,24 @@ describe('resolveOrganizationDirectoryId', () => {
         'directory_foreign',
         multi
       )
-    ).rejects.toThrow('directory_mismatch');
+    ).rejects.toMatchObject({ code: 'directory_mismatch', status: 400 });
 
-    const paginated: WorkosDirectorySyncClient = {
-      listDirectories: jest.fn(async ({ after }) =>
-        after === undefined
-          ? { data: [{ id: 'directory_p1' }], listMetadata: { after: 'dir_page_2' } }
-          : { data: [{ id: 'directory_p2' }], listMetadata: { after: '' } }
-      ),
-      listUsers: jest.fn(),
+    const paginated: WorkosBackfillClient = {
+      directorySync: {
+        listDirectories: jest.fn(async ({ after }) =>
+          after === undefined
+            ? {
+                data: [{ id: 'directory_p1', state: 'active' }],
+                listMetadata: { after: 'dir_page_2' },
+              }
+            : { data: [{ id: 'directory_p2', state: 'active' }], listMetadata: { after: '' } }
+        ),
+        listUsers: jest.fn(),
+      },
+      organizations: {
+        getOrganizationByExternalId: jest.fn(),
+        listOrganizations: jest.fn(),
+      },
     };
     await expect(
       resolveOrganizationDirectoryId(
@@ -402,15 +436,75 @@ describe('resolveOrganizationDirectoryId', () => {
     ).resolves.toBe('directory_p2');
   });
 
-  it('fails closed when organization has neither directory_id nor external_org_id', async () => {
-    const client = makeClient([{ id: 'directory_any' }]);
+  it('falls back to WorkOS getOrganizationByExternalId and ssoDomains when Postgres columns are null', async () => {
+    const byExternal = makeClient([{ id: 'directory_ext', state: 'active' }], {
+      orgByExternalId: { id: 'org_workos_ext', externalId: ORG_ID },
+    });
+    await expect(
+      resolveOrganizationDirectoryId(
+        { id: ORG_ID, directoryId: null, externalOrgId: null },
+        undefined,
+        byExternal
+      )
+    ).resolves.toBe('directory_ext');
+    expect(byExternal.directorySync.listDirectories).toHaveBeenCalledWith({
+      organizationId: 'org_workos_ext',
+      limit: 100,
+    });
+
+    const byDomain = makeClient([{ id: 'directory_dom', state: 'active' }], {
+      orgByExternalId: null,
+      orgsByDomain: [{ id: 'org_workos_dom', externalId: null }],
+    });
+    await expect(
+      resolveOrganizationDirectoryId(
+        { id: ORG_ID, directoryId: null, externalOrgId: null, ssoDomains: ['anaconda.com'] },
+        undefined,
+        byDomain
+      )
+    ).resolves.toBe('directory_dom');
+
+    const mismatchedDomain = makeClient([{ id: 'directory_dom', state: 'active' }], {
+      orgByExternalId: null,
+      orgsByDomain: [{ id: 'org_other', externalId: '00000000-0000-0000-0000-000000000000' }],
+    });
+    await expect(
+      resolveOrganizationDirectoryId(
+        { id: ORG_ID, directoryId: null, externalOrgId: null, ssoDomains: ['anaconda.com'] },
+        undefined,
+        mismatchedDomain
+      )
+    ).rejects.toMatchObject({ code: 'workos_organization_mismatch', status: 409 });
+  });
+
+  it('fails closed with typed OperatorBatchError when no WorkOS organization or active directory exists', async () => {
+    const noWorkosOrg = makeClient([{ id: 'directory_any', state: 'active' }]);
     await expect(
       resolveOrganizationDirectoryId(
         { id: ORG_ID, directoryId: null, externalOrgId: null },
         'directory_any',
-        client
+        noWorkosOrg
       )
-    ).rejects.toThrow('organization_has_no_workos_directory');
+    ).rejects.toMatchObject({
+      name: OperatorBatchError.name,
+      code: 'organization_has_no_workos_directory',
+      status: 422,
+    });
+
+    const noActiveDirectory = makeClient([{ id: 'directory_old', state: 'inactive' }], {
+      orgByExternalId: { id: 'org_workos', externalId: ORG_ID },
+    });
+    await expect(
+      resolveOrganizationDirectoryId(
+        { id: ORG_ID, directoryId: null, externalOrgId: null },
+        undefined,
+        noActiveDirectory
+      )
+    ).rejects.toMatchObject({
+      name: OperatorBatchError.name,
+      code: 'directory_not_found',
+      status: 404,
+    });
   });
 });
 
@@ -437,9 +531,15 @@ describe('runWorkosDisplayNameBackfillBatch', () => {
         directoryId: 'directory_anaconda',
         externalOrgId: 'org_anaconda',
       })),
-      getDirectorySyncClient: jest.fn(async () => ({
-        listDirectories: jest.fn(async () => ({ data: [] })),
-        listUsers,
+      getWorkosClient: jest.fn(async () => ({
+        directorySync: {
+          listDirectories: jest.fn(async () => ({ data: [] })),
+          listUsers,
+        },
+        organizations: {
+          getOrganizationByExternalId: jest.fn(),
+          listOrganizations: jest.fn(),
+        },
       })),
       loadCandidateMembers: jest.fn(async () => options.members),
       applyDisplayNameUpdate: jest.fn(async update => {

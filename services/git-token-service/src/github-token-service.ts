@@ -592,7 +592,12 @@ export class GitHubTokenService {
                   'There is at least one repository that does not exist or is not accessible to the parent installation.')
             ? 'repository_not_installed'
             : undefined;
-      console.error(
+      const classifiedDenial =
+        reason !== undefined ||
+        causeCode === 'ip_allow_list' ||
+        causeCode === 'installation_suspended';
+      const log = classifiedDenial ? console.warn : console.error;
+      log(
         JSON.stringify({
           message: 'Failed to generate GitHub installation token',
           status,

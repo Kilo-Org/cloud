@@ -157,16 +157,22 @@ async function handleBrowserSession(accountId: string) {
 
 /**
  * A stored passkey of `accountId` with signature counter `count`, added under a pass of
- * `sessionId` when given.
+ * `sessionId` when given: a synced (backup-eligible, backed-up) one unless `backupEligible` is
+ * false.
  */
-async function storedPasskey(accountId: string, count = 0, sessionId?: string) {
+async function storedPasskey(
+  accountId: string,
+  count = 0,
+  sessionId?: string,
+  backupEligible = true
+) {
   const credentialId = randomBytes(32);
   const userHandle = randomBytes(32);
   const result = await owner.query<{ id: string }>(
     `INSERT INTO uts.passkey_credentials
        (account_id, credential_id, public_key, sign_count, backup_eligible, backed_up, rp_id, name,
         user_handle, gate_pass_id, transports)
-     VALUES ($1, $2, '\\x0102', $3, true, true, $4, 'laptop', $5, $6, '{internal,hybrid}')
+     VALUES ($1, $2, '\\x0102', $3, $7, $7, $4, 'laptop', $5, $6, '{internal,hybrid}')
      RETURNING id`,
     [
       accountId,
@@ -175,6 +181,7 @@ async function storedPasskey(accountId: string, count = 0, sessionId?: string) {
       RP_ID,
       userHandle,
       await insertGatePass(owner, accountId, 'passkey_add', sessionId),
+      backupEligible,
     ]
   );
   return { id: result.rows[0].id, credentialId, userHandle };
@@ -642,6 +649,13 @@ describe('passkey registration', () => {
     const registered = await register(hash);
     expect(registered.outcome).toBe('registered');
     if (registered.outcome !== 'registered') throw new Error('expected a passkey');
+    // The page signals this list to the browser's passkey provider (WebAuthn Level 3).
+    expect(registered.accepted).toEqual([
+      {
+        userId: Buffer.from(result.registration.userHandle).toString('base64url'),
+        credentialIds: [credentialId.toString('base64url')],
+      },
+    ]);
     expect(await register(hash)).toEqual({ outcome: 'challenge_used' });
 
     const stored = await owner.query<{ user_handle: Buffer; gate_pass_id: string; rp_id: string }>(
@@ -692,6 +706,54 @@ describe('passkey registration', () => {
       next.result.passkeys.map(item => Buffer.from(item.credentialId).equals(credentialId))
     ).toEqual([true]);
     expect(await register(next.hash)).toEqual({ outcome: 'already_registered' });
+  });
+
+  it('reads the passkey page signal by user handle, accepted only where UTS manages the account', async () => {
+    const accountId = await insertAccount(owner);
+    const first = await storedPasskey(accountId);
+    const second = await storedPasskey(accountId);
+    const other = await storedPasskey(accountId);
+    const elsewhere = await storedPasskey(accountId);
+    // `first` and `second` share a user handle; `first` is the oldest; `elsewhere` belongs to
+    // another relying party and so to none of this one's signals.
+    await owner.query(
+      `UPDATE uts.passkey_credentials SET user_handle = $2, added_at = now() - interval '1 day'
+       WHERE id = $1`,
+      [first.id, first.userHandle]
+    );
+    await owner.query('UPDATE uts.passkey_credentials SET user_handle = $2 WHERE id = $1', [
+      second.id,
+      first.userHandle,
+    ]);
+    await owner.query(
+      `UPDATE uts.passkey_credentials SET rp_id = 'app.example.com' WHERE id = $1`,
+      [elsewhere.id]
+    );
+    const email = (
+      await owner.query<{ primary_email: string }>(
+        'SELECT primary_email FROM uts.accounts WHERE id = $1',
+        [accountId]
+      )
+    ).rows[0].primary_email;
+    const id = (bytes: Buffer) => bytes.toString('base64url');
+    const users = [
+      {
+        userId: id(first.userHandle),
+        credentialIds: [id(first.credentialId), id(second.credentialId)],
+      },
+      { userId: id(other.userHandle), credentialIds: [id(other.credentialId)] },
+    ];
+    expect(await signIn.readPasskeySignal(accountId, RP_ID)).toEqual({
+      name: email,
+      users: expect.arrayContaining(users),
+      accepted: true,
+    });
+    expect((await signIn.readPasskeySignal(accountId, RP_ID))?.users).toHaveLength(2);
+
+    // Web manages an imported account: its list here is a mirror and is never sent as accepted.
+    await owner.query('UPDATE uts.accounts SET imported_at = now() WHERE id = $1', [accountId]);
+    expect(await signIn.readPasskeySignal(accountId, RP_ID)).toMatchObject({ accepted: false });
+    expect(await signIn.readPasskeySignal(randomUUID(), RP_ID)).toBeNull();
   });
 
   it('takes no challenge of another session, and stops at 20 passkeys', async () => {
@@ -801,6 +863,73 @@ describe('passkey step-up', () => {
     );
     expect(stored.rows).toEqual([{ lifetime: 600, purpose: 'gate' }]);
     expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.step_up.completed']);
+  });
+
+  it('offers a device-bound-only step-up only device-bound passkeys, and no challenge without one', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const synced = await storedPasskey(accountId, 0);
+    const deviceBoundOnly = async () => {
+      const value = token();
+      const result = await signIn.createChallenge({
+        ceremony: 'step_up',
+        challengeHash: sha256(value),
+        rpId: RP_ID,
+        sessionTokenHash: session.hash,
+        newUserHandle: null,
+        deviceBoundOnly: true,
+      });
+      return { hash: sha256(value), result };
+    };
+    const challengeStatus = async (hash: Buffer) =>
+      (
+        await owner.query<{ status: string }>(
+          'SELECT status FROM uts.webauthn_challenges WHERE challenge_hash = $1',
+          [hash]
+        )
+      ).rows.map(row => row.status);
+
+    // Off, the synced passkey is offered as before.
+    const pending = await challenge('step_up', session.hash);
+    if (pending.result.outcome !== 'created') throw new Error('expected a step-up challenge');
+    expect(pending.result.passkeys.map(key => key.backupEligible)).toEqual([true]);
+    // On, an account holding only synced passkeys gets no challenge, and its pending one stands.
+    const refused = await deviceBoundOnly();
+    expect(refused.result).toEqual({ outcome: 'hardware_passkey_required' });
+    expect(await challengeStatus(refused.hash)).toEqual([]);
+    expect(await challengeStatus(pending.hash)).toEqual(['issued']);
+
+    const bound = await storedPasskey(accountId, 0, undefined, false);
+    const every = await challenge('step_up', session.hash);
+    if (every.result.outcome !== 'created') throw new Error('expected a step-up challenge');
+    expect(
+      every.result.passkeys.map(key => [
+        Buffer.from(key.credentialId).toString('hex'),
+        key.backupEligible,
+      ])
+    ).toEqual([
+      [synced.credentialId.toString('hex'), true],
+      [bound.credentialId.toString('hex'), false],
+    ]);
+    const only = await deviceBoundOnly();
+    if (only.result.outcome !== 'created') throw new Error('expected a step-up challenge');
+    expect(only.result.passkeys.map(key => Buffer.from(key.credentialId).toString('hex'))).toEqual([
+      bound.credentialId.toString('hex'),
+    ]);
+    // The assertion read names each passkey's flag, which the ceremony's own check refuses on.
+    for (const [passkey, backupEligible] of [
+      [synced, true],
+      [bound, false],
+    ] as const) {
+      expect(
+        await signIn.readAssertion({
+          ceremony: 'step_up',
+          challengeHash: only.hash,
+          credentialId: passkey.credentialId,
+          sessionTokenHash: session.hash,
+        })
+      ).toMatchObject({ outcome: 'ok', passkeyId: passkey.id, backupEligible });
+    }
   });
 
   it('B3-C11: refuses a secret-CRUD confirmation challenge as a generic step-up', async () => {
@@ -1665,7 +1794,7 @@ describe('device grant', () => {
     }
   );
 
-  it('answers pending, then a read-only slow_down for a first-party poll inside the interval', async () => {
+  it('grows the interval by 5 seconds on a fresh first-party slow_down poll, while a replayed proof stays read-only', async () => {
     const { code } = await deviceCode();
     expect((await signIn.exchangeDeviceCode(exchangeInput(code))).outcome).toBe(
       'authorization_pending'
@@ -1679,25 +1808,28 @@ describe('device grant', () => {
       ).rows[0];
     const before = await pollState();
     expect(before.poll_interval_seconds).toBe(5);
-    // A first-party early poll is read-only even with a never-spent proof: repeating the
-    // same early proof grows no interval and moves no poll time, and spends no proof.
+    // First early poll with a fresh proof spends the proof and grows the interval by 5s (RFC 8628 §3.5).
     const early = exchangeInput(code, { proof: proofOf(randomBytes(32)) });
     expect((await signIn.exchangeDeviceCode(early)).outcome).toBe('slow_down');
+    const afterFirst = await pollState();
+    expect(afterFirst.poll_interval_seconds).toBe(10);
+    // Repeating the same spent proof is read-only: no further interval growth.
     expect((await signIn.exchangeDeviceCode(early)).outcome).toBe('slow_down');
-    expect(await pollState()).toEqual(before);
-    // Once due, that same proof is consumed exactly once; its replay is refused.
+    expect(await pollState()).toEqual(afterFirst);
+    // Once due, a fresh proof is consumed once and its replay is refused.
     await owner.query(
       `UPDATE uts.device_codes SET last_polled_at = now() - interval '61 seconds'
        WHERE device_code_hash = $1`,
       [sha256(code)]
     );
-    expect((await signIn.exchangeDeviceCode(early)).outcome).toBe('authorization_pending');
+    const due = exchangeInput(code, { proof: proofOf(randomBytes(32)) });
+    expect((await signIn.exchangeDeviceCode(due)).outcome).toBe('authorization_pending');
     await owner.query(
       `UPDATE uts.device_codes SET last_polled_at = now() - interval '61 seconds'
        WHERE device_code_hash = $1`,
       [sha256(code)]
     );
-    expect((await signIn.exchangeDeviceCode(early)).outcome).toBe('dpop_replay');
+    expect((await signIn.exchangeDeviceCode(due)).outcome).toBe('dpop_replay');
   });
 
   it('grows the interval by 5 seconds for a third-party poll inside the interval', async () => {
@@ -2046,16 +2178,6 @@ describe('device grant', () => {
       { client_class: 'desktop', idle: 30, max: 180, platform: 'linux' },
     ]);
 
-    // The same proof again is a replay; a fresh proof of the same key retries.
-    expect((await signIn.exchangeDeviceCode(first)).outcome).toBe('dpop_replay');
-    const retry = exchangeInput(code, { proof: proofOf(jkt), grantId });
-    expect((await signIn.exchangeDeviceCode(retry)).outcome).toBe('issued');
-    const hash = await owner.query<{ token_hash: Buffer }>(
-      'SELECT token_hash FROM uts.refresh_grants WHERE id = $1',
-      [grantId]
-    );
-    expect(hash.rows[0].token_hash.equals(retry.refreshTokenHash)).toBe(true);
-
     // Another key presenting the consumed code proves nothing about the legitimate
     // exchange: whoever learned only the device code string cannot revoke the grant.
     expect((await signIn.exchangeDeviceCode(exchangeInput(code, { grantId }))).outcome).toBe(
@@ -2068,13 +2190,11 @@ describe('device grant', () => {
       [grantId]
     );
     expect(untouched.rows).toEqual([{ status: 'active', feed: 0 }]);
-    // The bound key itself replaying for a different derived grant is reuse and revokes.
+
+    // Every device code is strictly single-use: replaying under the bound key revokes the grant.
     expect(
-      (
-        await signIn.exchangeDeviceCode(
-          exchangeInput(code, { proof: proofOf(jkt), grantId: randomUUID() })
-        )
-      ).outcome
+      (await signIn.exchangeDeviceCode(exchangeInput(code, { proof: proofOf(jkt), grantId })))
+        .outcome
     ).toBe('invalid_grant');
     const revoked = await owner.query<{ status: string; feed: number }>(
       `SELECT grant_row.status,
@@ -2087,7 +2207,6 @@ describe('device grant', () => {
     expect(rows.map(row => row.type)).toEqual([
       'ai.kilo.uts.device_code.approved',
       'ai.kilo.uts.grant.created',
-      'ai.kilo.uts.token.issued',
       'ai.kilo.uts.device_code.reused',
     ]);
     expect(rows[1].event.data.attributes).toMatchObject({
@@ -2095,7 +2214,6 @@ describe('device grant', () => {
       grantId,
       tokenRefs: issued.tokenIds,
     });
-    expect(rows[2].event.data.attributes).toMatchObject({ rotation: 'device_code_retry' });
   });
 
   it('refuses a first exchange whose approving browser session has ended, and creates no grant', async () => {
@@ -2198,24 +2316,17 @@ describe('device grant', () => {
     );
     expect(stored.rows[0]?.sso_organization_id).toBe(organization);
 
-    // The retry reads the recorded organization back, so its tokens carry it too.
-    const retry = await signIn.exchangeDeviceCode(
-      exchangeInput(code, { proof: proofOf(jkt), grantId })
-    );
-    if (retry.outcome !== 'issued') throw new Error('expected tokens');
-    expect(retry.ssoOrganizationId).toBe(organization);
-
     // The claim is emitted only while the switch is on.
     const nowSeconds = Math.floor(Date.now() / 1000);
     expect(
-      accessTokenClaims(claimConfig, 'kilo-cli', grantId, retry, nowSeconds)[0]
+      accessTokenClaims(claimConfig, 'kilo-cli', grantId, issued, nowSeconds)[0]
     ).not.toHaveProperty('sso_org');
     expect(
       accessTokenClaims(
         { ...claimConfig, emitSsoOrgClaim: true },
         'kilo-cli',
         grantId,
-        retry,
+        issued,
         nowSeconds
       )[0]
     ).toMatchObject({ sso_org: organization });

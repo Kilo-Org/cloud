@@ -121,6 +121,7 @@ jest.mock('@/lib/bot/platform-helpers', () => ({
   canKiloUserAccessPlatformIntegration: jest.fn(),
   getPlatformIntegration: jest.fn(),
   getPlatformIntegrationByBotUserId: jest.fn(),
+  isBotUserAccountAvailable: jest.fn(() => true),
 }));
 
 jest.mock('@/lib/bot/platforms/github', () => ({
@@ -174,6 +175,7 @@ import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret'
 import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegration,
+  isBotUserAccountAvailable,
 } from '@/lib/bot/platform-helpers';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { processLinkedMessage } from '@/lib/bot/run';
@@ -187,6 +189,7 @@ const mockedCanKiloUserAccessPlatformIntegration = jest.mocked(
   canKiloUserAccessPlatformIntegration
 );
 const mockedGetPlatformIntegration = jest.mocked(getPlatformIntegration);
+const mockedIsBotUserAccountAvailable = jest.mocked(isBotUserAccountAvailable);
 const mockedFindUserById = jest.mocked(findUserById);
 const mockedProcessLinkedMessage = jest.mocked(processLinkedMessage);
 const mockState = getMockState();
@@ -386,6 +389,29 @@ describe('bot mention authorization', () => {
     await getBot('slack');
   });
 
+  it('unlinks and prompts again when the linked user account is blocked or disabled', async () => {
+    const identity = { platform: 'slack', teamId: 'T123', userId: 'U123' };
+    const integration = { id: slackIntegrationId, owned_by_organization_id: 'org-1' };
+    const user = { id: 'kilo-user-1' };
+    mockSlackBotPlatform.getIdentity.mockResolvedValue(identity as never);
+    mockedGetPlatformIntegration.mockResolvedValue(integration as never);
+    mockedResolveKiloUserId.mockResolvedValue('kilo-user-1');
+    mockedFindUserById.mockResolvedValue(user as never);
+    mockedIsBotUserAccountAvailable.mockReturnValueOnce(false);
+
+    await getMentionHandler()(makeThread(), makeMessage());
+
+    expect(mockedCanKiloUserAccessPlatformIntegration).not.toHaveBeenCalled();
+    expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity);
+    expect(mockSlackBotPlatform.promptLinkAccount).toHaveBeenCalledWith(
+      expect.objectContaining({ identity, platformIntegration: integration })
+    );
+    expect(mockedProcessLinkedMessage).not.toHaveBeenCalled();
+    expect(JSON.stringify(mockSlackBotPlatform.promptLinkAccount.mock.calls)).not.toMatch(
+      /blocked|disabled/i
+    );
+  });
+
   it('unlinks and prompts again when the linked user no longer has integration access', async () => {
     const identity = { platform: 'slack', teamId: 'T123', userId: 'U123' };
     const integration = { id: slackIntegrationId, owned_by_organization_id: 'org-1' };
@@ -433,5 +459,10 @@ describe('bot mention authorization', () => {
       platformIntegration: integration,
       user,
     });
+    expect(mockedCanKiloUserAccessPlatformIntegration).toHaveBeenCalledWith(
+      integration,
+      'kilo-user-1',
+      user
+    );
   });
 });

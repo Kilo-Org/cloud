@@ -1,6 +1,11 @@
 import type * as WebAuthn from '@simplewebauthn/server';
 import type { RegistrationResponseJSON } from '@simplewebauthn/server';
-import { UTS_PASSKEY_STEP_UP_CONTEXT_HEADER, aaguidOrNull } from '@kilocode/uts-contracts';
+import {
+  UTS_PASSKEY_STEP_UP_CONTEXT_HEADER,
+  aaguidOrNull,
+  describePasskeyAuthenticator,
+  isDefaultPasskeyName,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import { failureResponse } from '../../oauth/errors';
@@ -25,6 +30,7 @@ import {
   signInWithPasskeyAssertion,
   verifyAssertion,
 } from './assertion';
+import { stepUpPasskeyFilter, stepUpRefusesPasskey } from './hardware';
 
 /**
  * `@simplewebauthn/server` and its ASN.1 parsers load on an isolate's first ceremony, not at its
@@ -134,7 +140,8 @@ type Refusal =
   | 'account_inactive'
   | 'account_managed_by_web'
   | 'sso_required'
-  | 'session_mismatch';
+  | 'session_mismatch'
+  | 'hardware_passkey_required';
 
 const REFUSAL_STATUS: Record<Refusal, number> = {
   no_session: 401,
@@ -151,6 +158,9 @@ const REFUSAL_STATUS: Record<Refusal, number> = {
   sso_required: 403,
   // Another tab replaced the issuer cookie after this page rendered for one session.
   session_mismatch: 403,
+  // The step-up admits only a device-bound passkey (src/signin/passkey/hardware.ts); retrying
+  // with the same passkeys cannot pass.
+  hardware_passkey_required: 403,
 };
 
 function refused(reason: Refusal): Response {
@@ -211,6 +221,7 @@ export async function handlePasskeyOptions(
         ...(body.ceremony === 'step_up' && body.expectedSessionId !== undefined
           ? { expectedSessionId: body.expectedSessionId }
           : {}),
+        ...(ceremony === 'step_up' ? stepUpPasskeyFilter(deps.config) : {}),
       })
     );
     // A step-up for an account without a passkey names what the device page can offer: only a
@@ -295,9 +306,16 @@ async function verifySignIn(
   if (result.outcome === 'sso_required') {
     return jsonResponse({ error: 'sso_required', email: result.email }, 403);
   }
-  // An unknown credential answers like a refused one, so the answer never tells which credential
-  // ids exist.
-  if (result.outcome === 'unknown_passkey') return refused('passkey_refused');
+  // An unknown credential keeps a refused one's status and reason. Its one addition lets the page
+  // ask the browser's passkey provider to drop the credential it presented (WebAuthn Level 3
+  // `signalUnknownCredential`): a credential id is at least 16 random bytes, so the hint answers
+  // only for an id the caller already holds, and never names an account.
+  if (result.outcome === 'unknown_passkey') {
+    return jsonResponse(
+      { error: 'passkey_refused', unknown_credential: true },
+      REFUSAL_STATUS.passkey_refused
+    );
+  }
   if (result.outcome !== 'signed_in') return refused(result.outcome);
   const response = jsonResponse({ outcome: 'signed_in' }, 200, {
     'Set-Cookie': sessionCookie(sessionToken),
@@ -321,6 +339,15 @@ async function verifyStepUp(
     ...(body.expectedSessionId === undefined ? {} : { expectedSessionId: body.expectedSessionId }),
   });
   if (local.outcome !== 'ok') return refused(local.outcome);
+  if (stepUpRefusesPasskey(deps.config, local)) {
+    await store.recordPasskeyFailure(
+      deps.config.environment,
+      local.passkeyId,
+      'step_up',
+      'hardware passkey required'
+    );
+    return refused('hardware_passkey_required');
+  }
   const result = await verifyAssertion(body.response, challenge.challenge, local, deps, 'step_up');
   if (result === null) {
     await store.recordPasskeyFailure(
@@ -330,6 +357,15 @@ async function verifyStepUp(
       'assertion invalid'
     );
     return refused('passkey_refused');
+  }
+  if (stepUpRefusesPasskey(deps.config, result)) {
+    await store.recordPasskeyFailure(
+      deps.config.environment,
+      local.passkeyId,
+      'step_up',
+      'hardware passkey required'
+    );
+    return refused('hardware_passkey_required');
   }
   const stepUp = await store.completeStepUp({
     challengeHash: challenge.hash,
@@ -384,6 +420,15 @@ async function verifyRegistration(
   } catch {
     return refused('passkey_refused');
   }
+  const aaguid = aaguidOrNull(info.aaguid);
+  const backupEligible = info.credentialDeviceType === 'multiDevice';
+  // The page sends the generic default when its owner names nothing: the passkey then takes its
+  // authenticator's name where the AAGUID lists one, and a chosen name is always kept.
+  const { providerName } = describePasskeyAuthenticator({
+    aaguid,
+    backupEligible,
+    backedUp: info.credentialBackedUp,
+  });
   const registered = await store.registerPasskey({
     environment: deps.config.environment,
     challengeHash: challenge.hash,
@@ -391,14 +436,25 @@ async function verifyRegistration(
     credentialId: Buffer.from(info.credential.id, 'base64url'),
     publicKey: info.credential.publicKey,
     signCount: BigInt(info.credential.counter),
-    aaguid: aaguidOrNull(info.aaguid),
+    aaguid,
     transports: body.response.response.transports ?? [],
-    backupEligible: info.credentialDeviceType === 'multiDevice',
+    backupEligible,
     backedUp: info.credentialBackedUp,
-    name: body.name,
+    name: isDefaultPasskeyName(body.name) ? (providerName ?? body.name) : body.name,
   });
   if (registered.outcome !== 'registered') return refused(registered.outcome);
-  return jsonResponse({ outcome: 'registered', passkey_id: registered.passkeyId }, 201);
+  return jsonResponse(
+    {
+      outcome: 'registered',
+      passkey_id: registered.passkeyId,
+      // Every passkey the account now holds, which the page signals to the browser's provider.
+      accepted: registered.accepted.map(user => ({
+        user_id: user.userId,
+        credential_ids: user.credentialIds,
+      })),
+    },
+    201
+  );
 }
 
 export async function handlePasskeyVerify(request: Request, deps: SignInDeps): Promise<Response> {

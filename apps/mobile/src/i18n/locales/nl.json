@@ -243,7 +243,6 @@
     "resendCode": "Code opnieuw verzenden",
     "termsPrefix": "Door verder te gaan ga je akkoord met onze ",
     "termsInSentence": "Servicevoorwaarden",
-    "terms": "Voorwaarden",
     "termsConnector": " en ",
     "termsSuffix": ".",
     "moreSignInOptions": "Meer aanmeldopties",
@@ -2775,11 +2774,9 @@
     "aiProvidersTitle": "Aanbieders van AI-modellen",
     "gatewayTitle": "Kilo Gateway (onze backend)",
     "crashReportingTitle": "Crashrapportage",
-    "crashReportingNote": "Crashrapporten bevatten geen schermopnamen, tenzij je optioneel delen hebt ingeschakeld (zie hieronder). We leggen nooit de hiërarchie van de schermelementen vast.",
+    "crashReportingNote": "Crashrapporten bevatten nooit schermopnamen of de hiërarchie van de schermelementen.",
     "productAnalyticsTitle": "Gebruiksstatistieken",
     "productAnalyticsNote": "De inhoud van je prompts en gesprekken wordt niet meegestuurd met de gebruiksstatistieken.",
-    "errorScreenshotsTitle": "Schermafbeeldingen bij fouten en sessieopnamen",
-    "errorScreenshotsNote": "Tekst en afbeeldingen worden op je apparaat onleesbaar gemaakt voordat er iets wordt verzonden.",
     "installAttributionTitle": "Installatiebron bijhouden",
     "voiceTranscriptionTitle": "Spraaktranscriptie",
     "retentionPrefix": "Alle bewaartermijnen, je rechten en contactgegevens staan in het",
@@ -2817,12 +2814,6 @@
     "productAnalyticsWhat": "App-gebeurtenissen (openen, bekeken schermen en gebruikte functies), apparaattype en appversie.",
     "productAnalyticsWhy": "App-prestaties meten en begrijpen hoe functies worden gebruikt.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Schermafbeeldingen bij fouten en opnamen van een kleine steekproef van sessies, met tekst en afbeeldingen onleesbaar gemaakt.",
-    "errorScreenshotsWhy": "Zien wat de app toonde toen er iets misging.",
-    "performanceProfilingTitle": "Prestatieprofilering",
-    "performanceProfilingWhat": "CPU-profielen van een kleine steekproef van sessies, met functienamen en callstacks.",
-    "performanceProfilingWhy": "De code vinden en oplossen die de app traag maakt.",
-    "performanceProfilingNote": "Profielen leggen functienamen en callstacks vast, nooit je prompts of gespreksinhoud.",
     "installAttributionWhat": "Installatiebron en campagne-ID's.",
     "installAttributionWhy": "Begrijpen welke kanalen nieuwe gebruikers opleveren.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3888,8 @@
     "signInTimedOut": "Het aanmelden duurde te lang. Probeer het opnieuw.",
     "tooManySignInAttempts": "Te veel aanmeldpogingen. Wacht even en probeer het opnieuw.",
     "emailLinkSent": "We hebben een aanmeldlink naar je e-mail gestuurd. Open deze om je aan te melden, of gebruik '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Aanmeldcodes zijn tijdelijk niet beschikbaar voor dit e-mailadres. Gebruik de aanmeldlink in je inbox of '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Aanmeldcodes zijn tijdelijk niet beschikbaar voor dit e-mailadres. Gebruik de aanmeldlink in je inbox of '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Te veel actieve aanmeldingen. Meld je af op een apparaat via app.kilo.ai/account/sessions en probeer het over ongeveer 20 minuten opnieuw."
   },
   "models": {
     "auto": {

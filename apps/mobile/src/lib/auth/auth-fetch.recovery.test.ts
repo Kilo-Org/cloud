@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { postAuth } from '@/lib/auth/auth-fetch';
-import { type AdmissionPayload, clearAttestKeyOnRefusal, getAdmission } from '@/lib/auth/admission';
+import {
+  type AdmissionPayload,
+  clearAttestKeyOnRefusal,
+  getAdmission,
+  persistAttestKey,
+} from '@/lib/auth/admission';
 import { ADMISSION_RECOVERY_FAILED } from '@/lib/auth/auth-error-messages';
 import { type AuthTerminalRoute, resetAuthTerminalReports } from '@/lib/auth/auth-response-class';
 import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
@@ -17,6 +22,7 @@ vi.mock('@/lib/config', () => ({
 vi.mock('@/lib/auth/admission', () => ({
   clearAttestKeyOnRefusal: vi.fn(),
   getAdmission: vi.fn(),
+  persistAttestKey: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -97,7 +103,55 @@ describe('postAuth unknown-key recovery', () => {
     expect(clearAttestKeyOnRefusal).toHaveBeenCalledWith('ADMISSION_REQUIRED');
     const retryBody: unknown = JSON.parse(z.string().parse(fetchSpy.mock.calls[1]?.[1]?.body));
     expect(retryBody).toEqual({ ...tokenBodyWithProof, admission: freshAttestation });
+    expect(persistAttestKey).toHaveBeenCalledExactlyOnceWith('fresh-key-id');
   });
+
+  it.each<[string, AuthTerminalRoute, unknown]>([
+    [
+      'passkey management authorize',
+      '/api/auth/passkey/management/authorize',
+      {
+        proof: 'email',
+        operation: 'enroll',
+        email: 'person@example.com',
+        code: '123456',
+        challengeId: '5e0d2c9e-1c1a-4b6e-9f0e-1d2c3b4a5e6f',
+        admission: storedKeyAdmission,
+      },
+    ],
+    [
+      'passkey management SSO start',
+      '/api/auth/passkey/management/sso/start',
+      { operation: 'enroll', admission: storedKeyAdmission },
+    ],
+  ])(
+    'retries the %s route once with a fresh attestation, body fields and headers',
+    async (_label, path, body) => {
+      const events: TelemetryEvent[] = [];
+      setTelemetrySink(event => {
+        events.push(event);
+      });
+      mockGetAdmission.mockResolvedValue(freshAttestation);
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(unknownKeyRefusal())
+        .mockResolvedValueOnce(Response.json({ authorization: 'grant-1', expiresIn: 300 }));
+      const extraHeaders = { Authorization: 'Bearer session-token' };
+
+      const result = await postAuth(path, body, extraHeaders);
+
+      expect(result).toEqual({
+        ok: true,
+        data: { authorization: 'grant-1', expiresIn: 300 },
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      const retryInit = fetchSpy.mock.calls[1]?.[1];
+      const retryBody: unknown = JSON.parse(z.string().parse(retryInit?.body));
+      expect(retryBody).toEqual({ ...(body as object), admission: freshAttestation });
+      expect(retryInit?.headers).toMatchObject(extraHeaders);
+      expect(events).toEqual([]);
+    }
+  );
 
   it('retries at most once: a second refusal is final', async () => {
     mockGetAdmission.mockResolvedValue(freshAttestation);
@@ -111,6 +165,7 @@ describe('postAuth unknown-key recovery', () => {
     expect(result).toMatchObject({ ok: false, errorCode: 'ADMISSION_REQUIRED', httpStatus: 403 });
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(mockGetAdmission).toHaveBeenCalledTimes(1);
+    expect(persistAttestKey).not.toHaveBeenCalled();
   });
 
   it.each<[string, AuthTerminalRoute, unknown]>([
@@ -194,6 +249,7 @@ describe('postAuth unknown-key recovery', () => {
 
     expect(result).toEqual(unrepairableRetryableRefusal);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(persistAttestKey).not.toHaveBeenCalled();
     // The terminal 403 the client could not repair is still filed, once — and
     // no second event rides along with the synthesized failure.
     expect(events.map(event => event.fingerprint)).toEqual([

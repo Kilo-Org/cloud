@@ -48,6 +48,91 @@ export async function signToken(
   return `${input}.${base64url(new Uint8Array(signature))}`;
 }
 
+let jwksServing = 0;
+let fetchBeforeJwks: typeof fetch | undefined;
+let jwksFetch: typeof fetch | undefined;
+
+/**
+ * Runs `run` while `<issuer>/.well-known/jwks.json` answers `jwks`; every other request reaches
+ * the `fetch` in place when serving started, so a test's own fetch stub still sees its calls.
+ * Overlapping runs share one stub, restored when the last one ends.
+ */
+async function servingJwks<R>(
+  issuer: string,
+  jwks: TestSigner['jwks'],
+  run: () => Promise<R>
+): Promise<R> {
+  if (jwksServing++ === 0) {
+    const inner = globalThis.fetch;
+    const url = `${issuer.replace(/\/+$/, '')}/.well-known/jwks.json`;
+    const serving: typeof fetch = (input, init) =>
+      String(input instanceof Request ? input.url : input) === url
+        ? Promise.resolve(Response.json(jwks))
+        : inner(input, init);
+    fetchBeforeJwks = inner;
+    jwksFetch = serving;
+    globalThis.fetch = serving;
+  }
+  try {
+    return await run();
+  } finally {
+    if (--jwksServing === 0) {
+      if (globalThis.fetch === jwksFetch && fetchBeforeJwks) globalThis.fetch = fetchBeforeJwks;
+      fetchBeforeJwks = undefined;
+      jwksFetch = undefined;
+    }
+  }
+}
+
+/** Where one RPC method takes its trailing STS token, and the permission that token carries. */
+export type RpcTokenRoute = { audience: string; scope: string; authIndex: number };
+
+/**
+ * `target` with every RPC method `route` names called the way a real caller does: a fresh STS
+ * service token of `workload` in the method's auth argument, verified by the receiver's real
+ * admission against `signer`'s key set. A call that already passes a defined auth argument keeps
+ * it. Other members are bound to `target`, so private fields keep working.
+ */
+export function withRpcServiceTokens<T extends object>(
+  target: T,
+  options: {
+    signer: () => Promise<TestSigner>;
+    issuer: string;
+    workload: string;
+    environment?: string;
+    route: (method: string) => RpcTokenRoute | undefined;
+  }
+): T {
+  return new Proxy(target, {
+    get(object, property) {
+      const value: unknown = Reflect.get(object, property, object);
+      if (typeof value !== 'function') return value;
+      const route = typeof property === 'string' ? options.route(property) : undefined;
+      if (route === undefined) return value.bind(object) as unknown;
+      return async (...args: unknown[]): Promise<unknown> => {
+        const signer = await options.signer();
+        if (args[route.authIndex] === undefined) {
+          args[route.authIndex] = await signToken(
+            signer,
+            serviceClaims({
+              issuer: options.issuer,
+              workload: options.workload,
+              audience: route.audience,
+              scope: route.scope,
+              environment: options.environment,
+            })
+          );
+        }
+        return servingJwks(
+          options.issuer,
+          signer.jwks,
+          async (): Promise<unknown> => Reflect.apply(value, object, args) as unknown
+        );
+      };
+    },
+  });
+}
+
 /** STS's claims for a service token of `workload`; `environment` defaults to production. */
 export function serviceClaims(input: {
   issuer: string;

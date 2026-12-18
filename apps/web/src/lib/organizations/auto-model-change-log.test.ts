@@ -318,44 +318,125 @@ describe('computeRelevantChangesForOrg', () => {
     expect(changes.addedByReasonProvider.get('virtual')).toEqual(['router/auto']);
     expect(changes.addedByReasonProvider.has('openai')).toBe(false);
   });
+
+  test('pinned mode: catalog returns are added alongside newly disabled models and approved removals', () => {
+    const org = buildEnterpriseOrg({
+      settings: {
+        disable_new_models: true,
+        provider_allow_list: ['z-ai'],
+        model_allow_list: ['z-ai/returns:free', 'z-ai/removed'],
+        model_deny_list: ['z-ai/returns:exacto', 'z-ai/archived:free', 'z-ai/removed'],
+      },
+    });
+    const before = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/removed', 'z-ai/unapproved'] }]);
+    const after = buildSnapshot([
+      { slug: 'z-ai', models: ['z-ai/returns', 'z-ai/fresh', 'z-ai/archived'] },
+      { slug: 'other', models: ['other/unreachable'] },
+    ]);
+
+    const changes = computeRelevantChangesForOrg(org, computeSnapshotDiff(before, after));
+
+    expect(changes.addedByReasonProvider).toEqual(new Map([['z-ai', ['z-ai/returns']]]));
+    expect(changes.disabledByReasonProvider).toEqual(new Map([['z-ai', ['z-ai/fresh']]]));
+    expect(changes.removedFromCatalog).toEqual(['z-ai/removed']);
+    expect(changes.removedFromAllowedProviders).toEqual([]);
+    expect(buildAutoChangeMessage(changes)).toBe(
+      'Added models from provider z-ai: z-ai/returns; Disabled new models from provider z-ai: z-ai/fresh; Removed models (no longer available): z-ai/removed'
+    );
+  });
+
+  test('pinned mode: an approved model regains access when an allowed provider returns', () => {
+    const org = buildEnterpriseOrg({
+      settings: {
+        disable_new_models: true,
+        provider_allow_list: ['openai'],
+        model_allow_list: ['openai/gpt-4o'],
+      },
+    });
+    const before = buildSnapshot([{ slug: 'azure', models: ['openai/gpt-4o'] }]);
+    const after = buildSnapshot([
+      { slug: 'azure', models: ['openai/gpt-4o'] },
+      { slug: 'openai', models: ['openai/gpt-4o'] },
+    ]);
+
+    const changes = computeRelevantChangesForOrg(org, computeSnapshotDiff(before, after));
+
+    expect(buildAutoChangeMessage(changes)).toBe(
+      'Added models from provider openai: openai/gpt-4o'
+    );
+    expect(changes.disabledByReasonProvider.size).toBe(0);
+  });
+
+  test('pinned mode: an initialized empty list never treats previous catalog models as approved', () => {
+    const org = buildEnterpriseOrg({
+      settings: { disable_new_models: true, model_allow_list: [] },
+    });
+    const before = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/old'] }]);
+    const after = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/new'] }]);
+
+    const changes = computeRelevantChangesForOrg(org, computeSnapshotDiff(before, after));
+
+    expect(buildAutoChangeMessage(changes)).toBe(
+      'Disabled new models from provider z-ai: z-ai/new'
+    );
+    expect(changes.removedFromCatalog).toEqual([]);
+  });
+
+  test('pinned mode: a missing list uses the old catalog minus recorded denials for audit', () => {
+    const org = buildEnterpriseOrg({
+      settings: { disable_new_models: true, model_deny_list: ['z-ai/denied:free'] },
+    });
+    const before = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/old', 'z-ai/denied'] }]);
+    const after = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/new'] }]);
+
+    const changes = computeRelevantChangesForOrg(org, computeSnapshotDiff(before, after));
+
+    expect(buildAutoChangeMessage(changes)).toBe(
+      'Disabled new models from provider z-ai: z-ai/new; Removed models (no longer available): z-ai/old'
+    );
+  });
+
+  test('inherited mode: an explicit deny-all baseline produces no audit', () => {
+    const org = buildEnterpriseOrg({ settings: { model_allow_list: [] } });
+    const before = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/old'] }]);
+    const after = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/new'] }]);
+
+    const changes = computeRelevantChangesForOrg(org, computeSnapshotDiff(before, after));
+
+    expect(relevantChangesIsEmpty(changes)).toBe(true);
+  });
 });
 
 describe('buildAutoChangeMessage', () => {
   test('only additions: formats one segment per provider', () => {
-    const message = buildAutoChangeMessage(
-      {
-        addedByReasonProvider: new Map([['z-ai', ['z-ai/glm-5.1', 'z-ai/glm-5.1-air']]]),
-        removedFromCatalog: [],
-        removedFromAllowedProviders: [],
-      },
-      { addedModelsDisabled: false }
-    );
+    const message = buildAutoChangeMessage({
+      addedByReasonProvider: new Map([['z-ai', ['z-ai/glm-5.1', 'z-ai/glm-5.1-air']]]),
+      disabledByReasonProvider: new Map(),
+      removedFromCatalog: [],
+      removedFromAllowedProviders: [],
+    });
 
     expect(message).toBe('Added models from provider z-ai: z-ai/glm-5.1, z-ai/glm-5.1-air');
   });
 
   test('only catalog removals: formats one catalog-removal segment', () => {
-    const message = buildAutoChangeMessage(
-      {
-        addedByReasonProvider: new Map(),
-        removedFromCatalog: ['z-ai/glm-4.0'],
-        removedFromAllowedProviders: [],
-      },
-      { addedModelsDisabled: false }
-    );
+    const message = buildAutoChangeMessage({
+      addedByReasonProvider: new Map(),
+      disabledByReasonProvider: new Map(),
+      removedFromCatalog: ['z-ai/glm-4.0'],
+      removedFromAllowedProviders: [],
+    });
 
     expect(message).toBe('Removed models (no longer available): z-ai/glm-4.0');
   });
 
   test('only allowed-provider removals: formats one allowed-provider-removal segment', () => {
-    const message = buildAutoChangeMessage(
-      {
-        addedByReasonProvider: new Map(),
-        removedFromCatalog: [],
-        removedFromAllowedProviders: ['openai/gpt-4o'],
-      },
-      { addedModelsDisabled: false }
-    );
+    const message = buildAutoChangeMessage({
+      addedByReasonProvider: new Map(),
+      disabledByReasonProvider: new Map(),
+      removedFromCatalog: [],
+      removedFromAllowedProviders: ['openai/gpt-4o'],
+    });
 
     expect(message).toBe(
       'Removed models (no longer offered by any allowed provider): openai/gpt-4o'
@@ -363,88 +444,68 @@ describe('buildAutoChangeMessage', () => {
   });
 
   test('mixed additions and both removal kinds: providers sorted alphabetically', () => {
-    const message = buildAutoChangeMessage(
-      {
-        addedByReasonProvider: new Map([
-          ['z-ai', ['z-ai/glm-5.1']],
-          ['anthropic', ['anthropic/claude-4.6-haiku']],
-        ]),
-        removedFromCatalog: ['z-ai/glm-4.0'],
-        removedFromAllowedProviders: ['openai/gpt-4o'],
-      },
-      { addedModelsDisabled: false }
-    );
+    const message = buildAutoChangeMessage({
+      addedByReasonProvider: new Map([
+        ['z-ai', ['z-ai/glm-5.1']],
+        ['anthropic', ['anthropic/claude-4.6-haiku']],
+      ]),
+      disabledByReasonProvider: new Map(),
+      removedFromCatalog: ['z-ai/glm-4.0'],
+      removedFromAllowedProviders: ['openai/gpt-4o'],
+    });
 
     expect(message).toBe(
       'Added models from provider anthropic: anthropic/claude-4.6-haiku; Added models from provider z-ai: z-ai/glm-5.1; Removed models (no longer available): z-ai/glm-4.0; Removed models (no longer offered by any allowed provider): openai/gpt-4o'
     );
   });
 
-  test('addedModelsDisabled: additions read as disabled, sorted by provider', () => {
-    const message = buildAutoChangeMessage(
-      {
-        addedByReasonProvider: new Map([
-          ['z-ai', ['z-ai/glm-5.1', 'z-ai/glm-5.1-air']],
-          ['anthropic', ['anthropic/claude-4.6-haiku']],
-        ]),
-        removedFromCatalog: [],
-        removedFromAllowedProviders: [],
-      },
-      { addedModelsDisabled: true }
-    );
+  test('disabled additions are sorted by provider', () => {
+    const message = buildAutoChangeMessage({
+      addedByReasonProvider: new Map(),
+      disabledByReasonProvider: new Map([
+        ['z-ai', ['z-ai/glm-5.1', 'z-ai/glm-5.1-air']],
+        ['anthropic', ['anthropic/claude-4.6-haiku']],
+      ]),
+      removedFromCatalog: [],
+      removedFromAllowedProviders: [],
+    });
 
     expect(message).toBe(
       'Disabled new models from provider anthropic: anthropic/claude-4.6-haiku; Disabled new models from provider z-ai: z-ai/glm-5.1, z-ai/glm-5.1-air'
     );
   });
 
-  test('addedModelsDisabled: removals keep their wording', () => {
-    const message = buildAutoChangeMessage(
-      {
-        addedByReasonProvider: new Map([['z-ai', ['z-ai/glm-5.1']]]),
-        removedFromCatalog: ['z-ai/glm-4.0'],
-        removedFromAllowedProviders: ['openai/gpt-4o'],
-      },
-      { addedModelsDisabled: true }
-    );
+  test('removals keep their wording alongside disabled additions', () => {
+    const message = buildAutoChangeMessage({
+      addedByReasonProvider: new Map(),
+      disabledByReasonProvider: new Map([['z-ai', ['z-ai/glm-5.1']]]),
+      removedFromCatalog: ['z-ai/glm-4.0'],
+      removedFromAllowedProviders: ['openai/gpt-4o'],
+    });
 
     expect(message).toBe(
       'Disabled new models from provider z-ai: z-ai/glm-5.1; Removed models (no longer available): z-ai/glm-4.0; Removed models (no longer offered by any allowed provider): openai/gpt-4o'
     );
   });
 
-  test('addedModelsDisabled: removal-only changes are unaffected', () => {
-    const message = buildAutoChangeMessage(
-      {
-        addedByReasonProvider: new Map(),
-        removedFromCatalog: ['z-ai/glm-4.0'],
-        removedFromAllowedProviders: [],
-      },
-      { addedModelsDisabled: true }
-    );
-
-    expect(message).toBe('Removed models (no longer available): z-ai/glm-4.0');
-  });
-
   test('empty input returns empty string', () => {
-    const message = buildAutoChangeMessage(
-      {
-        addedByReasonProvider: new Map(),
-        removedFromCatalog: [],
-        removedFromAllowedProviders: [],
-      },
-      { addedModelsDisabled: false }
-    );
+    const message = buildAutoChangeMessage({
+      addedByReasonProvider: new Map(),
+      disabledByReasonProvider: new Map(),
+      removedFromCatalog: [],
+      removedFromAllowedProviders: [],
+    });
 
     expect(message).toBe('');
   });
 });
 
 describe('relevantChangesIsEmpty', () => {
-  test('true when all three buckets are empty', () => {
+  test('true when all buckets are empty', () => {
     expect(
       relevantChangesIsEmpty({
         addedByReasonProvider: new Map(),
+        disabledByReasonProvider: new Map(),
         removedFromCatalog: [],
         removedFromAllowedProviders: [],
       })
@@ -455,6 +516,18 @@ describe('relevantChangesIsEmpty', () => {
     expect(
       relevantChangesIsEmpty({
         addedByReasonProvider: new Map([['z-ai', ['z-ai/glm-5']]]),
+        disabledByReasonProvider: new Map(),
+        removedFromCatalog: [],
+        removedFromAllowedProviders: [],
+      })
+    ).toBe(false);
+  });
+
+  test('false when disabled additions present', () => {
+    expect(
+      relevantChangesIsEmpty({
+        addedByReasonProvider: new Map(),
+        disabledByReasonProvider: new Map([['z-ai', ['z-ai/glm-5']]]),
         removedFromCatalog: [],
         removedFromAllowedProviders: [],
       })
@@ -465,6 +538,7 @@ describe('relevantChangesIsEmpty', () => {
     expect(
       relevantChangesIsEmpty({
         addedByReasonProvider: new Map(),
+        disabledByReasonProvider: new Map(),
         removedFromCatalog: ['z-ai/glm-4.0'],
         removedFromAllowedProviders: [],
       })
@@ -475,6 +549,7 @@ describe('relevantChangesIsEmpty', () => {
     expect(
       relevantChangesIsEmpty({
         addedByReasonProvider: new Map(),
+        disabledByReasonProvider: new Map(),
         removedFromCatalog: [],
         removedFromAllowedProviders: ['openai/gpt-4o'],
       })

@@ -22,7 +22,7 @@ import { gatewayAccessToken } from '@/lib/auth/uts-api';
 import { API_BASE_URL } from '@/lib/config';
 import { chatFetch, remoteChatFetch } from './fetch';
 import { backendHeaders } from './backend-request';
-import { rememberKiloImageModels } from './backend-capabilities';
+import { rememberKiloImageModels, rememberKiloToolModels } from './backend-capabilities';
 import { listChatBackends } from './backend-store';
 import { routedModelClient, targetModelFacts } from './backend-routing';
 import { assertBackendTransport } from './backend-transport';
@@ -79,10 +79,12 @@ export function rememberModelFacts(
     readonly id: string;
     readonly context_length?: number | null;
     readonly supportsImages?: boolean;
+    readonly supportsTools?: boolean;
   }[]
 ): void {
   known = new Map(models.map(model => [model.id, modelFactsFor(model)]));
   rememberKiloImageModels(models);
+  rememberKiloToolModels(models);
 }
 
 /**

@@ -3,8 +3,9 @@ import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/work
 import {
   cloudAgentRunnerAuthorizationSchema,
   cloudAgentSyncAuthorizationSchema,
+  cloudAgentSyncUploadRetrySchema,
   type CloudAgentRunnerAuthorization,
-  type CloudAgentSyncAuthorization,
+  type CloudAgentSyncUploadAuthorizationResult,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
@@ -202,7 +203,7 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
     }
   }
 
-  async authorizeUpload(input: unknown): Promise<CloudAgentSyncAuthorization | null> {
+  async authorizeUpload(input: unknown): Promise<CloudAgentSyncUploadAuthorizationResult | null> {
     const trace = uploadAuthorizationTrace();
     return withTimeout(
       this.#resolveUpload(input, trace),
@@ -215,7 +216,7 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
   async #resolveUpload(
     input: unknown,
     trace: UploadAuthorizationTrace
-  ): Promise<CloudAgentSyncAuthorization | null> {
+  ): Promise<CloudAgentSyncUploadAuthorizationResult | null> {
     const deadlineAt = Date.now() + 4_000;
     const parsed = requestSchema.safeParse(input);
     if (!parsed.success) return null;
@@ -225,8 +226,8 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
       verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx)
     );
     if (!claims) return null;
-    const credential = await trace.run('grant_resolution', () =>
-      withCallScope({ deadlineAt }, () =>
+    const credential = await trace.run('grant_resolution', async () => {
+      const resolution = await withCallScope({ deadlineAt }, () =>
         // The token is not forwarded: this reads only the grant's identity.
         readRuntimeCredentialProxyGrant(
           getSandboxSessionStub(this.env, claims.userId, claims.sessionId, {
@@ -243,8 +244,12 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
           sessionID,
           ...(sessionID === undefined ? [] : (['session-sync'] as const))
         )
-      )
-    );
+      );
+      if (resolution && 'type' in resolution && resolution.type === 'unavailable') {
+        throw new Error('Runtime credential proxy unavailable');
+      }
+      return resolution;
+    });
     if (
       !credential ||
       'type' in credential ||
@@ -354,9 +359,8 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
       }
       // Native capture can arrive before the wrapper's ancestry event. Do not discard pending uploads.
       if (!owned) {
-        const error = new Error('Native session ownership is not available');
-        trace.report('ownership_unproven', error);
-        throw error;
+        trace.report('ownership_unproven');
+        return cloudAgentSyncUploadRetrySchema.parse({ retryable: 'ownership_unproven' });
       }
     }
     // A hosted session accepts no write without both the authenticated allocation and the

@@ -9,8 +9,15 @@ import { describeUserAgent } from '@/lib/auth/sign-in-method-change-request';
 import { SessionsPageContent } from './SessionsPageContent';
 
 export default async function SessionsPage() {
-  const auth = await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true });
-  const user = await userOrRedirect(auth, '/users/sign_in');
+  // Capture request-scoped headers before any async I/O so auth and redirect handling never
+  // touch dynamic request APIs after the response shell has entered the after() phase.
+  const requestHeaders = await headers();
+  const auth = await getUserFromAuth({
+    adminOnly: false,
+    DANGEROUS_allowBlockedUsers: true,
+    requestHeaders,
+  });
+  const user = await userOrRedirect(auth, '/users/sign_in', { requestHeaders });
   const sessionRef = await getCredentialCardReference(user.id, auth);
   const memberships = sessionRef
     ? await loadEffectiveMembershipNames(user.id).catch(() => {
@@ -18,7 +25,7 @@ export default async function SessionsPage() {
         return [];
       })
     : [];
-  const currentBrowserLabel = describeUserAgent((await headers()).get('user-agent'));
+  const currentBrowserLabel = describeUserAgent(requestHeaders.get('user-agent'));
 
   return (
     <PageLayout title="Sessions & devices" subtitle="Review where your Kilo account is signed in.">

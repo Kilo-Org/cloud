@@ -1,12 +1,14 @@
 import {
   FeedReadsHeadSchema,
   FeedReadsListSchema,
+  FeedReadsListsSchema,
   UtsFeedIndexSchema,
   withRpcResult,
   type FeedHeadOptions,
   type FeedReadsBinding,
   type FeedReadsHead,
   type FeedReadsList,
+  type FeedReadsLists,
 } from '@kilocode/uts-contracts';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
@@ -17,7 +19,17 @@ import { readConfig, type Env, type UtsConfig } from '../env';
 import { admitFeedRpcCaller } from '../feed-rpc-auth';
 import type { UtsFeedDO } from './UtsFeedDO';
 
-const FEED_OBJECT_CALL_DEADLINE_MS = 800;
+/** Let a cold or cross-region head object use most of the feed Worker's 1.4 s head window. */
+export const FEED_HEAD_OBJECT_CALL_DEADLINE_MS = 1_100;
+
+/**
+ * Total budget for minting the DO RPC bundle plus calling the head object, kept under the feed
+ * Worker's 1.4 s head timeout (`FEED_HEAD_TIMEOUT_MS`) so a cold 500 ms mint cannot overrun it.
+ */
+export const FEED_HEAD_TOTAL_CALL_DEADLINE_MS = 1_350;
+
+/** Per-object call budget for list and lists reads after the DO RPC bundle mint. */
+export const FEED_OBJECT_CALL_DEADLINE_MS = 800;
 
 type Refused = { status: 'refused' };
 
@@ -27,7 +39,9 @@ type Refused = { status: 'refused' };
  * error. The result is validated against its contract and copied out of the RPC result, which is
  * then disposed. A call that fails until its deadline is `unavailable`.
  */
-export async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>(
+export async function feedCall<
+  Schema extends z.ZodType<FeedReadsHead | FeedReadsList | FeedReadsLists>,
+>(
   env: Env,
   config: UtsConfig,
   ctx: ExecutionContext,
@@ -35,7 +49,7 @@ export async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedRead
   feed: unknown,
   schema: Schema,
   name: string,
-  method: 'head' | 'list',
+  method: 'head' | 'list' | 'lists',
   call: (stub: DurableObjectStub<UtsFeedDO>, auth: string) => Promise<unknown>,
   feedAuth?: unknown
 ): Promise<z.output<Schema> | Refused | { status: 'misconfigured' } | { status: 'unavailable' }> {
@@ -50,6 +64,8 @@ export async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedRead
   const index = UtsFeedIndexSchema.safeParse(feed);
   if (!index.success) return { status: 'misconfigured' };
   try {
+    const headTotalDeadlineAt =
+      method === 'head' ? Date.now() + FEED_HEAD_TOTAL_CALL_DEADLINE_MS : undefined;
     const auth = doRpcAuthParam(
       await mintDoRpcAuth(env, config, ctx, {
         class: UTS_FEED_DO_CLASS,
@@ -58,7 +74,12 @@ export async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedRead
       })
     );
     if (auth === 'unavailable') return { status: 'unavailable' };
-    const deadlineAt = Date.now() + FEED_OBJECT_CALL_DEADLINE_MS;
+    const now = Date.now();
+    const deadlineAt =
+      headTotalDeadlineAt !== undefined
+        ? Math.min(now + FEED_HEAD_OBJECT_CALL_DEADLINE_MS, headTotalDeadlineAt)
+        : now + FEED_OBJECT_CALL_DEADLINE_MS;
+    if (deadlineAt <= now) return { status: 'unavailable' };
     return await withCallScope({ deadlineAt }, async () => {
       const stub = getFeedStub(env, config, index.data, {
         retry: stubRetryForDeadline(deadlineAt),
@@ -113,6 +134,21 @@ export class FeedReads extends WorkerEntrypoint<Env> implements FeedReadsBinding
       'uts.feed_reads.list',
       'list',
       (stub, doAuth) => stub.list(listHash, doAuth),
+      auth
+    );
+  }
+
+  async lists(feed: unknown, listHashes: unknown, auth?: unknown): Promise<FeedReadsLists> {
+    return await feedCall(
+      this.env,
+      readConfig(this.env),
+      this.ctx,
+      this.ctx.props,
+      feed,
+      FeedReadsListsSchema,
+      'uts.feed_reads.list',
+      'lists',
+      (stub, doAuth) => stub.lists(listHashes, doAuth),
       auth
     );
   }

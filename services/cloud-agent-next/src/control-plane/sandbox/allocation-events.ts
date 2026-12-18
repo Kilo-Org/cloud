@@ -12,7 +12,7 @@ import {
 } from './allocation.js';
 import { readAllocationState, upsertAllocationState } from './allocation-store.js';
 import { runCreate, type LaunchOwners } from './launch.js';
-import { revokeStaleWorkspaceScmGrant } from './workspace-scm.js';
+import { revokeStaleWorkspaceScmGrant, type WorkspaceScm } from './workspace-scm.js';
 import type { Platform } from './platform.js';
 import {
   renewProviderLease,
@@ -117,6 +117,7 @@ export type AllocationEventOwners = LaunchOwners &
   AllocationLeaseOwners &
   ProviderRuntimeOwners & {
     allocation: Pick<Allocation, 'read' | 'commit'>;
+    workspaceScm: Pick<WorkspaceScm, 'issueForConnected'>;
     wrapper: WrapperLink;
     pending: { disconnect(socket: WebSocket): void };
     routes: {
@@ -145,8 +146,21 @@ export async function applyAllocationEvent(
   event: AllocationEvent
 ): Promise<AllocationState> {
   const previous = await owners.allocation.read();
-  const timers = { ...platform.timers() };
-  if (requiresSandboxV1(db)) {
+  const workspaceSpec = readWorkspaceSpec(db);
+  const requireStopConfirmation =
+    isSandboxV1Workspace(workspaceSpec) && workspaceSpec?.spec.factoryGrantId !== undefined;
+  const timers = { ...platform.timers(), requireStopConfirmation };
+  const factoryStop = requireStopConfirmation ? owners.stop.factory() : undefined;
+  if (isSandboxV1Workspace(workspaceSpec)) {
+    if (factoryStop?.grantDenied && event.type === 'ensure') return previous;
+    if (
+      factoryStop?.forceAt != null &&
+      (event.type === 'ensure' ||
+        (previous.allocationId === factoryStop.allocationId &&
+          previous.kind === 'creating' &&
+          (event.type === 'create-failed' || event.type === 'tick')))
+    )
+      return previous;
     if (
       !workspaceMutable(db) &&
       (event.type === 'ensure' || (event.type === 'tick' && previous.kind === 'creating'))
@@ -236,8 +250,17 @@ export async function applyAllocationEvent(
     });
   }
   await owners.allocation.commit(state, previous);
+  if (
+    factoryStop?.allocationId === previous.allocationId &&
+    factoryStop.forceAt !== null &&
+    state.kind === 'stopped' &&
+    state.unconfirmedProviderRef === null
+  )
+    owners.stop.setFactory({ ...factoryStop, forceAt: null });
   // Every stop and every new allocation ends the repository access issued to the old one.
   revokeStaleWorkspaceScmGrant(platform, db, state);
+  // Before chats bind again: an allocation that connects to a ready workspace gets its own grant.
+  if (event.type === 'hello-accepted') await owners.workspaceScm.issueForConnected(state);
   // A confirmed stop leaves the provider's disk retained. Schedule its release
   // now: every stop path ends here, so this is the one place that observes it.
   // The release is cleanup, so a failure here must not fail the transition.
@@ -332,7 +355,9 @@ async function runAllocationEffect(
       platform.waitUntil(runCreate(platform, storage, db, owners, effect.allocationId));
       return;
     case 'stop':
-      platform.waitUntil(runProviderStop(platform, owners, effect.stopAttempt));
+      platform.waitUntil(
+        runProviderStop(platform, db, owners, state.allocationId, effect.stopAttempt)
+      );
       return;
     case 'lease':
       platform.waitUntil(renewAllocationLease(platform, db, owners));

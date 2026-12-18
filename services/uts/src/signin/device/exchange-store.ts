@@ -19,7 +19,7 @@ import {
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../../db/schema';
-import { deviceSessionSsoOrganization, subjectIsUnrevoked } from '../../grants/codes';
+import { subjectIsUnrevoked } from '../../grants/codes';
 import {
   noPersonalGrantSso,
   personalGrantSsoAllows,
@@ -63,22 +63,37 @@ const DeviceAuthoritySchema = z.object({
   amr: z.array(z.string()).min(1),
 });
 
+type GatePassOrigin = {
+  ssoOrganizationId: string | null;
+  providerIssuer: string | null;
+  providerClientId: string | null;
+  providerSid: string | null;
+};
+
+const EMPTY_GATE_PASS_ORIGIN: GatePassOrigin = {
+  ssoOrganizationId: null,
+  providerIssuer: null,
+  providerClientId: null,
+  providerSid: null,
+};
+
 /**
- * The WorkOS organization the browser session behind the approving gate pass proved through SSO,
- * or null. The device session the exchange writes inherits it, so the issued token and every
- * refresh can carry `sso_org`.
+ * The WorkOS organization and upstream OIDC session binding the browser session behind the
+ * approving gate pass proved. The device session the exchange writes inherits both.
  */
-async function gatePassSsoOrganization(
-  tx: UtsDb,
-  gatePassId: string | null
-): Promise<string | null> {
-  if (gatePassId === null) return null;
+async function gatePassOrigin(tx: UtsDb, gatePassId: string | null): Promise<GatePassOrigin> {
+  if (gatePassId === null) return EMPTY_GATE_PASS_ORIGIN;
   const [row] = await tx
-    .select({ ssoOrganizationId: browserSessions.ssoOrganizationId })
+    .select({
+      ssoOrganizationId: browserSessions.ssoOrganizationId,
+      providerIssuer: browserSessions.providerIssuer,
+      providerClientId: browserSessions.providerClientId,
+      providerSid: browserSessions.providerSid,
+    })
     .from(gatePasses)
     .innerJoin(browserSessions, eq(browserSessions.id, gatePasses.browserSessionId))
     .where(eq(gatePasses.id, gatePassId));
-  return row?.ssoOrganizationId ?? null;
+  return row ?? EMPTY_GATE_PASS_ORIGIN;
 }
 
 /**
@@ -186,13 +201,11 @@ export async function exchangeDeviceCode(
     if (stored.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
     if (stored.status === 'pending') {
       if (stored.early) {
-        // An early poll answers `slow_down` before its proof is consumed: a client that polls
-        // ahead of its interval must not burn the proof its next in-interval poll needs. A
-        // first-party early poll is completely read-only — spent or never-spent, it writes
-        // nothing, so a duplicate of the first early poll cannot move `lastPolledAt` or grow
-        // the interval (and the same proof still serves the due poll). A third-party poll
-        // carries no DPoP proof and keeps the interval growth.
-        if (firstParty === undefined) {
+        // RFC 8628, section 3.5: an early poll answers `slow_down` and grows the interval by 5
+        // seconds, capped at 60. A first-party early poll spends its proof first, and a spent
+        // proof answers `slow_down` read-only: a captured proof cannot move `lastPolledAt` or
+        // grow the interval (B3-C12). A third-party poll carries no DPoP proof.
+        if (firstParty === undefined || (await consumeProof(tx, firstParty.proof))) {
           await tx
             .update(code)
             .set({
@@ -226,12 +239,11 @@ export async function exchangeDeviceCode(
   }
   const { clientClass, device, grantId, proof } = firstParty;
   const jkt = bytes(proof.jkt);
-  // A replay under another DPoP key proves nothing about the legitimate exchange: whoever
-  // learned the device code string alone must not revoke the victim's grant with it. Only a
-  // replay by the key the grant was bound to, yet no legitimate retry (the code expired or
-  // the derived grant differs), ends the grant.
+  // Every device code is strictly single-use. A replay under another DPoP key proves nothing about
+  // the legitimate exchange (so a leaked code string alone cannot DoS the victim's grant); a
+  // replay by the bound DPoP key revokes the issued grant immediately.
   if (retry && !stored.jkt?.equals(jkt)) return { outcome: 'invalid_grant', feedEntries: [] };
-  if (retry && (!stored.live || stored.grantId !== grantId)) {
+  if (retry) {
     const revoked =
       stored.grantId === null
         ? null
@@ -260,9 +272,8 @@ export async function exchangeDeviceCode(
     };
   }
 
-  // The first exchange mints a long-lived grant, so the approving browser session must still
-  // be live; a retry of an exchange that already created its grant does not ask again.
-  if (!retry && !(await gatePassBrowserSessionIsLive(tx, stored.gatePassId))) {
+  // The exchange mints a long-lived grant, so the approving browser session must still be live.
+  if (!(await gatePassBrowserSessionIsLive(tx, stored.gatePassId))) {
     return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (!(await consumeProof(tx, proof))) return { outcome: 'dpop_replay', feedEntries: [] };
@@ -303,7 +314,11 @@ export async function exchangeDeviceCode(
       : selectedOrgAuthorityIsCurrent(authority, orgProof);
     if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
   }
-  if (orgId === null && stored.selectedSsoConnection !== null && personal.sessionSso === null)
+  if (
+    orgId === null &&
+    ((stored.selectedSsoConnection !== null && personal.sessionSso === null) ||
+      personal.bindingMissing === true)
+  )
     throw new DeviceAuthorityPrefetchMissing(accountId, null, false);
   // A personal device code has no organization authority to re-check, so its selected proof
   // and the account's primary-email domain are checked here instead, before the code is
@@ -316,47 +331,41 @@ export async function exchangeDeviceCode(
         connection: stored.selectedSsoConnection,
         organization: stored.selectedSsoOrganization,
       },
-      { flow: 'device_code', clientKind: 'first_party' }
+      { flow: 'device_code', clientKind: 'first_party', grantId }
     )
   )
     return { outcome: 'invalid_grant', feedEntries: [] };
   const chosen = selectTokenScopes(stored.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
-  let refreshExpiresAt: string;
-  let previous: Buffer | undefined;
-  // A retry reads the organization its device session recorded; the first exchange inherits it
-  // from the approving browser session through the gate pass.
-  const ssoOrganizationId = retry
-    ? await deviceSessionSsoOrganization(tx, grantId)
-    : await gatePassSsoOrganization(tx, stored.gatePassId);
-  if (!retry) {
-    if (!(await grantIssuanceAllowed(tx, accountId, clientId))) {
-      return { outcome: 'grant_limit', feedEntries: [] };
-    }
-    const [consumed] = await tx
-      .update(code)
-      .set({ status: 'consumed', consumedAt: now, grantId, dpopJkt: jkt })
-      .where(and(eq(code.id, stored.id), gt(code.expiresAt, sql`clock_timestamp()`)))
-      .returning({ id: code.id });
-    if (!consumed) return { outcome: 'expired_token', feedEntries: [] };
-    const s = deviceSessions;
-    const {
-      rows: [session],
-    } = await tx.execute<{ id: string }>(sql`
+  const origin = await gatePassOrigin(tx, stored.gatePassId);
+  const ssoOrganizationId = origin.ssoOrganizationId;
+  if (!(await grantIssuanceAllowed(tx, accountId, clientId))) {
+    return { outcome: 'grant_limit', feedEntries: [] };
+  }
+  const [consumed] = await tx
+    .update(code)
+    .set({ status: 'consumed', consumedAt: now, grantId, dpopJkt: jkt })
+    .where(and(eq(code.id, stored.id), gt(code.expiresAt, sql`clock_timestamp()`)))
+    .returning({ id: code.id });
+  if (!consumed) return { outcome: 'expired_token', feedEntries: [] };
+  const s = deviceSessions;
+  const {
+    rows: [session],
+  } = await tx.execute<{ id: string }>(sql`
       insert into ${s} (${col(s.accountId)}, ${col(s.clientClass)}, ${col(s.deviceLabel)}, ${col(s.platform)},
         ${col(s.authTime)}, ${col(s.amr)}, ${col(s.clientIp)}, ${col(s.asn)}, ${col(s.country)}, ${col(s.city)},
-        ${col(s.ssoOrganizationId)})
+        ${col(s.ssoOrganizationId)}, ${col(s.providerIssuer)}, ${col(s.providerClientId)}, ${col(s.providerSid)})
       values (${accountId}, ${clientClass}, ${device.label}, ${device.platform}, ${authTime}, ${sql.param(amr)}::uts.auth_method[],
         ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city},
-        ${ssoOrganizationId}) returning ${s.id}
+        ${ssoOrganizationId}, ${origin.providerIssuer}, ${origin.providerClientId}, ${origin.providerSid}) returning ${s.id}
     `);
-    const lifetimes = FIRST_PARTY_REFRESH_LIFETIMES[clientClass];
-    const idle = sql`make_interval(days => ${lifetimes.idleDays})`;
-    const absolute = sql`make_interval(days => ${lifetimes.absoluteDays})`;
-    const {
-      rows: [issued],
-    } = await tx.execute<{ idle_expires_at: string }>(sql`
+  const lifetimes = FIRST_PARTY_REFRESH_LIFETIMES[clientClass];
+  const idle = sql`make_interval(days => ${lifetimes.idleDays})`;
+  const absolute = sql`make_interval(days => ${lifetimes.absoluteDays})`;
+  const {
+    rows: [issued],
+  } = await tx.execute<{ idle_expires_at: string }>(sql`
       insert into ${grant} (${col(grant.id)}, ${col(grant.accountId)}, ${col(grant.deviceSessionId)}, ${col(grant.clientId)},
         ${col(grant.clientClass)}, ${col(grant.tokenHash)}, ${col(grant.dpopJkt)}, ${col(grant.allowedScopes)},
         ${col(grant.orgId)}, ${col(grant.idleExpiresAt)}, ${col(grant.expiresAt)},
@@ -366,40 +375,20 @@ export async function exchangeDeviceCode(
         ${stored.selectedSsoConnection}, ${stored.selectedSsoOrganization}, ${stored.selectedSsoActivation})
       returning ${grant.idleExpiresAt}
     `);
-    await recordDeviceSignIn(tx, {
-      accountId,
-      deviceSessionId: session.id,
-      parentGrantId: null,
-      dpopJkt: jkt,
-    });
-    refreshExpiresAt = issued.idle_expires_at;
-  } else {
-    const [current] = await tx
-      .select({
-        status: grant.status,
-        tokenHash: grant.tokenHash,
-        expires: sql<string>`least(${grant.idleExpiresAt}, ${grant.expiresAt})`,
-      })
-      .from(grant)
-      .where(eq(grant.id, grantId))
-      .for('update');
-    if (current?.status !== 'active') return { outcome: 'invalid_grant', feedEntries: [] };
-    // The refresh credential is derived from this code and this DPoP key, so a retry arrives with
-    // the hash the grant already holds and writes nothing. Only a grant written under a different
-    // derivation (a code approved before this rule) updates its stored hash here.
-    if (!current.tokenHash.equals(refresh)) {
-      await tx.update(grant).set({ tokenHash: refresh }).where(eq(grant.id, grantId));
-    }
-    refreshExpiresAt = current.expires;
-    previous = current.tokenHash;
-  }
+  await recordDeviceSignIn(tx, {
+    accountId,
+    deviceSessionId: session.id,
+    parentGrantId: null,
+    dpopJkt: jkt,
+  });
+  const refreshExpiresAt = issued.idle_expires_at;
 
   const tokenIds = chosen.scopes.map(() => crypto.randomUUID());
   await writeSignInAudit(
     tx,
     environment,
-    retry ? 'ai.kilo.uts.token.issued' : 'ai.kilo.uts.grant.created',
-    retry ? 6003 : 3002,
+    'ai.kilo.uts.grant.created',
+    3002,
     1,
     'success',
     null,
@@ -410,12 +399,7 @@ export async function exchangeDeviceCode(
       clientKind: 'first_party',
       grantId,
       deviceCodeId: stored.id,
-      ...(previous
-        ? {
-            rotation: 'device_code_retry',
-            previousRefreshRef: previous.toString('base64url').slice(0, 8),
-          }
-        : { gatePassId: stored.gatePassId }),
+      gatePassId: stored.gatePassId,
       refreshRef: refresh.toString('base64url').slice(0, 8),
       tokenRefs: tokenIds,
       scopes: chosen.scopes,
@@ -565,7 +549,11 @@ async function exchangeThirdPartyDeviceCode(
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
   }
-  if (orgId === null && family.connection !== null && personal.sessionSso === null)
+  if (
+    orgId === null &&
+    ((family.connection !== null && personal.sessionSso === null) ||
+      personal.bindingMissing === true)
+  )
     throw new DeviceAuthorityPrefetchMissing(accountId, null, false);
   // A personal third-party family has no organization authority to re-check, so its stored
   // proof and the account's primary-email domain are checked here instead, before the code
@@ -575,7 +563,7 @@ async function exchangeThirdPartyDeviceCode(
     !personalGrantSsoAllows(
       personal,
       { connection: family.connection, organization: family.organization },
-      { flow: 'device_code', clientKind: 'third_party' }
+      { flow: 'device_code', clientKind: 'third_party', grantId: id }
     )
   )
     return { outcome: 'invalid_grant', feedEntries: [] };

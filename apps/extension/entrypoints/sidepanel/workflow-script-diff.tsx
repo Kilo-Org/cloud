@@ -1,8 +1,8 @@
 import { memo } from 'react';
 import type { JSX } from 'react';
-import { CollapsibleCodeBlock } from './collapsible-code-block.tsx';
+import { CollapsibleCodeBlock } from './collapsible-code-block';
 import { buildUnifiedScriptDiff } from './workflow-script-diff';
-import type { ScriptDiffHunk, ScriptDiffLine, ScriptDiffLineKind } from './workflow-script-diff';
+import type { ScriptDiffHunk, ScriptDiffLineKind } from './workflow-script-diff';
 import { highlightScriptLine } from './workflow-script-highlight';
 import type { ScriptToken } from './workflow-script-highlight';
 
@@ -62,30 +62,46 @@ const linePrefix = (kind: ScriptDiffLineKind): string => {
   }
 };
 
-const DiffLine = ({ line }: { line: ScriptDiffLine }): JSX.Element => (
-  <div className={lineRowClassName(line.kind)}>
-    {linePrefix(line.kind)}
-    {highlightScriptLine(line.text).map((span, index) => (
-      // eslint-disable-next-line react/no-array-index-key -- token plus position is the stable key for a static line's spans
-      <span className={syntaxClassName(span.token)} key={`${span.token}:${index}`}>
-        {span.text}
-      </span>
-    ))}
-  </div>
-);
+/**
+ * Memoized on primitive kind and text so rebuilds of the diff reuse the
+ * rendered row (and its highlight) when the row itself did not change.
+ */
+// eslint-disable-next-line prefer-arrow-callback -- named function expression preserves component identity in React DevTools
+const DiffLine = memo(function DiffLine({
+  kind,
+  text,
+}: {
+  kind: ScriptDiffLineKind;
+  text: string;
+}): JSX.Element {
+  return (
+    <div className={lineRowClassName(kind)}>
+      {linePrefix(kind)}
+      {highlightScriptLine(text).map((span, index) => (
+        // eslint-disable-next-line react/no-array-index-key -- token plus position is the stable key for a static line's spans
+        <span className={syntaxClassName(span.token)} key={`${span.token}:${index}`}>
+          {span.text}
+        </span>
+      ))}
+    </div>
+  );
+});
 
 const DiffHunk = ({ hunk }: { hunk: ScriptDiffHunk }): JSX.Element => (
   <>
     <div className="whitespace-pre-wrap break-words text-foreground-subtle">{hunk.header}</div>
     {hunk.lines.map((line, index) => (
       // eslint-disable-next-line react/no-array-index-key -- header plus position is the stable key for a static hunk's rows
-      <DiffLine key={`${hunk.header}:${index}`} line={line} />
+      <DiffLine key={`${hunk.header}:${index}`} kind={line.kind} text={line.text} />
     ))}
   </>
 );
 
 const PlainScriptBlock = ({ script }: { script: string }): JSX.Element => (
-  <CollapsibleCodeBlock code={script} forceExpanded={false} />
+  <CollapsibleCodeBlock
+    code={script.replaceAll(/\r\n|[\r\n\u2028\u2029]/g, '\n')}
+    forceExpanded={false}
+  />
 );
 
 /**

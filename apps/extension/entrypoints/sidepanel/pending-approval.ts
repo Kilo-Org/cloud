@@ -50,6 +50,28 @@ export const pendingApprovalAtom = atom<PendingApprovalEntry | undefined>();
 const pendingLockAtom = atom<boolean>(false);
 export { pendingLockAtom };
 
+type ApprovalStore = ReturnType<typeof getDefaultStore>;
+
+/**
+ * Settle the pending approval for `kind`, if one is pending.
+ *
+ * Clears the atom before invoking `entry.settle`, so repeated calls are no-ops
+ * and at-most-once settlement holds by construction. Entries of the other kind
+ * and an absent entry are left untouched.
+ */
+export const settlePendingApproval = (
+  store: ApprovalStore,
+  kind: ApprovalKind,
+  outcome: ApprovalOutcome
+): void => {
+  const entry = store.get(pendingApprovalAtom);
+  if (entry === undefined || entry.kind !== kind) {
+    return;
+  }
+  store.set(pendingApprovalAtom, undefined);
+  entry.settle(outcome);
+};
+
 /* Unified storage area that satisfies the memory, memory-settings, and
    workflow storage contracts. */
 type UnifiedStorage = AgentMemoriesStorageArea &

@@ -1,0 +1,2 @@
+CREATE INDEX CONCURRENTLY "browser_sessions_provider_sid_idx" ON "uts"."browser_sessions" USING btree ("provider_issuer","provider_client_id","provider_sid") WHERE ((status = 'active'::uts.session_status) AND (provider_sid IS NOT NULL));--> statement-breakpoint
+CREATE INDEX CONCURRENTLY "device_sessions_provider_sid_idx" ON "uts"."device_sessions" USING btree ("provider_issuer","provider_client_id","provider_sid") WHERE ((status = 'active'::uts.session_status) AND (provider_sid IS NOT NULL));

@@ -5,9 +5,9 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
 /*
  * When an enterprise organization has a `model_allow_list`, a model that
  * model policy covers is admitted at the organization level only when its normalized id is on the
- * list. The list is authoritative whatever `disable_new_models` says. The legacy deny list also
- * records previously seen IDs so a pending catalog addition is distinguishable from a deliberate
- * restriction. It does not override an initialized allow list for a model decision. The provider
+ * list. The list is authoritative whatever `disable_new_models` says. A pin survives temporary
+ * catalog gaps, but an unavailable model still has no route. Historical denials do not
+ * override an initialized allow list for a model decision. The provider
  * sync and the settings router maintain the list; see
  * `apps/web/src/lib/organizations/model-allow-list.ts`.
  * Public custom LLMs are covered like any other catalog model, even when they pin providers.
@@ -19,9 +19,8 @@ export function readModelAllowList(settings: OrganizationSettings): readonly str
 }
 
 /**
- * No list means no explicit model ceiling. Unrestricted enterprise organizations inherit new
- * models immediately. Legacy rows with only a deny list still enforce those denials until sync
- * initializes the restricted list. Provider restrictions and group policies remain separate.
+ * Without a list, enterprise organizations inherit the catalog minus normalized denials.
+ * Provider restrictions and group policies remain separate.
  */
 export function getEnforcedModelAllowList(
   organization: Pick<Organization, 'plan' | 'settings'>

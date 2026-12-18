@@ -5,6 +5,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { parse } from 'yaml';
 import {
+  CLOUDFLARE_DEPLOY_PINS,
   DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING,
   GCP_OIDC_ISSUER,
   type CloudflareDeployPins,
@@ -19,6 +20,7 @@ import {
   cloudflareDeployGrant,
   effectivePolicy,
   policyFileProblems,
+  reservedScriptTagIndex,
   type DynamicGrant,
   type Policy,
 } from './schema';
@@ -236,6 +238,8 @@ function canonicalIdentity(policy: Policy): string {
         identity.callerWorkflowRefs === undefined
           ? ''
           : `|caller-workflows:${sortedList(identity.callerWorkflowRefs)}`;
+      // `requireRefProtected` is left out: it only narrows new attestations, and a digest change
+      // would revoke every live deploy token minted under the policy (DeployTokenDO's sweep).
       return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${repoContextRef}${callerWorkflowRefs}${overrides}`;
     }
     case 'vercel-oidc':
@@ -452,24 +456,22 @@ export function loadPolicyDocuments(
   // One Cloudflare script tag names one Worker in the account: two policies mapping the same tag
   // would let either identity mint a token scoped to that script. The identity Workers' scripts
   // and their exact production tag values stay exclusive to their dedicated deploy policies, so no
-  // other identity can mint for sts, uts, uts-feed, audit-relay, internal-read-proxy or cloud-agent-next. Kept directly in
-  // `loadPolicyDocuments` so `test/repo/codeowners.test.ts` reads the exact private map
-  // without exporting it.
-  const DEDICATED_SCRIPT_OWNERS: Readonly<Record<string, string>> = {
-    sts: 'ci-deploy-sts',
-    uts: 'ci-deploy-uts',
-    'uts-feed': 'ci-deploy-uts-feed',
-    'audit-relay': 'ci-deploy-audit-relay',
-    'internal-read-proxy': 'ci-deploy-internal-read-proxy',
-    'cloud-agent-next': 'ci-deploy-cloud-agent-next',
-  };
-  const DEDICATED_TAG_OWNERS: Readonly<Record<string, string>> = {
-    '1c85818c62ee49379f27b2592db9330a': 'ci-deploy-sts',
-    b9f7077af4ae4addbe235d82385fe75f: 'ci-deploy-uts',
-    '944c7e786101476f93d024c78517d17b': 'ci-deploy-uts-feed',
-    '154c59e51d944e0bbd17e07a3eb5e334': 'ci-deploy-audit-relay',
-    cec5847b0e364a1389272729d561a5cf: 'ci-deploy-internal-read-proxy',
-    c9d11be997b14c28934f5ba5161bfa96: 'ci-deploy-cloud-agent-next',
+  // other identity can mint for sts, uts, uts-feed, audit-relay, internal-read-proxy or cloud-agent-next. Both
+  // ownership maps derive from the canonical pins so overrides apply on eager and lazy paths alike.
+  const pins = options.cloudflareDeployPins ?? CLOUDFLARE_DEPLOY_PINS;
+  const reservedPins = reservedScriptTagIndex(pins);
+  const checkReservedOwnerLockstep = (
+    workload: string,
+    scriptTags: Readonly<Record<string, string>> | undefined
+  ): void => {
+    for (const [tag, reserved] of Object.entries(pins.reservedScriptTags)) {
+      if (reserved.ownerWorkload !== workload) continue;
+      if (scriptTags?.[reserved.script] !== tag) {
+        throw new Error(
+          `${workload} must map its reserved script ${reserved.script} to the reserved script tag ${tag}`
+        );
+      }
+    }
   };
   const parsedByFile = new Map<string, Policy>();
   const policyForFile = (file: string): Policy => {
@@ -543,18 +545,19 @@ export function loadPolicyDocuments(
     const tagOwners = new Map<string, string>();
     for (const policy of policies) {
       const grant = cloudflareDeployGrant(policy);
+      if (grant !== undefined) checkReservedOwnerLockstep(policy.workload, grant.scriptTags);
       if (grant?.scriptTags === undefined) continue;
       for (const [script, tag] of Object.entries(grant.scriptTags)) {
-        const dedicated = DEDICATED_SCRIPT_OWNERS[script];
-        if (dedicated !== undefined && policy.workload !== dedicated) {
+        const dedicated = reservedPins.byScript.get(script);
+        if (dedicated !== undefined && policy.workload !== dedicated.ownerWorkload) {
           throw new Error(
-            `workload ${policy.workload} maps the ${script} script tag; only ${dedicated} may`
+            `workload ${policy.workload} maps the ${script} script tag; only ${dedicated.ownerWorkload} may`
           );
         }
-        const reserved = DEDICATED_TAG_OWNERS[tag];
-        if (reserved !== undefined && policy.workload !== reserved) {
+        const reserved = reservedPins.byTag.get(tag);
+        if (reserved !== undefined && policy.workload !== reserved.ownerWorkload) {
           throw new Error(
-            `workload ${policy.workload} maps a script tag value reserved for ${reserved}`
+            `workload ${policy.workload} maps a script tag value reserved for ${reserved.ownerWorkload}`
           );
         }
         const existing = tagOwners.get(tag);
@@ -647,19 +650,22 @@ export function loadPolicyDocuments(
 
     const tagOwners = new Map<string, string>();
     for (const entry of entries) {
+      if (entry.deployGrant !== undefined) {
+        checkReservedOwnerLockstep(entry.workload, entry.deployGrant.scriptTags);
+      }
       const scriptTags = entry.deployGrant?.scriptTags;
       if (scriptTags === undefined) continue;
       for (const [script, tag] of Object.entries(scriptTags)) {
-        const dedicated = DEDICATED_SCRIPT_OWNERS[script];
-        if (dedicated !== undefined && entry.workload !== dedicated) {
+        const dedicated = reservedPins.byScript.get(script);
+        if (dedicated !== undefined && entry.workload !== dedicated.ownerWorkload) {
           throw new Error(
-            `workload ${entry.workload} maps the ${script} script tag; only ${dedicated} may`
+            `workload ${entry.workload} maps the ${script} script tag; only ${dedicated.ownerWorkload} may`
           );
         }
-        const reserved = DEDICATED_TAG_OWNERS[tag];
-        if (reserved !== undefined && entry.workload !== reserved) {
+        const reserved = reservedPins.byTag.get(tag);
+        if (reserved !== undefined && entry.workload !== reserved.ownerWorkload) {
           throw new Error(
-            `workload ${entry.workload} maps a script tag value reserved for ${reserved}`
+            `workload ${entry.workload} maps a script tag value reserved for ${reserved.ownerWorkload}`
           );
         }
         const existing = tagOwners.get(tag);

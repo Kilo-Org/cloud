@@ -1,9 +1,11 @@
 import {
   CredentialRemovalRequestSchema,
+  CredentialResetRequestSchema,
   EmailSyncRequestSchema,
   MembershipRemovedRequestSchema,
   SubjectOperationRequestSchema,
   UTS_SUBJECT_OPERATIONS,
+  WorkosRelinkRequestSchema,
   type SubjectOperation,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -36,6 +38,8 @@ export const webAuthorityPayloads = {
   }),
   email: EmailSyncRequestSchema.omit(common),
   'credential-removal': CredentialRemovalRequestSchema.omit(common),
+  'credential-reset': CredentialResetRequestSchema.omit(common),
+  'workos-relink': WorkosRelinkRequestSchema.omit(common),
   'membership-removed': MembershipRemovedRequestSchema.omit(common),
 };
 
@@ -88,6 +92,8 @@ export function invalidatesWebAccountCopy(
     case 'end-device-sessions':
     case 'revoke-api-credentials':
     case 'credential-removal':
+    case 'credential-reset':
+    case 'workos-relink':
       return true;
     case 'email':
       return event.body.move?.kind === 'unconfirmed';

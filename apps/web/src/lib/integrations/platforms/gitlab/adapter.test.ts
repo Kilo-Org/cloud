@@ -43,6 +43,7 @@ import {
   GitLabCommitStatusPermissionError,
   setCommitStatus,
   GitLabProjectAccessTokenPermissionError,
+  GitLabWebhookNotFoundError,
   GitLabWebhookPermissionError,
   getMRDiffRefs,
   getMRHeadCommit,
@@ -1822,6 +1823,24 @@ describe('provider failure content', () => {
     expect(mockLogExceptInTest.mock.calls).toEqual([
       ['GitLab create webhook failed:', { status: 500, projectId: 123 }],
     ]);
+    expect(text).not.toHaveBeenCalled();
+    expect(json).not.toHaveBeenCalled();
+  });
+
+  it('throws GitLabWebhookNotFoundError on a 404 update without reading the response body', async () => {
+    const { text, json } = mockFailureResponse(404);
+
+    const refusal = await updateProjectWebhook(
+      'test-token',
+      123,
+      7,
+      'https://example.com/webhook',
+      'fixture'
+    ).catch((error: unknown) => error);
+
+    expect(refusal).toBeInstanceOf(GitLabWebhookNotFoundError);
+    expect(refusal).toMatchObject({ projectId: 123, hookId: 7 });
+    expect((refusal as Error).message).toBe('GitLab update webhook failed: 404');
     expect(text).not.toHaveBeenCalled();
     expect(json).not.toHaveBeenCalled();
   });

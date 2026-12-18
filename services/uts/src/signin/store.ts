@@ -27,7 +27,13 @@ import {
   type PersonalDomainSsoMode,
   type PersonalGrantSso,
 } from '../grants/personal-sso';
-import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
+import {
+  type IdentityStore,
+  type IdentityStoreRun,
+  type IdentityStoreSession,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
 import type { authMethod, webauthnCeremony } from '../db/tables';
 import type { DeviceContext } from '../grants/store';
 import type { DpopProof } from '../oauth/dpop';
@@ -53,6 +59,7 @@ import {
   completeStepUp,
   createChallenge,
   readAssertion,
+  readPasskeySignal,
   recordPasskeyFailure,
   registerPasskey,
 } from './passkey/store';
@@ -116,8 +123,15 @@ export type NetworkContext = {
 
 export type Ceremony = (typeof webauthnCeremony.enumValues)[number];
 
-/** A passkey as WebAuthn options list it (`excludeCredentials`, `allowCredentials`). */
-export type PasskeyDescriptor = { credentialId: Uint8Array; transports: string[] };
+/**
+ * A passkey as WebAuthn options list it (`excludeCredentials`, `allowCredentials`), with the
+ * backup-eligible flag its registration recorded.
+ */
+export type PasskeyDescriptor = {
+  credentialId: Uint8Array;
+  transports: string[];
+  backupEligible: boolean;
+};
 
 export type ChallengeInput = {
   ceremony: Ceremony;
@@ -129,6 +143,11 @@ export type ChallengeInput = {
   newUserHandle: Uint8Array | null;
   /** The session the page was rendered for, checked against the live session it reads. */
   expectedSessionId?: string;
+  /**
+   * A step-up that admits only device-bound passkeys (`UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY`,
+   * src/signin/passkey/hardware.ts).
+   */
+  deviceBoundOnly?: true;
 };
 
 export type ChallengeResult =
@@ -149,7 +168,9 @@ export type ChallengeResult =
         | 'limit_reached'
         | 'account_managed_by_web'
         | 'gate_required'
-        | 'session_mismatch';
+        | 'session_mismatch'
+        // A device-bound-only step-up for an account whose passkeys are all synced.
+        | 'hardware_passkey_required';
     };
 
 export type AssertionInput = {
@@ -168,6 +189,7 @@ export type StoredPasskey = {
   signCount: bigint;
   userHandle: Uint8Array;
   transports: string[];
+  backupEligible: boolean;
 };
 
 export type AssertionRead =
@@ -227,8 +249,24 @@ export type RegistrationInput = {
   name: string;
 };
 
+/**
+ * The passkeys of one WebAuthn user handle, both in base64url as the Level 3 signal methods take
+ * them (`userId`, `allAcceptedCredentialIds`).
+ */
+export type PasskeyUser = { userId: string; credentialIds: string[] };
+
+/**
+ * What the passkey page tells the browser's passkey provider through the WebAuthn Level 3 signals:
+ * the account's address and its passkeys for the relying party, by user handle. `accepted` holds
+ * only where this store is the account's passkey authority (an account Web does not manage): the
+ * provider hides every passkey of a user handle that the accepted list omits, so a mirrored list
+ * that lags Web must never send it.
+ */
+export type PasskeySignal = { name: string; users: PasskeyUser[]; accepted: boolean };
+
 export type RegistrationResult =
-  | { outcome: 'registered'; passkeyId: string }
+  // `accepted`: every passkey the account now holds for the registration's relying party.
+  | { outcome: 'registered'; passkeyId: string; accepted: PasskeyUser[] }
   | {
       outcome:
         | 'no_session'
@@ -468,6 +506,8 @@ export type SignInStore = {
     reason: string
   ): Promise<void>;
   registerPasskey(input: RegistrationInput): Promise<RegistrationResult>;
+  /** The passkey page's signal of `accountId`'s passkeys for `rpId`; null without the account. */
+  readPasskeySignal(accountId: string, rpId: string): Promise<PasskeySignal | null>;
   createDeviceCode(input: DeviceCodeInput): Promise<DeviceCodeCreated>;
   /** The device entry page's live session and sign-in state, in one store read. */
   readDeviceEntrySession(
@@ -496,17 +536,22 @@ export type SignInPorts = {
   personalDomainSsoMode?: PersonalDomainSsoMode;
 };
 
-/** Each call opens one identity-store connection for its work and closes it in the background. */
+/**
+ * Each call opens one identity-store connection for its work and closes it in the background,
+ * unless the request session is in a reuse scope, where sequential operations share its client.
+ */
 export function signInAccess(
   connectionString: string,
   context: WaitUntil,
   sso: SsoAuthority | null,
-  ports: SignInPorts = {}
+  ports: SignInPorts = {},
+  session?: IdentityStoreSession
 ): SignInAccess {
-  return work =>
-    withIdentityStore(connectionString, context, store =>
-      work(identityStoreSignIn(store, sso, ports))
-    );
+  const run: IdentityStoreRun =
+    session === undefined
+      ? work => withIdentityStore(connectionString, context, work)
+      : session.access;
+  return work => run(store => work(identityStoreSignIn(store, sso, ports)));
 }
 
 /** Every sign-in statement over one identity-store connection. */
@@ -667,6 +712,8 @@ export function identityStoreSignIn(
       const sessionSso = await sessionSsoFor(input.sessionTokenHash);
       return store.transaction(tx => registerPasskey(tx, input, sessionSso));
     },
+    readPasskeySignal: (accountId, rpId) =>
+      store.drizzle(db => readPasskeySignal(db, accountId, rpId)),
 
     createDeviceCode: input => store.transaction(tx => createDeviceCode(tx, input)),
     readDeviceEntrySession: async (sessionTokenHash, rpId) => {

@@ -220,6 +220,7 @@ export const INERT_ENVIRONMENT_KEYS: readonly string[] = [
   'containers',
   'd1_databases',
   'define',
+  'federated_credentials',
   'find_additional_modules',
   'first_party_worker',
   'flagship',
@@ -370,6 +371,12 @@ const DispatchNamespaceSchema = z.strictObject({
 });
 
 const ObservabilitySchema = z.looseObject({
+  logs: z
+    .looseObject({
+      enabled: z.boolean().optional(),
+      invocation_logs: z.boolean().optional(),
+    })
+    .optional(),
   traces: z.looseObject({ enabled: z.boolean().optional() }).optional(),
 });
 

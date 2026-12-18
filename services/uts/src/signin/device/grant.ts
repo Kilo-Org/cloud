@@ -65,7 +65,14 @@ async function firstPartyDeviceRefreshToken(
 export function deviceCodeGrant(
   tokenDeps: Pick<
     TokenDeps,
-    'config' | 'sign' | 'scopes' | 'publish' | 'recordMintCompletion' | 'refusals'
+    | 'config'
+    | 'sign'
+    | 'scopes'
+    | 'publish'
+    | 'recordMintCompletion'
+    | 'refusals'
+    | 'releaseStore'
+    | 'dpopNonce'
   >,
   signIn: SignInAccess,
   thirdPartyClients: ThirdPartyClients
@@ -89,7 +96,11 @@ export function deviceCodeGrant(
       if (device instanceof Response) return device;
       if (!isRandomCredential(deviceCode))
         return refuseGrant('device_code', mintClient, 'invalid_grant');
-      const proof = await firstPartyProof(request, tokenEndpointUrl(tokenDeps.config));
+      const proof = await firstPartyProof(
+        request,
+        tokenEndpointUrl(tokenDeps.config),
+        tokenDeps.dpopNonce
+      );
       if (proof instanceof Response) return proof;
       const grantId = await grantIdOfCode(deviceCode);
       firstParty = { clientClass: identity.client.clientClass, device, proof, grantId };
@@ -117,7 +128,11 @@ export function deviceCodeGrant(
         ...selection,
       })
     );
-    if (result.outcome !== 'issued') await tokenDeps.publish(result.feedEntries);
+    if (result.outcome !== 'issued') {
+      // A non-empty publish calls the Feed DO: release the store connection before it.
+      if (result.feedEntries.length > 0) tokenDeps.releaseStore?.();
+      await tokenDeps.publish(result.feedEntries);
+    }
     switch (result.outcome) {
       case 'issued': {
         const response = await completeMint(
@@ -130,10 +145,9 @@ export function deviceCodeGrant(
             : { token: refreshToken, expiresAt: result.refreshExpiresAt },
           'device_code'
         );
-        // The third-party code is consumed and its family created before signing. Answering a
-        // retryable failure would look like a code reuse on the retry and revoke that family, so
-        // tell the client to start the device sign-in again instead.
-        if (firstParty === undefined && response.status >= 500) {
+        // The device code is consumed before signing. Answering a retryable 5xx would make the
+        // client replay the spent code and revoke its grant, so tell the client to start again.
+        if (response.status >= 500) {
           return oauthError(
             'invalid_grant',
             400,

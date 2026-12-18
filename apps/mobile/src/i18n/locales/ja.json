@@ -242,7 +242,6 @@
     "resendCode": "コードを再送信",
     "termsPrefix": "続行すると、",
     "termsInSentence": "利用規約",
-    "terms": "利用規約",
     "termsConnector": "および",
     "termsSuffix": "に同意したことになります。",
     "moreSignInOptions": "その他のサインイン方法",
@@ -2740,11 +2739,9 @@
     "aiProvidersTitle": "AIモデルプロバイダー",
     "gatewayTitle": "Kilo Gateway（当社のバックエンド）",
     "crashReportingTitle": "クラッシュレポート",
-    "crashReportingNote": "任意の共有をオンにした場合（下記参照）を除き、クラッシュレポートに画面のキャプチャは含まれません。画面のビュー階層は一切収集しません。",
+    "crashReportingNote": "クラッシュレポートに画面のキャプチャや画面のビュー階層は一切含まれません。",
     "productAnalyticsTitle": "利用状況の分析",
     "productAnalyticsNote": "利用状況の分析のために、プロンプトや会話の内容を送信することはありません。",
-    "errorScreenshotsTitle": "エラー発生時のスクリーンショットとセッションリプレイ",
-    "errorScreenshotsNote": "送信前に、テキストと画像はデバイス上でマスクされます。",
     "installAttributionTitle": "インストール元の特定",
     "voiceTranscriptionTitle": "音声文字起こし",
     "retentionPrefix": "データの保存期間、利用者の権利、問い合わせ先の詳細はこちら：",
@@ -2782,12 +2779,6 @@
     "productAnalyticsWhat": "アプリの操作記録（起動、画面の閲覧、機能の利用）、デバイスの種類、アプリのバージョン",
     "productAnalyticsWhy": "アプリの性能を測定し、機能の利用状況を把握するため",
     "productAnalyticsWho": "PostHog",
-    "errorScreenshotsWhat": "エラー発生時のマスク済みスクリーンショットと、一部のセッションのマスク済み録画",
-    "errorScreenshotsWhy": "問題が発生したときに、アプリに何が表示されていたかを確認するため",
-    "performanceProfilingTitle": "パフォーマンスプロファイリング",
-    "performanceProfilingWhat": "一部のセッションをサンプリングしたCPUプロファイル（関数名と呼び出しスタックを含む）",
-    "performanceProfilingWhy": "アプリを遅くしているコードを見つけて修正するため",
-    "performanceProfilingNote": "プロファイルには関数名と呼び出しスタックのみが含まれ、プロンプトや会話の内容は含まれません。",
     "installAttributionWhat": "インストール元とキャンペーンの識別子",
     "installAttributionWhy": "新しいユーザーがどの経路でアプリを知ったかを把握するため",
     "installAttributionWho": "AppsFlyer",
@@ -3834,7 +3825,8 @@
     "signInTimedOut": "サインインがタイムアウトしました。もう一度お試しください。",
     "tooManySignInAttempts": "サインインの試行回数が多すぎます。しばらく待ってから、もう一度お試しください。",
     "emailLinkSent": "サインインリンクをメールで送信しました。リンクを開いてサインインするか、「$t(login.moreSignInOptions)」をご利用ください。",
-    "emailCodesStopped": "このメールアドレスでは、サインインコードを一時的にご利用いただけません。受信トレイのサインインリンク、または「$t(login.moreSignInOptions)」をご利用ください。"
+    "emailCodesStopped": "このメールアドレスでは、サインインコードを一時的にご利用いただけません。受信トレイのサインインリンク、または「$t(login.moreSignInOptions)」をご利用ください。",
+    "grantLimit": "アクティブなサインインが多すぎます。app.kilo.ai/account/sessions でデバイスからサインアウトし、約20分後にもう一度お試しください。"
   },
   "models": {
     "auto": {

@@ -1,7 +1,11 @@
 /* eslint-disable jest/no-hooks, max-lines, sort-keys -- beforeEach clears the shared image store; fixture literals mirror SDK field order */
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { AssistantMessage, StoredMessage, UserMessage } from '@kilocode/cloud-agent-sdk';
-import { clearToolImages, rememberToolImage } from '@/src/shared/agent-tool-images';
+import type { AssistantMessage, Part, StoredMessage, UserMessage } from '@kilocode/cloud-agent-sdk';
+import {
+  clearToolImages,
+  MAX_TOOL_IMAGES,
+  rememberToolImage,
+} from '@/src/shared/agent-tool-images';
 import {
   getStreamingTextPartId,
   isMessageStreaming,
@@ -642,5 +646,234 @@ describe('snapshot-only message detection', () => {
       parts: [],
     };
     expect(isSnapshotOnlyMessage(message)).toBe(false);
+  });
+});
+
+describe('conversation item memoization', () => {
+  const hasImageDataUrl = (
+    item: ReturnType<typeof toAgentConversationItems>[number] | undefined
+  ): boolean => item?.type === 'tool-exchange' && item.result?.imageDataUrl !== undefined;
+
+  beforeEach(() => {
+    clearToolImages();
+  });
+
+  it('reuses historical messages without re-reading their parts on streaming frames', () => {
+    let historicalPartReads = 0;
+    const historicalPart = {
+      id: 'p-history',
+      messageID: 'msg-history',
+      sessionID: 'ses-1',
+      type: 'text' as const,
+      get text() {
+        historicalPartReads += 1;
+        return 'history';
+      },
+    } as Extract<Part, { type: 'text' }>;
+    const historicalParts = new Proxy<StoredMessage['parts']>([historicalPart], {
+      get(target, property, receiver) {
+        historicalPartReads += 1;
+        return Reflect.get(target, property, receiver) as unknown;
+      },
+    });
+    const historicalMessage: StoredMessage = {
+      info: assistantInfo('msg-history', { time: { completed: 2100, created: 2000 } }),
+      parts: historicalParts,
+    };
+    const streamingInfo = assistantInfo('msg-streaming');
+    const firstStreamingPart = {
+      id: 'p-first',
+      messageID: 'msg-streaming',
+      sessionID: 'ses-1',
+      text: 'first',
+      type: 'text' as const,
+    };
+    const firstFrame: StoredMessage = {
+      info: streamingInfo,
+      parts: [firstStreamingPart],
+    };
+
+    const first = toAgentConversationItems([historicalMessage, firstFrame]);
+    const readsAfterFirst = historicalPartReads;
+    expect(readsAfterFirst).toBeGreaterThan(0);
+
+    const secondFrame: StoredMessage = {
+      info: streamingInfo,
+      parts: [
+        firstStreamingPart,
+        {
+          id: 'p-second',
+          messageID: 'msg-streaming',
+          sessionID: 'ses-1',
+          text: 'second',
+          type: 'text' as const,
+        },
+      ],
+    };
+    const second = toAgentConversationItems([historicalMessage, secondFrame]);
+
+    expect(second[0]).toBe(first[0]);
+    expect(historicalPartReads).toBe(readsAfterFirst);
+  });
+
+  it('reuses unchanged parts inside an updated streaming message', () => {
+    let stablePartReads = 0;
+    const stablePart = {
+      id: 'p-stable',
+      messageID: 'msg-live',
+      sessionID: 'ses-1',
+      type: 'text' as const,
+      get text() {
+        stablePartReads += 1;
+        return 'stable';
+      },
+    } as Extract<Part, { type: 'text' }>;
+    const info = assistantInfo('msg-live');
+    const first = toAgentConversationItems([
+      {
+        info,
+        parts: [stablePart],
+      },
+    ]);
+    const readsAfterFirst = stablePartReads;
+    expect(readsAfterFirst).toBeGreaterThan(0);
+
+    const second = toAgentConversationItems([
+      {
+        info,
+        parts: [
+          stablePart,
+          {
+            id: 'p-new',
+            messageID: 'msg-live',
+            sessionID: 'ses-1',
+            text: 'new',
+            type: 'text' as const,
+          },
+        ],
+      },
+    ]);
+
+    expect(second[0]).toBe(first[0]);
+    expect(second[1]).toMatchObject({
+      event: { id: 'p-new', role: 'assistant', text: 'new', type: 'message' },
+      type: 'event',
+    });
+    expect(stablePartReads).toBe(readsAfterFirst);
+  });
+
+  it('invalidates completed tool items when tool images are remembered and cleared', () => {
+    const message: StoredMessage = {
+      info: assistantInfo('msg-image', { time: { completed: 2100, created: 2000 } }),
+      parts: [
+        {
+          id: 'p-image',
+          callID: 'call-image',
+          messageID: 'msg-image',
+          sessionID: 'ses-1',
+          state: {
+            input: {},
+            metadata: {},
+            output: 'captured',
+            status: 'completed' as const,
+            time: { end: 2100, start: 2000 },
+            title: 'viewport',
+          },
+          tool: 'browser_screenshot',
+          type: 'tool' as const,
+        },
+      ],
+    };
+    const initial = toAgentConversationItems([message]);
+    expect(hasImageDataUrl(initial[0])).toBe(false);
+
+    rememberToolImage('p-image', {
+      dataUrl: 'data:image/png;base64,IMAGE',
+      mime: 'image/png',
+    });
+    const withImage = toAgentConversationItems([message]);
+    expect(withImage[0]).not.toBe(initial[0]);
+    expect(withImage[0]).toMatchObject({
+      result: { imageDataUrl: 'data:image/png;base64,IMAGE' },
+    });
+
+    clearToolImages();
+    const cleared = toAgentConversationItems([message]);
+    expect(cleared[0]).not.toBe(withImage[0]);
+    expect(hasImageDataUrl(cleared[0])).toBe(false);
+  });
+
+  it('invalidates completed tool items when their remembered image is evicted', () => {
+    rememberToolImage('p-evicted', {
+      dataUrl: 'data:image/png;base64,OLD',
+      mime: 'image/png',
+    });
+    const message: StoredMessage = {
+      info: assistantInfo('msg-evicted', { time: { completed: 2100, created: 2000 } }),
+      parts: [
+        {
+          id: 'p-evicted',
+          callID: 'call-evicted',
+          messageID: 'msg-evicted',
+          sessionID: 'ses-1',
+          state: {
+            input: {},
+            metadata: {},
+            output: 'captured',
+            status: 'completed' as const,
+            time: { end: 2100, start: 2000 },
+            title: 'viewport',
+          },
+          tool: 'browser_screenshot',
+          type: 'tool' as const,
+        },
+      ],
+    };
+    const withImage = toAgentConversationItems([message]);
+    expect(withImage[0]).toMatchObject({
+      result: { imageDataUrl: 'data:image/png;base64,OLD' },
+    });
+
+    for (let index = 0; index < MAX_TOOL_IMAGES; index += 1) {
+      rememberToolImage(`p-filler-${index}`, {
+        dataUrl: `data:image/png;base64,${index}`,
+        mime: 'image/png',
+      });
+    }
+    const afterEviction = toAgentConversationItems([message]);
+    expect(afterEviction[0]).not.toBe(withImage[0]);
+    expect(hasImageDataUrl(afterEviction[0])).toBe(false);
+  });
+
+  it('keeps non-completed-tool messages cached across tool image updates', () => {
+    const info = assistantInfo('msg-running-tool');
+    const messages: StoredMessage[] = [
+      {
+        info,
+        parts: [
+          {
+            id: 'p-running-tool',
+            callID: 'call-running-tool',
+            messageID: 'msg-running-tool',
+            sessionID: 'ses-1',
+            state: {
+              input: {},
+              status: 'running' as const,
+              time: { start: 2000 },
+            },
+            tool: 'read',
+            type: 'tool' as const,
+          },
+        ],
+      },
+    ];
+    const initial = toAgentConversationItems(messages);
+    rememberToolImage('p-unrelated', {
+      dataUrl: 'data:image/png;base64,OTHER',
+      mime: 'image/png',
+    });
+    expect(toAgentConversationItems(messages)[0]).toBe(initial[0]);
+    clearToolImages();
+    expect(toAgentConversationItems(messages)[0]).toBe(initial[0]);
   });
 });

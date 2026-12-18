@@ -87,20 +87,38 @@ type BrowserReservation =
   | { kind: 'issue' | 'end'; hash: string; expiresAt: number }
   | { kind: 'end_all'; hash: string; expiresAt: number; phase: 'rotate' | 'retire' };
 
+/**
+ * `superseded` names the presented ended bindings a read did not select. They carry no session
+ * and no publication in flight, so `staleBrowserAuthorityCookies` expires their cookies.
+ */
 export type BrowserAuthorityRead =
   | { kind: 'unbound' }
   | { kind: 'initial'; authority: BrowserAuthority }
-  | { kind: 'ended'; authority: BrowserAuthority }
-  | { kind: 'recoverable'; authority: BrowserAuthority; retirement: 'expired' | 'local' }
-  | { kind: 'missing_credential'; authority: BrowserAuthority }
-  | { kind: 'unavailable' }
+  | { kind: 'ended'; authority: BrowserAuthority; superseded?: readonly string[] }
+  | {
+      kind: 'recoverable';
+      authority: BrowserAuthority;
+      retirement: 'expired' | 'local';
+      superseded?: readonly string[];
+    }
+  | { kind: 'missing_credential'; authority: BrowserAuthority; superseded?: readonly string[] }
+  /**
+   * `competing`: the presented bindings hold more than one session (or one that may still
+   * publish beside a live one). No retry can choose between them; only a browser reset can.
+   */
+  | { kind: 'unavailable'; competing?: true }
   /**
    * The presented authority cookies can never name a session: their rows are absent, their
    * bindings expired, or they are only unused bindings that competing sign-in starts left behind.
    * The browser is signed out, not unchecked; the caller clears the presented cookies.
    */
   | { kind: 'stale' }
-  | { kind: 'current'; authority: BrowserAuthority; credential: string };
+  | {
+      kind: 'current';
+      authority: BrowserAuthority;
+      credential: string;
+      superseded?: readonly string[];
+    };
 
 /**
  * Why a read selected no authority. Only `stale` reasons describe a browser that is signed out;
@@ -132,7 +150,7 @@ type BrowserAuthorityRejection =
 type BrowserAuthorityClassification<T extends { authority: BrowserAuthority }> =
   | Exclude<BrowserAuthorityRead, { kind: 'unavailable' | 'stale' | 'current' }>
   | BrowserAuthorityRejection
-  | { kind: 'current'; chosen: T; credential: string };
+  | { kind: 'current'; chosen: T; credential: string; superseded?: readonly string[] };
 
 /**
  * Reports why a read selected no authority, at most once per reason per report window in this
@@ -140,7 +158,9 @@ type BrowserAuthorityClassification<T extends { authority: BrowserAuthority }> =
  */
 const pendingAuthorityOutcomes = new Map<string, number>();
 
-function rejectBrowserAuthority(rejection: BrowserAuthorityRejection) {
+function rejectBrowserAuthority(
+  rejection: BrowserAuthorityRejection
+): Extract<BrowserAuthorityRead, { kind: 'unavailable' | 'stale' }> {
   const { kind, reason } = rejection;
   const key = `browser-authority:${kind}:${reason}`;
   const count = (pendingAuthorityOutcomes.get(key) ?? 0) + 1;
@@ -152,7 +172,7 @@ function rejectBrowserAuthority(rejection: BrowserAuthorityRejection) {
   } else {
     pendingAuthorityOutcomes.set(key, count);
   }
-  return { kind };
+  return reason === 'competing_established' ? { kind: 'unavailable', competing: true } : { kind };
 }
 
 /** Tests start from clean counters; the report window resets separately. */
@@ -507,6 +527,7 @@ export type BrowserAuthorityWithUserRead =
       kind: 'current';
       authority: BrowserAuthority;
       credential: string;
+      superseded?: readonly string[];
       user: User | null;
       /** The live SSO authority of the user's email domain, read in the same SELECT. */
       ssoAuthority?: SsoDomainAuthority;
@@ -537,6 +558,7 @@ function classifySelectedAuthority<T extends { authority: BrowserAuthority }>(
   let initialCount = 0;
   let expired = false;
   let liveReservation = false;
+  let ended: T[] | undefined;
   for (const row of rows) {
     const { authority } = row;
     const bindingExpiry = Date.parse(authority.binding_expires_at);
@@ -547,9 +569,11 @@ function classifySelectedAuthority<T extends { authority: BrowserAuthority }>(
     const reservation = browserReservation(authority);
     if (reservation.kind === 'invalid')
       return { kind: 'unavailable', reason: 'invalid_reservation' };
-    if ('expiresAt' in reservation && reservation.expiresAt > now) liveReservation = true;
-    // An independently delayed bootstrap has no session authority. Never pick among competing
-    // established bindings, even if one credential is absent or one session has since ended.
+    const reserved = 'expiresAt' in reservation && reservation.expiresAt > now;
+    if (reserved) liveReservation = true;
+    // An independently delayed bootstrap has no session authority. Never pick among bindings
+    // that hold a session or may still publish one, even if one credential is absent. An ended
+    // binding with no reservation in flight holds neither, so it competes with none of them.
     if (authority.state === 'initial') {
       if (bindingExpiry > now) {
         initial = row;
@@ -559,12 +583,38 @@ function classifySelectedAuthority<T extends { authority: BrowserAuthority }>(
       }
     } else if (bindingExpiry <= now) {
       expired = true;
+    } else if (authority.state === 'ended' && !reserved) {
+      if (
+        authority.family !== null ||
+        authority.user_id !== null ||
+        authority.credential_hash !== null
+      ) {
+        return { kind: 'unavailable', reason: 'ended_shape' };
+      }
+      (ended ??= []).push(row);
     } else if (established !== undefined) {
       return { kind: 'unavailable', reason: 'competing_established' };
     } else {
       established = row;
     }
   }
+  if (established === undefined && ended !== undefined) {
+    // With no session among them, the most recently ended binding is selected as a sole one is.
+    let newest = 0;
+    for (let index = 1; index < ended.length; index++) {
+      if (
+        Date.parse(ended[index].authority.expires_at) >
+        Date.parse(ended[newest].authority.expires_at)
+      ) {
+        newest = index;
+      }
+    }
+    [established] = ended.splice(newest, 1);
+  }
+  const pruned =
+    ended === undefined || ended.length === 0
+      ? {}
+      : { superseded: ended.map(row => row.authority.binding_hash) };
   if (established === undefined && initialCount === 0) {
     // No live row, no credential and no flow: every presented binding is past its deadline. A
     // publication can still commit just after the deadline it was admitted before, so a live
@@ -604,7 +654,7 @@ function classifySelectedAuthority<T extends { authority: BrowserAuthority }>(
     ) {
       return { kind: 'unavailable', reason: 'ended_shape' };
     }
-    return { kind: 'ended', authority };
+    return { kind: 'ended', authority, ...pruned };
   }
   if (
     authority.state !== 'live' ||
@@ -617,11 +667,11 @@ function classifySelectedAuthority<T extends { authority: BrowserAuthority }>(
   const credential = credentials.get(authority.generation);
   if (credential !== undefined && hash(credential) !== authority.credential_hash)
     return { kind: 'unavailable', reason: 'credential_mismatch' };
-  if (expiry <= now) return { kind: 'recoverable', authority, retirement: 'expired' };
-  if (credential !== undefined) return { kind: 'current', chosen, credential };
+  if (expiry <= now) return { kind: 'recoverable', authority, retirement: 'expired', ...pruned };
+  if (credential !== undefined) return { kind: 'current', chosen, credential, ...pruned };
   return authority.family === 'nextauth'
-    ? { kind: 'recoverable', authority, retirement: 'local' }
-    : { kind: 'missing_credential', authority };
+    ? { kind: 'recoverable', authority, retirement: 'local', ...pruned }
+    : { kind: 'missing_credential', authority, ...pruned };
 }
 
 /**
@@ -669,16 +719,12 @@ export async function readBrowserAuthorityWithUser(
     if (classified.kind === 'unavailable' || classified.kind === 'stale')
       return rejectBrowserAuthority(classified);
     if (classified.kind !== 'current') return classified;
+    const { chosen, ...current } = classified;
     return {
-      kind: 'current',
-      authority: classified.chosen.authority,
-      credential: classified.credential,
-      user: classified.chosen.user,
-      ssoAuthority: ssoAuthorityForUser(
-        classified.chosen.user,
-        classified.chosen.ssoClaims,
-        classified.chosen.ssoDomain
-      ),
+      ...current,
+      authority: chosen.authority,
+      user: chosen.user,
+      ssoAuthority: ssoAuthorityForUser(chosen.user, chosen.ssoClaims, chosen.ssoDomain),
     };
   } catch {
     return rejectBrowserAuthority({ kind: 'unavailable', reason: 'database' });
@@ -715,11 +761,8 @@ async function selectBrowserAuthority(
     if (classified.kind === 'unavailable' || classified.kind === 'stale')
       return rejectBrowserAuthority(classified);
     if (classified.kind !== 'current') return classified;
-    return {
-      kind: 'current',
-      authority: classified.chosen.authority,
-      credential: classified.credential,
-    };
+    const { chosen, ...current } = classified;
+    return { ...current, authority: chosen.authority };
   } catch {
     return rejectBrowserAuthority({ kind: 'unavailable', reason: 'database' });
   }
@@ -1124,7 +1167,12 @@ function claimableReservation(action: BrowserAuthorityAction, protectRotatedEndA
             eq(web_browser_authorities.reservation_action, 'issue'),
             action === 'end_all'
               ? eq(web_browser_authorities.reservation_action, 'end_all')
-              : undefined
+              : // An expired end-all that never rotated the pepper changed nothing; a sign-in may
+                // take it over, while a rotated one stays reserved for its UTS confirmation.
+                and(
+                  eq(web_browser_authorities.reservation_action, 'end_all'),
+                  eq(web_browser_authorities.reservation_rotated, false)
+                )
           )
     )
   );
@@ -1366,7 +1414,8 @@ function claimableReservationSql(effectiveAction: SQL, protectRotatedEndAll: boo
       CASE ${effectiveAction}
         WHEN 'end' THEN ${protectRotatedEndAll ? sql`NOT a.reservation_rotated` : sql`true`}
         WHEN 'end_all' THEN (a.reservation_action = 'issue' OR a.reservation_action = 'end_all')
-        WHEN 'issue' THEN a.reservation_action = 'issue'
+        WHEN 'issue' THEN (a.reservation_action = 'issue'
+          OR (a.reservation_action = 'end_all' AND NOT a.reservation_rotated))
         ELSE false
       END
     )
@@ -1733,11 +1782,16 @@ function observedPredecessors(
 }
 
 /**
- * Expires every authority cookie the request presented: the bindings and the generations the
- * parser recognized. Used only for a `stale` read, where no presented cookie can name a session,
- * so the next request carries none.
+ * Expires authority cookies the request presented. Without `bindings`: every binding and every
+ * generation the parser recognizes, for a `stale` read (no presented cookie can name a session)
+ * and for an explicit browser reset, so the next request carries none. With `bindings`: only the
+ * cookies of those binding hashes, in either name form.
  */
-function observedAuthorityCookies(cookieHeader: string, secure: boolean): string[] {
+export function presentedBrowserAuthorityCookies(
+  cookieHeader: string,
+  secure: boolean,
+  bindings?: ReadonlySet<string>
+): string[] {
   const hostPrefix = secure ? '__Host-' : '';
   const bindingPrefix = `${hostPrefix}${BINDING_COOKIE_PREFIX}`;
   const sessionPrefix = `${hostPrefix}${SESSION_COOKIE_PREFIX}`;
@@ -1746,7 +1800,16 @@ function observedAuthorityCookies(cookieHeader: string, secure: boolean): string
     const separator = pair.indexOf('=');
     if (separator === -1) continue;
     const name = pair.slice(0, separator).trim();
-    if (!name.startsWith(bindingPrefix) && !name.startsWith(sessionPrefix)) continue;
+    if (bindings === undefined) {
+      if (!name.startsWith(bindingPrefix) && !name.startsWith(sessionPrefix)) continue;
+    } else {
+      if (!name.startsWith(bindingPrefix)) continue;
+      const binding = name.slice(bindingPrefix.length);
+      const bindingHash = binding.endsWith(LEGACY_BOOTSTRAP_COOKIE_SUFFIX)
+        ? binding.slice(0, -LEGACY_BOOTSTRAP_COOKIE_SUFFIX.length)
+        : binding;
+      if (!bindings.has(bindingHash)) continue;
+    }
     expired.push(`${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`);
   }
   return expired;
@@ -1763,16 +1826,25 @@ export function staleBrowserAuthorityCookies(
     return [];
   }
   // A stale browser holds no session in any presented cookie, so all of them may be cleared.
-  if (selected.kind === 'stale') return observedAuthorityCookies(cookieHeader, secure);
-  if (!hasScopedBrowserAuthority(cookieHeader)) return [];
+  if (selected.kind === 'stale') return presentedBrowserAuthorityCookies(cookieHeader, secure);
+  const superseded = selected.kind === 'unbound' ? undefined : selected.superseded;
+  if (superseded === undefined && !hasScopedBrowserAuthority(cookieHeader)) return [];
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
   if (parsed === null) return [];
   if (selected.kind === 'unbound') {
     return parsed.bindings.size === 0 ? observedPredecessors(parsed.credentials, secure) : [];
   }
   if (!parsed.bindings.has(selected.authority.binding_hash)) return [];
-  if (selected.kind === 'ended' && parsed.credentials.has(selected.authority.generation)) return [];
-  return observedPredecessors(parsed.credentials, secure, selected.authority.generation);
+  // The ended bindings the read did not select carry no session: expire them beside it.
+  const expired: string[] =
+    superseded === undefined
+      ? []
+      : presentedBrowserAuthorityCookies(cookieHeader, secure, new Set(superseded));
+  if (selected.kind === 'ended' && parsed.credentials.has(selected.authority.generation)) {
+    return expired;
+  }
+  expired.push(...observedPredecessors(parsed.credentials, secure, selected.authority.generation));
+  return expired;
 }
 
 export function deletedBrowserCookies(

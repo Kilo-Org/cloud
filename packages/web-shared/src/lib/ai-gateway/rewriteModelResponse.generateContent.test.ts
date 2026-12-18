@@ -14,7 +14,7 @@ const freeUsageContext = {
   requested_model: 'requested-model',
   provider: 'openrouter',
   is_free: true,
-  custom_llm_pricing: null,
+  pricing: null,
   user_byok: false,
   api_kind: 'generate_content',
 } satisfies RewriteResponseParams['usageContext'];
@@ -92,6 +92,10 @@ function dataObjects(sse: string): unknown[] {
     .map(line => JSON.parse(line.slice('data: '.length)));
 }
 
+function makeStreamObserver() {
+  return { onError: jest.fn(), onReadError: jest.fn(), onCancel: jest.fn() };
+}
+
 const rewrite = (response: Response, overrides: Partial<RewriteResponseParams> = {}) =>
   rewriteModelResponse_GenerateContent({
     responseIds: ignoredResponseIds,
@@ -161,6 +165,48 @@ describe('rewriteModelResponse_GenerateContent JSON', () => {
     expect(json.usageMetadata.promptTokenCount).toBe(40);
   });
 
+  test.each([
+    { cost: 0.3, priced: false, expected: 0.3 },
+    { cost: 0, priced: true, expected: 0 },
+    { cost: undefined, priced: true, expected: 0.000432 },
+  ])(
+    'reports direct BYOK cost $expected with upstream cost $cost',
+    async ({ cost, priced, expected }) => {
+      const response = jsonResponse({
+        ...upstreamBody,
+        usageMetadata: {
+          ...upstreamBody.usageMetadata,
+          cachedContentTokenCount: 8,
+          cost,
+        },
+      });
+      const result = await rewrite(response, {
+        usageContext: {
+          ...freeUsageContext,
+          is_free: false,
+          provider: 'direct-byok',
+          user_byok: true,
+          pricing: priced
+            ? [
+                {
+                  start_context_length: 0,
+                  input: 1,
+                  output: 2,
+                  reasoning: 4,
+                  cache_read: 0.5,
+                },
+              ]
+            : null,
+        },
+      });
+      expect((await result.json()).usageMetadata).toMatchObject({
+        cost: 0,
+        is_byok: true,
+        cost_details: { upstream_inference_cost: expected },
+      });
+    }
+  );
+
   test('passes an error body through unchanged', async () => {
     const error = { error: { code: 429, message: 'Quota exceeded', status: 'RESOURCE_EXHAUSTED' } };
 
@@ -189,18 +235,22 @@ describe('rewriteModelResponse_GenerateContent stream', () => {
   const last = {
     responseId: 'upstream-response-id',
     modelVersion: 'gemini-4-argon',
-    candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ text: 'lo' }] } }],
+    candidates: [
+      { finishReason: 'MAX_TOKENS', content: { role: 'model', parts: [{ text: 'lo' }] } },
+    ],
     usageMetadata: { promptTokenCount: 40, candidatesTokenCount: 6, cost: 0.3 },
   };
 
   test('rewrites every event and the cost of the final chunk, without a [DONE]', async () => {
     const upstreamIds: string[] = [];
     const capture = { setGenerationId: jest.fn(), setBody: jest.fn(), setReadError: jest.fn() };
+    const streamObserver = makeStreamObserver();
     const body = `data: ${JSON.stringify(first)}\r\n\r\ndata: ${JSON.stringify(last)}\r\n\r\n`;
 
     const result = await rewrite(sseResponse(body), {
       responseIds: { ...ignoredResponseIds, onUpstreamId: id => upstreamIds.push(id) },
       capture,
+      streamObserver,
     });
     const sse = await readOutputStream(result);
 
@@ -219,6 +269,9 @@ describe('rewriteModelResponse_GenerateContent stream', () => {
     expect(capture.setGenerationId).toHaveBeenCalledTimes(1);
     expect(capture.setGenerationId).toHaveBeenCalledWith('upstream-response-id');
     expect(capture.setBody).toHaveBeenCalledWith(body);
+    expect(streamObserver.onError).not.toHaveBeenCalled();
+    expect(streamObserver.onReadError).not.toHaveBeenCalled();
+    expect(streamObserver.onCancel).not.toHaveBeenCalled();
   });
 
   test('forwards keep-alive comments', async () => {
@@ -230,18 +283,22 @@ describe('rewriteModelResponse_GenerateContent stream', () => {
     expect(dataObjects(sse)).toHaveLength(1);
   });
 
-  test('cancels upstream and closes after an error event', async () => {
+  test('reports an error event, cancels upstream, and closes', async () => {
     const error = { error: { code: 503, message: 'Overloaded', status: 'UNAVAILABLE' } };
     const body = `data: ${JSON.stringify(error)}\n\ndata: ${JSON.stringify(last)}\n\n`;
     const { response, cancel } = hangingSseResponse(body);
     const capture = { setGenerationId: jest.fn(), setBody: jest.fn(), setReadError: jest.fn() };
+    const streamObserver = makeStreamObserver();
 
-    const result = await rewrite(response, { capture });
+    const result = await rewrite(response, { capture, streamObserver });
     const sse = await readOutputStream(result);
 
     expect(dataObjects(sse)).toEqual([error]);
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(capture.setReadError).not.toHaveBeenCalled();
+    expect(streamObserver.onError).toHaveBeenCalledWith(error.error);
+    expect(streamObserver.onReadError).not.toHaveBeenCalled();
+    expect(streamObserver.onCancel).not.toHaveBeenCalled();
     expect(mockedLog).toHaveBeenCalledWith(
       '[rewriteModelResponse] received terminal stream event',
       {
@@ -257,7 +314,10 @@ describe('rewriteModelResponse_GenerateContent stream', () => {
     ['ResponseAborted', 'upstream_disconnect'],
     ['TimeoutError', 'timeout'],
   ])('emits a Gemini error event for %s', async (errorName, errorType) => {
-    const result = await rewrite(failingResponse(errorName, `data: ${JSON.stringify(first)}\n\n`));
+    const streamObserver = makeStreamObserver();
+    const result = await rewrite(failingResponse(errorName, `data: ${JSON.stringify(first)}\n\n`), {
+      streamObserver,
+    });
     const events = dataObjects(await readOutputStream(result));
 
     expect(events).toEqual([
@@ -271,5 +331,8 @@ describe('rewriteModelResponse_GenerateContent stream', () => {
         },
       },
     ]);
+    expect(streamObserver.onReadError).toHaveBeenCalled();
+    expect(streamObserver.onError).not.toHaveBeenCalled();
+    expect(streamObserver.onCancel).not.toHaveBeenCalled();
   });
 });

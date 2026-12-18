@@ -90,7 +90,15 @@ export async function grantConsent(
   authority: OrgAuthorityAnswer | null,
   sessionSso?: OrgAuthority | null
 ): Promise<GrantConsentResult> {
-  const { clientId, orgId, scopes, environment, serviceAccountId = null } = input;
+  const {
+    clientId,
+    orgId,
+    scopes,
+    environment,
+    serviceAccountId = null,
+    resources = null,
+    requiresReview = false,
+  } = input;
   const session = await readSession(tx, input.sessionTokenHash, sessionSso);
   if (!session) return { outcome: 'no_session' };
   const [client] = await tx
@@ -127,6 +135,7 @@ export async function grantConsent(
       AND org_id IS NOT DISTINCT FROM ${orgId}::uuid AND scopes = ${sql.param(scopes)}::text[]
       AND selected_sso_activation IS NOT DISTINCT FROM ${selectedSso?.activation ?? null}::uuid
       AND service_account_id IS NOT DISTINCT FROM ${serviceAccountId}
+      AND resources IS NOT DISTINCT FROM ${sql.param(resources)}::text[]
       AND status = 'active' FOR SHARE`);
   if (typeof rows[0]?.id === 'string') {
     return { outcome: 'granted', consentId: rows[0].id, ...(selectedSso && { selectedSso }) };
@@ -187,8 +196,8 @@ export async function grantConsent(
     ${sql.param(checks)}::uts.gate_check[], now() + interval '10 minutes', 'consumed', now()) RETURNING id`);
   const passId: unknown = gatePass.rows[0]?.id;
   if (typeof passId !== 'string') throw new Error('consent gate insert returned no ID');
-  await tx.execute(sql`INSERT INTO ${thirdPartyConsents} (id, account_id, client_id, org_id, scopes, gate_pass_id, selected_sso_activation, service_account_id)
-    VALUES (${consentId}, ${session.accountId}, ${clientId}, ${orgId}, ${sql.param(scopes)}::text[], ${passId}, ${selectedSso?.activation ?? null}, ${serviceAccountId})`);
+  await tx.execute(sql`INSERT INTO ${thirdPartyConsents} (id, account_id, client_id, org_id, scopes, gate_pass_id, selected_sso_activation, service_account_id, resources, requires_review)
+    VALUES (${consentId}, ${session.accountId}, ${clientId}, ${orgId}, ${sql.param(scopes)}::text[], ${passId}, ${selectedSso?.activation ?? null}, ${serviceAccountId}, ${sql.param(resources)}::text[], ${requiresReview})`);
   const clientRef = await auditClientId(clientId);
   const eventId = await writeAuditEvent(tx, {
     environment,

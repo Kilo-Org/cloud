@@ -162,6 +162,12 @@ export const GithubIdentitySchema = z.strictObject({
   /** Require the listed workflow to run directly, not as or through a reusable workflow. */
   directWorkflow: z.literal(true).optional(),
   /**
+   * Require the token's `ref_protected` claim to be `"true"`: the run's ref has branch protection
+   * or a ruleset. It binds new attestations only and is left out of the identity digest, so
+   * turning it on never invalidates a token already minted under the policy.
+   */
+  requireRefProtected: z.literal(true).optional(),
+  /**
    * The top-level workflows whose runs may call a listed `jobWorkflowRefs` entry: the token's
    * `workflow_ref` must equal one of them. For a directly dispatched workflow the two are the
    * same file. Absent: any caller on a listed ref may use the policy.
@@ -482,9 +488,12 @@ function matchesPinnedPolicy(policy: Policy, identity: GithubIdentity): boolean 
 
 export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
 
-/** The most unexpired Cloudflare deploy tokens, and mints per hour, a policy may allow. */
+/**
+ * The most unexpired Cloudflare deploy tokens, and mints per hour, a policy may allow. 30 an hour
+ * covers a publisher that runs once per main merge in the busiest hour.
+ */
 export const CLOUDFLARE_DEPLOY_MAX_ACTIVE_CEILING = 3;
-export const CLOUDFLARE_DEPLOY_MAX_PER_HOUR_CEILING = 12;
+export const CLOUDFLARE_DEPLOY_MAX_PER_HOUR_CEILING = 30;
 
 /**
  * The most mint requests one GitHub run attempt may make in an hour under a grant with
@@ -617,10 +626,7 @@ export const GITHUB_APP_TOKEN_GRANT = 'github-app-token';
 
 /** The most mints a GitHub job's grant may allow per hour, and per run attempt under `maxPerRun`. */
 export const GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING = 12;
-/**
- * The most mints a read-only Vercel or non-fleet GCP grant (and kwf-publisher write grant) may
- * allow per hour.
- */
+/** The most mints a read-only Vercel or non-fleet GCP grant may allow per hour. */
 export const GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING = 60;
 /**
  * The most mints the pinned read-only KWF fixer fleet (`kwf-fixer` / `kwf-fixer-launcher` on
@@ -684,6 +690,23 @@ export const KWF_PUBLISHER_WORKLOAD = 'kwf-publisher';
 /** The exact GCP identity the one write grant is pinned to: a workload merely named `kwf-publisher` never qualifies. */
 export const KWF_PUBLISHER_SERVICE_ACCOUNT_EMAIL = 'kwf-publisher@kilocode.iam.gserviceaccount.com';
 export const KWF_PUBLISHER_GCP_SUBJECT = '105242345012212103847';
+/**
+ * The most mints the pinned `kwf-publisher` write grant may allow per hour: the fixer fleet's
+ * rate, since every fix it lands is one publish.
+ */
+export const KWF_PUBLISHER_MAX_PER_HOUR_CEILING = KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING;
+
+export function isPinnedKwfPublisherIdentity(
+  policy: Readonly<{ workload: string; identity: Policy['identity'] }>
+): boolean {
+  const { identity } = policy;
+  return (
+    identity.kind === 'gcp-oidc' &&
+    policy.workload === KWF_PUBLISHER_WORKLOAD &&
+    identity.serviceAccountEmail === KWF_PUBLISHER_SERVICE_ACCOUNT_EMAIL &&
+    identity.subject === KWF_PUBLISHER_GCP_SUBJECT
+  );
+}
 export const KWF_PUBLISHER_PERMISSION_CAPS: Readonly<Record<string, 'read' | 'write'>> = {
   contents: 'write',
   pull_requests: 'write',
@@ -1138,11 +1161,7 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
   const problems: string[] = [];
   const { identity } = policy;
   const isKwfPublisherGrant =
-    entry.installation === 'kwf-publisher' &&
-    identity.kind === 'gcp-oidc' &&
-    policy.workload === KWF_PUBLISHER_WORKLOAD &&
-    identity.serviceAccountEmail === KWF_PUBLISHER_SERVICE_ACCOUNT_EMAIL &&
-    identity.subject === KWF_PUBLISHER_GCP_SUBJECT;
+    entry.installation === 'kwf-publisher' && isPinnedKwfPublisherIdentity(policy);
   const isKwfReadonlyFleetGrant =
     entry.installation === 'kwf-readonly' && isPinnedKwfReadonlyFleetIdentity(policy);
   if (entry.installation === 'kwf-publisher' && !isKwfPublisherGrant) {
@@ -1279,7 +1298,9 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
     }
     const maxAllowedPerHour = isKwfReadonlyFleetGrant
       ? KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING
-      : GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING;
+      : isKwfPublisherGrant
+        ? KWF_PUBLISHER_MAX_PER_HOUR_CEILING
+        : GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING;
     if (entry.maxPerHour > maxAllowedPerHour) {
       problems.push(
         `dynamic ${GITHUB_APP_TOKEN_GRANT}: a ${identity.kind} policy allows at most ${String(maxAllowedPerHour)} mints per hour`
@@ -1378,13 +1399,36 @@ const CUSTOM_DOMAIN_CLOUD_WORKFLOWS: Readonly<Record<string, string>> = {
   'ci-deploy-uts': 'deploy-uts.yml',
   'ci-deploy-uts-feed': 'deploy-uts-feed.yml',
 };
-const KILOAPPS_IO_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
-const KILO_STS_DEV_ZONE_ID = '9015982a6cbafaed20fc9ed84b5fdaca';
+const CLOUDFLARE_CUSTOM_DOMAIN_ZONE = 'kiloapps.io';
+const CLOUDFLARE_STS_ZONE = 'kilo-sts.dev';
 
-function matchesCustomDomainZones(policy: Policy, zones: readonly string[]): boolean {
+/**
+ * The reserved script-tag pins indexed both by tag and by script name, so non-owners are rejected
+ * whichever side of the mapping they borrow and an owner's mapping can be held to its pin.
+ */
+export function reservedScriptTagIndex(pins: CloudflareDeployPins): {
+  byTag: ReadonlyMap<string, { readonly script: string; readonly ownerWorkload: string }>;
+  byScript: ReadonlyMap<string, { readonly tag: string; readonly ownerWorkload: string }>;
+} {
+  const byTag = new Map<string, { readonly script: string; readonly ownerWorkload: string }>();
+  const byScript = new Map<string, { readonly tag: string; readonly ownerWorkload: string }>();
+  for (const [tag, reserved] of Object.entries(pins.reservedScriptTags)) {
+    byTag.set(tag, reserved);
+    byScript.set(reserved.script, { tag, ownerWorkload: reserved.ownerWorkload });
+  }
+  return { byTag, byScript };
+}
+
+function matchesCustomDomainZones(
+  policy: Policy,
+  zones: readonly string[],
+  pins: CloudflareDeployPins
+): boolean {
   if (!matchesCustomDomainDeployIdentity(policy)) return false;
-  if (policy.workload === 'ci-deploy-sts') return sameList(zones, [KILO_STS_DEV_ZONE_ID]);
-  return sameList(zones, [KILOAPPS_IO_ZONE_ID]);
+  const zoneName =
+    policy.workload === 'ci-deploy-sts' ? CLOUDFLARE_STS_ZONE : CLOUDFLARE_CUSTOM_DOMAIN_ZONE;
+  const zoneId = pins.namedZones[zoneName];
+  return zoneId !== undefined && sameList(zones, [zoneId]);
 }
 
 function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
@@ -1553,6 +1597,7 @@ function cloudflareDeployProblems(
       `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: CLOUDFLARE_DEPLOY_PINS pins no reserved script tags`
     );
   }
+  const reservedPins = reservedScriptTagIndex(pins);
   const { scriptTags } = entry;
   if (scriptTags !== undefined) {
     for (const [script, tag] of Object.entries(scriptTags)) {
@@ -1561,15 +1606,19 @@ function cloudflareDeployProblems(
           `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps ${script}, which intendedScripts does not list`
         );
       }
-      const reserved = Object.hasOwn(pins.reservedScriptTags, tag)
-        ? pins.reservedScriptTags[tag]
-        : undefined;
+      const reserved = reservedPins.byTag.get(tag);
       if (
         reserved !== undefined &&
         (policy.workload !== reserved.ownerWorkload || script !== reserved.script)
       ) {
         problems.push(
           `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps ${script} to the script tag of ${reserved.script}, which is reserved for ${reserved.ownerWorkload}`
+        );
+      }
+      const reservedScript = reservedPins.byScript.get(script);
+      if (reservedScript !== undefined && policy.workload !== reservedScript.ownerWorkload) {
+        problems.push(
+          `workload ${policy.workload} maps the ${script} script tag; only ${reservedScript.ownerWorkload} may`
         );
       }
     }
@@ -1590,6 +1639,15 @@ function cloudflareDeployProblems(
     if (pins.perWorkerScriptsGroup.id === pins.scriptsWriteGroupId) {
       problems.push(
         `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: the pins name one group as both the account-wide and the per-Worker script group`
+      );
+    }
+  }
+  // Each reserved owner's cloudflare-deploy grant must map its script to its pinned tag in lockstep.
+  for (const [tag, reserved] of Object.entries(pins.reservedScriptTags)) {
+    if (reserved.ownerWorkload !== policy.workload) continue;
+    if (entry.scriptTags?.[reserved.script] !== tag) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: ${policy.workload} must map its reserved script ${reserved.script} to the reserved script tag ${tag}`
       );
     }
   }
@@ -1668,7 +1726,7 @@ function cloudflareDeployProblems(
     if (
       group.id === CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID &&
       entry.intendedRoutes.length === 0 &&
-      !matchesCustomDomainZones(policy, entry.zones)
+      !matchesCustomDomainZones(policy, entry.zones, pins)
     ) {
       problems.push(
         `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: Workers Routes Write requires zone patterns in intendedRoutes or a pinned Custom Domain workload and zone`
@@ -1685,20 +1743,30 @@ function cloudflareDeployProblems(
       );
     }
     if (
-      !pins.allowedGroups.some(allowed => allowed.id === group.id && allowed.scope === group.scope)
+      !pins.allowedGroups.some(
+        allowed =>
+          allowed.id === group.id && allowed.scope === group.scope && allowed.name === group.name
+      )
     ) {
       problems.push(
-        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: permission group ${group.id} (${group.scope}) is not an allowed deploy group (CLOUDFLARE_DEPLOY_PINS)`
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: permission group ${group.id} (${group.name}, ${group.scope}) is not an allowed deploy group (CLOUDFLARE_DEPLOY_PINS)`
       );
     }
   }
+  const stsZoneId = pins.namedZones[CLOUDFLARE_STS_ZONE];
+  if (entry.zones.length > 0 && stsZoneId === undefined) {
+    problems.push(
+      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: CLOUDFLARE_DEPLOY_PINS pins no ${CLOUDFLARE_STS_ZONE} zone; cannot enforce its reservation`
+    );
+  }
   for (const zone of entry.zones) {
     if (
-      zone === KILO_STS_DEV_ZONE_ID &&
+      stsZoneId !== undefined &&
+      zone === stsZoneId &&
       !(policy.workload === 'ci-deploy-sts' && matchesCustomDomainDeployIdentity(policy))
     ) {
       problems.push(
-        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: zone ${KILO_STS_DEV_ZONE_ID} (kilo-sts.dev) is reserved for ci-deploy-sts`
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: zone ${stsZoneId} (${CLOUDFLARE_STS_ZONE}) is reserved for ci-deploy-sts`
       );
     }
     for (const environment of policy.environments) {

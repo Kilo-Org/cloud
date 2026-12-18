@@ -30,6 +30,15 @@ const PROBE_RESPONSE_MAX_BYTES = 8 * 1024 * 1024;
 // margin only bounds a request whose caller vanished before its signal fired.
 const PROBE_TIMEOUT_MARGIN_MS = 5_000;
 const INTERNAL_HOST = 'container';
+// A clean synchronous `/run` leaves no callback delivery pending in the container, so a short
+// post-run grace replaces the full `sleepAfter` fallback for that case.
+const POST_RUN_IDLE_STOP_DELAY_SECONDS = 30;
+const POST_RUN_IDLE_STOP_CALLBACK = 'postRunIdleStop';
+const RUN_DELIVERY_STATE_HEADER = 'x-kilo-benchmark-delivery-state';
+const RUN_DELIVERY_SETTLED = 'settled';
+// The idle-stop generation lives in durable storage so a Durable Object eviction during the
+// grace window cannot reset it to a colliding value and silently skip the prompt shutdown.
+const IDLE_STOP_TOKEN_STORAGE_KEY = 'post-run-idle-stop-token';
 
 const PaidGenerationSchema = z.object({
   runId: z.string().min(1),
@@ -136,10 +145,13 @@ export class BenchRunnerContainer extends Container<Env> {
   // Direct probe calls run in this object, not in the container, so the generation's abort
   // controller survives while another isolate asks to cancel it.
   private readonly probeRuns = new Map<string, AbortController>();
+  private activeContainerRequests = 0;
+  private idleStopTransactions: Promise<void> = Promise.resolve();
 
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === 'POST' && url.pathname === '/admin/destroy') {
+      await this.cancelScheduledIdleStop();
       await this.destroy();
       return new Response('destroyed');
     }
@@ -151,12 +163,52 @@ export class BenchRunnerContainer extends Container<Env> {
       return this.runProbe(request);
     }
     if (request.method === 'POST' && url.pathname === '/cancel') {
-      return this.cancelPaidCase(request);
+      return this.trackContainerRequest(() => this.cancelPaidCase(request), {
+        idleStopRequest: request,
+        clearIdleStopBeforeRun: false,
+      });
     }
     if (request.method === 'POST' && url.pathname === '/run') {
-      const refused = await this.refusedRun(request);
-      if (refused !== null) return refused;
+      return this.trackContainerRequest(() => this.forwardToContainer(request), {
+        admission: () => this.refusedRun(request),
+        idleStopRequest: request,
+      });
     }
+    return this.trackContainerRequest(() => this.forwardToContainer(request));
+  }
+
+  private async trackContainerRequest(
+    run: () => Promise<Response>,
+    options: {
+      admission?: () => Promise<Response | null>;
+      idleStopRequest?: Request;
+      clearIdleStopBeforeRun?: boolean;
+    } = {}
+  ): Promise<Response> {
+    // Count the request synchronously, before any await, so a firing idle callback can never
+    // observe an idle container while this request is still being accepted, including while
+    // its admission check is still pending.
+    this.activeContainerRequests += 1;
+    let response: Response;
+    try {
+      const refused = options.admission === undefined ? null : await options.admission();
+      if (refused !== null) return refused;
+      // Any forwarded container work cancels a pending prompt shutdown so back-to-back chunks
+      // and empty-output retries keep a warm container. This runs only once work is certain to
+      // be forwarded: a refused `/run` and an early `/cancel` return must not clear a pending
+      // idle stop.
+      if (options.clearIdleStopBeforeRun !== false) await this.cancelScheduledIdleStop();
+      response = await run();
+    } finally {
+      this.activeContainerRequests -= 1;
+    }
+    if (options.idleStopRequest !== undefined) {
+      await this.schedulePostRequestIdleStopIfEligible(options.idleStopRequest, response);
+    }
+    return response;
+  }
+
+  private async forwardToContainer(request: Request): Promise<Response> {
     const response = await super.fetch(withCallerCancellation(request));
     if (response.status !== 500) return response;
     const body = await response.text();
@@ -174,6 +226,91 @@ export class BenchRunnerContainer extends Container<Env> {
       statusText: response.statusText,
       headers,
     });
+  }
+
+  private async schedulePostRequestIdleStopIfEligible(
+    request: Request,
+    response: Response
+  ): Promise<void> {
+    try {
+      if (request.method !== 'POST') return;
+      const path = new URL(request.url).pathname;
+      if (path !== '/run' && path !== '/cancel') return;
+      // A `/cancel` still reaches the container after its caller goes away, so only `/run`
+      // gives up arming the idle stop when the caller's signal is already aborted.
+      const callerGone = () => path === '/run' && request.signal.aborted;
+      if (callerGone()) return;
+      if (response.status !== 200 && response.status !== 409) return;
+      // Responses without the settled marker come from an older container image during a
+      // rolling deploy; keep the full `sleepAfter` fallback for them.
+      if (response.headers.get(RUN_DELIVERY_STATE_HEADER) !== RUN_DELIVERY_SETTLED) return;
+      await this.serializeIdleStopTransaction(async () => {
+        if (callerGone() || this.activeContainerRequests !== 0) return;
+        const token = await this.nextIdleStopToken();
+        // New work may have arrived while the token was persisted; that request cancels the
+        // schedule, and arming one here would leave a live callback matching storage.
+        if (callerGone() || this.activeContainerRequests !== 0) return;
+        await this.schedule(POST_RUN_IDLE_STOP_DELAY_SECONDS, POST_RUN_IDLE_STOP_CALLBACK, token);
+      });
+    } catch {
+      // Idle-stop bookkeeping must never alter an already completed container response.
+    }
+  }
+
+  private async cancelScheduledIdleStop(): Promise<void> {
+    await this.serializeIdleStopTransaction(async () => {
+      try {
+        await this.nextIdleStopToken();
+      } catch {
+        // The `sleepAfter` fallback still bounds the container if the token cannot be persisted.
+      }
+      await this.clearIdleStopSchedule();
+    });
+  }
+
+  private serializeIdleStopTransaction(run: () => Promise<void>): Promise<void> {
+    const next = this.idleStopTransactions.then(run, run);
+    this.idleStopTransactions = next.catch(() => {});
+    return next;
+  }
+
+  private async clearIdleStopSchedule(): Promise<void> {
+    try {
+      const pending: unknown = this.deleteSchedules(POST_RUN_IDLE_STOP_CALLBACK);
+      if (pending instanceof Promise) await pending.catch(() => {});
+    } catch {
+      // The `sleepAfter` fallback still bounds the container if clearing fails.
+    }
+  }
+
+  private async nextIdleStopToken(): Promise<number> {
+    const current = await this.currentIdleStopToken();
+    const token = current + 1;
+    await this.ctx.storage.put(IDLE_STOP_TOKEN_STORAGE_KEY, token);
+    return token;
+  }
+
+  private async currentIdleStopToken(): Promise<number> {
+    const stored = await this.ctx.storage.get<number>(IDLE_STOP_TOKEN_STORAGE_KEY);
+    return typeof stored === 'number' ? stored : 0;
+  }
+
+  // Scheduled callback from the Container scheduler. The token makes a superseded or stale
+  // schedule a no-op; an active request or a stopped container also leaves it alone.
+  async postRunIdleStop(token?: unknown): Promise<void> {
+    if (typeof token !== 'number') return;
+    if (this.activeContainerRequests > 0) return;
+    try {
+      if (token !== (await this.currentIdleStopToken())) return;
+      const state = await this.getState();
+      if (token !== (await this.currentIdleStopToken()) || this.activeContainerRequests > 0) {
+        return;
+      }
+      if (state.status !== 'running' && state.status !== 'healthy') return;
+      await this.stop();
+    } catch {
+      // A failed prompt shutdown leaves the normal `sleepAfter` fallback in place.
+    }
   }
 
   // The paid generation of a `/run` is carried in a header so this guard never buffers the
@@ -226,6 +363,9 @@ export class BenchRunnerContainer extends Container<Env> {
     if (state.status !== 'running' && state.status !== 'healthy') {
       return Response.json({ cancelled: false, state: 'not_running' });
     }
+    // Only clear a pending prompt shutdown once this cancel will actually reach the
+    // container; the early returns above leave any armed idle stop untouched.
+    await this.cancelScheduledIdleStop();
     // The request is rebuilt without the caller's signal: a pause must stop the subprocess
     // even when the request that carries it ends. An instance with no running container has
     // no subprocess of any generation, and answering above keeps it asleep.

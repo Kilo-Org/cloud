@@ -6,7 +6,10 @@ import { TRPCError } from '@trpc/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import type { InteractiveOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureMemberOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { User } from '@kilocode/db/schema';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
@@ -70,6 +73,34 @@ export type StartStatefulOAuthConnectOptions = HandleStatefulOAuthConnectOptions
 
 function ownerToOAuthStateOwner(owner: Owner): string {
   return owner.type === 'org' ? `org_${owner.id}` : `user_${owner.id}`;
+}
+
+export type SignedOrganizationScopeCredential = {
+  signedOrganizationId?: string;
+  utsSignedOrganizationId?: string;
+  utsPersonalScopeOnly?: true;
+};
+
+/**
+ * Refuses a request whose signed credential is scoped to a different tenant
+ * than the OAuth target. An empty target is personal scope.
+ */
+export function signedOrganizationScopeMismatchResponse(
+  credential: SignedOrganizationScopeCredential,
+  organizationId: string | null | undefined
+): Response | null {
+  try {
+    assertSignedOrganizationScope(credential, organizationId || undefined);
+    return null;
+  } catch (error) {
+    if (error instanceof TRPCError && error.code === 'FORBIDDEN') {
+      return NextResponse.json(
+        { error: 'org_mismatch' },
+        { status: 403, headers: { 'cache-control': 'no-store' } }
+      );
+    }
+    throw error;
+  }
 }
 
 export function appendIntegrationOAuthRedirectQuery(path: string, queryParam: string): string {
@@ -217,11 +248,16 @@ export async function handleStatefulPlatformOAuthConnect(
   options: HandleStatefulOAuthConnectOptions
 ): Promise<Response> {
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
+    const auth = await getUserFromAuth({ adminOnly: false });
+    if (auth.authFailedResponse) {
       return redirectToSignInForOAuthConnect(request);
     }
-    return await startStatefulOAuthConnect(request, { ...options, user });
+    const scopeMismatch = signedOrganizationScopeMismatchResponse(
+      auth,
+      request.nextUrl.searchParams.get('organizationId')
+    );
+    if (scopeMismatch) return scopeMismatch;
+    return await startStatefulOAuthConnect(request, { ...options, user: auth.user });
   } catch (error) {
     return oauthConnectFailure(request, options.platform, error, options.source);
   }

@@ -456,13 +456,32 @@ export function buildReviewThreadsResult(args: {
   hasNextPage: boolean;
   endCursor: string | null;
   /**
-   * Whether the caller stopped reading issue comments at the page ceiling.
-   * Only `true` reaches the result, so a thread list under the ceiling keeps
-   * the shape it always had.
+   * Whether the caller stopped reading issue comments at the page or byte
+   * ceiling. Only `true` reaches the result, so a thread list under the
+   * ceiling keeps the shape it always had.
    */
   conversationTruncated?: boolean;
+  /**
+   * Whether any review thread stopped reading its comments at the page or byte
+   * ceiling. Only `true` reaches the result.
+   */
+  threadCommentsTruncated?: boolean;
+  /**
+   * Whether review thread metadata was clamped or dropped to fit the response
+   * byte ceiling. Only `true` reaches the result.
+   */
+  threadsTruncated?: boolean;
 }): GitHubPrReviewReviewThreadsResult {
-  const { threads, conversation, page, hasNextPage, endCursor, conversationTruncated } = args;
+  const {
+    threads,
+    conversation,
+    page,
+    hasNextPage,
+    endCursor,
+    conversationTruncated,
+    threadCommentsTruncated,
+    threadsTruncated,
+  } = args;
   const dtos: GitHubPrReviewReviewThread[] = threads.map(t => {
     const subjectType: 'LINE' | 'FILE' = t.subjectType === 'FILE' ? 'FILE' : 'LINE';
     const diffSide = t.diffSide === 'LEFT' || t.diffSide === 'RIGHT' ? t.diffSide : null;
@@ -490,9 +509,12 @@ export function buildReviewThreadsResult(args: {
     conversation: conversation.map(mapReviewComment),
     nextCursor,
   };
-  return GitHubPrReviewReviewThreadsResultSchema.parse(
-    conversationTruncated ? { ...base, truncated: true } : base
-  );
+  return GitHubPrReviewReviewThreadsResultSchema.parse({
+    ...base,
+    ...(conversationTruncated ? { truncated: true } : {}),
+    ...(threadCommentsTruncated ? { threadCommentsTruncated: true } : {}),
+    ...(threadsTruncated ? { threadsTruncated: true } : {}),
+  });
 }
 
 // A GraphQL `search(type: ISSUE)` node. GitHub can return non-PullRequest

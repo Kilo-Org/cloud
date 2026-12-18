@@ -161,6 +161,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/cloud-agent-sentry-sourcemaps.yml@refs/heads/main"
       ],
@@ -193,6 +194,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/kilo-mcp-catalog.yml@refs/heads/main"
       ],
@@ -219,6 +221,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/extension-store-release.yml@refs/heads/main"
       ],
@@ -291,6 +294,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main"
       ],
@@ -325,6 +329,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-audit-relay.yml@refs/heads/main"
       ],
@@ -461,6 +466,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-cloud-agent-next.yml@refs/heads/main"
       ],
@@ -546,6 +552,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/kilo-mcp-catalog.yml@refs/heads/main"
       ],
@@ -601,6 +608,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/cloud-agent-runtime-publish.yml@refs/heads/main"
       ],
@@ -629,7 +637,7 @@
         "intendedScripts": [],
         "ttlSeconds": 3600,
         "maxActive": 1,
-        "maxPerHour": 12
+        "maxPerHour": 30
       }
     ]
   },
@@ -647,6 +655,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main"
       ],
@@ -857,6 +866,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-internal-read-proxy.yml@refs/heads/main"
       ],
@@ -1004,6 +1014,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads/main"
       ],
@@ -1068,6 +1079,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main"
       ],
@@ -1140,6 +1152,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-uts-feed.yml@refs/heads/main"
       ],
@@ -1207,6 +1220,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-uts.yml@refs/heads/main"
       ],
@@ -1279,6 +1293,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main"
       ],
@@ -1310,6 +1325,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main"
       ],
@@ -1448,6 +1464,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/kilo-app-changelog-history.yml@refs/heads/main"
       ],
@@ -1474,6 +1491,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/kilo-app-changelog-history.yml@refs/heads/main"
       ],
@@ -1511,6 +1529,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main"
       ],
@@ -1538,6 +1557,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main"
       ],
@@ -1564,6 +1584,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main"
       ],
@@ -1885,6 +1906,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main"
       ],
@@ -1968,19 +1990,12 @@
       "environment": "automation",
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/nix-hashes.yml@refs/heads/main",
-        "Kilo-Org/kilocode/.github/workflows/prepare-jetbrains-release.yml@refs/heads/main",
-        "Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main"
+        "Kilo-Org/kilocode/.github/workflows/prepare-jetbrains-release.yml@refs/heads/main"
       ],
       "events": [
         "push",
         "workflow_dispatch"
-      ],
-      "jobWorkflowEvents": {
-        "Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main": [
-          "schedule",
-          "workflow_dispatch"
-        ]
-      }
+      ]
     },
     "secrets": [],
     "dynamic": [
@@ -2049,35 +2064,6 @@
         "maxPerHour": 4
       }
     ]
-  },
-  "ci-kilocode-docs-sync.yaml": {
-    "workload": "ci-kilocode-docs-sync",
-    "environments": [
-      "production"
-    ],
-    "identity": {
-      "kind": "github-oidc",
-      "repository": "Kilo-Org/kilocode",
-      "repositoryId": "946087422",
-      "repositoryOwnerId": "201822503",
-      "environment": "agent",
-      "refs": [
-        "refs/heads/main"
-      ],
-      "jobWorkflowRefs": [
-        "Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main"
-      ],
-      "events": [
-        "schedule",
-        "workflow_dispatch"
-      ],
-      "directWorkflow": true,
-      "legacySubject": true
-    },
-    "scopes": [
-      "uts:bot-token.mint"
-    ],
-    "secrets": []
   },
   "ci-kilocode-landing-review-bot.yaml": {
     "workload": "ci-kilocode-landing-review-bot",
@@ -2394,6 +2380,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main"
       ],
@@ -2430,6 +2417,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/prod-operator-script.yml@refs/heads/main"
       ],
@@ -2467,6 +2455,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/prod-operator-script.yml@refs/heads/main"
       ],
@@ -2504,6 +2493,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/uts-production-migrations.yml@refs/heads/main"
       ],
@@ -2541,6 +2531,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/promote-vercel-deployment.yml@refs/heads/main"
       ],
@@ -2808,9 +2799,16 @@
     "secrets": [
       "IRP_AXIOM_QUERY_TOKEN",
       "IRP_SENTRY_READ_TOKEN",
+      "IRP_POSTHOG_READ_TOKEN",
       "IRP_R2_ACCESS_KEY_ID",
       "IRP_R2_SECRET_ACCESS_KEY",
       "IRP_CF_AE_READ_TOKEN",
+      "IRP_CF_BILLING_READ_TOKEN",
+      "IRP_VERCEL_BILLING_TOKEN",
+      "IRP_AWS_COST_ACCESS_KEY_ID",
+      "IRP_AWS_COST_SECRET_ACCESS_KEY",
+      "IRP_AXIOM_AUDIT_READ_TOKEN",
+      "IRP_PYLON_READ_TOKEN",
       "IRP_DO_RPC_HMAC_KEY",
       "IRP_DO_RPC_HMAC_KEY_PREVIOUS"
     ],
@@ -3025,9 +3023,12 @@
     },
     "secrets": [
       "KWF_EVGENY_REVIEW_SECRET",
-      "KWF_SLACK_ALERT_WEBHOOK_URL"
+      "KWF_SLACK_ALERT_WEBHOOK_URL",
+      "KWF_SLACK_FEED_WEBHOOK_URL"
     ],
-    "scopes": [],
+    "scopes": [
+      "internal-read-proxy:posthog.read"
+    ],
     "dynamic": [
       {
         "grant": "github-app-token",
@@ -3172,7 +3173,7 @@
           "statuses": "read",
           "workflows": "write"
         },
-        "maxPerHour": 60
+        "maxPerHour": 240
       },
       {
         "grant": "github-app-token",
@@ -3188,7 +3189,7 @@
           "statuses": "read",
           "workflows": "write"
         },
-        "maxPerHour": 60
+        "maxPerHour": 240
       },
       {
         "grant": "github-app-token",
@@ -3203,7 +3204,7 @@
           "checks": "read",
           "statuses": "read"
         },
-        "maxPerHour": 60
+        "maxPerHour": 240
       }
     ]
   },
@@ -3219,13 +3220,17 @@
       "subject": "106644449633204944029"
     },
     "secrets": [
+      "KWF_ORCAROUTER_API_KEY",
       "KWF_SLACK_ALERT_WEBHOOK_URL"
     ],
     "scopes": [
       "uts:bot-token.mint",
       "internal-read-proxy:axiom.read",
+      "internal-read-proxy:billing.read",
       "internal-read-proxy:db.explain",
-      "internal-read-proxy:sentry.read"
+      "internal-read-proxy:sentry.read",
+      "internal-read-proxy:posthog.read",
+      "internal-read-proxy:pylon.read"
     ],
     "dynamic": [
       {

@@ -5,21 +5,90 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
-jest.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => undefined }) }));
+const mockRefresh = jest.fn();
+jest.mock('next/navigation', () => ({ useRouter: () => ({ refresh: mockRefresh }) }));
 jest.mock('next/link', () => ({
   __esModule: true,
   default: ({ href, children }: { href: string; children: React.ReactNode }) =>
     React.createElement('a', { href }, children),
 }));
+
+const mockCropAndEncodeAvatar = jest.fn<(file: File) => Promise<string>>();
+jest.mock('./avatar-crop', () => ({
+  cropAndEncodeAvatar: (file: File) => mockCropAndEncodeAvatar(file),
+}));
+
+type MockMutationOptions = {
+  _key?: string;
+  onSuccess?: (data?: unknown) => void;
+  onError?: (error?: unknown) => void;
+};
+
 jest.mock('@/lib/trpc/utils', () => ({
-  useTRPC: () => ({ user: { updateProfile: { mutationOptions: () => ({}) } } }),
+  useTRPC: () => ({
+    user: {
+      updateProfile: {
+        mutationOptions: (opts?: MockMutationOptions) => ({ ...opts, _key: 'updateProfile' }),
+      },
+      uploadAvatar: {
+        mutationOptions: (opts?: MockMutationOptions) => ({ ...opts, _key: 'uploadAvatar' }),
+      },
+      removeAvatar: {
+        mutationOptions: (opts?: MockMutationOptions) => ({ ...opts, _key: 'removeAvatar' }),
+      },
+    },
+  }),
 }));
-const mockMutate = jest.fn();
+
+const mockUpdateProfileMutate = jest.fn();
+const mockUploadAvatarMutate = jest.fn();
+const mockRemoveAvatarMutate = jest.fn();
+const mutationOptionsByKey: Record<string, MockMutationOptions | undefined> = {};
+const mutationPendingByKey: Record<string, boolean> = {
+  updateProfile: false,
+  uploadAvatar: false,
+  removeAvatar: false,
+};
+let lastDialogOnOpenChange: ((open: boolean) => void) | undefined;
+
 jest.mock('@tanstack/react-query', () => ({
-  useMutation: () => ({ mutate: mockMutate, isPending: false, error: null }),
+  useMutation: (opts: MockMutationOptions) => {
+    if (opts?._key) {
+      mutationOptionsByKey[opts._key] = opts;
+    }
+    if (opts?._key === 'uploadAvatar') {
+      return {
+        mutate: mockUploadAvatarMutate,
+        isPending: Boolean(mutationPendingByKey.uploadAvatar),
+        error: null,
+      };
+    }
+    if (opts?._key === 'removeAvatar') {
+      return {
+        mutate: mockRemoveAvatarMutate,
+        isPending: Boolean(mutationPendingByKey.removeAvatar),
+        error: null,
+      };
+    }
+    return {
+      mutate: mockUpdateProfileMutate,
+      isPending: Boolean(mutationPendingByKey.updateProfile),
+      error: null,
+    };
+  },
 }));
+
 jest.mock('@/components/ui/dialog', () => ({
-  Dialog: ({ children }: { children: React.ReactNode }) => children,
+  Dialog: ({
+    children,
+    onOpenChange,
+  }: {
+    children: React.ReactNode;
+    onOpenChange?: (open: boolean) => void;
+  }) => {
+    lastDialogOnOpenChange = onOpenChange;
+    return children;
+  },
   DialogContent: ({ children }: { children: React.ReactNode }) =>
     React.createElement('div', { role: 'dialog' }, children),
   DialogHeader: ({ children }: { children: React.ReactNode }) =>
@@ -30,9 +99,22 @@ jest.mock('@/components/ui/dialog', () => ({
     React.createElement('div', null, children),
 }));
 
+jest.mock('@/components/ui/avatar', () => ({
+  Avatar: ({ children, className }: { children: React.ReactNode; className?: string }) =>
+    React.createElement('span', { className, 'data-testid': 'avatar' }, children),
+  AvatarImage: ({ src, alt }: { src?: string; alt?: string }) =>
+    React.createElement('img', { src, alt }),
+  AvatarFallback: ({ children }: { children: React.ReactNode }) =>
+    React.createElement('span', null, children),
+}));
+
 type EditProfileDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  displayName?: string | null;
+  email?: string | null;
+  imageUrl?: string | null;
+  hasCustomAvatar?: boolean;
   linkedinUrl: string | null;
   githubUrl: string | null;
   githubLinkedViaOAuth: boolean;
@@ -121,7 +203,15 @@ describe('EditProfileDialog validation', () => {
   let cleanup: (() => void) | undefined;
 
   beforeEach(() => {
-    mockMutate.mockClear();
+    mockUpdateProfileMutate.mockClear();
+    mockUploadAvatarMutate.mockClear();
+    mockRemoveAvatarMutate.mockClear();
+    mockCropAndEncodeAvatar.mockReset();
+    mockRefresh.mockClear();
+    mutationPendingByKey.updateProfile = false;
+    mutationPendingByKey.uploadAvatar = false;
+    mutationPendingByKey.removeAvatar = false;
+    lastDialogOnOpenChange = undefined;
   });
 
   afterEach(() => {
@@ -134,12 +224,20 @@ describe('EditProfileDialog validation', () => {
   function mountDialog(
     dom: { container: HTMLElement },
     options: {
+      displayName?: string | null;
+      email?: string | null;
+      imageUrl?: string | null;
+      hasCustomAvatar?: boolean;
       githubLinkedViaOAuth?: boolean;
       linkedinUrl?: string;
       githubUrl?: string;
     } = {}
   ) {
     const {
+      displayName = 'Ada Lovelace',
+      email = 'ada@example.com',
+      imageUrl = null,
+      hasCustomAvatar = false,
       githubLinkedViaOAuth = false,
       linkedinUrl = 'not-a-url',
       githubUrl = 'not-a-url',
@@ -150,6 +248,10 @@ describe('EditProfileDialog validation', () => {
         React.createElement(EditProfileDialog, {
           open: true,
           onOpenChange: () => undefined,
+          displayName,
+          email,
+          imageUrl,
+          hasCustomAvatar,
           linkedinUrl,
           githubUrl,
           githubLinkedViaOAuth,
@@ -244,7 +346,7 @@ describe('EditProfileDialog validation', () => {
 
     pressSave(dom);
 
-    expect(mockMutate.mock.calls).toStrictEqual([
+    expect(mockUpdateProfileMutate.mock.calls).toStrictEqual([
       [
         {
           linkedin_url: 'https://linkedin.com/in/example',
@@ -265,7 +367,7 @@ describe('EditProfileDialog validation', () => {
 
     pressSave(dom);
 
-    expect(mockMutate.mock.calls).toStrictEqual([
+    expect(mockUpdateProfileMutate.mock.calls).toStrictEqual([
       [
         {
           linkedin_url: 'https://linkedin.com/in/example',
@@ -285,6 +387,17 @@ describe('EditProfileDialog validation', () => {
     if (!input) throw new Error('LinkedIn input missing');
     expect(input.getAttribute('aria-describedby')).toBe('linkedin-url-error');
 
+    act(() => {
+      root?.render(
+        React.createElement(EditProfileDialog, {
+          open: false,
+          onOpenChange: () => undefined,
+          linkedinUrl: 'https://linkedin.com/in/example',
+          githubUrl: 'https://github.com/example',
+          githubLinkedViaOAuth: false,
+        })
+      );
+    });
     act(() => {
       root?.render(
         React.createElement(EditProfileDialog, {
@@ -325,5 +438,476 @@ describe('EditProfileDialog validation', () => {
 
     const ids = Array.from(dom.container.querySelectorAll('[id]')).map(element => element.id);
     expect(ids).toEqual([...new Set(ids)]);
+  });
+
+  it('validates edited display names and sends display_name only when changed', () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    mountDialog(dom, {
+      displayName: 'ddupeyron',
+      linkedinUrl: 'https://linkedin.com/in/example',
+      githubUrl: 'https://github.com/example',
+    });
+
+    const input = dom.container.querySelector('#display-name') as HTMLInputElement | null;
+    if (!input) throw new Error('Display name input missing');
+
+    const setInputValue = (value: string) => {
+      const reactPropsKey = Object.keys(input).find(key => key.startsWith('__reactProps$'));
+      const reactProps = reactPropsKey
+        ? ((input as unknown as Record<string, unknown>)[reactPropsKey] as
+            | { onChange?: (event: { target: { value: string } }) => void }
+            | undefined)
+        : undefined;
+      if (!reactProps?.onChange) throw new Error('React onChange handler missing on input');
+      act(() => {
+        input.value = value;
+        reactProps.onChange?.({ target: { value } });
+      });
+    };
+
+    setInputValue('denis@anaconda.com');
+    pressSave(dom);
+    expect(mockUpdateProfileMutate).not.toHaveBeenCalled();
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(input.getAttribute('aria-describedby')).toBe('display-name-error');
+    expect(dom.container.querySelector('#display-name-error')?.textContent).toContain('@');
+
+    setInputValue('  Denis Dupeyron  ');
+    pressSave(dom);
+    expect(mockUpdateProfileMutate.mock.calls).toStrictEqual([
+      [
+        {
+          display_name: 'Denis Dupeyron',
+          linkedin_url: 'https://linkedin.com/in/example',
+          github_url: 'https://github.com/example',
+        },
+      ],
+    ]);
+  });
+
+  it('uploads a cropped avatar and updates preview on success', async () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    mountDialog(dom, { imageUrl: null, hasCustomAvatar: false });
+
+    expect(
+      Array.from(dom.container.querySelectorAll('button')).find(
+        button => button.textContent?.trim() === 'Remove'
+      )
+    ).toBeUndefined();
+
+    const fileInput = dom.container.querySelector(
+      '#profile-avatar-input'
+    ) as HTMLInputElement | null;
+    if (!fileInput) throw new Error('Avatar file input missing');
+    expect(fileInput.getAttribute('accept')).toBe('image/png,image/jpeg,image/webp');
+
+    mockCropAndEncodeAvatar.mockResolvedValue('AAAA');
+
+    const reactPropsKey = Object.keys(fileInput).find(key => key.startsWith('__reactProps$'));
+    const reactProps = reactPropsKey
+      ? ((fileInput as unknown as Record<string, unknown>)[reactPropsKey] as
+          | { onChange?: (event: { target: { files: File[]; value: string } }) => Promise<void> }
+          | undefined)
+      : undefined;
+    if (!reactProps?.onChange) throw new Error('React onChange handler missing on file input');
+
+    const fakeFile = new File(['png-bytes'], 'avatar.png', { type: 'image/png' });
+    await act(async () => {
+      await reactProps.onChange?.({ target: { files: [fakeFile], value: 'avatar.png' } });
+    });
+
+    expect(mockCropAndEncodeAvatar).toHaveBeenCalledWith(fakeFile);
+    expect(mockUploadAvatarMutate).toHaveBeenCalledWith({ data_base64: 'AAAA' });
+
+    act(() => {
+      mutationOptionsByKey.uploadAvatar?.onSuccess?.({
+        image_url: 'https://app.kilo.ai/api/avatars/12345678-1234-4234-8234-123456789abc',
+      });
+    });
+
+    const img = dom.container.querySelector('img');
+    expect(img?.getAttribute('src')).toBe(
+      'https://app.kilo.ai/api/avatars/12345678-1234-4234-8234-123456789abc'
+    );
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows an accessible alert when avatar processing fails', async () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    mountDialog(dom, { imageUrl: null });
+
+    const fileInput = dom.container.querySelector(
+      '#profile-avatar-input'
+    ) as HTMLInputElement | null;
+    if (!fileInput) throw new Error('Avatar file input missing');
+
+    mockCropAndEncodeAvatar.mockRejectedValue(new Error('Choose a PNG, JPEG, or WebP image.'));
+
+    const reactPropsKey = Object.keys(fileInput).find(key => key.startsWith('__reactProps$'));
+    const reactProps = reactPropsKey
+      ? ((fileInput as unknown as Record<string, unknown>)[reactPropsKey] as
+          | { onChange?: (event: { target: { files: File[]; value: string } }) => Promise<void> }
+          | undefined)
+      : undefined;
+    if (!reactProps?.onChange) throw new Error('React onChange handler missing on file input');
+
+    const badFile = new File(['<svg/>'], 'evil.svg', { type: 'image/svg+xml' });
+    await act(async () => {
+      await reactProps.onChange?.({ target: { files: [badFile], value: 'evil.svg' } });
+    });
+
+    expect(mockUploadAvatarMutate).not.toHaveBeenCalled();
+    expect(fileInput.getAttribute('tabindex')).toBe('-1');
+    expect(fileInput.getAttribute('aria-hidden')).toBe('true');
+    expect(fileInput.getAttribute('aria-invalid')).toBe('true');
+    expect(fileInput.getAttribute('aria-describedby')).toBe('profile-avatar-error');
+    const uploadButton = Array.from(dom.container.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Upload photo')
+    );
+    expect(uploadButton?.getAttribute('aria-describedby')).toBe('profile-avatar-error');
+    const errorEl = dom.container.querySelector('#profile-avatar-error');
+    expect(errorEl?.getAttribute('role')).toBe('alert');
+    expect(errorEl?.textContent).toContain('PNG, JPEG, or WebP');
+  });
+
+  it('preserves unsaved display name and URL edits across avatar upload/remove refreshes', () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    mountDialog(dom, {
+      displayName: 'Ada Lovelace',
+      imageUrl: 'https://lh3.googleusercontent.com/old-photo',
+      hasCustomAvatar: false,
+      linkedinUrl: 'https://linkedin.com/in/ada',
+      githubUrl: 'https://github.com/ada',
+    });
+
+    const setFieldValue = (selector: string, value: string) => {
+      const input = dom.container.querySelector(selector) as HTMLInputElement | null;
+      if (!input) throw new Error(`Input ${selector} missing`);
+      const reactPropsKey = Object.keys(input).find(key => key.startsWith('__reactProps$'));
+      const reactProps = reactPropsKey
+        ? ((input as unknown as Record<string, unknown>)[reactPropsKey] as
+            | { onChange?: (event: { target: { value: string } }) => void }
+            | undefined)
+        : undefined;
+      if (!reactProps?.onChange) throw new Error(`React onChange missing on ${selector}`);
+      act(() => {
+        input.value = value;
+        reactProps.onChange?.({ target: { value } });
+      });
+    };
+
+    setFieldValue('#display-name', 'Grace Hopper');
+    setFieldValue('#linkedin-url', 'https://linkedin.com/in/grace');
+    setFieldValue('#github-url', 'https://github.com/grace');
+
+    const newAvatarUrl = 'https://app.kilo.ai/api/avatars/12345678-1234-4234-8234-123456789abc';
+    act(() => {
+      mutationOptionsByKey.uploadAvatar?.onSuccess?.({ image_url: newAvatarUrl });
+    });
+    // Simulate router.refresh() passing updated server props while the dialog stays open.
+    act(() => {
+      root?.render(
+        React.createElement(EditProfileDialog, {
+          open: true,
+          onOpenChange: () => undefined,
+          displayName: 'Ada Lovelace',
+          email: 'ada@example.com',
+          imageUrl: newAvatarUrl,
+          hasCustomAvatar: true,
+          linkedinUrl: 'https://linkedin.com/in/ada',
+          githubUrl: 'https://github.com/ada',
+          githubLinkedViaOAuth: false,
+        })
+      );
+    });
+
+    expect((dom.container.querySelector('#display-name') as HTMLInputElement | null)?.value).toBe(
+      'Grace Hopper'
+    );
+    expect((dom.container.querySelector('#linkedin-url') as HTMLInputElement | null)?.value).toBe(
+      'https://linkedin.com/in/grace'
+    );
+    expect((dom.container.querySelector('#github-url') as HTMLInputElement | null)?.value).toBe(
+      'https://github.com/grace'
+    );
+
+    act(() => {
+      mutationOptionsByKey.removeAvatar?.onSuccess?.();
+    });
+    act(() => {
+      root?.render(
+        React.createElement(EditProfileDialog, {
+          open: true,
+          onOpenChange: () => undefined,
+          displayName: 'Ada Lovelace',
+          email: 'ada@example.com',
+          imageUrl: '',
+          hasCustomAvatar: false,
+          linkedinUrl: 'https://linkedin.com/in/ada',
+          githubUrl: 'https://github.com/ada',
+          githubLinkedViaOAuth: false,
+        })
+      );
+    });
+
+    expect((dom.container.querySelector('#display-name') as HTMLInputElement | null)?.value).toBe(
+      'Grace Hopper'
+    );
+    expect((dom.container.querySelector('#linkedin-url') as HTMLInputElement | null)?.value).toBe(
+      'https://linkedin.com/in/grace'
+    );
+    expect((dom.container.querySelector('#github-url') as HTMLInputElement | null)?.value).toBe(
+      'https://github.com/grace'
+    );
+  });
+
+  it('blocks closing the dialog while avatar or profile mutations are busy', () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    const onOpenChange = jest.fn();
+    mutationPendingByKey.uploadAvatar = true;
+
+    act(() => {
+      root = createRoot(dom.container);
+      root.render(
+        React.createElement(EditProfileDialog, {
+          open: true,
+          onOpenChange,
+          displayName: 'Ada Lovelace',
+          email: 'ada@example.com',
+          imageUrl: null,
+          hasCustomAvatar: false,
+          linkedinUrl: null,
+          githubUrl: null,
+          githubLinkedViaOAuth: false,
+        })
+      );
+    });
+
+    act(() => {
+      lastDialogOnOpenChange?.(false);
+    });
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    mutationPendingByKey.uploadAvatar = false;
+    act(() => {
+      root?.render(
+        React.createElement(EditProfileDialog, {
+          open: true,
+          onOpenChange,
+          displayName: 'Ada Lovelace',
+          email: 'ada@example.com',
+          imageUrl: null,
+          hasCustomAvatar: false,
+          linkedinUrl: null,
+          githubUrl: null,
+          githubLinkedViaOAuth: false,
+        })
+      );
+    });
+
+    act(() => {
+      lastDialogOnOpenChange?.(false);
+    });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('does not trigger upload mutation if unmounted while encoding an avatar', async () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    mountDialog(dom, { imageUrl: null });
+
+    let resolveEncode: ((value: string) => void) | undefined;
+    mockCropAndEncodeAvatar.mockReturnValue(
+      new Promise<string>(resolve => {
+        resolveEncode = resolve;
+      })
+    );
+
+    const fileInput = dom.container.querySelector(
+      '#profile-avatar-input'
+    ) as HTMLInputElement | null;
+    if (!fileInput) throw new Error('Avatar file input missing');
+    const reactPropsKey = Object.keys(fileInput).find(key => key.startsWith('__reactProps$'));
+    const reactProps = reactPropsKey
+      ? ((fileInput as unknown as Record<string, unknown>)[reactPropsKey] as
+          | { onChange?: (event: { target: { files: File[]; value: string } }) => Promise<void> }
+          | undefined)
+      : undefined;
+    if (!reactProps?.onChange) throw new Error('React onChange handler missing on file input');
+
+    const fakeFile = new File(['png-bytes'], 'avatar.png', { type: 'image/png' });
+    let pendingChange: Promise<void> | undefined;
+    act(() => {
+      pendingChange = reactProps.onChange?.({ target: { files: [fakeFile], value: 'avatar.png' } });
+    });
+
+    act(() => {
+      root?.unmount();
+    });
+    root = undefined;
+
+    await act(async () => {
+      resolveEncode?.('AAAA');
+      await pendingChange;
+    });
+
+    expect(mockUploadAvatarMutate).not.toHaveBeenCalled();
+  });
+
+  it('removes an existing avatar and clears the preview', () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    mountDialog(dom, {
+      imageUrl: 'https://app.kilo.ai/api/avatars/12345678-1234-4234-8234-123456789abc',
+      hasCustomAvatar: true,
+    });
+
+    const removeButton = Array.from(dom.container.querySelectorAll('button')).find(
+      button => button.textContent?.trim() === 'Remove'
+    );
+    if (!removeButton) throw new Error('Remove button missing');
+
+    act(() => {
+      removeButton.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    expect(mockRemoveAvatarMutate).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      mutationOptionsByKey.removeAvatar?.onSuccess?.();
+    });
+
+    expect(dom.container.querySelector('img')).toBeNull();
+    expect(
+      Array.from(dom.container.querySelectorAll('button')).find(
+        button => button.textContent?.trim() === 'Remove'
+      )
+    ).toBeUndefined();
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('syncs updated server imageUrl after close/reopen before router.refresh completes without clobbering text edits', () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    const oldUrl = 'https://lh3.googleusercontent.com/old-photo';
+    const newUrl = 'https://app.kilo.ai/api/avatars/12345678-1234-4234-8234-123456789abc';
+
+    mountDialog(dom, {
+      displayName: 'Ada Lovelace',
+      imageUrl: oldUrl,
+      hasCustomAvatar: false,
+      linkedinUrl: 'https://linkedin.com/in/ada',
+      githubUrl: 'https://github.com/ada',
+    });
+
+    // Simulate upload completing while isPending flips true -> false before router.refresh() arrives.
+    mutationPendingByKey.uploadAvatar = true;
+    act(() => {
+      root?.render(
+        React.createElement(EditProfileDialog, {
+          open: true,
+          onOpenChange: () => undefined,
+          displayName: 'Ada Lovelace',
+          email: 'ada@example.com',
+          imageUrl: oldUrl,
+          hasCustomAvatar: false,
+          linkedinUrl: 'https://linkedin.com/in/ada',
+          githubUrl: 'https://github.com/ada',
+          githubLinkedViaOAuth: false,
+        })
+      );
+    });
+    mutationPendingByKey.uploadAvatar = false;
+    act(() => {
+      mutationOptionsByKey.uploadAvatar?.onSuccess?.({ image_url: newUrl });
+      root?.render(
+        React.createElement(EditProfileDialog, {
+          open: true,
+          onOpenChange: () => undefined,
+          displayName: 'Ada Lovelace',
+          email: 'ada@example.com',
+          imageUrl: oldUrl,
+          hasCustomAvatar: false,
+          linkedinUrl: 'https://linkedin.com/in/ada',
+          githubUrl: 'https://github.com/ada',
+          githubLinkedViaOAuth: false,
+        })
+      );
+    });
+    expect(dom.container.querySelector('img')?.getAttribute('src')).toBe(newUrl);
+
+    // Close and immediately reopen before router.refresh() delivers the updated imageUrl prop.
+    act(() => {
+      root?.render(
+        React.createElement(EditProfileDialog, {
+          open: false,
+          onOpenChange: () => undefined,
+          displayName: 'Ada Lovelace',
+          email: 'ada@example.com',
+          imageUrl: oldUrl,
+          hasCustomAvatar: false,
+          linkedinUrl: 'https://linkedin.com/in/ada',
+          githubUrl: 'https://github.com/ada',
+          githubLinkedViaOAuth: false,
+        })
+      );
+    });
+    act(() => {
+      root?.render(
+        React.createElement(EditProfileDialog, {
+          open: true,
+          onOpenChange: () => undefined,
+          displayName: 'Ada Lovelace',
+          email: 'ada@example.com',
+          imageUrl: oldUrl,
+          hasCustomAvatar: false,
+          linkedinUrl: 'https://linkedin.com/in/ada',
+          githubUrl: 'https://github.com/ada',
+          githubLinkedViaOAuth: false,
+        })
+      );
+    });
+    expect(dom.container.querySelector('img')?.getAttribute('src')).toBe(oldUrl);
+
+    // User begins typing a display name edit while the stale preview is shown.
+    const input = dom.container.querySelector('#display-name') as HTMLInputElement | null;
+    if (!input) throw new Error('Display name input missing');
+    const reactPropsKey = Object.keys(input).find(key => key.startsWith('__reactProps$'));
+    const reactProps = reactPropsKey
+      ? ((input as unknown as Record<string, unknown>)[reactPropsKey] as
+          | { onChange?: (event: { target: { value: string } }) => void }
+          | undefined)
+      : undefined;
+    if (!reactProps?.onChange) throw new Error('React onChange handler missing');
+    act(() => {
+      input.value = 'Grace Hopper';
+      reactProps.onChange?.({ target: { value: 'Grace Hopper' } });
+    });
+
+    // router.refresh() finally delivers the new server imageUrl while the dialog is open.
+    act(() => {
+      root?.render(
+        React.createElement(EditProfileDialog, {
+          open: true,
+          onOpenChange: () => undefined,
+          displayName: 'Ada Lovelace',
+          email: 'ada@example.com',
+          imageUrl: newUrl,
+          hasCustomAvatar: true,
+          linkedinUrl: 'https://linkedin.com/in/ada',
+          githubUrl: 'https://github.com/ada',
+          githubLinkedViaOAuth: false,
+        })
+      );
+    });
+
+    expect(dom.container.querySelector('img')?.getAttribute('src')).toBe(newUrl);
+    expect((dom.container.querySelector('#display-name') as HTMLInputElement | null)?.value).toBe(
+      'Grace Hopper'
+    );
   });
 });

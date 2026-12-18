@@ -269,6 +269,11 @@ const PENDING_CONFIRMATION_MAX_SESSIONS = 20;
  */
 export const RETAINED_MESSAGE_WINDOW = 200;
 
+/** Run `fn` inside the storage's batch when it provides one. */
+function runStorageBatch<T>(storage: SessionStorage, fn: () => T): T {
+  return storage.batch ? storage.batch(fn) : fn();
+}
+
 /**
  * How long a matching `Aborted` error stays suppressed after an interrupt RPC
  * settles. The service can deliver the abort before the HTTP acknowledgement or
@@ -537,6 +542,22 @@ type SessionManagerConfig = {
   onRemoteSessionOpened?: (data: { kiloSessionId: KiloSessionId }) => void;
   onRemoteSessionMessageSent?: (data: { kiloSessionId: KiloSessionId }) => void;
 };
+
+/**
+ * Config for callers that supply `fetchSnapshotPage` and omit the legacy
+ * unpaginated `fetchSnapshot` callback. Kept separate from
+ * `SessionManagerConfig` so existing callers indexing
+ * `SessionManagerConfig['fetchSnapshot']` remain backward-compatible.
+ */
+type PaginatedSessionManagerConfig = Omit<
+  SessionManagerConfig,
+  'fetchSnapshot' | 'fetchSnapshotPage'
+> & {
+  fetchSnapshot?: SessionManagerConfig['fetchSnapshot'] | undefined;
+  fetchSnapshotPage: NonNullable<SessionManagerConfig['fetchSnapshotPage']>;
+};
+
+type CreateSessionManagerConfig = SessionManagerConfig | PaginatedSessionManagerConfig;
 
 type W<T> = WritableAtom<T, [T], void>;
 
@@ -1044,19 +1065,21 @@ function insertOptimisticUserMessage(input: {
     model: { providerID: '', modelID: '' },
     synthetic: true,
   };
-  storage.upsertMessage(syntheticMessage);
-  const textPart: TextPart = {
-    id: `${messageId}-text`,
-    sessionID: sessionId,
-    messageID: messageId,
-    type: 'text',
-    text: messageText,
-    synthetic: true,
-  };
-  storage.upsertPart(messageId, textPart);
-  for (const filePart of buildOptimisticFileParts(messageId, sessionId, input)) {
-    storage.upsertPart(messageId, filePart);
-  }
+  runStorageBatch(storage, () => {
+    storage.upsertMessage(syntheticMessage);
+    const textPart: TextPart = {
+      id: `${messageId}-text`,
+      sessionID: sessionId,
+      messageID: messageId,
+      type: 'text',
+      text: messageText,
+      synthetic: true,
+    };
+    storage.upsertPart(messageId, textPart);
+    for (const filePart of buildOptimisticFileParts(messageId, sessionId, input)) {
+      storage.upsertPart(messageId, filePart);
+    }
+  });
 }
 
 function toModelSelection(model: ModelRef, variant?: string): ModelSelection {
@@ -1262,7 +1285,7 @@ type OpenSessionHandlers = {
   [K in keyof OpenSessionCallbacks]-?: NonNullable<OpenSessionCallbacks[K]>;
 };
 
-function createSessionManager(config: SessionManagerConfig): SessionManager {
+function createSessionManager(config: CreateSessionManagerConfig): SessionManager {
   const { store } = config;
 
   // In-flight optimistic user-message ids for the active remote session. New
@@ -2004,16 +2027,18 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
     // Same boundary as the live sink in `session.ts`: a stored page reaches the
     // processor unvalidated, so one row it cannot apply must not take the rows
     // after it. Report the row and keep replaying the rest of the page.
-    return replayStoredMessages(
-      messages,
-      event => {
-        try {
-          chatProcessor.process(event);
-        } catch (error) {
-          console.error(`[SessionManager] Failed to replay ${event.type}:`, error);
-        }
-      },
-      version
+    return runStorageBatch(storage, () =>
+      replayStoredMessages(
+        messages,
+        event => {
+          try {
+            chatProcessor.process(event);
+          } catch (error) {
+            console.error(`[SessionManager] Failed to replay ${event.type}:`, error);
+          }
+        },
+        version
+      )
     );
   }
 
@@ -2153,6 +2178,14 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
         }
 
         // Legacy fallback: full snapshot, no pagination state.
+        if (!config.fetchSnapshot) {
+          if (!isCurrentChildSessionHydration(generation, rootSessionId, storage)) return;
+          storeChildHydrationFailure(storage, childSessionId, {
+            kind: null,
+            message: 'Session snapshot fetching is not configured',
+          });
+          return;
+        }
         const snapshot = await config.fetchSnapshot(childSessionId);
         if (!isCurrentChildSessionHydration(generation, rootSessionId, storage)) return;
 
@@ -2814,8 +2847,10 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
     }
   }
 
-  function countRootTranscriptMessages(storage: JotaiSessionStorage): number {
-    const rootSessionId = store.get(rootSessionIdAtom);
+  function countRootTranscriptMessages(
+    storage: JotaiSessionStorage,
+    rootSessionId: string | null
+  ): number {
     let count = 0;
     for (const id of storage.getMessageIds()) {
       const info = storage.getMessageInfo(id);
@@ -2829,20 +2864,26 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
   function trimRetainedHistory(): void {
     const storage = store.get(sessionStorageAtom);
     if (!storage) return;
+    const rootSessionId = store.get(rootSessionIdAtom);
+    let rootCount = countRootTranscriptMessages(storage, rootSessionId);
+    if (rootCount <= RETAINED_MESSAGE_WINDOW || retainedHistoryStack.length === 0) return;
     let trimmedAny = false;
     let resumeCursor: string | null = null;
-    while (
-      countRootTranscriptMessages(storage) > RETAINED_MESSAGE_WINDOW &&
-      retainedHistoryStack.length > 0
-    ) {
-      const entry = retainedHistoryStack.pop();
-      if (!entry) break;
-      trimmedAny = true;
-      resumeCursor = entry.cursorBefore;
-      for (const id of entry.messageIds) {
-        storage.deleteMessage(id);
+    runStorageBatch(storage, () => {
+      while (rootCount > RETAINED_MESSAGE_WINDOW && retainedHistoryStack.length > 0) {
+        const entry = retainedHistoryStack.pop();
+        if (!entry) break;
+        trimmedAny = true;
+        resumeCursor = entry.cursorBefore;
+        for (const id of entry.messageIds) {
+          const info = storage.getMessageInfo(id);
+          storage.deleteMessage(id);
+          if (info && (rootSessionId === null || info.sessionID === rootSessionId)) {
+            rootCount -= 1;
+          }
+        }
       }
-    }
+    });
     if (trimmedAny) {
       olderMessagesCursor = resumeCursor;
       // The rewind restores a page boundary the backend already served — only
@@ -3757,11 +3798,13 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
         postClearSurvivorIds = null;
         if (!store.get(transcriptClearedAtom) || survivors === null) return;
         const session = getSession();
-        for (const messageId of session.storage.getMessageIds()) {
-          if (!survivors.has(messageId)) {
-            session.storage.deleteMessage(messageId);
+        runStorageBatch(session.storage, () => {
+          for (const messageId of session.storage.getMessageIds()) {
+            if (!survivors.has(messageId)) {
+              session.storage.deleteMessage(messageId);
+            }
           }
-        }
+        });
       },
 
       onBranchChanged: branch => {
@@ -4132,7 +4175,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
       transport: {
         getTicket: config.getTicket,
         api: config.api,
-        fetchSnapshot: config.fetchSnapshot,
+        ...(config.fetchSnapshot ? { fetchSnapshot: config.fetchSnapshot } : {}),
         initialSnapshotRead: open.initialPageRead,
         ...(config.fetchCloudSnapshotPage
           ? { fetchCloudSnapshotPage: config.fetchCloudSnapshotPage }
@@ -4929,6 +4972,8 @@ export { CLI_MODEL_ID, cliModelLabel, createSessionManager, formatError, formatE
 export type {
   ActiveSessionType,
   CloudAgentModelOverride,
+  CreateSessionManagerConfig,
+  PaginatedSessionManagerConfig,
   SessionManager,
   SessionManagerConfig,
   SessionManagerAtoms,

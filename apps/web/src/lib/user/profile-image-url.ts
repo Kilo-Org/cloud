@@ -1,6 +1,8 @@
 const MAX_IMAGE_URL_LENGTH = 2048;
 const MAX_SEARCHABLE_DISPLAY_NAME_LENGTH = 200;
+export const MAX_SELF_SERVE_DISPLAY_NAME_LENGTH = 100;
 const CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]/u;
+const INVISIBLE_FILLER_RE = /[\u115f\u1160\u2800\u3164\uffa0]/;
 const PLACEHOLDER_DISPLAY_NAME_RE = /^(undefined|null)(\s+(undefined|null))?$/i;
 const IPV4_LITERAL_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
@@ -75,7 +77,7 @@ export function validHttpsImageUrl(raw: unknown): string | null {
 
 /**
  * A trimmed 1..200 character display name without email markers (`@`/`＠`),
- * control/format characters, or OAuth placeholder strings.
+ * control/format characters, invisible blank fillers, or OAuth placeholder strings.
  */
 export function isSearchableDisplayName(name: unknown): boolean {
   if (typeof name !== 'string') return false;
@@ -83,6 +85,7 @@ export function isSearchableDisplayName(name: unknown): boolean {
   if (trimmed.length === 0 || trimmed.length > MAX_SEARCHABLE_DISPLAY_NAME_LENGTH) return false;
   if (trimmed.includes('@') || trimmed.includes('＠')) return false;
   if (CONTROL_OR_FORMAT_RE.test(trimmed)) return false;
+  if (INVISIBLE_FILLER_RE.test(trimmed)) return false;
   if (PLACEHOLDER_DISPLAY_NAME_RE.test(trimmed)) return false;
   return true;
 }
@@ -166,5 +169,60 @@ export function backfillSearchableDisplayName(
   ) {
     return null;
   }
+  return trimmedIncoming;
+}
+
+export function validateEditableDisplayName(
+  value: string
+): { ok: true; value: string } | { ok: false; error: string } {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Display name is required' };
+  }
+  if (trimmed.length > MAX_SELF_SERVE_DISPLAY_NAME_LENGTH) {
+    return {
+      ok: false,
+      error: `Display name must be ${MAX_SELF_SERVE_DISPLAY_NAME_LENGTH} characters or fewer`,
+    };
+  }
+  if (/[@＠]/u.test(trimmed)) {
+    return { ok: false, error: 'Display name cannot contain @' };
+  }
+  if (!isSearchableDisplayName(trimmed) || !/[\p{L}\p{N}]/u.test(trimmed)) {
+    return { ok: false, error: 'Enter a valid display name' };
+  }
+  return { ok: true, value: trimmed };
+}
+
+/**
+ * Syncs `kilocode_users.google_user_name` from an interactive WorkOS SSO profile.
+ * When `userEdited` is false, valid non-fallback IdP renames replace the stored name.
+ * When `userEdited` is true, any searchable user-chosen name (including one matching an
+ * email local part) is preserved; only non-searchable stored names are repaired.
+ */
+export function syncSsoDisplayName(
+  existingName: unknown,
+  incomingName: unknown,
+  email?: string | null | readonly (string | null | undefined)[],
+  options: { userEdited: boolean; incomingHandle?: string | null } = { userEdited: false }
+): string | null {
+  if (options.userEdited) {
+    if (isSearchableDisplayName(existingName)) return null;
+    return backfillSearchableDisplayName(existingName, incomingName, email, options.incomingHandle);
+  }
+  if (typeof incomingName !== 'string' || !isSearchableDisplayName(incomingName)) return null;
+  const trimmedIncoming = incomingName.trim();
+  if (isEmailLocalPartFallback(trimmedIncoming, email)) {
+    return null;
+  }
+  if (
+    typeof options.incomingHandle === 'string' &&
+    options.incomingHandle.trim().length > 0 &&
+    trimmedIncoming.toLowerCase() === options.incomingHandle.trim().toLowerCase()
+  ) {
+    return null;
+  }
+  const existingTrimmed = typeof existingName === 'string' ? existingName.trim() : '';
+  if (existingTrimmed === trimmedIncoming) return null;
   return trimmedIncoming;
 }

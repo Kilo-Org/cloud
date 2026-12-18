@@ -6,6 +6,8 @@ import {
 
 export type BotType = 'code-review' | 'security-scan' | 'slack-bot' | 'discord-bot' | 'webhook-bot';
 
+export const BOT_EMAIL_DOMAIN = 'kilocode.internal';
+
 /**
  * Bot user naming patterns
  */
@@ -44,7 +46,7 @@ export function generateBotUserId(organizationId: string, botType: BotType): str
 
 export function generateBotUserEmail(organizationId: string, botType: BotType): string {
   const pattern = BOT_USER_PATTERNS[botType];
-  return `${pattern.emailSuffix}-${organizationId}@kilocode.internal`;
+  return `${pattern.emailSuffix}-${organizationId}@${BOT_EMAIL_DOMAIN}`;
 }
 
 export function getBotDisplayName(botType: BotType): string {
@@ -53,7 +55,6 @@ export function getBotDisplayName(botType: BotType): string {
 
 /** Internal bots are platform-owned workload users, not per-org product bots. */
 export const INTERNAL_BOT_USER_ID_PREFIX = 'bot-internal-';
-const INTERNAL_BOT_EMAIL_DOMAIN = 'kilocode.internal';
 export const INTERNAL_BOT_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,40}$/;
 
 export function internalBotUserId(slug: string): string {
@@ -61,7 +62,7 @@ export function internalBotUserId(slug: string): string {
 }
 
 export function internalBotUserEmail(slug: string): string {
-  return `${slug}-internal-bot@${INTERNAL_BOT_EMAIL_DOMAIN}`;
+  return `${slug}-internal-bot@${BOT_EMAIL_DOMAIN}`;
 }
 
 /** The per-job Gateway CI bots, in registry order, for admin provisioning. */

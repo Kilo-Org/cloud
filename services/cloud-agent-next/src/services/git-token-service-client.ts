@@ -315,10 +315,14 @@ export async function resolveCloudAgentGitHubAuthForRepo(
       ? env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo(params)
       : env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo(params, auth));
     if (!result.success) {
+      const provenance = githubBrokerRejectionProvenanceSchema.safeParse(
+        result.rejectionProvenance
+      );
       return {
         success: false,
         error: {
           reason: result.reason,
+          ...(provenance.success ? { rejectionProvenance: provenance.data } : {}),
           message: `GitHub managed auth lookup failed (${result.reason})`,
         },
       };

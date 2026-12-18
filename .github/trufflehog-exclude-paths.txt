@@ -151,6 +151,11 @@ apps/web/src/scripts/enkrypt-guardrail-e2e\.ts
 # that is now built from parts, so exclude this test file so history does not fail the scan.
 ^services/internal-read-proxy/test/worker/upstream\.test\.ts$
 
+# Internal read proxy Pylon redaction tests feed synthetic credentials (a Postgres URI and
+# provider-style keys) through the support-text scrubber. An earlier branch commit held a literal
+# URI that is now built from parts, so exclude this test file so history does not fail the scan.
+^services/internal-read-proxy/test/worker/pylon\.test\.ts$
+
 # UTS third-party redirect-refusal fixtures test that a loopback redirect URI with embedded
 # userinfo is refused. An earlier branch commit held a literal synthetic URI that is now built
 # from parts, so exclude this test file so history does not fail the scan.
@@ -162,6 +167,12 @@ apps/web/src/scripts/enkrypt-guardrail-e2e\.ts
 # fully scanned by TruffleHog on this PR, on main, and on every future PR.
 ^packages/env-config/src/secret-guard\.test\.ts$
 ^packages/env-config/src/secret-guard\.ts$
+
+# UTS back-channel logout fixtures. oidc-logout.test.ts asserts that a back-channel logout URI
+# with embedded userinfo is refused, so it lists a synthetic credential URL for an example host.
+# The commit that added it stays in branch history, so exclude this test file so history does not
+# fail the scan.
+^services/uts/test/runtime/oidc-logout\.test\.ts$
 
 # HTTP operator loop URL-validation fixtures test that an STS origin URL with embedded userinfo
 # is refused. An earlier branch commit held a literal synthetic URI that is now built from parts,

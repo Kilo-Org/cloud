@@ -1,4 +1,3 @@
-import { ENKRYPT_PUBLICATION_ENABLED } from '@kilocode/web-shared/lib/config.server';
 import { KILO_AUTO_MODEL_PREFIX } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { isEnkryptPublicModel, publishEnkryptBenchmark } from './enkrypt-publication';
 import {
@@ -18,12 +17,7 @@ export function enkryptFor(
   snapshot: EnkryptBenchmarks,
   id: string
 ): EnkryptPublishedBenchmark | undefined {
-  if (
-    !ENKRYPT_PUBLICATION_ENABLED ||
-    !snapshot ||
-    !isModelStatsSnapshotFresh(snapshot) ||
-    id.startsWith(KILO_AUTO_MODEL_PREFIX)
-  ) {
+  if (!snapshot || !isModelStatsSnapshotFresh(snapshot) || id.startsWith(KILO_AUTO_MODEL_PREFIX)) {
     return undefined;
   }
   const entry = lookupModelWithKiloGatewayFallback(id, candidate =>
@@ -49,6 +43,5 @@ export function publishEnkryptModels<T extends { id: string; enkrypt?: unknown }
 export async function getEnkryptBenchmarks(
   options: { fromDb?: ModelStatsLoadClient } = {}
 ): Promise<EnkryptBenchmarks> {
-  if (!ENKRYPT_PUBLICATION_ENABLED) return null;
   return getModelStatsSnapshot(options).catch(() => null);
 }

@@ -846,15 +846,13 @@ async function runLegacyBrowserAttempt(
     } else {
       if (mode === 'link') return unavailable();
       if (!isOrigin || request.method !== 'POST') return unavailable();
-      if (mode === 'reauth') {
-        const form = await request
-          .clone()
-          .formData()
-          .catch(() => null);
-        const callbackUrl = form === null ? undefined : onlyString(form.getAll('callbackUrl'));
-        if (callbackUrl !== undefined) {
-          returnPath = legacyBrowserReturnPath(callbackUrl, setup.appOrigin);
-        }
+      const form = await request
+        .clone()
+        .formData()
+        .catch(() => null);
+      const callbackUrl = form === null ? undefined : onlyString(form.getAll('callbackUrl'));
+      if (callbackUrl !== undefined) {
+        returnPath = legacyBrowserReturnPath(callbackUrl, setup.appOrigin);
       }
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);

@@ -98,28 +98,7 @@ export const SecurityAgentAuditReportInputSchema = z.object({
   endDate: DateOnlySchema.optional(),
 });
 
-const ReliableCoverageStartSchema = z.string().datetime({ offset: true });
-
-export function resolveSecurityAgentAuditReliableCoverageStart(
-  value = process.env.SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START
-): string {
-  if (!value) {
-    throw new SecurityAgentAuditReportQueryError(
-      'SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START is required',
-      'request'
-    );
-  }
-
-  const parsed = ReliableCoverageStartSchema.safeParse(value);
-  if (!parsed.success) {
-    throw new SecurityAgentAuditReportQueryError(
-      'SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START must be an ISO timestamp',
-      'request'
-    );
-  }
-
-  return new Date(parsed.data).toISOString();
-}
+export const SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START = '2026-06-22T00:00:00.000Z';
 
 export type SecurityAgentAuditReportInput = z.infer<typeof SecurityAgentAuditReportInputSchema>;
 
@@ -622,7 +601,7 @@ export function buildSecurityAgentAuditReportFromRows(params: {
     period: params.period,
     generatedAt: params.generatedAt,
     dataThrough: params.dataThrough,
-    reliableCoverageStart: resolveSecurityAgentAuditReliableCoverageStart(),
+    reliableCoverageStart: SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START,
     evidenceBasis: 'recorded_by_kilo',
     hasLegacySupplementalActivity: findings.some(finding => finding.hasLegacySupplementalActivity),
     summary: {

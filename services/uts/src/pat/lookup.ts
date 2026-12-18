@@ -79,9 +79,11 @@ const INFLIGHT_POLL_MS = 5;
 /**
  * One in-flight lookup, as plain data: the request that owns it publishes its outcome here, and
  * a concurrent request for the same hash polls the slot instead of opening a second connection.
- * No promise is ever stored, because Workers promises do not cross requests, and the slot is
- * deleted the moment its owner settles, so a finished lookup never answers a later one: every
- * lookup after completion reads the store and its live revocation state again.
+ * Only non-positive outcomes are shared; a positive row is never reused, so a waiter reads the
+ * store again and observes revocations committed while it queued. No promise is ever stored,
+ * because Workers promises do not cross requests, and the slot is deleted the moment its owner
+ * settles, so a finished lookup never answers a later one: every lookup after completion reads
+ * the store and its live revocation state again.
  */
 export type LookupInflight = {
   startedAt: number;
@@ -148,9 +150,10 @@ export function identityStorePatLookup(
  * One hash lookup with at most `inFlightCap` of this isolate in flight at `now`. The admission
  * check and the lease are taken before the first await, and a lease is held while polling too,
  * so the cap counts every lookup that has not answered, coalesced or not. A lookup whose hash
- * is already in flight coalesces onto that lookup's slot (bounded by the lookup deadline)
- * instead of opening a second connection; a slot past its deadline is abandoned and the
- * waiter runs its own lookup.
+ * is already in flight waits on that lookup's slot (bounded by the lookup deadline) and shares
+ * its non-positive outcome instead of opening a second connection; a positive row is never
+ * shared, so the waiter runs its own lookup to observe revocations. A slot past its deadline
+ * is abandoned and the waiter runs its own lookup.
  */
 async function lookupHash<Row>(
   event: 'pat_lookup' | 'bot_key_lookup',
@@ -200,13 +203,21 @@ async function lookupHash<Row>(
       }
       return null;
     };
+    // A waiter that gave up only because its own caller deadline elapsed must not evict another
+    // request's still-live slot; only a done or deadline-lapsed slot may be removed.
+    const dropIfStale = (target: LookupInflight): void => {
+      if (limiter.inflight.get(inflightKey) !== target) return;
+      if (target.done || currentTime() - target.startedAt >= PAT_LOOKUP_DEADLINE_MS) {
+        limiter.inflight.delete(inflightKey);
+      }
+    };
     const existing = limiter.inflight.get(inflightKey);
     if (existing !== undefined) {
       if (!existing.done && currentTime() - existing.startedAt < PAT_LOOKUP_DEADLINE_MS) {
         const shared = await waitOnSlot(existing);
         if (shared !== null) return shared;
       }
-      if (limiter.inflight.get(inflightKey) === existing) limiter.inflight.delete(inflightKey);
+      dropIfStale(existing);
       const afterWait = currentTime();
       if (afterWait >= callerDeadline) {
         return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
@@ -217,7 +228,7 @@ async function lookupHash<Row>(
       if (replacement !== undefined) {
         const shared = await waitOnSlot(replacement);
         if (shared !== null) return shared;
-        if (limiter.inflight.get(inflightKey) === replacement) limiter.inflight.delete(inflightKey);
+        dropIfStale(replacement);
       }
     }
     const remainingMs = callerDeadline - currentTime();

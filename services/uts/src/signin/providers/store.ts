@@ -30,6 +30,7 @@ import { sessionAuthorityTarget } from '../../sso-authority/prefetch';
 import {
   type MembershipCheck,
   type SsoDecision,
+  ssoDecisionForAccount,
   ssoRequiredForDomain,
   ssoRequiredForSignIn,
 } from '../identity-settlement';
@@ -106,6 +107,8 @@ export type ProviderIdentity = {
   subject: string;
   /** Only OIDC provides a token issuer. It has been verified against the registration. */
   issuer?: string;
+  /** Upstream OIDC session id (`sid`) from the verified ID token, when provided. */
+  sid?: string;
   /** Lower case; null when the provider gave none. */
   email: string | null;
   /** The provider proved control of `email` (src/signin/providers/specs.ts). */
@@ -349,6 +352,8 @@ export type BeginSignUpInput = {
   name: string | null;
   imageUrl: string | null;
   vercelJa4?: string;
+  providerIssuer?: string | null;
+  providerSid?: string | null;
 };
 
 /** The pending sign-up a card reads: the identity, the one admission id and the return path. */
@@ -367,6 +372,8 @@ export type PendingSignUp = {
   imageUrl: string | null;
   returnTo: string;
   vercelJa4: string | null;
+  providerIssuer?: string | null;
+  providerSid?: string | null;
 };
 
 export type CompleteSignUpInput = {
@@ -510,36 +517,22 @@ async function startAuthority(
  * `unavailable`, so a person Web removed never keeps signing in through WorkOS.
  */
 async function importedMembership(
-  store: IdentityStore,
+  method: { id: string; email: string | null; importedAt: string | null } | null,
   orgs: OrgsDirectory | null,
   signInOrgAdmission: SignInOrgAdmission | null,
-  input: CompleteFlowInput,
   authority: Extract<OrgAuthority, { kind: 'ok' }>
 ): Promise<MembershipCheck> {
-  const method = await store.drizzle(async db => {
-    const [row] = await db
-      .select({ accountId: signInMethods.accountId, importedAt: accounts.importedAt })
-      .from(signInMethods)
-      .innerJoin(accounts, eq(accounts.id, signInMethods.accountId))
-      .where(
-        and(
-          eq(signInMethods.provider, input.provider),
-          eq(signInMethods.providerSubject, input.identity.subject)
-        )
-      );
-    return row;
-  });
-  if (method === undefined) return { kind: 'unavailable' };
+  if (method === null) return { kind: 'unavailable' };
   if (method.importedAt === null) return { kind: 'member' };
   if (signInOrgAdmission !== null) {
     const admitted = await signInOrgAdmission({
-      appUserId: method.accountId,
+      appUserId: method.id,
       appOrganizationId: authority.appOrganizationId,
     });
     return { kind: admitted };
   }
   if (orgs === null) return { kind: 'unavailable' };
-  const membership = await orgMembershipOf(orgs, method.accountId, authority.appOrganizationId);
+  const membership = await orgMembershipOf(orgs, method.id, authority.appOrganizationId);
   if (membership.kind === 'unavailable') return { kind: 'unavailable' };
   return membership.kind === 'ok' ? { kind: 'member' } : { kind: 'denied' };
 }
@@ -602,37 +595,64 @@ export function identityStoreProviderSignIn(
       });
     },
     completeFlow: async input => {
-      const authority =
+      const authorityPromise: Promise<OrgAuthority | null> =
         input.provider === 'workos' &&
         input.identity.workosConnectionId !== null &&
         freshSso !== null
-          ? await ssoAuthorityForConnection(freshSso, input.identity.workosConnectionId)
-          : null;
-      const ssoDecision = await store.drizzle(db =>
-        ssoRequiredForSignIn(db, freshSso, {
-          kind: 'method',
-          provider: input.provider,
-          subject: input.identity.subject,
-        })
+          ? ssoAuthorityForConnection(freshSso, input.identity.workosConnectionId)
+          : Promise.resolve(null);
+      const cliSessionTokenHash = input.cliOrgSso?.sessionTokenHash ?? null;
+      const prefetch = store.drizzle(async db => {
+        const [method] = await db
+          .select({
+            id: accounts.id,
+            email: accounts.primaryEmail,
+            importedAt: accounts.importedAt,
+          })
+          .from(signInMethods)
+          .innerJoin(accounts, eq(accounts.id, signInMethods.accountId))
+          .where(
+            and(
+              eq(signInMethods.provider, input.provider),
+              eq(signInMethods.providerSubject, input.identity.subject)
+            )
+          );
+        const session =
+          freshSso !== null && cliSessionTokenHash !== null
+            ? await sessionAuthorityTarget(db, cliSessionTokenHash)
+            : null;
+        return { method: method ?? null, session };
+      });
+      const ssoDecisionPromise = prefetch.then(({ method }) =>
+        ssoDecisionForAccount(freshSso, method)
       );
-      const membership =
-        input.provider === 'workos' && authority?.kind === 'ok'
-          ? await importedMembership(store, orgs, signInOrgAdmission, input, authority)
-          : null;
-
-      const cliAuthority = await cliAuthorityOf(input.cliOrgSso);
-      const sessionTokenHash = input.cliOrgSso?.sessionTokenHash ?? input.sessionTokenHash;
-      const sessionTarget =
-        freshSso === null || sessionTokenHash === null
+      const membershipPromise = Promise.all([authorityPromise, prefetch]).then(
+        async ([authority, { method }]) =>
+          input.provider === 'workos' && authority?.kind === 'ok'
+            ? await importedMembership(method, orgs, signInOrgAdmission, authority)
+            : null
+      );
+      const cliAuthorityPromise = prefetch.then(({ session }) => {
+        const binding = input.cliOrgSso;
+        if (binding === undefined || cliSessionTokenHash === null) return null;
+        if (orgs === null || freshSso === null) return null;
+        return session === null
           ? null
-          : await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
-      const sessionConnection = sessionTarget?.connection ?? null;
-      const sessionSso =
-        freshSso === null || sessionTokenHash === null
-          ? undefined
-          : sessionConnection === null
-            ? null
-            : await ssoAuthorityForConnection(freshSso, sessionConnection);
+          : resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, session.accountId, binding.orgId);
+      });
+      const sessionSsoPromise = prefetch.then(({ session }) => {
+        if (freshSso === null) return undefined;
+        if (cliSessionTokenHash === null) return null;
+        const connection = session?.connection ?? null;
+        return connection === null ? null : ssoAuthorityForConnection(freshSso, connection);
+      });
+      const [authority, ssoDecision, membership, cliAuthority, sessionSso] = await Promise.all([
+        authorityPromise,
+        ssoDecisionPromise,
+        membershipPromise,
+        cliAuthorityPromise,
+        sessionSsoPromise,
+      ]);
       return store.transaction(tx =>
         completeFlow(
           tx,

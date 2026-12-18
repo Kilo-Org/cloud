@@ -8,7 +8,7 @@ import type { AgentSandboxProvider } from '../../types.js';
 import type { SandboxProviderConfiguration } from '../../sandbox-control/provider.js';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 
-export type SandboxTimers = ControlPlaneTimers['sandbox'];
+export type SandboxTimers = ControlPlaneTimers['sandbox'] & { requireStopConfirmation?: boolean };
 
 export const ALLOCATION_KINDS = [
   'stopped',
@@ -303,6 +303,7 @@ function supersedeStopAttempt(
 ): AllocationReduction {
   const attempt = state.stopAttempt + 1;
   if (attempt > maxStopAttempts(timers)) {
+    if (timers.requireStopConfirmation) return scheduleStopAttempt(state, at, timers);
     return { state: stoppedAfterUnconfirmedStop(state), effects: NO_EFFECTS };
   }
   return {
@@ -323,10 +324,13 @@ function scheduleStopAttempt(
   timers: SandboxTimers
 ): AllocationReduction {
   const attempt = state.stopAttempt + 1;
-  if (attempt > maxStopAttempts(timers)) {
+  if (attempt > maxStopAttempts(timers) && !timers.requireStopConfirmation) {
     return { state: stoppedAfterUnconfirmedStop(state), effects: NO_EFFECTS };
   }
-  const delay = timers.providerStopLadderMs[state.stopAttempt - 1] ?? 0;
+  const delay =
+    timers.providerStopLadderMs[
+      Math.min(state.stopAttempt, timers.providerStopLadderMs.length) - 1
+    ] ?? timers.providerStopAttemptMs;
   return {
     state: { ...state, stopAttempt: attempt, stopPending: true, stopAt: at + delay },
     effects: NO_EFFECTS,

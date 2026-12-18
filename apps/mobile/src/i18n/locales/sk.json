@@ -245,7 +245,6 @@
     "resendCode": "Odoslať kód znova",
     "termsPrefix": "Pokračovaním súhlasíte s našimi ",
     "termsInSentence": "Podmienkami poskytovania služieb",
-    "terms": "Podmienkami",
     "termsConnector": " a ",
     "termsSuffix": ".",
     "moreSignInOptions": "Ďalšie možnosti prihlásenia",
@@ -3463,11 +3462,9 @@
     "aiProvidersTitle": "Poskytovatelia modelov AI",
     "gatewayTitle": "Kilo Gateway (naša serverová časť)",
     "crashReportingTitle": "Hlásenie pádov",
-    "crashReportingNote": "Hlásenia o pádoch obsahujú snímky obrazovky len pri zapnutom voliteľnom zdieľaní (pozri nižšie). Hierarchiu prvkov na obrazovke nikdy nezaznamenávame.",
+    "crashReportingNote": "Hlásenia o pádoch nikdy neobsahujú snímky obrazovky ani hierarchiu prvkov na obrazovke.",
     "productAnalyticsTitle": "Analytika používania",
     "productAnalyticsNote": "Obsah zadaní ani konverzácií sa nikdy neposiela do analytiky používania.",
-    "errorScreenshotsTitle": "Snímky obrazovky pri chybách a záznamy relácií",
-    "errorScreenshotsNote": "Pred odoslaním sa text a obrázky zakryjú priamo v tvojom zariadení.",
     "installAttributionTitle": "Zisťovanie zdroja inštalácie",
     "voiceTranscriptionTitle": "Prepis reči",
     "retentionPrefix": "Lehoty uchovávania údajov, svoje práva a kontaktné údaje nájdeš v texte",
@@ -3505,12 +3502,6 @@
     "productAnalyticsWhat": "Udalosti v aplikácii (spustenia, zobrazené obrazovky, používanie funkcií), typ zariadenia a verzia aplikácie.",
     "productAnalyticsWhy": "Merať výkon aplikácie a pochopiť, ako sa funkcie používajú.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Snímky obrazovky pri chybách a záznamy malej vzorky relácií so zakrytým obsahom.",
-    "errorScreenshotsWhy": "Zistiť, čo aplikácia zobrazovala pri chybe.",
-    "performanceProfilingTitle": "Profilovanie výkonu",
-    "performanceProfilingWhat": "Profily CPU z malej vzorky relácií, vrátane názvov funkcií a zásobníkov volaní.",
-    "performanceProfilingWhy": "Nájsť a opraviť kód, ktorý spomaľuje aplikáciu.",
-    "performanceProfilingNote": "Profily zachytávajú názvy funkcií a zásobníky volaní, nikdy obsah tvojich zadaní ani konverzácií.",
     "installAttributionWhat": "Zdroj inštalácie a identifikátory kampaní.",
     "installAttributionWhy": "Pochopiť, ktoré kanály privádzajú nových používateľov.",
     "installAttributionWho": "AppsFlyer.",
@@ -4037,7 +4028,8 @@
     "signInTimedOut": "Čas na prihlásenie vypršal. Skús to znova.",
     "tooManySignInAttempts": "Príliš veľa pokusov o prihlásenie. Chvíľu počkaj a skús to znova.",
     "emailLinkSent": "Poslali sme ti odkaz na prihlásenie na tvoj e-mail. Otvor ho a prihlás sa, alebo použi „$t(login.moreSignInOptions)“.",
-    "emailCodesStopped": "Prihlasovacie kódy sú pre tento e-mail dočasne nedostupné. Použi odkaz na prihlásenie v schránke alebo „$t(login.moreSignInOptions)“."
+    "emailCodesStopped": "Prihlasovacie kódy sú pre tento e-mail dočasne nedostupné. Použi odkaz na prihlásenie v schránke alebo „$t(login.moreSignInOptions)“.",
+    "grantLimit": "Príliš veľa aktívnych prihlásení. Odhlás sa zo zariadenia na app.kilo.ai/account/sessions a skús to znova približne o 20 minút."
   },
   "models": {
     "auto": {

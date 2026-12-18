@@ -1,6 +1,9 @@
-/* eslint-disable max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake browser-tool session returns verbatim responses for assertions. */
+/* eslint-disable import/max-dependencies, max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake browser-tool session returns verbatim responses for assertions, and the coverage test inspects every handler family's tool names. */
 import { describe, expect, it, vi } from 'vitest';
 import { BROWSER_TOOL_CONTRACT } from './browser-tool-contract';
+import { INTERACT_BROWSER_TOOL_NAMES } from './browser-tool-interact-actions';
+import { PAGE_BROWSER_TOOL_NAMES } from './browser-tool-page-actions';
+import { READ_BROWSER_TOOL_NAMES } from './browser-tool-read-actions';
 import {
   BROWSER_TOOL_HANDLERS,
   assertBrowserToolHandlerCoverage,
@@ -10,6 +13,7 @@ import {
 import type { BrowserToolDispatchSession } from './browser-tool-dispatch';
 import { createBrowserToolSession } from './browser-tool-session';
 import type { BrowserToolCallResult } from './browser-tool-session';
+import type { AgentFrameInventory } from './browser-agent-frames';
 import type { BrowserScriptingApi, BrowserTabsApi } from './tab-debugger';
 import type { BrowserToolPageTabsApi } from './browser-tool-page-actions';
 import { AGENT_TAB_OUTSIDE_GROUP_ERROR } from './browser-agent-checks';
@@ -101,6 +105,76 @@ describe('browser tool dispatch coverage', () => {
     expect(() => {
       assertBrowserToolHandlerCoverage();
     }).not.toThrow();
+  });
+
+  it('keeps the read, interact, and page tool families pairwise disjoint', () => {
+    const families = [
+      READ_BROWSER_TOOL_NAMES,
+      INTERACT_BROWSER_TOOL_NAMES,
+      PAGE_BROWSER_TOOL_NAMES,
+    ];
+    const combined = families.flat();
+
+    expect(new Set(combined).size).toBe(combined.length);
+    expect(combined).toHaveLength(BROWSER_TOOL_CONTRACT.length);
+    const readOnlyContractNames = BROWSER_TOOL_CONTRACT.filter(entry => entry.readOnly).map(
+      entry => entry.name
+    );
+    expect([...READ_BROWSER_TOOL_NAMES, 'browser_webmcp_list'].toSorted()).toStrictEqual(
+      readOnlyContractNames.toSorted()
+    );
+    expect(READ_BROWSER_TOOL_NAMES).not.toContain('browser_webmcp_list');
+    expect(PAGE_BROWSER_TOOL_NAMES).toContain('browser_webmcp_list');
+  });
+
+  it('dispatches browser_webmcp_list through the origin-scoped page handler', async () => {
+    const session = createFakeSession();
+    const webMcpDiscover = vi.fn(async () => ({
+      documentId: 'document-1',
+      tools: [
+        {
+          description: 'Visible',
+          inputSchema: { properties: {}, type: 'object' },
+          name: 'visible',
+          origin: 'https://example.com',
+          title: 'Visible',
+        },
+        {
+          description: 'Hidden',
+          inputSchema: { properties: {}, type: 'object' },
+          name: 'hidden',
+          origin: 'https://bank.example.com',
+          title: 'Hidden',
+        },
+      ],
+    }));
+
+    const result = await runKiloBrowserTool({
+      arguments: {},
+      options: {
+        agentScope: { readableOrigins: ['https://example.com'] },
+        tabId: 1,
+        webMcpDiscover,
+      },
+      session,
+      toolName: 'kilo_browser_webmcp_list',
+    });
+
+    expect(webMcpDiscover).toHaveBeenCalledWith(1);
+    expect(result).toStrictEqual({
+      ok: true,
+      value: {
+        tools: [
+          {
+            description: 'Visible',
+            inputSchema: { properties: {}, type: 'object' },
+            name: 'visible',
+            origin: 'https://example.com',
+            title: 'Visible',
+          },
+        ],
+      },
+    });
   });
 });
 
@@ -351,6 +425,36 @@ describe('runKiloBrowserTool screenshots on the scripting backend', () => {
         toolName: 'browser_take_screenshot',
       })
     ).resolves.toMatchObject({ ok: false });
+  });
+
+  it('starts frame discovery before a pending screenshot capture settles', async () => {
+    const call = Promise.withResolvers<BrowserToolCallResult>();
+    const frameGate = Promise.withResolvers<void>();
+    const readFrames = vi.fn(async (): Promise<AgentFrameInventory> => {
+      await frameGate.promise;
+
+      return { childSessions: new Map(), complete: false, frames: [] };
+    });
+    const session = {
+      ...createScriptingFakeSession(),
+      callTool: () => call.promise,
+    };
+    const pending = runKiloBrowserTool({
+      arguments: { scale: 'css' },
+      options: { agentScope: { readableOrigins: [] }, readFrames },
+      session,
+      toolName: 'browser_take_screenshot',
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    const framesStarted = readFrames.mock.calls.length > 0;
+    call.resolve(capture);
+    frameGate.resolve();
+    const result = await pending;
+
+    expect(framesStarted).toBe(true);
+    expect(result).toMatchObject({ ok: false });
   });
 });
 

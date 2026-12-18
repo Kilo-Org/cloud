@@ -11,7 +11,19 @@ const mockListCatalogModels = jest.fn(async (providerId: string) => {
   switch (providerId) {
     case 'synthetic':
       return [
-        { catalogModelId: 'moonshotai/kimi-k2.6', model: {} },
+        {
+          catalogModelId: 'moonshotai/kimi-k2.6',
+          model: {
+            pricing: [
+              {
+                start_context_length: 0,
+                input: 0.5,
+                output: 2.5,
+                cache_read: 0.1,
+              },
+            ],
+          },
+        },
         { catalogModelId: 'example/not-in-snapshot', model: {} },
         { catalogModelId: 'z-ai/glm-5.2', model: {} },
       ];
@@ -89,6 +101,14 @@ describe('injectDirectByokProviders', () => {
       is_free: false,
       pricing: { prompt: '0', completion: '0' },
       data_policy: null,
+    });
+    expect(synthetic?.models[1]?.endpoint?.pricing).toEqual({
+      prompt: '0.000000500000',
+      completion: '0.000002500000',
+    });
+    expect(result[0].models[0].endpoint?.pricing).toEqual({
+      prompt: '0.000001',
+      completion: '0.000002',
     });
   });
 

@@ -49,6 +49,7 @@ function record(summary: WorktreeChangesFile, revision: number, text: string): W
 
 function fixture() {
   const values = new Map<string, unknown>();
+  let kvReads = 0;
   let summaries = [file('uncommitted'), file('against-base-branch')];
   let texts = ['working', 'committed'];
   let invalidRecords = false;
@@ -57,7 +58,10 @@ function fixture() {
   const manager = createWorktreeChanges({
     storage: {
       kv: {
-        get: key => values.get(key),
+        get: key => {
+          kvReads++;
+          return values.get(key);
+        },
         put: (key, value) => {
           values.set(key, value);
         },
@@ -104,6 +108,7 @@ function fixture() {
     omitPayloads: (next: boolean) => {
       omittedRecords = next;
     },
+    kvReads: () => kvReads,
   };
 }
 
@@ -344,5 +349,22 @@ describe('saved workspace change states', () => {
   it('returns no snapshot when nothing has been captured', () => {
     const { manager } = fixture();
     expect(manager.savedStates()).toEqual({ snapshot: null, states: [] });
+  });
+
+  it('reads each manifest file record once when deriving saved state and recovery', async () => {
+    const { manager, update, kvReads } = fixture();
+    const files = Array.from({ length: 64 }, (_, index) => file(undefined, `file-${index}.txt`));
+    update(
+      files,
+      files.map((_, index) => `text ${index}`)
+    );
+    await manager.refresh();
+
+    const before = kvReads();
+    const saved = manager.saved();
+
+    expect(saved?.files).toHaveLength(files.length);
+    expect(saved?.recovery?.files).toHaveLength(files.length);
+    expect(kvReads() - before).toBe(files.length + 2);
   });
 });

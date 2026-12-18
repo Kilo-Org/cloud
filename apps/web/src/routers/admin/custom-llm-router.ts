@@ -21,6 +21,7 @@ import {
   addAdminAuditMetadata,
   inputFieldTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { getPrivateProviderOrigin } from '@/lib/byok/private-provider-origin';
 
 const publicIdSchema = z.string().trim().min(1, 'public_id is required');
 
@@ -176,6 +177,11 @@ export const adminCustomLlmRouter = createTRPCRouter({
           actorUserId: ctx.user.id,
         });
       } else if (existing?.encrypted_api_key) {
+        const storedOrigin = getPrivateProviderOrigin(existing.definition.base_url);
+        const nextOrigin = getPrivateProviderOrigin(input.definition.base_url);
+        if (storedOrigin === null || storedOrigin !== nextOrigin) {
+          badRequest('Credentials are required when changing base_url origin');
+        }
         encrypted_api_key = existing.encrypted_api_key;
       } else {
         throw new TRPCError({

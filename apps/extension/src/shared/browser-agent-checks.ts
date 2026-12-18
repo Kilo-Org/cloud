@@ -70,7 +70,7 @@ export interface BrowserGrant {
 
 const grantClassSchema = z.enum(['read', 'act', 'navigate']);
 
-/** Validates the `authorized` array a `tools.call` carries, dropping malformed entries. */
+/** Validates the `authorized` array a `tools.call` carries; `z.array` rejects the entire array if any entry is malformed. */
 export const authorizedGrantsSchema = z.array(
   z.object({ class: grantClassSchema, origin: z.string().min(1) })
 );
@@ -137,15 +137,21 @@ const DOWNLOAD_CAPABLE_TOOLS: ReadonlySet<string> = new Set([
   'browser_drag',
   'browser_drop',
   'browser_evaluate',
+  // The file input's `input`/`change` handler runs on the upload and can answer with an attachment.
+  'browser_file_upload',
   // Fills each field through the page's own `input`/`change` handler, and clicks a checkbox or radio into place.
   'browser_fill_form',
   // The dialog's owner resumes in this call: the click that opened it has already answered.
   'browser_handle_dialog',
+  // Hovering fires the page's pointer/mouse handlers, which can start a download.
+  'browser_hover',
   'browser_navigate',
   'browser_navigate_back',
   'browser_navigate_forward',
   'browser_press_key',
   'browser_reload',
+  // Resizing fires the page's `resize` handler, which can start a download.
+  'browser_resize',
   'browser_run_code_unsafe',
   // Dispatches `change` on the element, and an export-style handler can answer with an attachment.
   'browser_select_option',
@@ -171,23 +177,27 @@ export const canStartDownload = (toolName: string, args: Record<string, unknown>
  * same item and the later one would only overrule the earlier. The one file an
  * approval buys is exempted by the guard's own exempt predicate, so a guard that
  * has none decides every file of the call alike.
- * - `hold`: `chrome.downloads.onDeterminingFilename` exists, so the item is held before its file exists.
- * - `intercept`: Chrome without the permission, so the response that would become a file is failed.
- * - `legacy`: neither the event nor a permission to hold with (`downloadsApi` is `undefined` only on a browser
- *   whose `chrome.downloads` cannot be read), so the item is cancelled after it starts.
- * - `none`: this call cannot start a download, or this browser offers no guard it can arm for it.
+ * - `hold`: the `downloads` permission (`hasPermission`) and `onDeterminingFilename` (`hasHold`) are both
+ *   available, so the item is held before its file exists.
+ * - `intercept`: the permission is absent (`!hasPermission`) and `canIntercept` is true, so the response that would
+ *   become a file is failed.
+ * - `legacy`: the permission is granted (`hasPermission`), `onDeterminingFilename` is unavailable (`!hasHold`), and
+ *   `legacyGuardCanExempt` is true, so the item is cancelled after it starts.
+ * - `none`: this call cannot start a download (`!canDownload`), the permission is absent and `canIntercept` is false
+ *   (`!hasPermission && !canIntercept`), or the permission is present, `onDeterminingFilename` is unavailable, and
+ *   `legacyGuardCanExempt` is false (`hasPermission && !hasHold && !legacyGuardCanExempt`).
  *
- * `holdsDownloads` is whether this browser has the event at all, which is what the hold object exists for; a hold
- * without the permission cannot answer it, so the permission picks `intercept` there and never `hold`.
+ * `hasHold` is whether this browser has the event at all, which is what the hold object exists for; a hold without
+ * the permission cannot answer it, so the permission picks `intercept` there and never `hold`.
  */
 export type DownloadTier =
-  /** `onDeterminingFilename` holds the item before its file exists. */
+  /** `hasPermission` and `hasHold`: `onDeterminingFilename` holds the item before its file exists. */
   | 'hold'
-  /** The response that would become a file is failed, because the permission to hold it is not granted. */
+  /** `!hasPermission` and `canIntercept`: the response that would become a file is failed. */
   | 'intercept'
-  /** The item is cancelled after it starts: a browser with neither the event nor the permission. */
+  /** `hasPermission`, `!hasHold`, and `legacyGuardCanExempt`: the item is cancelled after it starts. */
   | 'legacy'
-  /** This call cannot start a download, or this browser offers no guard it can arm for it. */
+  /** `!canDownload`, `!hasPermission && !canIntercept`, or `hasPermission && !hasHold && !legacyGuardCanExempt`. */
   | 'none';
 
 export const downloadTierOf = ({
@@ -467,6 +477,38 @@ const OAUTH_CONSENT_ROUTES: readonly {
   { host: 'www.facebook.com', pathPrefixes: ['/dialog/oauth'] },
 ];
 
+const decodeAsciiPercentEscapes = (path: string): string =>
+  path.replaceAll(/%([0-9A-Fa-f]{2})/g, (match, hex: string) => {
+    const code = Number.parseInt(hex, 16);
+    return code <= 127 ? String.fromCodePoint(code) : match;
+  });
+
+const canonicalOAuthPath = (pathname: string): string => {
+  let decoded = pathname;
+
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    decoded = decodeAsciiPercentEscapes(pathname);
+  }
+
+  const resolved: string[] = [];
+
+  for (const segment of decoded.replaceAll(/\/{2,}/g, '/').split('/')) {
+    if (segment === '.') {
+      // A current-directory segment adds nothing.
+    } else if (segment === '..') {
+      if (resolved.length > 1) {
+        resolved.pop();
+      }
+    } else {
+      resolved.push(segment);
+    }
+  }
+
+  return resolved.join('/').toLowerCase();
+};
+
 /**
  * True on an OAuth consent screen. `login.microsoftonline.com` puts the tenant
  * id in the path (`/<tenant>/oauth2/v2.0/authorize`), so its prefix is matched
@@ -484,7 +526,7 @@ export const isOAuthConsentUrl = (url: string | undefined): boolean => {
   }
 
   const host = parsed.hostname.toLowerCase();
-  const path = parsed.pathname.toLowerCase();
+  const path = canonicalOAuthPath(parsed.pathname);
 
   return OAUTH_CONSENT_ROUTES.some(route => {
     if (host !== route.host) {
@@ -792,13 +834,15 @@ export const createStepTokenStore = ({
 export const MASKED_VALUE = '[masked]';
 
 export const maskSensitiveValues = (text: string, values: readonly string[]): string =>
-  values.reduce((masked, value) => {
-    if (value === '') {
-      return masked;
-    }
+  values
+    .toSorted((left, right) => right.length - left.length)
+    .reduce((masked, value) => {
+      if (value === '') {
+        return masked;
+      }
 
-    return masked.split(value).join(MASKED_VALUE);
-  }, text);
+      return masked.split(value).join(MASKED_VALUE);
+    }, text);
 
 /** The snapshot line shape the masking and hidden-text filters touch. */
 export interface AgentSnapshotLine {

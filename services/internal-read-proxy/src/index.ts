@@ -10,7 +10,10 @@ import {
   InternalReadProxyRevokeRequestSchema,
   InternalReadProxyRevokeSubjectRequestSchema,
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
+  STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_POSTHOG_READ,
+  STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   UTS_STAFF_AUTHORIZATION_HEADER,
@@ -74,10 +77,13 @@ const LEDGER_UNAVAILABLE: InternalReadProxyManageResult = {
 };
 
 type WorkloadDataRoute = Readonly<{
-  service: 'axiom' | 'db' | 'sentry';
+  service: 'axiom' | 'billing' | 'db' | 'posthog' | 'pylon' | 'sentry';
   scope: string;
-  workload: string;
+  workloads: readonly string[];
 }>;
+
+const KWF_SCANNER_ONLY = ['kwf-scanner'] as const;
+const KWF_POSTHOG_WORKLOADS = ['kwf-scanner', 'kwf-fixer-launcher'] as const;
 
 const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
   string,
@@ -88,7 +94,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'axiom',
       scope: STS_INTERNAL_READ_PROXY_AXIOM_READ.scope,
-      workload: 'kwf-scanner',
+      workloads: KWF_SCANNER_ONLY,
     },
   ],
   [
@@ -96,7 +102,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'db',
       scope: STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope,
-      workload: 'kwf-scanner',
+      workloads: KWF_SCANNER_ONLY,
     },
   ],
   ...(
@@ -107,13 +113,58 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
       INTERNAL_READ_PROXY_PATHS.sentryIssuesEvents,
       INTERNAL_READ_PROXY_PATHS.sentryEventsGet,
       INTERNAL_READ_PROXY_PATHS.sentryReleasesGet,
+      INTERNAL_READ_PROXY_PATHS.sentryStatsGet,
     ] as const
   ).map((path): readonly [string, WorkloadDataRoute] => [
     path,
     {
       service: 'sentry',
       scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
-      workload: 'kwf-scanner',
+      workloads: KWF_SCANNER_ONLY,
+    },
+  ]),
+  ...(
+    [
+      INTERNAL_READ_PROXY_PATHS.posthogFlagsList,
+      INTERNAL_READ_PROXY_PATHS.posthogFlagsGet,
+      INTERNAL_READ_PROXY_PATHS.posthogFlagsStatus,
+      INTERNAL_READ_PROXY_PATHS.posthogFlagsDependents,
+      INTERNAL_READ_PROXY_PATHS.posthogFlagsScheduledChanges,
+    ] as const
+  ).map((path): readonly [string, WorkloadDataRoute] => [
+    path,
+    {
+      service: 'posthog',
+      scope: STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope,
+      workloads: KWF_POSTHOG_WORKLOADS,
+    },
+  ]),
+  ...(
+    [
+      INTERNAL_READ_PROXY_PATHS.billingCloudflareUsage,
+      INTERNAL_READ_PROXY_PATHS.billingVercelCharges,
+      INTERNAL_READ_PROXY_PATHS.billingAwsCost,
+      INTERNAL_READ_PROXY_PATHS.billingAxiomIngest,
+    ] as const
+  ).map((path): readonly [string, WorkloadDataRoute] => [
+    path,
+    {
+      service: 'billing',
+      scope: STS_INTERNAL_READ_PROXY_BILLING_READ.scope,
+      workloads: ['kwf-scanner'],
+    },
+  ]),
+  ...(
+    [
+      INTERNAL_READ_PROXY_PATHS.pylonIssuesSearch,
+      INTERNAL_READ_PROXY_PATHS.pylonIssuesMessages,
+    ] as const
+  ).map((path): readonly [string, WorkloadDataRoute] => [
+    path,
+    {
+      service: 'pylon',
+      scope: STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
+      workloads: KWF_SCANNER_ONLY,
     },
   ]),
 ]);
@@ -571,7 +622,7 @@ export async function handleRequest(
       }
       const workloadAuth = await verifyQueryWorkloadToken(
         request,
-        { scope: workloadRoute.scope, workload: workloadRoute.workload },
+        { scope: workloadRoute.scope, workloads: workloadRoute.workloads },
         authDeps.verifier,
         waitUntil
       );

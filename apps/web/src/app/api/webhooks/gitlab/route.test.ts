@@ -8,11 +8,14 @@ const mockReleaseWebhookEvent = jest.fn();
 const STORED_WEBHOOK_EVENT = { id: 'event-1', createdAt: '2026-11-19T10:00:00.000Z' };
 const mockGetIntegrationById = jest.fn();
 const mockVerifyGitLabWebhookToken = jest.fn();
+const mockIsPlatformIntegrationOwnerActive = jest.fn();
 
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getIntegrationById: (id: string) => mockGetIntegrationById(id),
   findGitLabIntegrationByWebhookToken: (token: string) =>
     mockFindGitLabIntegrationByWebhookToken(token),
+  isPlatformIntegrationOwnerActive: (integration: GitLabWebhookIntegration) =>
+    mockIsPlatformIntegrationOwnerActive(integration),
 }));
 
 jest.mock('@/lib/integrations/platforms/gitlab/webhook-handlers', () => ({
@@ -106,6 +109,7 @@ describe('GitLab webhook route', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockVerifyGitLabWebhookToken.mockReturnValue(true);
+    mockIsPlatformIntegrationOwnerActive.mockResolvedValue(true);
     mockLogWebhookEvent.mockResolvedValue({ event: STORED_WEBHOOK_EVENT, isDuplicate: false });
     mockHandleMergeRequest.mockResolvedValue(
       Response.json({ message: 'Code review queued', reviewId: 'review-1' }, { status: 202 })
@@ -246,6 +250,59 @@ describe('GitLab webhook route', () => {
     expect(response.status).toBe(200);
     expect(mockHandleMergeRequest).not.toHaveBeenCalled();
     expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges a shared-secret delivery for an owner that is no longer active', async () => {
+    const row = integration();
+    mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(row);
+    mockIsPlatformIntegrationOwnerActive.mockResolvedValue(false);
+
+    const response = await POST(gitlabRequest(WEBHOOK_SECRET));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ message: 'Integration unavailable' });
+    expect(mockIsPlatformIntegrationOwnerActive).toHaveBeenCalledWith(row);
+    expect(mockHandleMergeRequest).not.toHaveBeenCalled();
+    expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+    expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges a project-scoped delivery for an owner that is no longer active', async () => {
+    const row = {
+      ...integration({
+        owned_by_organization_id: null,
+        owned_by_user_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      }),
+      platform: 'gitlab',
+      metadata: { webhook_secret: WEBHOOK_SECRET },
+    };
+    const read = jest.fn(async (name: string) =>
+      name === 'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY' ? 'a'.repeat(64) : ''
+    );
+    installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+    mockGetIntegrationById.mockResolvedValue(row);
+    mockIsPlatformIntegrationOwnerActive.mockResolvedValue(false);
+    mockVerifyGitLabWebhookToken.mockImplementation((received, expected) => received === expected);
+    const token = deriveGitLabProjectWebhookToken(
+      await readGitLabProjectWebhookSigningKey(),
+      WEBHOOK_SECRET,
+      row.id,
+      123,
+      'https://gitlab.com'
+    );
+
+    const response = await POST(
+      gitlabRequest(token, mergeRequestPayload(), `?integration=${row.id}&project=123`)
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ message: 'Integration unavailable' });
+    expect(mockIsPlatformIntegrationOwnerActive).toHaveBeenCalledWith(
+      expect.objectContaining({ id: row.id })
+    );
+    expect(mockHandleMergeRequest).not.toHaveBeenCalled();
+    expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+    expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
   });
 
   it('rejects an unknown webhook token', async () => {

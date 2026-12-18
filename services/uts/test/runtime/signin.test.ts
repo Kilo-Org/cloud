@@ -1,10 +1,12 @@
 import { createExecutionContext } from 'cloudflare:test';
 import {
   DeviceAuthorizationResponseSchema,
+  KILO_API_UTS_SCOPES,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   TicketRedemptionSchema,
   TicketResponseSchema,
   TokenResponseSchema,
+  UTS_ACR_AAL2,
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
@@ -20,7 +22,7 @@ import { deviceCodeGrant } from '../../src/signin/device/grant';
 import { plainReturnPath, readDeviceRenewal } from '../../src/signin/device/continuation';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
 import { signInHandoff } from '../../src/signin/handoff';
-import { cliOrgSsoReturnTo } from '../../src/signin/cli-org-continuation';
+import { CLI_ORG_SSO_CONTINUATION, cliOrgSsoReturnTo } from '../../src/signin/cli-org-continuation';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { returnPathOf, type SignInMethods } from '../../src/signin/flows';
 import { readSignInConfig } from '../../src/signin/providers/config';
@@ -152,6 +154,8 @@ describe('sign-in hand-off', () => {
     expect(result.response.headers.get('X-Frame-Options')).toBe('DENY');
     // `no-referrer` would make the browser send `Origin: null` with the pages' own form posts.
     expect(result.response.headers.get('Referrer-Policy')).toBe('same-origin');
+    // A page of another origin that opened the sign-in page keeps no handle to it.
+    expect(result.response.headers.get('Cross-Origin-Opener-Policy')).toBe('same-origin');
     expect(await result.response.text()).toContain('Sign in with a passkey');
     expect(store.calls).toEqual([]);
   });
@@ -378,6 +382,77 @@ describe('sign-in hand-off', () => {
     }
   );
 
+  it('sends a session below a step-up level to sign in again, and lets a passkey session or a newer sign-in through to /authorize', async () => {
+    const afterMs = Date.now() - 1_000;
+    let live: BrowserSession = { ...session(5), amr: ['oauth'] };
+    const handoff = signInHandoff(fakeSignIn({ readSession: async () => live }).deps, null);
+    const web: PendingAuthorization = {
+      ...pending(),
+      client: { kind: 'confidential_web', clientId: 'kilo-web', name: 'Kilo web app' },
+      redirectUri: 'https://app.kilo.ai/api/auth/uts/callback',
+      scopes: ['uts:browser-session.read'],
+      audiences: ['uts'],
+      stepUp: { acr: UTS_ACR_AAL2, afterMs },
+    };
+    const shown = await handoff(withCookie(authorizeUrl), web);
+    if (shown.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(await shown.response.text()).toContain('Sign in with a passkey');
+    // OIDC Core 3.1.2.6: `prompt=none` answers instead of showing the page.
+    expect(
+      await handoff(withCookie(authorizeUrl), {
+        ...web,
+        oidc: { promptNone: true, nonce: null },
+      })
+    ).toEqual({ status: 'refused', error: 'login_required' });
+
+    // A passkey proof reaches the level, however old the session.
+    live = { ...session(60), amr: ['oauth', 'passkey'] };
+    expect(await handoff(withCookie(authorizeUrl), web)).toMatchObject({
+      status: 'approved',
+      approval: { accountId: live.accountId, amr: ['oauth', 'passkey'] },
+    });
+
+    // A sign-in after the stamp is not sent back again: `/authorize` answers it instead.
+    live = { ...session(0), amr: ['oauth'], authTime: new Date(afterMs + 1) };
+    expect(await handoff(withCookie(authorizeUrl), web)).toMatchObject({
+      status: 'approved',
+      approval: { accountId: live.accountId, amr: ['oauth'] },
+    });
+  });
+
+  it('sends a resumed CLI organization SSO return that needs a step-up to sign in without its spent continuation', async () => {
+    const orgId = crypto.randomUUID();
+    const original = `/authorize?${new URLSearchParams({
+      client_id: 'kilo-cli',
+      org: orgId,
+      scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+      state: 'cli-state',
+    }).toString()}`;
+    const resumed = cliOrgSsoReturnTo(original, COOKIE, 'verified');
+    expect(resumed).toContain(`${CLI_ORG_SSO_CONTINUATION}=verified.`);
+    const live: BrowserSession = { ...session(5), amr: ['sso'] };
+    const handoff = signInHandoff(
+      fakeSignIn({
+        cliOrgPreflight: async () => ({ kind: 'eligible', session: live, hasSelectedProof: true }),
+      }).deps,
+      null
+    );
+    const cli: PendingAuthorization = {
+      ...pending(),
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      audiences: ['kilo-api'],
+      orgHint: orgId,
+      stepUp: { acr: UTS_ACR_AAL2, afterMs: Date.now() - 1_000 },
+    };
+    const shown = await handoff(withCookie(`${config.endpoints.issuer}${resumed}`), cli);
+    if (shown.status !== 'interaction') throw new Error('expected the sign-in page');
+    const html = await shown.response.text();
+    expect(html).toContain('Sign in with a passkey');
+    // The continuation is bound to the session token the new sign-in replaces.
+    expect(html).not.toContain(CLI_ORG_SSO_CONTINUATION);
+    expect(html).toContain(`data-return-to="${original.replaceAll('&', '&amp;')}"`);
+  });
+
   it('denies a third-party client when no consent screen is wired, and runs no statement', async () => {
     const store = fakeSignIn();
     const result = await signInHandoff(store.deps, null)(withCookie(authorizeUrl), {
@@ -420,6 +495,55 @@ describe('sign-in hand-off', () => {
     );
     expect(signedOut.status).toBe('interaction');
     expect(seen).toHaveLength(1);
+  });
+
+  it('shows an OIDC prompt=create request the create page over a live session, then hands the new sign-in to consent', async () => {
+    const freshAfterMs = Date.now() - 1_000;
+    let live: BrowserSession = { ...session(0), authTime: new Date(freshAfterMs - 60_000) };
+    const consented: string[] = [];
+    const consent: ConsentStep = async (_request, _next, signedIn) => {
+      consented.push(signedIn.sessionId);
+      return { status: 'denied' };
+    };
+    const handoff = signInHandoff(fakeSignIn({ readSession: async () => live }).deps, consent);
+    const oidcPending = (promptCreate: boolean): PendingAuthorization => ({
+      ...pending(),
+      client: {
+        kind: 'third_party',
+        clientId: 'https://client.example.com/metadata',
+        name: 'Example',
+        redirectKind: 'https',
+      },
+      redirectUri: 'https://client.example.com/callback',
+      oidc: {
+        promptNone: false,
+        ...(promptCreate ? { promptCreate: true as const } : {}),
+        nonce: null,
+        freshAfterMs,
+      },
+    });
+    const createUrl = `${authorizeUrl}?scope=openid&prompt=create`;
+
+    const created = await handoff(withCookie(createUrl), oidcPending(true));
+    if (created.status !== 'interaction') throw new Error('expected the create page');
+    const html = (await created.response.text()).replaceAll('&amp;', '&');
+    expect(html).toContain('<h1 id="page-title">Create your Kilo account</h1>');
+    // The sign-in returns to the same request, so it reaches the hand-off as prompt=create again.
+    expect(html).toContain('data-return-to="/authorize?scope=openid&prompt=create"');
+    expect(consented).toEqual([]);
+
+    const login = await handoff(
+      withCookie(`${authorizeUrl}?scope=openid&prompt=login`),
+      oidcPending(false)
+    );
+    if (login.status !== 'interaction') throw new Error('expected the sign-in page');
+    const loginHtml = await login.response.text();
+    expect(loginHtml).toContain('<h1 id="page-title">Sign in or create an account</h1>');
+    expect(loginHtml).not.toContain('Create your Kilo account');
+
+    live = { ...session(0), authTime: new Date(freshAfterMs + 1) };
+    expect(await handoff(withCookie(createUrl), oidcPending(true))).toEqual({ status: 'denied' });
+    expect(consented).toEqual([live.sessionId]);
   });
 
   it('answers 503 with Retry-After when the session read fails and a retry can succeed', async () => {
@@ -515,7 +639,7 @@ describe('passkey ceremonies', () => {
       createChallenge: async () => ({
         outcome: 'created',
         registration: { accountEmail: 'user@example.com', userHandle: handle },
-        passkeys: [{ credentialId: existing, transports: ['internal'] }],
+        passkeys: [{ credentialId: existing, transports: ['internal'], backupEligible: true }],
       }),
     });
     expect(
@@ -644,6 +768,7 @@ describe('passkey ceremonies', () => {
         signCount: 0n,
         userHandle,
         transports: [],
+        backupEligible: true,
       }),
       recordPasskeyFailure: async () => undefined,
     });
@@ -2214,6 +2339,26 @@ describe('device verification page', () => {
     expect([...crossOrigin.calls, ...sourceless.calls]).toEqual([]);
   });
 
+  it('names the Devices page when a decision hits the grant cap', async () => {
+    const store = fakeSignIn({ decideDeviceCode: async () => 'grant_limit' });
+    const response = await handleDeviceDecision(
+      decisionRequest(COOKIE, {
+        user_code: 'BCDF-GHJK',
+        source: 'link',
+        approval_session: await approvalSessionOf(COOKIE),
+        approval_binding: await approvalBindingOf(COOKIE, 'link'),
+        device_code_id: DEVICE_CODE_ID,
+        approve: true,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: 'grant_limit',
+      manage_url: 'http://localhost:3000/account/sessions',
+    });
+  });
+
   it('refuses a first-party decision that claims another source than its approval page showed', async () => {
     const binding = await approvalSessionOf(COOKIE);
     const linkBinding = await approvalBindingOf(COOKIE, 'link');
@@ -2938,9 +3083,9 @@ describe('one-time tickets', () => {
     ).toEqual({ status: 'unavailable' });
   });
 
-  it('read the caller from the binding props of the TicketRedeemer entrypoint', async () => {
-    // An unlisted caller is refused before the identity store is touched; the listed one passes
-    // the caller check and reaches the store, which the test pool cannot connect to.
+  it('refuses tokenless TicketRedeemer calls for both unlisted and listed binding props', async () => {
+    // Both unlisted callers and listed callers without an STS service token are refused before
+    // the identity store is touched.
     expect(
       await env.OTHER_REDEEMER.redeem(randomCredential(), 'kilo-chat', 'stream', null)
     ).toEqual({ status: 'refused' });
@@ -2950,7 +3095,7 @@ describe('one-time tickets', () => {
       'stream',
       null
     );
-    expect(['unavailable', 'failed']).toContain(listed.status);
+    expect(listed).toEqual({ status: 'refused' });
   });
 
   it('are not redeemable over the internet', async () => {

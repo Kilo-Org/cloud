@@ -4,7 +4,6 @@ import {
   KILO_API_UTS_SCOPES,
   KILO_CLI_CLIENT_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
-  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
@@ -35,7 +34,6 @@ import {
   consumeProof,
   FIRST_PARTY_REFRESH_LIFETIMES,
   readFirstPartyRefresh,
-  readThirdPartyRefresh,
   selectTokenScopes,
 } from './refresh-queries';
 import type {
@@ -44,7 +42,6 @@ import type {
   IntrospectInput,
   IntrospectResult,
 } from './store';
-import { familyOrgAuthorityIsCurrent, selectedOrgMcpGrantIsCurrent } from './third-party-refresh';
 
 const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
 
@@ -124,10 +121,12 @@ export async function refreshFirstParty(
   authority: OrgAuthorityAnswer | null,
   personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<FirstPartyRefreshResult> {
-  // Every grant, personal ones included, is read under its row lock (no-wait, so a concurrent
-  // revocation answers retryable instead of queueing): liveness decided from an unlocked
-  // snapshot could still mint after that revocation commits.
-  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'no_wait');
+  // Every grant, personal ones included, is read under its row lock with a bounded 500 ms wait:
+  // a concurrent refresh or revocation commits in milliseconds and the locked read sees its
+  // committed row (a revoked grant answers `invalid_grant`); a stalled transaction aborts at the
+  // bound with retryable `55P03`. Liveness decided from an unlocked snapshot could still mint
+  // after a revocation commits.
+  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'bounded_update');
   // The proof check runs on the locked grant row before every other refusal: a grant whose
   // organization authority changed is refused before hold and liveness answers hide it.
   if (grant && grant.clientId === input.clientId) authorityForBoundRow(grant.orgId, authority);
@@ -218,6 +217,7 @@ export async function refreshFirstParty(
     const decision = personalGrantSsoDecision(personal, proof, {
       flow: 'first_party_refresh',
       clientKind: 'first_party',
+      grantId: grant.id,
     });
     if (!decision.ok) {
       if (decision.reason === 'domain_sso' && requestedOrgId !== null)
@@ -360,48 +360,9 @@ export async function introspectRefresh(
   authority: OrgAuthorityAnswer | null,
   personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<IntrospectResult> {
-  if (input.proof === null) {
-    const grant = await readThirdPartyRefresh(tx, input.tokenHash, false);
-    if (!grant?.live || grant.clientId !== input.clientId) return { outcome: 'inactive' };
-    authorityForBoundRow(grant.orgId, authority);
-    if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority))) {
-      return { outcome: 'inactive' };
-    }
-    if (
-      grant.orgId === null &&
-      !personalGrantSsoAllows(
-        personal,
-        { connection: grant.connection, organization: grant.organization },
-        { flow: 'introspection', clientKind: 'third_party' }
-      )
-    )
-      return { outcome: 'inactive' };
-    if (
-      grant.orgId !== null &&
-      grant.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
-      !(await selectedOrgMcpGrantIsCurrent(
-        tx,
-        authority,
-        grant.accountId,
-        grant.id,
-        grant.clientId,
-        grant.orgId
-      ))
-    ) {
-      return { outcome: 'inactive' };
-    }
-    return {
-      outcome: 'active',
-      kind: 'third_party',
-      grantId: grant.id,
-      subjectId: grant.serviceAccountId ?? grant.accountId,
-      scopes: grant.scopes,
-      issuedAt: new Date(grant.issuedAt),
-      expiresAt: new Date(grant.deadline),
-    };
-  }
-
-  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'share_no_wait', {
+  // Shared bounded read: a concurrent revocation commits in milliseconds and is read as
+  // `inactive`; a stalled transaction aborts at the bound with retryable `55P03`.
+  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'bounded_share', {
     clientId: input.clientId,
     jkt: input.proof.jkt,
   });
@@ -448,6 +409,7 @@ export async function introspectRefresh(
     !personalGrantSsoAllows(personal, proof, {
       flow: 'introspection',
       clientKind: 'first_party',
+      grantId: grant.id,
     })
   )
     return { outcome: 'inactive' };

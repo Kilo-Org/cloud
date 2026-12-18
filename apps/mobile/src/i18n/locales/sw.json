@@ -243,7 +243,6 @@
     "resendCode": "Tuma msimbo tena",
     "termsPrefix": "Kwa kuendelea unakubali ",
     "termsInSentence": "Masharti ya Huduma",
-    "terms": "Masharti",
     "termsConnector": " na ",
     "termsSuffix": ".",
     "moreSignInOptions": "Machaguo zaidi ya kuingia",
@@ -3337,11 +3336,9 @@
     "aiProvidersTitle": "Watoa huduma wa modeli za AI",
     "gatewayTitle": "Kilo Gateway (mfumo wetu wa seva)",
     "crashReportingTitle": "Ripoti za programu kuacha kufanya kazi",
-    "crashReportingNote": "Ripoti za programu kuacha kufanya kazi hazijumuishi picha za skrini isipokuwa umewasha ushiriki wa hiari (tazama hapa chini). Haturekodi kamwe mpangilio wa vipengee vya skrini yako.",
+    "crashReportingNote": "Ripoti za programu kuacha kufanya kazi hazijumuishi kamwe picha za skrini au mpangilio wa vipengee vya skrini yako.",
     "productAnalyticsTitle": "Takwimu za matumizi",
     "productAnalyticsNote": "Maudhui ya maagizo na mazungumzo hayatumwi kamwe kwa huduma za takwimu za matumizi.",
-    "errorScreenshotsTitle": "Picha za skrini za hitilafu na marudio ya vikao",
-    "errorScreenshotsNote": "Maandishi na picha hufichwa kwenye kifaa chako kabla ya chochote kutumwa.",
     "installAttributionTitle": "Maelezo ya chanzo cha usakinishaji",
     "voiceTranscriptionTitle": "Ubadilishaji wa sauti kuwa maandishi",
     "retentionPrefix": "Vipindi kamili vya uhifadhi, haki zako, na maelezo ya mawasiliano viko katika",
@@ -3379,12 +3376,6 @@
     "productAnalyticsWhat": "Matukio ya programu (kufunguliwa, skrini zilizotazamwa, matumizi ya vipengele), aina ya kifaa na toleo la programu.",
     "productAnalyticsWhy": "Kupima utendaji wa programu na kuelewa jinsi vipengele vinavyotumika.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Picha za skrini wakati wa hitilafu na rekodi za sampuli ndogo ya vikao, huku maandishi na picha zikiwa zimefichwa.",
-    "errorScreenshotsWhy": "Kuona kilichoonyeshwa na programu hitilafu ilipotokea.",
-    "performanceProfilingTitle": "Kuweka profaili za utendaji",
-    "performanceProfilingWhat": "Profaili za CPU kutoka kwenye sampuli ndogo ya vikao, pamoja na majina ya vitendaji na staki za miito.",
-    "performanceProfilingWhy": "Kutambua na kurekebisha kodi inayopunguza kasi ya programu.",
-    "performanceProfilingNote": "Profaili zinakamata majina ya vitendaji na staki za miito tu, wala si maagizo yako wala maudhui ya mazungumzo yako.",
     "installAttributionWhat": "Chanzo cha usakinishaji na vitambulisho vya kampeni.",
     "installAttributionWhy": "Kuelewa ni njia zipi zinazoleta watumiaji wapya.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3888,8 @@
     "signInTimedOut": "Muda wa kusubiri kuingia umeisha. Tafadhali jaribu tena.",
     "tooManySignInAttempts": "Majaribio ya kuingia ni mengi mno. Tafadhali subiri kisha ujaribu tena.",
     "emailLinkSent": "Tumekutumia kiungo cha kuingia kwenye barua pepe yako. Kifungue ili uingie, au tumia '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Misimbo ya kuingia haipatikani kwa muda kwa barua pepe hii. Tumia kiungo cha kuingia kilicho kwenye kikasha chako au '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Misimbo ya kuingia haipatikani kwa muda kwa barua pepe hii. Tumia kiungo cha kuingia kilicho kwenye kikasha chako au '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Kuna vipindi vingi mno vya kuingia vinavyotumika. Ondoka kwenye kifaa katika app.kilo.ai/account/sessions kisha ujaribu tena baada ya takriban dakika 20."
   },
   "models": {
     "auto": {

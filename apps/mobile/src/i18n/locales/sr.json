@@ -244,7 +244,6 @@
     "resendCode": "Pošalji kod ponovo",
     "termsPrefix": "Nastavkom se slažeš sa našim ",
     "termsInSentence": "Uslovima korišćenja usluge",
-    "terms": "Uslovima korišćenja",
     "termsConnector": " i ",
     "termsSuffix": ".",
     "moreSignInOptions": "Još opcija za prijavu",
@@ -3400,11 +3399,9 @@
     "aiProvidersTitle": "Provajderi AI modela",
     "gatewayTitle": "Kilo Gateway (naš serverski sistem)",
     "crashReportingTitle": "Izveštaji o rušenjima",
-    "crashReportingNote": "Izveštaji o rušenjima ne sadrže snimke ekrana osim ako je uključeno opciono deljenje (pogledaj ispod). Nikada ne snimamo hijerarhiju elemenata na tvom ekranu.",
+    "crashReportingNote": "Izveštaji o rušenjima nikada ne sadrže snimke ekrana ni hijerarhiju elemenata na tvom ekranu.",
     "productAnalyticsTitle": "Analitika korišćenja aplikacije",
     "productAnalyticsNote": "Sadržaj upita i razgovora ne šalje se sistemu za analitiku korišćenja aplikacije.",
-    "errorScreenshotsTitle": "Snimci ekrana pri greškama i snimci sesija",
-    "errorScreenshotsNote": "Tekst i slike se skrivaju na tvom uređaju pre nego što se bilo šta pošalje.",
     "installAttributionTitle": "Praćenje izvora instalacije",
     "voiceTranscriptionTitle": "Transkripcija govora",
     "retentionPrefix": "Svi rokovi čuvanja podataka, tvoja prava i podaci za kontakt navedeni su u",
@@ -3442,12 +3439,6 @@
     "productAnalyticsWhat": "Događaji u aplikaciji (otvaranja, pregledani ekrani, korišćenje funkcija), tip uređaja i verzija aplikacije.",
     "productAnalyticsWhy": "Za merenje performansi aplikacije i razumevanje načina korišćenja funkcija.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Snimci ekrana pri greškama i video-snimci malog uzorka sesija, sa skrivenim tekstom i slikama.",
-    "errorScreenshotsWhy": "Za uvid u prikaz aplikacije u trenutku greške.",
-    "performanceProfilingTitle": "Profiliranje performansi",
-    "performanceProfilingWhat": "CPU profili malog uzorka sesija, uključujući nazive funkcija i stekove poziva.",
-    "performanceProfilingWhy": "Pronaći i popraviti kod koji usporava aplikaciju.",
-    "performanceProfilingNote": "Profili beleže nazive funkcija i stekove poziva, nikada vaše upite ili sadržaj razgovora.",
     "installAttributionWhat": "Izvor instalacije i identifikatori kampanje.",
     "installAttributionWhy": "Za utvrđivanje kanala preko kojih dolaze novi korisnici.",
     "installAttributionWho": "AppsFlyer.",
@@ -3967,7 +3958,8 @@
     "signInTimedOut": "Vreme za prijavu je isteklo. Pokušaj ponovo.",
     "tooManySignInAttempts": "Previše pokušaja prijave. Sačekaj i pokušaj ponovo.",
     "emailLinkSent": "Poslali smo ti link za prijavu na imejl. Otvori ga da se prijaviš ili iskoristi „$t(login.moreSignInOptions)“.",
-    "emailCodesStopped": "Kodovi za prijavu su privremeno nedostupni za ovaj imejl. Iskoristi link za prijavu u sandučetu ili „$t(login.moreSignInOptions)“."
+    "emailCodesStopped": "Kodovi za prijavu su privremeno nedostupni za ovaj imejl. Iskoristi link za prijavu u sandučetu ili „$t(login.moreSignInOptions)“.",
+    "grantLimit": "Previše aktivnih prijava. Odjavi se sa nekog uređaja na app.kilo.ai/account/sessions i pokušaj ponovo za oko 20 minuta."
   },
   "models": {
     "auto": {

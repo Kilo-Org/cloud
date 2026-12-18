@@ -104,6 +104,18 @@ describe('session and filtered usage routes', () => {
     expect(body.data.map(row => row.id)).toEqual([ids.a1, ids.a2]);
   });
 
+  test('raw view pages through one session oldest first', async () => {
+    const query = `userId=${userId}&since=all&sessionId=session-a&limit=1`;
+    const first = (await (await getRaw(request('raw', query))).json()) as PaginatedRawDataResponse;
+    expect(first.data.map(row => row.id)).toEqual([ids.a1]);
+    const cursor = first.pagination.nextCursor as string;
+    const second = (await (
+      await getRaw(request('raw', `${query}&page=2&cursor=${cursor}`))
+    ).json()) as PaginatedRawDataResponse;
+    expect(second.data.map(row => row.id)).toEqual([ids.a2]);
+    expect(second.pagination.hasMore).toBe(false);
+  });
+
   test('raw view applies the date range, model and cost bounds', async () => {
     const response = await getRaw(
       request(

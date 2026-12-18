@@ -173,9 +173,17 @@ environment or profile pass through as given.
    transient reason MUST keep the grant and retry with backoff.
 5. The Sandbox DO MUST revoke the grant when the workspace is deleted, when its
    compute stops, when a preparation fails, and when the allocation is
-   replaced. A wake MUST issue a new grant with new aliases.
+   replaced. A wake MUST issue a new grant with new aliases. When an
+   allocation connects to a ready workspace that clones repositories and no
+   usable grant serves it, such as a replacement that restores the retained
+   disk without a preparation, the Sandbox DO MUST issue a grant before chats
+   bind to it again.
 6. A chat MUST use the workspace grant for repository access and MUST NOT mint
-   its own repository authority.
+   its own repository authority. A chat on a workspace that clones
+   repositories MUST fail at once with `repository_access_failed` when the
+   workspace has no grant it can use, both when the chat starts and when the
+   chat's own grant is renewed. Only a workspace preparation, or an
+   allocation that connects to a ready workspace, issues another grant.
 7. A repository the platform cannot reach through a contained capability, such
    as self-hosted GitLab on `aws-ec2`, or one the broker denies, MUST fail the
    preparation with `repository_access_denied` before compute starts where the
@@ -193,6 +201,23 @@ environment or profile pass through as given.
 9. The Worker MUST NOT send a repository token to the Sandbox DO. A token it
    reads to authorize a repository or find its default branch MUST stay in the
    Worker.
+10. An environment builder, the machine that builds a saved repository
+    environment, MUST receive only placeholder aliases for its repositories on
+    every provider. The environment's build object MUST own one grant per
+    build and persist it before the first alias leaves the object. A repeated
+    input request MUST return the same aliases.
+11. A builder grant MUST be bound to its build, the build's allocation and
+    actor, the exact owning organization, and the builder machine. Admission
+    MUST refuse an alias of another build or another machine, and an alias of
+    a build that is no longer preparing or has passed its deadline.
+12. The builder MUST retire its grant before it reports a ready build. A ready
+    report before the retirement MUST fail the build, also when the builder
+    never asked for its input. A build MUST NOT retire a grant it was not
+    issued. A renewal that finishes after the retirement MUST NOT restore the
+    grant. Only a build admitted before builders received aliases has no grant
+    to retire. A repository URL or a GitLab instance that no alias can serve,
+    or more repositories than an environment can hold, MUST fail the build at
+    once, as not retryable.
 
 ### Sandbox allocation precedence
 
@@ -363,11 +388,25 @@ allocation:
 2. Durable process handles, workspace file operations, previews, events, turn
    digests, and environment and profile management ship in later changes.
 3. The public SDK and CLI ship after the HTTP surface.
-4. Chats on a version 1 workspace still mint their own repository authority;
-   *Repository credentials* rule 6 ships in a later change. Commands a caller
-   runs with exec or spawn do not receive repository credentials yet.
+4. Commands a caller runs with exec or spawn do not receive repository
+   credentials yet.
 
 ## Changelog
+
+### 2026-12-17 -- Environment builders use aliases
+
+- Added rules 10 to 12 to *Repository credentials*: environment builders on
+  every provider receive only placeholder aliases. The build object owns one
+  grant per build, admission binds it to the build and its machine, and the
+  builder retires it before a ready report.
+
+### 2026-12-17 -- Chats use the workspace grant
+
+- *Repository credentials* rule 6 now applies: a chat on a version 1 workspace
+  gets the workspace aliases and mints no repository authority. A chat fails
+  at once when the workspace has no grant it can use.
+- *Repository credentials* rule 5: an allocation that connects to a ready
+  workspace with no usable grant gets one before chats bind to it.
 
 ### 2026-12-17 -- Repository authorization at create
 

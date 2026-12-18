@@ -13,13 +13,9 @@ import {
 import type { FeedEntriesRead } from '../revocation/store';
 import { signFeedHead } from './head';
 
-/** The backfill reads the entries revoked in the last 20 minutes (design 5.6). */
-export const FEED_RECENT_WINDOW_MS = 20 * 60 * 1000;
-
 /**
- * A backfill reads only the recent window while the last good read started less than this long
- * ago, so consecutive windows overlap by at least 5 minutes; after a restart or a longer outage it
- * reads every entry still in the feed.
+ * A backfill reads only `feed_seq` deltas while the last good read started less than this long
+ * ago; after a restart or a longer outage it reads every entry still in the feed.
  */
 export const FEED_RECENT_READ_MAX_GAP_MS = 15 * 60 * 1000;
 
@@ -57,6 +53,18 @@ export const FEED_MAX_OLD_LIST_BYTES = 16 * 1024 * 1024;
  * every data centre fetches again (design 3, "Revocation feed").
  */
 export const FEED_EXPIRY_INTERVAL_MS = 60 * 1000;
+
+/**
+ * The feed object logs its size at most this often (`sizeReport`), so an alert fires well before
+ * the entry cap stops every head, and the shard churn shows when sharding stops saving downloads.
+ */
+export const FEED_SIZE_REPORT_INTERVAL_MS = 60 * 1000;
+
+/**
+ * The size of the held list: its entries (counted as the cap counts them), its whole-list bytes,
+ * and how many shard lists were replaced since the previous report.
+ */
+export type SizeReport = { entries: number; listBytes: number; shardsChanged: number };
 
 /** The key a head is signed with: the feed object's current key. */
 export type HeadSigner = { kid: string; signingKey: CryptoKey };
@@ -140,6 +148,8 @@ export class FeedLedger {
   /** The highest feed revision a good backfill has read; never regresses. */
   #rev = 0;
   #lastExpiryAt = 0;
+  #shardsChanged = 0;
+  #lastSizeReportAt: number | null = null;
 
   /** Adds live entries; returns whether the list changed. */
   take(entries: readonly FeedEntry[], now: number): boolean {
@@ -175,8 +185,9 @@ export class FeedLedger {
 
   /**
    * Claims the next backfill, or null while another one runs and has not stalled: one admission
-   * check before the read starts, so two alarms never read at once. The read is the recent window
-   * while the last good one is recent enough, and every live entry otherwise.
+   * check before the read starts, so two alarms never read at once. The read is the `feed_seq`
+   * delta after the last good `rev` while the last good one is recent enough, and every live entry
+   * otherwise.
    */
   startBackfill(now: number): FeedEntriesRead | null {
     const running = this.#backfill;
@@ -186,7 +197,7 @@ export class FeedLedger {
     this.#backfill = { status: 'reading', startedAt: now };
     const last = this.#lastGoodBackfillAt;
     return last !== null && now - last < FEED_RECENT_READ_MAX_GAP_MS
-      ? { kind: 'recent', since: new Date(now - FEED_RECENT_WINDOW_MS) }
+      ? { kind: 'since', afterSeq: this.#rev }
       : { kind: 'all' };
   }
 
@@ -198,11 +209,15 @@ export class FeedLedger {
    */
   endBackfill(startedAt: number, result: BackfillResult | null, now: number): void {
     if (result !== null) {
+      const first = this.#lastGoodBackfillAt === null;
       this.take(result.entries, now);
       if (result.rev > this.#rev) this.#rev = result.rev;
       if (this.#lastGoodBackfillAt === null || startedAt > this.#lastGoodBackfillAt) {
         this.#lastGoodBackfillAt = startedAt;
       }
+      // The first good backfill loads the feed into an empty ledger: verifiers already hold
+      // those shards, so the load is not churn.
+      if (first) this.#shardsChanged = 0;
     }
     const current = this.#backfill;
     if (current.status === 'reading' && current.startedAt === startedAt) {
@@ -298,6 +313,24 @@ export class FeedLedger {
     return { status: 'signed', head: signed };
   }
 
+  /**
+   * The size of the held list, at most once per `FEED_SIZE_REPORT_INTERVAL_MS`; null before the
+   * first good backfill, when the empty ledger says nothing about the feed.
+   */
+  sizeReport(now: number): SizeReport | null {
+    if (this.#lastGoodBackfillAt === null) return null;
+    const last = this.#lastSizeReportAt;
+    if (last !== null && now - last < FEED_SIZE_REPORT_INTERVAL_MS) return null;
+    this.#lastSizeReportAt = now;
+    const report = {
+      entries: this.#entries.size,
+      listBytes: this.#list.bytes,
+      shardsChanged: this.#shardsChanged,
+    };
+    this.#shardsChanged = 0;
+    return report;
+  }
+
   /** Drops the oldest replaced generations until their retained bytes fit the memory bound. */
   #pruneOldLists(): void {
     let bytes = this.#oldLists.reduce((total, old) => total + oldListBytes(old), 0);
@@ -320,6 +353,9 @@ export class FeedLedger {
     this.#oldLists = [replaced, ...this.#oldLists];
     this.#pruneOldLists();
     this.#list = list;
+    this.#shardsChanged += shards.filter(
+      (shard, index) => shard.hash !== this.#shards[index]?.hash
+    ).length;
     this.#shards = shards;
     return true;
   }

@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Wrench } from 'lucide-react';
 import { Separator } from '@/components/ui/separator';
@@ -13,8 +14,9 @@ import {
 } from '@kilocode/web-shared/lib/user/server';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getOAuthDisplayNames } from '@/lib/user';
+import { isManagedAvatarUrl } from '@/lib/user/avatar';
 import { getExtensionUrl } from '@/components/auth/getExtensionUrl';
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import CreditPurchaseOptions from '@/components/payment/CreditPurchaseOptions';
 import { MessageErrorBoundary } from '@/components/cloud-agent/MessageErrorBoundary';
 
@@ -46,12 +48,22 @@ import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
 
 export default async function ProfilePage({ searchParams }: AppPageProps) {
+  // Read request-scoped cookies, headers and search params before any async I/O so the render
+  // does not touch dynamic request APIs after the response shell has entered the after() phase.
+  const [cookieStore, requestHeaders, params] = await Promise.all([
+    cookies(),
+    headers(),
+    searchParams,
+  ]);
+  const { ideName, logoSrc } = getExtensionUrl(params, cookieStore);
+
   // One read answers the account, its redirect (bearer, retired cookie, blocked, absent or
   // unchecked session) and the credential card's session facts.
   const auth = await getUserFromSessionForCredentialIssuance({
     DANGEROUS_allowBlockedUsers: true,
+    requestHeaders,
   });
-  const user = await userOrRedirect(auth, '/users/sign_in');
+  const user = await userOrRedirect(auth, '/users/sign_in', { requestHeaders });
   const sessionRef = await getCredentialCardReference(user.id, auth);
   const sandboxAccess = await getSandboxCredentialAccess(user.id);
   // D54: released clients still read the legacy profile key, and a user needs self-service reset
@@ -59,7 +71,6 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
   const legacyKiloToken = await generateApiToken(user, undefined, {
     expiresIn: TOKEN_EXPIRY.thirtyDays,
   });
-  const params = await searchParams;
   const customerInfo = await getCustomerInfo(user, params);
 
   const oauthDisplayNames = await getOAuthDisplayNames(user.id);
@@ -69,7 +80,6 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
   const isKiloPassUiEnabled =
     isDevelopment || (await isFeatureFlagEnabled('kilo-pass-ui', user.id));
 
-  const { ideName, logoSrc } = getExtensionUrl(params, await cookies());
   const orgs = customerInfo.hasOrganizations ? await getUserOrganizationsWithSeats(user.id) : [];
   const contributorChampionBadge = await getContributorChampionProfileBadgeForUser({
     userId: user.id,
@@ -88,6 +98,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
               name={user.google_user_name}
               email={user.google_user_email}
               imageUrl={user.google_user_image_url}
+              hasCustomAvatar={isManagedAvatarUrl(user.google_user_image_url)}
               linkedinUrl={user.linkedin_url ?? null}
               githubUrl={user.github_url ?? null}
               githubOAuthDisplayName={githubOAuthDisplayName}
@@ -180,21 +191,28 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
       />
 
       {!user.personal_account_disabled && (
-        <Card className="w-full rounded-xl border-destructive/40 shadow">
+        <Card id="delete-account" className="w-full rounded-xl border-destructive/40 shadow">
           <CardHeader>
             <CardTitle className="mb-2 flex items-center gap-2">
               <AlertTriangle className="size-5 text-destructive" />
               Danger Zone
             </CardTitle>
             <CardDescription>
-              Account deletion is permanent. Cancel active subscriptions before starting.
+              Account deletion is permanent and erases and anonymizes your personal account data
+              across Kilo services.
             </CardDescription>
           </CardHeader>
           <CardContent>
             <div className="flex flex-col gap-3">
               <p className="text-muted-foreground text-sm">
-                Your account data will be deleted and anonymized. You will be signed out after the
-                deletion request starts.
+                Marketing emails and newsletters are unsubscribed automatically, and a negative
+                credit balance does not block deletion. We will confirm completion by email, and you
+                will be signed out after the deletion request starts. Cancel any active Kilo Pass or
+                KiloClaw subscription before starting:{' '}
+                <Link href="/subscriptions" className="underline underline-offset-4">
+                  review and cancel your subscriptions
+                </Link>
+                .
               </p>
               <DeleteAccountDialog />
             </div>

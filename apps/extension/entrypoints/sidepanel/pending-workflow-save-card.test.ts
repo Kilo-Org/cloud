@@ -964,3 +964,142 @@ describe('memory save card retryable error for generic failure', () => {
     );
   });
 });
+
+describe('memory save card reject', () => {
+  let store = createStore();
+  const memDraft = memoryDraft();
+
+  beforeEach(() => {
+    cleanup();
+    store = createStore();
+    vi.clearAllMocks();
+    mockUseAgentMemories.mockReturnValue({
+      isLoaded: true,
+      loadError: false,
+      memories: emptyMemories,
+      pendingDraft: memDraft,
+      reload: vi.fn(),
+    });
+    mockClearPendingAgentMemoryDraft.mockResolvedValue(void 0);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('settles rejected, clears the atom, and dismisses on cancel', async () => {
+    const reload = vi.fn();
+    const settle = vi.fn();
+    mockUseAgentMemories.mockReturnValue({
+      isLoaded: true,
+      loadError: false,
+      memories: emptyMemories,
+      pendingDraft: memDraft,
+      reload,
+    });
+
+    store.set(pendingApprovalAtom, {
+      draft: memDraft,
+      kind: 'memory',
+      settle,
+    });
+
+    const { getByText } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(getByText('Save memory')).toBeDefined();
+    });
+
+    fireEvent.click(getByText('Cancel'));
+
+    expect(settle).toHaveBeenCalledWith({ status: 'rejected' });
+    // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
+    expect(settle).toHaveBeenCalledTimes(1);
+    expect(store.get(pendingApprovalAtom)).toBeUndefined();
+    await waitFor(() => {
+      expect(mockClearPendingAgentMemoryDraft).toHaveBeenCalledWith({});
+    });
+    expect(reload).toHaveBeenCalledWith();
+  });
+});
+
+describe('memory save card approval', () => {
+  let store = createStore();
+  const memDraft = memoryDraft();
+
+  const runSetup = (
+    reload: () => void
+  ): { currentDraft: () => PendingAgentMemoryDraft | undefined } => {
+    let currentDraft: PendingAgentMemoryDraft | undefined = memDraft;
+    vi.clearAllMocks();
+    store = createStore();
+    const reloadAndClearDraft = (): void => {
+      currentDraft = undefined;
+      reload();
+    };
+    mockUseAgentMemories.mockImplementation(() => ({
+      isLoaded: true,
+      loadError: false,
+      memories: emptyMemories,
+      pendingDraft: currentDraft,
+      reload: reloadAndClearDraft,
+    }));
+    mockAddAgentMemory.mockResolvedValue({
+      createdAt: memDraft.createdAt,
+      id: 'mem-approved',
+      pageTitle: memDraft.pageTitle,
+      pageUrl: memDraft.pageUrl,
+      text: memDraft.text,
+    });
+    mockClearPendingAgentMemoryDraft.mockResolvedValue(void 0);
+    return { currentDraft: () => currentDraft };
+  };
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('dismisses immediately after approval without a confirmation step', async () => {
+    const reload = vi.fn();
+    const setup = runSetup(reload);
+    const settle = vi.fn();
+
+    store.set(pendingApprovalAtom, {
+      draft: memDraft,
+      kind: 'memory',
+      settle,
+    });
+
+    const { getByText, queryByText, rerender } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(getByText('Save memory')).toBeDefined();
+    });
+
+    fireEvent.click(getByText('Save memory'));
+
+    await waitFor(() => {
+      expect(reload).toHaveBeenCalledWith();
+    });
+
+    expect(mockAddAgentMemory).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ text: memDraft.text })
+    );
+    expect(mockClearPendingAgentMemoryDraft).toHaveBeenCalledWith({});
+    expect(settle).toHaveBeenCalledWith(expect.objectContaining({ status: 'approved' }));
+    expect(queryByText('Saved to memory')).toBeNull();
+    expect(queryByText('Done')).toBeNull();
+
+    // The hook reload returns no pending draft, so the modal is gone.
+    expect(setup.currentDraft()).toBeUndefined();
+    rerender(createElement(PendingMemorySaveCard));
+    await waitFor(() => {
+      expect(queryByText('Save memory')).toBeNull();
+    });
+  });
+});

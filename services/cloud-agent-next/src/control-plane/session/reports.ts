@@ -18,7 +18,10 @@ import {
   workspaceFailureMessage,
   type SafeFailureProjection,
 } from '../../session/safe-failure-projection.js';
-import { resolveAssistantProviderOwnership } from '../../shared/assistant-failure.js';
+import {
+  catalogLoadMessage,
+  resolveAssistantProviderOwnership,
+} from '../../shared/assistant-failure.js';
 import {
   failedRunDiagnosticMessage,
   buildRunStateReport,
@@ -31,7 +34,7 @@ import {
   type ControlPlaneRunFailure,
 } from '../../telemetry/control-plane-failure.js';
 import type { ReportAnchor } from '../../sandbox-session/report-outbox.js';
-import { storedDiagnosticText } from './failure-messages.js';
+import { messageFailureText, storedDiagnosticText } from './failure-messages.js';
 import type { SessionMessage } from './messages.js';
 
 /**
@@ -133,6 +136,13 @@ export function projectSettledMessageFailure(
     failureCode: classification.code,
     failureSubtype: facts.workspaceSubtype,
     assistantFailureReason: facts.assistantReason,
+    safeFailureMessage:
+      classification.code === 'assistant_error'
+        ? reportedCatalogMessage(message, facts)
+        : classification.code === 'admission_billing_unavailable' &&
+            message.reason === 'compute_admission_unavailable'
+          ? messageFailureText(message.reason)
+          : undefined,
     providerOwnership,
   });
   const publicSubtype =
@@ -149,6 +159,12 @@ export function projectSettledMessageFailure(
     stage: classification.stage,
     code: classification.code,
   };
+}
+
+function reportedCatalogMessage(message: SessionMessage, facts: ControlPlaneReportFacts) {
+  return facts.assistantReason === 'model_catalog_unavailable'
+    ? catalogLoadMessage(message.reason)
+    : undefined;
 }
 
 function timestamp(value: number): string {
@@ -168,7 +184,14 @@ function diagnosticForFailure(
       ? workspaceFailureMessage(facts.workspaceSubtype)
       : (storedDiagnosticText(message.reason) ?? 'Workspace setup failed');
   } else if (code === 'assistant_error') {
-    errorMessageRedacted = assistantFailureMessage(facts.assistantReason ?? 'unknown');
+    errorMessageRedacted =
+      reportedCatalogMessage(message, facts) ??
+      assistantFailureMessage(facts.assistantReason ?? 'unknown');
+  } else if (
+    code === 'admission_billing_unavailable' &&
+    message.reason === 'compute_admission_unavailable'
+  ) {
+    errorMessageRedacted = 'Sandbox compute admission could not be verified';
   }
   return {
     errorMessageRedacted: errorMessageRedacted ?? 'Run failed without a classified cause',

@@ -442,6 +442,14 @@ const EXCEPTIONS = {
       'parseBotKey(parsed.data.token).ok',
     ],
   },
+  'packages/web-shared/src/lib/uts-bff/dbsc.ts': {
+    reason: `${sharedWeb}: the kilo-web BFF compares its own HMAC challenge MAC in constant time for opt-in Device Bound Session Credentials (DBSC); UTS browser session verification remains authoritative`,
+    signals: { primitive: 1 },
+    pins: [
+      'function sameMac(received: string, expected: string): boolean {',
+      'return a.length === b.length && timingSafeEqual(a, b);',
+    ],
+  },
   'packages/web-shared/src/lib/uts-bff/kilo-web-key.ts': {
     reason: `${sharedWeb}: the kilo-web BFF proves its own configured signing key by verifying a fixed probe with that key's public half; no inbound token`,
     signals: { primitive: 1 },
@@ -604,16 +612,41 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['jwtVerify(value, EmbeddedJWK', 'typ: DPOP_TYPE'],
   },
+  'services/uts/src/attest/client-attestation.ts': {
+    reason:
+      'UTS, the issuer: checks an OAuth client attestation and its PoP (draft-ietf-oauth-attestation-based-client-auth) presented at UTS endpoints; it accepts no Kilo API credential, so it is not a phase 4 verifier',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['maxTokenAge: CLIENT_ATTESTATION_POP_MAX_AGE_SECONDS', 'audience: input.issuer'],
+  },
+  'services/uts/src/oauth/dpop-nonce.ts': {
+    reason:
+      'UTS, the issuer (design section 5): verifies its own stateless HMAC-SHA256 DPoP server nonce (RFC 9449 section 8) and admits no inbound Kilo API credential',
+    signals: { primitive: 1 },
+    pins: [
+      "const DOMAIN = 'uts-dpop-nonce-v1';",
+      'if (bucket !== current && bucket !== current - 1) return false;',
+    ],
+  },
   'services/uts/src/account/bearer.ts': {
     reason:
       'UTS checks its own access tokens and imports only the shared PAT prefix to distinguish token formats. It is not a phase 4 verifier.',
     signals: { primitive: 1, 'auth-library-import': 1, 'verify-library': 1 },
     pins: [
       "import { PAT_PREFIX } from '@kilocode/verify/pat-format';",
-      'typ: UTS_ACCESS_TOKEN_TYPE',
+      'isAccessTokenTyp(header.typ)',
       'issuer: config.endpoints.issuer',
       'claims.data.aud !== audience',
       'UTS_ACCOUNT_AUDIENCE',
+    ],
+  },
+  'services/uts/src/oauth/id-token-hint.ts': {
+    reason:
+      'UTS, the issuer (OIDC RP-Initiated Logout 1.0): checks that the id_token_hint of its own /logout endpoint is an ID Token UTS signed (EdDSA, typ JWT, a uts-token- kid of its own signer key set, its own issuer) to pick the client whose registered redirect URIs bound post_logout_redirect_uri; it admits no Kilo API credential, so it is not a phase 4 verifier',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: [
+      'compactVerify(hint, await importKeyCached(kid.data, found.key)',
+      'header.typ !== UTS_ID_TOKEN_JWT_TYPE',
+      'claims.data.iss !== config.endpoints.issuer',
     ],
   },
   'services/uts/src/pat/format.ts': {
@@ -621,6 +654,23 @@ const EXCEPTIONS = {
       'UTS, the issuer (design section 5.3): creates and parses the PATs and organization bot keys UTS itself mints, through the shared @kilocode/verify format helpers; it accepts no inbound Kilo API credential here, so it is not a phase 4 verifier',
     signals: { 'verify-library': 1 },
     pins: ["import { createBotKeyString, createPatString } from '@kilocode/verify';"],
+  },
+  'services/uts/src/secret-scanning/github-keys.ts': {
+    reason:
+      'Third party: UTS GitHub secret-scanning partner webhook verifies GitHub ECDSA P-256 webhook signatures under GitHub public keys fetched from https://api.github.com/meta/public_keys/secret_scanning; it admits no Kilo API credential',
+    signals: { primitive: 1 },
+    pins: [
+      "crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw, body)",
+      'https://api.github.com/meta/public_keys/secret_scanning',
+    ],
+  },
+  'services/uts/src/secret-scanning/route.ts': {
+    reason:
+      'UTS, the issuer: offline-parses and SHA-256-hashes leaked kilo_pat_ / kilo_bot_ strings reported by GitHub secret scanning via @kilocode/verify format helpers so UTS can revoke them; it admits no inbound Kilo API credential',
+    signals: { 'verify-library': 1 },
+    pins: [
+      "import { hashSecret, parseBotKey, parsePat, secretReference } from '@kilocode/verify';",
+    ],
   },
   'services/uts/src/signin/providers/exchange.ts': {
     reason:
@@ -630,9 +680,21 @@ const EXCEPTIONS = {
   },
   'services/uts/src/oidc-exchange/verify-jwt.ts': {
     reason:
-      'Third party: UTS workload OIDC token exchange verifies an external IdP OIDC JWT under that issuer JWKS before minting a Kilo bot token',
+      'Third party: UTS workload OIDC token exchange and ID-JAG JWT bearer grant verify an external IdP JWT under that issuer JWKS before minting a Kilo bot token',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['createLocalJWKSet(jwks as unknown as JSONWebKeySet)', 'algorithms: SUPPORTED_ALGS'],
+  },
+  'services/uts/src/ssf/set.ts': {
+    reason:
+      'Third party: the UTS OpenID Shared Signals receiver verifies a transmitter Security Event Token (RFC 8417) under the key set of an issuer SSF_TRANSMITTERS lists, before a CAEP event ends that subject sessions; it admits no Kilo API credential',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['jwtVerify(token, createLocalJWKSet(jwks), {', 'typ: SET_TYP'],
+  },
+  'services/uts/src/signin/providers/backchannel-logout.ts': {
+    reason:
+      'Third party: the UTS OpenAI OIDC Back-Channel Logout receiver verifies an upstream Logout Token (typ logout+jwt, RS256) against the fixed OpenAI JWKS, issuer, and SIGNIN_OPENAI_CLIENT_ID before revoking matching browser and device sessions; it admits no Kilo API credential',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['jwtVerify(rawToken, publicKey, {', 'typ: UTS_LOGOUT_TOKEN_JWT_TYPE'],
   },
   'services/uts/src/signin/cli-org-continuation.ts': {
     reason:

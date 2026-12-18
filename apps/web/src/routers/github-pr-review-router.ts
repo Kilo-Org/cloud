@@ -7,6 +7,7 @@ import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
 
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_terms_acceptances, type OperationLedgerRow } from '@kilocode/db/schema';
 import { PR_OPERATION_SETTLED_EVENT } from '@kilocode/app-shared/analytics';
@@ -34,6 +35,7 @@ import {
 import {
   CHECKS_MAX_PAGES,
   CHECKS_PAGE_SIZE,
+  CONVERSATION_COMMENTS_MAX_BYTES,
   CONVERSATION_COMMENTS_MAX_PAGES,
   CONVERSATION_COMMENTS_PAGE_SIZE,
   FILE_LINES_MAX,
@@ -42,7 +44,12 @@ import {
   FILES_MAX_PAGES,
   FILES_PAGE_SIZE,
   INBOX_PAGE_SIZE,
+  REVIEW_THREAD_COMMENTS_BATCH_SIZE,
+  REVIEW_THREAD_COMMENTS_MAX_PAGES,
+  REVIEW_THREAD_COMMENTS_PAGE_SIZE,
+  REVIEW_THREADS_MAX_BYTES,
   REVIEW_THREADS_PAGE_SIZE,
+  REVIEW_THREADS_READ_TIMEOUT_MS,
 } from '@/lib/github-pr-review/dtos';
 import { throwTrpcFromGraphQlErrors, withGitHubUserTokenRetry } from '@/lib/github-pr-review/retry';
 import { classifyGitHubHttpError } from '@/lib/github-pr-review/errors';
@@ -346,7 +353,7 @@ const REVIEW_THREADS_QUERY = /* GraphQL */ `
             originalLine
             originalStartLine
             diffSide
-            comments(first: 50) {
+            comments(first: 100) {
               pageInfo {
                 hasNextPage
                 endCursor
@@ -408,6 +415,69 @@ const REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY = /* GraphQL */ `
     }
   }
 `;
+
+// Overflows from several review threads are fetched in one GraphQL request by
+// aliasing `node(id: …)` for each thread. Aliases are generated for the exact
+// batch size so every declared variable is used; single-thread batches use
+// REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY instead.
+function buildThreadCommentsBatchQuery(threadCount: number): string {
+  const variableDefs: string[] = [];
+  const selections: string[] = [];
+  for (let i = 0; i < threadCount; i += 1) {
+    variableDefs.push(`$id${i}: ID!`, `$after${i}: String`);
+    selections.push(`
+      t${i}: node(id: $id${i}) {
+        ... on PullRequestReviewThread {
+          comments(first: ${REVIEW_THREAD_COMMENTS_PAGE_SIZE}, after: $after${i}) {
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
+            nodes {
+              databaseId
+              id
+              body
+              createdAt
+              author {
+                login
+                avatarUrl
+              }
+              reactionGroups {
+                content
+                viewerHasReacted
+                reactors(first: 0) {
+                  totalCount
+                }
+              }
+            }
+          }
+        }
+      }`);
+  }
+  const selectionBlock = selections.join('\n');
+  return `query PrReviewThreadCommentsBatch(${variableDefs.join(', ')}) {${selectionBlock}\n}`;
+}
+
+// Canonical full-size batch document, validated against GitHub's GraphQL SDL.
+const REVIEW_THREAD_COMMENTS_BATCH_QUERY = buildThreadCommentsBatchQuery(
+  REVIEW_THREAD_COMMENTS_BATCH_SIZE
+);
+
+// Generated aliased documents are reused per batch size (1..BATCH_SIZE), so
+// repeated follow-up rounds never rebuild the same query string.
+const threadCommentsBatchQueries: Array<string | undefined> = [];
+
+function getThreadCommentsBatchQuery(threadCount: number): string {
+  if (threadCount === REVIEW_THREAD_COMMENTS_BATCH_SIZE) {
+    return REVIEW_THREAD_COMMENTS_BATCH_QUERY;
+  }
+  let query = threadCommentsBatchQueries[threadCount];
+  if (query === undefined) {
+    query = buildThreadCommentsBatchQuery(threadCount);
+    threadCommentsBatchQueries[threadCount] = query;
+  }
+  return query;
+}
 
 // PR conversation (issue) comments — separate from reviewThreads so this
 // connection can be paginated to completion on the first listReviewThreads
@@ -607,6 +677,7 @@ function normalizeComment(node: GraphQlCommentNode) {
 
 // Exported for unit testing the follow-up pagination loop.
 export const REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY_FOR_TEST = REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY;
+export const REVIEW_THREAD_COMMENTS_BATCH_QUERY_FOR_TEST = REVIEW_THREAD_COMMENTS_BATCH_QUERY;
 export const CONVERSATION_COMMENTS_QUERY_FOR_TEST = CONVERSATION_COMMENTS_QUERY;
 
 // All raw PR-Review GraphQL documents defined in this router, collected as a
@@ -617,6 +688,7 @@ export const PR_REVIEW_GRAPHQL_DOCUMENTS = {
   PULL_REQUEST_FRAGMENT_QUERY,
   REVIEW_THREADS_QUERY,
   REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY,
+  REVIEW_THREAD_COMMENTS_BATCH_QUERY,
   CONVERSATION_COMMENTS_QUERY,
   INBOX_QUERY,
   ENABLE_AUTO_MERGE_MUTATION,
@@ -635,36 +707,449 @@ export const PR_REVIEW_GRAPHQL_DOCUMENTS = {
 export const normalizeReactions_FOR_TEST = normalizeReactions;
 export const normalizeComment_FOR_TEST = normalizeComment;
 
+const REVIEW_THREADS_UNAVAILABLE_MESSAGE = 'Review threads took too long to load. Try again.';
+
+function jsonByteLength(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8');
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+// UTF-8 byte length JSON.stringify emits for the code point at `index` without
+// building the escaped copy. Quotes, backslashes and control characters expand
+// to two or six ASCII bytes, lone surrogates escape to `\uXXXX`, and valid
+// surrogate pairs stay four bytes.
+function jsonStringCodePointByteLength(value: string, index: number): number {
+  const code = value.charCodeAt(index);
+  if (
+    code === 0x22 ||
+    code === 0x5c ||
+    code === 0x08 ||
+    code === 0x0c ||
+    code === 0x0a ||
+    code === 0x0d ||
+    code === 0x09
+  ) {
+    return 2;
+  }
+  if (code < 0x20) return 6;
+  if (code < 0x80) return 1;
+  if (code < 0x800) return 2;
+  if (isHighSurrogate(code)) {
+    return isLowSurrogate(value.charCodeAt(index + 1)) ? 4 : 6;
+  }
+  if (isLowSurrogate(code)) return 6;
+  return 3;
+}
+
+function jsonStringCodePointWidth(value: string, index: number): number {
+  return isHighSurrogate(value.charCodeAt(index)) && isLowSurrogate(value.charCodeAt(index + 1))
+    ? 2
+    : 1;
+}
+
+function jsonStringContentByteLength(value: string): number {
+  let bytes = 0;
+  let index = 0;
+  while (index < value.length) {
+    bytes += jsonStringCodePointByteLength(value, index);
+    index += jsonStringCodePointWidth(value, index);
+  }
+  return bytes;
+}
+
+function sliceJsonStringContentToByteLength(value: string, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  let used = 0;
+  let index = 0;
+  while (index < value.length) {
+    const bytes = jsonStringCodePointByteLength(value, index);
+    if (used + bytes > maxBytes) break;
+    used += bytes;
+    index += jsonStringCodePointWidth(value, index);
+  }
+  return value.slice(0, index);
+}
+
+// The mapped comment DTO is serialized as JSON in the response, so its quoted
+// keys, escaped body text and complete reaction objects all count. The +1
+// reserves the array separator before the next comment; the enclosing brackets
+// are accounted for by the response envelope.
+function serializedCommentByteSize(comment: ReturnType<typeof normalizeComment>): number {
+  return (
+    jsonByteLength({
+      commentId: comment.databaseId,
+      nodeId: comment.id,
+      author: comment.author
+        ? { login: comment.author.login, avatarUrl: comment.author.avatarUrl }
+        : null,
+      bodyMarkdown: comment.body,
+      createdAt: comment.createdAt,
+      reactions: comment.reactions.map(reaction => ({
+        content: reaction.content,
+        count: reaction.count,
+        viewerHasReacted: reaction.viewerHasReacted,
+      })),
+    }) + 1
+  );
+}
+
+// Serialized size of the fixed response envelope, including the optional
+// truncation markers and the actual cursor string. Subtracting this before
+// allocating content keeps JSON punctuation and flag keys inside the ceiling.
+function reviewThreadsEnvelopeByteLength(nextCursor: string | null): number {
+  return jsonByteLength({
+    threads: [],
+    conversation: [],
+    nextCursor,
+    truncated: true,
+    threadCommentsTruncated: true,
+    threadsTruncated: true,
+  });
+}
+
+// Serialized metadata size of one review thread with both variable string
+// fields set to null and an empty comments array. The two null placeholders
+// are replaced by their escaped string fields' delta below.
+function threadMetadataBaseByteSize(node: GraphQlReviewThreadNode): number {
+  return jsonByteLength({
+    threadId: node.id,
+    isResolved: node.isResolved,
+    isOutdated: node.isOutdated,
+    subjectType: node.subjectType === 'FILE' ? 'FILE' : 'LINE',
+    path: null,
+    line: node.line ?? null,
+    startLine: node.startLine ?? null,
+    originalLine: node.originalLine ?? null,
+    originalStartLine: node.originalStartLine ?? null,
+    diffSide: node.diffSide === 'LEFT' || node.diffSide === 'RIGHT' ? node.diffSide : null,
+    diffHunk: null,
+    comments: [],
+  });
+}
+
+// A non-null JSON string field is `"..."` while null is 4 bytes, so its
+// serialized delta is escaped content bytes minus 2. A short string can be
+// smaller than null; clamp to 0 so the null placeholder remains an upper bound.
+function jsonStringFieldDeltaByteLength(value: string): number {
+  return Math.max(0, jsonStringContentByteLength(value) - 2);
+}
+
+// Allocates each retained thread's metadata (id, path, diffHunk) from the
+// shared byte budget. Oversized diffHunks/paths are clamped rather than
+// retained whole, and a thread whose identifier + metadata cannot fit is
+// dropped, so the serialized result never exceeds REVIEW_THREADS_MAX_BYTES.
+function retainThreadsWithinByteBudget(
+  nodes: GraphQlReviewThreadNode[],
+  maxBytes: number
+): {
+  threads: Array<{ node: GraphQlReviewThreadNode; path: string | null; diffHunk: string | null }>;
+  usedBytes: number;
+  truncated: boolean;
+} {
+  const threads: Array<{
+    node: GraphQlReviewThreadNode;
+    path: string | null;
+    diffHunk: string | null;
+  }> = [];
+  let usedBytes = 0;
+  let truncated = false;
+  for (const node of nodes) {
+    const remaining = maxBytes - usedBytes;
+    // +1 reserves the JSON comma between retained threads.
+    const baseBytes = threadMetadataBaseByteSize(node) + 1;
+    if (baseBytes > remaining) {
+      truncated = true;
+      continue;
+    }
+    let left = remaining - baseBytes;
+    const originalPath = node.path ?? null;
+    let path = originalPath;
+    let pathDelta = 0;
+    if (originalPath !== null) {
+      if (jsonStringFieldDeltaByteLength(originalPath) > left) {
+        path = sliceJsonStringContentToByteLength(originalPath, left + 2);
+        truncated = true;
+      }
+      pathDelta = jsonStringFieldDeltaByteLength(path ?? '');
+      left -= pathDelta;
+    }
+    const originalDiffHunk = node.comments.nodes[0]?.diffHunk ?? null;
+    let diffHunk = originalDiffHunk;
+    let diffHunkDelta = 0;
+    if (originalDiffHunk !== null) {
+      if (jsonStringFieldDeltaByteLength(originalDiffHunk) > left) {
+        diffHunk = sliceJsonStringContentToByteLength(originalDiffHunk, left + 2);
+        truncated = true;
+      }
+      diffHunkDelta = jsonStringFieldDeltaByteLength(diffHunk ?? '');
+      left -= diffHunkDelta;
+    }
+    usedBytes += baseBytes + pathDelta + diffHunkDelta;
+    threads.push({ node, path, diffHunk });
+  }
+  return { threads, usedBytes, truncated };
+}
+
+type CommentByteBudget = {
+  maxBytes: number;
+  usedBytes: number;
+  truncated: boolean;
+};
+
+function createCommentByteBudget(maxBytes: number): CommentByteBudget {
+  return { maxBytes, usedBytes: 0, truncated: false };
+}
+
+function appendCommentWithinBudget(
+  comments: ReturnType<typeof normalizeComment>[],
+  comment: ReturnType<typeof normalizeComment>,
+  budget: CommentByteBudget
+): void {
+  if (budget.truncated) return;
+  const bytes = serializedCommentByteSize(comment);
+  if (budget.usedBytes + bytes > budget.maxBytes) {
+    budget.truncated = true;
+    return;
+  }
+  budget.usedBytes += bytes;
+  comments.push(comment);
+}
+
+function assertNotAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: REVIEW_THREADS_UNAVAILABLE_MESSAGE,
+    });
+  }
+}
+
+async function fetchThreadCommentsPage(args: {
+  octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
+  threadId: string;
+  cursor: string;
+  signal?: AbortSignal;
+}): Promise<GraphQlCommentConnection | null> {
+  const { octokit, threadId, cursor, signal } = args;
+  const response = (await octokit.request('POST /graphql', {
+    query: REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY,
+    variables: { threadId, first: REVIEW_THREAD_COMMENTS_PAGE_SIZE, after: cursor },
+    ...(signal ? { request: { signal } } : {}),
+  })) as {
+    data: {
+      data: { node: { comments: GraphQlCommentConnection } | null } | null;
+      errors?: unknown;
+    };
+  };
+  throwTrpcFromGraphQlErrors(response.data.errors as never);
+  return response.data.data?.node?.comments ?? null;
+}
+
+async function fetchThreadCommentsBatchPage(args: {
+  octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
+  requests: Array<{ threadId: string; cursor: string }>;
+  signal?: AbortSignal;
+}): Promise<Array<GraphQlCommentConnection | null>> {
+  const { octokit, requests, signal } = args;
+  if (requests.length === 1) {
+    const singleRequest = requests[0];
+    if (singleRequest) {
+      return [
+        await fetchThreadCommentsPage({
+          octokit,
+          threadId: singleRequest.threadId,
+          cursor: singleRequest.cursor,
+          signal,
+        }),
+      ];
+    }
+  }
+  const variables: Record<string, unknown> = {};
+  for (let index = 0; index < requests.length; index += 1) {
+    const request = requests[index];
+    if (!request) continue;
+    variables[`id${index}`] = request.threadId;
+    variables[`after${index}`] = request.cursor;
+  }
+  const response = (await octokit.request('POST /graphql', {
+    query: getThreadCommentsBatchQuery(requests.length),
+    variables,
+    ...(signal ? { request: { signal } } : {}),
+  })) as {
+    data: {
+      data: Record<string, { comments: GraphQlCommentConnection } | null> | null;
+      errors?: unknown;
+    };
+  };
+  throwTrpcFromGraphQlErrors(response.data.errors as never);
+  const connections: Array<GraphQlCommentConnection | null> = new Array(requests.length);
+  for (let index = 0; index < requests.length; index += 1) {
+    connections[index] = response.data.data?.[`t${index}`]?.comments ?? null;
+  }
+  return connections;
+}
+
+type ThreadCommentsState = {
+  collected: ReturnType<typeof normalizeComment>[];
+  cursor: string | null;
+  hasNext: boolean;
+  pagesLoaded: number;
+};
+
+function initialThreadCommentsState(
+  connection: GraphQlCommentConnection,
+  budget: CommentByteBudget
+): ThreadCommentsState {
+  const cursor = connection.pageInfo.endCursor;
+  const nodes = connection.nodes ?? [];
+  const collected: ReturnType<typeof normalizeComment>[] = [];
+  for (const node of nodes) {
+    appendCommentWithinBudget(collected, normalizeComment(node), budget);
+  }
+  return {
+    collected,
+    cursor,
+    hasNext: connection.pageInfo.hasNextPage && Boolean(cursor) && !budget.truncated,
+    pagesLoaded: 1,
+  };
+}
+
+function advanceThreadCommentsState(
+  state: ThreadCommentsState,
+  connection: GraphQlCommentConnection | null,
+  budget: CommentByteBudget
+): void {
+  if (!connection || !connection.nodes) {
+    state.hasNext = false;
+    state.cursor = null;
+    return;
+  }
+  for (const node of connection.nodes) {
+    appendCommentWithinBudget(state.collected, normalizeComment(node), budget);
+  }
+  if (budget.truncated) {
+    state.hasNext = false;
+    return;
+  }
+  const nextCursor = connection.pageInfo.endCursor;
+  if (!connection.pageInfo.hasNextPage || !nextCursor || nextCursor === state.cursor) {
+    state.hasNext = false;
+    state.cursor = nextCursor;
+    return;
+  }
+  state.hasNext = true;
+  state.cursor = nextCursor;
+}
+
 export async function fetchAllThreadComments(args: {
   octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
   threadId: string;
   initialConnection: GraphQlCommentConnection;
-}): Promise<ReturnType<typeof normalizeComment>[]> {
-  const { octokit, threadId, initialConnection } = args;
-  const collected: ReturnType<typeof normalizeComment>[] =
-    initialConnection.nodes.map(normalizeComment);
-  let cursor: string | null = initialConnection.pageInfo.endCursor;
-  let hasNext = initialConnection.pageInfo.hasNextPage;
-  // Follow the comment cursor until GitHub reports no next page, so DTO
-  // threads always carry the complete comment list (no silent truncation).
-  while (hasNext && cursor) {
-    const response = (await octokit.request('POST /graphql', {
-      query: REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY,
-      variables: { threadId, first: 50, after: cursor },
-    })) as {
-      data: {
-        data: { node: { comments: GraphQlCommentConnection } | null } | null;
-        errors?: unknown;
-      };
-    };
-    throwTrpcFromGraphQlErrors(response.data.errors as never);
-    const node = response.data.data?.node;
-    if (!node) break;
-    collected.push(...node.comments.nodes.map(normalizeComment));
-    hasNext = node.comments.pageInfo.hasNextPage;
-    cursor = node.comments.pageInfo.endCursor;
+  maxBytes?: number;
+  signal?: AbortSignal;
+}): Promise<{ comments: ReturnType<typeof normalizeComment>[]; truncated: boolean }> {
+  const { octokit, threadId, initialConnection, signal } = args;
+  const budget = createCommentByteBudget(args.maxBytes ?? REVIEW_THREADS_MAX_BYTES);
+  const state = initialThreadCommentsState(initialConnection, budget);
+  // Follow the comment cursor until GitHub reports no next page, the
+  // REVIEW_THREAD_COMMENTS_MAX_PAGES ceiling (500 comments), or the byte cap.
+  while (
+    state.hasNext &&
+    state.cursor &&
+    state.pagesLoaded < REVIEW_THREAD_COMMENTS_MAX_PAGES &&
+    !budget.truncated
+  ) {
+    assertNotAborted(signal);
+    const connection = await fetchThreadCommentsPage({
+      octokit,
+      threadId,
+      cursor: state.cursor,
+      signal,
+    });
+    state.pagesLoaded += 1;
+    advanceThreadCommentsState(state, connection, budget);
   }
-  return collected;
+  // A thread that still reports a next page after the loop hit the ceiling.
+  return { comments: state.collected, truncated: budget.truncated || state.hasNext };
+}
+
+export async function fetchAllThreadsComments(args: {
+  octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
+  threads: Array<{ id: string; comments: GraphQlCommentConnection }>;
+  maxBytes?: number;
+  signal?: AbortSignal;
+}): Promise<{ commentsByThread: ReturnType<typeof normalizeComment>[][]; truncated: boolean }> {
+  const { octokit, threads, signal } = args;
+  const budget = createCommentByteBudget(args.maxBytes ?? REVIEW_THREADS_MAX_BYTES);
+  const states: ThreadCommentsState[] = [];
+  let hasFollowUp = false;
+  for (const thread of threads) {
+    const state = initialThreadCommentsState(thread.comments, budget);
+    states.push(state);
+    if (state.hasNext && state.cursor) hasFollowUp = true;
+  }
+  const collected: ReturnType<typeof normalizeComment>[][] = [];
+  for (const state of states) {
+    collected.push(state.collected);
+  }
+  if (!hasFollowUp) {
+    return { commentsByThread: collected, truncated: budget.truncated };
+  }
+
+  // Each outer pass advances every thread that still has a bounded follow-up
+  // page; threads are grouped into sequential batches so overflow bursts never
+  // fan out into one request per thread.
+  const overflow: Array<{ state: ThreadCommentsState; threadId: string; cursor: string }> = [];
+  for (;;) {
+    if (budget.truncated) break;
+    assertNotAborted(signal);
+    overflow.length = 0;
+    for (let index = 0; index < states.length; index += 1) {
+      const state = states[index];
+      const thread = threads[index];
+      if (
+        !state ||
+        !thread ||
+        !state.hasNext ||
+        !state.cursor ||
+        state.pagesLoaded >= REVIEW_THREAD_COMMENTS_MAX_PAGES
+      ) {
+        continue;
+      }
+      overflow.push({ state, threadId: thread.id, cursor: state.cursor });
+    }
+    if (overflow.length === 0) break;
+    for (let offset = 0; offset < overflow.length; offset += REVIEW_THREAD_COMMENTS_BATCH_SIZE) {
+      if (budget.truncated) break;
+      assertNotAborted(signal);
+      const end = Math.min(offset + REVIEW_THREAD_COMMENTS_BATCH_SIZE, overflow.length);
+      const requests = new Array<{ threadId: string; cursor: string }>(end - offset);
+      for (let index = offset; index < end; index += 1) {
+        const entry = overflow[index];
+        if (!entry) continue;
+        requests[index - offset] = { threadId: entry.threadId, cursor: entry.cursor };
+      }
+      const connections = await fetchThreadCommentsBatchPage({ octokit, requests, signal });
+      for (let index = offset; index < end; index += 1) {
+        const entry = overflow[index];
+        if (!entry) continue;
+        entry.state.pagesLoaded += 1;
+        advanceThreadCommentsState(entry.state, connections[index - offset] ?? null, budget);
+      }
+    }
+  }
+  // Any thread left with a next page after the loop reached the ceiling.
+  return {
+    commentsByThread: collected,
+    truncated: budget.truncated || states.some(state => state.hasNext),
+  };
 }
 
 async function fetchConversationCommentsPage(args: {
@@ -673,8 +1158,9 @@ async function fetchConversationCommentsPage(args: {
   repo: string;
   number: number;
   cursor: string | null;
+  signal?: AbortSignal;
 }): Promise<GraphQlCommentConnection | null> {
-  const { octokit, owner, repo, number, cursor } = args;
+  const { octokit, owner, repo, number, cursor, signal } = args;
   const response = (await octokit.request('POST /graphql', {
     query: CONVERSATION_COMMENTS_QUERY,
     variables: {
@@ -684,6 +1170,7 @@ async function fetchConversationCommentsPage(args: {
       first: CONVERSATION_COMMENTS_PAGE_SIZE,
       after: cursor ?? null,
     },
+    ...(signal ? { request: { signal } } : {}),
   })) as {
     data: {
       data: {
@@ -710,20 +1197,29 @@ export async function fetchAllConversationComments(args: {
   owner: string;
   repo: string;
   number: number;
+  maxBytes?: number;
+  signal?: AbortSignal;
 }): Promise<{ comments: ReturnType<typeof normalizeComment>[]; truncated: boolean }> {
-  const { octokit, owner, repo, number } = args;
+  const { octokit, owner, repo, number, signal } = args;
+  const budget = createCommentByteBudget(args.maxBytes ?? CONVERSATION_COMMENTS_MAX_BYTES);
   const collected: ReturnType<typeof normalizeComment>[] = [];
   let cursor: string | null = null;
   for (let page = 1; page <= CONVERSATION_COMMENTS_MAX_PAGES; page += 1) {
+    if (budget.truncated) return { comments: collected, truncated: true };
+    assertNotAborted(signal);
     const connection = await fetchConversationCommentsPage({
       octokit,
       owner,
       repo,
       number,
       cursor,
+      signal,
     });
-    if (!connection) return { comments: collected, truncated: false };
-    collected.push(...connection.nodes.map(normalizeComment));
+    if (!connection) return { comments: collected, truncated: budget.truncated };
+    for (const node of connection.nodes) {
+      appendCommentWithinBudget(collected, normalizeComment(node), budget);
+    }
+    if (budget.truncated) return { comments: collected, truncated: true };
     if (!connection.pageInfo.hasNextPage || !connection.pageInfo.endCursor) {
       return { comments: collected, truncated: false };
     }
@@ -740,8 +1236,9 @@ async function fetchReviewThreadsPage(args: {
   repo: string;
   number: number;
   cursor: string | null;
+  signal?: AbortSignal;
 }) {
-  const { octokit, owner, repo, number, cursor } = args;
+  const { octokit, owner, repo, number, cursor, signal } = args;
   const response = (await octokit.request('POST /graphql', {
     query: REVIEW_THREADS_QUERY,
     variables: {
@@ -751,6 +1248,7 @@ async function fetchReviewThreadsPage(args: {
       first: REVIEW_THREADS_PAGE_SIZE,
       after: cursor ?? null,
     },
+    ...(signal ? { request: { signal } } : {}),
   })) as {
     data: {
       data: {
@@ -1722,8 +2220,13 @@ async function fetchBoundedCheckList(args: {
   return { items, truncated: true };
 }
 
+const personalProcedure = baseProcedure.use(({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
+
 export const githubPrReviewRouter = createTRPCRouter({
-  getPullRequest: baseProcedure
+  getPullRequest: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
     .input(GetPullRequestInput)
     .query(async ({ ctx, input }) => {
@@ -1773,7 +2276,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       return overview;
     }),
 
-  listChecks: baseProcedure
+  listChecks: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
     .input(ListChecksInput)
     .query(async ({ ctx, input }) => {
@@ -1833,7 +2336,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       });
     }),
 
-  listFiles: baseProcedure
+  listFiles: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
     .input(ListFilesInput)
     .query(async ({ ctx, input }) => {
@@ -1863,7 +2366,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       });
     }),
 
-  getFileLines: baseProcedure
+  getFileLines: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
     .input(GetFileLinesInput)
     .query(async ({ ctx, input }) => {
@@ -1926,75 +2429,142 @@ export const githubPrReviewRouter = createTRPCRouter({
       });
     }),
 
-  listReviewThreads: baseProcedure
+  listReviewThreads: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
     .input(ListReviewThreadsInput)
     .query(async ({ ctx, input }) => {
-      return withGitHubUserTokenRetry({
-        kiloUserId: ctx.user.id,
-        call: async octokit => {
-          const isFirstPage = input.cursor == null;
-          const [connection, conversation] = await Promise.all([
-            fetchReviewThreadsPage({
+      const execute = (signal: AbortSignal) =>
+        withGitHubUserTokenRetry({
+          kiloUserId: ctx.user.id,
+          call: async octokit => {
+            assertNotAborted(signal);
+            const isFirstPage = input.cursor == null;
+            const firstPageController = new AbortController();
+            const forwardOuterAbort = () => firstPageController.abort(signal.reason);
+            if (signal.aborted) {
+              firstPageController.abort(signal.reason);
+            } else {
+              signal.addEventListener('abort', forwardOuterAbort);
+            }
+            let connection: Awaited<ReturnType<typeof fetchReviewThreadsPage>> = null;
+            let conversation: {
+              comments: ReturnType<typeof normalizeComment>[];
+              truncated: boolean;
+            } = { comments: [], truncated: false };
+            try {
+              const threadsLeg = fetchReviewThreadsPage({
+                octokit,
+                owner: input.owner,
+                repo: input.repo,
+                number: input.number,
+                cursor: input.cursor ?? null,
+                signal: firstPageController.signal,
+              });
+              // Conversation comments only on the first page; cursored pages
+              // get an empty, complete list.
+              const conversationLeg = isFirstPage
+                ? fetchAllConversationComments({
+                    octokit,
+                    owner: input.owner,
+                    repo: input.repo,
+                    number: input.number,
+                    maxBytes: CONVERSATION_COMMENTS_MAX_BYTES,
+                    signal: firstPageController.signal,
+                  })
+                : Promise.resolve({ comments: [], truncated: false });
+              // Cancel the sibling leg immediately when either leg rejects, so
+              // no orphaned pagination loop keeps running after the other fails.
+              const firstRejection: { hasError: boolean; error: unknown } = {
+                hasError: false,
+                error: undefined,
+              };
+              const abortSiblingOnRejection = (error: unknown) => {
+                if (!firstRejection.hasError) {
+                  firstRejection.hasError = true;
+                  firstRejection.error = error;
+                }
+                firstPageController.abort(error);
+              };
+              void threadsLeg.catch(abortSiblingOnRejection);
+              void conversationLeg.catch(abortSiblingOnRejection);
+              const [threadsResult, conversationResult] = await Promise.allSettled([
+                threadsLeg,
+                conversationLeg,
+              ]);
+              if (firstRejection.hasError) throw firstRejection.error;
+              if (threadsResult.status === 'rejected') throw threadsResult.reason;
+              if (conversationResult.status === 'rejected') throw conversationResult.reason;
+              connection = threadsResult.value;
+              conversation = conversationResult.value;
+            } finally {
+              signal.removeEventListener('abort', forwardOuterAbort);
+            }
+            if (!connection) {
+              return buildReviewThreadsResult({
+                threads: [],
+                conversation: conversation.comments,
+                page: 1,
+                hasNextPage: false,
+                endCursor: null,
+                conversationTruncated: conversation.truncated,
+              });
+            }
+            const nextCursor = connection.pageInfo.hasNextPage
+              ? connection.pageInfo.endCursor
+              : null;
+            const contentBudget = Math.max(
+              0,
+              REVIEW_THREADS_MAX_BYTES - reviewThreadsEnvelopeByteLength(nextCursor)
+            );
+            const conversationBytes = conversation.comments.reduce(
+              (total, comment) => total + serializedCommentByteSize(comment),
+              0
+            );
+            const retainedThreads = retainThreadsWithinByteBudget(
+              connection.nodes,
+              Math.max(0, contentBudget - conversationBytes)
+            );
+            const threadCommentBudget = Math.max(
+              0,
+              contentBudget - conversationBytes - retainedThreads.usedBytes
+            );
+            const allThreadComments = await fetchAllThreadsComments({
               octokit,
-              owner: input.owner,
-              repo: input.repo,
-              number: input.number,
-              cursor: input.cursor ?? null,
-            }),
-            // Conversation comments only on the first page; cursored pages get
-            // an empty, complete list.
-            isFirstPage
-              ? fetchAllConversationComments({
-                  octokit,
-                  owner: input.owner,
-                  repo: input.repo,
-                  number: input.number,
-                })
-              : Promise.resolve({ comments: [], truncated: false }),
-          ]);
-          if (!connection) {
+              threads: retainedThreads.threads.map(entry => entry.node),
+              maxBytes: threadCommentBudget,
+              signal,
+            });
+            const threads = retainedThreads.threads.map((entry, index) => ({
+              id: entry.node.id,
+              isResolved: entry.node.isResolved,
+              isOutdated: entry.node.isOutdated,
+              subjectType: entry.node.subjectType,
+              path: entry.path,
+              line: entry.node.line,
+              startLine: entry.node.startLine,
+              originalLine: entry.node.originalLine,
+              originalStartLine: entry.node.originalStartLine,
+              diffSide: entry.node.diffSide,
+              diffHunk: entry.diffHunk,
+              comments: allThreadComments.commentsByThread[index] ?? [],
+            }));
             return buildReviewThreadsResult({
-              threads: [],
+              threads: threads as never,
               conversation: conversation.comments,
               page: 1,
-              hasNextPage: false,
-              endCursor: null,
+              hasNextPage: connection.pageInfo.hasNextPage,
+              endCursor: connection.pageInfo.endCursor,
               conversationTruncated: conversation.truncated,
+              threadCommentsTruncated: allThreadComments.truncated,
+              threadsTruncated: retainedThreads.truncated,
             });
-          }
-          const threads = await Promise.all(
-            connection.nodes.map(async node => {
-              const comments = await fetchAllThreadComments({
-                octokit,
-                threadId: node.id,
-                initialConnection: node.comments,
-              });
-              return {
-                id: node.id,
-                isResolved: node.isResolved,
-                isOutdated: node.isOutdated,
-                subjectType: node.subjectType,
-                path: node.path,
-                line: node.line,
-                startLine: node.startLine,
-                originalLine: node.originalLine,
-                originalStartLine: node.originalStartLine,
-                diffSide: node.diffSide,
-                diffHunk: node.comments.nodes[0]?.diffHunk ?? null,
-                comments,
-              };
-            })
-          );
-          return buildReviewThreadsResult({
-            threads: threads as never,
-            conversation: conversation.comments,
-            page: 1,
-            hasNextPage: connection.pageInfo.hasNextPage,
-            endCursor: connection.pageInfo.endCursor,
-            conversationTruncated: conversation.truncated,
-          });
-        },
+          },
+        });
+      return withControlPlaneReadBudget({
+        clock: ctx,
+        message: REVIEW_THREADS_UNAVAILABLE_MESSAGE,
+        fallbackTimeoutMs: REVIEW_THREADS_READ_TIMEOUT_MS,
+        read: signal => execute(signal),
       });
     }),
 
@@ -2006,7 +2576,7 @@ export const githubPrReviewRouter = createTRPCRouter({
   // GitHub can leave the GraphQL read open for minutes; the mobile app budgets
   // the whole procedure, so the request carries the read's deadline signal and
   // a stall answers retryably instead of failing opaquely.
-  listInbox: baseProcedure
+  listInbox: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
     .input(ListInboxInput)
     .query(async ({ ctx, input }) =>
@@ -2050,7 +2620,7 @@ export const githubPrReviewRouter = createTRPCRouter({
     ),
 
   // Post a single immediate review comment (no pending review required).
-  createReviewComment: baseProcedure
+  createReviewComment: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(CreateReviewCommentInput)
     .mutation(async ({ ctx, input }) => {
@@ -2093,7 +2663,7 @@ export const githubPrReviewRouter = createTRPCRouter({
 
   // Reply to an existing review comment (creates a child comment in the
   // same thread).
-  replyToComment: baseProcedure
+  replyToComment: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(ReplyToCommentInput)
     .mutation(async ({ ctx, input }) => {
@@ -2132,7 +2702,7 @@ export const githubPrReviewRouter = createTRPCRouter({
   // Post a REGULAR PR conversation (issue) comment — not a review-thread
   // reply, not a review. Ledger dedupe (same operationKey replays the
   // canonical result) is the duplicate-submission guard for the GitHub write.
-  addIssueComment: baseProcedure
+  addIssueComment: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(AddIssueCommentInput)
     .mutation(async ({ ctx, input }) => {
@@ -2171,7 +2741,7 @@ export const githubPrReviewRouter = createTRPCRouter({
   // still runs because an edit publishes new text. GitHub-only: GitLab and
   // Bitbucket have no note-edit seam, so the mobile surface withholds the
   // affordance there.
-  updateComment: baseProcedure
+  updateComment: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(UpdateCommentInput)
     .mutation(async ({ ctx, input }) => {
@@ -2216,7 +2786,7 @@ export const githubPrReviewRouter = createTRPCRouter({
   // a missing PR / repo or a repo the App cannot see, so the write confirms the
   // PR itself is still reachable before reporting the delete as done. When it
   // is not, the 404 propagates and the client sees the real failure.
-  deleteComment: baseProcedure
+  deleteComment: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(DeleteCommentInput)
     .mutation(async ({ ctx, input }) => {
@@ -2267,7 +2837,7 @@ export const githubPrReviewRouter = createTRPCRouter({
   // an overall event (APPROVE / REQUEST_CHANGES / COMMENT). The confirmed
   // `state` is a bounded GitHub enum (not free text), so it is carried in the
   // canonical result and a replayed submitReview keeps the client's shape.
-  submitReview: baseProcedure
+  submitReview: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(SubmitReviewInput)
     .mutation(async ({ ctx, input }) => {
@@ -2315,7 +2885,7 @@ export const githubPrReviewRouter = createTRPCRouter({
     }),
 
   // Resolve a review thread (GraphQL — there is no REST endpoint for this).
-  resolveThread: baseProcedure
+  resolveThread: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(ThreadIdInput)
     .mutation(async ({ ctx, input }) => {
@@ -2340,7 +2910,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       return result;
     }),
 
-  unresolveThread: baseProcedure
+  unresolveThread: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(ThreadIdInput)
     .mutation(async ({ ctx, input }) => {
@@ -2365,7 +2935,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       return result;
     }),
 
-  addReaction: baseProcedure
+  addReaction: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(ReactionInput)
     .mutation(async ({ ctx, input }) => {
@@ -2386,7 +2956,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       return result;
     }),
 
-  removeReaction: baseProcedure
+  removeReaction: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(ReactionInput)
     .mutation(async ({ ctx, input }) => {
@@ -2417,7 +2987,7 @@ export const githubPrReviewRouter = createTRPCRouter({
   // PR #N and then delete an arbitrary ref by spoofing `headRef`. With an
   // `operationKey` the merge reconciles same-key retries against authoritative
   // PR state and head lineage before ever re-merging.
-  mergePullRequest: baseProcedure
+  mergePullRequest: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsMerge })
     .input(MergePullRequestInput)
     .mutation(async ({ ctx, input }) => {
@@ -2476,7 +3046,7 @@ export const githubPrReviewRouter = createTRPCRouter({
   // Update a PR's head branch from its base (the "Update branch" button).
   // `expectedHeadSha` is the same stale-screen fence as merge; a mismatch
   // 422s and the classifier surfaces it as BAD_REQUEST / CONFLICT.
-  updateBranch: baseProcedure
+  updateBranch: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(UpdateBranchInput)
     .mutation(async ({ ctx, input }) => {
@@ -2497,7 +3067,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       });
     }),
 
-  enableAutoMerge: baseProcedure
+  enableAutoMerge: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsMerge })
     .input(EnableAutoMergeInput)
     .mutation(async ({ ctx, input }) => {
@@ -2523,7 +3093,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       return result;
     }),
 
-  disableAutoMerge: baseProcedure
+  disableAutoMerge: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsMerge })
     .input(AutoMergeNodeInput)
     .mutation(async ({ ctx, input }) => {

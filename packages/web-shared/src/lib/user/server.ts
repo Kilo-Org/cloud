@@ -241,8 +241,8 @@ function acceptsBrowserSessions(): boolean {
  */
 async function readSession(
   cookieHeader: string | null,
-  onVerifiedToken?: (token: Record<string, unknown>) => void,
-  requestHeaders?: Headers
+  onVerifiedToken: ((token: Record<string, unknown>) => void) | undefined,
+  requestHeaders: Headers
 ): Promise<Session | null> {
   // A request without a NextAuth cookie is never decoded; where UTS serves browser sessions, the
   // NextAuth cookie is the retired credential and is never decoded either. The second case is
@@ -251,7 +251,7 @@ async function readSession(
     return null;
   }
   if (servesUtsBrowserSignIn()) {
-    reportRetiredNextAuthCookieIgnored(requestHeaders ?? (await headers()));
+    reportRetiredNextAuthCookieIgnored(requestHeaders);
     return null;
   }
   const options = await readSessionAuthOptions();
@@ -268,7 +268,6 @@ async function readSession(
       }
     : options;
   try {
-    if (requestHeaders === undefined) return await getServerSession(selectedOptions);
     // NextAuth's one-argument overload reads ambient request headers and cookies. Give it
     // the caller's captured snapshot instead, so a read that outlives the response never
     // touches the request store that Next.js forbids inside `after()`.
@@ -306,7 +305,7 @@ function isCookieValidationError(error: unknown): boolean {
  */
 async function readSessionWithVerifiedExpiry(
   cookieHeader: string | null,
-  requestHeaders?: Headers
+  requestHeaders: Headers
 ): Promise<{
   session: Session;
   expires: string;
@@ -395,6 +394,8 @@ function browserSignedOut(
  * own status and flags, and is never cached. Its logs name no account. Only a session the app
  * authorized for an unblocked account moves its idle clock.
  */
+type UtsBrowserSessionReadOptions = { freshIssuerRead?: boolean; touch?: false };
+
 async function resolveUtsBrowserSession(
   opts: RequiredPermissions,
   requestCookieHeader: string | null,
@@ -404,7 +405,7 @@ async function resolveUtsBrowserSession(
     user?: User | null;
     ssoAuthority?: SsoDomainAuthority;
   },
-  freshIssuerRead = false
+  { freshIssuerRead = false, touch }: UtsBrowserSessionReadOptions = {}
 ): Promise<BrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
   const environment =
@@ -516,6 +517,7 @@ async function resolveUtsBrowserSession(
       );
     }
     if (
+      touch !== false &&
       !isBlockedAccount(auth.user) &&
       !opts.allowRefusedAccountSelfCleanup &&
       bff.isBrowserSessionTouchDue(session)
@@ -679,7 +681,7 @@ async function resolveScopedBrowserSession(
   opts: RequiredPermissions,
   cookieHeader: string | null,
   utsOnly = false,
-  freshIssuerRead = false
+  options: UtsBrowserSessionReadOptions = {}
 ): Promise<BrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
   const secure = NEXTAUTH_URL.startsWith('https://') || process.env.VERCEL !== undefined;
@@ -688,7 +690,7 @@ async function resolveScopedBrowserSession(
     return null;
   }
   const canReusePreloadedUser =
-    !freshIssuerRead &&
+    !options.freshIssuerRead &&
     hasWarmScopedUtsSessionReadFn !== null &&
     hasWarmScopedUtsSessionReadFn(cookieHeader);
   const preloaded = canReusePreloadedUser
@@ -709,7 +711,14 @@ async function resolveScopedBrowserSession(
   const { credential, authority: current } = authority;
   const preloadedUser = preloaded?.kind === 'current' ? preloaded : undefined;
   const authorityRead: BrowserAuthorityRead =
-    preloadedUser === undefined ? authority : { kind: 'current', authority: current, credential };
+    preloadedUser === undefined
+      ? authority
+      : {
+          kind: 'current',
+          authority: current,
+          credential,
+          ...(authority.superseded && { superseded: authority.superseded }),
+        };
   const ended = () => ({ ...browserSignedOut(), authorityRead });
   if (current.user_id === null) return ended();
   if (current.family === 'uts') {
@@ -722,7 +731,7 @@ async function resolveScopedBrowserSession(
         user: preloadedUser?.user,
         ssoAuthority: preloadedUser?.ssoAuthority,
       },
-      freshIssuerRead
+      options
     );
     return { ...(result ?? browserSignedOut()), authorityRead };
   }
@@ -790,6 +799,27 @@ export async function readScopedUtsBrowserSession(
   return webSessionId ? { status: 'active', user, userId: user.id, sessionId: webSessionId } : null;
 }
 
+/** Checks the exact published UTS generation without letting a DBSC refresh extend its idle life. */
+export async function checkScopedUtsBrowserSession(
+  cookieHeader: string | null
+): Promise<
+  | { status: 'active'; generation: string }
+  | { status: 'unavailable'; retryAfterSeconds: number | null }
+  | { status: 'inactive' }
+> {
+  const resolved = await resolveScopedBrowserSession({ adminOnly: false }, cookieHeader, true, {
+    freshIssuerRead: true,
+    touch: false,
+  });
+  if (resolved?.status === 'unavailable') {
+    return { status: 'unavailable', retryAfterSeconds: resolved.retryAfterSeconds };
+  }
+  const authority = resolved?.authorityRead;
+  if (resolved?.status !== 'signed_in' || resolved.family !== 'uts') return { status: 'inactive' };
+  if (authority?.kind !== 'current') return { status: 'inactive' };
+  return { status: 'active', generation: authority.authority.generation };
+}
+
 /** The browser decision without account data or credentials. */
 export type BrowserSessionState =
   | (ActiveBrowserSession<string> & { isNewUser: boolean })
@@ -809,13 +839,11 @@ export async function getBrowserSessionStateWithAuthority(): Promise<{
   state: BrowserSessionState;
   authorityRead?: BrowserAuthorityRead;
 }> {
-  const result = await resolveBrowserSession(
-    { adminOnly: false },
-    (await headers()).get('cookie'),
-    {
-      includeVerifiedExpiry: true,
-    }
-  );
+  const requestHeaders = await headers();
+  const result = await resolveBrowserSession({ adminOnly: false }, requestHeaders.get('cookie'), {
+    includeVerifiedExpiry: true,
+    requestHeaders,
+  });
   if (result === null) return { state: { status: 'signed_out' } };
   const { status, authorityRead } = result;
   switch (status) {
@@ -851,14 +879,15 @@ export async function getBrowserSessionStateWithAuthority(): Promise<{
  */
 export async function getUserFromSession(): Promise<{ id: string } | null> {
   if (!acceptsBrowserSessions()) return null;
-  const cookieHeader = (await headers()).get('cookie');
+  const requestHeaders = await headers();
+  const cookieHeader = requestHeaders.get('cookie');
   const scoped = await resolveScopedBrowserSession({ adminOnly: false }, cookieHeader);
   if (scoped !== null) {
     return scoped.status === 'signed_in' && scoped.family === 'nextauth'
       ? { id: scoped.auth.user.id }
       : null;
   }
-  const session = await readSession(cookieHeader);
+  const session = await readSession(cookieHeader, undefined, requestHeaders);
   return session?.kiloUserId ? { id: session.kiloUserId } : null;
 }
 
@@ -1220,6 +1249,9 @@ type SessionReadOptions = {
   freshIssuerRead?: true;
 };
 
+/** A session read after the request headers were captured once, before any async I/O. */
+type CapturedSessionReadOptions = SessionReadOptions & { requestHeaders: Headers };
+
 /**
  * Reads the browser session only. A request that presents a credential is
  * refused, never downgraded to its session, because these callers mint or
@@ -1241,6 +1273,7 @@ async function resolveSessionOnly(
 
   return resolveUserFromSession(opts, headersList.get('cookie'), {
     ...options,
+    requestHeaders: headersList,
     freshIssuerRead: true,
   });
 }
@@ -1397,13 +1430,13 @@ export function resetFreshStaffSessionReadsForTest(): void {
  * the current role, the network and the session.
  */
 export async function getUserFromSessionForStepUp(): Promise<GetAuthResponse> {
-  const result = await resolveSessionOnly({ adminOnly: true });
+  const headersList = await headers();
+  const result = await resolveSessionOnly({ adminOnly: true }, { requestHeaders: headersList });
   if (!result.user) return result;
   const credential = deriveCredentialKind({
     authViaToken: false,
     utsBrowserSession: result.browserSessionFamily === 'uts',
   });
-  const headersList = await headers();
   const admitted = await admitStaff({
     user: result.user,
     primaryUser: result.user,
@@ -1552,16 +1585,17 @@ export async function getUserFromSessionForCredentialIssuanceOrRedirect(
 ): Promise<User> {
   const headersList = await headers();
   if (authViaTokenFromHeaders(headersList)) {
-    redirect(await appendCallbackPath(loggedOutRedirectUrl));
+    redirect(await appendCallbackPath(loggedOutRedirectUrl, headersList));
   }
 
   return userOrRedirect(
     await resolveUserFromSession(
       { adminOnly: false, DANGEROUS_allowBlockedUsers: true },
       headersList.get('cookie'),
-      { freshIssuerRead: true }
+      { freshIssuerRead: true, requestHeaders: headersList }
     ),
-    loggedOutRedirectUrl
+    loggedOutRedirectUrl,
+    { requestHeaders: headersList }
   );
 }
 
@@ -1585,14 +1619,16 @@ export async function getBrowserSignInOrRedirect(
 ): Promise<BrowserSignIn> {
   const headersList = await headers();
   if (authViaTokenFromHeaders(headersList)) {
-    redirect(await appendCallbackPath(loggedOutRedirectUrl));
+    redirect(await appendCallbackPath(loggedOutRedirectUrl, headersList));
   }
   const opts = { adminOnly: false, DANGEROUS_allowBlockedUsers: true };
   const cookieHeader = headersList.get('cookie');
-  const result = await resolveBrowserSession(opts, cookieHeader);
+  const result = await resolveBrowserSession(opts, cookieHeader, {
+    requestHeaders: headersList,
+  });
   const auth = result?.auth ?? authError(401, 'Unauthorized', '?');
   return {
-    user: await userOrRedirect(auth, loggedOutRedirectUrl),
+    user: await userOrRedirect(auth, loggedOutRedirectUrl, { requestHeaders: headersList }),
     authProvider: result?.status === 'signed_in' ? result.authProvider : undefined,
     ssoSourceOrganizationId:
       result?.status === 'signed_in' ? result.auth.ssoSourceOrganizationId : undefined,
@@ -2428,6 +2464,7 @@ async function resolveUserFromAuth(
     }
     const started = resolveUserFromSession(opts, cookieHeader, {
       discoveryCookieHeader,
+      requestHeaders: headersList,
     });
     const entry = { epoch, promise: started };
     perRequest.set(cacheKey, entry);
@@ -2440,6 +2477,7 @@ async function resolveUserFromAuth(
   return resolveUserFromSession(opts, cookieHeader, {
     discoveryCookieHeader,
     freshIssuerRead: opts.adminOnly === true ? true : undefined,
+    requestHeaders: headersList,
   });
 }
 
@@ -2469,7 +2507,7 @@ const requestSessionAuthReads = new WeakMap<
 async function resolveUserFromSession(
   opts: RequiredPermissions,
   cookieHeader: string | null,
-  options: SessionReadOptions & { discoveryCookieHeader?: string | null } = {}
+  options: CapturedSessionReadOptions & { discoveryCookieHeader?: string | null }
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
   const result = await resolveBrowserSession(opts, cookieHeader, options);
   if (result === null) {
@@ -2487,12 +2525,14 @@ async function resolveUserFromSession(
 async function resolveBrowserSession(
   opts: RequiredPermissions,
   cookieHeader: string | null,
-  { includeVerifiedExpiry, requestHeaders, freshIssuerRead }: SessionReadOptions = {}
+  { includeVerifiedExpiry, requestHeaders, freshIssuerRead }: CapturedSessionReadOptions
 ): Promise<BrowserSessionResolution | null> {
   try {
-    const scoped = await resolveScopedBrowserSession(opts, cookieHeader, false, freshIssuerRead);
+    const scoped = await resolveScopedBrowserSession(opts, cookieHeader, false, {
+      freshIssuerRead,
+    });
     if (scoped !== null) return scoped;
-    const uts = await resolveUtsBrowserSession(opts, cookieHeader, undefined, freshIssuerRead);
+    const uts = await resolveUtsBrowserSession(opts, cookieHeader, undefined, { freshIssuerRead });
     if (uts !== null) return uts;
 
     const verified = includeVerifiedExpiry
@@ -2565,13 +2605,14 @@ async function resolveNextAuthSession(
  */
 export async function userOrRedirect(
   auth: GetAuthResponse,
-  loggedOutRedirectUrl: string
+  loggedOutRedirectUrl: string,
+  options?: { requestHeaders?: Headers }
 ): Promise<User> {
   // An unchecked browser session is not a signed-out request: no sign-in redirect.
   throwIfSessionCheckUnavailable(auth);
   if (!auth.user) {
-    const signInUrl = await appendCallbackPath(loggedOutRedirectUrl);
-    const headersList = await headers();
+    const headersList = options?.requestHeaders ?? (await headers());
+    const signInUrl = await appendCallbackPath(loggedOutRedirectUrl, headersList);
     const pathname = headersList.get('x-pathname');
     // A browser that holds only the retired NextAuth credential is never signed in with it; the
     // Reconnect page offers the UTS sign-in and the next successful sign-in expires the cookie.
@@ -2598,9 +2639,15 @@ export async function userOrRedirect(
 export async function getUserFromAuthOrRedirect(
   loggedOutRedirectUrl = '/users/sign_in'
 ): Promise<User> {
+  const requestHeaders = await headers();
   return userOrRedirect(
-    await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true }),
-    loggedOutRedirectUrl
+    await getUserFromAuth({
+      adminOnly: false,
+      DANGEROUS_allowBlockedUsers: true,
+      requestHeaders,
+    }),
+    loggedOutRedirectUrl,
+    { requestHeaders }
   );
 }
 
@@ -2608,9 +2655,9 @@ export async function signInUrlWithCallbackPath(): Promise<string> {
   return appendCallbackPath('/users/sign_in');
 }
 
-async function appendCallbackPath(url: string): Promise<string> {
+async function appendCallbackPath(url: string, requestHeaders?: Headers): Promise<string> {
   if (url.includes('callbackPath')) return url;
-  const headersList = await headers();
+  const headersList = requestHeaders ?? (await headers());
   const pathname = headersList.get('x-pathname');
   if (pathname && pathname !== '/') {
     // Keep the request's query in the callback so a resume link does not lose

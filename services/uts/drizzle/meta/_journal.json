@@ -680,6 +680,188 @@
       "when": 1797515000000,
       "tag": "0096_backfill_org_bot_keys_fn",
       "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1797518600000,
+      "tag": "0097_secret_crud_confirmations_fk_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1797518600001,
+      "tag": "0098_sign_ins_browser_session_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1797518600002,
+      "tag": "0099_issuance_limit_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1797518600003,
+      "tag": "0100_oidc_trust_policies_org_created_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1797518600004,
+      "tag": "0101_third_party_consent_resources",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1797518600005,
+      "tag": "0102_third_party_consent_resources_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1797518600006,
+      "tag": "0103_third_party_consent_resources_key_swap",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1797518600007,
+      "tag": "0104_third_party_consent_resources_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1797518600008,
+      "tag": "0105_authorization_codes_nonce",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1797518600009,
+      "tag": "0106_authorization_codes_nonce_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1797518600010,
+      "tag": "0107_credential_reset_operation",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1797518600011,
+      "tag": "0108_credential_reset_guards",
+      "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1797518600012,
+      "tag": "0109_workspace_grant_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1797518600013,
+      "tag": "0110_ssf_signal_device_code_guard",
+      "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1797550205019,
+      "tag": "0111_authorization_details",
+      "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1797550223120,
+      "tag": "0112_authorization_details_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1797550223121,
+      "tag": "0113_workos_relink_operation",
+      "breakpoints": true
+    },
+    {
+      "idx": 114,
+      "version": "7",
+      "when": 1797550223122,
+      "tag": "0114_workos_relink_guards",
+      "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1797550223123,
+      "tag": "0115_subject_operation_request_digest",
+      "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1797550223124,
+      "tag": "0116_subject_operation_request_digest_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1797559867997,
+      "tag": "0117_credential_leaked_notice",
+      "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1797559867998,
+      "tag": "0118_workos_relink_connection_rollover",
+      "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1797593940915,
+      "tag": "0119_backchannel_logout",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1797593955115,
+      "tag": "0120_backchannel_logout_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1797593956546,
+      "tag": "0121_backchannel_logout_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1797598221484,
+      "tag": "0122_factory_workflow_binding",
+      "breakpoints": true
     }
   ]
 }

@@ -1,17 +1,44 @@
 import {
+  UTS_ID_JAG_JWT_TYPE,
   UTS_ID_TOKEN_TYPE_URN,
   UTS_JWT_TOKEN_TYPE_URN,
   UTS_OIDC_MIN_TTL_SECONDS,
+  type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
+import { consumeProof } from '../grants/refresh-queries';
+import type { DpopProof } from '../oauth/dpop';
+import { audiencesOfResources, resourceTargetMismatch, targetMismatch } from '../oauth/params';
 import { matchOidcExtraClaims, matchOidcSubject } from './match';
 import { fetchIssuerJwks } from './ssrf-jwks';
-import { listActiveOidcPoliciesForBot, touchOidcPolicyLastUsed } from './store';
-import { decodeUnverifiedOidcIssuer, verifyExternalOidcJwt } from './verify-jwt';
+import {
+  type StoredOidcTrustPolicy,
+  listActiveOidcPoliciesForBot,
+  touchOidcPolicyLastUsed,
+} from './store';
+import {
+  type VerifiedOidcJwt,
+  decodeUnverifiedJwtType,
+  decodeUnverifiedOidcIssuer,
+  verifyExternalOidcJwtDetailed,
+} from './verify-jwt';
 
 export const WORKLOAD_OIDC_ALLOWED_SCOPE = 'kilo-gateway:inference';
 export const WORKLOAD_OIDC_AUDIENCE = 'kilo-gateway';
 export const WORKLOAD_OIDC_GATEWAY_MAX_TTL_SECONDS = 600;
+
+/** RFC 8707: whether `resources` name the AI gateway inference target in `environment`. */
+export function namesWorkloadInferenceTarget(
+  resources: readonly string[],
+  environment: UtsEnvironment
+): boolean {
+  const named = audiencesOfResources(resources, environment);
+  return (
+    named !== null &&
+    !targetMismatch([WORKLOAD_OIDC_ALLOWED_SCOPE], named) &&
+    !resourceTargetMismatch([WORKLOAD_OIDC_ALLOWED_SCOPE], resources, environment)
+  );
+}
 
 export interface WorkloadOidcExchangeRequest {
   subjectToken: string;
@@ -34,7 +61,14 @@ export interface WorkloadOidcMintResult {
 export interface WorkloadOidcMintError {
   ok: false;
   status: number;
-  error: 'invalid_request' | 'invalid_grant' | 'invalid_scope' | 'temporarily_unavailable';
+  error:
+    | 'invalid_request'
+    | 'invalid_client'
+    | 'invalid_grant'
+    | 'invalid_scope'
+    | 'invalid_target'
+    | 'invalid_dpop_proof'
+    | 'temporarily_unavailable';
   description: string;
 }
 
@@ -46,12 +80,19 @@ export type SignWorkloadInferenceToken = (claims: {
   expiresInSeconds: number;
 }) => Promise<string>;
 
+export type ServiceAccountActiveStatus = 'active' | 'inactive' | 'unavailable';
+
+export type IsServiceAccountActive = (
+  orgId: string,
+  botUserId: string
+) => Promise<ServiceAccountActiveStatus>;
+
 export async function exchangeWorkloadOidcToken(params: {
   store: IdentityStore;
   utsIssuer: string;
   request: WorkloadOidcExchangeRequest;
   signInferenceToken: SignWorkloadInferenceToken;
-  isServiceAccountActive: (orgId: string, botUserId: string) => Promise<boolean>;
+  isServiceAccountActive: IsServiceAccountActive;
   fetchImpl?: typeof fetch;
 }): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
   const { store, utsIssuer, request, signInferenceToken, isServiceAccountActive, fetchImpl } =
@@ -88,6 +129,17 @@ export async function exchangeWorkloadOidcToken(params: {
     };
   }
 
+  // An ID-JAG is sender-constrained and redeemed only at the JWT bearer grant (src/oidc-exchange/
+  // id-jag.ts): as a subject token here it would mint without its DPoP proof.
+  if (decodeUnverifiedJwtType(request.subjectToken) === UTS_ID_JAG_JWT_TYPE) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_grant',
+      description: 'an ID-JAG is redeemed with the JWT bearer grant, not the token exchange',
+    };
+  }
+
   // Extract unverified iss via UTF-8-safe jose decodeJwt to reject malformed tokens early
   // and avoid JWKS fan-out to unrelated issuers.
   const unverifiedIssuer = decodeUnverifiedOidcIssuer(request.subjectToken);
@@ -101,8 +153,52 @@ export async function exchangeWorkloadOidcToken(params: {
   }
 
   const allPolicies = await listActiveOidcPoliciesForBot(store, request.serviceAccountId);
-  const policies = allPolicies.filter(p => p.issuer === unverifiedIssuer);
-  if (policies.length === 0) {
+  return await mintForTrustPolicies({
+    store,
+    utsIssuer,
+    token: request.subjectToken,
+    serviceAccountId: request.serviceAccountId,
+    policies: allPolicies.filter(p => p.issuer === unverifiedIssuer),
+    verify: { requireIat: request.subjectTokenType === UTS_ID_TOKEN_TYPE_URN },
+    expiresIn: request.expiresIn,
+    signInferenceToken,
+    isServiceAccountActive,
+    fetchImpl,
+  });
+}
+
+/**
+ * Verifies `token` against each active trust policy of one managed service account for the
+ * token's issuer, then mints that account's gateway inference token for the first policy whose
+ * subject pattern and extra claims match and whose `accepts` holds for the verified payload.
+ * Shared by the RFC 8693 workload exchange and the ID-JAG grant (src/oidc-exchange/id-jag.ts).
+ */
+export async function mintForTrustPolicies(params: {
+  store: IdentityStore;
+  utsIssuer: string;
+  token: string;
+  serviceAccountId: string;
+  policies: readonly StoredOidcTrustPolicy[];
+  verify: { requireIat: boolean; typ?: string };
+  accepts?: (payload: VerifiedOidcJwt['payload']) => boolean;
+  /** A sender-constraining DPoP proof, recorded once before the mint so a replay is refused. */
+  dpopProof?: DpopProof;
+  expiresIn?: number;
+  signInferenceToken: SignWorkloadInferenceToken;
+  isServiceAccountActive: IsServiceAccountActive;
+  fetchImpl?: typeof fetch;
+}): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
+  const {
+    store,
+    utsIssuer,
+    token,
+    policies,
+    signInferenceToken,
+    isServiceAccountActive,
+    fetchImpl,
+  } = params;
+  const firstPolicy = policies[0];
+  if (!firstPolicy) {
     return {
       ok: false,
       status: 400,
@@ -111,11 +207,22 @@ export async function exchangeWorkloadOidcToken(params: {
     };
   }
 
+  // Start the active service-account check in parallel with JWKS fetch & JWT verification once
+  // the request names a bot-sa- ID with at least one active policy for this issuer. Its outcome
+  // is ignored on failed JWT paths and its rejection is always caught so no oracle or unhandled
+  // rejection is possible.
+  const speculativeOrgId = firstPolicy.orgId;
+  const speculativeActiveCheck: Promise<ServiceAccountActiveStatus> = Promise.resolve()
+    .then(() => isServiceAccountActive(speculativeOrgId, params.serviceAccountId))
+    .catch(() => 'unavailable' as const);
+
   // Always verify strictly against each stored policy's trusted issuer URL.
-  let matchedPolicy: (typeof policies)[number] | null = null;
+  let matchedPolicy: StoredOidcTrustPolicy | null = null;
   let issuerUnavailable = false;
+  let refreshedThisRequest = false;
   for (const policy of policies) {
     const expectedAudience = policy.audience ?? utsIssuer;
+    const expected = { ...params.verify, issuer: policy.issuer, audience: expectedAudience };
     let jwks;
     try {
       jwks = await fetchIssuerJwks(policy.issuer, { fetcher: fetchImpl });
@@ -124,33 +231,32 @@ export async function exchangeWorkloadOidcToken(params: {
       continue;
     }
 
-    let verified = await verifyExternalOidcJwt(request.subjectToken, jwks, {
-      issuer: policy.issuer,
-      audience: expectedAudience,
-    });
-    if (!verified) {
-      // Retry once with cooldown-throttled forceRefresh in case the issuer rotated its JWKS.
+    let outcome = await verifyExternalOidcJwtDetailed(token, jwks, expected);
+    if (!outcome.ok && outcome.refreshable && !refreshedThisRequest) {
+      // Retry at most once per request with cooldown-throttled forceRefresh ONLY when jose
+      // reports a key mismatch or signature verification failure (possible JWKS rotation).
+      refreshedThisRequest = true;
       try {
         const refreshedJwks = await fetchIssuerJwks(policy.issuer, {
           fetcher: fetchImpl,
           forceRefresh: true,
         });
-        verified = await verifyExternalOidcJwt(request.subjectToken, refreshedJwks, {
-          issuer: policy.issuer,
-          audience: expectedAudience,
-        });
+        outcome = await verifyExternalOidcJwtDetailed(token, refreshedJwks, expected);
       } catch {
         // Do not convert a definitive token failure into 503 if forceRefresh fails.
       }
     }
-    if (!verified) {
+    if (!outcome.ok) {
       continue;
     }
 
-    if (!matchOidcSubject(policy.subjectPattern, verified.payload.sub)) {
+    if (!matchOidcSubject(policy.subjectPattern, outcome.jwt.payload.sub)) {
       continue;
     }
-    if (!matchOidcExtraClaims(policy.extraClaims, verified.payload)) {
+    if (!matchOidcExtraClaims(policy.extraClaims, outcome.jwt.payload)) {
+      continue;
+    }
+    if (params.accepts && !params.accepts(outcome.jwt.payload)) {
       continue;
     }
 
@@ -176,8 +282,8 @@ export async function exchangeWorkloadOidcToken(params: {
   }
 
   const requestedTtl =
-    typeof request.expiresIn === 'number' && Number.isFinite(request.expiresIn)
-      ? Math.floor(request.expiresIn)
+    typeof params.expiresIn === 'number' && Number.isFinite(params.expiresIn)
+      ? Math.floor(params.expiresIn)
       : matchedPolicy.maxTtlSeconds;
   const ttl = Math.min(
     WORKLOAD_OIDC_GATEWAY_MAX_TTL_SECONDS,
@@ -185,8 +291,21 @@ export async function exchangeWorkloadOidcToken(params: {
     Math.max(UTS_OIDC_MIN_TTL_SECONDS, requestedTtl)
   );
 
-  const accountActive = await isServiceAccountActive(matchedPolicy.orgId, matchedPolicy.botUserId);
-  if (!accountActive) {
+  const accountStatus =
+    matchedPolicy.orgId === speculativeOrgId
+      ? await speculativeActiveCheck
+      : await Promise.resolve()
+          .then(() => isServiceAccountActive(matchedPolicy.orgId, matchedPolicy.botUserId))
+          .catch(() => 'unavailable' as const);
+  if (accountStatus === 'unavailable') {
+    return {
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+      description: 'Unable to verify service account status',
+    };
+  }
+  if (accountStatus !== 'active') {
     return {
       ok: false,
       status: 400,
@@ -202,6 +321,16 @@ export async function exchangeWorkloadOidcToken(params: {
       status: 400,
       error: 'invalid_grant',
       description: 'OIDC trust policy is no longer active',
+    };
+  }
+
+  const { dpopProof } = params;
+  if (dpopProof && !(await store.drizzle(db => consumeProof(db, dpopProof)))) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_dpop_proof',
+      description: 'the DPoP proof was used before',
     };
   }
 

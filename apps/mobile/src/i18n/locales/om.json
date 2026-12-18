@@ -243,7 +243,6 @@
     "resendCode": "Koodii irra deebi'ii ergi",
     "termsPrefix": "Itti fufuun, kanneen keenya armaan gadiitti walii galta: ",
     "termsInSentence": "Ulaagaalee tajaajilaa",
-    "terms": "Ulaagaalee",
     "termsConnector": " fi ",
     "termsSuffix": ".",
     "moreSignInOptions": "Filannoowwan seensaa dabalataa",
@@ -3337,11 +3336,9 @@
     "aiProvidersTitle": "Dhiyeessitoota moodela AI",
     "gatewayTitle": "Kilo Gateway (sirna duubaa keenya)",
     "crashReportingTitle": "Tasa cufamuu gabaasuu",
-    "crashReportingNote": "Qoodinsa filannoo yoo bante malee gabaasotni tasa cufamuu suuraa iskiriinii hin hammatan (gadi ilaali). Caasaa sadarkaa qaamota iskiriinii kee gonkumaa hin galmeessinu.",
+    "crashReportingNote": "Gabaasotni tasa cufamuu suuraa iskiriinii yookiin caasaa sadarkaa qaamota iskiriinii kee gonkumaa hin hammatan.",
     "productAnalyticsTitle": "Xiinxala fayyadama oomishaa",
     "productAnalyticsNote": "Qabiyyeen gaaffii yookaan marii gara xiinxala fayyadama oomishaatti hin ergamu.",
-    "errorScreenshotsTitle": "Suuraalee iskiriinii dogoggoraa fi galmee turtii irra deebisuu",
-    "errorScreenshotsNote": "Wanti kamiyyuu ergamuun dura barreeffamnii fi suuraaleen meeshaa kee irratti dhokfamu.",
     "installAttributionTitle": "Madda fe'iinsaa",
     "voiceTranscriptionTitle": "Sagalee barreeffamatti jijjiiruu",
     "retentionPrefix": "Yeroon odeeffannoon itti kuufamu, mirgoonni kee fi odeeffannoon quunnamtii asitti ibsamaniiru:",
@@ -3379,12 +3376,6 @@
     "productAnalyticsWhat": "Taateewwan appilikeeshinii (banuu, fuulota ilaalaman, fayyadama amalootaa), gosa meeshaa, gosa appilikeeshinii.",
     "productAnalyticsWhy": "Raawwii appilikeeshinii safaruu fi amaloonni akkamitti akka itti fayyadamaman hubachuuf.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Suuraalee iskiriinii yeroo dogoggorri uumamu kaafaman fi galmeewwan turtiiwwan muraasaa, qabiyyeen isaanii dhokfame.",
-    "errorScreenshotsWhy": "Yeroo rakkoon uumamu appilikeeshinichi maal akka agarsiise ilaaluuf.",
-    "performanceProfilingTitle": "Profaayilii dalagaa",
-    "performanceProfilingWhat": "Profaayilota CPU turtiiwwan muraasaa keessaa, maqaa dalagaa fi stack waamichaa dabalatee.",
-    "performanceProfilingWhy": "Koodii appilikeeshinii somoo dhiyeessu arguun sirreessuu.",
-    "performanceProfilingNote": "Profaayiloonni maqaa dalagaa fi stack waamichaa qofa qabu, gaaffii kee yookaan marii kee hin qabatan.",
     "installAttributionWhat": "Madda fe'iinsaa fi eenymmeessitoota duula beeksisaa.",
     "installAttributionWhy": "Karaaleen kam fayyadamtoota haaraa akka fidan hubachuuf.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3888,8 @@
     "signInTimedOut": "Yeroon seensaaf kenname darbeera. Irra deebi'ii yaali.",
     "tooManySignInAttempts": "Yaalii seensaa baay'etu godhame. Xiqqoo eegiitii irra deebi'ii yaali.",
     "emailLinkSent": "Ergaa seensa linkii teessoo imeelii keetti ergineerra. Seenuuf isa bani, ykn '$t(login.moreSignInOptions)' fayyadami.",
-    "emailCodesStopped": "Koodoonni seensaa yeroof teessoo imeelii kanaaf hin argaman. Linkii seensaa sanduuqa kee keessa jiru fayyadami ykn '$t(login.moreSignInOptions)' fayyadami."
+    "emailCodesStopped": "Koodoonni seensaa yeroof teessoo imeelii kanaaf hin argaman. Linkii seensaa sanduuqa kee keessa jiru fayyadami ykn '$t(login.moreSignInOptions)' fayyadami.",
+    "grantLimit": "Seensawwan hojii irra jiran baay'eetu jiru. app.kilo.ai/account/sessions irratti meeshaa tokko irraa bahiitii naannoo daqiiqaa 20 booda irra deebi'ii yaali."
   },
   "models": {
     "auto": {

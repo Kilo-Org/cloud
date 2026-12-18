@@ -5,6 +5,8 @@ import {
   KILO_GATEWAY_PROFILE_PATH,
   KILO_GATEWAY_PROFILE_READ_SCOPE,
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
+  UTS_ACR_AAL1,
+  UTS_ACR_AAL2,
   UTS_RESOURCE_ORIGINS,
   UTS_SCOPE_REGISTRY,
   UTS_THIRD_PARTY_OAUTH_DOCS_URL,
@@ -18,6 +20,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import { clientServedIn, identifyClient, isRegisteredRedirect } from '../../src/oauth/clients';
 import {
+  acrRequestOf,
   audiencesOfResources,
   paramsOf,
   parseScopes,
@@ -36,6 +39,33 @@ import {
 } from '../../src/token/credentials';
 
 describe('request parameters', () => {
+  it('read acr_values as the weakest offered level, unmet when none is offered, invalid when malformed', () => {
+    expect(acrRequestOf(UTS_ACR_AAL2)).toEqual({ status: 'required', acr: UTS_ACR_AAL2 });
+    // Any listed level satisfies the request, so the weakest one UTS offers applies.
+    expect(acrRequestOf(`${UTS_ACR_AAL2} ${UTS_ACR_AAL1}`)).toEqual({
+      status: 'required',
+      acr: UTS_ACR_AAL1,
+    });
+    expect(acrRequestOf(`urn:example:acr:gold ${UTS_ACR_AAL2}`)).toEqual({
+      status: 'required',
+      acr: UTS_ACR_AAL2,
+    });
+    expect(acrRequestOf('urn:example:acr:gold urn:mace:incommon:iap:silver')).toEqual({
+      status: 'unmet',
+    });
+    for (const malformed of [
+      `${UTS_ACR_AAL2}  ${UTS_ACR_AAL1}`,
+      ` ${UTS_ACR_AAL2}`,
+      `${UTS_ACR_AAL2} ${UTS_ACR_AAL2}`,
+      `${UTS_ACR_AAL2}\t${UTS_ACR_AAL1}`,
+      'urn:example:"quoted"',
+      'urn:example:back\\slash',
+      `urn:example:${'x'.repeat(1024)}`,
+    ]) {
+      expect(acrRequestOf(malformed), malformed).toEqual({ status: 'invalid' });
+    }
+  });
+
   it('treat an empty value as absent and refuse a repeated parameter', () => {
     const params = paramsOf(new URLSearchParams('a=1&b=&c=1&c=2&r=x&r=y&r='));
     expect(params.one('a')).toEqual({ status: 'present', value: '1' });
@@ -439,8 +469,7 @@ describe('clients', () => {
     if (identity.kind !== 'first_party') throw new Error('kilo-cli is first-party');
     const allowed = (uri: string) => isRegisteredRedirect(identity.client, uri);
     expect(allowed('http://127.0.0.1:4100/callback')).toBe(true);
-    // The confirm page's `form-action` cannot name an IPv6 literal, so `[::1]` is refused.
-    expect(allowed('http://[::1]:61000/callback')).toBe(false);
+    expect(allowed('http://[::1]:61000/callback')).toBe(true);
     expect(allowed('http://localhost:4100/callback')).toBe(false);
     expect(allowed('http://127.0.0.1/callback')).toBe(false);
     expect(allowed('https://127.0.0.1:4100/callback')).toBe(false);

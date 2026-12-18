@@ -97,7 +97,8 @@ export class TransactionStatementError extends Error {
   }
 }
 
-const RETRYABLE_SQLSTATE = /^(08|53|57P0)|^(40001|40P01|55P03|57014|25P03|25P04)$/;
+// `58000` is the class Hyperdrive uses for a proxy failure with no PostgreSQL code of its own.
+const RETRYABLE_SQLSTATE = /^(08|53|57P0)|^(40001|40P01|55P03|57014|25P03|25P04|58000)$/;
 
 /** A Node system or TLS error code: upper-case letters, digits and underscores only. */
 const SystemErrorSchema = z.object({ code: z.string().regex(/^[A-Z][A-Z0-9_]{1,63}$/) });
@@ -128,17 +129,31 @@ function rethrowDrizzleError(error: unknown): never {
   throw error;
 }
 
+/**
+ * The identity-store failure behind an error a statement threw inside a transaction (where the
+ * handle still throws Drizzle's error), for a caller that rolls back to a savepoint; null for an
+ * error that is not a statement's.
+ */
+export function statementFailure(error: unknown): IdentityStoreError | null {
+  if (error instanceof IdentityStoreError) return error;
+  if (error instanceof DrizzleQueryError) return toIdentityStoreError(error.cause);
+  return null;
+}
+
 export type UtsDb = Omit<NodePgDatabase, 'transaction'>;
 
 export function createUtsDb(client: pg.Client): UtsDb {
   return drizzle({ client });
 }
 
+/** The lock timeout every bounded transaction starts with. */
+export const TRANSACTION_LOCK_TIMEOUT = '1s';
+
 // Put the bounds in the same round trip as BEGIN, so even an interrupted caller leaves a
 // bounded transaction. Hyperdrive holds this backend until COMMIT/ROLLBACK.
 const BEGIN_BOUNDED = `BEGIN;
   SET LOCAL statement_timeout = '5s';
-  SET LOCAL lock_timeout = '1s';
+  SET LOCAL lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}';
   SET LOCAL idle_in_transaction_session_timeout = '10s';
   SET LOCAL transaction_timeout = '10s'`;
 
@@ -160,7 +175,7 @@ function beginBounded(options: IdentityStoreTransactionOptions): string {
   const access = options.accessMode === 'read only' ? 'READ ONLY' : 'READ WRITE';
   return `BEGIN TRANSACTION ISOLATION LEVEL ${isolation} ${access};
   SET LOCAL statement_timeout = '5s';
-  SET LOCAL lock_timeout = '1s';
+  SET LOCAL lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}';
   SET LOCAL idle_in_transaction_session_timeout = '10s';
   SET LOCAL transaction_timeout = '10s'`;
 }
@@ -284,6 +299,60 @@ const CONNECT_DEADLINE_MS = 5000;
  */
 export const OPERATION_DEADLINE_MS = 15_000;
 
+function deadlineError(): IdentityStoreError {
+  return new IdentityStoreError('retryable', {
+    sqlState: undefined,
+    constraint: undefined,
+    table: undefined,
+    systemCode: 'ETIMEDOUT',
+  });
+}
+
+/**
+ * Opens a client and waits for `connect()` within the deadline, ending it in the background on
+ * failure.
+ */
+async function connectClient(
+  connectionString: string,
+  context: WaitUntil,
+  clientOptions: pg.ClientConfig,
+  connectDeadlineMillis: number
+): Promise<pg.Client> {
+  const client = new pg.Client({ connectionString, types: identityStoreTypes, ...clientOptions });
+  // An idle client can lose its backend between statements (e.g. the transaction timeout).
+  // pg rejects the next query; do not emit its unsanitized connection error separately.
+  client.on('error', () => undefined);
+  const timedOut = Promise.withResolvers<never>();
+  const deadline = setTimeout(() => timedOut.reject(deadlineError()), connectDeadlineMillis);
+  try {
+    await Promise.race([client.connect(), timedOut.promise]);
+  } catch (error) {
+    context.waitUntil(client.end().catch(() => undefined));
+    throw error instanceof IdentityStoreError ? error : toIdentityStoreError(error);
+  } finally {
+    clearTimeout(deadline);
+  }
+  return client;
+}
+
+/** Runs one operation on a connected store within the operation deadline. */
+async function runOperation<Result>(
+  store: IdentityStore,
+  work: (store: IdentityStore) => Promise<Result>,
+  operationDeadlineMillis: number
+): Promise<Result> {
+  const operationTimedOut = Promise.withResolvers<never>();
+  const operationDeadline = setTimeout(
+    () => operationTimedOut.reject(deadlineError()),
+    operationDeadlineMillis
+  );
+  try {
+    return await Promise.race([work(store), operationTimedOut.promise]);
+  } finally {
+    clearTimeout(operationDeadline);
+  }
+}
+
 /**
  * Opens one connection for one request, runs `work`, and closes the connection in the
  * background. `connectionString` is a Hyperdrive binding's `connectionString`. A connect that does
@@ -305,49 +374,134 @@ export async function withIdentityStore<Result>(
     operationDeadlineMillis = OPERATION_DEADLINE_MS,
     ...clientOptions
   } = options;
-  const client = new pg.Client({ connectionString, types: identityStoreTypes, ...clientOptions });
-  // An idle client can lose its backend between statements (e.g. the transaction timeout).
-  // pg rejects the next query; do not emit its unsanitized connection error separately.
-  client.on('error', () => undefined);
-  const timedOut = Promise.withResolvers<never>();
-  const deadline = setTimeout(
-    () =>
-      timedOut.reject(
-        new IdentityStoreError('retryable', {
-          sqlState: undefined,
-          constraint: undefined,
-          table: undefined,
-          systemCode: 'ETIMEDOUT',
-        })
-      ),
+  const client = await connectClient(
+    connectionString,
+    context,
+    clientOptions,
     connectDeadlineMillis
   );
   try {
-    await Promise.race([client.connect(), timedOut.promise]);
-  } catch (error) {
-    context.waitUntil(client.end().catch(() => undefined));
-    throw error instanceof IdentityStoreError ? error : toIdentityStoreError(error);
+    return await runOperation(new IdentityStore(client), work, operationDeadlineMillis);
   } finally {
-    clearTimeout(deadline);
-  }
-  const operationTimedOut = Promise.withResolvers<never>();
-  const operationDeadline = setTimeout(
-    () =>
-      operationTimedOut.reject(
-        new IdentityStoreError('retryable', {
-          sqlState: undefined,
-          constraint: undefined,
-          table: undefined,
-          systemCode: 'ETIMEDOUT',
-        })
-      ),
-    operationDeadlineMillis
-  );
-  try {
-    return await Promise.race([work(new IdentityStore(client)), operationTimedOut.promise]);
-  } finally {
-    clearTimeout(operationDeadline);
     // Ending the client invalidates the hung socket; the request itself already settled.
     context.waitUntil(client.end().catch(() => undefined));
   }
+}
+
+/** Runs `work` with an identity-store connection: standalone, or a session's held one. */
+export type IdentityStoreRun = <Result>(
+  work: (store: IdentityStore) => Promise<Result>
+) => Promise<Result>;
+
+/** A request's identity-store reuse scope: sequential operations share one pg.Client inside it. */
+export type IdentityStoreSession = {
+  /**
+   * Runs `work` in this session's reuse scope. Sequential identity-store operations inside the
+   * scope share one pg.Client; a request that reaches no statement opens none.
+   */
+  scope<Result>(work: () => Promise<Result>): Promise<Result>;
+  /** Runs one operation on the held client inside a scope, or on a dedicated one outside it. */
+  access: IdentityStoreRun;
+  /**
+   * Tracks background work (a `waitUntil` audit write) so the scope keeps its held client open
+   * until the work settles. Returns the same promise.
+   */
+  track<Result>(work: Promise<Result>): Promise<Result>;
+  /** Ends any held connection now, before external HTTP or Durable Object RPC calls. */
+  release(): void;
+};
+
+/**
+ * A request-scoped identity-store session. Inside a `scope`, sequential operations reuse one
+ * lazily-opened pg.Client; outside a scope (and for overlapping concurrent calls on a busy
+ * session) each operation opens and closes a dedicated client exactly as `withIdentityStore`
+ * does. A thrown error, operation timeout or connection failure discards the held client so the
+ * next operation starts fresh, and a background write tracked in the scope keeps the client open
+ * until it settles.
+ */
+export function createIdentityStoreSession(
+  connectionString: string,
+  context: WaitUntil,
+  options: {
+    connectionTimeoutMillis?: number;
+    connectDeadlineMillis?: number;
+    operationDeadlineMillis?: number;
+  } = {}
+): IdentityStoreSession {
+  const {
+    connectDeadlineMillis = CONNECT_DEADLINE_MS,
+    operationDeadlineMillis = OPERATION_DEADLINE_MS,
+    ...clientOptions
+  } = options;
+  let held: { client: pg.Client; store: IdentityStore } | null = null;
+  let activeScopes = 0;
+  let trackedWork = 0;
+  let busy = 0;
+
+  const endHeld = (): void => {
+    if (held === null) return;
+    const { client } = held;
+    held = null;
+    context.waitUntil(client.end().catch(() => undefined));
+  };
+
+  const maybeClose = (): void => {
+    if (busy > 0 || activeScopes > 0 || trackedWork > 0) return;
+    endHeld();
+  };
+
+  const reuseActive = (): boolean => activeScopes > 0 || trackedWork > 0;
+
+  const access: IdentityStoreRun = async <Result>(
+    work: (store: IdentityStore) => Promise<Result>
+  ): Promise<Result> => {
+    if (!reuseActive() || busy > 0) {
+      return await withIdentityStore(connectionString, context, work, options);
+    }
+    busy++;
+    try {
+      if (held === null) {
+        const client = await connectClient(
+          connectionString,
+          context,
+          clientOptions,
+          connectDeadlineMillis
+        );
+        held = { client, store: new IdentityStore(client) };
+      }
+      return await runOperation(held.store, work, operationDeadlineMillis);
+    } catch (error) {
+      // A thrown statement, timeout or connection failure may leave the socket unusable.
+      endHeld();
+      throw error;
+    } finally {
+      busy--;
+      maybeClose();
+    }
+  };
+
+  return {
+    async scope<Result>(work: () => Promise<Result>): Promise<Result> {
+      activeScopes++;
+      try {
+        return await work();
+      } finally {
+        activeScopes--;
+        maybeClose();
+      }
+    },
+    access,
+    track<Result>(work: Promise<Result>): Promise<Result> {
+      trackedWork++;
+      const settle = (): void => {
+        trackedWork--;
+        maybeClose();
+      };
+      void work.then(settle, settle);
+      return work;
+    },
+    release(): void {
+      endHeld();
+    },
+  };
 }

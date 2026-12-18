@@ -66,9 +66,13 @@ export function replaySnapshotPage(
   page: SessionSnapshotPage,
   version?: ChatEventVersion
 ): void {
-  sink.onServiceEvent({ type: 'session.created', info: page.info });
+  const replay = () => {
+    sink.onServiceEvent({ type: 'session.created', info: page.info });
 
-  replayStoredMessages(page.messages, event => sink.onChatEvent(event), version);
+    replayStoredMessages(page.messages, event => sink.onChatEvent(event), version);
+  };
+  if (sink.batch) sink.batch(replay);
+  else replay();
 }
 
 export function replaySnapshot(sink: TransportSink, snapshot: SessionSnapshot): void {

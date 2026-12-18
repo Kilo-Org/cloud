@@ -243,7 +243,6 @@
     "resendCode": "Bidali kodea berriro",
     "termsPrefix": "Jarraitzean, onartzen dituzu gure ",
     "termsInSentence": "Zerbitzu-baldintzak",
-    "terms": "Baldintzak",
     "termsConnector": " eta ",
     "termsSuffix": ".",
     "moreSignInOptions": "Saioa hasteko aukera gehiago",
@@ -3337,11 +3336,9 @@
     "aiProvidersTitle": "AI modeloen hornitzaileak",
     "gatewayTitle": "Kilo Gateway (gure zerbitzaria)",
     "crashReportingTitle": "Ustekabeko itxieren txostenak",
-    "crashReportingNote": "Ustekabeko itxieren txostenek ez dute pantaila-argazkirik jasotzen, aukerako partekatzea gaituta ez badago (ikus behean). Ez dugu inoiz pantailako bisten hierarkia jasotzen.",
+    "crashReportingNote": "Ustekabeko itxieren txostenek ez dute inoiz pantaila-argazkirik edo pantailako bisten hierarkiarik jasotzen.",
     "productAnalyticsTitle": "Erabileraren analitika",
     "productAnalyticsNote": "Ez da eskaeren edo elkarrizketen edukirik bidaltzen erabileraren analitikarako.",
-    "errorScreenshotsTitle": "Erroreen pantaila-argazkiak eta saioen erreprodukzioa",
-    "errorScreenshotsNote": "Testua eta irudiak zure gailuan ezkutatzen dira ezer bidali aurretik.",
     "installAttributionTitle": "Instalazioaren jatorria",
     "voiceTranscriptionTitle": "Ahots-transkripzioa",
     "retentionPrefix": "Gordetze-epe guztiak, zure eskubideak eta harremanetarako informazioa politika honetan daude:",
@@ -3379,12 +3376,6 @@
     "productAnalyticsWhat": "Aplikazioko gertaerak (irekitzeak, ikusitako pantailak, funtzioen erabilera), gailu mota eta aplikazioaren bertsioa.",
     "productAnalyticsWhy": "Aplikazioaren errendimendua neurtzeko eta funtzioak nola erabiltzen diren ulertzeko.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Erroreak gertatzean egindako pantaila-argazkiak eta saioen lagin txiki baten grabazioak, testua eta irudiak ezkutatuta.",
-    "errorScreenshotsWhy": "Zerbait gaizki joan denean aplikazioak zer erakutsi duen ikusteko.",
-    "performanceProfilingTitle": "Errendimendu-profilatzea",
-    "performanceProfilingWhat": "Saioen lagin txiki bateko CPU-profilak, funtzio-izenak eta dei-pilak barne.",
-    "performanceProfilingWhy": "Aplikazioa moteltzen duen kodea aurkitu eta konpontzeko.",
-    "performanceProfilingNote": "Profilek funtzio-izenak eta dei-pilak jasotzen dituzte, inoiz ez zure eskaeren edo elkarrizketen edukia.",
     "installAttributionWhat": "Instalazioaren jatorria eta kanpainen identifikatzaileak.",
     "installAttributionWhy": "Erabiltzaile berriak zein kanalen bidez iristen diren ulertzeko.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3888,8 @@
     "signInTimedOut": "Saioa hasteko denbora agortu da. Saiatu berriro.",
     "tooManySignInAttempts": "Saioa hasteko saiakera gehiegi egin dira. Itxaron eta saiatu berriro.",
     "emailLinkSent": "Saioa hasteko esteka bat bidali diogu zure helbide elektronikora. Ireki ezazu saioa hasteko, edo erabili '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Saioa hasteko kodeak aldi baterako ez daude erabilgarri helbide elektroniko honetarako. Erabili sarrera-ontzian duzun saioa hasteko esteka edo '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Saioa hasteko kodeak aldi baterako ez daude erabilgarri helbide elektroniko honetarako. Erabili sarrera-ontzian duzun saioa hasteko esteka edo '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Saio aktibo gehiegi daude. Amaitu saioa gailu batean app.kilo.ai/account/sessions helbidean eta saiatu berriro 20 minutu inguru barru."
   },
   "models": {
     "auto": {

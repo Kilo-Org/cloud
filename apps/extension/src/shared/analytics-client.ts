@@ -14,7 +14,7 @@ const POSTHOG_INIT_OPTIONS = {
   persistence: 'localStorage',
 } as const;
 
-/** Build-time project key; without one analytics is compiled out. */
+/** Build-time PostHog project key; when VITE_POSTHOG_API_KEY is unset or blank, analytics is disabled at runtime. */
 export const readApiKey = (): string | undefined => {
   const key = import.meta.env.VITE_POSTHOG_API_KEY;
   return key !== undefined && key.trim().length > 0 ? key.trim() : undefined;

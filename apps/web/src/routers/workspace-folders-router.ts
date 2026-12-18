@@ -33,6 +33,7 @@ import {
   rethrowCloudAgentError,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import {
+  cloudAgentSidebarReadScopeProcedure,
   cloudAgentSidebarScopeProcedure,
   ownerScopeCondition,
   scopeInputSchema,
@@ -295,7 +296,7 @@ export const workspaceFoldersRouter = createTRPCRouter({
       );
     }),
 
-  list: cloudAgentSidebarScopeProcedure
+  list: cloudAgentSidebarReadScopeProcedure
     .output(z.object({ folders: z.array(folderOutputSchema) }))
     .query(async ({ ctx }) => {
       if (ctx.cloudAgentAuthority !== undefined) {

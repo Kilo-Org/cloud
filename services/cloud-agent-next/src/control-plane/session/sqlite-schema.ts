@@ -28,6 +28,15 @@ export const events = sqliteTable(
     index('idx_events_timestamp').on(table.timestamp),
     index('idx_events_id_execution').on(table.id, table.execution_id),
     index('idx_events_mutation_cursor').on(table.mutation_cursor),
+    index('idx_events_kilocode_removals')
+      .on(
+        table.session_id,
+        sql`json_extract(${table.payload}, '$.event')`,
+        sql`json_extract(${table.payload}, '$.properties.messageID')`
+      )
+      .where(
+        sql`${table.stream_event_type} = 'kilocode' AND json_valid(${table.payload}) AND (json_extract(${table.payload}, '$.event') = 'message.removed' OR json_extract(${table.payload}, '$.event') = 'message.part.removed')`
+      ),
   ]
 );
 

@@ -16,15 +16,18 @@ import {
 /**
  * Shared contracts for `services/internal-read-proxy`: a standalone Cloudflare Worker that issues
  * short-lived, per-service read-only tokens to eligible Kilo admins and proxies read-only queries
- * (`db` over a caching-disabled Hyperdrive read-replica binding, then `axiom`, `sentry`, `r2`, and
- * `analytics-engine` through read-only upstream credentials).
+ * (`db` over a caching-disabled Hyperdrive read-replica binding, then `axiom`, `sentry`, `r2`,
+ * `analytics-engine`, and `posthog` through read-only upstream credentials).
  */
 
 export {
   INTERNAL_READ_PROXY_AUDIENCE,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
+  STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_POSTHOG_READ,
+  STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
@@ -41,6 +44,9 @@ export const INTERNAL_READ_PROXY_KNOWN_SERVICES = [
   'sentry',
   'r2',
   'analytics-engine',
+  'billing',
+  'posthog',
+  'pylon',
 ] as const;
 export type InternalReadProxyKnownService = (typeof INTERNAL_READ_PROXY_KNOWN_SERVICES)[number];
 export const InternalReadProxyKnownServiceSchema = z.enum(INTERNAL_READ_PROXY_KNOWN_SERVICES);
@@ -52,6 +58,9 @@ export const INTERNAL_READ_PROXY_SERVICES = [
   'sentry',
   'r2',
   'analytics-engine',
+  'billing',
+  'posthog',
+  'pylon',
 ] as const satisfies readonly InternalReadProxyKnownService[];
 export type InternalReadProxyService = (typeof INTERNAL_READ_PROXY_SERVICES)[number];
 export const InternalReadProxyServiceSchema = z.enum(INTERNAL_READ_PROXY_SERVICES);
@@ -70,15 +79,35 @@ export const INTERNAL_READ_PROXY_SERVICE_LABELS: Readonly<
   sentry: 'Sentry (Issues & Events)',
   r2: 'Cloudflare R2 (Objects)',
   'analytics-engine': 'Analytics Engine (SQL)',
+  billing: 'Cloud Billing & Usage',
+  posthog: 'PostHog (Feature Flags)',
+  pylon: 'Pylon (Support Issues)',
 };
 
 /** The read-only operations each service exposes; audit events must name one of its own. */
 export const INTERNAL_READ_PROXY_OPERATIONS = {
   db: ['query', 'explain'],
   axiom: ['apl'],
-  sentry: ['projects.list', 'issues.list', 'issue.get', 'issue.events', 'event.get', 'release.get'],
+  sentry: [
+    'projects.list',
+    'issues.list',
+    'issue.get',
+    'issue.events',
+    'event.get',
+    'release.get',
+    'stats.get',
+  ],
   r2: ['list', 'head', 'get'],
   'analytics-engine': ['sql'],
+  billing: ['cloudflare.usage', 'vercel.charges', 'aws.cost', 'axiom.ingest'],
+  posthog: [
+    'flags.list',
+    'flags.get',
+    'flags.status',
+    'flags.dependents',
+    'flags.scheduled_changes',
+  ],
+  pylon: ['issues.search', 'issues.messages'],
 } as const satisfies Record<InternalReadProxyKnownService, readonly string[]>;
 export type InternalReadProxyOperation<
   S extends InternalReadProxyKnownService = InternalReadProxyKnownService,
@@ -123,10 +152,22 @@ export const INTERNAL_READ_PROXY_PATHS = {
   sentryIssuesEvents: '/v1/sentry/issues/events',
   sentryEventsGet: '/v1/sentry/events/get',
   sentryReleasesGet: '/v1/sentry/releases/get',
+  sentryStatsGet: '/v1/sentry/stats/get',
   r2List: '/v1/r2/list',
   r2Head: '/v1/r2/head',
   r2Get: '/v1/r2/get',
   analyticsEngineSql: '/v1/analytics-engine/sql',
+  billingCloudflareUsage: '/v1/billing/cloudflare/usage',
+  billingVercelCharges: '/v1/billing/vercel/charges',
+  billingAwsCost: '/v1/billing/aws/cost',
+  billingAxiomIngest: '/v1/billing/axiom/ingest',
+  posthogFlagsList: '/v1/posthog/flags/list',
+  posthogFlagsGet: '/v1/posthog/flags/get',
+  posthogFlagsStatus: '/v1/posthog/flags/status',
+  posthogFlagsDependents: '/v1/posthog/flags/dependents',
+  posthogFlagsScheduledChanges: '/v1/posthog/flags/scheduled-changes',
+  pylonIssuesSearch: '/v1/pylon/issues/search',
+  pylonIssuesMessages: '/v1/pylon/issues/messages',
 } as const;
 
 export const WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH = '/api/internal/read-access/eligibility';
@@ -332,7 +373,7 @@ export type InternalReadProxyDbExplainResult = z.infer<
 >;
 
 /**
- * Refusals of upstream-backed services (`axiom`, `sentry`, `r2`, `analytics-engine`): every DB
+ * Refusals of upstream-backed services (`axiom`, `sentry`, `r2`, `analytics-engine`, `posthog`): every DB
  * refusal plus `not_found` (the upstream object does not exist) and `not_configured` (the
  * Worker holds no read credential for the service).
  */
@@ -572,6 +613,21 @@ function upstreamServiceBranches<Shape extends z.ZodRawShape>(shape: Shape) {
       ...shape,
       service: z.literal('analytics-engine'),
       operation: z.enum(INTERNAL_READ_PROXY_OPERATIONS['analytics-engine']),
+    }),
+    z.strictObject({
+      ...shape,
+      service: z.literal('billing'),
+      operation: z.enum(INTERNAL_READ_PROXY_OPERATIONS.billing),
+    }),
+    z.strictObject({
+      ...shape,
+      service: z.literal('posthog'),
+      operation: z.enum(INTERNAL_READ_PROXY_OPERATIONS.posthog),
+    }),
+    z.strictObject({
+      ...shape,
+      service: z.literal('pylon'),
+      operation: z.enum(INTERNAL_READ_PROXY_OPERATIONS.pylon),
     }),
   ] as const;
 }

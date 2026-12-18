@@ -1,6 +1,6 @@
 import { fetchWithBackoff } from '../../fetchWithBackoff';
 import { captureException, captureMessage } from '@sentry/nextjs';
-import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type {
   GatewayRequest,
   OpenRouterGeneration,
@@ -906,10 +906,9 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
 
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
-    captureMessage(`Timed out fetching openrouter generation`, {
-      level: 'info',
-      tags: { source: `${provider.type}_generation_fetch` },
-      extra: { status: response.status },
+    warnExceptInTest('Timed out fetching openrouter generation', {
+      source: `${provider.type}_generation_fetch`,
+      status: response.status,
     });
     return;
   }

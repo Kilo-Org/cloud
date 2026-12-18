@@ -1165,6 +1165,7 @@ export const AdminActionAuditAction = z.enum([
   'alerting.ttfb_config.delete',
   'auto_free_config.set',
   'blacklist_domains.set',
+  'chatgpt.reservation.release',
   'cloud_billing_sku.create',
   'cloud_billing_sku.disable',
   'contributor_champion.sync',
@@ -1917,18 +1918,15 @@ const OrganizationSettingsSchema = z.object({
   // `packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.server.ts`.
   provider_allow_list: z.array(z.string()).optional(),
 
-  // Obsolete: replaced by `model_allow_list`, which is authoritative. Writers still keep it derived
-  // from that list (the catalog models the organization has seen that are not on it, plus older
-  // entries outside the catalog) for the forms, audit diffs and older mobile builds, and use it to
-  // tell disabled models from ones the organization has not seen yet. No access decision reads it
-  // once `model_allow_list` is initialized, and new code must not depend on it; it is removed once
-  // older clients no longer send it and the "seen" record has a replacement. See `apps/web/src/lib/organizations/model-allow-list.ts`.
+  // Enterprise organizations accepting new models inherit the catalog minus these denials.
+  // Keep retired entries so they stay disabled on return. With a pin this is only history
+  // for switching back to inheritance, not the complement of the approved models.
   model_deny_list: z.array(z.string()).optional(),
 
-  // The sorted, normalized ids of the current models catalog an enterprise organization may use,
+  // The sorted, normalized ids an enterprise organization approves, including unavailable ids,
   // independent of `provider_allow_list`. It is authoritative: model access is enforced from it,
-  // whatever `disable_new_models` says. An empty list admits no catalog models. Unrestricted
-  // organizations omit the list; a legacy `model_deny_list` still applies when it is absent. See
+  // whatever `disable_new_models` says. An empty list admits no catalog models. When the list
+  // is absent, `model_deny_list` applies instead. See
   // `packages/web-shared/src/lib/organizations/organization-model-allow-list.ts` and
   // `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_allow_list: z.array(z.string()).optional(),
@@ -1993,8 +1991,8 @@ const OrganizationSettingsSchema = z.object({
   // Set by Kilo admins: routes the organization's GitHub App installation calls through Kilo's shared GitHub egress.
   github_egress_enabled: z.boolean().optional(),
   // Enterprise-only advanced policy. Models new to the catalog are allowed by default
-  // unless this is true; then they are put on `model_deny_list`
-  // instead, and the ones that become available to the organization are recorded in the audit log.
+  // unless this is true; then only pinned approvals are admitted. The audit log records
+  // new models when a provider makes them available to the organization.
   // See `apps/web/src/lib/organizations/auto-model-change-log.ts`.
   disable_new_models: z.boolean().optional(),
   // Whether a request the organization's BYOK cannot serve (a missing, disabled, unreadable, or
@@ -3389,6 +3387,76 @@ export const DirectByokModelEndpointSchema = z.enum([
 
 export type DirectByokModelEndpoint = z.infer<typeof DirectByokModelEndpointSchema>;
 
+const PricePerMillionSchema = z.number().nonnegative();
+
+/** USD per million tokens, using models.dev field names. Omitted cache rates use input;
+ * omitted reasoning uses output. Zero is an explicit rate. */
+export const ModelTokenRatesSchema = z.object({
+  input: PricePerMillionSchema,
+  output: PricePerMillionSchema,
+  cache_read: PricePerMillionSchema.optional(),
+  cache_write: PricePerMillionSchema.optional(),
+  reasoning: PricePerMillionSchema.optional(),
+});
+export type ModelTokenRates = z.infer<typeof ModelTokenRatesSchema>;
+
+/** Half-open UTC windows. Sunday is 0, matching Date.getUTCDay(). First match wins. */
+const PricingWindowSchema = z
+  .object({
+    days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+    start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+    end: z.string().regex(/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/),
+    multiplier: z.number().nonnegative().optional(),
+    pricing: ModelTokenRatesSchema.optional(),
+  })
+  .refine(window => window.start < window.end, 'End time must be after start time')
+  .refine(
+    window => (window.multiplier === undefined) !== (window.pricing === undefined),
+    'Specify either a multiplier or replacement rates'
+  );
+
+const ModelPricingTierSchema = ModelTokenRatesSchema.extend({
+  start_context_length: z.number().int().nonnegative(),
+  // One distinct rate for every hour of the UTC week.
+  time_adjustments: z
+    .array(PricingWindowSchema)
+    .max(7 * 24)
+    .optional(),
+});
+
+export const MAX_MODEL_PRICING_TIERS = 16;
+
+function checkPricingOrder<T extends { start_context_length: number }>(
+  tiers: [T, ...T[]],
+  ctx: z.RefinementCtx
+) {
+  if (tiers[0].start_context_length !== 0) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'The first pricing tier must start at context length 0',
+      path: [0, 'start_context_length'],
+    });
+  }
+  let previousStart = tiers[0].start_context_length;
+  for (const [index, { start_context_length }] of tiers.entries()) {
+    if (index > 0 && start_context_length <= previousStart) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Pricing tiers must be ordered by ascending start context length',
+        path: [index, 'start_context_length'],
+      });
+    }
+    previousStart = start_context_length;
+  }
+}
+
+export const ModelPricingSchema = z
+  .tuple([ModelPricingTierSchema], ModelPricingTierSchema)
+  .check(z.maxLength(MAX_MODEL_PRICING_TIERS))
+  .superRefine(checkPricingOrder);
+
+export type ModelPricing = z.infer<typeof ModelPricingSchema>;
+
 export const DirectByokModelSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -3399,6 +3467,8 @@ export const DirectByokModelSchema = z.object({
   reasoning_options: z.array(ReasoningOptionSchema).optional(),
   /** The OpenRouter catalog model ID that models.dev identifies as the same model. */
   catalog_model_id: z.string().optional(),
+  /** Estimated upstream rates, never charged to Kilo credits. */
+  pricing: ModelPricingSchema.optional(),
   /**
    * Provider-specific upstream endpoint for providers whose models are served
    * by different endpoints, such as Amazon Bedrock runtime versus mantle.
@@ -3620,14 +3690,20 @@ export const BYOK_PRIVATE_PROVIDER_ID_PREFIX = 'private-';
 
 export type ByokPrivateProviderId = `${typeof BYOK_PRIVATE_PROVIDER_ID_PREFIX}${string}`;
 
-const BYOK_PRIVATE_PROVIDER_ID_PATTERN = /^private-[a-z0-9]{10}$/;
+const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE = '[a-z0-9]{10}';
+const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_PATTERN = new RegExp(
+  `^${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`
+);
+const BYOK_PRIVATE_PROVIDER_ID_PATTERN = new RegExp(
+  `^${BYOK_PRIVATE_PROVIDER_ID_PREFIX}${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`
+);
 
 export function isByokPrivateProviderId(value: unknown): value is ByokPrivateProviderId {
   return typeof value === 'string' && BYOK_PRIVATE_PROVIDER_ID_PATTERN.test(value);
 }
 
-export const ByokPrivateProviderIdSchema = z.custom<ByokPrivateProviderId>(
-  isByokPrivateProviderId,
+export const ByokPrivateProviderIdSchema = z.templateLiteral(
+  [BYOK_PRIVATE_PROVIDER_ID_PREFIX, z.string().regex(BYOK_PRIVATE_PROVIDER_ID_SUFFIX_PATTERN)],
   { message: 'must be a private provider id such as "private-a1b2c3d4e5"' }
 );
 
@@ -3916,7 +3992,10 @@ export const ByokPrivateVertexLocationSchema = z
   .regex(/^(global|[a-z]+-[a-z]+\d+)$/, 'must be global or a region such as us-central1');
 
 /** The settings every model has, whatever the private provider's type. */
-export const ByokPrivateModelBaseSchema = DirectByokModelSchema.pick({ flags: true }).extend({
+export const ByokPrivateModelBaseSchema = DirectByokModelSchema.pick({
+  flags: true,
+  pricing: true,
+}).extend({
   /** The id clients use after the provider id; in catalog mode, the Kilo catalog id it serves. */
   id: ByokPrivateModelIdSchema,
   /** The id the upstream knows the model by, such as an Azure deployment name. */
@@ -4260,76 +4339,6 @@ export const VercelCountryCodeSchema = z
   .string()
   .regex(/^[A-Z]{2}$/, 'must be an uppercase two-letter country code such as "US"');
 
-const PricePerMillionSchema = z.number().nonnegative();
-
-/** USD per million tokens, using models.dev field names. Omitted cache rates use input;
- * omitted reasoning uses output. Zero is an explicit rate. */
-export const ModelTokenRatesSchema = z.object({
-  input: PricePerMillionSchema,
-  output: PricePerMillionSchema,
-  cache_read: PricePerMillionSchema.optional(),
-  cache_write: PricePerMillionSchema.optional(),
-  reasoning: PricePerMillionSchema.optional(),
-});
-export type ModelTokenRates = z.infer<typeof ModelTokenRatesSchema>;
-
-/** Half-open UTC windows. Sunday is 0, matching Date.getUTCDay(). First match wins. */
-const PricingWindowSchema = z
-  .object({
-    days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
-    start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
-    end: z.string().regex(/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/),
-    multiplier: z.number().nonnegative().optional(),
-    pricing: ModelTokenRatesSchema.optional(),
-  })
-  .refine(window => window.start < window.end, 'End time must be after start time')
-  .refine(
-    window => (window.multiplier === undefined) !== (window.pricing === undefined),
-    'Specify either a multiplier or replacement rates'
-  );
-
-const ModelPricingTierSchema = ModelTokenRatesSchema.extend({
-  start_context_length: z.number().int().nonnegative(),
-  // One distinct rate for every hour of the UTC week.
-  time_adjustments: z
-    .array(PricingWindowSchema)
-    .max(7 * 24)
-    .optional(),
-});
-
-export const MAX_MODEL_PRICING_TIERS = 16;
-
-function checkPricingOrder<T extends { start_context_length: number }>(
-  tiers: [T, ...T[]],
-  ctx: z.RefinementCtx
-) {
-  if (tiers[0].start_context_length !== 0) {
-    ctx.addIssue({
-      code: 'custom',
-      message: 'The first pricing tier must start at context length 0',
-      path: [0, 'start_context_length'],
-    });
-  }
-  let previousStart = tiers[0].start_context_length;
-  for (const [index, { start_context_length }] of tiers.entries()) {
-    if (index > 0 && start_context_length <= previousStart) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'Pricing tiers must be ordered by ascending start context length',
-        path: [index, 'start_context_length'],
-      });
-    }
-    previousStart = start_context_length;
-  }
-}
-
-export const ModelPricingSchema = z
-  .tuple([ModelPricingTierSchema], ModelPricingTierSchema)
-  .check(z.maxLength(MAX_MODEL_PRICING_TIERS))
-  .superRefine(checkPricingOrder);
-
-export type ModelPricing = z.infer<typeof ModelPricingSchema>;
-
 // Existing custom_llm2 rows predate flat rates and the context tier limit.
 const LegacyPricingTierSchema = z.object({
   start_context_length: ModelPricingTierSchema.shape.start_context_length,
@@ -4616,6 +4625,9 @@ function uniqueStringArray<T extends z.ZodString>(item: T, label: string) {
   });
 }
 
+/** Admin-only context for a provider rule, never part of routing or model matching. */
+const ProviderRuleNoteSchema = z.string().trim().min(1).max(1000).optional();
+
 /**
  * Matches a model ID that contains at least one `includes` substring and no
  * `excludes` substring.
@@ -4627,6 +4639,7 @@ export const PreferredProviderOrderRuleSchema = z
     providers: uniqueStringArray(PreferredProviderSlugSchema, 'provider')
       .min(1)
       .max(PREFERRED_PROVIDER_ORDER_MAX_PROVIDERS),
+    note: ProviderRuleNoteSchema,
   })
   .superRefine(({ includes, excludes }, ctx) => {
     for (const [index, exclude] of (excludes ?? []).entries()) {
@@ -4672,6 +4685,7 @@ export const ByokOnlyProviderRuleSchema = z
       'provider'
     ).min(1),
     includePaidEnterprise: z.boolean(),
+    note: ProviderRuleNoteSchema,
   })
   .superRefine(({ includes, excludes }, ctx) => {
     for (const [index, exclude] of (excludes ?? []).entries()) {

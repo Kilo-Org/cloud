@@ -2,6 +2,7 @@
 /* eslint-disable consistent-type-imports, init-declarations, jsx-no-new-object-as-prop, max-expects, max-lines, no-useless-undefined, react/globals, sort-keys, vitest/no-hooks, vitest/prefer-import-in-mock, vitest/require-top-level-describe, jest/no-untyped-mock-factory -- module mocks share mutable fixture state across the hook and view tests */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountCredential } from '@/src/shared/account-credential';
 import { UTS_TARGETS } from '@/src/shared/uts-target';
@@ -157,6 +158,19 @@ const renderOrganizationHook = (): QueryClient => {
   return queryClient;
 };
 
+const renderStrictOrganizationHook = (): { queryClient: QueryClient; unmount: () => void } => {
+  hookResult = undefined;
+  const queryClient = createQueryClient();
+  const { unmount } = render(
+    <StrictMode>
+      <QueryClientProvider client={queryClient}>
+        <HookProbe />
+      </QueryClientProvider>
+    </StrictMode>
+  );
+  return { queryClient, unmount };
+};
+
 const renderSignedInView = (): void => {
   render(
     <QueryClientProvider client={createQueryClient()}>
@@ -241,6 +255,53 @@ describe('organization credit account hook', () => {
     });
     expect(state.storageRemoved).toStrictEqual([selectedOrganizationStorageKey]);
     expect(state.storageKeysRead).toStrictEqual([selectedOrganizationStorageKey]);
+  });
+
+  it('shares one pending storage read across a StrictMode replay and reads fresh storage on remount', async () => {
+    const stored = Promise.withResolvers<unknown>();
+    const organizations = Promise.withResolvers<OrganizationOption[]>();
+    state.storageRead = () => stored.promise;
+    state.fetchOrganizations = () => organizations.promise;
+
+    const { unmount } = renderStrictOrganizationHook();
+
+    await waitFor(() => {
+      expect(state.fetchedTokens.length).toBeGreaterThan(0);
+      expect(state.storageKeysRead).toStrictEqual([selectedOrganizationStorageKey]);
+    });
+
+    stored.resolve('stale-org');
+    await waitFor(() => {
+      expect(hookResult?.isHydrated).toBe(true);
+    });
+    expect(hookResult?.selectedOrganizationId).toBe('stale-org');
+    expect(state.storageKeysRead).toStrictEqual([selectedOrganizationStorageKey]);
+
+    organizations.resolve([{ id: 'org-1', name: 'Acme' }]);
+    await waitFor(() => {
+      expect(hookResult?.selectedOrganizationId).toBe('');
+    });
+    expect(state.storageRemoved).toStrictEqual([selectedOrganizationStorageKey]);
+
+    unmount();
+
+    const nextStored = Promise.withResolvers<unknown>();
+    state.storageRead = () => nextStored.promise;
+    state.fetchOrganizations = () => Promise.resolve([{ id: 'org-1', name: 'Acme' }]);
+    renderStrictOrganizationHook();
+
+    await waitFor(() => {
+      expect(state.storageKeysRead).toStrictEqual([
+        selectedOrganizationStorageKey,
+        selectedOrganizationStorageKey,
+      ]);
+    });
+
+    nextStored.resolve('org-1');
+    await waitFor(() => {
+      expect(hookResult?.isHydrated).toBe(true);
+    });
+    expect(hookResult?.selectedOrganizationId).toBe('org-1');
   });
 
   it('reconciles after hydration when organizations resolve before storage', async () => {
@@ -435,8 +496,8 @@ describe('signed-in view organization hydration', () => {
 
     await waitFor(() => {
       expect(state.chatMounts).toStrictEqual(['org-1']);
-      expect(state.providerMounts).toStrictEqual(['org-1']);
     });
+    expect(state.providerMounts).toStrictEqual([]);
 
     organizations.resolve([{ id: 'org-1', name: 'Acme' }]);
 
@@ -447,7 +508,7 @@ describe('signed-in view organization hydration', () => {
       });
     });
     expect(state.chatMounts).toStrictEqual(['org-1']);
-    expect(state.providerMounts).toStrictEqual(['org-1']);
+    expect(state.providerMounts).toStrictEqual([]);
   });
 
   it('does not pass a persisted organization to children when the organizations query fails', async () => {
@@ -469,8 +530,8 @@ describe('signed-in view organization hydration', () => {
 
     await waitFor(() => {
       expect(state.chatMounts).toStrictEqual([undefined]);
-      expect(state.providerMounts).toStrictEqual([null]);
     });
+    expect(state.providerMounts).toStrictEqual([]);
     expect(state.headerStates.at(-1)?.selectedOrganizationId).toBe('');
     expect(state.storageRemoved).toStrictEqual([]);
   });

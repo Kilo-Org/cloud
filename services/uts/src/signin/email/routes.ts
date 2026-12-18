@@ -427,10 +427,16 @@ export async function handleEmailRequest(
       ...(recovery.kind === 'bound' ? { recovery: true } : {}),
     });
     if (sent !== 'sent') {
-      console.error(JSON.stringify({ event: 'uts.signin.mail_failed', result: sent }));
+      console.error(
+        JSON.stringify({
+          event: 'uts.signin.mail_failed',
+          result: sent.outcome,
+          ...(sent.reason === undefined ? {} : { reason: sent.reason }),
+        })
+      );
       if (recovery.kind === 'ordinary')
-        return upstreamFailurePage(sent === 'retryable', plainReturnPath(returnTo));
-      const failed = restartRecovery(restartPath, sent === 'retryable' ? 503 : 502);
+        return upstreamFailurePage(sent.outcome === 'retryable', plainReturnPath(returnTo));
+      const failed = restartRecovery(restartPath, sent.outcome === 'retryable' ? 503 : 502);
       failed.headers.append('Set-Cookie', recovery.clearCookie);
       return failed;
     }
@@ -843,18 +849,23 @@ async function completeRedeemedEmail(
         // person's mailbox to the account whose provider the confirming browser signs in with.
         if (!proof.bound) {
           logStepUp('oauth_step_up_unbound', 'email');
-          return refusalPage(
-            'link_required',
-            plainReturnPath(proof.returnTo),
-            null,
-            appSignInHref(session.environment)
+          return messagePage(
+            'Sign in to Kilo',
+            'Start again and open a new email link or enter a new code in the same browser where you started signing in, or sign in with a method your Kilo account already uses.',
+            409,
+            plainReturnPath(proof.returnTo) || appSignInHref(session.environment)
           );
         }
         const offered = offeredStepUpProviders(methods, resolved.providers);
         const mail = methods.email;
         if (offered.length === 0 || mail.status !== 'on') {
           logStepUp('oauth_step_up_unavailable', 'email');
-          return refusalPage('link_required', plainReturnPath(proof.returnTo));
+          return messagePage(
+            'Sign in to Kilo',
+            'Email sign-in cannot continue here because no existing sign-in method is available. Start again and sign in with a method your Kilo account already uses.',
+            409,
+            plainReturnPath(proof.returnTo) || appSignInHref(session.environment)
+          );
         }
         // The provider callback that finishes this sign-in has no sealed value to open, so the
         // device code opens here into this browser's continuation.
@@ -916,7 +927,9 @@ async function completeRedeemedEmail(
           proof.email,
           false,
           'signup_unavailable',
-          methods.settings.sso.status === 'on'
+          methods.settings.sso.status === 'on',
+          undefined,
+          resolved.outcome === 'refused' ? resolved.reason : undefined
         );
       }
       expectedAccount = resolved.accountId;

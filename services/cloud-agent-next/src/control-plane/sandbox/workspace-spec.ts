@@ -72,6 +72,7 @@ export const workspaceSpecPayloadSchema = z
     mode: z.enum(WORKSPACE_MODES),
     directory: z.string().min(1).max(1024),
     owner: workspaceOwnerSchema,
+    factoryGrantId: z.uuid().optional(),
     /** Public provider; the internal binding stays opaque to this table. */
     provider: z.enum(['aws-ec2', 'vercel', 'kilo-managed']),
     providerBinding: z.unknown(),

@@ -5,6 +5,7 @@ import {
   getStripeClient,
   invalidateStripePaymentMethodCache,
 } from '@kilocode/web-shared/lib/stripe-client';
+import { invalidatePaymentMethodInfoCache } from '@/lib/stripePaymentMethodInfo';
 import {
   getStripeChargeInvoice,
   getStripeInvoiceChargeId,
@@ -723,67 +724,47 @@ export async function ensurePaymentMethodStored(
 ): Promise<PaymentMethod | null> {
   const { http_user_agent: _http_user_agent, ...headersWithoutUserAgent } = headers;
 
-  const currentPaymentMethod = await db.query.payment_methods.findFirst({
-    where: and(
-      eq(payment_methods.user_id, kiloUserId),
-      eq(payment_methods.stripe_id, paymentMethod.id),
-      organizationId ? eq(payment_methods.organization_id, organizationId) : undefined
-    ), // ... but explicitly DON'T check deleted_at
-  });
-
-  if (currentPaymentMethod) {
-    // Update with concurrency check using timestamp range; and some fuzziness likely due to JS date inaccuracy
-    const updated_at_ms = new Date(currentPaymentMethod.updated_at).getTime();
-    const updateResult = await db
-      .update(payment_methods)
-      .set({
-        ...headersWithoutUserAgent,
-        ...asDbPaymentMethodProps(paymentMethod),
-        deleted_at: null,
-      })
-      .where(
-        and(
-          eq(payment_methods.id, currentPaymentMethod.id),
-          sql`tstzrange(${new Date(updated_at_ms - 10).toISOString()}, ${new Date(updated_at_ms + 10).toISOString()}, '[]') @> updated_at`
-        )
-      )
-      .returning();
-
-    if (updateResult.length !== 1)
-      throw new Error(
-        `Failed to update payment method for user ${kiloUserId} with id ${currentPaymentMethod.id}; CONCURRENT UPDATE DETECTED!`
-      );
-
-    return updateResult[0];
-  }
-
   // Check if fingerprint exists for other users
   const eligible_for_free_credits = await isCardFingerprintEligibleForFreeCredits(
     paymentMethod.card?.fingerprint,
     kiloUserId
   );
 
+  const now = new Date().toISOString();
   const newPaymentMethod = {
     id: randomUUID(),
     ...headersWithoutUserAgent,
     ...asDbPaymentMethodProps(paymentMethod),
     user_id: kiloUserId,
     eligible_for_free_credits: eligible_for_free_credits,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
+    created_at: now,
+    updated_at: now,
     deleted_at: null,
     organization_id: organizationId ?? null, // Allow organization_id to be optional
   };
 
   try {
-    await db.insert(payment_methods).values(newPaymentMethod);
+    const upserted = await db
+      .insert(payment_methods)
+      .values(newPaymentMethod)
+      .onConflictDoUpdate({
+        target: [payment_methods.user_id, payment_methods.stripe_id],
+        set: {
+          ...headersWithoutUserAgent,
+          ...asDbPaymentMethodProps(paymentMethod),
+          deleted_at: null,
+          updated_at: now,
+          organization_id: organizationId ?? sql`${payment_methods.organization_id}`,
+        },
+      })
+      .returning();
     logExceptInTest(
       'Payment method attached and saved for ' +
         kiloUserId +
         'with fingerprint ' +
         newPaymentMethod.stripe_fingerprint
     );
-    return newPaymentMethod;
+    return upserted[0];
   } catch (error) {
     const context = {
       tags: { source: 'stripe_payment_method_storage' },
@@ -904,6 +885,7 @@ async function handleAutoTopUpSetup(
       // Include the predicate so Postgres can match the conflict target.
       targetWhere: sql`${auto_top_up_configs.owned_by_user_id} IS NOT NULL`,
     });
+  invalidatePaymentMethodInfoCache(paymentMethodId);
 
   // Enable auto-top-up for the user
   await db
@@ -984,6 +966,7 @@ async function handleOrgAutoTopUpSetup(
       },
       targetWhere: sql`${auto_top_up_configs.owned_by_organization_id} IS NOT NULL`,
     });
+  invalidatePaymentMethodInfoCache(paymentMethodId);
 
   await db
     .update(organizations)
@@ -1294,6 +1277,9 @@ async function handlePaymentMethodEvent(
     | Stripe.PaymentMethodUpdatedEvent
 ) {
   const paymentMethod = event.data.object;
+  // Any payment method change invalidates the cached card details (and marks stale in-flight
+  // lookups so they cannot repopulate the cache).
+  invalidatePaymentMethodInfoCache(paymentMethod.id);
   if (event.type === 'payment_method.detached') {
     await db
       .update(payment_methods)

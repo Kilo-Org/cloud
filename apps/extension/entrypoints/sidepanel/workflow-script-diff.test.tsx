@@ -101,6 +101,108 @@ describe('WorkflowScriptDiff memoization', () => {
     expect(container.textContent).toContain('Script changes');
   });
 
+  it('reuses unchanged rows and highlights only edited rows across a stable-header edit', () => {
+    mockBuildDiff.mockClear();
+    mockHighlight.mockClear();
+
+    const oldScript = 'const a = 1;\nreturn a;';
+    const { container, rerender } = render(
+      <Parent newScript={'const a = 2;\nreturn a;'} oldScript={oldScript} tick={0} />
+    );
+    expect(mockBuildDiff).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('-const a = 1;');
+    expect(container.textContent).toContain('+const a = 2;');
+    expect(container.textContent).toContain(' return a;');
+
+    mockHighlight.mockClear();
+    rerender(<Parent newScript={'const a = 3;\nreturn a;'} oldScript={oldScript} tick={1} />);
+    expect(mockBuildDiff).toHaveBeenCalledTimes(2);
+    expect(mockHighlight.mock.calls.map(([line]) => line)).toStrictEqual(['const a = 3;']);
+    expect(container.textContent).toContain('-const a = 1;');
+    expect(container.textContent).toContain('+const a = 3;');
+    expect(container.textContent).toContain(' return a;');
+  });
+
+  it('updates prefix and styling when a row changes kind at the same key and text', () => {
+    mockBuildDiff.mockClear();
+    mockHighlight.mockClear();
+
+    const oldScript = 'a\nb\nc';
+    const { container, rerender } = render(
+      <Parent newScript={'a\nX\nc'} oldScript={oldScript} tick={0} />
+    );
+    const rowsBefore = [
+      ...container.querySelectorAll('[aria-label="Script changes"] .font-mono > div'),
+    ];
+    const changedRowBefore = rowsBefore.at(2);
+    expect(changedRowBefore?.textContent).toBe('-b');
+    expect(changedRowBefore?.className).toContain('bg-diff-delete-surface');
+
+    rerender(<Parent newScript={'a\nb\nY'} oldScript={oldScript} tick={1} />);
+    const rowsAfter = [
+      ...container.querySelectorAll('[aria-label="Script changes"] .font-mono > div'),
+    ];
+    const changedRowAfter = rowsAfter.at(2);
+    expect(changedRowAfter?.textContent).toBe(' b');
+    expect(changedRowAfter?.className).toContain('text-foreground-muted');
+    expect(changedRowAfter?.className).not.toContain('bg-diff-delete-surface');
+    expect(container.textContent).toContain('-c');
+    expect(container.textContent).toContain('+Y');
+  });
+
+  it('normalizes ECMA-262 line terminators for plain script display in every mode', () => {
+    mockBuildDiff.mockClear();
+    mockHighlight.mockClear();
+
+    const script = '// note\u2028alert(1)\rconst a = 2;\r\nconst b = 3;';
+    const normalized = '// note\nalert(1)\nconst a = 2;\nconst b = 3;';
+
+    const createView = render(<Parent newScript={script} oldScript={undefined} tick={0} />);
+    expect(createView.container.querySelector('code')?.textContent).toBe(normalized);
+    createView.unmount();
+
+    const unchangedView = render(<Parent newScript={script} oldScript={script} tick={0} />);
+    expect(unchangedView.container.textContent).toContain('Script (unchanged)');
+    expect(unchangedView.container.querySelector('code')?.textContent).toBe(normalized);
+    unchangedView.unmount();
+
+    const oversized = Array.from(
+      { length: MAX_DIFF_LINES + 1 },
+      (_unused, index) => `line ${index}`
+    ).join('\u2028');
+    const tooLargeView = render(<Parent newScript={oversized} oldScript="small" tick={0} />);
+    expect(tooLargeView.container.textContent).toContain('Script too large to diff line by line.');
+    expect(tooLargeView.container.querySelector('code')?.textContent).toContain('line 0\nline 1\n');
+    tooLargeView.unmount();
+  });
+
+  it('highlights executable code after a line terminator inside a comment', () => {
+    mockBuildDiff.mockClear();
+    mockHighlight.mockClear();
+
+    for (const terminator of ['\r', '\u2028', '\u2029']) {
+      mockBuildDiff.mockReturnValueOnce({
+        hunks: [
+          {
+            header: '@@ -1,1 +1,1 @@',
+            lines: [{ kind: 'add', text: `// note${terminator}alert(1)` }],
+          },
+        ],
+        kind: 'hunks',
+      });
+      const view = render(<Parent newScript="new" oldScript="old" tick={0} />);
+      const spans = [
+        ...view.container.querySelectorAll('[aria-label="Script changes"] .font-mono span'),
+      ].map(span => ({ className: span.className, textContent: span.textContent }));
+      expect(spans).toContainEqual({
+        className: 'text-syntax-comment',
+        textContent: '// note',
+      });
+      expect(spans).toContainEqual({ className: 'text-syntax-number', textContent: '1' });
+      view.unmount();
+    }
+  });
+
   it('handles tooLarge scripts and skips recomputation on unrelated re-renders', () => {
     mockBuildDiff.mockClear();
     mockHighlight.mockClear();

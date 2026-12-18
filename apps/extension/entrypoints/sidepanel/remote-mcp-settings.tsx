@@ -15,6 +15,7 @@ import {
   formatLastConnected,
   formatToolCount,
   getConnectButtonLabel,
+  isSameRemoteMcpUrl,
   isSecretSaved,
   needsCredentials,
   removeServer,
@@ -169,7 +170,11 @@ const ServerForm = ({
   const [saving, setSaving] = useState(false);
   const [showBearerInput, setShowBearerInput] = useState(false);
   const [showHeaderValueInput, setShowHeaderValueInput] = useState(false);
-  const secretSaved = isSecretSaved(existingServer) && existingServer?.auth.type === form.authType;
+  const secretSaved =
+    existingServer !== undefined &&
+    isSecretSaved(existingServer) &&
+    existingServer.auth.type === form.authType &&
+    isSameRemoteMcpUrl(form.url, existingServer.url);
 
   const set = <Key extends keyof FormState>(key: Key, value: FormState[Key]): void => {
     setForm(prev => ({ ...prev, [key]: value }));
@@ -464,9 +469,20 @@ export const RemoteMcpSettings = (): JSX.Element => {
   const [connectingIds, setConnectingIds] = useState<readonly string[]>([]);
 
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
-      setStore(await loadRemoteMcpStore(storage));
+      try {
+        const loaded = await loadRemoteMcpStore(storage);
+        if (!cancelled) {
+          setStore(loaded);
+        }
+      } catch {
+        // A failed hydration leaves the shared store untouched and must not reject.
+      }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [setStore]);
 
   const connectServer = async (server: RemoteMcpServer): Promise<void> => {

@@ -3,6 +3,7 @@ import {
   github_app_installations,
   github_review_repository_assignments,
   kilocode_users,
+  kiloclaw_instances,
   organization_audit_logs,
   organization_sso_domains,
   organization_membership_removals,
@@ -40,6 +41,11 @@ import { createChildOrganization } from '@/lib/organizations/organization-hierar
 import { createOrUpdateUser } from '@/lib/user';
 import { PUT as putOrganization } from '@/app/api/internal/scim/organizations/[directoryId]/route';
 import { PUT as putSubOrganization } from '@/app/api/internal/scim/sub-organizations/[directoryGroupId]/route';
+
+const mockDestroy = jest.fn().mockResolvedValue({ ok: true });
+jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => ({
+  KiloClawInternalClient: jest.fn().mockImplementation(() => ({ destroy: mockDestroy })),
+}));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api', () => ({
   createAnthropicUserProfile: jest.fn(),
@@ -172,6 +178,8 @@ beforeEach(() => {
   organizationBilling.getOrCreateStripeCustomerIdForOrganization.mockClear();
   organizationBilling.syncOrganizationStripeRootMetadata.mockClear();
   jest.mocked(createAnthropicUserProfile).mockReset();
+  mockDestroy.mockReset();
+  mockDestroy.mockResolvedValue({ ok: true });
   getWorkOsOrganization = jest
     .fn()
     .mockRejectedValue(Object.assign(new Error('WorkOS organization not found'), { status: 404 }));
@@ -181,6 +189,9 @@ beforeEach(() => {
 afterEach(async () => {
   jest.restoreAllMocks();
   if (createdOrganizationIds.length > 0) {
+    await db
+      .delete(kiloclaw_instances)
+      .where(inArray(kiloclaw_instances.organization_id, createdOrganizationIds));
     await db
       .delete(organization_audit_logs)
       .where(inArray(organization_audit_logs.organization_id, createdOrganizationIds));
@@ -198,6 +209,7 @@ afterEach(async () => {
     createdOrganizationIds.length = 0;
   }
   if (createdUserIds.length > 0) {
+    await db.delete(kiloclaw_instances).where(inArray(kiloclaw_instances.user_id, createdUserIds));
     // A takeover links WorkOS over the account's other sign-in methods, which
     // sends the owner a security notice whose outbox row references the user.
     await deleteTransactionalEmailLogForUsers(createdUserIds);
@@ -2227,6 +2239,92 @@ describe('directory membership', () => {
     expect(replay.revokedParentMembership).toBe(false);
   });
 
+  test('leaving the last group tears down the group and parent KiloClaw instances', async () => {
+    const parentId = await seedOrganization();
+    const childId = await seedSubOrganization();
+    const userId = await seedUser();
+    await addDirectoryMembership({ directoryGroupId, externalId });
+
+    const [childInstance, parentInstance, personalInstance] = await db
+      .insert(kiloclaw_instances)
+      .values([
+        { user_id: userId, sandbox_id: `child-${crypto.randomUUID()}`, organization_id: childId },
+        { user_id: userId, sandbox_id: `parent-${crypto.randomUUID()}`, organization_id: parentId },
+        { user_id: userId, sandbox_id: `personal-${crypto.randomUUID()}` },
+      ])
+      .returning({ id: kiloclaw_instances.id });
+
+    const result = await removeDirectoryMembership({ directoryGroupId, externalId });
+
+    expect(result.revokedParentMembership).toBe(true);
+    const rows = await db
+      .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(
+        inArray(kiloclaw_instances.id, [childInstance.id, parentInstance.id, personalInstance.id])
+      );
+    const destroyedAt = new Map(rows.map(row => [row.id, row.destroyedAt]));
+    expect(destroyedAt.get(childInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(parentInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(personalInstance.id)).toBeNull();
+
+    expect(mockDestroy).toHaveBeenCalledTimes(2);
+    expect(mockDestroy).toHaveBeenCalledWith(userId, childInstance.id, {
+      reason: 'org_member_cleanup',
+    });
+    expect(mockDestroy).toHaveBeenCalledWith(userId, parentInstance.id, {
+      reason: 'org_member_cleanup',
+    });
+  });
+
+  test('leaving one of several groups tears down only that group KiloClaw instances', async () => {
+    const parentId = await seedOrganization();
+    const childId = await seedSubOrganization();
+    const userId = await seedUser();
+    const siblingGroupId = `directory_group_sibling_${suffix}`;
+    const sibling = await upsertDirectorySubOrganization(siblingGroupId, {
+      directoryId,
+      directoryIdpId: `idp_group_sibling_${suffix}`,
+      name: `on-call-${suffix}`,
+    });
+    trackOrganization(sibling.id);
+
+    await addDirectoryMembership({ directoryGroupId, externalId });
+    await addDirectoryMembership({ directoryGroupId: siblingGroupId, externalId });
+
+    const [childInstance, parentInstance, siblingInstance] = await db
+      .insert(kiloclaw_instances)
+      .values([
+        { user_id: userId, sandbox_id: `child-${crypto.randomUUID()}`, organization_id: childId },
+        { user_id: userId, sandbox_id: `parent-${crypto.randomUUID()}`, organization_id: parentId },
+        {
+          user_id: userId,
+          sandbox_id: `sibling-${crypto.randomUUID()}`,
+          organization_id: sibling.id,
+        },
+      ])
+      .returning({ id: kiloclaw_instances.id });
+
+    const result = await removeDirectoryMembership({ directoryGroupId, externalId });
+
+    expect(result.revokedParentMembership).toBe(false);
+    const rows = await db
+      .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(
+        inArray(kiloclaw_instances.id, [childInstance.id, parentInstance.id, siblingInstance.id])
+      );
+    const destroyedAt = new Map(rows.map(row => [row.id, row.destroyedAt]));
+    expect(destroyedAt.get(childInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(parentInstance.id)).toBeNull();
+    expect(destroyedAt.get(siblingInstance.id)).toBeNull();
+
+    expect(mockDestroy).toHaveBeenCalledTimes(1);
+    expect(mockDestroy).toHaveBeenCalledWith(userId, childInstance.id, {
+      reason: 'org_member_cleanup',
+    });
+  });
+
   test('a customer-created sibling does not keep the parent membership alive', async () => {
     const parentId = await seedOrganization();
     await seedSubOrganization();
@@ -2595,6 +2693,38 @@ describe('revokeAllDirectoryMemberships', () => {
         and(eq(organization_memberships.kilo_user_id, userId), isNull(organizations.deleted_at))
       );
     expect(remaining).toEqual([]);
+  });
+
+  test('revokes KiloClaw instances for every revoked organization', async () => {
+    const parentId = await seedOrganization();
+    const childId = await seedSubOrganization();
+    const userId = await seedUser();
+    await addDirectoryMembership({ directoryGroupId, externalId });
+
+    const [childInstance, parentInstance, personalInstance] = await db
+      .insert(kiloclaw_instances)
+      .values([
+        { user_id: userId, sandbox_id: `child-${crypto.randomUUID()}`, organization_id: childId },
+        { user_id: userId, sandbox_id: `parent-${crypto.randomUUID()}`, organization_id: parentId },
+        { user_id: userId, sandbox_id: `personal-${crypto.randomUUID()}` },
+      ])
+      .returning({ id: kiloclaw_instances.id });
+
+    const result = await revokeAllDirectoryMemberships(externalId, { directoryId });
+
+    expect(result.revokedOrganizationIds.toSorted()).toEqual([parentId, childId].toSorted());
+    const rows = await db
+      .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(
+        inArray(kiloclaw_instances.id, [childInstance.id, parentInstance.id, personalInstance.id])
+      );
+    const destroyedAt = new Map(rows.map(row => [row.id, row.destroyedAt]));
+    expect(destroyedAt.get(childInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(parentInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(personalInstance.id)).toBeNull();
+
+    expect(mockDestroy).toHaveBeenCalledTimes(2);
   });
 
   test('an unknown directory user converges with an empty list', async () => {

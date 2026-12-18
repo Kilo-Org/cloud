@@ -7,11 +7,16 @@ import {
   cloud_agent_session_runs,
   cloud_agent_sessions,
   organization_memberships,
+  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { User } from '@kilocode/db/schema';
-import { CLOUD_AGENT_CONNECTION_ID, resolveActiveSessionStatus } from './active-sessions-router';
+import {
+  CLOUD_AGENT_CONNECTION_ID,
+  activeSessionsRouter,
+  resolveActiveSessionStatus,
+} from './active-sessions-router';
 import { resolveCloudCandidateStatus } from '@/lib/active-sessions-list';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
@@ -462,6 +467,62 @@ describe('active-sessions-router.list cloud merge', () => {
 
     const unfiltered = await caller.activeSessions.list({ includeCloudAgentSessions: true });
     expect(unfiltered.sessions.map(s => s.id).sort()).toEqual([personalId, orgId].sort());
+  });
+
+  it('unfiltered list filters cloud rows from an SSO-required organization by caller SSO proof', async () => {
+    const ssoOrganization = await createTestOrganization(
+      `Cloud SSO Filter ${PREFIX}`,
+      regularUser.id,
+      0
+    );
+    await db.insert(organization_sso_domains).values({
+      organization_id: ssoOrganization.id,
+      domain: `cloud-sso-${PREFIX}.example`,
+    });
+    const personalId = nextId('sso-personal');
+    const orgId = nextId('sso-org');
+    await seedCloudSession({
+      sessionId: personalId,
+      cloudAgentSessionId: nextId('cas'),
+      kiloUserId: regularUser.id,
+      organizationId: null,
+      status: 'busy',
+      createdAt: minutesAgoIso(1),
+      run: { terminalAt: null },
+    });
+    await seedCloudSession({
+      sessionId: orgId,
+      cloudAgentSessionId: nextId('cas'),
+      kiloUserId: regularUser.id,
+      organizationId: ssoOrganization.id,
+      status: 'busy',
+      createdAt: minutesAgoIso(2),
+      run: { terminalAt: null },
+    });
+
+    try {
+      fetchSpy = mockWorkerSessions([]);
+      const nonSsoCaller = await createCallerForUser(regularUser.id);
+      const nonSso = await nonSsoCaller.activeSessions.list({
+        includeCloudAgentSessions: true,
+      });
+      expect(nonSso.sessions.map(session => session.id)).toEqual([personalId]);
+
+      const ssoCaller = activeSessionsRouter.createCaller({
+        user: regularUser,
+        browserSso: { ssoOrganizationId: ssoOrganization.id },
+      });
+      const sso = await ssoCaller.list({ includeCloudAgentSessions: true });
+      expect(sso.sessions.map(session => session.id).sort()).toEqual([personalId, orgId].sort());
+    } finally {
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, ssoOrganization.id));
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, ssoOrganization.id));
+      await db.delete(organizations).where(eq(organizations.id, ssoOrganization.id));
+    }
   });
 
   it('unfiltered list keeps only cloud rows of organizations the caller can still access', async () => {

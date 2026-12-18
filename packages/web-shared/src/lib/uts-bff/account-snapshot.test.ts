@@ -499,6 +499,77 @@ it('defers a mirror snapshot until a pending session end settles', async () => {
   }
 });
 
+it('defers a mirror snapshot until a pending credential reset settles', async () => {
+  const user = await insertTestUserAndGoogleAuth({ hosted_domain: 'example.test' });
+  const operationId = randomUUID();
+  try {
+    expect(await loadWebAccountMirror(user.id)).toMatchObject({ outcome: 'snapshot' });
+    await db.insert(uts_web_authority_outbox).values({
+      operation_id: operationId,
+      stream: 'user',
+      subject: user.id,
+      source_version: 7,
+      kind: 'credential-reset',
+      body: { actor: 'system:account-recovery', primary_email: user.google_user_email },
+    });
+    expect(await loadWebAccountMirror(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'authority_effect_pending',
+    });
+    expect(await loadWebAccountMirrors([user.id])).toEqual([
+      { outcome: 'unsupported_snapshot', reason: 'authority_effect_pending' },
+    ]);
+    // A reset UTS settled dead (quarantined) can never be delivered, so it holds nothing back.
+    await db
+      .update(uts_web_authority_outbox)
+      .set({ dead_reason: 'credential_recovery_required' })
+      .where(eq(uts_web_authority_outbox.operation_id, operationId));
+    expect(await loadWebAccountMirror(user.id)).toMatchObject({ outcome: 'snapshot' });
+  } finally {
+    await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, user.id));
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it('defers a mirror snapshot until a pending WorkOS relink settles', async () => {
+  const user = await insertTestUserAndGoogleAuth({ hosted_domain: 'example.test' });
+  const operationId = randomUUID();
+  try {
+    expect(await loadWebAccountMirror(user.id)).toMatchObject({ outcome: 'snapshot' });
+    await db.insert(uts_web_authority_outbox).values({
+      operation_id: operationId,
+      stream: 'user',
+      subject: user.id,
+      source_version: 7,
+      kind: 'workos-relink',
+      body: {
+        actor: 'system:workos-relink',
+        provider_subject: 'user_01relink',
+        verified_email: user.google_user_email,
+        workos_connection_id: 'conn_01relink',
+        delete_passkeys: true,
+      },
+    });
+    expect(await loadWebAccountMirror(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'authority_effect_pending',
+    });
+    expect(await loadWebAccountMirrors([user.id])).toEqual([
+      { outcome: 'unsupported_snapshot', reason: 'authority_effect_pending' },
+    ]);
+    await db
+      .update(uts_web_authority_outbox)
+      .set({ dead_reason: 'credential_recovery_required' })
+      .where(eq(uts_web_authority_outbox.operation_id, operationId));
+    expect(await loadWebAccountMirror(user.id)).toMatchObject({ outcome: 'snapshot' });
+  } finally {
+    await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, user.id));
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
 it('copies Apple and LinkedIn rows without a proof when UTS attests Web registration', async () => {
   const user = await insertTestUserAndGoogleAuth({
     google_user_email: 'registration-proof@example.test',

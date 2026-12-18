@@ -11,6 +11,7 @@ import {
   UtsOAuthProviderSchema,
   firstPartyClient,
   type UtsOAuthProvider,
+  type UtsSignInRefusalReason,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
@@ -381,6 +382,7 @@ export type SignInRefusal =
   | 'sso_refused'
   | 'sso_access_denied'
   | 'account_blocked'
+  | 'recovery_required'
   | 'account_managed_by_web'
   | 'no_session'
   | 'gate_required'
@@ -432,6 +434,11 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
       'Your organization single sign-on account cannot sign in right now. Contact your organization administrator.',
   },
   account_blocked: { status: 403, message: 'This account cannot sign in.' },
+  recovery_required: {
+    status: 403,
+    message:
+      'This account cannot sign in until Kilo support restores its sign-in methods. Contact Kilo support from the email address on the account.',
+  },
   no_session: { status: 401, message: 'Sign in first, then add the sign-in method again.' },
   gate_required: {
     status: 403,
@@ -485,7 +492,9 @@ export type LazyImportMissingReason = 'unverified_email' | 'signup_unavailable';
  * The answer to a sign-in the lazy import refused. `emailRecovery` (the email sign-in is on and
  * this was not an email sign-in) puts an email form on the `email_in_use` page. `missingReason`
  * chooses the page for an identity with no account, so an unconfirmed email and an unavailable
- * sign-up never share one message.
+ * sign-up never share one message. `refusalReason` is the reason a refused resolve named: a
+ * blocked account or one only support can restore gets its own page, never `link_required`, which
+ * would send the user round the same sign-in again.
  */
 export function lazyImportRefusal(
   outcome:
@@ -503,7 +512,8 @@ export function lazyImportRefusal(
   missingReason: LazyImportMissingReason = 'signup_unavailable',
   /** Whether this server runs the WorkOS SSO start the continuation page posts to. */
   ssoEnabled = false,
-  provider?: FlowProvider
+  provider?: FlowProvider,
+  refusalReason?: UtsSignInRefusalReason
 ): Response {
   const back = plainReturnPath(returnTo);
   const address = mailAddress(email ?? null);
@@ -527,6 +537,15 @@ export function lazyImportRefusal(
     return unavailablePage(true, back);
   }
   if (outcome === 'email_in_use') {
+    // An email proof already used the address's sign-in email: sending the user back to another
+    // email link would loop the same step, so point them at an existing account method instead.
+    if (provider === undefined && !emailRecovery)
+      return messagePage(
+        'Sign in to Kilo',
+        'You already have a Kilo account with this email. Sign in with a method that account already uses, then add this email in your account settings.',
+        409,
+        back
+      );
     const message =
       'You already have a Kilo account with this email. Sign in with your existing method or with an email link' +
       (address ? ` to ${maskedAddress(address)}.` : '.');
@@ -536,11 +555,18 @@ export function lazyImportRefusal(
       ? emailRecoveryPage(message, back, address)
       : messagePage('Sign in to Kilo', message, 409, back);
   }
-  if (outcome !== 'missing') {
-    return refusalPage(
-      outcome === 'refused' && provider === 'workos' ? 'sso_access_denied' : 'link_required',
+  if (outcome === 'refused') {
+    if (refusalReason !== undefined) return refusalPage(refusalReason, back);
+    if (provider === 'workos') return refusalPage('sso_access_denied', back);
+    return messagePage(
+      'Sign in to Kilo',
+      'The sign-in was refused. Start sign-in again, or sign in with a method your Kilo account already uses.',
+      409,
       back
     );
+  }
+  if (outcome !== 'missing') {
+    return refusalPage('link_required', back);
   }
   if (missingReason === 'unverified_email') {
     return messagePage(
@@ -1320,7 +1346,11 @@ export async function finishFlow(
                 );
               if (settled.outcome !== 'ready' || settled.accountId !== accountId)
                 return refusedWith(
-                  refusalPage('link_required', pageBack(storedReturnTo), deviceRecovery)
+                  refusalPage(
+                    (settled.outcome === 'refused' ? settled.reason : undefined) ?? 'link_required',
+                    pageBack(storedReturnTo),
+                    deviceRecovery
+                  )
                 );
               const sessionToken = randomCredential();
               const sessionTokenHash = await sha256(sessionToken);
@@ -1433,6 +1463,9 @@ export async function finishFlow(
                 name: profile.name ?? null,
                 imageUrl: profile.imageUrl ?? null,
                 ...(vercelJa4 === undefined ? {} : { vercelJa4 }),
+                ...(proved.issuer !== undefined && proved.sid !== undefined
+                  ? { providerIssuer: proved.issuer, providerSid: proved.sid }
+                  : {}),
               })
             );
             return withCleared(signUpRedirect(pending));
@@ -1447,7 +1480,8 @@ export async function finishFlow(
                 ? 'unverified_email'
                 : 'signup_unavailable',
               methods.settings.sso.status === 'on',
-              provider
+              provider,
+              result.outcome === 'refused' ? result.reason : undefined
             )
           );
         }

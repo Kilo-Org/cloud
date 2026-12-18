@@ -193,8 +193,8 @@ try {
   const client = new pg.Client({
     ...config,
     options: values.apply
-      ? '-c search_path=public'
-      : '-c search_path=public -c default_transaction_read_only=on',
+      ? '-c search_path=public -c lock_timeout=5s'
+      : '-c search_path=public -c default_transaction_read_only=on -c lock_timeout=5s',
     connectionTimeoutMillis: 10_000,
   });
   client.on('error', () => {
@@ -203,6 +203,15 @@ try {
   });
   try {
     await client.connect();
+    failure = 'Could not pin the migration lock_timeout.';
+    // The session pooler drops startup options, so pin lock_timeout in the session and check it.
+    await client.query(`SET lock_timeout = '5s'`);
+    const { rows: lockTimeoutRows } = await client.query<{ lock_timeout: string }>(
+      'SHOW lock_timeout'
+    );
+    if (lockTimeoutRows[0]?.lock_timeout !== '5s') {
+      throw new Error('The session lock_timeout is not pinned to 5s');
+    }
     if (values.apply) {
       failure = 'Could not pin the database session search path.';
       // The session pooler drops startup options, so pin the path in the session and check it,

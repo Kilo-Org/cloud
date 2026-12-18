@@ -1,4 +1,3 @@
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   buildScheduledJobFailureEvent,
   buildScheduledJobSuccessEvent,
@@ -6,7 +5,7 @@ import {
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { backfillAnonymousSafetyIdentifiers } from '@/lib/backfills/anonymous-safety-identifiers';
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { withCronRunLock } from '@/lib/cron-run-lock';
 
 export const maxDuration = 180;
@@ -16,10 +15,8 @@ const WORK_BUDGET_MS = (maxDuration - 30) * 1000;
 const LOCK_TTL_MS = (maxDuration + 30) * 1000;
 
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-    return Response.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
   const run = createScheduledJobRun({
     jobName: 'web.backfill_anonymous_safety_identifiers',
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,

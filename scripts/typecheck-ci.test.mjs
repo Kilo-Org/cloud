@@ -1695,6 +1695,7 @@ const scriptSuiteInputs = [
   'scripts/typecheck-ci.test.mjs',
   'dev/local/services.ts',
   'tools/oxlint/anti-slop/rules/no-runtime-typeof.ts',
+  'oxlint-plugin-drizzle.js',
   'apps/web/ai-gateway-rewrites.mjs',
   'apps/web/src/app/api/gateway/route.ts',
   'apps/ai-gateway/src/app/api/v1/models/route.ts',

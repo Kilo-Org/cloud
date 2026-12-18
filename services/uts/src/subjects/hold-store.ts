@@ -212,7 +212,7 @@ export async function authorityHold(
                 rows: [recovery],
               } = await tx.execute<{ required: boolean }>(sql`
                 SELECT EXISTS (SELECT 1 FROM ${accounts} WHERE id = ${subject} AND credential_import_version IS NOT NULL)
-                AND EXISTS (SELECT 1 FROM ${e} WHERE intent_id = ${intentId} AND effect_kind IN ('email', 'credential-removal'))
+                AND EXISTS (SELECT 1 FROM ${e} WHERE intent_id = ${intentId} AND effect_kind IN ('email', 'credential-removal', 'credential-reset', 'workos-relink'))
                 AND NOT EXISTS (SELECT 1 FROM ${signInMethods} WHERE account_id = ${subject}
                   UNION ALL SELECT 1 FROM ${passkeyCredentials} WHERE account_id = ${subject}) AS required
               `);

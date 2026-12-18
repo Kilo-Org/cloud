@@ -1,8 +1,13 @@
-import { UTS_MAX_TOKENS_PER_CALL, type UtsOrgRole, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  UTS_MAX_TOKENS_PER_CALL,
+  type UtsOrgRole,
+  isOidcScope,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { Buffer } from 'node:buffer';
-import type { UtsDb } from '../db/client';
+import { TRANSACTION_LOCK_TIMEOUT, type UtsDb } from '../db/client';
 import {
   accounts,
   deviceSessions,
@@ -14,6 +19,7 @@ import {
   thirdPartyRefreshTokens as thirdPartyRefreshTokensTable,
   thirdPartyRotatedTokens,
 } from '../db/schema';
+import type { JtiUse } from '../bff/client-auth';
 import type { DpopProof } from '../oauth/dpop';
 import { roleAllowsScope } from '../scopes/policy';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
@@ -33,6 +39,16 @@ export const FIRST_PARTY_REFRESH_LIFETIMES = {
   desktop: { idleDays: 30, absoluteDays: 180 },
   mobile: { idleDays: 60, absoluteDays: 365 },
 } as const;
+
+/**
+ * How long a first-party refresh or introspection waits for another transaction's row lock on
+ * the grant: long enough for a normal concurrent refresh or revocation (tens of milliseconds) to
+ * commit, short enough that a stalled transaction still fails closed with a retryable `55P03`.
+ */
+export const REFRESH_GRANT_LOCK_TIMEOUT_MS = 500;
+
+const BOUNDED_GRANT_LOCK = sql.raw(`SET LOCAL lock_timeout = '${REFRESH_GRANT_LOCK_TIMEOUT_MS}ms'`);
+const RESTORE_TRANSACTION_LOCK = sql.raw(`SET LOCAL lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}'`);
 
 const refreshGrants = alias(refreshGrantsTable, 'grant_row');
 const thirdPartyGrantFamilies = alias(thirdPartyGrantFamiliesTable, 'family');
@@ -82,13 +98,20 @@ export function selectTokenScopes(
     scopes === null
       ? resources === null
         ? allowed
-        : allowed.filter(scope => resources.includes(scope.slice(0, scope.indexOf(':'))))
+        : allowed.filter(
+            scope => isOidcScope(scope) || resources.includes(scope.slice(0, scope.indexOf(':')))
+          )
       : [...scopes];
   const audiences = chosen.map(scope => scope.slice(0, scope.indexOf(':')));
+  // An OIDC scope names the issuer's own identity claims, never an RFC 8707 resource: it rides
+  // beside the resources the other scopes name.
+  const targeted = chosen
+    .filter(scope => !isOidcScope(scope))
+    .map(scope => scope.slice(0, scope.indexOf(':')));
   if (
     resources !== null &&
-    (audiences.some(audience => !resources.includes(audience)) ||
-      resources.some(resource => !audiences.includes(resource)))
+    (targeted.some(audience => !resources.includes(audience)) ||
+      resources.some(resource => !targeted.includes(resource)))
   )
     return { outcome: 'invalid_target' };
   if (
@@ -130,10 +153,24 @@ export async function consumeProof(tx: UtsDb, { jkt, jti, iat }: DpopProof): Pro
   return rows.length !== 0;
 }
 
+/** Records `use` in the single-use ledger; false when its `jti` was recorded under `jkt` before. */
+export async function consumeJtiUse(tx: UtsDb, { jkt, jti, expiresAt }: JtiUse): Promise<boolean> {
+  const rows = await tx
+    .insert(dpopProofs)
+    .values({
+      jkt: Buffer.from(jkt.buffer, jkt.byteOffset, jkt.byteLength),
+      jti,
+      expiresAt: expiresAt.toISOString(),
+    })
+    .onConflictDoNothing({ target: [dpopProofs.jkt, dpopProofs.jti] })
+    .returning({ jti: dpopProofs.jti });
+  return rows.length !== 0;
+}
+
 export async function readFirstPartyRefresh(
   tx: UtsDb,
   tokenHash: Uint8Array,
-  lock: false | 'update' | 'no_wait' | 'share_no_wait' = false,
+  lock: false | 'update' | 'bounded_update' | 'bounded_share' = false,
   match?: { clientId: string; jkt: Uint8Array }
 ) {
   const query = tx
@@ -197,13 +234,20 @@ export async function readFirstPartyRefresh(
             sql`${refreshGrants.dpopJkt} = ${match.jkt}`
           )
     );
-  const [row] = await (lock === false
-    ? query
-    : lock === 'update'
-      ? query.for('no key update', { of: refreshGrants })
-      : lock === 'share_no_wait'
-        ? query.for('share', { of: refreshGrants, noWait: true })
-        : query.for('no key update', { of: refreshGrants, noWait: true }));
+  if (lock === 'bounded_update' || lock === 'bounded_share') {
+    // The bounded wait preserves the revocation-safety invariant: a concurrent refresh or
+    // revocation commits in milliseconds, and the waiting read then reads the committed row under
+    // READ COMMITTED (a revoked grant answers `invalid_grant`), never minting after revocation. A
+    // transaction stalled past the bound aborts with `55P03`, which answers a retryable 503.
+    await tx.execute(BOUNDED_GRANT_LOCK);
+    const [row] = await (lock === 'bounded_share'
+      ? query.for('share', { of: refreshGrants })
+      : query.for('no key update', { of: refreshGrants }));
+    // Restore the transaction's own lock timeout (`BEGIN_BOUNDED`) for later statements.
+    await tx.execute(RESTORE_TRANSACTION_LOCK);
+    return row;
+  }
+  const [row] = await (lock === false ? query : query.for('no key update', { of: refreshGrants }));
   return row;
 }
 
@@ -223,6 +267,7 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       /** The organization the approving browser proved through SSO; null for a legacy family. */
       ssoOrganizationId: thirdPartyGrantFamilies.ssoOrganizationId,
       serviceAccountId: thirdPartyGrantFamilies.serviceAccountId,
+      authorizationDetails: thirdPartyGrantFamilies.authorizationDetails,
       issuedAt: thirdPartyRefreshTokens.issuedAt,
       /**
        * Seconds until a rotated token may rotate again: a family that already rotated waits 30

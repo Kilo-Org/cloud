@@ -2025,12 +2025,13 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
                 'This workspace is being deleted or no longer exists. Remove the stack target and start a normal session.'}
             </p>
           )}
-          {!organizationId && (
+          {
             <NewSessionComputePrice
+              organizationId={organizationId ?? undefined}
               repository={environmentRepository}
               environment={repositoryEnvironment}
             />
-          )}
+          }
         </div>
 
         {githubNotices.length > 0 && (

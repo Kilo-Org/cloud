@@ -2,6 +2,7 @@ import * as z from 'zod';
 
 import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { postAuth } from '@/lib/auth/auth-fetch';
+import { ADMISSION_RECOVERY_FAILED } from '@/lib/auth/auth-error-messages';
 import { parseEmailCodeResponse } from '@/lib/auth/native-auth-contract';
 import { resolveAdmission } from '@/lib/auth/resolve-admission';
 import { kiloApiAccessToken } from '@/lib/auth/uts-api';
@@ -112,6 +113,11 @@ function proofFailure(
     }
     case 'ADMISSION_REQUIRED': {
       return 'admission-required';
+    }
+    case ADMISSION_RECOVERY_FAILED: {
+      // A fresh proof could not be rebuilt after an unknown-key refusal. The
+      // refusal itself was retryable, so asking again is the retry.
+      return 'retryable';
     }
     case 'SSO_ERROR': {
       // The account's domain refused this proof. Only a 403 that names the

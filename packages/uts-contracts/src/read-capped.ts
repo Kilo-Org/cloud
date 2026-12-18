@@ -9,15 +9,23 @@ const SLAB_BYTES = 64 * 1024;
 
 export async function readCapped(
   response: Response,
-  limit: number
+  limit: number,
+  signal?: AbortSignal
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (response.body === null) return new Uint8Array();
   const reader = response.body.getReader();
+  const cancelOnAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  if (signal?.aborted) cancelOnAbort();
+  else signal?.addEventListener('abort', cancelOnAbort, { once: true });
   const slabs: { bytes: Uint8Array<ArrayBuffer>; used: number }[] = [];
   let size = 0;
   try {
     for (;;) {
+      if (signal?.aborted) throw new Error('response body read aborted');
       const { done, value } = await reader.read();
+      if (signal?.aborted) throw new Error('response body read aborted');
       if (done) break;
       if (value.byteLength === 0) continue;
       size += value.byteLength;
@@ -39,6 +47,7 @@ export async function readCapped(
     await reader.cancel().catch(() => {});
     throw error;
   } finally {
+    signal?.removeEventListener('abort', cancelOnAbort);
     reader.releaseLock();
   }
   const bytes = new Uint8Array(size);

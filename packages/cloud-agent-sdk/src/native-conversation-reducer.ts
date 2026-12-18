@@ -218,6 +218,17 @@ function readNativeEvent(frame: NativeEvent) {
   return { ...event, data: schema.parse(event.data) };
 }
 
+/** Validate top-level message fields without re-reading the accumulated content parts. */
+function validateMessageWithoutContent(
+  value: Record<string, unknown>,
+  content: NativeSnapshotMessage['message']['content']
+): NativeSnapshotMessage['message'] {
+  const topLevel = { ...value };
+  delete topLevel['content'];
+  const parsed = messageSchema.parse(topLevel);
+  return content === undefined ? parsed : { ...parsed, content };
+}
+
 /** The entries one frame replaced, or `undefined` when it may have touched untracked ones. */
 export type NativeEventProjection = {
   messages: NativeSnapshotMessage[];
@@ -468,11 +479,14 @@ export function projectNativeEvent(
       index === priorAssistant
         ? {
             ...item,
-            message: messageSchema.parse({
-              ...item.message,
-              retry: undefined,
-              time: { ...item.message.time, completed: created },
-            }),
+            message: validateMessageWithoutContent(
+              {
+                ...item.message,
+                retry: undefined,
+                time: { ...item.message.time, completed: created },
+              },
+              item.message.content
+            ),
           }
         : item
     );
@@ -507,7 +521,7 @@ export function projectNativeEvent(
     )
       return item;
     let contentToKeep = message.content;
-    let deltaContent: NativeSnapshotMessage['message']['content'];
+    let contentReplacement: NativeSnapshotMessage['message']['content'];
     let next: Record<string, unknown> = { ...message };
     if (frame.type === 'session.step.started') {
       next = {
@@ -691,16 +705,16 @@ export function projectNativeEvent(
       } else return item;
       next['content'] = content;
       contentToKeep = content;
-      if (frame.type === 'session.text.delta' || frame.type === 'session.reasoning.delta')
-        deltaContent = content;
+      contentReplacement = content;
     }
     const validated =
-      deltaContent === undefined
-        ? messageSchema.parse(next)
-        : // A delta appends one string: the stored message and part were validated when they
-          // entered the projection, so re-validating them would only re-read accumulated text.
-          { ...message, content: deltaContent };
-    if (contentToKeep !== undefined) validated.content = contentToKeep;
+      contentReplacement !== undefined
+        ? // Content-only frames mutate one part of an already validated message. Untouched
+          // parts and top-level fields were validated when they entered the projection.
+          { ...message, content: contentReplacement }
+        : frame.type === 'session.message.content.updated'
+          ? messageSchema.parse(next)
+          : validateMessageWithoutContent(next, contentToKeep);
     const updated: NativeSnapshotMessage = {
       ...item,
       message: validated,

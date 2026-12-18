@@ -3,7 +3,14 @@
  * `services/uts/src/signin/providers/exchange.ts`.
  */
 
-import { createLocalJWKSet, decodeJwt, jwtVerify, type JSONWebKeySet, type JWTPayload } from 'jose';
+import {
+  createLocalJWKSet,
+  decodeJwt,
+  decodeProtectedHeader,
+  jwtVerify,
+  type JSONWebKeySet,
+  type JWTPayload,
+} from 'jose';
 import type { JwksDocument } from './ssrf-jwks';
 
 export type VerifiedOidcJwt = {
@@ -17,7 +24,8 @@ export type VerifiedOidcJwt = {
 };
 
 const CLOCK_SKEW_SECONDS = 30;
-const SUPPORTED_ALGS = [
+/** The asymmetric JWS algorithms an external issuer may sign with; never `none` or an HMAC. */
+export const SUPPORTED_ALGS = [
   'RS256',
   'RS384',
   'RS512',
@@ -46,11 +54,60 @@ export function decodeUnverifiedOidcIssuer(token: string): string | null {
   }
 }
 
-export async function verifyExternalOidcJwt(
+/**
+ * The unverified payload, or null for a malformed token. Used strictly to pick a refusal before
+ * cryptographic verification; a decision on a claim reads the verified payload.
+ */
+export function decodeUnverifiedJwtPayload(token: string): JWTPayload | null {
+  try {
+    return decodeJwt(token);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The unverified `typ` header, lowercased without an `application/` prefix (RFC 8725 section
+ * 3.11, the comparison `jwtVerify` makes), or null for a malformed token or a missing `typ`. Used
+ * strictly to refuse a token of another type before any policy read or JWKS fetch.
+ */
+export function decodeUnverifiedJwtType(token: string): string | null {
+  try {
+    const { typ } = decodeProtectedHeader(token);
+    return typeof typ === 'string' ? typ.toLowerCase().replace(/^application\//, '') : null;
+  } catch {
+    return null;
+  }
+}
+
+export type VerifyOidcJwtOutcome =
+  | { ok: true; jwt: VerifiedOidcJwt }
+  | { ok: false; refreshable: boolean };
+
+/**
+ * What the verified JWT must carry. `requireIat` holds an OIDC ID Token (`subject_token_type`
+ * `urn:ietf:params:oauth:token-type:id_token`) to OIDC Core section 2, where `iat` is REQUIRED; a
+ * plain `urn:ietf:params:oauth:token-type:jwt` subject (RFC 7523) may omit it. `typ` pins the
+ * JWT's `typ` header, as an ID-JAG's `oauth-id-jag+jwt`.
+ */
+export type ExpectedOidcJwt = {
+  issuer: string;
+  audience: string;
+  nowSeconds?: number;
+  requireIat?: boolean;
+  typ?: string;
+};
+
+const REFRESHABLE_JOSE_ERROR_CODES = new Set([
+  'ERR_JWKS_NO_MATCHING_KEY',
+  'ERR_JWS_SIGNATURE_VERIFICATION_FAILED',
+]);
+
+export async function verifyExternalOidcJwtDetailed(
   token: string,
   jwks: JwksDocument,
-  expected: { issuer: string; audience: string; nowSeconds?: number }
-): Promise<VerifiedOidcJwt | null> {
+  expected: ExpectedOidcJwt
+): Promise<VerifyOidcJwtOutcome> {
   const normalizedExpectedIssuer = expected.issuer.replace(/\/+$/, '');
   const localJwks = createLocalJWKSet(jwks as unknown as JSONWebKeySet);
 
@@ -60,6 +117,7 @@ export async function verifyExternalOidcJwt(
       issuer: [normalizedExpectedIssuer, `${normalizedExpectedIssuer}/`],
       audience: expected.audience,
       clockTolerance: CLOCK_SKEW_SECONDS,
+      ...(expected.typ !== undefined ? { typ: expected.typ } : {}),
       ...(expected.nowSeconds !== undefined
         ? { currentDate: new Date(expected.nowSeconds * 1000) }
         : {}),
@@ -70,20 +128,37 @@ export async function verifyExternalOidcJwt(
       typeof payload.sub !== 'string' ||
       payload.sub.length === 0 ||
       typeof payload.exp !== 'number' ||
-      payload.aud === undefined
+      payload.aud === undefined ||
+      (expected.requireIat === true && typeof payload.iat !== 'number')
     ) {
-      return null;
+      return { ok: false, refreshable: false };
     }
 
     return {
-      header: {
-        alg: protectedHeader.alg,
-        ...(protectedHeader.kid !== undefined ? { kid: protectedHeader.kid } : {}),
-        ...(protectedHeader.typ !== undefined ? { typ: protectedHeader.typ } : {}),
+      ok: true,
+      jwt: {
+        header: {
+          alg: protectedHeader.alg,
+          ...(protectedHeader.kid !== undefined ? { kid: protectedHeader.kid } : {}),
+          ...(protectedHeader.typ !== undefined ? { typ: protectedHeader.typ } : {}),
+        },
+        payload: payload as VerifiedOidcJwt['payload'],
       },
-      payload: payload as VerifiedOidcJwt['payload'],
     };
-  } catch {
-    return null;
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string'
+        ? err.code
+        : '';
+    return { ok: false, refreshable: REFRESHABLE_JOSE_ERROR_CODES.has(code) };
   }
+}
+
+export async function verifyExternalOidcJwt(
+  token: string,
+  jwks: JwksDocument,
+  expected: ExpectedOidcJwt
+): Promise<VerifiedOidcJwt | null> {
+  const outcome = await verifyExternalOidcJwtDetailed(token, jwks, expected);
+  return outcome.ok ? outcome.jwt : null;
 }

@@ -2,15 +2,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   CloudAgentSessionId,
+  CreateSessionManagerConfig,
   KiloSessionId,
   SessionManager,
-  SessionManagerConfig,
 } from '@kilocode/cloud-agent-sdk';
 
 // Snapshot the config that gets passed to createSessionManager so every test
 // Can assert on the individual fields without reaching into the SDK.
-let capturedConfig: SessionManagerConfig | null = null;
-const mockCreateSessionManager = vi.fn((config: SessionManagerConfig): SessionManager => {
+let capturedConfig: CreateSessionManagerConfig | null = null;
+const mockCreateSessionManager = vi.fn((config: CreateSessionManagerConfig): SessionManager => {
   capturedConfig = config;
   return { atoms: {} as never } as unknown as SessionManager;
 });
@@ -358,6 +358,8 @@ describe('createExtensionAgentSessionManager', () => {
       maxAttempts: 13,
       retryDelayMs: 1500,
     });
+    expect('fetchSnapshot' in capturedConfig!).toBe(false);
+    expect(capturedConfig!.fetchSnapshotPage).toBeTypeOf('function');
   });
 
   describe('resolveSession', () => {
@@ -621,56 +623,6 @@ describe('createExtensionAgentSessionManager', () => {
       } finally {
         restore();
       }
-    });
-  });
-
-  describe('fetchSnapshot', () => {
-    it('fetches session data and messages in parallel', async () => {
-      const trpc = makeTrpcMock();
-      const getQuery = mockQuery({
-        cloud_agent_session_id: null,
-        parent_session_id: 'parent',
-        session_id: SESSION_ID,
-      });
-      const msgsQuery = mockQuery({
-        info: { id: SESSION_ID, model: { id: 'gpt', providerID: 'kilo' }, parentID: 'parent' },
-        messages: [{ info: { role: 'user', time: {} }, parts: [] }],
-      });
-      trpc.cliSessionsV2.get.query = getQuery;
-      trpc.cliSessionsV2.getSessionMessages.query = msgsQuery;
-      const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
-      createExtensionAgentSessionManager(opts);
-      const snapshot = await capturedConfig!.fetchSnapshot(SESSION_ID);
-      expect(snapshot.info.id).toBe(SESSION_ID);
-      expect(snapshot.info.parentID).toBe('parent');
-      expect(snapshot.info.model).toStrictEqual({ id: 'gpt', providerID: 'kilo' });
-      expect(snapshot.messages).toStrictEqual([{ info: { role: 'user', time: {} }, parts: [] }]);
-    });
-
-    it('forwards the signal to fetchSnapshot queries and rejects pre-aborted signals', async () => {
-      const trpc = makeTrpcMock();
-      const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
-      createExtensionAgentSessionManager(opts);
-      const controller = new AbortController();
-      const { signal } = controller;
-
-      await capturedConfig!.fetchSnapshot!(SESSION_ID, { signal });
-      expect(trpc.cliSessionsV2.get.query).toHaveBeenCalledWith(
-        { session_id: SESSION_ID },
-        { signal }
-      );
-      expect(trpc.cliSessionsV2.getSessionMessages.query).toHaveBeenCalledWith(
-        { session_id: SESSION_ID },
-        { signal }
-      );
-
-      trpc.cliSessionsV2.get.query.mockClear();
-      trpc.cliSessionsV2.getSessionMessages.query.mockClear();
-      const reason = new Error('snapshot cancelled');
-      controller.abort(reason);
-      await expect(capturedConfig!.fetchSnapshot!(SESSION_ID, { signal })).rejects.toBe(reason);
-      expect(trpc.cliSessionsV2.get.query).not.toHaveBeenCalled();
-      expect(trpc.cliSessionsV2.getSessionMessages.query).not.toHaveBeenCalled();
     });
   });
 

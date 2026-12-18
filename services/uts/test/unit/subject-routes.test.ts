@@ -18,9 +18,11 @@ import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
 import type {
   OperationRow,
   CredentialRemovalInput,
+  CredentialResetInput,
   MembershipRemovalInput,
   SubjectStore,
   SyncRow,
+  WorkosRelinkInput,
 } from '../../src/subjects/store';
 
 /**
@@ -53,6 +55,8 @@ type Stub = {
   operation?: OperationRow | Error;
   publish?: 'published' | 'unpublished';
   credentialRemoval?: SyncRow;
+  credentialReset?: SyncRow | Error;
+  workosRelink?: SyncRow;
   membershipRemoval?: SyncRow | Error;
   mirror?: { outcome: 'imported'; feedEntries: FeedEntry[] };
 };
@@ -60,10 +64,14 @@ type Stub = {
 function deps(stub: Stub = {}): InternalDeps & {
   published: FeedEntry[][];
   removals: CredentialRemovalInput[];
+  resets: CredentialResetInput[];
+  relinks: WorkosRelinkInput[];
   memberships: MembershipRemovalInput[];
 } {
   const published: FeedEntry[][] = [];
   const removals: CredentialRemovalInput[] = [];
+  const resets: CredentialResetInput[] = [];
+  const relinks: WorkosRelinkInput[] = [];
   const memberships: MembershipRemovalInput[] = [];
   const store: SubjectStore = {
     async applyOperation() {
@@ -83,6 +91,15 @@ function deps(stub: Stub = {}): InternalDeps & {
     async syncCredentialRemoval(input) {
       removals.push(input);
       return stub.credentialRemoval ?? { outcome: 'applied', feedEntries: [entry] };
+    },
+    async syncCredentialReset(input) {
+      resets.push(input);
+      if (stub.credentialReset instanceof Error) throw stub.credentialReset;
+      return stub.credentialReset ?? { outcome: 'applied', feedEntries: [entry] };
+    },
+    async syncWorkosRelink(input) {
+      relinks.push(input);
+      return stub.workosRelink ?? { outcome: 'applied', feedEntries: [entry] };
     },
     async syncMembershipRemoval(input) {
       memberships.push(input);
@@ -119,6 +136,8 @@ function deps(stub: Stub = {}): InternalDeps & {
     importSubjects: subjects,
     published,
     removals,
+    resets,
+    relinks,
     memberships,
   };
 }
@@ -260,8 +279,14 @@ describe('admission', () => {
   it('refuses a missing or invalid token, a scope of another route and another workload', async () => {
     const path = '/internal/subjects/end-browser-sessions';
     const body = operationBody({ reason: 'sign_out', actor: 'user:user-1' });
-    expect((await call(post(path, body, null), deps())).status).toBe(401);
-    expect((await call(post(path, body, 'web'), deps())).status).toBe(401);
+    for (const [bearer, challenge] of [
+      [null, 'Bearer realm="uts"'],
+      ['web', 'Bearer realm="uts", error="invalid_token"'],
+    ] as const) {
+      const response = await handleInternalRequest(post(path, body, bearer), path, deps());
+      expect(response?.status).toBe(401);
+      expect(response?.headers.get('WWW-Authenticate')).toBe(challenge);
+    }
     expect((await call(post(path, body, REVOKE), deps())).status).toBe(403);
     expect((await call(post(path, body, 'o11y uts:browser-sessions.end'), deps())).status).toBe(
       403
@@ -327,7 +352,10 @@ describe('admission', () => {
       const response = await handleInternalRequest(request, '/internal/subjects/revoke', routeDeps);
       if (response === null) throw new Error('not an internal route');
       expect(response.status).toBe(403);
-      expect(response.headers.get('WWW-Authenticate')).toBeNull();
+      expect(response.headers.get('WWW-Authenticate')).toBe(
+        'Bearer realm="uts", error="insufficient_scope"'
+      );
+
       expect(await response.json()).toEqual({ error: 'insufficient_scope' });
       expect(routeDeps.published).toEqual([]);
       expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
@@ -505,6 +533,128 @@ describe('credential removal authority', () => {
     expect(
       await call(post(path, body, bearer), deps({ credentialRemoval, publish: 'unpublished' }))
     ).toMatchObject({ status: 503, retryAfter: '2' });
+  });
+});
+
+describe('credential reset authority', () => {
+  const path = '/internal/authority/credential-reset';
+  const bearer = 'web uts:authority.sync';
+  const body = {
+    operation_id: randomUUID(),
+    subject: 'web-account',
+    actor: 'system:account-recovery',
+    source_version: 9,
+    primary_email: 'user@example.com',
+  };
+
+  it('requires Web authority and a strict mailbox-only payload before writing', async () => {
+    const routeDeps = deps();
+    expect((await call(post(path, body, null), routeDeps)).status).toBe(401);
+    expect((await call(post(path, body, REVOKE), routeDeps)).status).toBe(403);
+    expect((await call(post(path, body, 'o11y uts:authority.sync'), routeDeps)).status).toBe(403);
+    for (const invalid of [
+      { ...body, primary_email: undefined },
+      { ...body, primary_email: 'User@example.com' },
+      { ...body, subject: `uts_${'a'.repeat(26)}` },
+      { ...body, keep: [{ provider: 'workos' }] },
+    ]) {
+      expect((await call(post(path, invalid, bearer), routeDeps)).status).toBe(400);
+    }
+    expect(routeDeps.resets).toEqual([]);
+    expect(await call(post(path, body, bearer), routeDeps)).toMatchObject({
+      status: 200,
+      body: { outcome: 'applied', operation_id: body.operation_id },
+    });
+    expect(routeDeps.resets).toEqual([
+      { environment: 'development', workload: 'web', request: body },
+    ]);
+    expect(routeDeps.published).toEqual([[entry]]);
+  });
+
+  it('publishes the quarantine before refusing, and retries an unavailable policy read', async () => {
+    const credentialReset = {
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+      feedEntries: [entry],
+    } satisfies SyncRow;
+    const routeDeps = deps({ credentialReset });
+    expect(await call(post(path, body, bearer), routeDeps)).toEqual({
+      status: 409,
+      retryAfter: null,
+      body: {
+        outcome: 'refused',
+        error: 'credential_recovery_required',
+        operation_id: body.operation_id,
+      },
+    });
+    expect(routeDeps.published).toEqual([[entry]]);
+    const unavailable = new IdentityStoreError('retryable', {
+      sqlState: '40001',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+    expect(
+      await call(post(path, body, bearer), deps({ credentialReset: unavailable }))
+    ).toMatchObject({ status: 503, retryAfter: '2' });
+  });
+});
+
+describe('workos relink authority', () => {
+  const path = '/internal/authority/workos-relink';
+  const bearer = 'web uts:authority.sync';
+  const body = {
+    operation_id: randomUUID(),
+    subject: 'web-account',
+    actor: 'system:workos-relink',
+    source_version: 9,
+    provider_subject: 'user_01relink',
+    verified_email: 'member@company.test',
+    workos_connection_id: 'conn_01relink',
+    delete_passkeys: false,
+  };
+
+  it('requires Web authority and the strict relink payload before writing', async () => {
+    const routeDeps = deps();
+    expect((await call(post(path, body, null), routeDeps)).status).toBe(401);
+    expect((await call(post(path, body, REVOKE), routeDeps)).status).toBe(403);
+    for (const invalid of [
+      { ...body, workos_connection_id: undefined },
+      { ...body, delete_passkeys: 'false' },
+      { ...body, verified_email: 'Member@company.test' },
+      { ...body, subject: `uts_${'a'.repeat(26)}` },
+      { ...body, keep: [{ provider: 'email' }] },
+    ]) {
+      expect((await call(post(path, invalid, bearer), routeDeps)).status).toBe(400);
+    }
+    expect(routeDeps.relinks).toEqual([]);
+    expect(await call(post(path, body, bearer), routeDeps)).toMatchObject({
+      status: 200,
+      body: { outcome: 'applied', operation_id: body.operation_id },
+    });
+    expect(routeDeps.relinks).toEqual([
+      { environment: 'development', workload: 'web', request: body },
+    ]);
+    expect(routeDeps.published).toEqual([[entry]]);
+  });
+
+  it('publishes the quarantine before refusing', async () => {
+    const workosRelink = {
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+      feedEntries: [entry],
+    } satisfies SyncRow;
+    const routeDeps = deps({ workosRelink });
+    expect(await call(post(path, body, bearer), routeDeps)).toEqual({
+      status: 409,
+      retryAfter: null,
+      body: {
+        outcome: 'refused',
+        error: 'credential_recovery_required',
+        operation_id: body.operation_id,
+      },
+    });
+    expect(routeDeps.published).toEqual([[entry]]);
   });
 });
 

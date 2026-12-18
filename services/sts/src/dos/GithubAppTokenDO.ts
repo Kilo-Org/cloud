@@ -45,7 +45,9 @@ import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING,
   GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING,
+  isPinnedKwfPublisherIdentity,
   isPinnedKwfReadonlyFleetIdentity,
+  KWF_PUBLISHER_MAX_PER_HOUR_CEILING,
   KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING,
   GithubAppTokenGrantSchema,
   KILOCODE_RELEASE_COMMITTER_REPOSITORY,
@@ -418,8 +420,12 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         [grant.repositories, input.repositories].some(repos =>
           repos.some(repo => !KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS.includes(repo))
         );
+      // The raised ceiling holds only for the exact pinned identity, as for the readonly fleet.
+      const maxPerHourCeiling = isPinnedKwfPublisherIdentity(bundledPolicy)
+        ? KWF_PUBLISHER_MAX_PER_HOUR_CEILING
+        : GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING;
       if (
-        grant.maxPerHour > GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING ||
+        grant.maxPerHour > maxPerHourCeiling ||
         exceedsPublisherCap ||
         workflowsWriteDisallowedRepo
       ) {

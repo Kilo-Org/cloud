@@ -345,7 +345,6 @@
     "resendCode": "Resend code",
     "termsPrefix": "By continuing you agree to our ",
     "termsInSentence": "Terms of Service",
-    "terms": "Terms",
     "termsConnector": " and ",
     "termsSuffix": ".",
     "moreSignInOptions": "More sign-in options",
@@ -3452,11 +3451,9 @@
     "aiProvidersTitle": "AI model providers",
     "gatewayTitle": "Kilo Gateway (our backend)",
     "crashReportingTitle": "Crash reporting",
-    "crashReportingNote": "Crash reports include no screen capture unless optional sharing is on (see below). We never capture your screen's view hierarchy.",
+    "crashReportingNote": "Crash reports never include screen captures or your screen's view hierarchy.",
     "productAnalyticsTitle": "Product analytics",
     "productAnalyticsNote": "No prompt or conversation content is sent to product analytics.",
-    "errorScreenshotsTitle": "Error screenshots and session replay",
-    "errorScreenshotsNote": "Text and images are masked on your device before anything is sent.",
     "installAttributionTitle": "Install attribution",
     "voiceTranscriptionTitle": "Voice transcription",
     "retentionPrefix": "Full retention periods, your rights, and contact information are in the",
@@ -3493,12 +3490,6 @@
     "productAnalyticsWhat": "App events (opens, screens viewed, feature use), device type, app version.",
     "productAnalyticsWhy": "Measure app performance and understand how features are used.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Masked screenshots when an error happens, and masked recordings of a small sample of sessions.",
-    "errorScreenshotsWhy": "See what the app displayed when something broke.",
-    "performanceProfilingTitle": "Performance profiling",
-    "performanceProfilingWhat": "CPU profiles from a small sample of sessions, including function names and call stacks.",
-    "performanceProfilingWhy": "Find and fix the code that makes the app slow.",
-    "performanceProfilingNote": "Profiles capture function names and call stacks, never your prompts or conversation content.",
     "installAttributionWhat": "Install source and campaign identifiers.",
     "installAttributionWhy": "Understand which channels bring new users.",
     "installAttributionWho": "AppsFlyer.",
@@ -4011,7 +4002,8 @@
     "signInTimedOut": "Sign-in timed out. Please try again.",
     "tooManySignInAttempts": "Too many sign-in attempts. Please wait and try again.",
     "emailLinkSent": "We sent a sign-in link to your email. Open it to sign in, or use '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Sign-in codes are temporarily unavailable for this email. Use the sign-in link in your inbox or '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Sign-in codes are temporarily unavailable for this email. Use the sign-in link in your inbox or '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Too many active sign-ins. Sign out of a device at app.kilo.ai/account/sessions and try again in about 20 minutes."
   },
   "models": {
     "auto": {

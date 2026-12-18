@@ -7,7 +7,7 @@ import { byok_api_keys } from '@kilocode/db/schema';
 import { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
 import { and, eq, isNull } from 'drizzle-orm';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { claude_billing_connections } from '@kilocode/db/schema';
@@ -59,12 +59,23 @@ async function mayComplete(owner: ClaudeBillingOwner, userId: string): Promise<b
 }
 
 export async function GET(request: NextRequest) {
+  if (request.headers.has('authorization')) {
+    return NextResponse.json(
+      { error: 'Authorization header is not allowed' },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
   const params = request.nextUrl.searchParams;
-  const pending = await consumeClaudeBillingPending();
   // The standard authorized session, so a blocked account or a revoked web
   // session cannot complete a link: the person is reported before the code is
   // exchanged and before the connection row, the grant, or the stored key change.
-  const auth = await getUserFromAuth({ adminOnly: false });
+  const auth = await getUserFromSessionForCredentialIssuance({
+    requestHeaders: request.headers,
+  });
+  // A session check that could not run keeps the pending cookie and changes
+  // nothing, rather than treating the person as signed out.
+  if (auth.sessionCheckUnavailable) return auth.authFailedResponse;
+  const pending = await consumeClaudeBillingPending();
   if (auth.authorizationRefused) {
     return outcomeRedirect(
       validateReturnPath(pending?.returnPath ?? '/byok') ?? '/byok',

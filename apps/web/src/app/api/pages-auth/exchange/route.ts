@@ -16,7 +16,10 @@ import { pagesAuthDeployment } from '@/lib/pages-auth/pages-auth-clients';
 import { PAGES_AUTH_STATE_PATTERN, verifyPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
 import { verifyPagesDevUtsToken } from '@/lib/pages-auth/pages-auth-uts';
 import { pagesDirectoryCapabilities } from '@/lib/pages-auth/pages-directory';
-import { createPagesMemberSearchProof } from '@/lib/pages-auth/pages-member-search-proof';
+import {
+  createPagesMemberSearchProof,
+  type PagesMemberSearchBrowserSso,
+} from '@/lib/pages-auth/pages-member-search-proof';
 import { hasPagesVerifiedPrimaryAddress } from '@/lib/pages-auth/pages-verified-email';
 import { getUserAuthProviders } from '@/lib/user';
 
@@ -173,6 +176,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
   }
 
   let userId: string;
+  let browserSso: PagesMemberSearchBrowserSso = {};
   if (exchange.kind === 'code') {
     const grant = await verifyPagesAuthCode(exchange.code);
     if (!grant || grant.audience !== audience || grant.state !== exchange.state) {
@@ -189,6 +193,14 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
       return refuse(400, 'invalid_code');
     }
     userId = grant.userId;
+    browserSso = {
+      ...(grant.ssoSourceOrganizationId === undefined
+        ? {}
+        : { ssoOrganizationId: grant.ssoSourceOrganizationId }),
+      ...(grant.browserSessionSsoOrganization === undefined
+        ? {}
+        : { workosOrganizationId: grant.browserSessionSsoOrganization }),
+    };
   } else {
     const uts =
       audience === PAGES_DEV_AUDIENCE ? await verifyPagesDevUtsToken(exchange.token) : null;
@@ -206,6 +218,12 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
       uts?.kind === 'user' ? uts.userId : await userIdFromPagesToken(exchange.token, audience);
     if (!tokenUserId) return refuse(400, 'invalid_token');
     userId = tokenUserId;
+    if (uts?.kind === 'user' && uts.utsInteractiveSso.amr?.includes('sso') === true) {
+      browserSso =
+        uts.utsInteractiveSso.ssoOrganizationId === undefined
+          ? { amr: uts.utsInteractiveSso.amr }
+          : { workosOrganizationId: uts.utsInteractiveSso.ssoOrganizationId };
+    }
   }
 
   // The credential and the code/token both validated: this is an accepted caller.
@@ -224,7 +242,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
   const imageUrl = validHttpsImageUrl(user.google_user_image_url);
   const capabilities = pagesDirectoryCapabilities();
   const memberSearchProof = capabilities.includes('member_search')
-    ? await createPagesMemberSearchProof({ userId: user.id, audience })
+    ? await createPagesMemberSearchProof({ userId: user.id, audience, browserSso })
     : null;
 
   return NextResponse.json(

@@ -1,9 +1,16 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { useMutation } from '@tanstack/react-query';
+import { Trash2, Upload } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc/utils';
+import {
+  MAX_SELF_SERVE_DISPLAY_NAME_LENGTH,
+  validateEditableDisplayName,
+} from '@/lib/user/profile-image-url';
+import { getInitialsFromName } from '@/lib/utils';
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import {
   Dialog,
   DialogContent,
@@ -15,16 +22,26 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import Link from 'next/link';
+import { cropAndEncodeAvatar } from './avatar-crop';
 
 type EditProfileDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  displayName?: string | null;
+  email?: string | null;
+  imageUrl?: string | null;
+  hasCustomAvatar?: boolean;
   linkedinUrl: string | null;
   githubUrl: string | null;
   githubLinkedViaOAuth: boolean;
 };
 
 const URL_ERROR_MESSAGE = 'URL must start with http:// or https://';
+
+function normalizeImageUrl(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : null;
+}
 
 function isValidHttpUrlOrEmpty(value: string): boolean {
   if (value.trim() === '') return true;
@@ -39,29 +56,60 @@ function isValidHttpUrlOrEmpty(value: string): boolean {
 export function EditProfileDialog({
   open,
   onOpenChange,
+  displayName,
+  email,
+  imageUrl,
+  hasCustomAvatar = false,
   linkedinUrl,
   githubUrl,
   githubLinkedViaOAuth,
 }: EditProfileDialogProps) {
   const router = useRouter();
   const trpc = useTRPC();
+  const normalizedImageUrl = normalizeImageUrl(imageUrl);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const prevImageUrlRef = useRef<string | null>(normalizedImageUrl);
+  const isMountedRef = useRef(true);
 
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(() => normalizedImageUrl);
+  const [avatarRemoved, setAvatarRemoved] = useState(false);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
+  const [isEncodingAvatar, setIsEncodingAvatar] = useState(false);
+
+  const [displayNameValue, setDisplayNameValue] = useState(displayName ?? '');
+  const [displayNameError, setDisplayNameError] = useState<string | null>(null);
   const [linkedinValue, setLinkedinValue] = useState(linkedinUrl ?? '');
   const [linkedinError, setLinkedinError] = useState<string | null>(null);
   const [githubValue, setGithubValue] = useState(githubUrl ?? '');
   const [githubError, setGithubError] = useState<string | null>(null);
 
-  // Reset form state when dialog opens
   useEffect(() => {
-    if (open) {
-      setLinkedinValue(linkedinUrl ?? '');
-      setLinkedinError(null);
-      if (!githubLinkedViaOAuth) {
-        setGithubValue(githubUrl ?? '');
-        setGithubError(null);
-      }
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  // Reset form state only on closed -> open transitions so `router.refresh()`
+  // after avatar upload/remove does not wipe unsaved edits in the form.
+  useEffect(() => {
+    const opened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!opened) return;
+
+    setAvatarUrl(normalizedImageUrl);
+    setAvatarRemoved(false);
+    setAvatarError(null);
+    setDisplayNameValue(displayName ?? '');
+    setDisplayNameError(null);
+    setLinkedinValue(linkedinUrl ?? '');
+    setLinkedinError(null);
+    if (!githubLinkedViaOAuth) {
+      setGithubValue(githubUrl ?? '');
+      setGithubError(null);
     }
-  }, [open, linkedinUrl, githubUrl, githubLinkedViaOAuth]);
+  }, [open, normalizedImageUrl, displayName, linkedinUrl, githubUrl, githubLinkedViaOAuth]);
 
   const updateProfileMutation = useMutation(
     trpc.user.updateProfile.mutationOptions({
@@ -72,11 +120,109 @@ export function EditProfileDialog({
     })
   );
 
+  const uploadAvatarMutation = useMutation(
+    trpc.user.uploadAvatar.mutationOptions({
+      onSuccess: data => {
+        setAvatarUrl(data.image_url);
+        setAvatarRemoved(false);
+        setAvatarError(null);
+        router.refresh();
+      },
+      onError: error => {
+        setAvatarError(
+          error instanceof Error && error.message
+            ? error.message
+            : 'Failed to upload photo. Please try again.'
+        );
+      },
+    })
+  );
+
+  const removeAvatarMutation = useMutation(
+    trpc.user.removeAvatar.mutationOptions({
+      onSuccess: () => {
+        setAvatarUrl(null);
+        setAvatarRemoved(true);
+        setAvatarError(null);
+        router.refresh();
+      },
+      onError: () => {
+        setAvatarError('Failed to remove photo. Please try again.');
+      },
+    })
+  );
+
+  const isUploadingAvatar = isEncodingAvatar || uploadAvatarMutation.isPending;
+  const isRemovingAvatar = removeAvatarMutation.isPending;
+  const isAvatarBusy = isUploadingAvatar || isRemovingAvatar;
+  const canRemoveAvatar = Boolean(avatarUrl) || (hasCustomAvatar && !avatarRemoved);
+
+  useEffect(() => {
+    if (normalizedImageUrl === prevImageUrlRef.current) return;
+    prevImageUrlRef.current = normalizedImageUrl;
+    if (isAvatarBusy) return;
+    setAvatarUrl(normalizedImageUrl);
+    setAvatarRemoved(false);
+  }, [normalizedImageUrl, isAvatarBusy]);
+
+  async function handleAvatarFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    setAvatarError(null);
+    setIsEncodingAvatar(true);
+    try {
+      const dataBase64 = await cropAndEncodeAvatar(file);
+      if (!isMountedRef.current) return;
+      uploadAvatarMutation.mutate({ data_base64: dataBase64 });
+    } catch (error) {
+      if (!isMountedRef.current) return;
+      setAvatarError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Could not process the selected image.'
+      );
+    } finally {
+      if (isMountedRef.current) {
+        setIsEncodingAvatar(false);
+      }
+    }
+  }
+
+  function handleOpenChange(nextOpen: boolean) {
+    if (!nextOpen && (isAvatarBusy || updateProfileMutation.isPending)) {
+      return;
+    }
+    onOpenChange(nextOpen);
+  }
+
+  function handleRemoveAvatar() {
+    setAvatarError(null);
+    removeAvatarMutation.mutate();
+  }
+
   function handleSave() {
+    const initialDisplayName = (displayName ?? '').trim();
+    const displayNameChanged = displayNameValue.trim() !== initialDisplayName;
     const trimmedLinkedin = linkedinValue.trim();
     const trimmedGithub = githubValue.trim();
 
     let hasError = false;
+    let validatedDisplayName: string | undefined;
+
+    if (displayNameChanged) {
+      const displayNameResult = validateEditableDisplayName(displayNameValue);
+      if (!displayNameResult.ok) {
+        setDisplayNameError(displayNameResult.error);
+        hasError = true;
+      } else {
+        setDisplayNameError(null);
+        validatedDisplayName = displayNameResult.value;
+      }
+    } else {
+      setDisplayNameError(null);
+    }
 
     if (trimmedLinkedin !== '' && !isValidHttpUrlOrEmpty(trimmedLinkedin)) {
       setLinkedinError(URL_ERROR_MESSAGE);
@@ -99,18 +245,104 @@ export function EditProfileDialog({
     }
 
     updateProfileMutation.mutate({
+      ...(validatedDisplayName !== undefined ? { display_name: validatedDisplayName } : {}),
       linkedin_url: trimmedLinkedin === '' ? null : trimmedLinkedin,
       github_url: githubLinkedViaOAuth ? undefined : trimmedGithub === '' ? null : trimmedGithub,
     });
   }
 
+  const avatarFallbackLabel = getInitialsFromName(displayNameValue || displayName || email || '');
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Edit Profile</DialogTitle>
         </DialogHeader>
         <div className="space-y-4 py-2">
+          <div className="space-y-2">
+            <Label htmlFor="profile-avatar-input">Profile Photo</Label>
+            <div className="flex items-center gap-4">
+              <Avatar className="h-14 w-14 shrink-0">
+                {avatarUrl ? (
+                  <AvatarImage src={avatarUrl} alt={displayNameValue || displayName || 'Profile'} />
+                ) : null}
+                <AvatarFallback className="text-xl">{avatarFallbackLabel}</AvatarFallback>
+              </Avatar>
+              <div className="flex flex-col gap-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={fileInputRef}
+                    id="profile-avatar-input"
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="sr-only"
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    disabled={isAvatarBusy || updateProfileMutation.isPending}
+                    onChange={handleAvatarFileChange}
+                    aria-invalid={avatarError !== null}
+                    aria-describedby={avatarError ? 'profile-avatar-error' : undefined}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isAvatarBusy || updateProfileMutation.isPending}
+                    aria-describedby={avatarError ? 'profile-avatar-error' : undefined}
+                  >
+                    <Upload className="size-4" />
+                    {isUploadingAvatar ? 'Uploading...' : 'Upload photo'}
+                  </Button>
+                  {canRemoveAvatar ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={handleRemoveAvatar}
+                      disabled={isAvatarBusy || updateProfileMutation.isPending}
+                    >
+                      <Trash2 className="size-4" />
+                      {isRemovingAvatar ? 'Removing...' : 'Remove'}
+                    </Button>
+                  ) : null}
+                </div>
+                <p className="text-muted-foreground text-xs">
+                  PNG, JPEG, or WebP. Center-cropped to square.
+                </p>
+              </div>
+            </div>
+            <p
+              id="profile-avatar-error"
+              role={avatarError ? 'alert' : undefined}
+              className="text-destructive text-sm"
+            >
+              {avatarError}
+            </p>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="display-name">Display Name</Label>
+            <Input
+              id="display-name"
+              placeholder="Ada Lovelace"
+              maxLength={MAX_SELF_SERVE_DISPLAY_NAME_LENGTH}
+              value={displayNameValue}
+              onChange={e => {
+                setDisplayNameValue(e.target.value);
+                setDisplayNameError(null);
+              }}
+              aria-invalid={displayNameError !== null}
+              aria-describedby={displayNameError ? 'display-name-error' : undefined}
+            />
+            <p
+              id="display-name-error"
+              role={displayNameError ? 'alert' : undefined}
+              className="text-destructive text-sm"
+            >
+              {displayNameError}
+            </p>
+          </div>
           <div className="space-y-2">
             <Label htmlFor="linkedin-url">LinkedIn Profile URL</Label>
             <Input
@@ -174,11 +406,11 @@ export function EditProfileDialog({
           <Button
             variant="outline"
             onClick={() => onOpenChange(false)}
-            disabled={updateProfileMutation.isPending}
+            disabled={updateProfileMutation.isPending || isAvatarBusy}
           >
             Cancel
           </Button>
-          <Button onClick={handleSave} disabled={updateProfileMutation.isPending}>
+          <Button onClick={handleSave} disabled={updateProfileMutation.isPending || isAvatarBusy}>
             {updateProfileMutation.isPending ? 'Saving...' : 'Save'}
           </Button>
         </DialogFooter>

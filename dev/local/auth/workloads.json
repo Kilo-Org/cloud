@@ -42,7 +42,10 @@
     "secrets": ["INTERNAL_API_SECRET"]
   },
   "cloud-agent-next": {
-    "scopes": ["uts:sandbox-grant.issue", "uts:sandbox-token.mint"]
+    "scopes": ["uts:sandbox-grant.issue", "uts:sandbox-token.mint", "uts:workflow-grant.verify"]
+  },
+  "factory": {
+    "scopes": ["uts:workflow-token.mint"]
   },
   "kilo-code-review-worker": {
     "secrets": ["INTERNAL_API_SECRET"]

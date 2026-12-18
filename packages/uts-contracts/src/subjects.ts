@@ -218,13 +218,29 @@ export const ImportedIdentitySchema = z
 
 /**
  * AAGUID metadata is optional. It identifies the authenticator model and takes no part in verifying
- * an assertion, so a value that is not a strict RFC 9562 UUID is recorded as none rather than
- * refusing the credential. Enrollment and import both apply this rule.
+ * an assertion. An AAGUID is any 16 bytes (WebAuthn section 6.5.1), not an RFC 9562 UUID: Google
+ * Password Manager, Bitwarden, Proton Pass and others carry no RFC version or variant nibbles. So
+ * any canonical 8-4-4-4-12 hex form is kept, as Postgres `uuid` stores it, and anything else is
+ * recorded as none rather than refusing the credential.
  */
-export const PasskeyAaguidSchema = z.uuid().nullable();
+export const PasskeyAaguidSchema = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+  .nullable();
 
+/** The AAGUID in lowercase canonical form, or null when it is absent or not canonical hex. */
 export function aaguidOrNull(value: string | null): string | null {
-  return PasskeyAaguidSchema.safeParse(value).data ?? null;
+  return PasskeyAaguidSchema.safeParse(value).data?.toLowerCase() ?? null;
+}
+
+/**
+ * The AAGUID an account import may send while an earlier UTS receiver is live: that receiver's
+ * strict schema took only RFC 9562 UUIDs and refuses the whole snapshot for any other value. Web's
+ * import sender keeps this rule until every UTS receiver runs `PasskeyAaguidSchema` above; then it
+ * switches to `aaguidOrNull` and this function goes.
+ */
+export function rfc9562AaguidOrNull(value: string | null): string | null {
+  return z.uuid().safeParse(value).data ?? null;
 }
 
 /**
@@ -420,13 +436,15 @@ export const EmailSyncRequestSchema = z.strictObject({
   move: z.strictObject({ kind: z.literal('unconfirmed') }).optional(),
 });
 
+const AppUserSubjectSchema = SubjectSchema.refine(
+  id => !id.startsWith('uts_'),
+  'an app user id never takes the uts_ prefix'
+);
+
 /** The exact legacy credential removed by Web. No replacement credential is accepted here. */
 export const CredentialRemovalRequestSchema = z.strictObject({
   ...AuthorityCommon,
-  subject: SubjectSchema.refine(
-    id => !id.startsWith('uts_'),
-    'an app user id never takes the uts_ prefix'
-  ),
+  subject: AppUserSubjectSchema,
   credential: z.discriminatedUnion('kind', [
     z.strictObject({
       kind: z.literal('identity'),
@@ -439,6 +457,36 @@ export const CredentialRemovalRequestSchema = z.strictObject({
   assurance: z.strictObject({ kind: z.literal('not_attested') }),
 });
 export type CredentialRemovalRequest = z.infer<typeof CredentialRemovalRequestSchema>;
+
+/**
+ * Web reset the account to sign-in by its mailbox alone: every other method and every passkey is
+ * gone. UTS keeps or adds the `email` method of `primary_email` only where that address is the
+ * account's own, unclaimed and usable under its domain's policy, and quarantines it otherwise.
+ */
+export const CredentialResetRequestSchema = z.strictObject({
+  ...AuthorityCommon,
+  subject: AppUserSubjectSchema,
+  primary_email: EmailSchema,
+});
+export type CredentialResetRequest = z.infer<typeof CredentialResetRequestSchema>;
+
+/**
+ * Web relinked the account to one verified WorkOS identity: every other method is gone, and every
+ * passkey too when `delete_passkeys`. UTS keeps or adds that `workos` method only where its
+ * connection serves the domain of `verified_email`, that address is the account's own and no other
+ * account holds the identity, and quarantines the account otherwise. A null
+ * `workos_connection_id` names no proven connection (a SCIM takeover): the method can never be
+ * kept, so the account is quarantined.
+ */
+export const WorkosRelinkRequestSchema = z.strictObject({
+  ...AuthorityCommon,
+  subject: AppUserSubjectSchema,
+  provider_subject: ProviderSubjectSchema,
+  verified_email: EmailSchema,
+  workos_connection_id: WorkosIdSchema.nullable(),
+  delete_passkeys: z.boolean(),
+});
+export type WorkosRelinkRequest = z.infer<typeof WorkosRelinkRequestSchema>;
 
 /** The longest list of accounts a membership removal notifies. */
 export const UTS_MEMBERSHIP_NOTIFY_MAX = 64;
@@ -500,7 +548,13 @@ export function utsOrganizationDisplayName(name: string, organizationId: string)
 }
 
 /** The path segment of each authority sync: `POST /internal/authority/<kind>`. */
-export const AuthorityKindSchema = z.enum(['email', 'credential-removal', 'membership-removed']);
+export const AuthorityKindSchema = z.enum([
+  'email',
+  'credential-removal',
+  'credential-reset',
+  'workos-relink',
+  'membership-removed',
+]);
 export type AuthorityKind = z.infer<typeof AuthorityKindSchema>;
 
 /**

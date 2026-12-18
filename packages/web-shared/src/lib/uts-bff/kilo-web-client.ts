@@ -56,8 +56,9 @@ import {
 /**
  * The server-side `kilo-web` client of UTS (design 5.1, 5.5; `@kilocode/uts-contracts`
  * `browser-sessions.ts`): code exchange, `read`, `token` (bootstrap or account API), and `end`.
- * Every call is a form POST with its own client assertion for the exact URL called, and never
- * follows a redirect, so a handle or an assertion reaches only the environment's issuer.
+ * Every call is a form POST with its own `private_key_jwt` client assertion targeting the
+ * environment's issuer identifier (RFC 7523 / RFC 10070 section 4), and never follows a redirect,
+ * so a handle or an assertion reaches only the environment's issuer.
  * The BFF holds no refresh token: the opaque
  * session handle plus this client's key is the only way to use a session.
  */
@@ -409,7 +410,7 @@ export function createKiloWebClient(config: {
       const url = `${config.issuer}${path}`;
       let assertion: string;
       try {
-        assertion = await signClientAssertion(key.value, url, recovery);
+        assertion = await signClientAssertion(key.value, config.issuer, recovery);
       } catch {
         return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
       }
@@ -726,7 +727,9 @@ export function createKiloWebClient(config: {
         const form = new URLSearchParams({ session_handle: handle, purpose: grant.purpose });
         for (const scope of grant.scopes) form.append('scope', scope);
         if (grant.org !== undefined) form.set('org', grant.org);
-        if (grant.target !== undefined) form.set('target', grant.target);
+        if (grant.purpose === 'factory-workflow')
+          form.set('factory', JSON.stringify(grant.factory));
+        else if (grant.target !== undefined) form.set('target', grant.target);
         const answer = await call(UTS_WORKFLOW_GRANTS_PATH, form, WorkflowGrantResponseSchema);
         return answer.kind === 'ok' ? { kind: 'ok', value: answer.value.grant_id } : answer;
       }),

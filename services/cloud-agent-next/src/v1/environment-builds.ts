@@ -30,10 +30,11 @@ function buildIdOf(c: { req: { param(name: string): string | undefined } }): str
 
 /**
  * Manual environment builds from the `/v1` surface. The caller is admitted before the
- * coordinator records anything: a rollout/role refusal, an unready BYOC connection, an
- * unentitled managed builder and the $1 balance check all fail before a builder can start.
- * The coordinator resolves the target again; the admitted provider is passed with the
- * request so a configuration change between admission and the build record refuses it.
+ * coordinator records anything: a rollout/role refusal, an unready BYOC connection and an
+ * unentitled managed builder fail before the ensure balance requirement, and the coordinator
+ * resolves the target again; the admitted provider is passed with the request so a
+ * configuration change between admission and the build record refuses it. Exempt and admitted
+ * shadow managed builders skip the compute balance because neither writes a compute charge.
  */
 export const environmentBuildHandlers = {
   'POST /v1/environments/:id/builds': async c => {
@@ -94,7 +95,6 @@ export const environmentBuildHandlers = {
           location: `/v1/environments/${environmentId}/builds/${recovered.buildId}`,
         });
       }
-      await assertBillableBalance(c.env, auth.token, auth.principal.orgId);
       const database = getPgDb(c.env);
       const input = await loadEnvironmentBuildInput(database, environmentId).catch(
         mapConfigServiceFailure
@@ -117,7 +117,14 @@ export const environmentBuildHandlers = {
           target.reason ?? 'The environment cannot build a snapshot'
         );
       }
-      await admitEnvironmentBuildTarget(c.env, auth.principal, target.target);
+      const targetAdmission = await admitEnvironmentBuildTarget(
+        c.env,
+        auth.principal,
+        target.target
+      );
+      if (!targetAdmission.skipComputeBalance) {
+        await assertBillableBalance(c.env, auth.token, auth.principal.orgId);
+      }
       const result = environmentBuildRequestResultSchema.parse(
         await builds.requestBuild({
           environmentId,

@@ -4,20 +4,11 @@ import { ENKRYPT_STALE_AFTER_MS, type EnkryptBenchmark } from '@kilocode/db/sche
 import { publishEnkryptBenchmark, publishEnkryptModelStats } from './enkrypt-publication';
 import { fingerprintEnkryptScore } from './enkrypt-fingerprint';
 
-let mockPublicationEnabled = true;
-
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 
 function metadata(customLlmIds: ReadonlySet<string> = new Set()) {
   return { observedAt: Date.now(), generation: 0, customLlmIds };
 }
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get ENKRYPT_PUBLICATION_ENABLED() {
-    return mockPublicationEnabled;
-  },
-  ENKRYPT_SYNC_ENABLED: false,
-}));
 
 const benchmark: EnkryptBenchmark = {
   model_name: 'Model',
@@ -66,7 +57,6 @@ function stat() {
 }
 
 beforeEach(() => {
-  mockPublicationEnabled = true;
   jest.spyOn(Date, 'now').mockReturnValue(ingestedAt);
 });
 
@@ -80,15 +70,12 @@ describe('publishEnkryptBenchmark', () => {
     [ENKRYPT_STALE_AFTER_MS - 1, 'fresh'],
     [ENKRYPT_STALE_AFTER_MS, 'stale'],
     [ENKRYPT_STALE_AFTER_MS + 1, 'stale'],
-  ])(
-    'computes freshness at ingestion age %s milliseconds with ingestion disabled',
-    (age, freshness) => {
-      expect(publishEnkryptBenchmark(benchmark, ingestedAt + age)).toEqual({
-        ...published,
-        freshness,
-      });
-    }
-  );
+  ])('computes freshness at ingestion age %s milliseconds', (age, freshness) => {
+    expect(publishEnkryptBenchmark(benchmark, ingestedAt + age)).toEqual({
+      ...published,
+      freshness,
+    });
+  });
 
   it.each([1, 2, 30])(
     'refreshes unchanged content after %s daily checks without implying evaluation',
@@ -181,11 +168,6 @@ describe('publishEnkryptBenchmark', () => {
     expect(publishEnkryptBenchmark(benchmark, ingestedAt - 1, verification)).toBeUndefined();
   });
 
-  it('withholds valid stored data when publication is disabled', () => {
-    mockPublicationEnabled = false;
-    expect(publishEnkryptBenchmark(benchmark)).toBeUndefined();
-  });
-
   it.each([ingestedAt - 1, NaN, Infinity, -Infinity])(
     'omits invalid or future snapshots for response time %s',
     now => {
@@ -269,23 +251,9 @@ describe('publishEnkryptModelStats', () => {
       freshness: 'stale',
     });
     expect(stored.benchmarks.enkrypt).toEqual(benchmark);
-    mockPublicationEnabled = false;
-    expect(publishEnkryptModelStats(stored, metadata(), verification).benchmarks).toEqual(siblings);
-  });
-
-  it('strips stored and raw Enkrypt values while retaining all siblings when disabled', () => {
-    mockPublicationEnabled = false;
-    const stored = stat();
-    const result = publishEnkryptModelStats(stored, metadata());
-    expect(result.benchmarks).toEqual(siblings);
-    expect(result.openrouterData).not.toHaveProperty('enkrypt');
-    expect(result.openrouterData.terminalBench).toEqual(stored.openrouterData.terminalBench);
-    expect(stored.benchmarks.enkrypt).toEqual(benchmark);
-    expect(stored.openrouterData.enkrypt).toEqual(published);
   });
 
   it.each([null, undefined])('strips raw Enkrypt even with %s benchmarks', benchmarks => {
-    mockPublicationEnabled = false;
     const stored = { ...stat(), benchmarks };
     const result = publishEnkryptModelStats(stored, metadata());
     expect(result.benchmarks).toBe(benchmarks);

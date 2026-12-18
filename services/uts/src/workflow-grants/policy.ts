@@ -1,10 +1,16 @@
 import {
+  type FactoryWorkflowBinding,
+  SANDBOX_V1_SCOPES,
+  type SandboxV1Allowlist,
+  type UtsEnvironment,
   UTS_WORKFLOW_GRANT_MAX_SCOPES,
   UtsAudienceSchema,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UtsScopeSchema,
   UtsWorkflowPurposeSchema,
+  WorkflowGrantRequestSchema,
+  sandboxV1AllowlistAdmits,
   workflowScopeEligible,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -38,6 +44,34 @@ export type WorkflowTokenPolicy = z.infer<typeof WorkflowTokenPolicySchema>;
 
 const WorkflowTokenPoliciesSchema = z.array(WorkflowTokenPolicySchema).max(64);
 
+/** Apply the same consent shape and live rollout to both a new and a stored grant. */
+export function factoryWorkflowBinding(grant: {
+  environment: UtsEnvironment;
+  sandboxV1EnabledIds?: SandboxV1Allowlist;
+  accountId: string;
+  purpose: string;
+  requestingWorkload: string;
+  scopes: readonly string[];
+  orgId: string | null;
+  factory?: unknown;
+}): FactoryWorkflowBinding | null {
+  if (
+    grant.environment !== 'development' ||
+    grant.purpose !== 'factory-workflow' ||
+    grant.requestingWorkload !== UTS_WORKFLOW_PURPOSES['factory-workflow'] ||
+    !grant.sandboxV1EnabledIds ||
+    !sandboxV1AllowlistAdmits(grant.sandboxV1EnabledIds, grant.accountId, grant.orgId)
+  )
+    return null;
+  const result = WorkflowGrantRequestSchema.safeParse({
+    purpose: grant.purpose,
+    scopes: grant.scopes,
+    org: grant.orgId,
+    factory: grant.factory,
+  });
+  return result.success ? (result.data.factory ?? null) : null;
+}
+
 /** The problems of a whole policy list, each as a message that names no value. */
 function policyProblems(policies: readonly WorkflowTokenPolicy[], scopes: ScopeRegistry): string[] {
   const problems: string[] = [];
@@ -45,6 +79,12 @@ function policyProblems(policies: readonly WorkflowTokenPolicy[], scopes: ScopeR
     const at = `policy ${policy.workload} ${policy.purpose}`;
     if (UTS_WORKFLOW_PURPOSES[policy.purpose] !== policy.workload) {
       problems.push(`${at}: the purpose belongs to another workload`);
+    }
+    if (
+      policy.purpose === 'factory-workflow' &&
+      (policy.scopes.length !== 1 || policy.scopes[0] !== SANDBOX_V1_SCOPES.use)
+    ) {
+      problems.push(`${at}: Factory requires only Sandbox v1 use`);
     }
     if (new Set(policy.scopes).size !== policy.scopes.length) {
       problems.push(`${at}: scopes contains a duplicate`);

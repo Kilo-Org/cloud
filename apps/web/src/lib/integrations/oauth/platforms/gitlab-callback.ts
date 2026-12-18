@@ -23,6 +23,7 @@ import {
   oauthCallbackRedirectPath,
   organizationAccessDenialErrorCode,
   resolveOAuthCallbackActor,
+  signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
 import { storeGitLabOAuthIntegration } from '@/lib/integrations/platforms/gitlab/oauth-integration-writer';
 import { oauthStateHash } from '@/lib/integrations/oauth/callback-safety';
@@ -115,6 +116,14 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
 
     const { owner, instanceUrl, customCredentialsRef } = verifiedState;
     const normalizedInstanceUrl = normalizeGitLabInstanceUrl(instanceUrl);
+
+    if (actor.status === 'web_session') {
+      const scopeMismatch = signedOrganizationScopeMismatchResponse(
+        actor.auth,
+        owner.type === 'org' ? owner.id : undefined
+      );
+      if (scopeMismatch) return scopeMismatch;
+    }
 
     if (owner.type === 'org') {
       // Fresh authorization check: the organization's stored credential is

@@ -85,7 +85,7 @@
     // A `vars` entry, not an STS secret: `sandboxAllocationUnavailableReason` reads it
     // synchronously (src/sandbox-selection.ts) and a deployment replaces the old secret of the
     // same name in the same version.
-    "BYOC_AWS_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
+    "BYOC_AWS_IDS": "org:*",
     "AWS_EC2_BYOC_CONFIG": {
       "approvedHostAmiIds": ["ami-03db87ae65858bf34", "ami-006d0d9635535d4c4"],
       "release": {
@@ -466,7 +466,6 @@
         "GITHUB_LITE_APP_SLUG": "",
         "GITHUB_LITE_APP_BOT_USER_ID": "",
         "WORKER_URL": "http://localhost:8794",
-        "SANDBOX_TRANSPORT": "rpc",
         "CLI_TIMEOUT_SECONDS": "900",
         "REAPER_INTERVAL_MS": "300000",
         "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments-dev",

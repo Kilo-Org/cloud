@@ -37,6 +37,10 @@ export type PagesAuthGrant = {
   state: string;
   /** base64url(SHA-256(verifier)) the exchange must see, when the deployment sent one. */
   challenge?: string;
+  /** The Kilo source organization the browser session signed through, when it signed through SSO. */
+  ssoSourceOrganizationId?: string;
+  /** The WorkOS organization the browser session attested, when it signed through UTS SSO. */
+  browserSessionSsoOrganization?: string;
 };
 
 function parsePagesAuthGrant(payload: Record<string, unknown>): PagesAuthGrant | null {
@@ -52,11 +56,21 @@ function parsePagesAuthGrant(payload: Record<string, unknown>): PagesAuthGrant |
   ) {
     return null;
   }
+  for (const field of ['ssoSourceOrganizationId', 'browserSessionSsoOrganization'] as const) {
+    const value = payload[field];
+    if (value !== undefined && (typeof value !== 'string' || value.length === 0)) return null;
+  }
   return {
     userId: payload.userId,
     audience: payload.audience,
     state: payload.state,
     ...(payload.challenge === undefined ? {} : { challenge: payload.challenge }),
+    ...(payload.ssoSourceOrganizationId === undefined
+      ? {}
+      : { ssoSourceOrganizationId: payload.ssoSourceOrganizationId as string }),
+    ...(payload.browserSessionSsoOrganization === undefined
+      ? {}
+      : { browserSessionSsoOrganization: payload.browserSessionSsoOrganization as string }),
   };
 }
 

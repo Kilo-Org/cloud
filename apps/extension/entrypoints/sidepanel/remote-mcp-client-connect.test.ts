@@ -215,6 +215,28 @@ describe('remote MCP server connection', () => {
     expect(new Date(result.lastConnectedAt!).getTime()).toBeGreaterThanOrEqual(before);
   });
 
+  it('truncates oversized cached tool descriptions on connect', async () => {
+    mocks.connect.mockResolvedValueOnce();
+    mocks.listTools.mockResolvedValueOnce({
+      tools: [
+        {
+          description: 'x'.repeat(2049),
+          inputSchema: { type: 'object' },
+          name: 'verbose_tool',
+        },
+      ],
+    });
+    mocks.close.mockResolvedValueOnce();
+
+    const result = await connectRemoteMcpServer({
+      fetch: noopFetch,
+      server: baseServer(),
+    });
+
+    expect(result.cachedTools).toHaveLength(1);
+    expect(result.cachedTools[0]?.description).toHaveLength(2048);
+  });
+
   it('maps StreamableHTTPError code 401 to needs_auth with a credentials message', async () => {
     const { StreamableHTTPError } =
       await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
@@ -304,6 +326,51 @@ describe('remote MCP server connection', () => {
 
     // Connect(transport, { signal }) — signal is in the second arg
     expect(mocks.connect.mock.calls.at(-1)?.[1]?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('uses the short connect timeout for non-interactive OAuth refresh', async () => {
+    const oauthServer = baseServer({ auth: { type: 'oauth' } });
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockReturnValue(new AbortController().signal);
+    mocks.connect.mockResolvedValueOnce();
+    mocks.listTools.mockResolvedValueOnce({ tools: [] });
+    mocks.close.mockResolvedValueOnce();
+
+    try {
+      await connectRemoteMcpServer({
+        allowInteractiveSignIn: false,
+        fetch: noopFetch,
+        server: oauthServer,
+        storageArea: { getItem: () => ({ servers: [oauthServer] }), setItem: () => {} },
+      });
+
+      expect(timeoutSpy.mock.calls[0]?.[0]).toBe(20_000);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it('keeps the longer auth timeout for interactive OAuth sign-in', async () => {
+    const oauthServer = baseServer({ auth: { type: 'oauth' } });
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockReturnValue(new AbortController().signal);
+    mocks.connect.mockResolvedValueOnce();
+    mocks.listTools.mockResolvedValueOnce({ tools: [] });
+    mocks.close.mockResolvedValueOnce();
+
+    try {
+      await connectRemoteMcpServer({
+        fetch: noopFetch,
+        server: oauthServer,
+        storageArea: { getItem: () => ({ servers: [oauthServer] }), setItem: () => {} },
+      });
+
+      expect(timeoutSpy.mock.calls[0]?.[0]).toBe(300_000);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
   });
 
   it('returns unavailable with lastError when connect is aborted', async () => {

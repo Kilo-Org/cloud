@@ -29,15 +29,7 @@ const retiredPageToolNameSchema = z.enum([
 ]);
 const genericStringSchema = z.string();
 
-export const conversationEventSchema = z.union([
-  z.object({
-    id: z.string(),
-    role: z.enum(['assistant', 'user']),
-    systemEnvironment: z.string().optional(),
-    text: z.string(),
-    type: z.literal('message'),
-  }),
-  z.object({ id: z.string(), text: z.string(), type: z.literal('thinking') }),
+const toolCallEventSchema = z.union([
   z.object({
     arguments: z.record(z.string(), z.unknown()),
     id: z.string(),
@@ -114,6 +106,18 @@ export const conversationEventSchema = z.union([
     textStart: z.number().optional(),
     type: z.literal('tool-call'),
   }),
+]);
+
+const nonToolCallConversationEventSchema = z.discriminatedUnion('type', [
+  z.object({
+    id: z.string(),
+    role: z.enum(['assistant', 'user']),
+    systemEnvironment: z.string().optional(),
+    text: z.string(),
+    type: z.literal('message'),
+  }),
+  z.object({ id: z.string(), text: z.string(), type: z.literal('compaction-summary') }),
+  z.object({ id: z.string(), text: z.string(), type: z.literal('thinking') }),
   z.object({
     error: z.string().optional(),
     id: z.string(),
@@ -131,6 +135,13 @@ export const conversationEventSchema = z.union([
     type: z.literal('error'),
   }),
 ]);
+
+export const conversationEventSchema = z.union([
+  nonToolCallConversationEventSchema,
+  toolCallEventSchema,
+]);
+
+export type ParsedConversationEvent = z.infer<typeof conversationEventSchema>;
 
 export const conversationEventsSchema = z.array(conversationEventSchema);
 

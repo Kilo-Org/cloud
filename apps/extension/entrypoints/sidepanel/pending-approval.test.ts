@@ -1,6 +1,6 @@
 /* eslint-disable max-lines, no-unsafe-type-assertion, require-await, jest/no-hooks, jest/valid-title, promise/avoid-new, vitest/prefer-expect-type-of -- test fixture constraints */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { getDefaultStore } from 'jotai';
+import { createStore, getDefaultStore } from 'jotai';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import { DEFAULT_WORKFLOW_SETTINGS, MAX_WORKFLOW_COUNT } from '@/src/shared/agent-workflows';
 import type { PendingAgentWorkflowDraft } from '@/src/shared/agent-workflows';
@@ -9,6 +9,7 @@ import {
   pendingLockAtom,
   applyApprovalDecision,
   requestApproval,
+  settlePendingApproval,
 } from './pending-approval';
 import {
   loadPendingWorkflowDraft,
@@ -1101,5 +1102,67 @@ describe(requestApproval, () => {
       status: 'approved',
     });
     await promise;
+  });
+});
+
+describe(settlePendingApproval, () => {
+  beforeEach(() => {
+    clearAtom();
+  });
+
+  afterEach(() => {
+    clearAtom();
+  });
+
+  it('clears the atom before settling and ignores repeated calls', () => {
+    const atomStore = createStore();
+    const outcome = { status: 'rejected' } as const;
+    const seenAtomInsideSettle: unknown[] = [];
+    const settle = vi.fn(() => {
+      seenAtomInsideSettle.push(atomStore.get(pendingApprovalAtom));
+    });
+
+    atomStore.set(pendingApprovalAtom, {
+      draft: memoryDraft(),
+      kind: 'memory',
+      settle,
+    });
+
+    settlePendingApproval(atomStore, 'memory', outcome);
+
+    expect(seenAtomInsideSettle).toStrictEqual([undefined]);
+    // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
+    expect(settle).toHaveBeenCalledTimes(1);
+    expect(settle).toHaveBeenCalledWith(outcome);
+
+    settlePendingApproval(atomStore, 'memory', outcome);
+
+    // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
+    expect(settle).toHaveBeenCalledTimes(1);
+    expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
+  });
+
+  it('leaves an entry of the other kind untouched', () => {
+    const atomStore = createStore();
+    const workflowEntry = {
+      draft: workflowDraft(),
+      kind: 'workflow' as const,
+      settle: vi.fn(),
+    };
+
+    atomStore.set(pendingApprovalAtom, workflowEntry);
+
+    settlePendingApproval(atomStore, 'memory', { status: 'rejected' });
+
+    expect(workflowEntry.settle).not.toHaveBeenCalled();
+    expect(atomStore.get(pendingApprovalAtom)).toBe(workflowEntry);
+  });
+
+  it('is a no-op when no entry is pending', () => {
+    const atomStore = createStore();
+
+    settlePendingApproval(atomStore, 'memory', { status: 'rejected' });
+
+    expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
   });
 });

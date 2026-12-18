@@ -972,7 +972,7 @@ ${permissions}
     );
   });
 
-  it('allows up to 240 mints/hr only for pinned kwf-fixer and kwf-fixer-launcher kwf-readonly grants and caps other GCP/publisher grants at 60', () => {
+  it('allows up to 240 mints/hr only for the pinned KWF fleet and publisher grants and caps other GCP grants at 60', () => {
     const gcpPolicy = (
       workload: string,
       email: string,
@@ -1045,6 +1045,34 @@ ${permissions}
         gcpPolicy(
           'kwf-publisher',
           'kwf-publisher@kilocode.iam.gserviceaccount.com',
+          '105242345012212103847',
+          'kwf-publisher',
+          240,
+          '      contents: write'
+        )
+      )
+    ).toEqual([]);
+    // Past 240 the grant schema itself refuses it, for every identity.
+    expect(
+      PolicySchema.safeParse(
+        parse(
+          gcpPolicy(
+            'kwf-publisher',
+            'kwf-publisher@kilocode.iam.gserviceaccount.com',
+            '105242345012212103847',
+            'kwf-publisher',
+            241,
+            '      contents: write'
+          )
+        )
+      ).success
+    ).toBe(false);
+    // A workload merely named kwf-publisher keeps the 60/hour ceiling.
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-publisher',
+          'other@kilocode.iam.gserviceaccount.com',
           '105242345012212103847',
           'kwf-publisher',
           61,

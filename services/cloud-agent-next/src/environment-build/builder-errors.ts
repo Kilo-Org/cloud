@@ -22,6 +22,22 @@ export class BuilderStateInvalidError extends Error {
   }
 }
 
+/** The build can no longer hold repository authority: it left `preparing`, or its allocation changed. */
+export class BuildInactiveError extends Error {
+  constructor() {
+    super('Environment build is inactive');
+    this.name = 'BuildInactiveError';
+  }
+}
+
+/** A repository URL the builder cannot reach through an alias. Retrying cannot help. */
+export class BuildRepositoryUnsupportedError extends Error {
+  constructor(message = 'The environment repository URL is not supported') {
+    super(message);
+    this.name = 'BuildRepositoryUnsupportedError';
+  }
+}
+
 /** A current build constraint changed after allocation. */
 export type BuilderRefusal =
   | 'actor_unauthorized'

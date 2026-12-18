@@ -20,6 +20,7 @@ jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
   isUserBlacklistedByDomain: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/trial-middleware', () => ({
@@ -44,8 +45,11 @@ const { createAppShellFlowToken } = jest.requireActual<typeof AppShellFlow>(
 const { bindAppShellSession } =
   jest.requireActual<typeof AppShellSession>('@/lib/app-shell/session');
 const { createSignedToken } = jest.requireActual<typeof SignedToken>('@/lib/signed-token');
-const { buildInteractiveOrganizationSsoContext, resolveOAuthCallbackActor } =
-  jest.requireActual<typeof CommonModule>('./common');
+const {
+  buildInteractiveOrganizationSsoContext,
+  resolveOAuthCallbackActor,
+  signedOrganizationScopeMismatchResponse,
+} = jest.requireActual<typeof CommonModule>('./common');
 
 const mockGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockFindUserById = jest.mocked(findUserById);
@@ -257,5 +261,50 @@ describe('buildInteractiveOrganizationSsoContext', () => {
       utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_workos_1' },
       signedOrganizationId: 'org_1',
     });
+  });
+});
+
+describe('signedOrganizationScopeMismatchResponse', () => {
+  const ORG_ID = '9a1f56f0-6a52-4c1f-9f5d-0b0f7f2e6ad4';
+
+  test('admits a signed organization credential targeting its own organization case-insensitively', () => {
+    expect(
+      signedOrganizationScopeMismatchResponse(
+        { signedOrganizationId: ORG_ID.toLowerCase() },
+        ORG_ID.toUpperCase()
+      )
+    ).toBeNull();
+  });
+
+  test('refuses a signed organization credential targeting personal scope or another organization', async () => {
+    for (const organizationId of [undefined, null, '', 'other-org']) {
+      const response = signedOrganizationScopeMismatchResponse(
+        { signedOrganizationId: ORG_ID },
+        organizationId
+      );
+      expect(response?.status).toBe(403);
+      expect(response?.headers.get('cache-control')).toBe('no-store');
+      await expect(response?.json()).resolves.toEqual({ error: 'org_mismatch' });
+    }
+  });
+
+  test('refuses a personal-scope-only credential targeting an organization but admits personal scope', async () => {
+    const response = signedOrganizationScopeMismatchResponse(
+      { utsPersonalScopeOnly: true },
+      ORG_ID
+    );
+    expect(response?.status).toBe(403);
+    expect(response?.headers.get('cache-control')).toBe('no-store');
+    await expect(response?.json()).resolves.toEqual({ error: 'org_mismatch' });
+
+    expect(
+      signedOrganizationScopeMismatchResponse({ utsPersonalScopeOnly: true }, undefined)
+    ).toBeNull();
+    expect(signedOrganizationScopeMismatchResponse({ utsPersonalScopeOnly: true }, '')).toBeNull();
+  });
+
+  test('keeps an unsigned web session allowed for both personal and organization targets', () => {
+    expect(signedOrganizationScopeMismatchResponse({}, undefined)).toBeNull();
+    expect(signedOrganizationScopeMismatchResponse({}, ORG_ID)).toBeNull();
   });
 });

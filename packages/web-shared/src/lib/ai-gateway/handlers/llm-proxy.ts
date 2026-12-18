@@ -7,10 +7,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/gateway';
 import { extractPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/extractPromptInfo';
 import { resolveRequestPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
-import {
-  forgetAutoFreeStickyModel,
-  rememberAutoFreeStickyModel,
-} from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+import { createAutoFreePinLifecycle } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { determineFallbackFeature } from '@kilocode/web-shared/lib/ai-gateway/determineFallbackFeature';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
@@ -584,7 +581,6 @@ export async function handleLlmProxyRequest(
     provider: route.provider.type,
     requested_model: effectiveModelIdLowerCased,
     is_free: route.isFree,
-    custom_llm_pricing: route.customLlmPricing ?? customLlm?.definition.pricing ?? null,
     promptInfo,
     reasoning_setting: extractReasoningSetting(requestBodyParsed.body),
     isStreaming: requestBodyParsed.body.stream === true,
@@ -717,28 +713,28 @@ export async function handleLlmProxyRequest(
   if (terminalStatus !== null) {
     recordTerminalNoChargeReceipt(usageContext, terminalStatus, logMicrodollarUsage, after);
   }
-  if (attempt.type === 'unknown-gateway-model') {
-    return unknownModelResponse(effectiveModelIdLowerCased);
+  const pin =
+    modelResolution.kind === 'routed' && modelResolution.autoFreeStickiness
+      ? createAutoFreePinLifecycle(modelResolution.autoFreeStickiness, request.signal)
+      : undefined;
+  if (attempt.type !== 'success') {
+    const response =
+      attempt.type === 'unknown-gateway-model'
+        ? unknownModelResponse(effectiveModelIdLowerCased)
+        : attempt.response;
+    pin?.onResponse(response);
+    return response;
   }
-  if (modelResolution.kind === 'routed' && modelResolution.autoFreeStickiness) {
-    if (attempt.response.status >= 500) {
-      forgetAutoFreeStickyModel(modelResolution.autoFreeStickiness);
-    } else if (attempt.type === 'success' && attempt.response.ok) {
-      rememberAutoFreeStickyModel(modelResolution.autoFreeStickiness);
-    }
-  }
-  if (attempt.type === 'error') return attempt.response;
   usageContext.provider = providerContext.provider.type;
   // A Kilo-credits fallback after failed BYOK attempts is billed like any Kilo-paid request. Its
   // free class matches the BYOK route's, since catalog-mode keys never serve free models.
   usageContext.user_byok = !!providerContext.userByok;
-  // A partner route bills its own pricing; the gateway route it fails over to bills the model's.
-  const customPricing = providerContext.customLlmPricing ?? customLlm?.definition.pricing;
-  usageContext.custom_llm_pricing = customPricing
-    ? resolveRequestPricing(customPricing, requestStartDate)
+  usageContext.pricing = providerContext.pricing
+    ? resolveRequestPricing(providerContext.pricing, requestStartDate)
     : null;
 
-  return await respondToUpstream({
+  const response = await respondToUpstream({
+    streamObserver: pin?.streamObserver,
     upstream: attempt,
     request: sentRequest,
     model: effectiveModelIdLowerCased,
@@ -752,5 +748,10 @@ export async function handleLlmProxyRequest(
     briefingSettlementToken: request.headers.get(BRIEFING_SETTLEMENT_HEADER),
     logging: { ...requestLogging, request: sentRequest },
     keepAliveUntilFirstByte: caller.kind === 'signed-in' && caller.cloudAgentRuntimeProxied,
+  }).catch((error: unknown) => {
+    pin?.onFailure();
+    throw error;
   });
+  pin?.onResponse(response, attempt.response);
+  return response;
 }

@@ -1,6 +1,7 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { FirstPartyRefreshTokenSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { createIdbConnectionPool } from './uts-idb-pool';
 
 /**
  * The account store of one environment. Each environment gets its own IndexedDB database, lock and
@@ -49,31 +50,16 @@ export function sessionChanges(environment: UtsEnvironment): BroadcastChannel {
   return channel;
 }
 
-function openStore(environment: UtsEnvironment): Promise<IDBDatabase> {
-  const { promise, resolve, reject } = Promise.withResolvers<IDBDatabase>();
-  const request = indexedDB.open(utsSessionStore(environment), 1);
-  request.addEventListener(
-    'upgradeneeded',
-    () => {
-      request.result.createObjectStore(objectStore);
-    },
-    { once: true }
-  );
-  request.addEventListener(
-    'success',
-    () => {
-      resolve(request.result);
-    },
-    { once: true }
-  );
-  request.addEventListener(
-    'error',
-    () => {
-      reject(request.error);
-    },
-    { once: true }
-  );
-  return promise;
+const storePool = createIdbConnectionPool({
+  databaseName: utsSessionStore,
+  objectStore,
+});
+
+function withStore<Result>(
+  environment: UtsEnvironment,
+  operation: (db: IDBDatabase) => Result | Promise<Result>
+): Promise<Result> {
+  return storePool.withStore(environment, operation);
 }
 
 /** What the stored record turned out to be; a store that cannot be read rejects instead. */
@@ -86,9 +72,8 @@ type StoredSessionRead =
  * Reads the stored record and parses it. A corrupt record and a store that rejects the read stay
  * apart: Reset may delete only the former, and only after re-reading inside the session lock.
  */
-async function readSessionState(environment: UtsEnvironment): Promise<StoredSessionRead> {
-  const db = await openStore(environment);
-  try {
+function readSessionState(environment: UtsEnvironment): Promise<StoredSessionRead> {
+  return withStore(environment, async db => {
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const request = db.transaction(objectStore).objectStore(objectStore).get(recordKey);
     request.addEventListener(
@@ -121,9 +106,7 @@ async function readSessionState(environment: UtsEnvironment): Promise<StoredSess
           ? session
           : { ...session, keys: keysSchema.safeParse(session.keys).data },
     };
-  } finally {
-    db.close();
-  }
+  });
 }
 
 export async function readSession(
@@ -151,8 +134,7 @@ export async function writeSession(
   signal?: AbortSignal
 ): Promise<void> {
   const checked = record === undefined ? undefined : schemas.parse(record);
-  const db = await openStore(environment);
-  try {
+  await withStore(environment, async db => {
     signal?.throwIfAborted();
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     const tx = db.transaction(objectStore, 'readwrite');
@@ -192,9 +174,7 @@ export async function writeSession(
     } finally {
       signal?.removeEventListener('abort', abort);
     }
-  } finally {
-    db.close();
-  }
+  });
   // eslint-disable-next-line unicorn/require-post-message-target-origin -- BroadcastChannel is same-origin and accepts no target argument.
   sessionChanges(environment).postMessage('changed');
 }

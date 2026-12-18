@@ -244,7 +244,6 @@
     "resendCode": "Nosūtīt kodu vēlreiz",
     "termsPrefix": "Turpinot, tu piekrīti mūsu ",
     "termsInSentence": "Pakalpojuma noteikumiem",
-    "terms": "Noteikumiem",
     "termsConnector": " un ",
     "termsSuffix": ".",
     "moreSignInOptions": "Citas pierakstīšanās iespējas",
@@ -3400,11 +3399,9 @@
     "aiProvidersTitle": "AI modeļu pakalpojumu sniedzēji",
     "gatewayTitle": "Kilo Gateway (mūsu servera daļa)",
     "crashReportingTitle": "Ziņošana par avārijām",
-    "crashReportingNote": "Avāriju ziņojumos nav ekrānuzņēmumu, ja vien nav ieslēgta papildu kopīgošana (skat. tālāk). Mēs nekad nefiksējam tava ekrāna skatu hierarhiju.",
+    "crashReportingNote": "Avāriju ziņojumos nekad nav ekrānuzņēmumu vai tava ekrāna skatu hierarhijas.",
     "productAnalyticsTitle": "Lietotnes lietošanas analīze",
     "productAnalyticsNote": "Lietotnes lietošanas analīzei netiek nosūtīts uzvedņu vai sarunu saturs.",
-    "errorScreenshotsTitle": "Kļūdu ekrānuzņēmumi un sesiju ieraksti",
-    "errorScreenshotsNote": "Teksts un attēli tiek aizsegti tavā ierīcē, pirms kaut kas tiek nosūtīts.",
     "installAttributionTitle": "Instalēšanas avota noteikšana",
     "voiceTranscriptionTitle": "Balss transkripcija",
     "retentionPrefix": "Informāciju par visiem datu glabāšanas termiņiem, tavām tiesībām un saziņas iespējām atradīsi, atverot",
@@ -3442,12 +3439,6 @@
     "productAnalyticsWhat": "Lietotnes notikumi (atvēršanas reizes, skatītie ekrāni, funkciju lietošana), ierīces veids un lietotnes versija.",
     "productAnalyticsWhy": "Mērīt lietotnes veiktspēju un saprast, kā tiek izmantotas funkcijas.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Kļūdu ekrānuzņēmumi un nelielas sesiju izlases ieraksti ar aizsegtu saturu.",
-    "errorScreenshotsWhy": "Redzēt, ko lietotne rādīja kļūmes brīdī.",
-    "performanceProfilingTitle": "Veiktspējas profilēšana",
-    "performanceProfilingWhat": "CPU profili no nelielas sesiju izlases, tostarp funkciju nosaukumus un izsaukumu stekus.",
-    "performanceProfilingWhy": "Atrast un novērst kodu, kas palēnina lietotni.",
-    "performanceProfilingNote": "Profili iegūst funkciju nosaukumus un izsaukumu stekus, nekad ne uzvednes ne sarunu saturu.",
     "installAttributionWhat": "Instalēšanas avots un kampaņu identifikatori.",
     "installAttributionWhy": "Saprast, kuri kanāli piesaista jaunus lietotājus.",
     "installAttributionWho": "AppsFlyer.",
@@ -3967,7 +3958,8 @@
     "signInTimedOut": "Pierakstīšanās laiks ir beidzies. Mēģini vēlreiz.",
     "tooManySignInAttempts": "Pārāk daudz pierakstīšanās mēģinājumu. Uzgaidi un mēģini vēlreiz.",
     "emailLinkSent": "Mēs nosūtījām pierakstīšanās saiti uz tavu e-pastu. Atver to, lai pierakstītos, vai izmanto “$t(login.moreSignInOptions)”.",
-    "emailCodesStopped": "Pierakstīšanās kodi šim e-pastam īslaicīgi nav pieejami. Izmanto pierakstīšanās saiti savā iesūtnē vai “$t(login.moreSignInOptions)”."
+    "emailCodesStopped": "Pierakstīšanās kodi šim e-pastam īslaicīgi nav pieejami. Izmanto pierakstīšanās saiti savā iesūtnē vai “$t(login.moreSignInOptions)”.",
+    "grantLimit": "Pārāk daudz aktīvu pierakstīšanos. Izraksties no kādas ierīces vietnē app.kilo.ai/account/sessions un mēģini vēlreiz pēc aptuveni 20 minūtēm."
   },
   "models": {
     "auto": {

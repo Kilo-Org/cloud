@@ -1,9 +1,12 @@
 import { isPreregisteredThirdPartyClientId } from '@kilocode/uts-contracts';
 import { classifyFailure } from '../oauth/errors';
+import { thirdPartyClientReference } from '../oauth/refusals';
+import type { FeedPublish } from '../revocation/publish';
 import {
   type ClientMetadataFetchBudget,
   type MetadataFetchOutcome,
   type MetadataFetcher,
+  CLIENT_ID_MISMATCH_REASON,
   clientIdUrlProblem,
   fetchClientMetadata,
   THIRD_PARTY_CLIENT_ID_MAX_LENGTH,
@@ -14,7 +17,9 @@ import type { CachedClient, ThirdPartyAccess, ThirdPartyClientRecord } from './s
  * The third-party client a request names (design 5.9). The identity store caches each Client ID
  * Metadata Document for its HTTP cache time. An expired copy must be revalidated before the
  * client is served. A blocked client is never served. Pre-registered clients only use the
- * identity store and never fetch metadata.
+ * identity store and never
+
+ * fetch metadata.
  *
  * After a failed fetch an id is not fetched again for 60 seconds, doubling per consecutive failure
  * up to an hour, so a client id that keeps failing costs its host at most one fetch an hour per
@@ -66,7 +71,7 @@ const PUBLIC_CLIENT_REFUSAL_DESCRIPTIONS = new Map<string, string>([
   ['body is not JSON', 'client_id metadata document is not valid JSON'],
   ['document does not validate', 'client_id metadata document failed schema validation'],
   [
-    'document names another client id',
+    CLIENT_ID_MISMATCH_REASON,
     'client_id metadata document client_id does not match the document URL',
   ],
   ['unexpected 304', 'client_id metadata document returned 304 without a cached copy'],
@@ -118,6 +123,8 @@ export type ThirdPartyClientsDeps = {
   fetchRetryAfter: (address: string | null) => number | null;
   /** Per isolate: the fetch budget every client id draws from before it starts one. */
   budget: ClientMetadataFetchBudget;
+  /** Writes the feed entries of the families a client id mismatch revoked. */
+  publish: FeedPublish;
 };
 
 function remember(
@@ -162,6 +169,22 @@ function served(cached: CachedClient): ClientResolution {
   return cached.status === 'blocked'
     ? { kind: 'refused', reason: 'blocked' }
     : { kind: 'client', client: cached.record };
+}
+
+/** Logs a metadata failure without the caller-supplied path: only the validated host and hash. */
+async function logMetadataFailure(
+  event: 'uts.client_metadata.refused' | 'uts.client_metadata.unavailable',
+  clientId: string,
+  reason: string
+): Promise<void> {
+  console.warn(
+    JSON.stringify({
+      event,
+      clientHost: new URL(clientId).hostname,
+      clientRef: await thirdPartyClientReference(clientId),
+      reason,
+    })
+  );
 }
 
 async function refresh(
@@ -214,9 +237,17 @@ async function refresh(
       return served(saved);
     }
     case 'refused':
-      console.warn(
-        JSON.stringify({ event: 'uts.client_metadata.refused', reason: fetched.reason })
-      );
+      await logMetadataFailure('uts.client_metadata.refused', clientId, fetched.reason);
+      // CIMD section 6.1: a stored client whose document now names another client id no longer
+      // identifies the client its grants were issued to, so its live families end. A first fetch
+      // has no grants, and an outage or any other refusal never revokes.
+      if (fetched.reason === CLIENT_ID_MISMATCH_REASON && cached?.status === 'active') {
+        const entries = await deps.store(store => store.revokeClientFamilies(clientId));
+        console.warn(
+          JSON.stringify({ event: 'uts.client_metadata.mismatch_revoked', entries: entries.length })
+        );
+        await deps.publish(entries);
+      }
       return remember(
         deps,
         clientId,
@@ -224,9 +255,7 @@ async function refresh(
         expectedConsecutive
       );
     case 'unavailable':
-      console.warn(
-        JSON.stringify({ event: 'uts.client_metadata.unavailable', reason: fetched.reason })
-      );
+      await logMetadataFailure('uts.client_metadata.unavailable', clientId, fetched.reason);
       return remember(
         deps,
         clientId,

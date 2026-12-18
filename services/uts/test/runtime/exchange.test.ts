@@ -6,6 +6,7 @@ import {
   TokenExchangeResponseSchema,
   TokenExchangeSlowDownSchema,
   UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_ACR_AAL2,
   UTS_GRANT_TYPES,
   UTS_WORK_GRANT_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
@@ -322,6 +323,7 @@ describe('the broker exchange', () => {
       act: { sub: 'kilo-mcp' },
       req: 'kilo-mcp',
       amr: ['passkey'],
+      acr: UTS_ACR_AAL2,
       env: 'development',
     });
     expect(claims.exp - claims.iat).toBe(300);
@@ -532,7 +534,8 @@ describe('the broker exchange', () => {
     );
     expect(response.status).toBe(status);
     expect(await errorOf(response)).toBe(error);
-    if (status === 401) expect(response.headers.get('WWW-Authenticate')).toBe('Bearer');
+    if (status === 401) expect(response.headers.get('WWW-Authenticate')).toBe('Bearer realm="uts"');
+
     if (status === 503) expect(response.headers.get('Retry-After')).not.toBeNull();
     expect(grants.calls).toEqual([]);
   });

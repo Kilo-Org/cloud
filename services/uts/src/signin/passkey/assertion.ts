@@ -91,7 +91,7 @@ export async function verifyAssertion(
   deps: SignInDeps,
   ceremony: 'sign_in' | 'step_up',
   expectedOrigins: readonly string[] = deps.config.relyingParty.origins
-): Promise<{ newCount: bigint; backedUp: boolean } | null> {
+): Promise<{ newCount: bigint; backupEligible: boolean; backedUp: boolean } | null> {
   if (ceremony === 'sign_in') {
     const handle = response.response.userHandle;
     if (handle === undefined || handle !== base64url(passkey.userHandle)) return null;
@@ -117,6 +117,8 @@ export async function verifyAssertion(
     if (!verified.verified) return null;
     return {
       newCount: BigInt(verified.authenticationInfo.newCounter),
+      // The assertion's own BE and BS flags (WebAuthn section 6.1), as this ceremony signed them.
+      backupEligible: verified.authenticationInfo.credentialDeviceType === 'multiDevice',
       backedUp: verified.authenticationInfo.credentialBackedUp,
     };
   } catch {
@@ -194,7 +196,12 @@ export async function signInWithPasskeyAssertion(
     }
     const source = await resolve({ ...exact, phase: 'verify' });
     if (source.outcome === 'retry') return { outcome: 'temporarily_unavailable' };
-    if (source.outcome !== 'credential') return { outcome: 'unknown_passkey' };
+    // Only a credential neither store holds is unknown: the sign-in page then tells the browser's
+    // passkey provider to drop it (WebAuthn Level 3 `signalUnknownCredential`). Web's other
+    // answers (a blocked account, a pending step) name a passkey that exists.
+    if (source.outcome !== 'credential') {
+      return { outcome: source.outcome === 'missing' ? 'unknown_passkey' : 'passkey_refused' };
+    }
     proof = {
       accountId: source.accountId,
       publicKey: Buffer.from(source.publicKey, 'base64url'),
@@ -273,7 +280,8 @@ export type PasskeySignInOptions =
         | 'account_managed_by_web'
         | 'no_session'
         | 'gate_required'
-        | 'session_mismatch';
+        | 'session_mismatch'
+        | 'hardware_passkey_required';
     };
 
 /**

@@ -9,6 +9,7 @@ import {
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_EMAIL_START_PATH,
+  UTS_ENDPOINTS,
   UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
   UTS_SIGNUP_PATH,
   UTS_SSO_START_PATH,
@@ -26,8 +27,8 @@ import { maskedAddress } from './email/address';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
 import { SIGNIN_SCRIPT_URL } from './script';
-import type { PendingDevice, UserCodeSource } from './store';
-import { SIGNIN_STYLE_URL } from './style';
+import type { PasskeySignal, PendingDevice, UserCodeSource } from './store';
+import { SIGNIN_NOSCRIPT_STYLE_URL, SIGNIN_STYLE_URL } from './style';
 
 /**
  * The sign-in pages on the issuer origin (design 5.14). They are plain HTML with one same-origin
@@ -96,6 +97,9 @@ function securityHeaders(rpId: string | null, turnstile: boolean, clientOrigin: 
     // No referrer leaves for another origin. `no-referrer` would also make a browser send
     // `Origin: null` with the pages' own form posts, which `isSameOriginPost` then refuses.
     'Referrer-Policy': 'same-origin',
+    // A page of another origin that opened this one keeps no handle to it, and this page none to
+    // its opener: no client opens the issuer in a popup, so nothing relies on `window.opener`.
+    'Cross-Origin-Opener-Policy': 'same-origin',
   };
 }
 
@@ -128,6 +132,39 @@ export function appProfileHref(environment: Parameters<typeof resourceOriginOf>[
   return origin === null ? null : `${origin}/profile`;
 }
 
+/** Who asked for the grant the per-account cap refused: a Kilo app, or a third-party app. */
+export type GrantLimitClient = 'first_party' | 'third_party';
+
+/**
+ * Where the user frees a slot of the per-account grant cap: the Web devices page for a Kilo app,
+ * or this issuer's apps page for a third-party app. Null when the Web has no origin.
+ */
+export function grantLimitManageHref(
+  environment: Parameters<typeof resourceOriginOf>[0],
+  client: GrantLimitClient
+): string | null {
+  if (client === 'third_party') {
+    return `${UTS_ENDPOINTS[environment].issuer}${UTS_APPS_PAGE_PATH}`;
+  }
+  const origin = appOriginOf(environment);
+  return origin === null ? null : `${origin}/account/sessions`;
+}
+
+/**
+ * The OAuth `error_description` of the per-account grant cap. A removed grant keeps its slot for
+ * 20 minutes (`grantIssuanceAllowed`), so the copy names that wait instead of an immediate retry.
+ */
+export function grantLimitDescription(
+  environment: Parameters<typeof resourceOriginOf>[0],
+  client: GrantLimitClient
+): string {
+  const href = grantLimitManageHref(environment, client);
+  const where = href === null ? 'in your Kilo account settings' : `at ${href}`;
+  return client === 'third_party'
+    ? `too many active app grants; disconnect an app ${where} and try again in about 20 minutes`
+    : `too many active sign-ins; sign out of a device ${where} and try again in about 20 minutes`;
+}
+
 /**
  * What a page that runs a passkey ceremony adds: the relying-party id, for its `connect-src` and
  * for the script, and the notice the script shows in place of every `data-passkey` element when
@@ -145,7 +182,9 @@ function render(
   /** The client origin of `clientReturnOrigin`, which `form-action` names beside `'self'`. */
   clientOrigin: string | null = null,
   /** What needs JavaScript on this page, for a browser without it; null when nothing does. */
-  noscript: string | null = null
+  noscript: string | null = null,
+  /** Include the same-origin `<noscript>` fallback stylesheet for browsers without `@media (scripting: none)`. */
+  noscriptStyle = false
 ): Response {
   const rpId = passkey === null ? '' : ` data-rp-id="${escapeHtml(passkey.rpId)}"`;
   const notice =
@@ -162,7 +201,7 @@ function render(
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="stylesheet" href="${SIGNIN_STYLE_URL}">
-<script src="${SIGNIN_SCRIPT_URL}" defer></script>
+${noscriptStyle ? `<noscript><link rel="stylesheet" href="${escapeHtml(SIGNIN_NOSCRIPT_STYLE_URL)}"></noscript>\n` : ''}<script src="${SIGNIN_SCRIPT_URL}" defer></script>
 ${turnstile ? `<script src="${TURNSTILE_SCRIPT}" defer></script>\n` : ''}</head>
 <body data-page="${escapeHtml(pageName)}"${rpId}>
 <main class="auth-shell">
@@ -292,7 +331,7 @@ export type SignInChoices = {
   rpId: string;
   /** The tiles on the page, in page order. */
   providers: readonly ProviderTile[];
-  /** The tiles under "Other sign-in options", in page order; no disclosure without one. */
+  /** The tiles under "Other sign-in options", in page order; no switcher without both lists. */
   otherProviders: readonly ProviderTile[];
   /**
    * The email sign-in, or null when it is not offered. `turnstileSiteKey` puts Cloudflare's
@@ -542,12 +581,15 @@ export function signUpStepUpUnavailablePage(nextHref: string | null = null): Res
 
 /**
  * The sign-in page an interaction shows: the provider tiles (Anaconda, Google, GitHub, ChatGPT,
- * Claude, then "Other sign-in options", a `<details>` disclosure that needs no script and opens
- * when the browser's last method sits in it), the one address form, the passkey, and the terms
- * line. After a passkey sign-in the script navigates to `returnTo` (the page's selector-free
- * request); a provider, SSO or email sign-in returns there too. A browser that cannot use the
- * relying party's passkeys here sees the other methods only (design 5.14). A validated Web SSO
- * hint puts the address form first.
+ * Claude, and an in-place "Other sign-in options" switcher that stacks primary and secondary
+ * providers in one grid cell so switching causes zero layout shift, toggled by a native checkbox
+ * control so pointer and keyboard activation switch views even if the page script fails to load,
+ * starting on the secondary view when the browser's last method sits in it, and showing both lists
+ * when scripting is disabled), the one address form, the passkey, and the terms line. After a
+ * passkey sign-in the script navigates to `returnTo` (the page's selector-free request); a
+ * provider, SSO or email sign-in returns there too. A browser that cannot use the relying party's
+ * passkeys here sees the other methods only (design 5.14). A validated Web SSO hint puts the
+ * address form first.
  */
 export function signInPage(choices: SignInChoices): Response {
   const returnTo = escapeHtml(choices.returnTo);
@@ -556,19 +598,32 @@ export function signInPage(choices: SignInChoices): Response {
   const form = choices.email !== null || choices.sso ? addressForm(choices, returnTo) : null;
   const parts: string[] = [];
   if (form !== null && choices.ssoHint !== undefined) parts.push(form);
-  const opened = choices.otherProviders.some(({ provider }) => provider === lastUsed)
-    ? ' open'
-    : '';
-  const other =
-    choices.otherProviders.length === 0
-      ? ''
-      : `<li><details class="more-providers"${opened}>
-<summary class="button button-outline"><span>Other sign-in options</span>${CHEVRON_MARK}</summary>
+  const showOther = choices.otherProviders.some(({ provider }) => provider === lastUsed);
+  const hasSwitcher = choices.providers.length > 0 && choices.otherProviders.length > 0;
+  if (hasSwitcher) {
+    const view = showOther ? 'other' : 'main';
+    const checked = showOther ? ' checked' : '';
+    parts.push(`<div class="provider-views" id="provider-views" data-view="${view}">
+<div class="provider-views-panels">
+<div class="provider-view provider-view-main" id="provider-view-main">
+<ul class="providers" role="list">${providerTiles(choices.providers, returnQuery, lastUsed)}</ul>
+</div>
+<div class="provider-view provider-view-other" id="provider-view-other">
 <ul class="providers" role="list">${providerTiles(choices.otherProviders, returnQuery, lastUsed)}</ul>
-</details></li>`;
-  if (choices.providers.length > 0 || other !== '') {
+</div>
+</div>
+<div class="provider-views-control">
+<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-controls="provider-view-other"${checked}>
+<label for="other-providers-state" class="button button-outline provider-views-toggle" id="other-providers-toggle">
+<span class="provider-views-open-label"><span>Other sign-in options</span>${CHEVRON_MARK}</span>
+<span class="provider-views-close-label">${CHEVRON_MARK}<span>Back to main options</span></span>
+</label>
+</div>
+</div>`);
+  } else if (choices.providers.length > 0 || choices.otherProviders.length > 0) {
+    const only = choices.providers.length > 0 ? choices.providers : choices.otherProviders;
     parts.push(
-      `<ul class="providers" role="list">${providerTiles(choices.providers, returnQuery, lastUsed)}${other}</ul>`
+      `<ul class="providers" role="list">${providerTiles(only, returnQuery, lastUsed)}</ul>`
     );
   }
   if (form !== null && choices.ssoHint === undefined) parts.push(form);
@@ -626,7 +681,8 @@ ${form === null || !choices.sso ? '' : '<button type="button" id="passkey-sso-co
     },
     turnstile,
     choices.clientOrigin,
-    noscript
+    noscript,
+    hasSwitcher
   );
 }
 
@@ -862,11 +918,32 @@ export function emailLinkLandingPage(nextHref: string | null = null): Response {
 }
 
 /**
+ * What the script hands the browser's passkey provider through the WebAuthn Level 3 signals: the
+ * account's address (`data-name`) for each user handle (`data-user-ids`, space-separated), and,
+ * only where UTS is the account's passkey authority, the credentials each handle still has
+ * (`data-accepted`, `<userId>:<credentialId>,…` entries). Base64url never holds a space, `:` or
+ * `,`. An account without a passkey for the relying party has nothing to signal.
+ */
+function passkeySignalMarkup(signal: PasskeySignal | null): string {
+  if (signal === null || signal.users.length === 0) return '';
+  const userIds = signal.users.map(user => user.userId).join(' ');
+  const accepted = signal.accepted
+    ? ` data-accepted="${escapeHtml(signal.users.map(user => `${user.userId}:${user.credentialIds.join(',')}`).join(' '))}"`
+    : '';
+  return `\n<div id="passkey-signal" data-name="${escapeHtml(signal.name)}" data-user-ids="${escapeHtml(userIds)}"${accepted} hidden></div>`;
+}
+
+/**
  * The page where a signed-in user adds a passkey (a tier A action, design 5.11). A browser that
  * cannot use the relying party's passkeys here cannot add one either: the page says so and asks
- * for no challenge (design 5.14).
+ * for no challenge (design 5.14). `signal` names the account's passkeys for the browser's passkey
+ * provider (`passkeySignalMarkup`).
  */
-export function passkeysPage(rpId: string, profileHref: string | null = null): Response {
+export function passkeysPage(
+  rpId: string,
+  profileHref: string | null = null,
+  signal: PasskeySignal | null = null
+): Response {
   return render(
     'Add a passkey',
     'passkeys',
@@ -874,12 +951,12 @@ export function passkeysPage(rpId: string, profileHref: string | null = null): R
 <form method="post" id="passkey-register-form">
 <div class="stack" data-passkey>
 <div class="field">
-<label for="passkey-name">Passkey name</label>
-<input id="passkey-name" name="name" maxlength="100" autocomplete="off" required>
+<label for="passkey-name">Passkey name (optional)</label>
+<input id="passkey-name" name="name" maxlength="100" autocomplete="off">
 </div>
 <button type="submit" id="passkey-register">Add a passkey</button>
 </div>
-</form>${profileHref === null ? '' : `\n<p><a href="${escapeHtml(profileHref)}" class="back-link">Return to account settings</a></p>`}`,
+</form>${passkeySignalMarkup(signal)}${profileHref === null ? '' : `\n<p><a href="${escapeHtml(profileHref)}" class="back-link">Return to account settings</a></p>`}`,
     200,
     {
       rpId,
@@ -1014,9 +1091,17 @@ export function deviceApprovalPage(
   /** The first-party page's proof of the code, source and browser it showed (src/signin/script.ts). */
   approvalBinding?: string,
   /** The organization a first-party code is bound to (`org`), when it names one. */
-  organization?: DeviceOrganizationView
+  organization?: DeviceOrganizationView,
+  /** The approving browser's country, compared with the requesting device's (RFC 10027). */
+  approverCountry: string | null = null
 ): Response {
   const place = [device.city, device.country].filter(part => part !== null).join(', ');
+  // RFC 10027: a code relayed by an attacker is requested from the attacker's network. Flag a
+  // requester country that differs from this browser's; either side unknown shows no flag.
+  const locationMismatch =
+    device.country !== null && approverCountry !== null && device.country !== approverCountry
+      ? `\n<p class="notice notice-error" id="device-location-mismatch" role="alert">This sign-in was requested from ${escapeHtml(device.country)}, but you are in ${escapeHtml(approverCountry)}. If you are not using a VPN or a remote machine, deny it.</p>`
+      : '';
   // An organization-only request with no eligible membership cannot be approved: render the
   // refusal instead of an Approve button the decision would always refuse.
   const noEligibleOrganization =
@@ -1126,7 +1211,8 @@ ${
       thirdParty === undefined
         ? 'Only approve this if you started the sign-in yourself and the code matches your device.'
         : 'Only approve if you started this sign-in yourself on another device'
-    }</p>${linkNotice}
+    }</p>
+<p class="notice notice-warning" id="device-phishing-warning">Never approve a code someone sent you or asked you to enter, even if they say they are from Kilo. Approving gives them access to your account.</p>${locationMismatch}${linkNotice}
 <div class="account">
 <p>Signed in as <strong>${escapeHtml(device.accountEmail)}</strong></p>
 <form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}" id="device-sign-out-form">
@@ -1158,6 +1244,9 @@ ${organizationPicker(thirdParty.picker, thirdParty.organizations)}
 ${consentBoxes(thirdParty.lines)}
 </div>`
 }
+<a class="button" id="device-manage-devices" target="_blank" rel="noopener noreferrer" hidden>${
+      thirdParty === undefined ? 'Manage signed-in devices' : 'Manage connected apps'
+    }</a>
 <div class="actions" id="device-actions">
 ${approve}
 <button type="button" class="button-outline" id="device-deny">Deny</button>
@@ -1225,6 +1314,17 @@ function scopeLabel(scope: string): string {
   return label === undefined ? `<code>${escapeHtml(scope)}</code>` : escapeHtml(label);
 }
 
+/** The host of a Client ID Metadata Document URL client id; null for a pre-registered id. */
+function metadataDocumentHost(clientId: string): string | null {
+  if (isPreregisteredThirdPartyClientId(clientId)) return null;
+  try {
+    const { protocol, hostname } = new URL(clientId);
+    return protocol === 'https:' && hostname !== '' ? hostname : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Visible destination summary for RFC 8252 §8.6 disclosure without dumping raw callback noise. */
 function redirectTargetSummary(redirectUri: string): string {
   try {
@@ -1245,11 +1345,13 @@ function redirectTargetSummary(redirectUri: string): string {
  * `form-action` allows that redirect's origin (loopback) or scheme (private use).
  * `organizationName` names the organization when the caller already read it live; without one
  * the page falls back to the raw organization id. `allowDenial` shows the Deny button on flows
- * whose POST handles a denial.
+ * whose POST handles a denial. `clientId` names a third-party client; a Client ID Metadata
+ * Document URL shows its host beside the app name (CIMD section 10.6).
  */
 type ConfirmAppView = {
   appName: string;
   redirectUri: string;
+  clientId?: string;
   scopes?: readonly string[];
   selected?: { organizationId: string; binding: string } | undefined;
   confirmation?: string;
@@ -1257,11 +1359,14 @@ type ConfirmAppView = {
   signedInAs?: string | null;
   organizationName?: string | null;
   allowDenial?: boolean;
+  /** Explicit POST target (`/authorize?...`), required when initiated via POST /authorize. */
+  formAction?: string;
 };
 
 export function confirmAppPage({
   appName,
   redirectUri,
+  clientId,
   scopes = [],
   selected,
   confirmation,
@@ -1269,6 +1374,7 @@ export function confirmAppPage({
   signedInAs,
   organizationName,
   allowDenial,
+  formAction,
 }: ConfirmAppView): Response {
   const accessLines = [...new Set(scopes.map(scopeLabel))];
   const access =
@@ -1289,12 +1395,15 @@ export function confirmAppPage({
     signedInAs === undefined || signedInAs === null
       ? ''
       : `<p>Signed in as <strong>${escapeHtml(signedInAs)}</strong></p>\n`;
+  const clientHost = clientId === undefined ? null : metadataDocumentHost(clientId);
+  const registeredAt =
+    clientHost === null ? '' : `\n<p>Registered at <code>${escapeHtml(clientHost)}</code></p>`;
   const response = page(
     'Continue to the app',
     'confirm-app',
-    `${signedIn}<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>
+    `${signedIn}<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>${registeredAt}
 <details><summary>Sign-in destination: <code>${escapeHtml(redirectTargetSummary(redirectUri))}</code></summary><p>The app receives the sign-in at <code>${escapeHtml(redirectUri)}</code>.</p></details>
-${organization}${access}<form method="post" id="confirm-app-form">
+${organization}${access}<form method="post"${formAction === undefined ? '' : ` action="${escapeHtml(formAction)}"`} id="confirm-app-form">
 ${confirmationField(selected?.binding ?? confirmation)}
 <button type="submit" id="confirm-app">Continue</button>
 ${allowDenial === true ? '<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>' : ''}
@@ -1311,7 +1420,8 @@ export function cliOrgSsoPage(
   organizationId: string,
   binding: string,
   redirectUri: string,
-  organizationName?: string | null
+  organizationName?: string | null,
+  formAction?: string
 ): Response {
   const organization =
     organizationName !== undefined && organizationName !== null && organizationName !== ''
@@ -1321,7 +1431,7 @@ export function cliOrgSsoPage(
     'Organization sign-in required',
     'cli-org-sso',
     `<p>To continue with Kilo CLI for organization ${organization}, sign in with that organization's single sign-on.</p>
-<form method="post">
+<form method="post"${formAction === undefined ? '' : ` action="${escapeHtml(formAction)}"`}>
 ${confirmationField(binding)}
 <button type="submit">Continue with SSO</button>
 <button type="submit" name="decision" value="deny" class="button-outline">Deny</button>
@@ -1343,6 +1453,7 @@ export function idpSsoPage(input: {
   binding: string;
   alternative: string;
   signedIn: boolean;
+  formAction?: string;
 }): Response {
   const label = input.domains.map(domain => escapeHtml(domain)).join(', ');
   const lead = input.signedIn
@@ -1352,7 +1463,7 @@ export function idpSsoPage(input: {
     'Continue to Kilo',
     'idp-confirm',
     `${lead}
-<form method="post" id="idp-confirm-form">
+<form method="post"${input.formAction === undefined ? '' : ` action="${escapeHtml(input.formAction)}"`} id="idp-confirm-form">
 ${confirmationField(input.binding)}
 <button type="submit" id="idp-confirm">Continue with ${label} SSO</button>
 </form>
@@ -1399,8 +1510,100 @@ export function unavailablePage(
  */
 function formActionFor(redirectUri: string): string {
   const url = new URL(redirectUri);
+  // CSP3 `host-source` has no IPv6 literal syntax; POST responses returning to `http://[::1]` use
+  // `ipv6LoopbackRedirectPage` instead of a 302 redirect, so `form-action` stays `'self'`.
+  if (url.protocol === 'http:' && url.hostname === '[::1]') return `'self'`;
   const target = url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : url.protocol;
   return `'self' ${target}`;
+}
+
+/**
+ * Minimal auto-redirect page for `http://[::1]:<port>` loopback callbacks after a confirm/consent
+ * POST. Keeps `form-action 'self'` strict on the form page (CSP3 cannot express IPv6 host
+ * sources) and strips `Referer` / prevents caching so the authorization code never leaks.
+ */
+export function ipv6LoopbackRedirectPage(location: URL): Response {
+  if (location.protocol !== 'http:' || location.hostname !== '[::1]') {
+    throw new Error('ipv6LoopbackRedirectPage accepts only http://[::1] destinations');
+  }
+  const href = escapeHtml(location.toString());
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="refresh" content="0;url=${href}">
+<title>Returning to app</title>
+<link rel="stylesheet" href="${SIGNIN_STYLE_URL}">
+</head>
+<body data-page="loopback-redirect">
+<main>
+<h1>Returning to app</h1>
+<p>If the app does not open automatically, select Continue below.</p>
+<p><a class="button" href="${href}">Continue</a></p>
+</main>
+</body>
+</html>
+`;
+  return new Response(html, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Pragma: 'no-cache',
+      'Referrer-Policy': 'no-referrer',
+      'X-Frame-Options': 'DENY',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy':
+        "default-src 'none'; style-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+    },
+  });
+}
+
+/**
+ * The end-session confirmation (OIDC RP-Initiated Logout 1.0 section 2): one same-origin form that
+ * posts `binding` (proof the page was rendered for this browser's issuer session) and the
+ * already-validated return back to the end-session endpoint. When the return is a registered
+ * `post_logout_redirect_uri`, the page names its host and its `form-action` allows that redirect.
+ * `retry` renders it as the retryable 503 of a sign-out that did not finish: posting again ends
+ * the same session once the store or the revocation feed recovers.
+ */
+export function logoutConfirmPage(view: {
+  action: string;
+  binding: string;
+  clientId: string | null;
+  postLogoutRedirectUri: string | null;
+  state: string | null;
+  retry: boolean;
+}): Response {
+  const hidden = (name: string, value: string | null) =>
+    value === null ? '' : `\n<input type="hidden" name="${name}" value="${escapeHtml(value)}">`;
+  const destination =
+    view.postLogoutRedirectUri === null
+      ? ''
+      : `\n<p>Afterwards you return to <code>${escapeHtml(redirectTargetSummary(view.postLogoutRedirectUri))}</code>.</p>`;
+  const notice = view.retry
+    ? '<p class="notice notice-error" role="alert">Signing out did not finish. Try again in a moment.</p>\n'
+    : '';
+  const response = page(
+    'Sign out of Kilo',
+    'logout',
+    `${notice}<p>Sign out of Kilo in this browser? Apps you connected stay connected.</p>${destination}
+<form method="post" action="${escapeHtml(view.action)}" id="logout-form">
+<input type="hidden" name="logout_binding" value="${escapeHtml(view.binding)}">${hidden('client_id', view.clientId)}${hidden('post_logout_redirect_uri', view.postLogoutRedirectUri)}${hidden('state', view.state)}
+<button type="submit" id="logout">Sign out</button>
+</form>`,
+    view.retry ? 503 : 200
+  );
+  if (view.retry) response.headers.set('Retry-After', '2');
+  if (view.postLogoutRedirectUri !== null) {
+    response.headers.set(
+      'Content-Security-Policy',
+      contentSecurityPolicy(formActionFor(view.postLogoutRedirectUri), null)
+    );
+  }
+  return response;
 }
 
 function thirdPartyClientDetails(clientId: string): string {
@@ -1477,6 +1680,11 @@ export type ConsentView = {
   clientId: string;
   /** One line per requested scope, in the order of `scopes`: the registry's consent text. */
   lines: readonly { scope: string; text: string }[];
+  /**
+   * One line per RFC 9396 authorization detail the request carries; absent without any. The page
+   * presents them as the app's own description, never as a limit on the access it grants.
+   */
+  authorizationDetails?: readonly string[];
   orgId: string | null;
   picker?: OrganizationPicker | undefined;
   redirectUri: string;
@@ -1513,15 +1721,24 @@ export type ConsentView = {
   /** Submitted Service Account ID preserved across form re-renders. */
   serviceAccountId?: string;
   newServiceAccountName?: string;
+  /** Explicit POST target (`/authorize?...`), required when initiated via POST /authorize. */
+  formAction?: string;
 };
 
 function consentBoxes(lines: ConsentView['lines'], checkedScopes?: ReadonlySet<string>): string {
-  return lines
+  if (lines.length === 0) return '';
+  const plural = lines.length > 1;
+  const boxes = lines
     .map(
       (line, index) =>
         `<label class="consent-option" for="consent-${index}"><input type="checkbox" id="consent-${index}" name="consent" value="${escapeHtml(line.scope)}"${checkedScopes?.has(line.scope) === true ? ' checked' : ''} required><span>${escapeHtml(line.text)}</span></label>`
     )
     .join('\n');
+  return `<fieldset class="consent-permissions" aria-describedby="consent-permissions-hint">
+<legend>${plural ? 'Requested permissions' : 'Requested permission'}</legend>
+<p class="hint" id="consent-permissions-hint">${plural ? 'Every listed permission must be checked to allow access, or select Deny.' : 'The listed permission must be checked to allow access, or select Deny.'}</p>
+${boxes}
+</fieldset>`;
 }
 
 /**
@@ -1593,12 +1810,21 @@ export function consentPage(view: ConsentView): Response {
       : noEligibleOrganization
         ? '<p class="notice notice-warning" role="alert">Your account has no organization this app can use.</p>\n'
         : '';
+  // Beside RFC 9396 details the full scope list stays in view: the details never read as the grant.
   const requestedAccess =
-    noEligibleOrganization && view.lines.length > 0
+    (noEligibleOrganization || view.authorizationDetails !== undefined) && view.lines.length > 0
       ? `\n<dt>Access requested</dt><dd><ul>${view.lines
           .map(line => `<li>${escapeHtml(line.text)}</li>`)
           .join('')}</ul></dd>`
       : '';
+  const requestedDetails =
+    view.authorizationDetails === undefined
+      ? ''
+      : `\n<dt>How the app says it will use this access</dt><dd><ul id="consent-authorization-details">${view.authorizationDetails
+          .map(line => `<li>${escapeHtml(line)}</li>`)
+          .join(
+            ''
+          )}</ul><p class="hint">The app sent these details. Kilo records them with the access but does not limit the access to them: allowing grants all the access requested above.</p></dd>`;
   const allowAction = `<button type="submit" name="decision" value="allow" id="consent-allow"${stepUpBlocked ? ' hidden' : stepUp}>${initialNeedsStepUp && !stepUpBlocked ? 'Allow with passkey' : 'Allow'}</button>${
     requiresStepUp && view.signInAgainHref !== undefined
       ? `
@@ -1667,9 +1893,9 @@ ${allowAction}
 <dl class="details">
 <dt>App</dt><dd>${escapeHtml(view.clientName)}</dd>
 ${thirdPartyClientDetails(view.clientId)}${org}
-<dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>${requestedAccess}
+<dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>${requestedAccess}${requestedDetails}
 </dl>
-<form method="post" id="consent-form" data-session-id="${escapeHtml(view.sessionId)}">
+<form method="post"${view.formAction === undefined ? '' : ` action="${escapeHtml(view.formAction)}"`} id="consent-form" data-session-id="${escapeHtml(view.sessionId)}">
 ${formBody}
 </form>`,
     view.state === 'ask' ? 200 : view.state === 'untick' ? 400 : 403,

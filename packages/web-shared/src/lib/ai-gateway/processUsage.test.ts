@@ -59,9 +59,10 @@ import {
   microdollar_usage_view,
   organization_user_usage,
   organizations,
+  usage_hourly_late_arrivals,
 } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
-import { eq, getTableColumns, inArray, sql } from 'drizzle-orm';
+import { eq, getTableColumns, inArray, sql, type SQL } from 'drizzle-orm';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { Readable } from 'node:stream';
 import { getFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
@@ -356,6 +357,30 @@ describe('authoritative usage transaction configuration', () => {
     expect(compiled.sql).toContain("'idle_in_transaction_session_timeout'");
     expect(compiled.sql).toContain('true');
     expect(compiled.params).toEqual(['60000ms']);
+  });
+
+  test('personal usage writes run without an explicit transaction or standalone timeout query', async () => {
+    const user = await insertTestUser({
+      id: 'test-personal-single-statement-user',
+      google_user_email: 'personal-single-statement@example.com',
+    });
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: user.id, cost: 100 };
+    const transaction = jest.spyOn(db, 'transaction');
+    const execute = jest.spyOn(db, 'execute');
+    try {
+      expect(await insertUsageRecord(usage, metadata)).toMatchObject({
+        usageId: usage.id,
+        wasRedelivery: false,
+      });
+      expect(transaction).not.toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledTimes(1);
+      const compiled = new PgDialect().sqlToQuery(execute.mock.calls[0][0] as SQL);
+      expect(compiled.sql).not.toContain('idle_in_transaction_session_timeout');
+    } finally {
+      transaction.mockRestore();
+      execute.mockRestore();
+    }
   });
 });
 
@@ -1063,7 +1088,7 @@ describe('usage accounting error reports', () => {
       reasoning_setting: null,
       inference_region: null,
       ttfb_ms: null,
-      custom_llm_pricing: null,
+      pricing: null,
       organizationId: undefined,
       ...overrides,
     });
@@ -1265,7 +1290,7 @@ describe('logMicrodollarUsage', () => {
       project_id: null,
       requested_model: 'anthropic/claude-3.7-sonnet',
       is_free: false,
-      custom_llm_pricing: null,
+      pricing: null,
       promptInfo: { system_prompt_kind: null },
       status_code: 200,
       editor_name: null,
@@ -1485,66 +1510,66 @@ describe('logMicrodollarUsage', () => {
     }
   );
 
+  test.each([
+    { reasoningTokens: undefined, expectedCost: 120 },
+    { reasoningTokens: 0, expectedCost: 100 },
+    { reasoningTokens: 5, expectedCost: 110 },
+  ])(
+    'prices Vercel generation usage with response reasoning count $reasoningTokens',
+    async ({ reasoningTokens, expectedCost }) => {
+      const user = await insertTestUser({ microdollars_used: 0 });
+      const context = createBaseUsageContext(user);
+      const messageId = `gen-${crypto.randomUUID()}`;
+      jest.mocked(fetchGeneration).mockResolvedValueOnce({
+        data: {
+          id: messageId,
+          model: context.requested_model,
+          provider_name: 'Provider',
+          is_byok: false,
+          total_cost: 0.0005,
+          created_at: new Date().toISOString(),
+          origin: '',
+          usage: 0.0005,
+          native_tokens_prompt: 100,
+          native_tokens_completion: 40,
+          native_tokens_reasoning: 10,
+        },
+      });
+
+      const response = { ...BASE_USAGE_STATS, messageId, inference_provider: null };
+      const usage = processOpenRouterUsage(
+        {
+          prompt_tokens: 100,
+          completion_tokens: 50,
+          completion_tokens_details: { reasoning_tokens: reasoningTokens },
+          is_byok: false,
+          cost: 0.0005,
+        },
+        response,
+        'vercel'
+      );
+      await processTokenData(
+        { ...response, ...usage },
+        {
+          ...context,
+          provider: 'vercel',
+          pricing: [
+            {
+              start_context_length: 0,
+              input: 0,
+              output: 2,
+              reasoning: 4,
+            },
+          ],
+        }
+      );
+
+      expect((await findUserById(user.id))?.microdollars_used).toBe(expectedCost);
+    }
+  );
+
   describe('served model recovery', () => {
     const generationModel = 'anthropic/claude-3-7-sonnet-20250219';
-    test.each([
-      { reasoningTokens: undefined, expectedCost: 120 },
-      { reasoningTokens: 0, expectedCost: 100 },
-      { reasoningTokens: 5, expectedCost: 110 },
-    ])(
-      'prices Vercel generation usage with response reasoning count $reasoningTokens',
-      async ({ reasoningTokens, expectedCost }) => {
-        const user = await insertTestUser({ microdollars_used: 0 });
-        const context = createBaseUsageContext(user);
-        const messageId = `gen-${crypto.randomUUID()}`;
-        jest.mocked(fetchGeneration).mockResolvedValueOnce({
-          data: {
-            id: messageId,
-            model: context.requested_model,
-            provider_name: 'Provider',
-            is_byok: false,
-            total_cost: 0.0005,
-            created_at: new Date().toISOString(),
-            origin: '',
-            usage: 0.0005,
-            native_tokens_prompt: 100,
-            native_tokens_completion: 40,
-            native_tokens_reasoning: 10,
-          },
-        });
-
-        const response = { ...BASE_USAGE_STATS, messageId, inference_provider: null };
-        const usage = processOpenRouterUsage(
-          {
-            prompt_tokens: 100,
-            completion_tokens: 50,
-            completion_tokens_details: { reasoning_tokens: reasoningTokens },
-            is_byok: false,
-            cost: 0.0005,
-          },
-          response,
-          'vercel'
-        );
-        await processTokenData(
-          { ...response, ...usage },
-          {
-            ...context,
-            provider: 'vercel',
-            custom_llm_pricing: [
-              {
-                start_context_length: 0,
-                input: 0,
-                output: 2,
-                reasoning: 4,
-              },
-            ],
-          }
-        );
-
-        expect((await findUserById(user.id))?.microdollars_used).toBe(expectedCost);
-      }
-    );
-
     const responseAlias = 'anthropic/claude-3.7-sonnet';
     const requestedModel = 'openrouter/free';
 
@@ -2415,6 +2440,71 @@ describe('logMicrodollarUsage', () => {
     expect(updatedUser?.microdollars_used).toBe(4000); // unchanged
   });
 
+  test('insertUsageRecord skips hourly repair at the start of the current UTC hour', async () => {
+    const user = await insertTestUser();
+    const { core, metadata } = await defineMicrodollarUsage();
+    // Allow the write to cross an hour boundary in the last few seconds of the hour.
+    const { rows } = await db.execute<{ hour: string }>(sql`
+      SELECT date_trunc('hour', clock_timestamp() + interval '10 seconds', 'UTC')::text AS hour
+    `);
+    const created_at = new Date(rows[0].hour).toISOString();
+    const result = await insertUsageRecord(
+      { ...core, kilo_user_id: user.id, created_at },
+      { ...metadata, created_at }
+    );
+    expect(result).toMatchObject({ wasRedelivery: false });
+    expect(
+      await db.query.usage_hourly_late_arrivals.findFirst({
+        where: eq(usage_hourly_late_arrivals.hour, created_at),
+      })
+    ).toBeUndefined();
+  });
+
+  test.each([
+    ['2025-03-31T23:59:59.999Z', 0],
+    ['2025-04-01T00:00:00.000Z', 1],
+  ] as const)(
+    'usage at %s is recorded and queues %i hourly repairs',
+    async (created_at, expected) => {
+      const user = await insertTestUser();
+      const { core, metadata } = await defineMicrodollarUsage();
+      const result = await insertUsageRecord(
+        { ...core, kilo_user_id: user.id, created_at },
+        { ...metadata, created_at }
+      );
+      expect(result).toMatchObject({ wasRedelivery: false });
+      const hour = new Date(created_at);
+      hour.setUTCMinutes(0, 0, 0);
+      expect(
+        await db.query.usage_hourly_late_arrivals.findMany({
+          where: eq(usage_hourly_late_arrivals.hour, hour.toISOString()),
+        })
+      ).toHaveLength(expected);
+    }
+  );
+
+  test('insertUsageRecord records one hourly repair signal per distinct late usage', async () => {
+    const user = await insertTestUser();
+    const hour = eq(usage_hourly_late_arrivals.hour, '2025-08-15T07:00:00.000Z');
+    const arrivals = () => db.query.usage_hourly_late_arrivals.findMany({ where: hour });
+    const { core, metadata } = await defineMicrodollarUsage();
+    const created_at = '2025-08-15T07:59:59.999Z';
+    const usage = { ...core, kilo_user_id: user.id, created_at };
+    const details = { ...metadata, created_at };
+
+    expect(await insertUsageRecord(usage, details)).toMatchObject({ wasRedelivery: false });
+    expect(await arrivals()).toHaveLength(1);
+
+    expect(await insertUsageRecord(usage, details)).toMatchObject({ wasRedelivery: true });
+    expect(await arrivals()).toHaveLength(1);
+
+    const id = crypto.randomUUID();
+    expect(await insertUsageRecord({ ...usage, id }, { ...details, id })).toMatchObject({
+      wasRedelivery: false,
+    });
+    expect(await arrivals()).toHaveLength(2);
+  });
+
   test('leaves the balance unchanged when the usage insert fails', async () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     const user = await insertTestUser({ microdollars_used: 1000 });
@@ -2681,13 +2771,14 @@ describe('logMicrodollarUsage', () => {
     ).toHaveLength(1);
   });
 
-  test('routing dictionary misses roll back with billing and retry without duplicate keys or charges', async () => {
+  test('routing dictionary misses and hourly repair roll back with billing and retry once', async () => {
     const user = await insertTestUser({
       id: 'routing-retry-user',
       google_user_email: 'routing-retry@example.com',
     });
     const fixture = await defineMicrodollarUsage();
-    const core = { ...fixture.core, kilo_user_id: user.id, cost: 50 };
+    const created_at = '2025-08-15T09:00:00.000Z';
+    const core = { ...fixture.core, kilo_user_id: user.id, cost: 50, created_at };
     const values = {
       picked_model: 'retry-routing/model',
       fresh_pick_model: 'retry-routing/model',
@@ -2695,7 +2786,7 @@ describe('logMicrodollarUsage', () => {
       fresh_pick_variant: 'retry-routing/variant',
       routing_table_version: 'retry-routing/version',
     };
-    const metadata = { ...fixture.metadata, ...values };
+    const metadata = { ...fixture.metadata, ...values, created_at };
     const originalTransaction = db.transaction.bind(db);
     const transaction = jest.spyOn(db, 'transaction').mockImplementationOnce((work, config) =>
       originalTransaction(async tx => {
@@ -2705,9 +2796,22 @@ describe('logMicrodollarUsage', () => {
         });
       }, config)
     );
+    const bouncerEvent = {
+      request_id: 'retry-routing-request',
+      payload: {
+        requestId: 'retry-routing-request',
+        accountId: `user:${user.id}`,
+        costMicrodollars: 50,
+      },
+    };
     try {
-      expect(await insertUsageRecord(core, metadata)).not.toBeNull();
+      expect(await insertUsageRecord(core, metadata, bouncerEvent)).not.toBeNull();
       expect(transaction).toHaveBeenCalledTimes(2);
+      expect(
+        await db.query.usage_hourly_late_arrivals.findMany({
+          where: eq(usage_hourly_late_arrivals.hour, created_at),
+        })
+      ).toHaveLength(1);
       expect(await readRoutingMetadata(core.id)).toMatchObject(values);
       expect(
         await db
@@ -3137,7 +3241,7 @@ describe('logMicrodollarUsage', () => {
         provider: 'custom',
         requested_model: 'acme/priced-custom-model',
         is_free: false,
-        custom_llm_pricing: [
+        pricing: [
           {
             start_context_length: 0,
             input: 2,
@@ -3168,56 +3272,76 @@ describe('logMicrodollarUsage', () => {
     expect((await findUserById(user.id))?.microdollars_used).toBe(1000 + pricedCost);
   });
 
-  test('bills partner usage at the partner pricing and keeps the upstream model', async () => {
-    const user = await insertTestUser({
-      id: 'test-partner-priced-user',
-      microdollars_used: 1000,
-      google_user_email: 'partner-priced@example.com',
-    });
+  test.each([
+    { usage: { cost: 0.0003 }, market: 300, extras: null },
+    {
+      usage: { cost: 0.002, is_byok: true, cost_details: { upstream_inference_cost: 0.02 } },
+      market: 22_000,
+      extras: 2_000,
+    },
+  ])(
+    'bills partner pricing with $extras in extras and keeps the upstream model',
+    async ({ usage, market, extras }) => {
+      const user = await insertTestUser({ microdollars_used: 1000 });
 
-    const result = await processTokenData(
-      {
-        ...BASE_USAGE_STATS,
-        model: 'partner-upstream-model',
-        messageId: null,
-        cost_mUsd: 300,
-        is_byok: null,
-      },
-      {
-        ...createBaseUsageContext(user),
+      const costs = processOpenRouterUsage(
+        {
+          ...usage,
+          prompt_tokens: 100,
+          completion_tokens: 50,
+          prompt_tokens_details: { cached_tokens: 5, cache_write_tokens: 10 },
+        },
+        BASE_USAGE_STATS,
+        'partner'
+      );
+      const result = await processTokenData(
+        {
+          ...BASE_USAGE_STATS,
+          ...costs,
+          model: 'partner-upstream-model',
+          messageId: null,
+        },
+        {
+          ...createBaseUsageContext(user),
+          provider: 'partner',
+          requested_model: 'moonshotai/kimi-k2.6',
+          is_free: false,
+          pricing: [
+            {
+              start_context_length: 0,
+              input: 2,
+              output: 10,
+              cache_read: 1,
+              cache_write: 3,
+            },
+          ],
+        }
+      );
+
+      // 85 uncached * 2 + 10 cache writes * 3 + 5 cache reads * 1 + 50 output * 10
+      const pricedCost = 705 + (extras ?? 0);
+      assert(result);
+      const usageRecord = await db.query.microdollar_usage.findFirst({
+        where: eq(microdollar_usage.id, result.usageId),
+      });
+      expect(usageRecord).toMatchObject({
         provider: 'partner',
+        model: 'partner-upstream-model',
         requested_model: 'moonshotai/kimi-k2.6',
-        is_free: false,
-        custom_llm_pricing: [
-          {
-            start_context_length: 0,
-            input: 2,
-            output: 10,
-            cache_read: 1,
-            cache_write: 3,
-          },
-        ],
-      }
-    );
-
-    // 85 uncached * 2 + 10 cache writes * 3 + 5 cache reads * 1 + 50 output * 10
-    const pricedCost = 705;
-    assert(result);
-    const usageRecord = await db.query.microdollar_usage.findFirst({
-      where: eq(microdollar_usage.id, result.usageId),
-    });
-    expect(usageRecord).toMatchObject({
-      provider: 'partner',
-      model: 'partner-upstream-model',
-      requested_model: 'moonshotai/kimi-k2.6',
-      cost: pricedCost,
-    });
-    const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
-      where: eq(microdollar_usage_metadata.id, result.usageId),
-    });
-    expect(metadataRecord).toMatchObject({ is_byok: true, is_user_byok: false });
-    expect((await findUserById(user.id))?.microdollars_used).toBe(1000 + pricedCost);
-  });
+        cost: pricedCost,
+      });
+      const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
+        where: eq(microdollar_usage_metadata.id, result.usageId),
+      });
+      expect(metadataRecord).toMatchObject({
+        is_byok: true,
+        is_user_byok: false,
+        market_cost: market,
+        non_inference_cost: extras,
+      });
+      expect((await findUserById(user.id))?.microdollars_used).toBe(1000 + pricedCost);
+    }
+  );
 
   test.each([
     ['custom', 'deleted'],
@@ -3343,6 +3467,7 @@ describe('logMicrodollarUsage', () => {
         user_byok: true,
         isStreaming: false,
         requested_model: 'opencode-go/deepseek-v4.1-flash',
+        pricing: [{ start_context_length: 0, input: 0.15, output: 0.6 }],
       },
       undefined,
       { ...OPENROUTER, type: 'direct-byok', inferenceProviderId: 'opencode-go' }
@@ -3367,7 +3492,12 @@ describe('logMicrodollarUsage', () => {
         choices: [
           { index: 0, message: { content: 'hi' }, delta: { content: 'hi' }, finish_reason: 'stop' },
         ],
-        usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+        usage: {
+          prompt_tokens: 10,
+          completion_tokens: 2,
+          completion_tokens_details: { reasoning_tokens: 1 },
+          total_tokens: 12,
+        },
       },
     },
     {
@@ -3377,7 +3507,11 @@ describe('logMicrodollarUsage', () => {
         model: 'upstream-model',
         content: [{ type: 'text', text: 'hi' }],
         stop_reason: 'end_turn',
-        usage: { input_tokens: 10, output_tokens: 2 },
+        usage: {
+          input_tokens: 10,
+          output_tokens: 2,
+          output_tokens_details: { thinking_tokens: 1 },
+        },
       },
     },
     {
@@ -3387,12 +3521,26 @@ describe('logMicrodollarUsage', () => {
         model: 'upstream-model',
         status: 'completed',
         output: [],
-        usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+        usage: {
+          input_tokens: 10,
+          output_tokens: 2,
+          output_tokens_details: { reasoning_tokens: 1 },
+          total_tokens: 12,
+        },
+      },
+    },
+    {
+      apiKind: 'generate_content',
+      response: {
+        responseId: 'direct-gemini',
+        modelVersion: 'upstream-model',
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'hi' }] } }],
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 1, thoughtsTokenCount: 1 },
       },
     },
   ] as const)('direct BYOK $apiKind usage', ({ apiKind, response }) => {
     test.each([false, true])(
-      'persists the serving inference provider with streaming=%s',
+      'persists the serving provider and estimated microdollars without billing, streaming=%s',
       async isStreaming => {
         const user = await insertTestUser();
         const events =
@@ -3421,6 +3569,14 @@ describe('logMicrodollarUsage', () => {
             user_byok: true,
             isStreaming,
             requested_model: 'neuralwatt/upstream-model',
+            pricing: [
+              {
+                start_context_length: 0,
+                input: 0.75,
+                output: 3,
+                reasoning: 9,
+              },
+            ],
           },
           undefined,
           { ...OPENROUTER, type: 'direct-byok', inferenceProviderId: 'neuralwatt' }
@@ -3435,9 +3591,17 @@ describe('logMicrodollarUsage', () => {
         expect(usageRecord).toMatchObject({
           provider: 'direct-byok',
           inference_provider: 'neuralwatt',
+          cost: 0,
           input_tokens: 10,
           output_tokens: 2,
           has_error: false,
+        });
+        const metadata = await db.query.microdollar_usage_metadata.findFirst({
+          where: eq(microdollar_usage_metadata.id, result.usageId),
+        });
+        expect(metadata).toMatchObject({
+          is_user_byok: true,
+          market_cost: 20,
         });
       }
     );
@@ -3650,7 +3814,7 @@ describe('logMicrodollarUsage', () => {
       google_user_email: 'byok-non-inference-custom-pricing@example.com',
     });
     const usageStats = { ...BASE_USAGE_STATS, messageId: null, cost_mUsd: 12_316 };
-    const customLlmPricing: ModelPricing = [
+    const pricing: ModelPricing = [
       {
         start_context_length: 0,
         input: 2,
@@ -3658,18 +3822,17 @@ describe('logMicrodollarUsage', () => {
         cache_read: 0.5,
       },
     ];
-    const customInferenceCost_mUsd = calculateTieredCost_mUsd(
-      customLlmPricing,
-      'acme/custom-priced',
-      { ...usageStats, cost_mUsd: 5316 }
-    );
+    const customInferenceCost_mUsd = calculateTieredCost_mUsd(pricing, 'acme/custom-priced', {
+      ...usageStats,
+      cost_mUsd: 5316,
+    });
 
     const result = await processTokenData(
       { ...usageStats, nonInferenceCost_mUsd: 7000 },
       {
         ...createBaseUsageContext(user),
         requested_model: 'acme/custom-priced',
-        custom_llm_pricing: customLlmPricing,
+        pricing,
       }
     );
 
@@ -3904,7 +4067,7 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
       project_id: null,
       requested_model: 'provider/requested-model',
       is_free: false,
-      custom_llm_pricing: null,
+      pricing: null,
       promptInfo: { system_prompt_kind: null },
       status_code: null,
       editor_name: 'vscode',
@@ -4110,7 +4273,7 @@ describe('toInsertableDbUsageRecord header-derived metadata bounds', () => {
     project_id: null,
     requested_model: 'provider/requested-model',
     is_free: false,
-    custom_llm_pricing: null,
+    pricing: null,
     promptInfo: { system_prompt_kind: null },
     status_code: 200,
     editor_name: null,

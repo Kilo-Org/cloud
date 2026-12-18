@@ -45,6 +45,87 @@ describe('createMemoryStorage', () => {
     s = createMemoryStorage();
   });
 
+  describe('batch', () => {
+    test('defers notifications and still serves in-batch reads', () => {
+      const idsCb = jest.fn();
+      const messageCb = jest.fn();
+      s.subscribe('messageIds', idsCb);
+      s.subscribe('message:msg-1', messageCb);
+
+      s.batch!(() => {
+        s.upsertMessage(makeMsg('msg-1'));
+        s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hi'));
+
+        expect(s.getMessageIds()).toEqual(['msg-1']);
+        expect(s.getParts('msg-1')).toHaveLength(1);
+        expect(idsCb).not.toHaveBeenCalled();
+        expect(messageCb).not.toHaveBeenCalled();
+      });
+
+      expect(idsCb).toHaveBeenCalledTimes(1);
+      expect(messageCb).toHaveBeenCalledTimes(1);
+    });
+
+    test('re-entrant batches flush partial writes on throw and reset depth', () => {
+      const idsCb = jest.fn();
+      const messageCb = jest.fn();
+      s.subscribe('messageIds', idsCb);
+      s.subscribe('message:msg-b', messageCb);
+      expect(() =>
+        s.batch!(() => {
+          s.batch!(() => {
+            s.upsertMessage(makeMsg('msg-a'));
+          });
+          expect(idsCb).not.toHaveBeenCalled();
+          s.upsertMessage(makeMsg('msg-b'));
+          throw new Error('boom');
+        })
+      ).toThrow('boom');
+
+      expect(s.getMessageIds()).toEqual(['msg-a', 'msg-b']);
+      expect(idsCb).toHaveBeenCalledTimes(1);
+      expect(messageCb).toHaveBeenCalledTimes(1);
+      s.batch!(() => {
+        s.upsertMessage(makeMsg('msg-c'));
+      });
+      expect(s.getMessageIds()).toEqual(['msg-a', 'msg-b', 'msg-c']);
+    });
+
+    test('a throwing subscriber does not drop queued notifications or mask the batch error', () => {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const calls: string[] = [];
+        const idsCb = jest.fn();
+        const partsCb = jest.fn();
+        s.subscribe('message:msg-1', () => {
+          calls.push('throwing');
+          throw new Error('subscriber failed');
+        });
+        s.subscribe('message:msg-1', () => {
+          calls.push('survivor');
+        });
+        s.subscribe('parts:msg-1', partsCb);
+        s.subscribe('messageIds', idsCb);
+
+        expect(() =>
+          s.batch!(() => {
+            s.upsertMessage(makeMsg('msg-1'));
+            s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hi'));
+            throw new Error('batch failed');
+          })
+        ).toThrow('batch failed');
+
+        expect(calls).toEqual(['throwing', 'survivor']);
+        expect(partsCb).toHaveBeenCalledTimes(1);
+        expect(idsCb).toHaveBeenCalledTimes(1);
+        expect(s.getMessageIds()).toEqual(['msg-1']);
+        expect(s.getParts('msg-1')).toHaveLength(1);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+  });
+
   describe('upsertMessage', () => {
     test('new message is added to messageIds', () => {
       s.upsertMessage(makeMsg('msg-1'));
@@ -389,6 +470,13 @@ describe('createMemoryStorage', () => {
     test('messageIds subscription fires on new message insert', () => {
       const cb = jest.fn();
       s.subscribe('messageIds', cb);
+      s.upsertMessage(makeMsg('msg-1'));
+      expect(cb).toHaveBeenCalledTimes(1);
+    });
+
+    test('message:{id} subscription fires on new message insert', () => {
+      const cb = jest.fn();
+      s.subscribe('message:msg-1', cb);
       s.upsertMessage(makeMsg('msg-1'));
       expect(cb).toHaveBeenCalledTimes(1);
     });

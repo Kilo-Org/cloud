@@ -21,11 +21,7 @@ import {
 } from './endpoints';
 import { createLocalAgentHello } from './environment';
 import type { LocalAgentApiAvailability } from './environment';
-import type {
-  LocalAgentExtensionHello,
-  LocalAgentIncomingEnvelope,
-  LocalAgentTransport,
-} from './envelope';
+import type { LocalAgentExtensionHello, LocalAgentIncomingEnvelope } from './envelope';
 import {
   LOCAL_AGENT_ERROR_CODES,
   LocalAgentRpcError,
@@ -66,7 +62,7 @@ import { connectLoopbackSocket } from './websocket';
 
 const WATCHDOG_PERIOD_MINUTES = 0.5;
 const NATIVE_ENDPOINT_ID = 'native';
-const sessionHandleParamSchema = z.string().min(1);
+type PendingControllerRegistration = { stale: boolean; promise: Promise<void> };
 
 export type LocalAgentAlarmsApi = {
   create(name: string, info: { periodInMinutes: number }): void;
@@ -282,6 +278,10 @@ export const startLocalAgentsHost = (
 
   const connections = new Map<string, LocalAgentConnection>();
   const controllerConnections = new Map<string, LocalAgentConnection>();
+  const pendingControllerRegistrations = new Map<
+    LocalAgentConnection,
+    Map<string, PendingControllerRegistration>
+  >();
   /* Per loopback hub, the last time it was reachable, for the settings section's reconnecting/unreachable split. */
   const lastConnectedAt = new Map<string, number>();
   const cleanup: (() => void)[] = [];
@@ -298,10 +298,19 @@ export const startLocalAgentsHost = (
   let enabled = false;
   let settingsLoaded = false;
   let stopped = false;
+  let publishedStatus = '';
 
   const publishStatus = (): Promise<void> =>
     publish(async () => {
-      await saveLocalAgentStatus(storage, statusOf(connections, lastConnectedAt));
+      const endpoints = statusOf(connections, lastConnectedAt);
+      const serialized = JSON.stringify(endpoints);
+
+      if (serialized === publishedStatus) {
+        return;
+      }
+
+      await saveLocalAgentStatus(storage, endpoints);
+      publishedStatus = serialized;
     });
 
   /** Connection-driven bookkeeping must never surface as an unhandled rejection. */
@@ -309,11 +318,83 @@ export const startLocalAgentsHost = (
     void (async (): Promise<void> => {
       try {
         await task();
-        await publishStatus();
       } catch {
-        // Transient bookkeeping and status failures surface through the connection state.
+        // Transient bookkeeping failures surface through the connection state.
       }
     })();
+  };
+
+  const removePendingRegistration = (
+    connection: LocalAgentConnection,
+    controllerId: string
+  ): void => {
+    const pending = pendingControllerRegistrations.get(connection);
+    const entry = pending?.get(controllerId);
+
+    if (pending === undefined || entry === undefined) {
+      return;
+    }
+
+    entry.stale = true;
+    pending.delete(controllerId);
+
+    if (pending.size === 0) {
+      pendingControllerRegistrations.delete(connection);
+    }
+  };
+
+  const removePendingForController = (controllerId: string): void => {
+    for (const [connection, pending] of pendingControllerRegistrations) {
+      const entry = pending.get(controllerId);
+
+      if (entry !== undefined) {
+        entry.stale = true;
+        pending.delete(controllerId);
+      }
+
+      if (pending.size === 0) {
+        pendingControllerRegistrations.delete(connection);
+      }
+    }
+  };
+
+  const removePendingForConnection = (connection: LocalAgentConnection): string[] => {
+    const pending = pendingControllerRegistrations.get(connection);
+
+    if (pending === undefined) {
+      return [];
+    }
+
+    for (const entry of pending.values()) {
+      entry.stale = true;
+    }
+
+    pendingControllerRegistrations.delete(connection);
+
+    return [...pending.keys()];
+  };
+
+  const removeAllPendingRegistrations = (): void => {
+    for (const pending of pendingControllerRegistrations.values()) {
+      for (const entry of pending.values()) {
+        entry.stale = true;
+      }
+    }
+
+    pendingControllerRegistrations.clear();
+  };
+
+  const hasPendingRegistrationOnOtherConnection = (
+    controllerId: string,
+    connection: LocalAgentConnection
+  ): boolean => {
+    for (const [other, pending] of pendingControllerRegistrations) {
+      if (other !== connection && pending.get(controllerId)?.stale === false) {
+        return true;
+      }
+    }
+
+    return false;
   };
 
   /** A controller the user disconnected stays out of the registry; its `session.open` answers `user_stopped`. */
@@ -325,16 +406,52 @@ export const startLocalAgentsHost = (
       return;
     }
 
-    const transport: LocalAgentTransport = connection.endpoint.transport;
-    const registered = await registry.registerController({
-      controllerId,
-      transport,
-      ...(connection.endpoint.transport === 'loopback' ? { hubId: connection.endpoint.hubId } : {}),
-    });
+    const existing = pendingControllerRegistrations.get(connection)?.get(controllerId);
 
-    if (registered) {
-      controllerConnections.set(controllerId, connection);
+    if (existing !== undefined && !existing.stale) {
+      await existing.promise;
+
+      return;
     }
+
+    const entry: PendingControllerRegistration = { promise: Promise.resolve(), stale: false };
+    let pending = pendingControllerRegistrations.get(connection);
+
+    if (pending === undefined) {
+      pending = new Map();
+      pendingControllerRegistrations.set(connection, pending);
+    }
+
+    pending.set(controllerId, entry);
+
+    const registration = (async (): Promise<void> => {
+      try {
+        const { endpoint } = connection;
+        const registered = await registry.registerController({
+          controllerId,
+          transport: endpoint.transport,
+          ...(endpoint.transport === 'loopback' ? { hubId: endpoint.hubId } : {}),
+        });
+
+        if (registered && !entry.stale) {
+          controllerConnections.set(controllerId, connection);
+        }
+      } finally {
+        const current = pendingControllerRegistrations.get(connection);
+
+        if (current !== undefined && current.get(controllerId) === entry) {
+          current.delete(controllerId);
+
+          if (current.size === 0) {
+            pendingControllerRegistrations.delete(connection);
+          }
+        }
+      }
+    })();
+
+    entry.promise = registration;
+
+    await registration;
   };
 
   const handleRpc = async (
@@ -348,16 +465,6 @@ export const startLocalAgentsHost = (
     }
 
     try {
-      // A handle the user stopped answers `user_stopped` even before the dispatcher looks for its row, and after a worker restart.
-      const stoppedParam = sessionHandleParamSchema.safeParse(message.params['sessionHandle']);
-
-      if (stoppedParam.success && (await registry.wasStopped(stoppedParam.data))) {
-        throw new LocalAgentRpcError(
-          LOCAL_AGENT_ERROR_CODES.userStopped,
-          'The user stopped this agent session.'
-        );
-      }
-
       const result = await dispatcher.handle(controllerId, message.method, message.params);
 
       connection.send(controllerId, buildResultMessage(message.id, result));
@@ -384,7 +491,17 @@ export const startLocalAgentsHost = (
     }
 
     if (envelope.type === 'controller.disconnected') {
+      const owner = controllerConnections.get(envelope.controllerId);
+
+      // A stale disconnect from a former owner must not drop the controller another connection took over.
+      if (owner !== undefined && owner !== connection) {
+        removePendingRegistration(connection, envelope.controllerId);
+
+        return;
+      }
+
       controllerConnections.delete(envelope.controllerId);
+      removePendingForController(envelope.controllerId);
       runTask(async () => {
         await registry.removeController(envelope.controllerId);
       });
@@ -404,16 +521,38 @@ export const startLocalAgentsHost = (
    * is still there gets `session_lost` for the old handle and opens a new session.
    */
   const forgetControllersOf = async (connection: LocalAgentConnection): Promise<void> => {
-    const controllerIds: string[] = [];
+    const controllerIds = new Set<string>();
 
     for (const [controllerId, mapped] of controllerConnections) {
       if (mapped === connection) {
-        controllerIds.push(controllerId);
+        controllerIds.add(controllerId);
       }
     }
 
+    for (const controllerId of removePendingForConnection(connection)) {
+      const mapped = controllerConnections.get(controllerId);
+
+      // Another connection may have taken the controller over while this one's registration was in flight.
+      if (mapped === undefined || mapped === connection) {
+        controllerIds.add(controllerId);
+      }
+    }
+
+    const removals = [...controllerIds].filter(controllerId => {
+      // Another connection has a registration in flight: let it take the controller over instead of removing its row.
+      if (hasPendingRegistrationOnOtherConnection(controllerId, connection)) {
+        if (controllerConnections.get(controllerId) === connection) {
+          controllerConnections.delete(controllerId);
+        }
+
+        return false;
+      }
+
+      return true;
+    });
+
     await Promise.all(
-      controllerIds.map(async controllerId => {
+      removals.map(async controllerId => {
         controllerConnections.delete(controllerId);
         const removed = await registry.removeController(controllerId);
 
@@ -426,10 +565,6 @@ export const startLocalAgentsHost = (
         );
       })
     );
-
-    if (controllerIds.length > 0) {
-      await publishStatus();
-    }
   };
 
   const addConnection = (
@@ -495,6 +630,7 @@ export const startLocalAgentsHost = (
   };
 
   const revokeAll = async (reason: 'switch_off' | 'user_stop'): Promise<void> => {
+    removeAllPendingRegistrations();
     const revoked = await registry.takeAllSessions();
 
     // Every stopped session ends in the runtime too: its group turns grey (D12) and its leases are released.
@@ -515,6 +651,7 @@ export const startLocalAgentsHost = (
   const disconnectController = async (controllerId: string): Promise<void> => {
     const connection = controllerConnections.get(controllerId);
 
+    removePendingForController(controllerId);
     // Unmapped before the registry write: a call racing the click asks the registry, which refuses it.
     controllerConnections.delete(controllerId);
     // The registry remembers the ended handles as stopped by the user: a late call answers `user_stopped`, also after a restart.
@@ -794,7 +931,6 @@ export const startLocalAgentsHost = (
 
   const stopAll = async (): Promise<void> => {
     await revokeAll('user_stop');
-    await publishStatus();
   };
 
   const handlePanelCommand = (command: LocalAgentPanelCommand): Promise<void> =>
@@ -893,14 +1029,18 @@ export const startLocalAgentsHost = (
     ready: ready.promise,
     stop: () => {
       stopped = true;
+      registry.invalidate();
 
       for (const remove of cleanup) {
         remove();
       }
 
+      // Closing first lets each connection's teardown queue removals behind its in-flight registrations.
       for (const connection of connections.values()) {
         closeConnection(connection);
       }
+
+      removeAllPendingRegistrations();
     },
   };
 };

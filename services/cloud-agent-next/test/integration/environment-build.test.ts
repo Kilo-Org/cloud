@@ -22,7 +22,8 @@ import type {
   BuilderAllocation,
   BuilderProvider,
 } from '../../src/environment-build/builder-provider.js';
-import type { BuildStore } from '../../src/environment-build/store.js';
+import { parseBuildBillingAdmission, type BuildStore } from '../../src/environment-build/store.js';
+import type { NativeBuildScm } from '../../src/environment-build/native-build-scm.js';
 import type { SnapshotCaptureResult } from '../../src/sandbox-control/snapshots.js';
 import { BuilderRetryableError } from '../../src/environment-build/builder-errors.js';
 import { MAX_BUILD_LOG_BYTES } from '../../src/environment-build/policy.js';
@@ -32,6 +33,12 @@ import { networkSecretFixture } from '../helpers/network-secrets.js';
 import { builderSandboxId } from '../../src/environment-build/builder-provider.js';
 import { resolveOutboundCredential } from '../../src/sandbox-control/resolve-outbound-credential.js';
 import { environmentSnapshotDecision } from '../../src/control-plane/sandbox/environment-snapshot-launch.js';
+import { createControlPlaneCredential } from '../../src/sandbox-control/managed-credential.js';
+import { builderCredentialScope } from '../../src/network-secrets/builder-scope.js';
+import {
+  createFakeCredentialBroker,
+  type FakeCredentialBroker,
+} from './helpers/fake-credentials.js';
 
 const OWNER = { type: 'organization' as const, id: '22222222-2222-4222-8222-222222222222' };
 const REPOSITORY = { platform: 'github' as const, repoFullName: 'acme/widgets' };
@@ -68,8 +75,13 @@ type Harness = {
   logs: Array<{ message: string; fields: Record<string, unknown> }>;
   /** The live `/v1` entitlement recheck; unset means it always allows. */
   sandboxV1Admission?: NonNullable<CoordinatorDeps['sandboxV1Admission']>;
-  billingAdmission?: (allocation: BuilderAllocation) => Promise<void>;
+  billingAdmission?: (
+    allocation: BuilderAllocation
+  ) => Promise<{ billingGeneration?: string } | void>;
+  billingGeneration?: (allocation: BuilderAllocation) => Promise<string | undefined>;
   unsupportedReason: string | null;
+  /** The repository credential broker the builder DO issues aliases from. */
+  broker: FakeCredentialBroker;
 };
 
 /** The profile package's reference, the shape `readEnvironmentReference` returns. */
@@ -123,12 +135,11 @@ async function setup(): Promise<Harness> {
     alarms: [],
     logs: [],
     unsupportedReason: null,
+    broker: createFakeCredentialBroker(),
   };
   const provider: BuilderProvider = {
     bind: allocation => ({
-      admitBilling: async () => {
-        await harness.billingAdmission?.(allocation);
-      },
+      admitBilling: async () => await harness.billingAdmission?.(allocation),
       launch: async launch => {
         if (harness.launchError) throw harness.launchError;
         harness.launches.push({
@@ -149,6 +160,14 @@ async function setup(): Promise<Harness> {
       },
       renewLease: async () => undefined,
     }),
+    billingGeneration: async allocation => {
+      try {
+        const generation = await harness.billingGeneration?.(allocation);
+        return generation === undefined ? undefined : { kind: 'generation' as const, generation };
+      } catch {
+        return { kind: 'unavailable' as const };
+      }
+    },
     runtimeReleaseId: async () => 'release-1',
     snapshotBase: input => resolveBuilderSnapshotBase(input, async () => harness.currentImage),
   };
@@ -157,8 +176,12 @@ async function setup(): Promise<Harness> {
       initialized: Promise<void>;
       store: BuildStore;
       coordinator?: EnvironmentBuildCoordinator;
+      env: { GIT_TOKEN_SERVICE?: unknown };
+      nativeScmFor(environmentId: string): Promise<NativeBuildScm>;
     };
     await host.initialized;
+    host.env.GIT_TOKEN_SERVICE = harness.broker;
+    const nativeScm = await host.nativeScmFor(environmentId);
     const deps: CoordinatorDeps = {
       networkSecretExcludedUrls: () => [],
       now: () => Date.now(),
@@ -222,7 +245,7 @@ async function setup(): Promise<Harness> {
       sandboxV1Admission: input =>
         harness.sandboxV1Admission?.(input) ?? Promise.resolve({ ok: true }),
       preparation: createBuilderPreparation({
-        gitSource: input => deps.environment.gitSource(input),
+        scm: { 'cloudflare-containers': nativeScm },
         decryptSecrets: () => ({ TOKEN: 'secret-value' }),
       }),
       billingInput: ({ sandboxId, buildId }) => ({
@@ -295,6 +318,15 @@ async function readyBuild(harness: Harness) {
   await tick(harness);
   const auth = runnerAuth(harness, accepted.buildId);
   return { buildId: accepted.buildId, auth };
+}
+
+/** A build whose runner took its input and removed repository credentials, as before a ready report. */
+async function servedBuild(harness: Harness) {
+  const build = await readyBuild(harness);
+  const input = await harness.stub.runnerInput(build.auth);
+  if ('refused' in input) throw new Error(`Builder input refused: ${input.refused}`);
+  await expect(harness.stub.runnerRetireScm(build.auth)).resolves.toBe('ok');
+  return build;
 }
 
 afterEach(async () => {
@@ -394,6 +426,7 @@ describe('network secrets for environment builds', () => {
     expect(
       await resolveOutboundCredential(env, { ...request, url: 'https://other.example.com/' })
     ).toEqual({ type: 'network-denied', key: 'SERVICE_TOKEN', reason: 'host_mismatch' });
+    await expect(h.stub.runnerRetireScm(auth)).resolves.toBe('ok');
     await h.stub.runnerResult(auth, {
       outcome: 'ready',
       commit: 'a'.repeat(40),
@@ -409,6 +442,250 @@ describe('network secrets for environment builds', () => {
     );
     expect(retained).toBeNull();
   });
+});
+
+describe('repository aliases for Cloudflare builders', () => {
+  it('serves every caller of a new build object from one alias service', async () => {
+    const environmentId = crypto.randomUUID();
+    const instances = await runInDurableObject(
+      namespace.getByName(environmentId),
+      async instance => {
+        const host = instance as unknown as {
+          nativeScmFor(environmentId: string): Promise<NativeBuildScm>;
+          coordinatorFor(environmentId: string): Promise<unknown>;
+        };
+        return {
+          scm: await Promise.all([
+            host.nativeScmFor(environmentId),
+            host.nativeScmFor(environmentId),
+          ]),
+          coordinators: await Promise.all([
+            host.coordinatorFor(environmentId),
+            host.coordinatorFor(environmentId),
+          ]),
+        };
+      }
+    );
+    expect(instances.scm[1]).toBe(instances.scm[0]);
+    // The coordinator owns the AWS builds' admission queue.
+    expect(instances.coordinators[1]).toBe(instances.coordinators[0]);
+  });
+
+  const ALIAS = /^kcp1\.[A-Za-z0-9_-]+\.github\.[a-f0-9]{64}$/;
+
+  async function builderContainerId(harness: Harness): Promise<string> {
+    return env.SANDBOX_CONTAINERS.idFromName(
+      await builderSandboxId(harness.environmentId)
+    ).toString();
+  }
+
+  async function aliasRequest(harness: Harness, credential: string) {
+    return {
+      credential,
+      outboundContainerId: await builderContainerId(harness),
+      url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    };
+  }
+
+  async function deliveredAlias(harness: Harness, auth: RunnerAuth): Promise<string> {
+    const input = await harness.stub.runnerInput(auth);
+    if ('refused' in input || !input.git) throw new Error('Builder input refused');
+    return input.git.token;
+  }
+
+  it('delivers an alias, never the repository token, and resolves it for the builder only', async () => {
+    const h = await setup();
+    const { auth } = await readyBuild(h);
+    const input = await h.stub.runnerInput(auth);
+    if ('refused' in input) throw new Error('Builder input refused');
+    expect(input).toMatchObject({
+      retireScm: true,
+      git: { url: 'https://github.com/acme/widgets.git', platform: 'github' },
+    });
+    expect(input.git?.token).toMatch(ALIAS);
+    // The member authorization still reads a token; it must never reach the builder.
+    expect(JSON.stringify(input)).not.toContain('gh-token');
+    expect(await deliveredAlias(h, auth)).toBe(input.git?.token);
+    expect(h.broker.githubIssued()).toBe(1);
+
+    const request = await aliasRequest(h, input.git?.token ?? '');
+    expect(await resolveOutboundCredential(env, request)).toEqual({
+      credential: expect.stringMatching(/^kgh2\./),
+    });
+    expect(
+      await resolveOutboundCredential(env, { ...request, outboundContainerId: 'another-container' })
+    ).toBeNull();
+    const kilo = createControlPlaneCredential(builderCredentialScope(h.environmentId), 'kilo');
+    expect(await resolveOutboundCredential(env, { ...request, credential: kilo })).toBeNull();
+
+    await expect(h.stub.runnerRetireScm(auth)).resolves.toBe('ok');
+    await expect(h.stub.runnerRetireScm(auth)).resolves.toBe('ok');
+    expect(await resolveOutboundCredential(env, request)).toBeNull();
+    await expect(h.stub.runnerInput(auth)).resolves.toEqual({ refused: 'gone' });
+    await h.stub.runnerResult(auth, {
+      outcome: 'ready',
+      commit: 'a'.repeat(40),
+      branch: 'main',
+      setupDurationMs: 1,
+    });
+    await drive(h);
+    expect((await status(h)).latestBuild).toMatchObject({ state: 'succeeded' });
+  });
+
+  it('refuses another build alias and an alias of a build that left preparing', async () => {
+    const h = await setup();
+    const first = await readyBuild(h);
+    const firstAlias = await deliveredAlias(h, first.auth);
+    await h.stub.runnerResult(first.auth, {
+      outcome: 'failed',
+      step: 'setup',
+      reason: 'setup_failed',
+    });
+    expect(await resolveOutboundCredential(env, await aliasRequest(h, firstAlias))).toBeNull();
+    await drive(h);
+
+    const second = await readyBuild(h);
+    const secondAlias = await deliveredAlias(h, second.auth);
+    expect(secondAlias).not.toBe(firstAlias);
+    expect(await resolveOutboundCredential(env, await aliasRequest(h, firstAlias))).toBeNull();
+    expect(await resolveOutboundCredential(env, await aliasRequest(h, secondAlias))).toEqual({
+      credential: expect.stringMatching(/^kgh2\./),
+    });
+  });
+
+  it('fails a ready report while the alias is still live', async () => {
+    const h = await setup();
+    const { buildId, auth } = await readyBuild(h);
+    await deliveredAlias(h, auth);
+    await expect(
+      h.stub.runnerResult(auth, {
+        outcome: 'ready',
+        commit: 'a'.repeat(40),
+        branch: 'main',
+        setupDurationMs: 1,
+      })
+    ).resolves.toEqual({ refused: 'gone' });
+    expect((await h.stub.build({ environmentId: h.environmentId, buildId }))?.failureReason).toBe(
+      'cleanup_failed'
+    );
+  });
+
+  it('refuses retirement and a ready report from a runner that never asked for input', async () => {
+    const h = await setup();
+    const { buildId, auth } = await readyBuild(h);
+    await expect(h.stub.runnerRetireScm(auth)).resolves.toEqual({ refused: 'gone' });
+    await expect(
+      h.stub.runnerResult(auth, {
+        outcome: 'ready',
+        commit: 'a'.repeat(40),
+        branch: 'main',
+        setupDurationMs: 1,
+      })
+    ).resolves.toEqual({ refused: 'gone' });
+    expect((await h.stub.build({ environmentId: h.environmentId, buildId }))?.failureReason).toBe(
+      'cleanup_failed'
+    );
+  });
+
+  it('confirms a build admitted before repository aliases', async () => {
+    const h = await setup();
+    const { buildId, auth } = await readyBuild(h);
+    // A build admitted by the previous Worker has no repository authority state.
+    await runInDurableObject(h.stub, async instance => {
+      (instance as unknown as { store: BuildStore }).store.setProviderState(buildId, undefined);
+    });
+    await expect(
+      h.stub.runnerResult(auth, {
+        outcome: 'ready',
+        commit: 'a'.repeat(40),
+        branch: 'main',
+        setupDurationMs: 1,
+      })
+    ).resolves.toBe('ok');
+    await drive(h);
+    expect((await status(h)).latestBuild).toMatchObject({ buildId, state: 'succeeded' });
+  });
+
+  it('stores a renewed capability for the next request', async () => {
+    const h = await setup();
+    const { buildId, auth } = await readyBuild(h);
+    const alias = await deliveredAlias(h, auth);
+    const expired = Date.now() - 1_000;
+    await runInDurableObject(h.stub, async instance => {
+      const { store } = instance as unknown as { store: BuildStore };
+      // Expire the cached capability so the next request renews it at the broker.
+      const state = store.providerState(buildId) as {
+        scm: { scm: { capability: { issuedAt: number; expiresAt: number } } };
+      };
+      state.scm.scm.capability.issuedAt = expired - 1_000;
+      state.scm.scm.capability.expiresAt = expired;
+      store.setProviderState(buildId, state);
+    });
+    const request = await aliasRequest(h, alias);
+    expect(await resolveOutboundCredential(env, request)).toMatchObject({
+      credential: expect.any(String),
+    });
+    const stored = (await runInDurableObject(h.stub, instance =>
+      (instance as unknown as { store: BuildStore }).store.providerState(buildId)
+    )) as { scm: { scm: { capability: { expiresAt: number } } } };
+    expect(stored.scm.scm.capability.expiresAt).toBeGreaterThan(Date.now());
+  });
+
+  it.each(['retirement', 'cancellation'] as const)(
+    'does not restore authority when %s races a renewal',
+    async fence => {
+      const h = await setup();
+      const { buildId, auth } = await readyBuild(h);
+      const alias = await deliveredAlias(h, auth);
+      let renewals = 0;
+      let release = () => {};
+      const held = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      await runInDurableObject(h.stub, async instance => {
+        const host = instance as unknown as {
+          store: BuildStore;
+          env: { GIT_TOKEN_SERVICE?: unknown };
+        };
+        // Expire the cached capability so the next request renews it at the broker.
+        const state = host.store.providerState(buildId) as {
+          scm: { scm: { capability: { issuedAt: number; expiresAt: number } } };
+        };
+        state.scm.scm.capability.issuedAt = Date.now() - 2_000;
+        state.scm.scm.capability.expiresAt = Date.now() - 1_000;
+        host.store.setProviderState(buildId, state);
+        host.env.GIT_TOKEN_SERVICE = {
+          issueGitHubSessionCapability: async (params: { githubRepo?: string }) => {
+            renewals += 1;
+            await held;
+            return h.broker.issueGitHubSessionCapability(params);
+          },
+        };
+      });
+      const request = await aliasRequest(h, alias);
+      const renewal = resolveOutboundCredential(env, request);
+      await vi.waitFor(() => expect(renewals).toBe(1));
+      if (fence === 'retirement') {
+        await expect(h.stub.runnerRetireScm(auth)).resolves.toBe('ok');
+      } else {
+        await h.stub.cancel({ environmentId: h.environmentId, buildId });
+      }
+      const fenced = await runInDurableObject(h.stub, instance =>
+        (instance as unknown as { store: BuildStore }).store.providerState(buildId)
+      );
+      release();
+      expect(await renewal).toBeNull();
+      // The renewal stored nothing: the state is the one the fence left.
+      expect(
+        await runInDurableObject(h.stub, instance =>
+          (instance as unknown as { store: BuildStore }).store.providerState(buildId)
+        )
+      ).toEqual(fenced);
+      if (fence === 'retirement') expect(fenced).toEqual({ format: 1, scm: 'retired' });
+      else expect(await resolveOutboundCredential(env, request)).toBeNull();
+    }
+  );
 });
 
 describe('sandbox v1 build admission', () => {
@@ -508,6 +785,133 @@ describe('sandbox v1 build admission', () => {
     await manualBuild(harness);
     await tick(harness);
     expect(harness.launches).toHaveLength(1);
+  });
+
+  it('records fresh admission on launch and reuses it for running rechecks', async () => {
+    const harness = await setup();
+    const calls: Array<{ recordedAdmission: boolean }> = [];
+    harness.sandboxV1Admission = async input => {
+      calls.push({ recordedAdmission: input.recordedAdmission });
+      return { ok: true, admission: { policy: 'exempt', admitted: true } };
+    };
+    harness.billingAdmission = async () => ({ billingGeneration: 'gen-1' });
+    harness.billingGeneration = async () => 'gen-1';
+    const accepted = await harness.stub.requestBuild({
+      environmentId: harness.environmentId,
+      owner: OWNER,
+      expectedRevision: harness.environment.revision,
+      requestId: crypto.randomUUID(),
+      trigger: 'manual',
+      actorUserId: 'user-1',
+      admission: 'sandbox_v1',
+    });
+    if (accepted.status !== 'accepted') throw new Error('build not accepted');
+    const readBillingAdmission = () =>
+      runInDurableObject(
+        harness.stub,
+        async instance =>
+          (instance as unknown as { store: BuildStore }).store.build(accepted.buildId)
+            ?.billing_admission ?? null
+      );
+    expect(await readBillingAdmission()).toBeNull();
+    expect(calls).toHaveLength(0);
+
+    await tick(harness);
+    expect(calls).toEqual([{ recordedAdmission: false }]);
+    expect(parseBuildBillingAdmission(await readBillingAdmission())).toEqual({
+      admitted: true,
+      policy: 'exempt',
+      billingGeneration: 'gen-1',
+    });
+
+    const auth = runnerAuth(harness, accepted.buildId);
+    await runInDurableObject(harness.stub, instance => {
+      (
+        instance as unknown as { coordinator: { lastLeaseRenewalAt: number } }
+      ).coordinator.lastLeaseRenewalAt = 0;
+    });
+    await expect(harness.stub.runnerEvents(auth, { sequence: 1, logs: ['x'] })).resolves.toEqual({
+      action: 'continue',
+    });
+    expect(calls).toEqual([{ recordedAdmission: false }, { recordedAdmission: true }]);
+  });
+
+  it('requires fresh admission and a new record after a replacement generation', async () => {
+    const harness = await setup();
+    const calls: Array<{ recordedAdmission: boolean }> = [];
+    harness.sandboxV1Admission = async input => {
+      calls.push({ recordedAdmission: input.recordedAdmission });
+      return { ok: true, admission: { policy: 'charged', admitted: true } };
+    };
+    harness.billingAdmission = async () => ({ billingGeneration: 'gen-1' });
+    harness.billingGeneration = async () => 'gen-1';
+    const accepted = await harness.stub.requestBuild({
+      environmentId: harness.environmentId,
+      owner: OWNER,
+      expectedRevision: harness.environment.revision,
+      requestId: crypto.randomUUID(),
+      trigger: 'manual',
+      actorUserId: 'user-1',
+      admission: 'sandbox_v1',
+    });
+    if (accepted.status !== 'accepted') throw new Error('build not accepted');
+    await tick(harness);
+    const auth = runnerAuth(harness, accepted.buildId);
+    harness.billingGeneration = async () => 'gen-2';
+    await runInDurableObject(harness.stub, instance => {
+      (
+        instance as unknown as { coordinator: { lastLeaseRenewalAt: number } }
+      ).coordinator.lastLeaseRenewalAt = 0;
+    });
+    await expect(harness.stub.runnerEvents(auth, { sequence: 1, logs: ['x'] })).resolves.toEqual({
+      action: 'continue',
+    });
+    expect(calls).toEqual([{ recordedAdmission: false }, { recordedAdmission: false }]);
+    const row = await runInDurableObject(
+      harness.stub,
+      async instance =>
+        (instance as unknown as { store: BuildStore }).store.build(accepted.buildId)
+          ?.billing_admission ?? null
+    );
+    expect(parseBuildBillingAdmission(row)?.billingGeneration).toBe('gen-2');
+  });
+
+  it('defers a running builder renewal when its billing generation cannot be read', async () => {
+    const harness = await setup();
+    harness.sandboxV1Admission = async () => ({
+      ok: true,
+      admission: { policy: 'charged', admitted: true },
+    });
+    harness.billingAdmission = async () => ({ billingGeneration: 'gen-1' });
+    harness.billingGeneration = async () => 'gen-1';
+    const accepted = await harness.stub.requestBuild({
+      environmentId: harness.environmentId,
+      owner: OWNER,
+      expectedRevision: harness.environment.revision,
+      requestId: crypto.randomUUID(),
+      trigger: 'manual',
+      actorUserId: 'user-1',
+      admission: 'sandbox_v1',
+    });
+    if (accepted.status !== 'accepted') throw new Error('build not accepted');
+    await tick(harness);
+    const auth = runnerAuth(harness, accepted.buildId);
+    harness.billingGeneration = async () => {
+      throw new Error('projection failed');
+    };
+    await runInDurableObject(harness.stub, instance => {
+      (
+        instance as unknown as { coordinator: { lastLeaseRenewalAt: number } }
+      ).coordinator.lastLeaseRenewalAt = 0;
+    });
+    await expect(harness.stub.runnerEvents(auth, { sequence: 1, logs: ['x'] })).resolves.toEqual({
+      action: 'continue',
+    });
+    expect(harness.logs).toContainEqual({
+      message: 'Environment build entitlement check is unavailable; retrying',
+      fields: expect.objectContaining({ reason: 'billing_generation_unavailable' }),
+    });
+    expect((await status(harness)).activeBuild?.state).toBe('preparing');
   });
 
   it('remembers a coalesced request id after its build ends', async () => {
@@ -618,7 +1022,7 @@ describe('environment build lifecycle', () => {
     'cleans up %s during publication and permits a later build',
     async (reason, error) => {
       const h = await setup();
-      const { auth } = await readyBuild(h);
+      const { auth } = await servedBuild(h);
       await h.stub.runnerResult(auth, {
         outcome: 'ready',
         commit: 'a'.repeat(40),
@@ -711,11 +1115,13 @@ describe('environment build lifecycle', () => {
       commands: ['pnpm install'],
       env: { PLAIN: 'value', TOKEN: 'secret-value' },
       secretKeys: ['TOKEN'],
-      git: { url: 'https://github.com/acme/widgets.git', token: 'gh-token' },
+      git: { url: 'https://github.com/acme/widgets.git', platform: 'github' },
+      retireScm: true,
     });
     await expect(
       harness.stub.runnerEvents(auth, { sequence: 0, step: 'setup', logs: ['installing'] })
     ).resolves.toEqual({ action: 'continue' });
+    await expect(harness.stub.runnerRetireScm(auth)).resolves.toBe('ok');
     await expect(
       harness.stub.runnerResult(auth, {
         outcome: 'ready',
@@ -790,7 +1196,7 @@ describe('environment build lifecycle', () => {
 
   it('applies a replayed event batch once and ignores a replayed result', async () => {
     const harness = await setup();
-    const { buildId, auth } = await readyBuild(harness);
+    const { buildId, auth } = await servedBuild(harness);
     await harness.stub.runnerEvents(auth, { sequence: 3, logs: ['one'] });
     await harness.stub.runnerEvents(auth, { sequence: 3, logs: ['one'] });
     await harness.stub.runnerEvents(auth, { sequence: 4, logs: ['two'] });
@@ -828,7 +1234,7 @@ describe('environment build lifecycle', () => {
 
   it('reads a lost capture reply back by its capture id and never snapshots twice', async () => {
     const harness = await setup();
-    const { auth } = await readyBuild(harness);
+    const { auth } = await servedBuild(harness);
     await harness.stub.runnerResult(auth, {
       outcome: 'ready',
       commit: 'c'.repeat(40),
@@ -856,7 +1262,7 @@ describe('environment build lifecycle', () => {
 
   it('fails an uncertain capture without replacing the published snapshot', async () => {
     const harness = await setup();
-    const first = await readyBuild(harness);
+    const first = await servedBuild(harness);
     await harness.stub.runnerResult(first.auth, {
       outcome: 'ready',
       commit: 'd'.repeat(40),
@@ -867,7 +1273,7 @@ describe('environment build lifecycle', () => {
     const published = (await status(harness)).published;
 
     harness.captureResult = () => ({ status: 'failed', reason: 'uncertain' });
-    const second = await readyBuild(harness);
+    const second = await servedBuild(harness);
     await harness.stub.runnerResult(second.auth, {
       outcome: 'ready',
       commit: 'e'.repeat(40),
@@ -887,7 +1293,7 @@ describe('environment build lifecycle', () => {
 
   it('makes a build obsolete when the configuration changes during it', async () => {
     const harness = await setup();
-    const { buildId, auth } = await readyBuild(harness);
+    const { buildId, auth } = await servedBuild(harness);
     await harness.stub.runnerResult(auth, {
       outcome: 'ready',
       commit: 'f'.repeat(40),
@@ -946,6 +1352,7 @@ describe('environment build lifecycle', () => {
           })),
         });
         expect(input).not.toHaveProperty('git');
+        await expect(harness.stub.runnerRetireScm(auth)).resolves.toBe('ok');
 
         const commits = names.map((_name, index) => String(index + 1).repeat(40));
         await harness.stub.runnerResult(auth, {
@@ -1198,7 +1605,7 @@ describe('environment snapshot resolution', () => {
 
   it('retains a published snapshot but refuses restore once builds become unsupported', async () => {
     const harness = await setup();
-    const { auth } = await readyBuild(harness);
+    const { auth } = await servedBuild(harness);
     await harness.stub.runnerResult(auth, {
       outcome: 'ready',
       commit: 'a'.repeat(40),
@@ -1300,7 +1707,7 @@ describe('environment snapshot resolution', () => {
 
   it('reuses an older snapshot after an edit and admits the current revision', async () => {
     const harness = await setup();
-    const { auth } = await readyBuild(harness);
+    const { auth } = await servedBuild(harness);
     await harness.stub.runnerResult(auth, {
       outcome: 'ready',
       commit: 'a'.repeat(40),
@@ -1337,7 +1744,7 @@ describe('environment snapshot resolution', () => {
 
   it('uses an earlier-image snapshot and admits its replacement', async () => {
     const harness = await setup();
-    const { auth } = await readyBuild(harness);
+    const { auth } = await servedBuild(harness);
     await harness.stub.runnerResult(auth, {
       outcome: 'ready',
       commit: 'a'.repeat(40),
@@ -1450,7 +1857,7 @@ describe('environment snapshot resolution', () => {
 
   it('keeps status readable and the snapshot current while the target cannot be resolved', async () => {
     const harness = await setup();
-    const { auth } = await readyBuild(harness);
+    const { auth } = await servedBuild(harness);
     await harness.stub.runnerResult(auth, {
       outcome: 'ready',
       commit: 'a'.repeat(40),

@@ -4543,6 +4543,69 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     }
   );
 
+  it('coalesces a child snapshot replay with its deferred deltas in one batch', async () => {
+    jest.useFakeTimers();
+    try {
+      const child = kiloId(`ses_${'2'.repeat(26)}`);
+      const childFrame = { sessionId: child, parentSessionId: KILO_SESSION_ID };
+      const info = stubUserMessage({ id: 'message', sessionID: child });
+      const part = stubTextPart({ id: 'part', messageID: info.id, sessionID: child, text: 'A' });
+      const held = deferred<SessionSnapshotPageOutcome>();
+      const userWebConnection = createConnection();
+      let batchDepth = 0;
+      let batchCalls = 0;
+      const events: Array<{ type: string; depth: number }> = [];
+      const transport = createCliLiveTransport({
+        kiloSessionId: KILO_SESSION_ID,
+        userWebConnection,
+        hasPartBaseline: () => false,
+        fetchSnapshotPage: async id => (id === child ? held.promise : makeLivePage()),
+      })({
+        batch<T>(fn: () => T): T {
+          batchCalls += 1;
+          batchDepth += 1;
+          try {
+            return fn();
+          } finally {
+            batchDepth -= 1;
+          }
+        },
+        onChatEvent: event => events.push({ type: event.type, depth: batchDepth }),
+        onServiceEvent: jest.fn(),
+      });
+      transport.connect();
+      await jest.advanceTimersByTimeAsync(0);
+      events.length = 0;
+      batchCalls = 0;
+
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'session.transcript.invalidate',
+        data: null,
+      });
+      await jest.advanceTimersByTimeAsync(5000);
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'message.part.delta',
+        data: { sessionID: child, messageID: info.id, partID: part.id, field: 'text', delta: 'B' },
+      });
+      held.resolve({
+        ...makeLivePage({ id: child }),
+        messages: [{ info, parts: [] }],
+      });
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(batchCalls).toBe(1);
+      expect(events).toEqual([
+        { type: 'message.updated', depth: 1 },
+        { type: 'message.part.delta', depth: 1 },
+      ]);
+      transport.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('waits for the latest invalidation and never supersedes a slow snapshot refresh', async () => {
     jest.useFakeTimers();
     try {

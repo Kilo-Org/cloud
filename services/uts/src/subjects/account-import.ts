@@ -54,33 +54,47 @@ function hasSsoIdentity(request: ImportInput['request']) {
 
 /**
  * The missing-account replacement decision after a credential removal: with removal fences on
- * record, a snapshot carrying no methods and no passkeys — or no passkeys when a passkey was
- * removed — does not satisfy the strength the removal proved. Method normalization, locks,
- * version checks, and writes stay with each caller.
+ * record, a snapshot carrying no methods and no passkeys leaves the account without any
+ * sign-in method. A removed passkey alone does not demand a passkey replacement. Method
+ * normalization, locks, version checks, and writes stay with each caller.
  */
 export function absentAccountLacksReplacement(
-  fences: readonly { legacyClass: string | null }[],
+  fenceCount: number,
   identityCount: number,
   passkeyCount: number
 ): boolean {
-  return (
-    passkeyCount === 0 &&
-    fences.length !== 0 &&
-    (identityCount === 0 || fences.some(fence => fence.legacyClass === 'passkey'))
-  );
+  return passkeyCount === 0 && fenceCount !== 0 && identityCount === 0;
 }
 
 /**
  * Whether an SSO removal fence on an absent account still needs a qualified SSO replacement:
- * only when no passkey carries the account, or the snapshot requires SSO. The caller's own
- * qualification check decides the rest.
+ * only when the account's domain requires SSO, the same rule a removal on an imported account
+ * applies. The caller's own qualification check decides the rest.
  */
 export function absentAccountSsoReplacementNeeded(
   fences: readonly { legacyClass: string | null }[],
-  passkeyCount: number,
   ssoRequired: boolean
 ): boolean {
-  return (passkeyCount === 0 || ssoRequired) && fences.some(fence => fence.legacyClass === 'sso');
+  return ssoRequired && fences.some(fence => fence.legacyClass === 'sso');
+}
+
+/**
+ * The revocation cutoff an account imported after its tombstones must keep: the time of the latest
+ * revoke, credential reset or WorkOS relink that found no account, whatever version each carried.
+ */
+export function tombstoneRevocationCutoff(
+  tombstones: readonly { operation: string; createdAt: string }[]
+): string | null {
+  return tombstones.reduce<string | null>(
+    (latest, row) =>
+      (row.operation === 'revoke' ||
+        row.operation === 'credential_reset_sync' ||
+        row.operation === 'workos_relink_sync') &&
+      (latest === null || row.createdAt > latest)
+        ? row.createdAt
+        : latest,
+    null
+  );
 }
 
 async function lockImportAuthority(tx: UtsDb, domain: string, subject: string) {
@@ -114,8 +128,6 @@ async function coreImport(
   const matchingSso = hasSsoIdentity(request);
   if (bulk) {
     if (sso !== null && !matchingSso) return ssoMismatch;
-    await lockSsoDomain(tx, domain, 'shared');
-    await lockMailboxes(tx, email);
     if (!identities.some(identity => identity.verified_email === email)) {
       if (sso === null) return unverified;
       if (live === null || live.kind === 'unavailable')
@@ -128,7 +140,6 @@ async function coreImport(
       )
         return ssoMismatch;
     }
-    if ((await freshReadiness(tx, environment)).length === 0) return notReady;
   }
   const [existing] = await tx
     .select({ id: a.id, primaryEmail: a.primaryEmail })
@@ -149,7 +160,6 @@ async function coreImport(
   const deleted = tombstones.some(row => row.reason === 'account_deleted');
   const required = authority.required.kind === 'required' ? authority.required.orgId : undefined;
   if (!existing && !deleted && (bulk || enforceSsoPolicy)) {
-    await lockSsoDomain(tx, domain, 'shared');
     if (
       required !== undefined &&
       (!matchingSso || sso?.app_organization_id.toLowerCase() !== required)
@@ -256,8 +266,9 @@ async function coreImport(
   const [holder] = await tx.select({ id: a.id }).from(a).where(eq(a.primaryEmail, email));
   const ssoIds = new Set(identities.flatMap(identity => identity.workos_connection_id ?? []));
   if (sso !== null) ssoIds.add(sso.workos_connection_id);
-  if (absentAccountLacksReplacement(fences, identities.length, passkeys.length)) return recovery;
-  if (absentAccountSsoReplacementNeeded(fences, passkeys.length, required !== undefined)) {
+  if (absentAccountLacksReplacement(fences.length, identities.length, passkeys.length))
+    return recovery;
+  if (absentAccountSsoReplacementNeeded(fences, required !== undefined)) {
     const qualified = identities.filter(identity => {
       const domain = mailboxDomain(identity.verified_email ?? email);
       return (
@@ -298,13 +309,7 @@ async function coreImport(
   );
   const blocked = request.status === 'blocked' || blockedBy?.reason === 'access_block';
   const status = blocked ? 'blocked' : 'active';
-  const cutoff = tombstones.reduce<string | null>(
-    (latest, row) =>
-      row.operation === 'revoke' && (latest === null || row.createdAt > latest)
-        ? row.createdAt
-        : latest,
-    null
-  );
+  const cutoff = tombstoneRevocationCutoff(tombstones);
   await tx.execute(sql`
     INSERT INTO ${a} (id, primary_email, status, blocked_at, status_version, email_version, imported_at, revoked_before, credential_import_version)
     VALUES (${subject}, ${email}, ${status}, ${blocked ? sql`coalesce(${blockedBy?.reason === 'access_block' ? blockedBy.createdAt : null}::timestamptz, now())` : null},

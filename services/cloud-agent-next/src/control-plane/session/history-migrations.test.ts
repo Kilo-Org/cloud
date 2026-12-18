@@ -187,6 +187,7 @@ describe('restored history migration bundle', () => {
     const index = table.indexes.find(candidate => candidate.config.name === name);
     expect(index).toBeDefined();
     if (index === undefined) throw new Error(`Missing ${name} index`);
+    // Runtime SQLite IndexConfig uses `unique`; drizzle-kit snapshots use `isUnique`.
     expect(index.config.unique).toBe(false);
     expect(index.config.columns.map(column => unqualifyEvents(renderIndexColumn(column)))).toEqual(
       expectedColumns

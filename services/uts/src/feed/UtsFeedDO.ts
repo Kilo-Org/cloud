@@ -33,7 +33,7 @@ import {
   storedSignerState,
   type SignerState,
 } from '../keys/lifecycle';
-import { FeedEntriesSchema, type FeedEntry } from '../revocation/entries';
+import { FEED_MAX_ENTRIES, FeedEntriesSchema, type FeedEntry } from '../revocation/entries';
 import { readFeedEntries, type FeedEntriesRead } from '../revocation/store';
 import { FeedLedger } from './ledger';
 
@@ -328,6 +328,19 @@ export class UtsFeedDO extends DurableObject<Env> {
     await this.#rotateKeys(phase, now);
     await this.#backfill(now);
     this.#ledger.expire(Date.now());
+    const size = this.#ledger.sizeReport(Date.now());
+    if (size !== null) {
+      console.log(
+        JSON.stringify({
+          event: 'uts.feed.size',
+          feed: phase.feed,
+          entries: size.entries,
+          list_bytes: size.listBytes,
+          shards_changed: size.shardsChanged,
+          limit: FEED_MAX_ENTRIES,
+        })
+      );
+    }
   }
 
   #settled(): Settled {

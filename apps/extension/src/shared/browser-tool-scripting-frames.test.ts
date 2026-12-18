@@ -518,10 +518,7 @@ describe('scripting snapshot frame splice', () => {
   it('renumbers a structural ref whose accessible name ends in a backslash', async () => {
     const page: ScriptingSnapshotPart = {
       frames: [],
-      lines: [
-        String.raw`- button "path\" [ref=e1]`,
-        String.raw`- button "path\\" [ref=e2]`,
-      ],
+      lines: [String.raw`- button "path\" [ref=e1]`, String.raw`- button "path\\" [ref=e2]`],
       origin: 'https://pay.example.com',
       refs: [
         { ref: 'e1', selector: '#one' },
@@ -677,7 +674,14 @@ describe('scripting snapshot frame splice', () => {
         resolve('timeout');
       }, 1000);
     });
-    const raced = await Promise.race([splicing.then(() => 'done' as const), timeout]);
+    const raced = await Promise.race([
+      (async () => {
+        await splicing;
+
+        return 'done' as const;
+      })(),
+      timeout,
+    ]);
     clearTimeout(timer);
     releaseLate.forEach(release => {
       release(PAY_FRAME);

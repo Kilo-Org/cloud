@@ -112,8 +112,8 @@ const renumberPart = (
   const frames = part.frames.map(frame =>
     frame.ref === undefined ? frame : { ...frame, ref: mapRef(frame.ref) }
   );
-  // The walker strips quotes from accessible names without escaping backslashes, so a name may
-  // end in a backslash right before its closing quote; `\\?` accepts that lone trailing backslash.
+  // The walker strips quotes from accessible names without escaping backslashes.
+  // A name may end in a lone backslash before its closing quote; `\\?` accepts it.
   const structuralRef = /^( *-\s(?!text: )[^\s":]+)((?: "(?:[^"\\]|\\.)*\\?")?) \[ref=([^\]]+)\]/u;
   const lines = part.lines.map(line => {
     const match = structuralRef.exec(line);

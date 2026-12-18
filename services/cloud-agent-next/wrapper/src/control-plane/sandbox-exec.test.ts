@@ -136,6 +136,29 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
   }
 }
 
+function pidAlive(pid: number): boolean {
+  try {
+    const stat = fsSync.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const state = stat.slice(stat.lastIndexOf(')') + 2).charAt(0);
+    return state !== 'Z' && state !== 'X' && state !== 'x';
+  } catch {
+    return false;
+  }
+}
+
+function newSessionCommand(pidFile: string, marker: string, rootTail: string): string[] {
+  return [
+    'sh',
+    '-c',
+    `setsid sh -c 'printf %s "$$" > "$1"; sleep 0.6; touch "$2"' sh "$1" "$2" </dev/null >/dev/null 2>&1 &
+while [ ! -s "$1" ]; do sleep 0.01; done
+${rootTail}`,
+    'sh',
+    pidFile,
+    marker,
+  ];
+}
+
 describe('workload environment', () => {
   it('strips platform, git credential and git config names', () => {
     const env = workloadEnvironment(
@@ -313,6 +336,143 @@ describe('processes', () => {
       expect(fsSync.existsSync(path.join(workspace, 'background'))).toBe(false);
     } finally {
       await test.exec.abortAll();
+    }
+  });
+  it('terminates a new-session descendant when the root process exits', async () => {
+    const test = harness();
+    const pidFile = path.join(workspace, 'exit-descendant.pid');
+    const marker = path.join(workspace, 'exit-descendant-marker');
+    try {
+      expect(start(test, newSessionCommand(pidFile, marker, 'exit 0')).ok).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      const pid = Number(fsSync.readFileSync(pidFile, 'utf8'));
+      await Bun.sleep(800);
+      expect(pidAlive(pid)).toBe(false);
+      expect(fsSync.existsSync(marker)).toBe(false);
+    } finally {
+      await test.exec.abortAll();
+    }
+  });
+
+  it('terminates a new-session descendant on signal', async () => {
+    const test = harness();
+    const pidFile = path.join(workspace, 'signal-descendant.pid');
+    const marker = path.join(workspace, 'signal-descendant-marker');
+    try {
+      expect(start(test, newSessionCommand(pidFile, marker, 'sleep 30')).ok).toBe(true);
+      await waitFor(() => fsSync.existsSync(pidFile) && fsSync.statSync(pidFile).size > 0);
+      const pid = Number(fsSync.readFileSync(pidFile, 'utf8'));
+      expect(
+        test.exec.signal({
+          type: 'sandbox.process.signal',
+          requestId: 'stop-descendant',
+          processId: 'p1',
+          signal: 'TERM',
+        }).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      await Bun.sleep(800);
+      expect(pidAlive(pid)).toBe(false);
+      expect(fsSync.existsSync(marker)).toBe(false);
+    } finally {
+      await test.exec.abortAll();
+    }
+  });
+
+  it('terminates a new-session descendant during abortAll', async () => {
+    const test = harness();
+    const pidFile = path.join(workspace, 'abort-descendant.pid');
+    const marker = path.join(workspace, 'abort-descendant-marker');
+    expect(start(test, newSessionCommand(pidFile, marker, 'sleep 30')).ok).toBe(true);
+    await waitFor(() => fsSync.existsSync(pidFile) && fsSync.statSync(pidFile).size > 0);
+    const pid = Number(fsSync.readFileSync(pidFile, 'utf8'));
+    await test.exec.abortAll();
+    await Bun.sleep(800);
+    expect(pidAlive(pid)).toBe(false);
+    expect(fsSync.existsSync(marker)).toBe(false);
+  });
+
+  it('leaves a sibling process running when terminating a process tree', async () => {
+    const test = harness();
+    const pidFile = path.join(workspace, 'sibling-descendant.pid');
+    const descendantMarker = path.join(workspace, 'sibling-descendant-marker');
+    const siblingMarker = path.join(workspace, 'sibling-marker');
+    try {
+      expect(
+        start(test, newSessionCommand(pidFile, descendantMarker, 'sleep 30'), {
+          processId: 'p-tree',
+        }).ok
+      ).toBe(true);
+      expect(
+        start(test, ['sh', '-c', 'sleep 0.4; touch "$1"', 'sh', siblingMarker], {
+          processId: 'p-sibling',
+        }).ok
+      ).toBe(true);
+      await waitFor(() => fsSync.existsSync(pidFile) && fsSync.statSync(pidFile).size > 0);
+      const descendantPid = Number(fsSync.readFileSync(pidFile, 'utf8'));
+      expect(
+        test.exec.signal({
+          type: 'sandbox.process.signal',
+          requestId: 'stop-tree',
+          processId: 'p-tree',
+          signal: 'KILL',
+        }).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.some(entry => entry.processId === 'p-tree'));
+      await waitFor(() => test.exits.some(entry => entry.processId === 'p-sibling'));
+      expect(fsSync.existsSync(siblingMarker)).toBe(true);
+      await Bun.sleep(800);
+      expect(pidAlive(descendantPid)).toBe(false);
+      expect(fsSync.existsSync(descendantMarker)).toBe(false);
+    } finally {
+      await test.exec.abortAll();
+    }
+  });
+
+  it('does not signal a reaped root process group after exit', async () => {
+    const test = harness();
+    const kill = spyOn(process, 'kill');
+    try {
+      expect(start(test, ['sh', '-c', 'printf done']).ok).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      const groupSignals = kill.mock.calls.filter(([pid]) => typeof pid === 'number' && pid < 0);
+      expect(groupSignals).toHaveLength(0);
+    } finally {
+      kill.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+  it('delivers each graceful signal at most once per owned process', async () => {
+    for (const signal of ['TERM', 'INT'] as const) {
+      const test = harness();
+      const pidFile = path.join(workspace, `single-${signal}.pid`);
+      const kill = spyOn(process, 'kill');
+      try {
+        expect(start(test, ['sh', '-c', 'printf %s "$$" > "$1"; sleep 30', 'sh', pidFile]).ok).toBe(
+          true
+        );
+        await waitFor(() => fsSync.existsSync(pidFile) && fsSync.statSync(pidFile).size > 0);
+        const rootPid = Number(fsSync.readFileSync(pidFile, 'utf8'));
+        expect(
+          test.exec.signal({
+            type: 'sandbox.process.signal',
+            requestId: `stop-${signal}`,
+            processId: 'p1',
+            signal,
+          }).ok
+        ).toBe(true);
+        await waitFor(() => test.exits.length === 1);
+        const targets = kill.mock.calls
+          .map(([target]) => target)
+          .filter((target): target is number => typeof target === 'number');
+        const individual = targets.filter(pid => pid > 0);
+        expect(new Set(individual).size).toBe(individual.length);
+        expect(targets).toContain(-rootPid);
+        expect(individual).not.toContain(rootPid);
+      } finally {
+        kill.mockRestore();
+        await test.exec.abortAll();
+      }
     }
   });
 

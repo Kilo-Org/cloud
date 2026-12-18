@@ -10,7 +10,7 @@ import {
 import { raise } from '../../core/usage.js';
 import { sseReader } from './sse.js';
 import { isFailure, type Wire, type WirePart } from './wire/wire.js';
-import { checkCallSize, closed, indexedCall, type OpenCall } from './indexed-calls.js';
+import { callChars, checkCallSize, closed, indexedCall, type OpenCall } from './indexed-calls.js';
 
 /**
  * Where a call gets the handle that cancels it.
@@ -113,7 +113,7 @@ const ending = (tally: Tally): readonly ModelEvent[] => {
   const held = tally.open;
   tally.open = undefined;
   if (held !== undefined) {
-    tally.buffered -= held.name.length + held.text.length;
+    tally.buffered -= callChars(held);
   }
   return closed(held);
 };
@@ -142,16 +142,26 @@ type CallStart = Extract<WirePart, { readonly kind: 'callStart' }>;
 const startSequential = (tally: Tally, part: CallStart): readonly ModelEvent[] => {
   const ended = ending(tally);
   const text = part.text ?? '';
-  const size = { name: part.name.length, text: text.length };
-  tally.buffered = checkCallSize(tally.buffered, 0, size);
+  tally.buffered = checkCallSize(
+    tally.buffered,
+    0,
+    part.id.length,
+    part.name.length,
+    text.length
+  );
   tally.open = { id: part.id, name: part.name, text };
   tally.called = true;
   return ended;
 };
 
 const appendSequential = (tally: Tally, held: OpenCall, text: string): readonly ModelEvent[] => {
-  const size = { name: held.name.length, text: held.text.length + text.length };
-  tally.buffered = checkCallSize(tally.buffered, held.name.length + held.text.length, size);
+  tally.buffered = checkCallSize(
+    tally.buffered,
+    callChars(held),
+    held.id.length,
+    held.name.length,
+    held.text.length + text.length
+  );
   held.text += text;
   return nothing;
 };
@@ -237,10 +247,13 @@ const reasonOf = (stop: StopReason, called: boolean): StopReason =>
 const lastOf = (tally: Tally): Stream.Stream<ModelEvent> =>
   Stream.suspend(() => {
     const ended = [...ending(tally)];
-    for (const held of tally.indexed?.values() ?? []) {
-      ended.push(...closed(held));
+    if (tally.indexed !== undefined) {
+      for (const held of tally.indexed.values()) {
+        ended.push(...closed(held));
+        tally.buffered -= callChars(held);
+      }
+      tally.indexed.clear();
     }
-    tally.indexed?.clear();
     const done: ModelEvent = {
       kind: 'done',
       usage: tally.usage,

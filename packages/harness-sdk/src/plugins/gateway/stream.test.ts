@@ -298,3 +298,19 @@ it('fails when open tool calls buffer more than the limit', () => {
   startCall(state, '2', text);
   expect(() => startCall(state, '3', text)).toThrow(ModelError);
 });
+
+it('counts an open tool call id against the buffer and frees it on close', () => {
+  const state = tally();
+  const id = 'i'.repeat(3 * 1024 * 1024);
+  const open = (key: string) =>
+    indexedCall(state, { kind: 'callStart', id, name: 'run' }, key);
+  open('a');
+  open('b');
+  expect(state.buffered).toBe(2 * (id.length + 3));
+  expect(() => open('c')).toThrow(ModelError);
+  indexedCall(state, { kind: 'callEnd' }, 'a');
+  expect(state.buffered).toBe(id.length + 3);
+  open('c');
+  expect(state.buffered).toBe(2 * (id.length + 3));
+  expect(() => open('d')).toThrow(ModelError);
+});

@@ -19,6 +19,16 @@ import { reportAppAttestPostFailure } from '@/lib/telemetry/app-attest-events';
 
 const stringCodeErrorSchema = z.object({ code: z.string() });
 
+/**
+ * Routes whose 403 `IOS_ASSERTION_UNKNOWN_KEY` refusal is repaired once with a
+ * fresh attestation. The other auth routes have no such repair contract.
+ */
+const ADMISSION_RECOVERY_ROUTES: ReadonlySet<AuthTerminalRoute> = new Set<AuthTerminalRoute>([
+  '/api/auth/native/token',
+  '/api/auth/passkey/management/authorize',
+  '/api/auth/passkey/management/sso/start',
+]);
+
 const retryableAssertionBodySchema = z.looseObject({
   admission: z.object({
     platform: z.literal('ios'),
@@ -199,13 +209,13 @@ function reportIfTerminal(path: AuthTerminalRoute, failure: PostAuthFailure): vo
  * credential is cleared where a stored credential can exist and a 401 proves
  * it dead — the refresh rotation in `credentials.ts`.
  *
- * One refusal is repaired here: the token route's `IOS_ASSERTION_UNKNOWN_KEY`
- * hint, sent only for an iOS assertion against a key id this database has never
- * stored, and only before any provider call, OTP reservation, ticket
- * consumption, or settlement. The request is repeated once with a new
- * attestation, so the retry keeps the caller's provider proof. A retry is never
- * sent without a fresh proof, never repeats the refused key, and never runs a
- * second time.
+ * One refusal is repaired here: the `IOS_ASSERTION_UNKNOWN_KEY` hint on the
+ * token and passkey management routes, sent only for an iOS assertion against a
+ * key id this database has never stored, and only before any provider call, OTP
+ * reservation, ticket consumption, or grant. The request is repeated once with
+ * a new attestation, so the retry keeps the caller's body fields and headers. A
+ * retry is never sent without a fresh proof, never repeats the refused key, and
+ * never runs a second time.
  *
  * `extraHeaders` carries a caller's own auth header; the login routes take
  * none, and only the authenticated passkey registration route sets it.
@@ -221,7 +231,7 @@ export async function postAuth(
   }
 
   const parsed =
-    path === '/api/auth/native/token' && attempt.unknownKeyHint === ADMISSION_RECOVERY_UNKNOWN_KEY
+    ADMISSION_RECOVERY_ROUTES.has(path) && attempt.unknownKeyHint === ADMISSION_RECOVERY_UNKNOWN_KEY
       ? retryableAssertionBodySchema.safeParse(body)
       : undefined;
   if (!parsed?.success) {

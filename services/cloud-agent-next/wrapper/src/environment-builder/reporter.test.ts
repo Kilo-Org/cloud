@@ -49,55 +49,87 @@ describe('createBuildReporter', () => {
     }
   });
 
-  it(
-    'evicts oldest lines past the pending byte cap with a marker and no shift() calls',
-    async () => {
-      const batches: EnvironmentBuildEvents[] = [];
-      const reporter = createBuildReporter({
-        client: {
-          events: async batch => {
-            batches.push(batch);
-            return { action: 'continue' };
-          },
+  it('evicts oldest lines past the pending byte cap with a marker and no shift() calls', async () => {
+    const batches: EnvironmentBuildEvents[] = [];
+    const reporter = createBuildReporter({
+      client: {
+        events: async batch => {
+          batches.push(batch);
+          return { action: 'continue' };
         },
-        intervalMs: 60_000,
-        onCancel: () => undefined,
-        log: () => undefined,
-      });
+      },
+      intervalMs: 60_000,
+      onCancel: () => undefined,
+      log: () => undefined,
+    });
 
-      const maxPendingBytes = 1024 * 1024;
-      const lineSize = 4096;
-      const lineCount = 300;
-      const lines = Array.from({ length: lineCount }, (_, i) => {
-        const prefix = `line-${i}-`;
-        return `${prefix}${'x'.repeat(lineSize - prefix.length)}`;
-      });
+    const maxPendingBytes = 1024 * 1024;
+    const lineSize = 4096;
+    const lineCount = 300;
+    const lines = Array.from({ length: lineCount }, (_, i) => {
+      const prefix = `line-${i}-`;
+      return `${prefix}${'x'.repeat(lineSize - prefix.length)}`;
+    });
 
-      const originalShift = Array.prototype.shift;
-      let shiftCalls = 0;
-      Array.prototype.shift = function shift(this: unknown[]) {
-        shiftCalls++;
-        return originalShift.call(this);
-      };
-      try {
-        lines.forEach(line => reporter.line(line));
-        let received = 0;
-        const expected = lineCount * lineSize - maxPendingBytes;
-        const expectedRetained = lineCount - Math.ceil(expected / lineSize);
-        while (received < expectedRetained + 1) {
-          await reporter.flush();
-          received = batches.reduce((sum, batch) => sum + (batch.logs?.length ?? 0), 0);
-        }
-      } finally {
-        Array.prototype.shift = originalShift;
+    const originalShift = Array.prototype.shift;
+    let shiftCalls = 0;
+    Array.prototype.shift = function shift(this: unknown[]) {
+      shiftCalls++;
+      return originalShift.call(this);
+    };
+    try {
+      lines.forEach(line => reporter.line(line));
+      let received = 0;
+      const expected = lineCount * lineSize - maxPendingBytes;
+      const expectedRetained = lineCount - Math.ceil(expected / lineSize);
+      while (received < expectedRetained + 1) {
+        await reporter.flush();
+        received = batches.reduce((sum, batch) => sum + (batch.logs?.length ?? 0), 0);
       }
-
-      expect(shiftCalls).toBe(0);
-      const delivered = batches.flatMap(batch => batch.logs ?? []);
-      expect(delivered[0]).toBe(DROPPED_MARKER);
-      expect(delivered.slice(1)).toEqual(lines.slice(44));
+    } finally {
+      Array.prototype.shift = originalShift;
     }
-  );
+
+    expect(shiftCalls).toBe(0);
+    const delivered = batches.flatMap(batch => batch.logs ?? []);
+    expect(delivered[0]).toBe(DROPPED_MARKER);
+    expect(delivered.slice(1)).toEqual(lines.slice(44));
+  });
+
+  it('compacts more than 1024 dead queue entries while keeping live lines in order', async () => {
+    const batches: EnvironmentBuildEvents[] = [];
+    const reporter = createBuildReporter({
+      client: {
+        events: async batch => {
+          batches.push(batch);
+          return { action: 'continue' };
+        },
+      },
+      intervalMs: 60_000,
+      onCancel: () => undefined,
+      log: () => undefined,
+    });
+
+    const maxPendingBytes = 1024 * 1024;
+    const lineSize = 4096;
+    const lineCount = 2000;
+    const retainedCount = maxPendingBytes / lineSize;
+    const lines = Array.from({ length: lineCount }, (_, i) => {
+      const prefix = `line-${i}-`;
+      return `${prefix}${'x'.repeat(lineSize - prefix.length)}`;
+    });
+
+    lines.forEach(line => reporter.line(line));
+    let received = 0;
+    while (received < retainedCount + 1) {
+      await reporter.flush();
+      received = batches.reduce((sum, batch) => sum + (batch.logs?.length ?? 0), 0);
+    }
+
+    const delivered = batches.flatMap(batch => batch.logs ?? []);
+    expect(delivered[0]).toBe(DROPPED_MARKER);
+    expect(delivered.slice(1)).toEqual(lines.slice(-retainedCount));
+  });
 
   it('prepends failed batches ahead of lines appended in flight in place', async () => {
     const delivered: string[] = [];

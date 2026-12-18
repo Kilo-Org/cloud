@@ -10,7 +10,11 @@ import { rawToDerSignature } from '../../scripts/attest-standins';
 import type { UtsConfig } from '../../src/env';
 import { lastMethodCookie } from '../../src/signin/last-method';
 import type { ChallengeResult, PasskeyDescriptor } from '../../src/signin/store';
-import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
+import {
+  RegistrationResponseSchema,
+  handlePasskeyOptions,
+  handlePasskeyVerify,
+} from '../../src/signin/passkey/ceremonies';
 import { AuthenticationResponseSchema } from '../../src/signin/passkey/assertion';
 import { handleSecretCrudConfirmFinish } from '../../src/signin/secret-crud-confirm';
 import { fakeSignIn, pageJson } from '../runtime/signin-support';
@@ -727,6 +731,13 @@ describe('a native bridge assertion', () => {
     });
   });
 
+  it('reads a null rawId as the id and drops the null attestation object', () => {
+    const parsed = AuthenticationResponseSchema.parse(native({ rawId: null }));
+    expect(parsed.rawId).toBe('Y3JlZA');
+    expect(Object.keys(parsed.response)).not.toContain('attestationObject');
+    expect(AuthenticationResponseSchema.parse(native({ rawId: undefined })).rawId).toBe('Y3JlZA');
+  });
+
   it('keeps a real user handle and attachment', () => {
     const parsed = AuthenticationResponseSchema.parse(
       native({ authenticatorAttachment: 'platform' }, { userHandle: 'dXNlcg' })
@@ -744,7 +755,82 @@ describe('a native bridge assertion', () => {
     ['a non-base64url signature', native({}, { signature: 'not base64!' })],
     ['a non-base64url user handle', native({}, { userHandle: 'a b' })],
     ['an unknown top-level member', native({ extra: 1 })],
+    ['an unknown response member', native({}, { unexpected: 'x' })],
+    ['a non-null attestation object', native({}, { attestationObject: 'YXR0' })],
+    ['a non-base64url rawId', native({ rawId: 'a b' })],
   ])('rejects %s', (_name, body) => {
     expect(AuthenticationResponseSchema.safeParse(body).success).toBe(false);
+  });
+});
+
+describe('a native bridge attestation', () => {
+  const native = (
+    overrides: Record<string, unknown> = {},
+    response: Record<string, unknown> = {}
+  ) => ({
+    id: 'Y3JlZA',
+    rawId: 'Y3JlZA',
+    type: 'public-key',
+    authenticatorAttachment: null,
+    clientExtensionResults: null,
+    response: {
+      clientDataJSON: 'Y2xpZW50',
+      attestationObject: 'YXR0',
+      authenticatorData: null,
+      transports: null,
+      publicKeyAlgorithm: null,
+      publicKey: null,
+      ...response,
+    },
+    ...overrides,
+  });
+
+  it('parses null optional members as absent', () => {
+    expect(RegistrationResponseSchema.parse(native())).toEqual({
+      id: 'Y3JlZA',
+      rawId: 'Y3JlZA',
+      type: 'public-key',
+      authenticatorAttachment: undefined,
+      clientExtensionResults: {},
+      response: {
+        clientDataJSON: 'Y2xpZW50',
+        attestationObject: 'YXR0',
+        authenticatorData: undefined,
+        transports: undefined,
+        publicKeyAlgorithm: undefined,
+        publicKey: undefined,
+      },
+    });
+  });
+
+  it('keeps present optional members', () => {
+    const parsed = RegistrationResponseSchema.parse(
+      native(
+        { authenticatorAttachment: 'platform' },
+        {
+          authenticatorData: 'YXV0aA',
+          transports: ['internal', 'hybrid'],
+          publicKeyAlgorithm: -7,
+          publicKey: 'a2V5',
+        }
+      )
+    );
+    expect(parsed.authenticatorAttachment).toBe('platform');
+    expect(parsed.response).toMatchObject({
+      authenticatorData: 'YXV0aA',
+      transports: ['internal', 'hybrid'],
+      publicKeyAlgorithm: -7,
+      publicKey: 'a2V5',
+    });
+  });
+
+  it.each([
+    ['a null client data', native({}, { clientDataJSON: null })],
+    ['a null attestation object', native({}, { attestationObject: null })],
+    ['an unknown response member', native({}, { unexpected: 'x' })],
+    ['an unknown transport', native({}, { transports: ['carrier-pigeon'] })],
+    ['array extension results', native({ clientExtensionResults: [] })],
+  ])('rejects %s', (_name, body) => {
+    expect(RegistrationResponseSchema.safeParse(body).success).toBe(false);
   });
 });

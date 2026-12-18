@@ -1528,6 +1528,11 @@ describe('authorization endpoint', () => {
       mobileAuthorize({ sso: 'true', domain: 'example.com', login_hint: 'user@corp.example' })
     );
     expect(named?.signInHint).toEqual({ kind: 'sso', domain: 'example.com' });
+    // An invalid explicit domain falls back to the address's.
+    const invalid = await pendingOf(
+      mobileAuthorize({ sso: 'true', domain: 'not-a-domain', login_hint: 'user@corp.example' })
+    );
+    expect(invalid?.signInHint).toEqual({ kind: 'sso', domain: 'corp.example' });
   });
 
   it('does not start a provider for a third-party client that names one', async () => {

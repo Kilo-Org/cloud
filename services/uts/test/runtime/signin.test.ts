@@ -30,6 +30,7 @@ import { signInHandoff } from '../../src/signin/handoff';
 import { CLI_ORG_SSO_CONTINUATION, cliOrgSsoReturnTo } from '../../src/signin/cli-org-continuation';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { completedReturnPath, returnPathOf, type SignInMethods } from '../../src/signin/flows';
+import { switchAccountFor } from '../../src/signin/switch-account';
 import { readSignInConfig } from '../../src/signin/providers/config';
 import type { StartFlowInput } from '../../src/signin/providers/store';
 import type {
@@ -3403,7 +3404,7 @@ describe('switch account', () => {
     }
   });
 
-  it('keeps the session when its revocation cannot be published, so the user can retry', async () => {
+  it('keeps the session cookie for retry when its revocation cannot be published', async () => {
     const store = fakeSignIn({ endSession: async () => [] });
     const { publish } = recordingPublisher('unpublished');
     const binding = await approvalSession(COOKIE);
@@ -3421,6 +3422,16 @@ describe('switch account', () => {
     const html = (await response?.text()) ?? '';
     expect(html).toContain(`name="approval_session" value="${binding}"`);
     expect(html).toContain(`name="return_to" value="${returnTo.replaceAll('&', '&amp;')}"`);
+  });
+
+  it('offers no switch form without a session or for a request too long to return to', async () => {
+    const long = `${config.endpoints.issuer}${returnTo}&state=${'s'.repeat(4096)}`;
+    expect(await switchAccountFor(withCookie(long))).toBeUndefined();
+    const anonymous = new Request(`${config.endpoints.issuer}${returnTo}`);
+    expect(await switchAccountFor(anonymous)).toBeUndefined();
+    expect(
+      await switchAccountFor(withCookie(`${config.endpoints.issuer}${returnTo}&choose_method=1`))
+    ).toEqual({ returnTo, approvalSession: await approvalSession(COOKIE) });
   });
 
   it("offers the switch form on the confirm page, returning to the page's own request", async () => {

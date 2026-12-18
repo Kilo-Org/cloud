@@ -264,10 +264,7 @@ async function cliOrgHandoff(
             deps.methods,
             request,
             returnTo,
-            undefined,
-            undefined,
-            undefined,
-            pending.loginHint
+            pending.loginHint === undefined ? {} : { loginHint: pending.loginHint }
           )
         ),
       };
@@ -618,15 +615,12 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       if (hintedRequested !== null && hintedReturnTo !== hintedRequested) {
         return tooLongSignInRequest(appSignInHref(deps.config.environment));
       }
-      const choices = signInChoices(
-        deps.methods,
-        request,
-        returnTo,
-        pending.signInHint?.kind === 'sso' ? pending.signInHint : undefined,
-        signUpMode ? 'signup' : undefined,
-        hintedReturnTo,
-        pending.loginHint
-      );
+      const choices = signInChoices(deps.methods, request, returnTo, {
+        ...(pending.signInHint?.kind === 'sso' ? { hint: pending.signInHint } : {}),
+        ...(signUpMode ? { mode: 'signup' as const } : {}),
+        ...(hintedReturnTo === undefined ? {} : { ssoHintReturnTo: hintedReturnTo }),
+        ...(pending.loginHint === undefined ? {} : { loginHint: pending.loginHint }),
+      });
       return signInInteraction(request, pending, deps, returnTo, signInPage(choices));
     }
     if (pending.client.kind === 'third_party') {

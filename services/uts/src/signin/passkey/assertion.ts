@@ -49,24 +49,40 @@ export const ClientExtensionResultsSchema = z
 
 /**
  * The authenticator's assertion, as the platform's WebAuthn API or a native bridge returns it.
- * The response object drops members it does not know (a native `attestationObject: null`), and an
- * empty user handle means none.
+ * `react-native-passkeys` (`PasskeyResponses.swift`) may send `rawId: null`, which reads as the
+ * `id`, and an `attestationObject: null` in the response, which is dropped; an empty user handle
+ * means none. Any other unknown member fails the parse.
  */
-export const AuthenticationResponseSchema = z.strictObject({
-  id: Base64Url,
-  rawId: Base64Url,
-  type: z.literal('public-key'),
-  authenticatorAttachment: AuthenticatorAttachmentSchema,
-  clientExtensionResults: ClientExtensionResultsSchema,
-  response: z.object({
-    clientDataJSON: Base64Url,
-    authenticatorData: Base64Url,
-    signature: Base64Url,
-    userHandle: Base64Url.or(z.literal(''))
-      .nullish()
-      .transform(value => (value === '' || value === null ? undefined : value)),
-  }),
-});
+export const AuthenticationResponseSchema = z
+  .strictObject({
+    id: Base64Url,
+    rawId: Base64Url.nullish(),
+    type: z.literal('public-key'),
+    authenticatorAttachment: AuthenticatorAttachmentSchema,
+    clientExtensionResults: ClientExtensionResultsSchema,
+    response: z.strictObject({
+      clientDataJSON: Base64Url,
+      authenticatorData: Base64Url,
+      signature: Base64Url,
+      userHandle: Base64Url.or(z.literal(''))
+        .nullish()
+        .transform(value => (value === '' || value === null ? undefined : value)),
+      attestationObject: z.null().optional(),
+    }),
+  })
+  .transform(credential => ({
+    id: credential.id,
+    rawId: credential.rawId ?? credential.id,
+    type: credential.type,
+    authenticatorAttachment: credential.authenticatorAttachment,
+    clientExtensionResults: credential.clientExtensionResults,
+    response: {
+      clientDataJSON: credential.response.clientDataJSON,
+      authenticatorData: credential.response.authenticatorData,
+      signature: credential.response.signature,
+      userHandle: credential.response.userHandle,
+    },
+  }));
 export type AuthenticationResponse = z.output<typeof AuthenticationResponseSchema>;
 
 /** A response's challenge and the SHA-256 the identity store keeps of it. */

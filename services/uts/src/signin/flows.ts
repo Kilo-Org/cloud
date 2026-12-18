@@ -145,6 +145,17 @@ export function offeredStepUpProviders(
   );
 }
 
+/** What an authorization request adds to its sign-in page. */
+export type SignInChoiceOptions = {
+  /** The validated SSO hint: show the address form first, naming its domain. */
+  hint?: { domain: string | null };
+  mode?: 'signup';
+  /** Where the address form returns when the hinted SSO start fails. */
+  ssoHintReturnTo?: string;
+  /** The validated `login_hint` address the address fields start with. */
+  loginHint?: string;
+};
+
 /**
  * What the sign-in page offers: every configured method, returning to `returnTo`, and the method
  * the request's browser last signed in with (`lastMethodOf`) for its "Last used" badge.
@@ -153,10 +164,7 @@ export function signInChoices(
   methods: SignInMethods,
   request: Request,
   returnTo: string,
-  hint?: { domain: string | null },
-  mode?: 'signup',
-  ssoHintReturnTo?: string,
-  loginHint?: string
+  { hint, mode, ssoHintReturnTo, loginHint }: SignInChoiceOptions = {}
 ): SignInChoices {
   const { settings, config } = methods;
   const ssoOn = settings.sso.status === 'on';

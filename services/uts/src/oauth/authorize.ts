@@ -1301,10 +1301,8 @@ async function authorize(
       ? {
           kind: 'sso',
           domain:
-            domain.status === 'present'
-              ? isMailDomain(domain.value)
-                ? domain.value
-                : null
+            domain.status === 'present' && isMailDomain(domain.value)
+              ? domain.value
               : (loginHint?.slice(loginHint.lastIndexOf('@') + 1) ?? null),
         }
       : undefined;

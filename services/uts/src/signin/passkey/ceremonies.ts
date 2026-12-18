@@ -80,13 +80,14 @@ const Base64Url = z
   .max(8192);
 const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'] as const;
 
-const RegistrationResponseSchema = z.strictObject({
+/** The authenticator's attestation, as the platform's WebAuthn API or a native bridge returns it. */
+export const RegistrationResponseSchema = z.strictObject({
   id: Base64Url,
   rawId: Base64Url,
   type: z.literal('public-key'),
   authenticatorAttachment: AuthenticatorAttachmentSchema,
   clientExtensionResults: ClientExtensionResultsSchema,
-  response: z.object({
+  response: z.strictObject({
     clientDataJSON: Base64Url,
     attestationObject: Base64Url,
     authenticatorData: optionalNativeField(Base64Url),

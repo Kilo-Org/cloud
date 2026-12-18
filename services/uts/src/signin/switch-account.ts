@@ -15,7 +15,9 @@ import { endSessionCookie, sessionCookieValue } from './session';
 /**
  * The switch form's fields for an approval page the request's session sees, returning to the
  * page's own authorization request. The explicit method choice and a CLI organization
- * continuation (bound to the session that ends) are dropped. Undefined without a session cookie.
+ * continuation (bound to the session that ends) are dropped. Undefined without a session cookie,
+ * or when the request is not a return path as it stands (too long), so the form never returns
+ * somewhere else.
  */
 export async function switchAccountFor(request: Request): Promise<SwitchAccount | undefined> {
   const cookie = sessionCookieValue(request);
@@ -23,10 +25,9 @@ export async function switchAccountFor(request: Request): Promise<SwitchAccount 
   const url = new URL(request.url);
   url.searchParams.delete(UTS_SIGNIN_CHOICE_PARAM);
   url.searchParams.delete(CLI_ORG_SSO_CONTINUATION);
-  return {
-    returnTo: returnPathOf(`${url.pathname}${url.search}`),
-    approvalSession: await approvalSession(cookie),
-  };
+  const requested = `${url.pathname}${url.search}`;
+  if (returnPathOf(requested) !== requested) return undefined;
+  return { returnTo: requested, approvalSession: await approvalSession(cookie) };
 }
 
 function switchAccountRetryPage(switchAccount: SwitchAccount): Response {

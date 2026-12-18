@@ -417,6 +417,102 @@ describe('existing customer environment build calls', () => {
   });
 });
 
+describe('tenant-bound credentials', () => {
+  const otherOrganizationId = '22222222-2222-4222-8222-222222222222';
+  const orgEnvironment = {
+    owner: { type: 'organization', id: organizationId },
+    configurationRevision: 3,
+  };
+
+  beforeEach(() => {
+    collect.mockResolvedValue({ safe: true, parameters: [] });
+  });
+
+  it('rejects an organization-bound legacy token outside its organization before any lookup', async () => {
+    const harness = setup({ legacyTokenOrganizationId: organizationId });
+    await expect(harness.caller.getEnvironmentBuildStatus({ environmentId })).rejects.toMatchObject(
+      { code: 'FORBIDDEN' }
+    );
+    await expect(
+      harness.caller.getEnvironmentBuildStatus({
+        environmentId,
+        kilocodeOrganizationId: otherOrganizationId,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({ environmentId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({
+        environmentId,
+        kilocodeOrganizationId: otherOrganizationId,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(readReference).not.toHaveBeenCalled();
+    expect(access).not.toHaveBeenCalled();
+    expect(collect).not.toHaveBeenCalled();
+    expect(harness.stub.status).not.toHaveBeenCalled();
+  });
+
+  it('permits an organization-bound legacy token on its own organization', async () => {
+    readReference.mockResolvedValue(orgEnvironment);
+    const harness = setup({ legacyTokenOrganizationId: organizationId });
+    await expect(
+      harness.caller.getEnvironmentBuildStatus({
+        environmentId,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).resolves.toEqual(status);
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({
+        environmentId,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).resolves.toEqual({ safe: true, parameters: [] });
+  });
+
+  it('rejects a personal-bound hosted token on any organization scope', async () => {
+    const harness = setup({ hostedTenant: { organizationId: null } });
+    await expect(
+      harness.caller.getEnvironmentBuildStatus({
+        environmentId,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({
+        environmentId,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(readReference).not.toHaveBeenCalled();
+    expect(collect).not.toHaveBeenCalled();
+  });
+
+  it('rejects an organization-bound hosted token on personal and other organization scopes', async () => {
+    const harness = setup({ hostedTenant: { organizationId: organizationId } });
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({ environmentId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({
+        environmentId,
+        kilocodeOrganizationId: otherOrganizationId,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(readReference).not.toHaveBeenCalled();
+    expect(collect).not.toHaveBeenCalled();
+
+    readReference.mockResolvedValue(orgEnvironment);
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({
+        environmentId,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).resolves.toEqual({ safe: true, parameters: [] });
+  });
+});
+
 describe('environment network secret pins', () => {
   it('reads the caller own environment', async () => {
     collect.mockResolvedValue({ safe: true, parameters: ['/kilo/i/secrets/a'] });

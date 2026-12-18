@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { createSign, generateKeyPairSync } from 'node:crypto';
 import { OIDC_BACKCHANNEL_LOGOUT_EVENT, UTS_LOGOUT_TOKEN_JWT_TYPE } from '@kilocode/uts-contracts';
 import { exportJWK, generateKeyPair, type JWK, type JWTPayload, SignJWT } from 'jose';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -290,13 +290,28 @@ describe('verifyLogoutToken', () => {
   });
 
   it('rejects weak RSA keys (<2048 bits), ambiguous kids, wrong signature, and non-RS256 headers', async () => {
-    const weakToken = await signLogoutToken({}, { kid: 'weak-k1', key: weakPrivateKey });
+    const headerB64 = Buffer.from(
+      JSON.stringify({ alg: 'RS256', typ: UTS_LOGOUT_TOKEN_JWT_TYPE, kid: 'weak-k1' })
+    ).toString('base64url');
+    const payloadB64 = Buffer.from(
+      JSON.stringify({
+        iss: ISSUER,
+        aud: CLIENT_ID,
+        sub: 'openai-sub-1',
+        iat: NOW - 10,
+        exp: NOW + 110,
+        jti: 'jti-weak',
+        events: { [OIDC_BACKCHANNEL_LOGOUT_EVENT]: {} },
+      })
+    ).toString('base64url');
+    const signingInput = `${headerB64}.${payloadB64}`;
+    const weakSig = createSign('RSA-SHA256').update(signingInput).sign(weakPrivateKey).toString('base64url');
+    const weakToken = `${signingInput}.${weakSig}`;
     const weakRes = await verifyLogoutToken(weakToken, config, {
       jwks: async () => [weakJwk],
       nowSeconds: () => NOW,
     });
-    expect(weakRes.ok).toBe(false);
-    if (!weakRes.ok) expect(weakRes.kind).toBe('invalid');
+    expect(weakRes).toEqual({ ok: false, kind: 'invalid', reason: 'invalid_signing_key' });
 
     const dupToken = await signLogoutToken();
     const dupRes = await verifyLogoutToken(dupToken, config, {

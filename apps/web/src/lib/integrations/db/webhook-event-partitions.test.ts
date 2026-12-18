@@ -750,9 +750,12 @@ describe('Bitbucket observation partition indexes', () => {
     );
 
     const client = await db.$client.connect();
+    let inTransaction = false;
     try {
+      await client.query('BEGIN');
+      inTransaction = true;
       await client.query(
-        "SELECT pg_advisory_lock(hashtext('webhook_events_v2_partition_indexes'))"
+        "SELECT pg_advisory_xact_lock(hashtext('webhook_events_v2_partition_indexes'))"
       );
       await expect(reconcileWebhookEventPartitionIndexes(db, now, snapshot)).resolves.toEqual({
         created: [],
@@ -761,15 +764,80 @@ describe('Bitbucket observation partition indexes', () => {
         errors: [],
       });
     } finally {
-      await client
-        .query("SELECT pg_advisory_unlock(hashtext('webhook_events_v2_partition_indexes'))")
-        .catch(() => undefined);
+      if (inTransaction) await client.query('ROLLBACK').catch(() => undefined);
       client.release();
     }
 
     await expect(reconcileWebhookEventPartitionIndexes(db, now, snapshot)).resolves.toMatchObject({
       created: [indexName],
     });
+  });
+
+  test('keeps the reconciliation lock on one pinned transaction across pooled backends', async () => {
+    const now = new Date('2020-06-17T10:00:00.000Z');
+    const partitionName = webhookEventPartitionName(new Date('2020-06-17T00:00:00.000Z'));
+    const indexName = webhookEventPartitionIndexName(partitionName);
+    await provisionWebhookEventPartitions(db, now);
+    const snapshot = (await listWebhookEventPartitions(db)).filter(
+      partition => partition.name === partitionName
+    );
+
+    // Emulate transaction-mode pooling: autocommit statements alternate between
+    // backend connections, while an explicit transaction pins one connection.
+    const [first, second] = await Promise.all([db.$client.connect(), db.$client.connect()]);
+    const poolClients = [first, second];
+    let pinned: (typeof poolClients)[number] | null = null;
+    let nextAutocommit = 0;
+    const routedClient = {
+      query: async (statement: string, values?: unknown[]) => {
+        if (/^\s*BEGIN\b/i.test(statement)) {
+          pinned = first;
+          return pinned.query(statement, values);
+        }
+        if (/^\s*(?:ROLLBACK|COMMIT)\b/i.test(statement) && pinned) {
+          const active = pinned;
+          pinned = null;
+          return active.query(statement, values);
+        }
+        const target = pinned ?? (nextAutocommit++ % 2 === 0 ? first : second);
+        return target.query(statement, values);
+      },
+      release: () => undefined,
+    };
+    const routedExecutor = {
+      execute: db.execute.bind(db),
+      $client: { connect: async () => routedClient },
+    } as unknown as Parameters<typeof reconcileWebhookEventPartitionIndexes>[0];
+
+    try {
+      await expect(
+        reconcileWebhookEventPartitionIndexes(routedExecutor, now, snapshot)
+      ).resolves.toMatchObject({ created: [indexName] });
+
+      const probe = await db.$client.connect();
+      try {
+        const { rows } = await probe.query<{ locked: boolean }>(
+          "SELECT pg_try_advisory_lock(hashtext('webhook_events_v2_partition_indexes')) AS locked"
+        );
+        expect(rows[0]?.locked).toBe(true);
+        if (rows[0]?.locked) {
+          await probe.query(
+            "SELECT pg_advisory_unlock(hashtext('webhook_events_v2_partition_indexes'))"
+          );
+        }
+      } finally {
+        probe.release();
+      }
+    } finally {
+      await Promise.all(
+        poolClients.map(async client => {
+          await client
+            .query("SELECT pg_advisory_unlock(hashtext('webhook_events_v2_partition_indexes'))")
+            .catch(() => undefined);
+          client.release();
+        })
+      );
+    }
   });
 
   test('keeps status-only updates HOT on an indexed leaf', async () => {

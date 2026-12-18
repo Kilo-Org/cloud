@@ -456,19 +456,21 @@ function assertManagedIndexTarget(
 type PartitionIndexExecutor = PartitionExecutor & Pick<typeof defaultDb, '$client'>;
 
 const PARTITION_INDEX_LOCK_SQL =
-  "SELECT pg_try_advisory_lock(hashtext('webhook_events_v2_partition_indexes')) AS locked";
-const PARTITION_INDEX_UNLOCK_SQL =
-  "SELECT pg_advisory_unlock(hashtext('webhook_events_v2_partition_indexes'))";
+  "SELECT pg_try_advisory_xact_lock(hashtext('webhook_events_v2_partition_indexes')) AS locked";
 
 /**
  * Reconciles at most one local Bitbucket observation index per run, preferring
  * current/upcoming leaves and then retained history. Uses the caller's partition
  * snapshot so a maintenance pass performs no second partition catalog scan.
  *
- * Overlapping runs serialize on a session advisory lock: a run that cannot take
- * it skips index maintenance rather than racing another run's concurrent build
- * or dropping an index that run just rebuilt. While a build is already active on
- * a leaf the pass stops, so it never starts a second concurrent build.
+ * Overlapping runs serialize on a transaction-scoped advisory lock held by an
+ * open transaction. Transaction-mode pooling pins that transaction to one
+ * backend, so the lock, the concurrent index work on other connections, and
+ * the rollback that releases it all agree on the same lock holder. A run that
+ * cannot take the lock skips index maintenance rather than racing another
+ * run's concurrent build or dropping an index that run just rebuilt. While a
+ * build is already active on a leaf the pass stops, so it never starts a
+ * second concurrent build.
  */
 export async function reconcileWebhookEventPartitionIndexes(
   fromDb: PartitionIndexExecutor,
@@ -481,11 +483,10 @@ export async function reconcileWebhookEventPartitionIndexes(
   const errors: PartitionError[] = [];
 
   const client = await fromDb.$client.connect();
-  let locked = false;
   try {
+    await client.query('BEGIN');
     const lock = await client.query<{ locked: boolean }>(PARTITION_INDEX_LOCK_SQL);
-    locked = lock.rows[0]?.locked === true;
-    if (!locked) return { created, rebuilt, inProgress, errors };
+    if (lock.rows[0]?.locked !== true) return { created, rebuilt, inProgress, errors };
 
     const partitions = existingPartitions ?? (await listWebhookEventPartitions(fromDb));
     const today = utcDay(now);
@@ -590,10 +591,13 @@ export async function reconcileWebhookEventPartitionIndexes(
 
     return { created, rebuilt, inProgress, errors };
   } finally {
-    if (locked) {
-      await client.query(PARTITION_INDEX_UNLOCK_SQL).catch(() => undefined);
+    let rollbackFailed = false;
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      rollbackFailed = true;
     }
-    client.release();
+    client.release(rollbackFailed);
   }
 }
 

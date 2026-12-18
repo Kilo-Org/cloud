@@ -789,6 +789,60 @@ describe('native file result projection', () => {
     }
   );
 
+  it('checks inline data URIs before building asset keys or probing asset URLs', () => {
+    const userMessage = kilo2MessageSchema.parse({
+      id: 'msg_inline_user_file',
+      type: 'user',
+      time: { created: 1 },
+      text: 'inline attachment',
+      files: [{ mime: 'image/png', data: 'AQID', source: { type: 'inline' } }],
+    });
+    const toolMessage = kilo2MessageSchema.parse({
+      id: 'msg_inline_tool_file',
+      type: 'assistant',
+      time: { created: 2, completed: 3 },
+      content: [
+        {
+          type: 'tool',
+          id: 'call_inline',
+          name: 'read',
+          state: {
+            status: 'completed',
+            input: {},
+            content: [{ type: 'file', uri: 'data:image/png;base64,BAUG', mime: 'image/png' }],
+          },
+        },
+      ],
+    });
+    let assetLookups = 0;
+    const assetURLs = new Proxy<Record<string, string>>(
+      {},
+      {
+        get: () => {
+          assetLookups++;
+          return undefined;
+        },
+      }
+    );
+    const stringify = jest.spyOn(JSON, 'stringify');
+    try {
+      expect(hasUnresolvedKilo2Assets(toolMessage, assetURLs)).toBe(false);
+      expect(hasIncompleteKilo2Assets(toolMessage, assetURLs)).toBe(false);
+      expect(
+        readKilo2Messages(session, [userMessage, toolMessage], { assetURLs }).flatMap(message =>
+          message.parts.filter(part => part.type === 'file')
+        )
+      ).toMatchObject([
+        { type: 'file', url: 'data:image/png;base64,AQID' },
+        { type: 'file', url: 'data:image/png;base64,BAUG' },
+      ]);
+      expect(stringify).not.toHaveBeenCalled();
+      expect(assetLookups).toBe(0);
+    } finally {
+      stringify.mockRestore();
+    }
+  });
+
   it('keeps failure status while preserving files returned with an error', () => {
     const message = kilo2MessageSchema.parse({
       id: 'msg_error_files',

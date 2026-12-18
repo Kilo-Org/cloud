@@ -176,8 +176,8 @@ export function hasUnresolvedKilo2Assets(
 ): boolean {
   return readKilo2FileReferences(message).some(
     file =>
-      assetURLs?.[kilo2AssetKey(file.id, file.uri, file.mime)] === undefined &&
       !isInlineDataUri(file.uri) &&
+      assetURLs?.[kilo2AssetKey(file.id, file.uri, file.mime)] === undefined &&
       !isPermanentKilo2Asset(file, unavailable)
   );
 }
@@ -201,8 +201,8 @@ export function hasIncompleteKilo2Assets(
 ): boolean {
   return readKilo2FileReferences(message).some(
     file =>
-      assetURLs?.[kilo2AssetKey(file.id, file.uri, file.mime)] === undefined &&
       !isInlineDataUri(file.uri) &&
+      assetURLs?.[kilo2AssetKey(file.id, file.uri, file.mime)] === undefined &&
       (!/^https?:\/\//.test(file.uri) ||
         unavailable?.has(kilo2AssetKey(file.id, file.uri, file.mime)) === true)
   );
@@ -235,9 +235,9 @@ export function readKilo2Messages(
   // the rest of the message still renders. A recoverable one keeps the throwing contract:
   // every call site gates the message before it reaches here.
   const fileURL = (file: Kilo2FileReference): string | undefined => {
+    if (isInlineDataUri(file.uri)) return file.uri;
     const resolved = options.assetURLs?.[kilo2AssetKey(file.id, file.uri, file.mime)];
     if (resolved !== undefined) return resolved;
-    if (isInlineDataUri(file.uri)) return file.uri;
     if (isPermanentKilo2Asset(file, options.unavailable)) return undefined;
     throw Object.assign(
       new Error(`Native attachment ${file.id} requires authorized asset resolution`),

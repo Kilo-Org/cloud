@@ -1,8 +1,9 @@
-import { QueryClient } from '@tanstack/react-query';
-import { describe, expect, it } from 'vitest';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { describe, expect, it, vi } from 'vitest';
 import {
   activeSessionsQueryKey,
   cliInstancesQueryKey,
+  createSidePanelQueryClient,
   getAuthValidationQueryKey,
   getGatewayModelsQueryKey,
   getModelPreferencesQueryKey,
@@ -12,6 +13,7 @@ import {
   sessionHistoryQueryKey,
   sessionRepositoriesQueryKey,
   sessionSearchQueryKey,
+  SIDE_PANEL_DEFAULT_STALE_TIME_MS,
 } from './side-panel-query-options';
 
 describe('side panel query keys', () => {
@@ -130,5 +132,131 @@ describe('agents query keys', () => {
       expect(queryClient.getQueryData(key)).toBeUndefined();
     }
     expect(queryClient.getQueryData(unrelatedKey)).toStrictEqual({ status: 'signedIn' });
+  });
+});
+
+const waitForQuerySettled = async (
+  queryClient: QueryClient,
+  queryKey: readonly unknown[]
+): Promise<void> => {
+  await vi.waitFor(() => {
+    const state = queryClient.getQueryState(queryKey);
+    if (!state || state.fetchStatus !== 'idle' || state.status !== 'success') {
+      throw new Error('query not settled');
+    }
+  });
+};
+
+const mountObserver = async (
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  queryFn: () => Promise<unknown>,
+  overrides: { staleTime?: number } = {}
+): Promise<void> => {
+  const observer = new QueryObserver(queryClient, { queryKey, queryFn, ...overrides });
+  const unsubscribe = observer.subscribe(() => {});
+  await waitForQuerySettled(queryClient, queryKey);
+  unsubscribe();
+};
+
+const BASE_TIME_MS = 1_000_000;
+
+describe('createSidePanelQueryClient', () => {
+  it('sets bounded default query options', () => {
+    const queryClient = createSidePanelQueryClient();
+    expect(queryClient.getDefaultOptions().queries).toMatchObject({
+      refetchOnWindowFocus: false,
+      retry: false,
+      staleTime: SIDE_PANEL_DEFAULT_STALE_TIME_MS,
+    });
+    expect(SIDE_PANEL_DEFAULT_STALE_TIME_MS).toBe(30_000);
+  });
+
+  it('reuses cached data across repeated observer mounts within staleTime', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(BASE_TIME_MS);
+    try {
+      const queryClient = createSidePanelQueryClient();
+      const queryKey = getOrganizationsQueryKey('token-a');
+      const queryFn = vi.fn(async () => ({ organizations: [{ id: 'org-1' }] }));
+
+      await mountObserver(queryClient, queryKey, queryFn);
+      await mountObserver(queryClient, queryKey, queryFn);
+      await mountObserver(queryClient, queryKey, queryFn);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+
+      clock.mockReturnValue(BASE_TIME_MS + SIDE_PANEL_DEFAULT_STALE_TIME_MS - 1);
+      await mountObserver(queryClient, queryKey, queryFn);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+
+      clock.mockReturnValue(BASE_TIME_MS + SIDE_PANEL_DEFAULT_STALE_TIME_MS);
+      await mountObserver(queryClient, queryKey, queryFn);
+      expect(queryFn).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps explicit invalidation and manual refetch working despite staleTime', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(BASE_TIME_MS);
+    try {
+      const queryClient = createSidePanelQueryClient();
+      const queryKey = getGatewayModelsQueryKey({ organizationId: 'org-1', token: 'token-a' });
+      const queryFn = vi.fn(async () => ({ models: ['model-a'] }));
+
+      const observer = new QueryObserver(queryClient, { queryKey, queryFn });
+      const unsubscribe = observer.subscribe(() => {});
+      await waitForQuerySettled(queryClient, queryKey);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+
+      await queryClient.invalidateQueries({ queryKey });
+      await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+      await waitForQuerySettled(queryClient, queryKey);
+
+      await observer.refetch();
+      expect(queryFn).toHaveBeenCalledTimes(3);
+      unsubscribe();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('honors per-query staleTime overrides', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(BASE_TIME_MS);
+    try {
+      const queryClient = createSidePanelQueryClient();
+      const queryKey = getModelPreferencesQueryKey({ organizationId: undefined, token: 'token-a' });
+      const queryFn = vi.fn(async () => ({ preferredModel: 'model-a' }));
+      const override = { staleTime: 5 * 60_000 };
+
+      await mountObserver(queryClient, queryKey, queryFn, override);
+      clock.mockReturnValue(BASE_TIME_MS + SIDE_PANEL_DEFAULT_STALE_TIME_MS);
+      await mountObserver(queryClient, queryKey, queryFn, override);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+
+      clock.mockReturnValue(BASE_TIME_MS + override.staleTime);
+      await mountObserver(queryClient, queryKey, queryFn, override);
+      expect(queryFn).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('clears account-scoped agents entries on sign-out and key changes', async () => {
+    const queryClient = createSidePanelQueryClient();
+    const queryFn = vi.fn(async () => ({ sessions: [] }));
+    const personalKey = activeSessionsQueryKey({ organizationId: null, token: 'token-a' });
+    const orgKey = activeSessionsQueryKey({ organizationId: 'org-1', token: 'token-a' });
+
+    await mountObserver(queryClient, personalKey, queryFn);
+    await mountObserver(queryClient, orgKey, queryFn);
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    expect(queryClient.getQueryData(personalKey)).toStrictEqual({ sessions: [] });
+
+    removeAccountScopedAgentsQueries(queryClient);
+    expect(queryClient.getQueryData(personalKey)).toBeUndefined();
+    expect(queryClient.getQueryData(orgKey)).toBeUndefined();
+
+    await mountObserver(queryClient, personalKey, queryFn);
+    expect(queryFn).toHaveBeenCalledTimes(3);
   });
 });

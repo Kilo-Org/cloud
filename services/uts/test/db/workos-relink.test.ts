@@ -485,6 +485,117 @@ describe('a WorkOS relink onto a connection that serves the address', () => {
   });
 });
 
+describe('a WorkOS connection rollover', () => {
+  async function seedConnection() {
+    const { org, workosOrganization, connection, domain } = company();
+    const first = account(domain);
+    const subject = first.app_user_id;
+    const providerSubject = `workos_${subject}`;
+    const snapshot: Snapshot = {
+      ...first,
+      passkeys: [],
+      sso_authority: {
+        app_organization_id: org,
+        workos_connection_id: connection,
+        workos_organization_id: workosOrganization,
+        role: 'member',
+      },
+      verified_identities: [
+        {
+          provider: 'workos',
+          provider_subject: providerSubject,
+          linked_at: linkedAt,
+          verified_email: null,
+          workos_connection_id: connection,
+        },
+      ],
+    };
+    expect(await copy(snapshot)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+    expect(await signIn(subject)).toMatchObject({
+      methods: workosOnly(providerSubject, connection),
+      sessions: 1,
+      account: active,
+    });
+    return { org, workosOrganization, connection, snapshot, subject, providerSubject };
+  }
+
+  it('replaces the proven connection, revokes old sessions and preserves the new session on copy', async () => {
+    const {
+      org,
+      workosOrganization,
+      connection: oldConnection,
+      snapshot,
+      subject,
+      providerSubject,
+    } = await seedConnection();
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3)`,
+      [subject, `other-${providerSubject}`, oldConnection]
+    );
+    const connection = `conn_${randomUUID()}`;
+    authorityFixture.replaceConnection(org, connection);
+    const body = relinkBody(subject, snapshot.primary_email, connection, 101, {
+      providerSubject,
+    });
+
+    expect(await relink(body)).toMatchObject({ outcome: 'applied' });
+    expect(await signIn(subject)).toEqual({
+      methods: workosOnly(providerSubject, connection),
+      passkeys: 0,
+      sessions: 0,
+      account: active,
+    });
+    await insertBrowserSession(owner, subject);
+    expect(
+      await copy({
+        ...snapshot,
+        source_version: 102,
+        sso_authority: {
+          app_organization_id: org,
+          workos_connection_id: connection,
+          workos_organization_id: workosOrganization,
+          role: 'member',
+        },
+        verified_identities: [
+          {
+            provider: 'workos',
+            provider_subject: providerSubject,
+            linked_at: linkedAt,
+            verified_email: null,
+            workos_connection_id: connection,
+          },
+        ],
+      })
+    ).toMatchObject({ outcome: 'imported' });
+    expect(await signIn(subject)).toEqual({
+      methods: workosOnly(providerSubject, connection),
+      passkeys: 0,
+      sessions: 1,
+      account: active,
+    });
+  });
+
+  it('quarantines the account rather than replacing its connection with an unproven one', async () => {
+    const { snapshot, subject, providerSubject } = await seedConnection();
+    const body = relinkBody(subject, snapshot.primary_email, `conn_${randomUUID()}`, 101, {
+      providerSubject,
+    });
+
+    expect(await relink(body)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+  });
+});
+
 describe('a WorkOS relink that cannot keep its method', () => {
   it('quarantines an account whose connection does not serve the address domain', async () => {
     const { connection } = company();
@@ -777,8 +888,12 @@ describe('a WorkOS relink of an account UTS does not hold', () => {
 });
 
 describe('the credential delete guard under relink evidence', () => {
-  async function forge(subject: string, attributes: Record<string, unknown>, ref: Buffer | null) {
-    const forger = await db.connect('uts_app_a');
+  async function writeRelinkEvidence(
+    forger: pg.Client,
+    subject: string,
+    attributes: Record<string, unknown>,
+    ref: Buffer | null
+  ) {
     const operationId = randomUUID();
     const eventId = randomUUID();
     const envelope = {
@@ -795,13 +910,6 @@ describe('the credential delete guard under relink evidence', () => {
         attributes: { operationId, ...attributes },
       },
     };
-    await forger.query('BEGIN');
-    await forger.query(
-      `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
-       VALUES ('subject', $1, clock_timestamp(), now() + interval '70 minutes')
-       ON CONFLICT (kind, subject_id) DO UPDATE SET revoked_at = now()`,
-      [subject]
-    );
     await forger.query(
       `INSERT INTO uts.audit_events (event_id, event_type, account_id, event)
        VALUES ($1, 'ai.kilo.uts.workos_relink.synced', $2, $3::jsonb || jsonb_build_object(
@@ -814,8 +922,100 @@ describe('the credential delete guard under relink evidence', () => {
        VALUES ($1, 'workos_relink_sync', $2, 101, '[]'::jsonb, now() + interval '7 days', $3, false)`,
       [operationId, subject, ref]
     );
+  }
+
+  async function forge(subject: string, attributes: Record<string, unknown>, ref: Buffer | null) {
+    const forger = await db.connect('uts_app_a');
+    await forger.query('BEGIN');
+    await forger.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+       VALUES ('subject', $1, clock_timestamp(), now() + interval '70 minutes')
+       ON CONFLICT (kind, subject_id) DO UPDATE SET revoked_at = now()`,
+      [subject]
+    );
+    await writeRelinkEvidence(forger, subject, attributes, ref);
     return forger;
   }
+
+  it.each([
+    { mismatch: 'the audited old connection differs', wrongOldConnection: true },
+    { mismatch: 'no replacement is inserted', omitReplacement: true },
+    { mismatch: 'the replacement belongs to another account', otherAccount: true },
+    { mismatch: 'the replacement reuses the old connection', sameConnection: true },
+    { mismatch: 'the audit does not confirm adding the replacement', workosAdded: false },
+    { mismatch: 'the audit does not confirm keeping the identity', workosKept: false },
+    {
+      mismatch: 'the audit omits the replaced connection while claiming an add',
+      workosKept: false,
+      omitReplacedConnection: true,
+      omitReplacement: true,
+    },
+    { mismatch: 'deletion and addition come from separate receipts', splitEvidence: true },
+  ])('refuses a connection rollover when $mismatch', async test => {
+    const { connection: oldConnection, domain } = company();
+    const accountBefore = account(domain);
+    const { app_user_id: subject, primary_email: email } = accountBefore;
+    const providerSubject = `workos_${subject}`;
+    expect(await copy(accountBefore)).toMatchObject({ outcome: 'imported' });
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3)`,
+      [subject, providerSubject, oldConnection]
+    );
+
+    const replacementAccount = test.otherAccount ? account(domain) : accountBefore;
+    if (test.otherAccount)
+      expect(await copy(replacementAccount)).toMatchObject({ outcome: 'imported' });
+    const connection = test.sameConnection ? oldConnection : `conn_${randomUUID()}`;
+    const ref = createHash('sha256').update(`identity:workos:${providerSubject}`).digest();
+    const insertEvidence = {
+      workosAdded: true,
+      workosKept: true,
+      workosEmail: email,
+      workosConnectionId: connection,
+    };
+    const audit = {
+      ...insertEvidence,
+      workosAdded: test.splitEvidence ? false : (test.workosAdded ?? true),
+      workosKept: test.splitEvidence ? false : (test.workosKept ?? true),
+      ...(test.omitReplacedConnection || test.splitEvidence
+        ? {}
+        : {
+            workosReplacedConnectionId: test.wrongOldConnection
+              ? `conn_${randomUUID()}`
+              : oldConnection,
+          }),
+    };
+    const forger = await forge(subject, audit, ref);
+    const deleted = await forger.query(
+      `DELETE FROM uts.sign_in_methods WHERE account_id = $1 AND provider = 'workos'`,
+      [subject]
+    );
+    expect(deleted.rowCount).toBe(1);
+
+    if (!test.omitReplacement) {
+      // Satisfy the insert guard independently when testing the delete guard's stricter evidence.
+      if (test.otherAccount || test.workosAdded === false || test.splitEvidence)
+        await writeRelinkEvidence(
+          forger,
+          replacementAccount.app_user_id,
+          { ...insertEvidence, workosEmail: replacementAccount.primary_email },
+          ref
+        );
+      await forger.query(
+        `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+         VALUES ($1, 'workos', $2, $3)`,
+        [replacementAccount.app_user_id, providerSubject, connection]
+      );
+    }
+    await expect(forger.query('COMMIT')).rejects.toMatchObject({
+      code: '23514',
+      message: 'credential deletion requires the matching authority operation',
+    });
+    expect(await signIn(subject)).toMatchObject({
+      methods: expect.arrayContaining(workosOnly(providerSubject, oldConnection)),
+    });
+  });
 
   it('refuses to delete the kept WorkOS method when the relink receipt names no identity', async () => {
     const { connection, domain } = company();

@@ -1788,11 +1788,13 @@ account between its read and its insert answers `503`; the retry then quarantine
 is kept or added only when the connection serves the domain of
 `verified_email` as the live authority answers it, that address is the account's own primary
 address with no mailbox move pending, and no other account holds the identity; otherwise it is
-removed too and the account is quarantined (`409 refused credential_recovery_required`). A null
-`workos_connection_id` names no proven connection (a SCIM takeover): UTS asks no authority, removes
-the method too and quarantines the account. Every session and user credential is revoked when the
-relink removed something or quarantines the account; a relink that keeps the account active and
-removes nothing revokes nothing. An account
+removed too and the account is quarantined (`409 refused credential_recovery_required`). If the
+same account holds the identity on an older connection, a proven replacement retires the old
+method, adds it on the new connection, and revokes existing sessions and credentials. An unproven
+replacement still quarantines the account. A null `workos_connection_id` names no proven connection
+(a SCIM takeover): UTS asks no authority, removes the method too and quarantines the account. Every
+session and user credential is revoked when the relink removes something or quarantines the
+account; a relink that keeps the account active and removes nothing revokes nothing. An account
 already in recovery stays quarantined; an account Web never copied keeps its methods and is
 quarantined; an account UTS does not hold gets a tombstone. A replay of the same `operation_id`
 must carry the same `provider_subject`, `verified_email`, `workos_connection_id` and

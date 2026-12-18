@@ -269,6 +269,40 @@ describe('redactSensitive', () => {
     expect(performance.now() - started).toBeLessThan(1000);
   });
 
+  it('preserves quoted, escaped, and bare redaction parity', () => {
+    expect(redactSensitive('{"token" : "a\\"b", "note":"x"}')).toBe(
+      '{"token":"[secret]", "note":"x"}'
+    );
+    expect(redactSensitive('\\"password\\": \\"a\\nb\\"')).toBe('\\"password\\":\\"[secret]\\"');
+    expect(redactSensitive("token: 'a b' tail")).toBe('token:[secret] tail');
+    expect(redactSensitive('token: [abc]tail,next')).toBe('token:[secret],next');
+    expect(redactSensitive('token: "abc def')).toBe('token:[secret] def');
+    expect(redactSensitive('xxtokenxx: value end')).toBe('xxtokenxx:[secret] end');
+    expect(redactSensitive('token: Bearer abc.def')).toBe('token: Bearer [secret]');
+    expect(redactSensitive('token: [secret]')).toBe('token: [secret]');
+    expect(redactSensitive('token: [email]')).toBe('token: [email]');
+    expect(redactSensitive('msg: "hello: world"')).toBe('msg: "hello: world"');
+  });
+
+  it('stays linear on adversarial sensitive-key runs across quoted, escaped, and bare tiers', () => {
+    const started = performance.now();
+    const quotedRun = `"${'token-'.repeat(20_000)}":12345`;
+    expect(redactSensitive(quotedRun)).toBe(quotedRun);
+    const quotedUnclosed = `"${'password-'.repeat(20_000)}":"${'a'.repeat(20_000)}`;
+    expect(redactSensitive(quotedUnclosed)).toBe(quotedUnclosed);
+    const escapedRun = `\\"${'secret-'.repeat(20_000)}\\":12345`;
+    expect(redactSensitive(escapedRun)).toBe(escapedRun);
+    const escapedUnclosed = `\\"${'token-'.repeat(20_000)}\\":\\"${'a'.repeat(20_000)}`;
+    expect(redactSensitive(escapedUnclosed)).toBe(escapedUnclosed);
+    const bareBearer = `${'token-'.repeat(20_000)}: Bearer abc`;
+    expect(redactSensitive(bareBearer)).toBe(bareBearer.replace('Bearer abc', 'Bearer [secret]'));
+    const barePlaceholder = `${'secret-'.repeat(20_000)}: [secret] end`;
+    expect(redactSensitive(barePlaceholder)).toBe(barePlaceholder);
+    const bareUnclosed = `${'token-'.repeat(20_000)}: "${'a'.repeat(20_000)}`;
+    expect(redactSensitive(bareUnclosed)).toBe(`${'token-'.repeat(20_000)}:[secret]`);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   it('keeps a __proto__ key as an own property without changing the prototype', () => {
     const result = redactSensitiveDeep(JSON.parse('{"__proto__": {"note": "from 10.0.0.1"}}'));
     if (typeof result !== 'object' || result === null) throw new Error('expected an object');

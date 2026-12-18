@@ -16,7 +16,7 @@ import type { OrganizationTrialDisplayStatus } from '@kilocode/web-shared/lib/or
 type FreeTrialWarningDialogProps = {
   trialStatus: OrganizationTrialDisplayStatus;
   daysExpired: number;
-  organization: OrganizationWithMembersResponse;
+  organization: Pick<OrganizationWithMembersResponse, 'name'>;
   onClose?: () => void;
   onUpgradeClick?: () => void;
   contactBilling?: string;

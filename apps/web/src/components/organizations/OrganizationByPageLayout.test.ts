@@ -5,6 +5,33 @@ jest.mock('@/lib/organizations/organization-auth', () => ({
 jest.mock('@/lib/organizations/organization-name', () => ({
   getLiveOrganizationName: jest.fn(),
 }));
+jest.mock('@/lib/organizations/organization-trial-status', () => ({
+  resolveOrganizationTrialStatus: jest.fn(),
+}));
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
+jest.mock('@trpc/tanstack-react-query', () => ({
+  createTRPCOptionsProxy: jest.fn(() => ({
+    organizations: {
+      trialStatus: {
+        queryKey: ({ organizationId }: { organizationId: string }) => [
+          'organizations',
+          'trialStatus',
+          { organizationId },
+        ],
+      },
+    },
+  })),
+}));
+jest.mock('@tanstack/react-query', () => {
+  const actual = jest.requireActual<typeof ReactQuery>('@tanstack/react-query');
+  const ReactActual = jest.requireActual('react') as typeof React;
+  return {
+    ...actual,
+    HydrationBoundary: ({ children }: { children?: React.ReactNode; state?: unknown }) =>
+      ReactActual.createElement(ReactActual.Fragment, null, children),
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   signInUrlWithCallbackPath: jest.fn(),
@@ -27,14 +54,16 @@ jest.mock('./OrganizationTrialWrapper', () => {
       children,
       role,
       organizationId,
+      organizationName,
     }: {
       children: React.ReactNode;
       role: string;
       organizationId: string;
+      organizationName: string;
     }) =>
       ReactActual.createElement(
         'section',
-        { 'data-role': role, 'data-org': organizationId },
+        { 'data-role': role, 'data-org': organizationId, 'data-org-name': organizationName },
         children
       ),
   };
@@ -43,6 +72,8 @@ jest.mock('./OrganizationTrialWrapper', () => {
 import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { QueryClient, hydrate } from '@tanstack/react-query';
+import type * as ReactQuery from '@tanstack/react-query';
 import type {
   getAuthorizedOrgContext,
   getAuthorizedOrgContextOrSupport,
@@ -52,6 +83,10 @@ import type * as OrganizationName from '@/lib/organizations/organization-name';
 import type { SupportAccessReason } from '@kilocode/web-shared/lib/admin/support-access';
 
 import type * as NextNavigation from 'next/navigation';
+import type * as NextSentry from '@sentry/nextjs';
+import type * as TrpcTanstack from '@trpc/tanstack-react-query';
+import type { OrganizationTrialStatus } from '@/lib/organizations/organization-trial-status';
+import type * as OrganizationTrialStatusModule from '@/lib/organizations/organization-trial-status';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationByPageLayout as Layout } from './OrganizationByPageLayout';
 
@@ -73,6 +108,19 @@ const mockSupportAuth = jest.mocked(mockGetAuthorizedOrgContextOrSupport);
 
 const mockOrganizationName = jest.mocked(mockGetLiveOrganizationName);
 const mockRedirectFn = jest.mocked(mockRedirect);
+const { resolveOrganizationTrialStatus: mockResolveOrganizationTrialStatusFn } = jest.requireMock<
+  typeof OrganizationTrialStatusModule
+>('@/lib/organizations/organization-trial-status');
+const mockResolveTrialStatus = jest.mocked(mockResolveOrganizationTrialStatusFn);
+const { captureException: mockCaptureExceptionFn } =
+  jest.requireMock<typeof NextSentry>('@sentry/nextjs');
+const mockCaptureException = jest.mocked(mockCaptureExceptionFn);
+const { createTRPCOptionsProxy: mockCreateTRPCOptionsProxyFn } = jest.requireMock<
+  typeof TrpcTanstack
+>('@trpc/tanstack-react-query');
+const mockCreateTRPCOptionsProxy = jest.mocked(mockCreateTRPCOptionsProxyFn);
+const { HydrationBoundary: MockHydrationBoundary } =
+  jest.requireMock<typeof ReactQuery>('@tanstack/react-query');
 let OrganizationByPageLayout: typeof Layout;
 
 beforeAll(async () => {
@@ -84,12 +132,58 @@ afterAll(() => {
   if (previousReact === undefined) Reflect.deleteProperty(globalThis, 'React');
   else Reflect.set(globalThis, 'React', previousReact);
 });
-const organization = { id: 'org-1' } as PageRenderProps['organization'];
+const organization = { id: 'org-1', name: 'Org One' } as PageRenderProps['organization'];
 const params = Promise.resolve({ id: 'org-1' });
+const trialStatus: OrganizationTrialStatus = {
+  status: 'trial_active',
+  daysRemaining: 6,
+  trialEndsAt: '2026-01-11T00:00:00.000Z',
+  plan: 'teams',
+  isParentManaged: false,
+  checkoutOrganization: { id: 'org-1', name: 'Org One', plan: 'teams' },
+};
+const trialStatusQueryKey = ['organizations', 'trialStatus', { organizationId: 'org-1' }];
+
+type ElementProps = {
+  children?: React.ReactNode;
+  state?: unknown;
+  organizationName?: string;
+};
+type Element = React.ReactElement<ElementProps>;
+
+function collectElements(node: React.ReactNode): Element[] {
+  if (!React.isValidElement<ElementProps>(node)) return [];
+  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
+}
+
+function hydratedQueryData(node: React.ReactNode, key: unknown[]): unknown {
+  const boundary = collectElements(node).find(element => element.type === MockHydrationBoundary);
+  if (!boundary) throw new Error('missing HydrationBoundary');
+  const client = new QueryClient();
+  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
+  const data = client.getQueryData(key);
+  client.clear();
+  return data;
+}
 
 describe('OrganizationByPageLayout', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    mockCreateTRPCOptionsProxy.mockImplementation(
+      () =>
+        ({
+          organizations: {
+            trialStatus: {
+              queryKey: ({ organizationId }: { organizationId: string }) => [
+                'organizations',
+                'trialStatus',
+                { organizationId },
+              ],
+            },
+          },
+        }) as never
+    );
+    mockResolveTrialStatus.mockResolvedValue(trialStatus);
   });
 
   it.each(['owner', 'admin', 'billing_manager'] as const)(
@@ -161,6 +255,18 @@ describe('OrganizationByPageLayout', () => {
       expect(html).toContain('member:false');
       expect(html).toContain('Support read access');
       expect(html).not.toContain('data-role="owner"');
+      if (supportRead === '/organizations/[id]/usage-details') {
+        expect(mockResolveTrialStatus).not.toHaveBeenCalled();
+        expect(html).not.toContain('data-org-name');
+      } else {
+        expect(mockResolveTrialStatus).toHaveBeenCalledWith(
+          expect.objectContaining({
+            organization,
+            organizationAccess: access,
+            includeCheckoutTarget: true,
+          })
+        );
+      }
     }
   );
 
@@ -258,6 +364,66 @@ describe('OrganizationByPageLayout', () => {
       expect(html).not.toContain('organization content');
     }
   );
+
+  it('forwards the SSR organization name and hydrates its trial status under the client query key', async () => {
+    const access = { kind: 'member', role: 'owner' } as const;
+    mockAuth.mockResolvedValue({
+      success: true,
+      data: {
+        user: { id: 'user-1', role: 'owner', is_admin: false },
+        organization,
+        access,
+        webSessionId: 'session-1',
+        ssoSourceOrganizationId: 'kilo-sso-1',
+        browserSessionSsoOrganization: 'workos-1',
+      },
+    } as Awaited<ReturnType<typeof getAuthorizedOrgContext>>);
+    const render = jest.fn(() => React.createElement('div', null, 'organization content'));
+
+    const tree = await OrganizationByPageLayout({ params, render });
+
+    expect(mockResolveTrialStatus).toHaveBeenCalledTimes(1);
+    expect(mockResolveTrialStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organization,
+        organizationAccess: access,
+        includeCheckoutTarget: true,
+        ctx: expect.objectContaining({
+          user: { id: 'user-1', role: 'owner', is_admin: false },
+          browserSso: { ssoOrganizationId: 'kilo-sso-1', workosOrganizationId: 'workos-1' },
+        }),
+      })
+    );
+    expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledTimes(1);
+    expect(hydratedQueryData(tree, trialStatusQueryKey)).toEqual(trialStatus);
+    const wrapper = collectElements(tree).find(
+      element => element.props.organizationName !== undefined
+    );
+    expect(wrapper?.props.organizationName).toBe('Org One');
+    expect(renderToStaticMarkup(tree)).toContain('organization content');
+  });
+
+  it('renders the page when SSR trial status resolution fails', async () => {
+    const access = { kind: 'member', role: 'owner' } as const;
+    mockAuth.mockResolvedValue({
+      success: true,
+      data: {
+        user: { id: 'user-1', role: 'owner', is_admin: false },
+        organization,
+        access,
+      },
+    } as Awaited<ReturnType<typeof getAuthorizedOrgContext>>);
+    const error = new Error('transient trial lookup failure');
+    mockResolveTrialStatus.mockRejectedValueOnce(error);
+    const render = jest.fn(() => React.createElement('div', null, 'organization content'));
+
+    const tree = await OrganizationByPageLayout({ params, render });
+
+    expect(mockCaptureException).toHaveBeenCalledWith(error);
+    expect(hydratedQueryData(tree, trialStatusQueryKey)).toBeUndefined();
+    expect(renderToStaticMarkup(tree)).toContain('organization content');
+    expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+  });
 
   describe('support access denial', () => {
     type AuthResult = Awaited<ReturnType<typeof getAuthorizedOrgContext>>;

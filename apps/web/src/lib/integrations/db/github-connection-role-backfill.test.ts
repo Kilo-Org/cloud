@@ -175,7 +175,7 @@ describe('organization GitHub installation role backfill', () => {
     expect(await readRole(roleless.id)).toBeNull();
   });
 
-  test('assigns the role to one owner only when two roleless organizations share an installation', async () => {
+  test('leaves competing roleless owners unassigned', async () => {
     const [oldest] = await db
       .insert(platform_integrations)
       .values(
@@ -195,7 +195,214 @@ describe('organization GitHub installation role backfill', () => {
 
     await applyConnectionRoleBackfill();
 
-    expect(await readRole(oldest.id)).toBe('workflow');
+    expect(await readRole(oldest.id)).toBeNull();
     expect(await readRole(newest.id)).toBeNull();
+  });
+
+  test.each([
+    ['pending approval history', { metadata: { pending_approval: true } }],
+    ['completed installation history', { metadata: { completed_installation: true } }],
+    ['github dedup history', { metadata: { github_dedup: true } }],
+    ['migration dedup suspension', { suspended_by: 'migration-0205-github-dedup' }],
+  ])('leaves an installation with %s unassigned', async (_label, overrides) => {
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(organizationIntegration(organizationA, '880007', overrides))
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+  });
+
+  test('leaves a sole candidate unassigned when a competing personal owner shares the installation', async () => {
+    const [personal] = await db
+      .insert(platform_integrations)
+      .values(
+        organizationIntegration(organizationA, '880008', {
+          owned_by_organization_id: null,
+          owned_by_user_id: ownerId,
+        })
+      )
+      .returning();
+    const [orgRow] = await db
+      .insert(platform_integrations)
+      .values(organizationIntegration(organizationB, '880008'))
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(personal.id)).toBeNull();
+    expect(await readRole(orgRow.id)).toBeNull();
+  });
+
+  test('leaves a sole organization candidate unassigned when a competing agent_only owner shares the identity', async () => {
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values(installation('880013'))
+      .returning();
+    const [agentOnly] = await db
+      .insert(platform_integrations)
+      .values(
+        organizationIntegration(organizationB, '880013', {
+          github_installation_id: canonical.id,
+          github_connection_role: 'agent_only',
+        })
+      )
+      .returning();
+    const [orgRow] = await db
+      .insert(platform_integrations)
+      .values(
+        organizationIntegration(organizationA, '880013', { github_installation_id: canonical.id })
+      )
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(agentOnly.id)).toBe('agent_only');
+    expect(await readRole(orgRow.id)).toBeNull();
+  });
+
+  test.each([
+    ['an inactive competing owner', { integration_status: 'suspended' as const }],
+    ['a disconnected competing owner', { github_disconnected_at: new Date().toISOString() }],
+  ])(
+    'leaves a sole organization candidate unassigned when %s shares the identity',
+    async (_label, overrides) => {
+      const [peer] = await db
+        .insert(platform_integrations)
+        .values(organizationIntegration(organizationB, '880014', overrides))
+        .returning();
+      const [orgRow] = await db
+        .insert(platform_integrations)
+        .values(organizationIntegration(organizationA, '880014'))
+        .returning();
+
+      await applyConnectionRoleBackfill();
+
+      expect(await readRole(peer.id)).toBeNull();
+      expect(await readRole(orgRow.id)).toBeNull();
+    }
+  );
+
+  test('leaves a sole organization candidate unassigned when a competing peer shares only the canonical installation', async () => {
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values(installation('880015'))
+      .returning();
+    const [peer] = await db
+      .insert(platform_integrations)
+      .values(
+        organizationIntegration(organizationB, '880016', {
+          github_installation_id: canonical.id,
+        })
+      )
+      .returning();
+    const [orgRow] = await db
+      .insert(platform_integrations)
+      .values(
+        organizationIntegration(organizationA, '880015', { github_installation_id: canonical.id })
+      )
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(peer.id)).toBeNull();
+    expect(await readRole(orgRow.id)).toBeNull();
+  });
+
+  test('leaves a sole organization candidate unassigned when its canonical installation is not exclusive', async () => {
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values({
+        ...installation('880009'),
+        sharing_mode: 'web_cloud_agent' as const,
+      })
+      .returning();
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(
+        organizationIntegration(organizationA, '880009', { github_installation_id: canonical.id })
+      )
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+  });
+
+  test('leaves a sole organization candidate unassigned when its canonical installation has sharing admission checked', async () => {
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values({
+        ...installation('880017'),
+        sharing_admission_checked_at: new Date().toISOString(),
+      })
+      .returning();
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(
+        organizationIntegration(organizationA, '880017', { github_installation_id: canonical.id })
+      )
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+  });
+
+  test('leaves a sole organization candidate unassigned when its canonical installation is auth-invalid', async () => {
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values({
+        ...installation('880010'),
+        auth_invalid_at: new Date().toISOString(),
+      })
+      .returning();
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(
+        organizationIntegration(organizationA, '880010', { github_installation_id: canonical.id })
+      )
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+  });
+
+  test('leaves an installation belonging to a soft-deleted organization unassigned', async () => {
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(organizationIntegration(organizationA, '880011'))
+      .returning();
+    await db.execute(sql`UPDATE organizations SET deleted_at = now() WHERE id = ${organizationA}`);
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+  });
+
+  test('ignores non-GitHub rows sharing the numeric installation id', async () => {
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(organizationIntegration(organizationA, '880012'))
+      .returning();
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organizationB,
+      created_by_user_id: ownerId,
+      platform: 'slack',
+      integration_type: 'app',
+      integration_status: 'active',
+      platform_installation_id: '880012',
+      platform_account_login: 'acme',
+      permissions: {},
+      repository_access: 'all',
+      repositories: [],
+    });
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBe('workflow');
   });
 });

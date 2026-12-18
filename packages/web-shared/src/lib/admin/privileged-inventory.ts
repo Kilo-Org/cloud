@@ -461,6 +461,14 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
     target: 'none',
   },
   {
+    // Not admin-only: the staff admission only adds the baseline model name.
+    id: 'trpc.autoRoutingAnalytics.getSavings',
+    surface: 'trpc',
+    route: 'autoRoutingAnalytics.getSavings',
+    read: 'platform_read',
+    target: 'none',
+  },
+  {
     id: 'trpc.organizations.securityAgent.getAuditReport',
     surface: 'trpc',
     route: 'organizations.securityAgent.getAuditReport',
@@ -1109,8 +1117,8 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     ],
   },
   {
-    // Daily savings and the savings breakdown show the baseline model name
-    // only to admitted staff; everyone else gets the same figures without it.
+    // Daily savings, the savings breakdown and period savings show the baseline
+    // model name only to admitted staff; everyone else gets the same figures without it.
     id: 'internal.routers.autoRoutingAnalytics',
     file: 'apps/web/src/routers/auto-routing-analytics-router.ts',
     actionClass: 'platform_read',

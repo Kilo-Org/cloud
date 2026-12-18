@@ -15,13 +15,14 @@ export const maxDuration = 800;
 
 /**
  * Procedures whose answers no shared cache may keep: `factory.uiAccess`, and
- * `autoRoutingAnalytics.getDailySavings` and `getSavingsBreakdown`, whose baseline model name
- * depends on the caller's staff admission. A batch that contains one of them is marked as a whole.
+ * `autoRoutingAnalytics.getDailySavings`, `getSavingsBreakdown` and `getSavings`, whose baseline
+ * model name depends on the caller's staff admission. A batch that contains one of them is marked as a whole.
  */
 const PRIVATE_NO_STORE_PATHS: ReadonlySet<string> = new Set([
   'factory.uiAccess',
   'autoRoutingAnalytics.getDailySavings',
   'autoRoutingAnalytics.getSavingsBreakdown',
+  'autoRoutingAnalytics.getSavings',
 ]);
 
 /** The context creation that refused one request, and how the adapter answered it. */

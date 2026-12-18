@@ -44,7 +44,7 @@ type PeriodOptions = {
   dataAvailableSince?: string | null;
   charges?: number;
   frontierCharges?: number;
-  /** Routers whose baseline lookup failed: no baseline and `baselineUnavailable` set. */
+  /** Routers whose baseline lookup failed: no baseline. */
   unavailable?: AutoRouter[];
 };
 
@@ -70,14 +70,11 @@ function periodForAllRouters(answers: SavingsAnswerRow[], options: PeriodOptions
   });
   const result = buildPeriodSavings({
     estimate,
+    answers,
     dataAvailableSince,
     attributableClassifierChargesMicrodollars: {
       efficient: options.charges ?? 0,
       frontier: options.frontierCharges ?? 0,
-    },
-    baselineUnavailable: {
-      efficient: unavailable('efficient'),
-      frontier: unavailable('frontier'),
     },
   });
   return Object.assign(result, { estimate });
@@ -305,7 +302,7 @@ describe('buildPeriodSavings', () => {
       });
     });
 
-    test('keeps zeros for a router without usage and never assigns unrouted spend to it', () => {
+    test('returns null for a router whose only paid answer is unlabelled, and never assigns unrouted spend to it', () => {
       const result = periodForAllRouters(
         [
           answer(DAY_1, EFFICIENT, 1, 80_000),
@@ -317,12 +314,12 @@ describe('buildPeriodSavings', () => {
       const { days, summary } = result.routers.frontier;
 
       expect(summary).toEqual({
-        actualAnswerCostMicrodollars: 0,
-        estimatedAnswerCostMicrodollars: 0,
-        estimatedSavingsMicrodollars: 0,
-        netSavingsMicrodollars: -30_000,
+        actualAnswerCostMicrodollars: null,
+        estimatedAnswerCostMicrodollars: null,
+        estimatedSavingsMicrodollars: null,
+        netSavingsMicrodollars: null,
       });
-      expect(days.map(d => d.estimatedAnswerCostMicrodollars)).toEqual([0, 0, 0]);
+      expect(days.map(d => d.estimatedAnswerCostMicrodollars)).toEqual([null, null, null]);
       expect(result.routers.efficient.summary.estimatedSavingsMicrodollars).toBeNull();
       expect(result.notEstimatedCostMicrodollars).toBe(127_000);
     });
@@ -383,6 +380,35 @@ describe('buildPeriodSavings', () => {
         estimatedAnswerCostMicrodollars: 70_000,
       });
     });
+  });
+
+  test('returns null when the lookup works but none of the paid answers match a pair', () => {
+    const unmatched = period([
+      answer(DAY_1, EFFICIENT, 1, 30_000, BUGS),
+      answer(DAY_2, EFFICIENT, 1, 20_000, null),
+    ]);
+
+    expect(unmatched.summary).toEqual({
+      actualAnswerCostMicrodollars: null,
+      estimatedAnswerCostMicrodollars: null,
+      estimatedSavingsMicrodollars: null,
+      netSavingsMicrodollars: null,
+    });
+    expect(unmatched.days.map(d => d.cumulativeEstimatedAnswerCostMicrodollars)).toEqual([
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  test('a matched answer before the savings start does not make later unmatched answers estimable', () => {
+    // The answer before the start leaves zero-answer placeholder cells with a baseline cost.
+    const { summary } = period(
+      [answer(DAY_1, EFFICIENT, 1, 80_000), answer(DAY_2, EFFICIENT, 1, 30_000, BUGS)],
+      { dataAvailableSince: `${DAY_2}T00:00:00.000Z` }
+    );
+
+    expect(summary.estimatedAnswerCostMicrodollars).toBeNull();
   });
 
   test('sums the matched cells of every subtask on a day', () => {

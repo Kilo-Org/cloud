@@ -22,6 +22,7 @@
   ],
   "observability": {
     "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
     // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
     // (services/sts/test/repo/worker-configs.ts).
     "traces": { "enabled": false },

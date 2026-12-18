@@ -324,6 +324,15 @@ export async function issuePersistedRuntimeProxyGrant(input: {
       },
       input.ctx
     );
+    // UTS replaces the stored hash for this grant whenever issuance mints a credential, so the
+    // previous handle may already be dead even when the response never validates below. A request
+    // that never left this Worker could not have replaced it.
+    if (
+      grant.utsHandle !== undefined &&
+      (answer.status !== 'unavailable' || answer.dispatched === true)
+    ) {
+      invalidateUtsRuntimeHandleVerification(grant.utsHandle);
+    }
     if (answer.status === 'denied') {
       invalidateRuntimeProxyGrantVerification(grant, input.sandboxSessionKey);
       return { type: 'denied', reason: 'issuer_refused' } as const;
@@ -355,9 +364,6 @@ export async function issuePersistedRuntimeProxyGrant(input: {
         pending.data.connectionId !== current.fence.connectionId)
     )
       return null;
-    if (grant.utsHandle !== undefined && grant.utsHandle !== credential) {
-      invalidateUtsRuntimeHandleVerification(grant.utsHandle);
-    }
     await input.storage.put(RUNTIME_PROXY_GRANT_KEY, stored);
     return credential;
   };

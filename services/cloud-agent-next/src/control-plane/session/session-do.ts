@@ -184,6 +184,7 @@ import {
   runtimeProxyClaimsMatchFence,
   runtimeProxyGrantSchema,
   sameRuntimeProxyGrantFence,
+  forwardableUtsRuntimeHandleProof,
   verifyUtsRuntimeHandleProof,
   verifyRuntimeCredentialProxyHandle,
   verifyRuntimeCredentialProxyHandleWithSecret,
@@ -3234,6 +3235,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   ): Promise<RuntimeProxyGrantResolution> {
     await this.initialized;
     const botRuntime = await this.isReservedBot();
+    const issuer = await this.runtimeHandleIssuer();
+    const forwardableProof = () =>
+      forwardableUtsRuntimeHandleProof({
+        handle,
+        proof: verified,
+        issuer,
+      });
     const target =
       destination === 'ingest-binding'
         ? botRuntime
@@ -3256,9 +3264,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       authorization: () => this.runtimeProxyBacking(),
     };
     try {
+      const ingestProof = forwardableProof();
       local = await resolvePersistedRuntimeProxyCredential({
         ...readers,
-        ...(verified === undefined ? {} : { verified }),
+        ...(ingestProof === undefined ? {} : { verified: ingestProof }),
         delegation: () => this.readUtsRuntimeDelegation(),
         allowUtsInference: target === 'kilo-gateway' && allowUtsInference,
         inferenceToken: custody => this.readUtsInferenceToken(custody),
@@ -3295,7 +3304,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         token: (secret, beforeRenew, issuer) =>
           this.getStoredRuntimeToken(secret, target, beforeRenew, issuer),
         mintsPerRequest: (await this.sandboxGrantScope(target)) !== null,
-        issuer: await this.runtimeHandleIssuer(),
+        issuer,
       });
     } catch (error) {
       const fenceOutcome = classifyRuntimeProxyFenceError(error);
@@ -3338,12 +3347,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         );
         return null;
       }
+      const scopeProof = forwardableProof();
       const fromScope = await this.resolveRuntimeCredentialProxyGrantFromScope(
         handle,
         originProof,
         target,
         purpose,
-        verified
+        scopeProof
       );
       if (fromScope === undefined && localDenial !== null) {
         throw new Error('Runtime credential proxy scope resolution unavailable');
@@ -3366,10 +3376,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       }
     }
     if (!localDenial) return null;
+    const denialProof = forwardableProof();
     return confirmRuntimeProxyAuthorizationDenial({
       ...readers,
-      ...(verified === undefined ? {} : { verified }),
-      issuer: await this.runtimeHandleIssuer(),
+      ...(denialProof === undefined ? {} : { verified: denialProof }),
+      issuer,
       denial: localDenial,
       admittedSandboxId,
       allocation: sandboxId =>

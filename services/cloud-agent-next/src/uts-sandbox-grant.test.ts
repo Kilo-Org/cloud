@@ -3,6 +3,7 @@ import {
   RuntimeAuthorizationSchema,
   type RuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { RuntimeHandleClaimsSchema, UTS_RUNTIME_HANDLE_AUDIENCE } from '@kilocode/uts-contracts';
 import {
   admitSandboxGrant,
   mintSandboxGrantToken,
@@ -13,6 +14,10 @@ import {
   sandboxGrantScope,
   UTS_SANDBOX_GRANT_KEY,
 } from './uts-sandbox-grant.js';
+import {
+  verifyRuntimeCredentialProxyHandleWithProof,
+  verifyUtsRuntimeHandleProof,
+} from './runtime-credential-proxy.js';
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock('./uts-local-credentials.js', async original => ({
@@ -396,6 +401,79 @@ describe('mintSandboxGrantToken', () => {
     expect(await retireSandboxGrants({ env, storage, all: true, now: NOW })).toBeNull();
     expect(await mint(storage)).toBeNull();
     expect(request).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('sandbox grant handle invalidation', () => {
+  it('invalidates verification for the grant binding by its sandbox selectors', async () => {
+    const storage = memory();
+    const auth = authorization();
+    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT, expires_at: EXPIRES } });
+    await admit(storage, 'alloc-1', auth);
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const claims = RuntimeHandleClaimsSchema.parse({
+      aud: UTS_RUNTIME_HANDLE_AUDIENCE,
+      grantId: crypto.randomUUID(),
+      sessionId: 'session-1',
+      sandboxSessionKey: 'session-1:0',
+      authorizationId: auth.id,
+      allocationId: 'alloc-1',
+      kiloSessionId: 'kilo-1',
+      nonce: 'a'.repeat(43),
+      mode: 'contained',
+      fence: { plane: 'legacy', instanceGeneration: 1 },
+      iat: nowSeconds,
+      exp: nowSeconds + 300,
+      userId: 'user-1',
+    });
+    const unrelatedClaims = RuntimeHandleClaimsSchema.parse({
+      ...claims,
+      grantId: GRANT,
+      sandboxSessionKey: 'session-unrelated:0',
+      authorizationId: crypto.randomUUID(),
+      allocationId: 'alloc-unrelated',
+    });
+    const header = Buffer.from(
+      JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })
+    ).toString('base64url');
+    const fixture = (value: typeof claims) =>
+      `${header}.${Buffer.from(JSON.stringify(value)).toString('base64url')}.fixture`;
+    const handle = fixture(claims);
+    const unrelatedHandle = fixture(unrelatedClaims);
+    request.mockResolvedValueOnce({ status: 'ok', body: claims });
+    const verified = await verifyRuntimeCredentialProxyHandleWithProof(env as never, handle);
+    expect(verified?.proof).toBeDefined();
+    expect(
+      verifyUtsRuntimeHandleProof({ handle, proof: verified?.proof, issuer: 'uts' })
+    ).toMatchObject({ exp: claims.exp });
+    request.mockResolvedValueOnce({ status: 'ok', body: unrelatedClaims });
+    const unrelated = await verifyRuntimeCredentialProxyHandleWithProof(
+      env as never,
+      unrelatedHandle
+    );
+    expect(unrelated?.proof).toBeDefined();
+    expect(
+      verifyUtsRuntimeHandleProof({
+        handle: unrelatedHandle,
+        proof: unrelated?.proof,
+        issuer: 'uts',
+      })
+    ).toMatchObject({ exp: unrelatedClaims.exp });
+
+    request.mockResolvedValueOnce({ status: 'ok', body: null });
+    expect(await retireSandboxGrants({ env, storage, all: true, now: NOW })).toBeNull();
+    expect(
+      verifyUtsRuntimeHandleProof({ handle, proof: verified?.proof, issuer: 'uts' })
+    ).toBeNull();
+    // The sandbox grant id is not a runtime handle grant id: an unrelated handle that happens to
+    // carry the sandbox grant id in its claims must stay verifiable.
+    expect(
+      verifyUtsRuntimeHandleProof({
+        handle: unrelatedHandle,
+        proof: unrelated?.proof,
+        issuer: 'uts',
+      })
+    ).toMatchObject({ exp: unrelatedClaims.exp });
   });
 });
 

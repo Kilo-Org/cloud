@@ -6,6 +6,8 @@ import {
   RuntimeHandleClaimsSchema,
   RuntimeHandleIssueSchema,
   UTS_RUNTIME_HANDLE_AUDIENCE,
+  UTS_RUNTIME_HANDLE_PATH,
+  UTS_RUNTIME_HANDLE_VERIFY_PATH,
 } from '@kilocode/uts-contracts';
 import * as localCredentials from './uts-local-credentials.js';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
@@ -27,6 +29,8 @@ import {
   RUNTIME_PROXY_GRANT_KEY,
   runtimeProxyGrantSchema,
   verifyRuntimeCredentialProxyHandle,
+  verifyRuntimeCredentialProxyHandleWithProof,
+  verifyUtsRuntimeHandleProof,
   type RuntimeProxyFence,
   type RuntimeProxyGrant,
 } from './runtime-credential-proxy.js';
@@ -304,6 +308,72 @@ it('recovers a lost first issue on the next connection at the original deadline'
       sandboxSessionKey: first.sandboxSessionKey,
       exp: first.exp,
     });
+  } finally {
+    issuer.mockRestore();
+  }
+});
+
+it('invalidates the previous UTS handle when a reissue fails after dispatch', async () => {
+  const store = storage();
+  const session = metadata();
+  delete session.identity.orgId;
+  const issueAt = Date.now();
+  let failIssue = false;
+  const issuer = vi
+    .spyOn(localCredentials, 'requestUtsLocalCredential')
+    .mockImplementation(async (_env, path, _scope, body) => {
+      if (path === UTS_RUNTIME_HANDLE_VERIFY_PATH) {
+        return {
+          status: 'ok',
+          body: jwt.decode((body as { credential: string }).credential),
+        };
+      }
+      if (path !== UTS_RUNTIME_HANDLE_PATH) throw new Error(`Unexpected path ${path}`);
+      if (failIssue) return { status: 'unavailable', dispatched: true };
+      const { binding } = RuntimeHandleIssueSchema.parse(body);
+      const claims = {
+        ...binding,
+        aud: UTS_RUNTIME_HANDLE_AUDIENCE,
+        userId: session.identity.userId,
+      };
+      const header = Buffer.from(
+        JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })
+      ).toString('base64url');
+      const credential = `${header}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
+      return { status: 'ok', body: { credential } };
+    });
+  const utsEnv = { ENVIRONMENT: 'development', NEXTAUTH_SECRET: secret } as never;
+  const options = {
+    env: utsEnv,
+    storage: store,
+    metadata: session,
+    authorization: authorization(),
+    fence: controlFence('connection_1', { connectionOrdinal: 1 }),
+    token: signedToken(issueAt + 60_000),
+    mode: 'contained' as const,
+    issuer: 'uts' as const,
+  };
+  try {
+    const first = await issuePersistedRuntimeProxyGrant({ ...options, now: issueAt });
+    if (typeof first !== 'string') throw new Error('Expected an issued UTS handle');
+    const verified = await verifyRuntimeCredentialProxyHandleWithProof(utsEnv, first);
+    expect(verified?.proof).toBeDefined();
+    expect(
+      verifyUtsRuntimeHandleProof({ handle: first, proof: verified?.proof, issuer: 'uts' })
+    ).toMatchObject({ exp: expect.any(Number) });
+
+    failIssue = true;
+    await expect(
+      issuePersistedRuntimeProxyGrant({
+        ...options,
+        fence: controlFence('connection_2', { connectionOrdinal: 2 }),
+        now: issueAt + 1_000,
+      })
+    ).resolves.toBeNull();
+
+    expect(
+      verifyUtsRuntimeHandleProof({ handle: first, proof: verified?.proof, issuer: 'uts' })
+    ).toBeNull();
   } finally {
     issuer.mockRestore();
   }

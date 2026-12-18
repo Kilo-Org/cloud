@@ -65,7 +65,6 @@ function invalidateBindingVerification(binding: Binding): void {
     sandboxSessionKey: binding.sessionKey,
     allocationId: binding.allocationId,
     authorizationId: binding.authorizationId,
-    ...(binding.grantId === null ? {} : { grantId: binding.grantId }),
   });
 }
 

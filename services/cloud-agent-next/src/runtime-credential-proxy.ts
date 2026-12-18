@@ -416,6 +416,27 @@ export function invalidateUtsRuntimeHandleVerification(
   }
 }
 
+/**
+ * Returns an ingress proof only when this isolate still accepts it, so a proof this isolate rejected
+ * as stale is not forwarded to a peer whose invalidation ledger cannot see that rejection.
+ */
+export function forwardableUtsRuntimeHandleProof(input: {
+  handle: string;
+  proof: VerifiedUtsRuntimeHandle | undefined;
+  issuer: 'legacy' | 'uts';
+  now?: number;
+}): VerifiedUtsRuntimeHandle | undefined {
+  if (input.proof === undefined) return undefined;
+  return verifyUtsRuntimeHandleProof({
+    handle: input.handle,
+    proof: input.proof,
+    issuer: input.issuer,
+    ...(input.now === undefined ? {} : { now: input.now }),
+  }) === null
+    ? undefined
+    : input.proof;
+}
+
 function hasInvalidationAfter(
   latestSeq: number,
   handle: string,
@@ -606,7 +627,9 @@ async function runUtsFlightOwner(input: {
       flight.outcome = outcome;
       flight.settled = true;
     }
-    if (state.flights.get(key) === flight) state.flights.delete(key);
+    if (flight.ownerToken === ownerToken && state.flights.get(key) === flight) {
+      state.flights.delete(key);
+    }
   }
   return utsFlightOutcomeResult(outcome, expiryOnly);
 }
@@ -630,11 +653,21 @@ function waitForUtsFlight(input: {
           return;
         }
         const now = Date.now();
+        if (now - waitStarted > UTS_FLIGHT_MAX_WAIT_MS) {
+          reject(new RuntimeHandleVerificationUnavailable('Runtime handle verification timed out'));
+          return;
+        }
         if (now - flight.heartbeatAt > UTS_FLIGHT_ABANDON_MS) {
+          const remaining = UTS_FLIGHT_MAX_WAIT_MS - (now - waitStarted);
           const ownerToken = ++utsFlightOwnerSequence;
           flight.ownerToken = ownerToken;
           flight.heartbeatAt = now;
           flight.startedAt = now;
+          const timer = setTimeout(() => {
+            reject(
+              new RuntimeHandleVerificationUnavailable('Runtime handle verification timed out')
+            );
+          }, remaining);
           runUtsFlightOwner({
             state,
             env,
@@ -645,11 +678,16 @@ function waitForUtsFlight(input: {
             key,
             ownerToken,
             startedAtInvalidationSeq: utsInvalidationSequence,
-          }).then(resolve, reject);
-          return;
-        }
-        if (now - waitStarted > UTS_FLIGHT_MAX_WAIT_MS) {
-          reject(new RuntimeHandleVerificationUnavailable('Runtime handle verification timed out'));
+          }).then(
+            result => {
+              clearTimeout(timer);
+              resolve(result);
+            },
+            error => {
+              clearTimeout(timer);
+              reject(error);
+            }
+          );
           return;
         }
         // Poll briskly at first so a waiter is not held for a full backoff interval after a fast

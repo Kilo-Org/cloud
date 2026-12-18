@@ -265,7 +265,7 @@ describe('readWorkspacePullRequestSummaries', () => {
   });
 
   it('maps the selected cache row by workspace id', async () => {
-    const { db, selectDistinctOn } = fakeDb([
+    const { db, execute } = fakeDb([
       { workspaceId: 'worktree_a', organizationId: null, ...row() },
       { workspaceId: 'worktree_b', organizationId: 'org-1', ...row() },
     ]);
@@ -282,11 +282,11 @@ describe('readWorkspacePullRequestSummaries', () => {
     expect([...result.keys()]).toEqual(['personal/worktree_a', 'org-1/worktree_b']);
     expect(result.get('personal/worktree_a')?.number).toBe(142);
     expect(mocks.getPgDb).toHaveBeenCalledWith(env);
-    expect(selectDistinctOn).toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a pre-manifest workspace while a live legacy root row still exists', async () => {
-    const { db, whereCondition } = fakeDb([]);
+    const { db, renderedQuery } = fakeDb([]);
     mocks.getPgDb.mockReturnValue(db);
 
     await readWorkspacePullRequestSummaries(env, {
@@ -294,35 +294,88 @@ describe('readWorkspacePullRequestSummaries', () => {
       workspaces: [{ workspaceId: 'worktree_a', organizationId: null }],
     });
 
-    const condition = whereCondition();
-    if (!(condition instanceof SQL)) throw new Error('Expected a workspace predicate');
-    const rendered = new PgDialect().sqlToQuery(condition).sql;
+    const { sql: rendered } = renderedQuery();
     // An empty manifest is allowed only when the retired row names a live chat of that workspace.
-    expect(rendered).toContain('jsonb_array_length');
-    expect(rendered).toContain('"cli_sessions_v2"."session_id" is not null');
-    expect(rendered).toContain('"cli_sessions_v2"."cloud_agent_session_id" is not null');
-    expect(rendered).toContain(' or ');
+    expect(rendered).toContain('jsonb_array_length(w.session_manifest) > 0');
+    expect(rendered).toContain('s.session_id IS NOT NULL');
+    expect(rendered).toContain('s.cloud_agent_session_id IS NOT NULL');
+    expect(rendered).toContain('s.parent_session_id IS NULL');
+    expect(rendered).toContain('OR EXISTS');
+  });
+
+  it('resolves requested workspaces through unnest instead of a disjunctive OR', async () => {
+    const { db, renderedQuery } = fakeDb([]);
+    mocks.getPgDb.mockReturnValue(db);
+
+    await readWorkspacePullRequestSummaries(env, {
+      userId: 'user-1',
+      workspaces: [
+        { workspaceId: 'worktree_a', organizationId: null },
+        { workspaceId: 'worktree_b', organizationId: 'org-1' },
+        { workspaceId: 'worktree_a', organizationId: null },
+      ],
+    });
+
+    const { sql: rendered, params } = renderedQuery();
+    expect(rendered).toMatch(/FROM\s+unnest\s*\(/i);
+    expect(rendered).toContain('SELECT DISTINCT workspace_id, organization_id');
+    expect(rendered).toContain('JOIN cloud_agent_worktrees AS w');
+    expect(rendered).toContain('w.organization_id IS NOT DISTINCT FROM requested.organization_id');
+    expect(rendered).toContain(
+      'g.owned_by_organization_id IS NOT DISTINCT FROM eligible.organization_id'
+    );
+    expect(rendered).toContain('g.owned_by_user_id IS NOT DISTINCT FROM (');
+    // Duplicate targets collapse before binding, and a personal tenant binds as null.
+    expect(params[0]).toEqual(['worktree_a', 'worktree_b']);
+    expect(params[1]).toEqual([null, 'org-1']);
+  });
+
+  it('short-circuits the verified-link lookup when the branch PR is already open or draft', async () => {
+    const { db, renderedQuery } = fakeDb([]);
+    mocks.getPgDb.mockReturnValue(db);
+
+    await readWorkspacePullRequestSummaries(env, {
+      userId: 'user-1',
+      workspaces: [{ workspaceId: 'worktree_a', organizationId: null }],
+    });
+
+    const { sql: rendered } = renderedQuery();
+    const verifiedLookup = rendered.slice(
+      rendered.indexOf('SELECT DISTINCT s.git_url, s.pr_number')
+    );
+    const stateGate = verifiedLookup.indexOf(
+      "NOT coalesce(branch_pr.pr_state IN ('open', 'draft'), false)"
+    );
+    // The gate is inside the verified lookup so an open/draft branch PR never runs it.
+    expect(stateGate).toBeGreaterThan(-1);
+    expect(stateGate).toBeLessThan(verifiedLookup.indexOf('JOIN github_branch_pull_requests AS g'));
+    expect(rendered).not.toContain(
+      "ON NOT coalesce(branch_pr.pr_state IN ('open', 'draft'), false)"
+    );
+    // Pre-manifest workspaces only use root rows that still name a live chat.
+    expect(verifiedLookup).toContain('eligible.has_manifest');
+    expect(verifiedLookup).toContain('s.session_id IS NOT NULL');
+    expect(verifiedLookup).toContain('s.cloud_agent_session_id IS NOT NULL');
+    // Workspaces without any candidate PR are dropped in SQL instead of sent as all-null rows.
+    expect(rendered).toMatch(
+      /WHERE\s+branch_pr\.pr_number IS NOT NULL\s+OR verified_pr\.pr_number IS NOT NULL/i
+    );
   });
 });
 
 function fakeDb(rows: unknown[]) {
-  let whereCondition: unknown;
-  const selectDistinctOn = vi.fn(() => {
-    const chain: Record<string, unknown> = {
-      from: () => chain,
-      leftJoin: () => chain,
-      innerJoin: () => chain,
-      where: (condition: unknown) => {
-        whereCondition = condition;
-        return chain;
-      },
-      orderBy: async () => rows,
-    };
-    return chain;
+  let statement: unknown;
+  const execute = vi.fn(async (query: unknown) => {
+    statement = query;
+    return { rows };
   });
   return {
-    db: { selectDistinctOn } as unknown as WorkerDb,
-    selectDistinctOn,
-    whereCondition: () => whereCondition,
+    db: { execute } as unknown as WorkerDb,
+    execute,
+    renderedQuery: () => {
+      if (!(statement instanceof SQL)) throw new Error('Expected a SQL statement');
+      const query = new PgDialect().sqlToQuery(statement);
+      return { sql: query.sql, params: query.params };
+    },
   };
 }

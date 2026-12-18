@@ -365,6 +365,97 @@ function flagsForArch(): PlatformFlags {
   if (process.arch === 'arm64') return LINUX_ARM64_FLAGS;
   return LINUX_FLAGS;
 }
+/**
+ * Returns a path that resolves to an already-open descriptor without walking
+ * the path it was opened from again.
+ */
+export function pinnedDescriptorPath(fd: number): string {
+  return process.platform === 'darwin' ? `/dev/fd/${fd}` : `/proc/self/fd/${fd}`;
+}
+
+/**
+ * Pins a workspace directory with `openat(O_DIRECTORY|O_NOFOLLOW)` and returns
+ * the descriptor. The caller closes it with `closePinnedDescriptor`.
+ */
+export function openPinnedDirectory(root: string, input: string, maxDepth = 64): number | null {
+  let resolved: ResolvedWorkspacePath;
+  try {
+    resolved = resolveWorkspacePath(input, maxDepth);
+  } catch {
+    return null;
+  }
+  let current: number;
+  try {
+    current = fs.openSync(
+      path.resolve(root),
+      O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW
+    );
+  } catch {
+    return null;
+  }
+  try {
+    const libc = loadLibc();
+    if (libc === null) {
+      closePinnedDescriptor(current);
+      return null;
+    }
+    const flags = flagsForArch();
+    for (const segment of resolved.segments) {
+      const next = libc.openat(
+        current,
+        cstring(segment),
+        O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
+        0
+      );
+      if (next < 0) {
+        closePinnedDescriptor(current);
+        return null;
+      }
+      closePinnedDescriptor(current);
+      current = next;
+    }
+    return current;
+  } catch {
+    closePinnedDescriptor(current);
+    return null;
+  }
+}
+
+/** Opens a child directory relative to a pinned parent without following symlinks. */
+export function openPinnedDirectoryAt(parentFd: number, name: string): number | null {
+  const libc = loadLibc();
+  if (libc === null) return null;
+  const flags = flagsForArch();
+  const fd = libc.openat(
+    parentFd,
+    cstring(name),
+    O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
+    0
+  );
+  return fd >= 0 ? fd : null;
+}
+
+/** Opens a regular-or-other file relative to a pinned parent without following symlinks. */
+export function openPinnedFileAt(parentFd: number, name: string): number | null {
+  const libc = loadLibc();
+  if (libc === null) return null;
+  const flags = flagsForArch();
+  const fd = libc.openat(
+    parentFd,
+    cstring(name),
+    O_RDONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK | flags.O_CLOEXEC,
+    0
+  );
+  return fd >= 0 ? fd : null;
+}
+
+export function closePinnedDescriptor(fd: number): void {
+  try {
+    fs.closeSync(fd);
+  } catch {
+    // Already closed.
+  }
+}
 
 export type SandboxFilesOptions = {
   /** Absolute workspace root the service may touch. */

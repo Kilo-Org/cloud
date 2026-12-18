@@ -442,6 +442,14 @@ const EXCEPTIONS = {
       'parseBotKey(parsed.data.token).ok',
     ],
   },
+  'packages/web-shared/src/lib/uts-bff/dbsc.ts': {
+    reason: `${sharedWeb}: the kilo-web BFF compares its own HMAC challenge MAC in constant time for opt-in Device Bound Session Credentials (DBSC); UTS browser session verification remains authoritative`,
+    signals: { primitive: 1 },
+    pins: [
+      'function sameMac(received: string, expected: string): boolean {',
+      'return a.length === b.length && timingSafeEqual(a, b);',
+    ],
+  },
   'packages/web-shared/src/lib/uts-bff/kilo-web-key.ts': {
     reason: `${sharedWeb}: the kilo-web BFF proves its own configured signing key by verifying a fixed probe with that key's public half; no inbound token`,
     signals: { primitive: 1 },

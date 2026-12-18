@@ -100,8 +100,8 @@ export function reduceNativePendingRequests(
   pending: NativePendingRequests,
   event: NativeEvent
 ): NativePendingRequests {
-  const wrapper = recordSchema.safeParse(event.body);
   if (event.type === 'remote.state') {
+    const wrapper = recordSchema.safeParse(event.body);
     // Entries are optional so one unreadable card no longer decides the whole
     // inventory; a `pending` that is absent, null or wrongly shaped is still
     // unreadable as a whole and clears every list.
@@ -157,6 +157,15 @@ export function reduceNativePendingRequests(
       unreadablePermissions: [...unreadable].map(requestId => ({ requestId })),
     };
   }
+  if (
+    event.type !== 'permission.asked' &&
+    event.type !== 'permission.replied' &&
+    event.type !== 'form.created' &&
+    event.type !== 'form.replied' &&
+    event.type !== 'form.cancelled'
+  )
+    return pending;
+  const wrapper = recordSchema.safeParse(event.body);
   const native = recordSchema.safeParse(wrapper.success ? wrapper.data['data'] : undefined);
   const data = recordSchema.safeParse(native.success ? native.data['data'] : undefined);
   if (!data.success) return pending;

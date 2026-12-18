@@ -435,6 +435,55 @@ test('pending inventory, full permission/form metadata and settlements survive a
   });
 });
 
+test.each(['session.text.delta', 'session.reasoning.delta', 'session.tool.input.delta'])(
+  'non-pending streaming %s returns pending without reading event.body or enumerating records',
+  type => {
+    const pending = state.pending;
+    let bodyReads = 0;
+    let ownKeysCalls = 0;
+    const body = new Proxy(
+      {},
+      {
+        ownKeys(target) {
+          ownKeysCalls++;
+          return Reflect.ownKeys(target);
+        },
+      }
+    );
+    const event = {
+      ...frame(type, {}),
+      get body() {
+        bodyReads++;
+        return body;
+      },
+    } as NativeEvent;
+    expect(reduceNativePendingRequests(pending, event)).toBe(pending);
+    expect(bodyReads).toBe(0);
+    expect(ownKeysCalls).toBe(0);
+  }
+);
+
+test.each([
+  'permission.asked',
+  'permission.replied',
+  'form.created',
+  'form.replied',
+  'form.cancelled',
+])('malformed %s envelopes leave pending unchanged', type => {
+  const pending = state.pending;
+  for (const body of [
+    undefined,
+    null,
+    {},
+    { data: null },
+    { data: { data: null } },
+    { data: { data: [] } },
+  ]) {
+    const event = { ...frame(type, {}), body } as unknown as NativeEvent;
+    expect(reduceNativePendingRequests(pending, event)).toBe(pending);
+  }
+});
+
 test.each([null, {}, { pending: null }, { pending: { permissions: [] } }])(
   'clears stale controls when authoritative inventory is unreadable: %j',
   body => {

@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, it } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { z } from 'zod';
 import {
   MAX_WORKTREE_CHANGES_BYTES as PUBLIC_MAX_BYTES,
@@ -26,6 +26,8 @@ import {
   MAX_WORKTREE_PATCH_LINES,
   MAX_WORKTREE_SNAPSHOT_BYTES,
   WORKTREE_FILE_SCHEMA_VERSION,
+  jsonStringUtf8ByteLength,
+  jsonUtf8ByteLength,
   sessionGitSummaryPayloadSchema,
   sessionGitSummaryResultSchema,
   sessionGitSnapshotPayloadSchema,
@@ -35,6 +37,7 @@ import {
   worktreeFileRecordSchema,
   worktreeSnapshotCaptureSchema,
   worktreeRecoverySchema,
+  utf8ByteLength,
   type SessionGitSummaryResult,
   type WorktreeChangesFile,
   type WorktreeFileRecord,
@@ -567,6 +570,83 @@ describe('standalone worktree wire/public schema parity', () => {
     for (const schema of snapshotCaptureSchemas) {
       expect(schema.safeParse(input).success).toBe(true);
       expect(schema.safeParse(oversized).success).toBe(false);
+    }
+  });
+
+  it('computes exact UTF-8 and compact-JSON byte lengths without allocating', () => {
+    const texts = [
+      '',
+      'ascii',
+      '"quote" \\backslash',
+      '\u0000\u0001\b\t\n\f\r\u001f\u007f',
+      'é',
+      '漢',
+      '😀',
+      'a\ud83d\ude00b',
+      '\ud800',
+      '\udc00',
+      'a\ud800b\udc00c',
+    ];
+    const values = [
+      null,
+      true,
+      false,
+      0,
+      -0,
+      1,
+      -1,
+      1.5,
+      1e21,
+      'text"\\\n漢😀\ud800',
+      [],
+      [undefined, null, 'x', 1, true],
+      {},
+      { a: 1, b: '漢"', c: [true, null, { d: undefined }], e: undefined },
+    ];
+    for (const text of texts) {
+      expect(utf8ByteLength(text)).toBe(new TextEncoder().encode(text).byteLength);
+      expect(jsonStringUtf8ByteLength(text)).toBe(
+        new TextEncoder().encode(JSON.stringify(text)).byteLength
+      );
+    }
+    for (const value of values) {
+      expect(jsonUtf8ByteLength(value)).toBe(
+        new TextEncoder().encode(JSON.stringify(value)).byteLength
+      );
+    }
+  });
+
+  it('validates worktree snapshots without JSON.stringify or TextEncoder encoding', () => {
+    const oversizedFile = {
+      ...savedFile,
+      diff: { status: 'available' as const, patch: 'x'.repeat(MAX_WORKTREE_FILE_BYTES) },
+    };
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      expect(sessionGitSummaryResultSchema.safeParse(capture).success).toBe(true);
+      expect(worktreeFileRecordSchema.safeParse(savedFile).success).toBe(true);
+      expect(
+        worktreeRecoverySchema.safeParse({
+          files: [{ path: file.path, status: 'modified', patch: 'net patch' }],
+        }).success
+      ).toBe(true);
+      expect(
+        worktreeSnapshotCaptureSchema.safeParse({
+          summary: capture,
+          files: [savedFile],
+          recovery: { files: [{ path: file.path, status: 'modified', patch: 'net patch' }] },
+        }).success
+      ).toBe(true);
+      expect(
+        worktreeSnapshotCaptureSchema.safeParse({ summary: capture, files: [oversizedFile] })
+          .success
+      ).toBe(false);
+      expect(stringify).not.toHaveBeenCalled();
+      expect(encode).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+      encode.mockRestore();
     }
   });
 });

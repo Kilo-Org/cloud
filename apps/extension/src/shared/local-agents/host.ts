@@ -34,7 +34,7 @@ import { createLoopbackDial } from './loopback-transport';
 import type { LoopbackSocketConnect } from './loopback-transport';
 import { createNativeDial } from './native-transport';
 import type { NativeMessagingRuntime } from './native-transport';
-import { isBrokenPairingUrl, parsePairingUrl } from './pairing';
+import { PAIRING_PATH, isBrokenPairingUrl, parsePairingUrl } from './pairing';
 import { savePairingNotice } from './pairing-notice';
 import { redeemPairingKey } from './redeem';
 import type { LocalAgentFetch } from './redeem';
@@ -62,6 +62,8 @@ import { connectLoopbackSocket } from './websocket';
 
 const WATCHDOG_PERIOD_MINUTES = 0.5;
 const NATIVE_ENDPOINT_ID = 'native';
+/* A URL parser turns backslashes into separators, so match the path without its leading slash. */
+const PAIRING_PATH_MARKER = PAIRING_PATH.slice(1);
 type PendingControllerRegistration = { stale: boolean; promise: Promise<void> };
 
 export type LocalAgentAlarmsApi = {
@@ -947,14 +949,27 @@ export const startLocalAgentsHost = (
       return;
     }
 
-    // Only a committed navigation counts; a tab carrying an older fragment does not pair.
-    const url = changeInfo.url ?? '';
-    const endpoint = parsePairingUrl(url);
+    // Only a committed navigation to a pairing page can pair; skip everything else before parsing.
+    const { url } = changeInfo;
+
+    if (url === undefined || url === '') {
+      return;
+    }
 
     // A page can open this URL itself; the CLI opens a fresh tab without an opener.
     if (tab.openerTabId !== undefined) {
       return;
     }
+
+    if (settingsLoaded && !enabled) {
+      return;
+    }
+
+    if (!url.includes(PAIRING_PATH_MARKER) || !url.includes('#')) {
+      return;
+    }
+
+    const endpoint = parsePairingUrl(url);
 
     if (endpoint === null) {
       if (isBrokenPairingUrl(url)) {
@@ -976,10 +991,6 @@ export const startLocalAgentsHost = (
         pendingPairings.push({ endpoint, tabId });
       }
 
-      return;
-    }
-
-    if (!enabled) {
       return;
     }
 

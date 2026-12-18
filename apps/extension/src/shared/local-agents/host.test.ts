@@ -2084,3 +2084,89 @@ describe('broken pairing links', () => {
     host.stop();
   });
 });
+
+describe('tab update filtering', () => {
+  it('constructs no URL for tab updates that cannot be pairing navigations', async () => {
+    const enabledHarness = createHarness();
+    enabledHarness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    const enabledHost = startHost(enabledHarness);
+    await enabledHost.ready;
+
+    const disabledHarness = createHarness();
+    disabledHarness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: false });
+    const disabledHost = startHost(disabledHarness);
+    await disabledHost.ready;
+
+    const stoppedHarness = createHarness();
+    stoppedHarness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    const stoppedHost = startHost(stoppedHarness);
+    await stoppedHost.ready;
+    stoppedHost.stop();
+
+    const OriginalURL = globalThis.URL;
+    let constructed = 0;
+
+    const TrackingURL = function TrackingURL(input: string | URL, base?: string | URL) {
+      constructed += 1;
+      return new OriginalURL(input, base);
+    };
+
+    vi.stubGlobal('URL', TrackingURL);
+
+    try {
+      const brokenUrl = PAIRING_URL.replace(HUB_ID, 'not-a-uuid');
+
+      enabledHarness.listeners.tabUpdated?.(101, {}, {});
+      enabledHarness.listeners.tabUpdated?.(102, { url: '' }, {});
+      enabledHarness.listeners.tabUpdated?.(103, { url: 'https://example.com/' }, {});
+      enabledHarness.listeners.tabUpdated?.(
+        104,
+        { url: 'http://127.0.0.1:47917/__kilo_browser_pair' },
+        {}
+      );
+      enabledHarness.listeners.tabUpdated?.(105, { url: 'https://example.com/#v=1' }, {});
+      enabledHarness.listeners.tabUpdated?.(
+        106,
+        { url: PAIRING_URL },
+        { openerTabId: 1, url: PAIRING_URL }
+      );
+      disabledHarness.listeners.tabUpdated?.(107, { url: PAIRING_URL }, { url: PAIRING_URL });
+      disabledHarness.listeners.tabUpdated?.(108, { url: brokenUrl }, { url: brokenUrl });
+      stoppedHarness.listeners.tabUpdated?.(109, { url: PAIRING_URL }, { url: PAIRING_URL });
+
+      expect(constructed).toBe(0);
+
+      // A genuine pairing candidate still parses and invokes the broken-pairing path when invalid.
+      enabledHarness.listeners.tabUpdated?.(110, { url: brokenUrl }, { url: brokenUrl });
+      expect(constructed).toBeGreaterThan(0);
+      await vi.waitFor(async () => {
+        await expect(loadPairingNotice(enabledHarness.storage)).resolves.toBe('invalid');
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      enabledHost.stop();
+      disabledHost.stop();
+    }
+  });
+
+  it('pairs a navigation whose host separator the URL parser treats as a slash', async () => {
+    const harness = createHarness();
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    const host = startHost(harness);
+    await host.ready;
+
+    const backslashUrl = PAIRING_URL.replace(
+      '/__kilo_browser_pair',
+      String.raw`\__kilo_browser_pair`
+    );
+    harness.listeners.tabUpdated?.(112, { url: backslashUrl }, { url: backslashUrl });
+
+    await vi.waitFor(() => {
+      expect(harness.storage.items.get(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY)).toStrictEqual({
+        endpoints: [{ hubId: HUB_ID, key: KEY, lastConnectedAt: 1000, ws: WS }],
+      });
+    });
+    expect(harness.removeTab).toHaveBeenCalledWith(112);
+    host.stop();
+  });
+});

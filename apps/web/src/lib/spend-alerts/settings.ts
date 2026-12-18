@@ -201,6 +201,8 @@ export async function readSpendAlertSettings(
   const scopeKey = spendAlertScopeKey(scope);
 
   return inTransaction(database, async tx => {
+    // Bound the on-demand history read without changing a caller-owned transaction.
+    if (isDatabase(database)) await tx.execute(sql`SET LOCAL statement_timeout = '10s'`);
     const [settingsRow] = await tx
       .select({ id: spend_alert_settings.id, enabled: spend_alert_settings.enabled })
       .from(spend_alert_settings)

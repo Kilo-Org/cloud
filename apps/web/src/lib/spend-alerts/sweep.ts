@@ -19,8 +19,10 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 
 // Limit each spend query and rotate the selection if enabled accounts outgrow one tick.
-export const SCOPE_BATCH_SIZE = 500;
+export const SCOPE_BATCH_SIZE = 100;
 export const MAX_SCOPE_DECISIONS_PER_RUN = 5000;
+// The route has 300s. Leave time for two bounded spend reads and persistence.
+const BATCH_START_BUDGET_MS = 200_000;
 const TICK_INTERVAL_MS = 5 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -411,12 +413,19 @@ export function createSpendAlertSweepStore(database: Db): SpendAlertSweepStore {
         if (threshold?.windowHours === 720) monthly.push(key);
         else standard.push(key);
       }
-      const totalsByScope = await readSpendTotals(database, standard, now);
-      const monthlyTotals = await readSpendTotals(database, monthly, now, { includeMonthly: true });
+      const totalsByScope = await database.transaction(async tx => {
+        // During an outage the unbuilt range can cover the entire alert window.
+        // Abort a slow read instead of deciding alerts from incomplete totals.
+        await tx.execute(sql`SET LOCAL statement_timeout = '30s'`);
+        const totals = await readSpendTotals(tx, standard, now);
+        const monthlyTotals = await readSpendTotals(tx, monthly, now, { includeMonthly: true });
+        for (const [key, spend] of monthlyTotals) totals.set(key, spend);
+        return totals;
+      });
 
       for (const [scopeKey, enabled] of enabledByScope) {
         const rules = rulesByScope.get(scopeKey) ?? [];
-        const totals = totalsByScope.get(scopeKey) ?? monthlyTotals.get(scopeKey);
+        const totals = totalsByScope.get(scopeKey);
 
         const windowMicrodollars: Record<number, number> = {};
         const hours = thresholdWindow.get(scopeKey);
@@ -463,7 +472,9 @@ function rotatedSlice(scopeKeys: string[], now: Date, take: number): string[] {
   if (scopeKeys.length === 0 || take <= 0) return [];
   const count = Math.min(take, scopeKeys.length);
   const tick = Math.floor(now.getTime() / TICK_INTERVAL_MS);
-  const offset = (tick * count) % scopeKeys.length;
+  // Rotate even when the whole set fits, so a slow run doesn't always skip the tail.
+  const step = count < scopeKeys.length ? count : SCOPE_BATCH_SIZE;
+  const offset = (tick * step) % scopeKeys.length;
   const tail = scopeKeys.length - offset;
   if (count <= tail) return scopeKeys.slice(offset, offset + count);
   return [...scopeKeys.slice(offset), ...scopeKeys.slice(0, count - tail)];
@@ -497,15 +508,25 @@ export async function runSpendAlertSweep(
     MAX_SCOPE_DECISIONS_PER_RUN
   );
   const result: SpendAlertSweepResult = {
-    candidateScopes: decided.length,
+    candidateScopes: 0,
     fired: 0,
     cleared: 0,
     deliveriesEnqueued: 0,
   };
 
+  let failedBatches = 0;
   for (let offset = 0; offset < decided.length; offset += SCOPE_BATCH_SIZE) {
+    if (Date.now() - startedAt >= BATCH_START_BUDGET_MS) break;
     const batch = decided.slice(offset, offset + SCOPE_BATCH_SIZE);
-    const snapshots = await deps.store.loadScopeSnapshots(batch, now);
+    let snapshots: Map<string, SpendAlertScopeSnapshot>;
+    try {
+      snapshots = await deps.store.loadScopeSnapshots(batch, now);
+    } catch {
+      // Drizzle errors include bound parameters. Report counts, never payer IDs.
+      failedBatches++;
+      continue;
+    }
+    result.candidateScopes += batch.length;
 
     for (const scopeKey of batch) {
       const snapshot = snapshots.get(scopeKey);
@@ -522,11 +543,18 @@ export async function runSpendAlertSweep(
     }
   }
 
-  sentryLogger('cron', 'info')('Spend alert sweep phases completed', {
+  const incomplete = result.candidateScopes < decided.length;
+  sentryLogger('cron', incomplete ? 'error' : 'info')('Spend alert sweep phases completed', {
     ...result,
-    deferredScopes: rows.length - decided.length,
+    failedBatches,
+    deferredScopes: rows.length - result.candidateScopes,
     durationMs: Date.now() - startedAt,
   });
+  if (incomplete) {
+    throw new Error(
+      `Spend alert sweep incomplete: ${failedBatches} failed batches, ${decided.length - result.candidateScopes} scopes not evaluated`
+    );
+  }
   return result;
 }
 

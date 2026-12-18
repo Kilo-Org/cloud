@@ -457,6 +457,19 @@ describe('runSpendAlertSweep candidate set and batching', () => {
     return { execute: async () => ({ rows }) } as unknown as SweepDb;
   }
 
+  it('continues after a failed read and reports the incomplete run without exposing SQL', async () => {
+    const { store, requestedBatches } = recordingStore();
+    const load = jest
+      .spyOn(store, 'loadScopeSnapshots')
+      .mockRejectedValueOnce(new Error('sensitive query'));
+    await expect(
+      runSpendAlertSweep(candidates(SCOPE_BATCH_SIZE + 1), { store }, { now: NOW })
+    ).rejects.toThrow('Spend alert sweep incomplete');
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(requestedBatches).toHaveLength(1);
+    expect(requestedBatches[0]).toHaveLength(1);
+  });
+
   it('only reads decision batches for configured candidates', async () => {
     const { store, requestedBatches } = recordingStore();
     await runSpendAlertSweep(candidates(0), { store }, { now: NOW });
@@ -468,6 +481,34 @@ describe('runSpendAlertSweep candidate set and batching', () => {
     );
     expect(requestedBatches.map(keys => keys.length)).toEqual([SCOPE_BATCH_SIZE, 1]);
     expect(result.candidateScopes).toBe(SCOPE_BATCH_SIZE + 1);
+  });
+
+  it('stops starting batches after the budget and rotates the next tick even below the cap', async () => {
+    const database = candidates(SCOPE_BATCH_SIZE * 2);
+    const { store, requestedBatches } = recordingStore();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(0);
+    try {
+      const load = store.loadScopeSnapshots;
+      store.loadScopeSnapshots = async (keys, now) => {
+        clock.mockReturnValue(Date.now() + 250_000);
+        return load(keys, now);
+      };
+      for (const tick of [0, 1]) {
+        await expect(
+          runSpendAlertSweep(
+            database,
+            { store },
+            {
+              now: new Date(NOW.getTime() + tick * 5 * 60_000),
+            }
+          )
+        ).rejects.toThrow('Spend alert sweep incomplete');
+      }
+      expect(requestedBatches).toHaveLength(2);
+      expect(new Set(requestedBatches.flat()).size).toBe(SCOPE_BATCH_SIZE * 2);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('caps each tick and reaches deferred accounts on the next tick without new usage', async () => {
@@ -541,6 +582,7 @@ describe('createSpendAlertSweepStore batched reads', () => {
       where: () => Promise.resolve(settingsRows),
     };
     const database = {
+      transaction: async (work: (tx: StoreDb) => Promise<unknown>) => work(database),
       select: () => {
         selectCalls += 1;
         return chain;
@@ -553,7 +595,7 @@ describe('createSpendAlertSweepStore batched reads', () => {
     return { database, statements, selectCalls: () => selectCalls };
   }
 
-  it('serves a whole batch with two statements and picks the configured window', async () => {
+  it('serves a whole batch with a bounded aggregate and picks the configured window', async () => {
     const database = storeDatabase(
       [
         ruleRow('user:a', { windowHours: 168 }),
@@ -571,7 +613,7 @@ describe('createSpendAlertSweepStore batched reads', () => {
     const snapshots = await store.loadScopeSnapshots(['user:a', 'user:b', 'team:ignored'], NOW);
 
     expect(database.selectCalls()).toBe(1);
-    expect(database.statements).toHaveLength(1);
+    expect(database.statements).toHaveLength(2);
 
     // A key with no settings row is absent; a key that names no scope is dropped
     // before it reaches the database.
@@ -580,7 +622,7 @@ describe('createSpendAlertSweepStore batched reads', () => {
     expect(scope?.windowMicrodollars).toEqual({ 168: 42 });
     expect(scope?.rules).toHaveLength(2);
 
-    const { sql: text, params } = new PgDialect().sqlToQuery(database.statements[0] as SQL);
+    const { sql: text, params } = new PgDialect().sqlToQuery(database.statements[1] as SQL);
     expect(params).toContainEqual(['a']);
     expect(text).not.toContain('spend_alert_hourly');
   });

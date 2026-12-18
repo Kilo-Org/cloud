@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { ManagedGatewayId } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { ORGANIZATION_DATA_REGION_NAMES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
@@ -181,7 +181,7 @@ export function unknownModelResponse(model: string) {
     `The requested model '${model}' does not exist. ` +
     `Please use an exact model id as listed on /api/gateway/models. ` +
     `If this is a newly released model, please try again in a few minutes.`;
-  errorExceptInTest(`[unknownModelResponse] ${error}`);
+  warnExceptInTest(`[unknownModelResponse] ${error}`);
   return NextResponse.json(
     {
       error,

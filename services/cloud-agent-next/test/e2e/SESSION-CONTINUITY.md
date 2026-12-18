@@ -2,7 +2,8 @@
 
 Requirement source: `.specs/cloud-agent-session.md` -- `Persistence` and
 `Continuity`. This file maps that contract to the shared lifecycle scenarios in
-`scenarios-shared.ts` and its `scenarios-shared-*.ts` modules. The local-only
+`scenarios-shared.ts`, its `scenarios-shared-*.ts`, and
+`scenarios-hosted-workspace*.ts` modules. The local-only
 registry and its bodies were removed; every runnable scenario is a shared
 definition dispatched by `run.ts`, so this file is the single inventory.
 
@@ -22,9 +23,10 @@ narrow, documented set of unrecoverable causes.
   hard-failed messages are genuinely unrecoverable causes.
 - **Continuity**: history/transcript is restored after a cold environment;
   uncommitted files are explicitly not guaranteed (see Data loss below).
-- **Isolation**: siblings in one worktree share files but not chat state or
-  questions. The runtime serializes streaming model turns, so isolation is
-  per-chat control/state, not concurrent streaming.
+- **Isolation**: siblings in one worktree share files but keep independent chat
+  state, streamed output, questions, and stop controls. Sibling chats may
+  stream model turns concurrently; platform-managed auto-commit/push remains
+  serialized per worktree.
 - **Repeatability**: each scenario is green across N repeats with no unexplained
   flake.
 
@@ -106,8 +108,11 @@ export FAKE_LLM_URL=http://localhost:11311
 pnpm -C services/cloud-agent-next exec tsx test/e2e/run.ts <scenario> _
 ```
 
-Wrapper source changes need a sandbox image rebuild before they take effect
-(restart `cloud-agent-next`; confirm a new `cloudflare-dev/sandbox:*` image).
+Wrapper source changes take effect after restarting `cloud-agent-next`:
+`scripts/dev.sh` runs `scripts/publish-runtime.ts --local` to rebuild and
+republish the wrapper artifact (and pinned CLI artifacts) to local Wrangler R2,
+so each new `runtime-free` sandbox downloads it at startup. No sandbox image
+rebuild or `cloudflare-dev/sandbox:*` image is required.
 
 Run each scenario N times for flake detection. Record the environment (load,
 concurrent chats) on the run, and never treat "a fresh run passed" as recovery.
@@ -115,18 +120,29 @@ concurrent chats) on the run, and never treat "a fresh run passed" as recovery.
 ## Registry
 
 Every runnable lifecycle is a shared definition in `scenarios-shared.ts` and its
-`scenarios-shared-*.ts` modules. `run.ts` dispatches only `SHARED_SCENARIOS`:
-`cold`, `hot`, `cold-hot`, `worktree-chat`, `worktree-multi-chat`,
-`long-conversation`, `leave-and-return`, `large-stream`, `concurrent-chats`,
-`external-kill`, `kill-mid-flight`, `wrapper-freeze-settled-reap`,
-`wrapper-freeze-inflight-reap`, `queue-while-busy`, `queue-rapid-fire-no-gate`,
-`queue-overflow`, `queue-interrupt-clears`, `llm-error`, `chunked-streaming`,
-`empty-response`, `interrupt-mid-stream`, `interrupt-then-continue`,
-`question-idle-resume`, `unknown-model`, `auth-reject`, `callback-completion`,
-`callback-batch-followup`, `callback-interrupt`.
+`scenarios-shared-*.ts` and `scenarios-hosted-workspace*.ts` modules. `run.ts`
+dispatches only `SHARED_SCENARIOS` (44 scenarios): `cold`, `hot`, `cold-hot`,
+`worktree-chat`, `worktree-multi-chat`, `worktree-multi-chat-parallel`,
+`hosted-workspace-contract`, `hosted-workspace-sessions`, `long-conversation`,
+`leave-and-return`, `large-stream`, `concurrent-chats`, `external-kill`,
+`kill-mid-flight`, `wrapper-freeze-settled-reap`,
+`wrapper-freeze-inflight-reap`, `control-socket-recycle-boot`,
+`kilo-kill-recovery`, `wrapper-kill-recovery`, `kilo-hang-recovery`,
+`queue-while-busy`, `queue-rapid-fire-no-gate`, `queue-overflow`,
+`queue-interrupt-clears`, `llm-error`, `chunked-streaming`, `empty-response`,
+`interrupt-mid-stream`, `interrupt-then-continue`, `question-idle-resume`,
+`unknown-model`, `auth-reject`, `callback-completion`,
+`callback-batch-followup`, `callback-interrupt`, `control-plane-callbacks`,
+`command`, `preview-http`, `attachment`, `contained-credentials`,
+`drain-linked-child`, `drain-background-child`, `drain-scheduled-cron`,
+`drain-scheduled-wakeup`.
 
-Each definition either carries its own `defaultTimeoutMs` (1–30 minutes) or
-relies on the scenario function's own default timeout; `run.ts` accepts
+`worktree-multi-chat-parallel` covers concurrent sibling model turns in one
+shared worktree; `worktree-multi-chat` covers sequential sibling interactions
+and targeted interrupt/delete.
+
+All definitions either carry their own `defaultTimeoutMs` (1–30 minutes) or
+rely on the scenario function's own default timeout; `run.ts` accepts
 `--timeout-ms` for exactly the registry names, and the deployed smoke budget is
 derived from the effective per-scenario defaults. All long scenarios require the
 unified API and `kilo/fake-deterministic`.

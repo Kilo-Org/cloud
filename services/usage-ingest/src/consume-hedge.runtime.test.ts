@@ -49,8 +49,6 @@ it('consumes a copy published to the hedge queue once, and its EU duplicate as d
             STS_ENVIRONMENT: 'development',
             STS_BROKER_CALLER_HMAC_KEY: STS_STAND_IN_BROKER_KEY,
             USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
-            // The main local send is fast, so a hedge would only add a timing-dependent copy.
-            USAGE_INGEST_HEDGE_MODE: 'off',
           },
           secrets: { USAGE_INGEST_PUBLISH_SECRET: 'local-publisher' },
         },

@@ -1115,14 +1115,14 @@ describe('the UTS configs themselves', () => {
     expect(utsConfigProblems(withLocal)).toEqual([]);
   });
 
-  it('configures Apple credentials for production with its sign-in switch on', () => {
+  it('configures Apple credentials for production', () => {
     const mint = configAt(MINT_CONFIG).config;
     expect(mint.vars).toMatchObject({
-      SIGNIN_APPLE_ENABLED: 'true',
       SIGNIN_APPLE_CLIENT_ID: 'ai.kilo.web',
       SIGNIN_APPLE_TEAM_ID: expect.any(String),
       SIGNIN_APPLE_KEY_ID: expect.any(String),
     });
+    expect(mint.vars).not.toHaveProperty('SIGNIN_APPLE_ENABLED');
   });
 
   it('attests the five registrations for account copy, each at its evidence digest', async () => {

@@ -1124,11 +1124,6 @@ vars:
     production: ai.kilo.web
     targets:
       - worker:uts
-  SIGNIN_APPLE_ENABLED:
-    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_APPLE_ENABLED`.
-    production: 'true'
-    targets:
-      - worker:uts
   SIGNIN_APPLE_KEY_ID:
     description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_APPLE_KEY_ID`.
     production: H8XABLNQ68
@@ -1174,11 +1169,6 @@ vars:
     production: client_01K1V7KF5MXBPGS665QA5JRXSX
     targets:
       - worker:uts
-  STS_CANARY_ENABLED:
-    description: Cloudflare Worker Wrangler non-secret variable `STS_CANARY_ENABLED`.
-    production: 'true'
-    targets:
-      - worker:usage-ingest
   STS_ENVIRONMENT:
     description: Cloudflare Worker Wrangler non-secret variable `STS_ENVIRONMENT`.
     production: production
@@ -1326,26 +1316,6 @@ vars:
     production: '75'
     targets:
       - worker:cloud-agent-next
-  USAGE_INGEST_HEDGE_DELAY_MS:
-    description: Cloudflare Worker Wrangler non-secret variable `USAGE_INGEST_HEDGE_DELAY_MS`.
-    production: '1000'
-    targets:
-      - worker:usage-ingest
-  USAGE_INGEST_HEDGE_MODE:
-    description: Cloudflare Worker Wrangler non-secret variable `USAGE_INGEST_HEDGE_MODE`.
-    production: 'on'
-    targets:
-      - worker:usage-ingest
-  USAGE_INGEST_HEDGE_PERCENT:
-    description: Cloudflare Worker Wrangler non-secret variable `USAGE_INGEST_HEDGE_PERCENT`.
-    production: '100'
-    targets:
-      - worker:usage-ingest
-  USAGE_INGEST_PARALLELISM:
-    description: Cloudflare Worker Wrangler non-secret variable `USAGE_INGEST_PARALLELISM`.
-    production: '2'
-    targets:
-      - worker:usage-ingest
   USAGE_WRITER_URL:
     description: Cloudflare Worker Wrangler non-secret variable `USAGE_WRITER_URL`.
     production: https://app.kilo.ai/api/internal/usage/record

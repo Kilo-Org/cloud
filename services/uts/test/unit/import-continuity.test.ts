@@ -108,7 +108,6 @@ function continuityAdmitting(
   return importContinuityFor(
     {
       SIGNIN_OPENAI_CLIENT_ID: 'openai-uts',
-      SIGNIN_APPLE_ENABLED: 'true',
       SIGNIN_APPLE_CLIENT_ID: 'services-id',
       SIGNIN_APPLE_TEAM_ID: APPLE_TEAM,
       SIGNIN_APPLE_KEY_ID: 'fixture-key',

@@ -46,8 +46,6 @@ import {
  * usage publish or consume paths, their queues or their credentials.
  */
 export type StsCanaryEnv = StsEnv & {
-  /** Exactly `true` runs the scheduled canary; anything else, absent included, skips it. */
-  STS_CANARY_ENABLED?: string;
   WEB_STS_CANARY_URL?: string;
   /** Staging only: the web app's staging deployment sits behind Vercel deployment protection. */
   USAGE_WRITER_PROTECTION_BYPASS?: string;
@@ -324,14 +322,13 @@ async function runChecks(
 
 /**
  * The scheduled run: one `scheduled_job.completed` event (job `usage_ingest.sts_canary`) with the
- * outcome and each check's result and status, never a token. Skipped entirely unless enabled.
+ * outcome and each check's result and status, never a token.
  */
 export async function runStsCanary(
   controller: Pick<ScheduledController, 'cron' | 'scheduledTime'>,
   env: StsCanaryEnv,
   ctx: ExecutionContext
 ): Promise<void> {
-  if (env.STS_CANARY_ENABLED !== 'true') return;
   const context = createScheduledJobRunContext();
   const metadata: ScheduledJobMetadata = {
     schedule: controller.cron,

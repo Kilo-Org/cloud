@@ -16,10 +16,7 @@ export default function PersonalBYOKPage() {
     <PageLayout title="Bring Your Own Key">
       <div className="space-y-4">
         <ByokPropagationNote />
-        <OpenAiChatGptCard
-          codeChallenge={codeChallenge}
-          onCodeChallengeChange={setCodeChallenge}
-        />
+        <OpenAiChatGptCard codeChallenge={codeChallenge} onCodeChallengeChange={setCodeChallenge} />
         <ClaudeBillingCard />
         <BYOKKeysManager />
         <ByokKiloCreditsFallbackCard />

@@ -5521,6 +5521,12 @@ export const platform_integrations = pgTable(
       .on(table.github_installation_id)
       .concurrently()
       .where(isNotNull(table.github_installation_id)),
+    index('IDX_platform_integrations_gitlab_webhook_secret')
+      .on(sql`("metadata"->>'webhook_secret')`, table.id)
+      .concurrently()
+      .where(
+        sql`${table.platform} = 'gitlab' AND ${table.metadata}->>'webhook_secret' IS NOT NULL`
+      ),
     index('IDX_platform_integrations_owned_by_org_platform').on(
       table.owned_by_organization_id,
       table.platform

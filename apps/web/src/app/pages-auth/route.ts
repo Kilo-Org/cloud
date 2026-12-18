@@ -3,7 +3,10 @@ import {
   renderUtsHtmlPage,
   utsHtmlSecurityHeaders,
 } from '@kilocode/web-shared/lib/uts-bff/html-page';
-import { getUserFromSessionForCredentialIssuanceOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import {
+  getUserFromSessionForCredentialIssuance,
+  userOrRedirect,
+} from '@kilocode/web-shared/lib/user/server';
 import { isPagesAuthAudience, pagesAuthCallbackUrl } from '@/lib/pages-auth/pages-auth-clients';
 import {
   createPagesAuthCode,
@@ -69,11 +72,24 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     state,
     challenge,
   }).toString()}`;
-  const user = await getUserFromSessionForCredentialIssuanceOrRedirect(
+  const auth = await getUserFromSessionForCredentialIssuance({ DANGEROUS_allowBlockedUsers: true });
+  const user = await userOrRedirect(
+    auth,
     `/users/sign_in?callbackPath=${encodeURIComponent(returnPath)}`
   );
 
-  const code = await createPagesAuthCode({ userId: user.id, audience, state, challenge });
+  const code = await createPagesAuthCode({
+    userId: user.id,
+    audience,
+    state,
+    challenge,
+    ...(auth.ssoSourceOrganizationId === undefined
+      ? {}
+      : { ssoSourceOrganizationId: auth.ssoSourceOrganizationId }),
+    ...(auth.browserSessionSsoOrganization === undefined
+      ? {}
+      : { browserSessionSsoOrganization: auth.browserSessionSsoOrganization }),
+  });
   const callbackUrl = pagesAuthCallbackUrl(audience, { code, state });
   if (!callbackUrl) return invalidLink();
   const response = NextResponse.redirect(callbackUrl, 303);

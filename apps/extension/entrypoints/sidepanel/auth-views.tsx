@@ -34,6 +34,65 @@ const orgGrantButtonLabel = (state: OrgGrantState): string => {
   return 'Authorize organization';
 };
 
+const AgentsPanel = ({
+  auth,
+  credential,
+  grant,
+  selectedOrganizationId,
+  target,
+}: {
+  auth: SignedInAccount;
+  credential: AccountCredential;
+  grant: AccountGrant;
+  selectedOrganizationId: string;
+  target: UtsTarget;
+}): JSX.Element => {
+  const agentsOrgId = normalizeOrganizationId(selectedOrganizationId);
+  const orgGrant = useOrgGrant(target, grant.subject, grant.grantId, agentsOrgId);
+  const agentsCredential =
+    agentsOrgId !== null && orgGrant.grant !== null
+      ? utsCredential(target, grant, undefined, {
+          account: orgGrant.grant,
+          organizationId: agentsOrgId,
+        })
+      : credential;
+
+  return (
+    <>
+      {agentsOrgId !== null && orgGrant.state !== 'ready' ? (
+        <div className="mx-4 mt-3 flex flex-col gap-2 rounded-xl border border-border bg-surface-raised p-3">
+          <p className="type-label text-foreground">Organization repositories need access</p>
+          <p className="type-body text-foreground-muted">
+            Authorize this organization to use its Cloud Agents, sessions and repositories.
+          </p>
+          {orgGrant.state === 'checking' ? (
+            <p className="type-body text-foreground-muted">Checking organization access...</p>
+          ) : null}
+          {canAuthorize(orgGrant.state) ? (
+            <button
+              className="type-label h-9 self-start rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover disabled:opacity-60"
+              disabled={orgGrant.state === 'authorizing'}
+              onClick={() => {
+                orgGrant.onAuthorize();
+              }}
+              type="button"
+            >
+              {orgGrantButtonLabel(orgGrant.state)}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      <ExtensionAgentsProvider
+        credential={agentsCredential}
+        key={`${auth.identity}:${selectedOrganizationId}:${orgGrant.grant?.grantId ?? 'personal'}`}
+        organizationId={agentsOrgId}
+      >
+        <AgentsMode />
+      </ExtensionAgentsProvider>
+    </>
+  );
+};
+
 export const SignedInView = ({
   auth,
   credential,
@@ -75,16 +134,6 @@ export const SignedInView = ({
     })();
   }, []);
 
-  const agentsOrgId = normalizeOrganizationId(selectedOrganizationId);
-  const orgGrant = useOrgGrant(target, grant.subject, grant.grantId, agentsOrgId);
-  const agentsCredential =
-    agentsOrgId !== null && orgGrant.grant !== null
-      ? utsCredential(target, grant, undefined, {
-          account: orgGrant.grant,
-          organizationId: agentsOrgId,
-        })
-      : credential;
-
   return (
     <AccountCredentialProvider value={credential}>
       <Shell>
@@ -113,44 +162,17 @@ export const SignedInView = ({
             organizationId={selectedOrganizationId === '' ? undefined : selectedOrganizationId}
           />
         ) : null}
-        <div
-          className={mode === 'agents' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
-          data-mode={mode}
-        >
-          {agentsOrgId !== null && orgGrant.state !== 'ready' ? (
-            <div className="mx-4 mt-3 flex flex-col gap-2 rounded-xl border border-border bg-surface-raised p-3">
-              <p className="type-label text-foreground">Organization repositories need access</p>
-              <p className="type-body text-foreground-muted">
-                Authorize this organization to use its Cloud Agents, sessions and repositories.
-              </p>
-              {orgGrant.state === 'checking' ? (
-                <p className="type-body text-foreground-muted">Checking organization access...</p>
-              ) : null}
-              {canAuthorize(orgGrant.state) ? (
-                <button
-                  className="type-label h-9 self-start rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover disabled:opacity-60"
-                  disabled={orgGrant.state === 'authorizing'}
-                  onClick={() => {
-                    orgGrant.onAuthorize();
-                  }}
-                  type="button"
-                >
-                  {orgGrantButtonLabel(orgGrant.state)}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          {isHydrated ? (
-            <ExtensionAgentsProvider
-              credential={agentsCredential}
-              isActive={mode === 'agents'}
-              key={`${auth.identity}:${selectedOrganizationId}:${orgGrant.grant?.grantId ?? 'personal'}`}
-              organizationId={agentsOrgId}
-            >
-              <AgentsMode />
-            </ExtensionAgentsProvider>
-          ) : null}
-        </div>
+        {isHydrated && mode === 'agents' ? (
+          <div className="flex min-h-0 flex-1 flex-col" data-mode={mode}>
+            <AgentsPanel
+              auth={auth}
+              credential={credential}
+              grant={grant}
+              selectedOrganizationId={selectedOrganizationId}
+              target={target}
+            />
+          </div>
+        ) : null}
       </Shell>
     </AccountCredentialProvider>
   );

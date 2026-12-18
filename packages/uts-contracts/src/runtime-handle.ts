@@ -61,8 +61,28 @@ export const RuntimeHandleClaimsSchema = RuntimeHandleBindingSchema.extend({
 });
 
 export const RuntimeHandleIssueResultSchema = z.strictObject({ credential: Value });
+/**
+ * Verifies a runtime handle credential.
+ *
+ * When `expiryOnly` is omitted, verification is full: the stored handle secret and its canonical
+ * projection must match, and UTS enforces handle expiry, sandbox-grant expiry and active status,
+ * an active non-revoked subject account, and—for organization handles—active membership, the SSO
+ * policy, and authority-fence checks.
+ */
 export const RuntimeHandleVerifySchema = z.strictObject({
   credential: Value,
+  /**
+   * When set to `true`, verifies only that `credential` matches a stored runtime-handle row and
+   * its canonical projection, while still returning the full `RuntimeHandleClaims` payload.
+   *
+   * This bypasses every liveness and authorization check: handle expiry, sandbox-grant expiry and
+   * active status, account active status and subject revocation cut-off, organization membership,
+   * organization SSO requirement, and authority-fence checks.
+   *
+   * Security invariant: `expiryOnly: true` is strictly for expiry diagnosis (such as
+   * distinguishing a genuinely issued expired handle from an unknown or forged value via `exp`)
+   * and must never be used for authentication, authorization, or access decisions.
+   */
   expiryOnly: z.literal(true).optional(),
 });
 export type RuntimeHandleClaims = z.infer<typeof RuntimeHandleClaimsSchema>;

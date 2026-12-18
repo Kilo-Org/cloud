@@ -515,6 +515,53 @@ describe('scripting snapshot frame splice', () => {
     ]);
   });
 
+  it('renumbers a structural ref whose accessible name ends in a backslash', async () => {
+    const page: ScriptingSnapshotPart = {
+      frames: [],
+      lines: [
+        String.raw`- button "path\" [ref=e1]`,
+        String.raw`- button "path\\" [ref=e2]`,
+      ],
+      origin: 'https://pay.example.com',
+      refs: [
+        { ref: 'e1', selector: '#one' },
+        { ref: 'e2', selector: '#two' },
+      ],
+    };
+    let allocated = 100;
+
+    const spliced = await spliceScriptingFrames(
+      {
+        frames: [{ depth: 0, line: 0, owner: 0, ref: 'e1' }],
+        lines: ['- iframe [ref=e1]'],
+        refs: [{ ref: 'e1', selector: 'body > iframe' }],
+      },
+      undefined,
+      {
+        ...scopeOf(
+          PROBE,
+          vi.fn(async () => page),
+          ['https://pay.example.com']
+        ),
+        allocateRef: () => {
+          allocated += 1;
+
+          return `e${String(allocated)}`;
+        },
+      }
+    );
+
+    expect(spliced.lines).toStrictEqual([
+      '- iframe',
+      String.raw`  - button "path\" [ref=e101]`,
+      String.raw`  - button "path\\" [ref=e102]`,
+    ]);
+    expect(spliced.refs).toStrictEqual([
+      { frameId: 4, ref: 'e101', selector: '#one' },
+      { frameId: 4, ref: 'e102', selector: '#two' },
+    ]);
+  });
+
   it('reads an earlier frame’s descendants before later siblings at the frame cap', async () => {
     const childIds = Array.from(
       { length: MAX_SCRIPTING_FRAME_READS + 2 },

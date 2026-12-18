@@ -35,8 +35,7 @@ const QUALIFIED: Record<string, string> = {
   [THIRD_PARTY_REVOKED]: `"uts"."${THIRD_PARTY_REVOKED}"`,
 };
 const isBuild = (text: string) =>
-  text.trim() === DEVICE_STATEMENT ||
-  STATEMENTS.some(statement => text.trim() === statement);
+  text.trim() === DEVICE_STATEMENT || STATEMENTS.some(statement => text.trim() === statement);
 
 type RecordedQuery = { text: string; values?: unknown[] };
 

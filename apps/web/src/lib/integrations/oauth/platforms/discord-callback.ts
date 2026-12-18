@@ -22,6 +22,7 @@ import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import {
   oauthCallbackRedirectPath,
   resolveOAuthCallbackActor,
+  signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { PLATFORM } from '@/lib/integrations/core/constants';
@@ -58,6 +59,15 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
       );
     }
     const user = actor.user;
+
+    const verifiedOwner = verified?.owner ? parseOAuthStateOwner(verified.owner) : null;
+    if (actor.status === 'web_session') {
+      const scopeMismatch = signedOrganizationScopeMismatchResponse(
+        actor.auth,
+        verifiedOwner?.type === 'org' ? verifiedOwner.id : undefined
+      );
+      if (scopeMismatch) return scopeMismatch;
+    }
 
     // Handle OAuth errors from Discord
     if (error) {

@@ -45,9 +45,11 @@ jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
   cancelProviderOAuthAttempt: (input: unknown) => mockCancelProviderOAuthAttempt(input),
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
   captureException: jest.fn(),
   captureMessage: jest.fn(),
 }));

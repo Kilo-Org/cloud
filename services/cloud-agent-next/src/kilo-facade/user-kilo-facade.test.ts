@@ -3190,6 +3190,25 @@ describe('hosted native routes', () => {
     expect(response.status).toBe(409);
   });
 
+  it('reports a missing session for an interaction reply as KILO_SESSION_NOT_FOUND', async () => {
+    const env = envStub();
+    const sandboxGet = vi.fn(() => ({
+      answer: vi.fn(async () => 'session_not_found' as const),
+    }));
+    vi.mocked(env.SANDBOX_SESSION).get = sandboxGet as never;
+    const response = await handleKiloFacadeRequest({
+      request: new Request(
+        `http://worker.test/kilo/question/que_missing/reply?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`,
+        { method: 'POST', body: JSON.stringify({ answers: [['yes']] }) }
+      ),
+      env,
+      userId: 'usr_1',
+      deps: hostedDeps(),
+    });
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toMatchObject({ error: 'KILO_SESSION_NOT_FOUND' });
+  });
+
   it('refuses a settled answer with the payer balance failure and keeps it answerable', async () => {
     const env = envStub();
     const continuation = {

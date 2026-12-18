@@ -38,6 +38,8 @@ export type AnswerAdmissionDeps = {
 
 export type AnswerAdmissionOutcome =
   | { outcome: 'sent' }
+  /** The session was never registered or has been deleted. */
+  | { outcome: 'session_not_found' }
   /** Nothing waited on this interaction, or the session moved past it. */
   | { outcome: 'not_pending' }
   /** The pending queue cannot take the new turn; the interaction stays pending. */
@@ -98,6 +100,7 @@ export async function answerWithAdmission(params: {
     params.cloudAgentSessionId
   ).answer({ sessionId: params.cloudAgentSessionId, reply: params.reply });
   if (dispatch === 'sent') return { outcome: 'sent' };
+  if (dispatch === 'session_not_found') return { outcome: 'session_not_found' };
   if (dispatch === 'retry') return { outcome: 'retryable' };
   if (dispatch === 'invalid') return { outcome: 'invalid' };
   if (dispatch === 'not_connected') return { outcome: 'not_pending' };

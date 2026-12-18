@@ -1401,6 +1401,8 @@ export const controlPlaneAnswerResultSchema = z.union([
   controlPlaneDispatchResultSchema,
   z.literal('retry'),
   z.literal('invalid'),
+  /** The session was never registered or has been deleted. */
+  z.literal('session_not_found'),
 ]);
 
 export const controlPlaneStatusResultSchema = z

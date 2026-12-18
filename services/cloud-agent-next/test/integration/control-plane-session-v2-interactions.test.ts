@@ -599,6 +599,35 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
     ).toEqual({ revision: 2, questions: [], permissions: [] });
   });
 
+  it('distinguishes a missing session from a registered session without the pending interaction', async () => {
+    const { sessionId, stub } = await registerOnlySession();
+    const payload = {
+      sessionId,
+      reply: { action: 'answer' as const, questionId: 'q_1', answers: [['yes']] },
+    };
+    const missing = sessions.getByName(sessionDoName(USER_ID, newSessionId()));
+    await expect(missing.answer(payload)).resolves.toBe('session_not_found');
+    await expect(stub.answer(payload)).resolves.toBe('not_connected');
+    await expect(stub.deleteSession()).resolves.toBe('deleted');
+    await expect(stub.answer(payload)).resolves.toBe('session_not_found');
+  });
+
+  it('does not admit an answer queued behind a delete', async () => {
+    const { sessionId, stub } = await registerOnlySession();
+    const payload = {
+      sessionId,
+      reply: { action: 'answer' as const, questionId: 'q_1', answers: [['yes']] },
+    };
+    const result = await runInDurableObject(stub, async instance => {
+      const deleted = instance.deleteSession();
+      const answered = instance.answer(payload);
+      await deleted;
+      return answered;
+    });
+    expect(result).toBe('session_not_found');
+    await expect(stub.getSession()).resolves.toEqual({ type: 'session-not-found' });
+  });
+
   it('refuses replies to interactions already resolved by runtime events while a turn is accepted', async () => {
     const { sessionId, stub, peer } = await registerOnlySession();
     peer.prepareView = peer.view('ready');

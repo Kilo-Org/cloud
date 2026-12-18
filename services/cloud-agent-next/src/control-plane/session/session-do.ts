@@ -4594,9 +4594,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async answer(payload: ControlPlaneAnswerPayload): Promise<ControlPlaneAnswerResult> {
     await this.initialized;
-    if (this.registration === null) return 'not_connected';
+    if (this.registration === null) return 'session_not_found';
     const parsed = controlPlaneAnswerPayloadSchema.parse(payload);
     return this.enqueue('answer', async () => {
+      // A delete queued ahead of this task made the session not-found.
+      if (this.registration === null) return 'session_not_found';
       if (await this.isBotStopped()) return 'not_connected';
       const target = pendingInteractionTarget(parsed.reply);
       if (!this.hasPendingInteraction(target.collection, target.id)) return 'not_connected';

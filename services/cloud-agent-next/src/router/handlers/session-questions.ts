@@ -9,7 +9,6 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { logger, withLogTags } from '../../logger.js';
 import type { SessionId, Env } from '../../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { fetchSessionMetadata } from '../../session/metadata.js';
 import {
   cloudAgentManagedProcedure,
   cloudAgentPendingInteractionsReadProcedure,
@@ -51,10 +50,6 @@ async function answerControlPlane(
   resolvedPayer: ResolvedPayer,
   ctx?: SecretsExecutionContext
 ): Promise<{ success: boolean }> {
-  const metadata = await fetchSessionMetadata(env, userId, sessionId);
-  if (!metadata) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
-  }
   const outcome = await answerWithAdmission({
     env,
     ctx,
@@ -69,6 +64,8 @@ async function answerControlPlane(
   switch (outcome.outcome) {
     case 'sent':
       return { success: true };
+    case 'session_not_found':
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
     case 'not_pending':
       return { success: false };
     case 'queue-full':

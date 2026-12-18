@@ -42,7 +42,11 @@ vi.mock('@kilocode/worker-utils', async importOriginal => {
 });
 
 function fixture(
-  options: { legacyTokenOrganizationId?: string; hostedTenant?: HostedTenant } = {}
+  options: {
+    legacyTokenOrganizationId?: string;
+    hostedTenant?: HostedTenant;
+    botId?: string;
+  } = {}
 ) {
   hostedRoots.params = [];
   organizationAccess.getPgDb.mockReset();
@@ -87,6 +91,7 @@ function fixture(
       ? {}
       : { legacyTokenOrganizationId: options.legacyTokenOrganizationId }),
     ...(options.hostedTenant === undefined ? {} : { hostedTenant: options.hostedTenant }),
+    ...(options.botId === undefined ? {} : { botId: options.botId }),
   } satisfies TRPCContext;
   return {
     caller: router({ listHostedSessions }).createCaller(ctx),
@@ -95,6 +100,21 @@ function fixture(
 }
 
 describe('listHostedSessions', () => {
+  it('rejects a bot credential before checking organization access or querying root sessions', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const test = fixture({
+      botId: 'bot_11111111-1111-4111-8111-111111111111',
+      hostedTenant: { organizationId },
+    });
+
+    await expect(test.caller.listHostedSessions({ limit: 25, cursor })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(organizationAccess.hasOrganizationAccess).not.toHaveBeenCalled();
+    expect(hostedRoots.params).toEqual([]);
+    expect(test.durableObjectAccess).not.toHaveBeenCalled();
+  });
+
   it('projects only the authenticated user into passive paginated discovery', async () => {
     const test = fixture();
 

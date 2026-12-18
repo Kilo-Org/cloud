@@ -10,6 +10,7 @@ import { getPgDb } from '../../db/pg.js';
 import { effectiveHostedTenant } from '../../hosted-tenant.js';
 import { protectedProcedure } from '../auth.js';
 import { listHostedRootSessions } from '../../session-sync-root-sessions.js';
+import { assertHostedWorkspaceUser } from './hosted-workspace-repositories.js';
 
 export const listHostedSessionsInput = z
   .object({
@@ -51,6 +52,7 @@ export const listHostedSessions = protectedProcedure
   .input(listHostedSessionsInput)
   .output(listHostedSessionsOutput)
   .query(async ({ input, ctx }) => {
+    assertHostedWorkspaceUser(ctx);
     // A bound credential lists exactly its tenant: an organization, or the personal index for a
     // personal-bound token. An unbound credential keeps the previous rule and lists the caller's
     // personal roots plus the organizations it can still reach.

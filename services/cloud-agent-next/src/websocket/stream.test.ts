@@ -783,16 +783,11 @@ describe('stream handler handleStreamRequest', () => {
       stream_event_type: 'preparing',
     };
     const ancillary = makeEvent(5, ancillaryPayload);
-    const handler = createStreamHandler(
-      makeFakeState(),
-      makeFakeEventQueries([]),
-      SESSION_ID,
-      {
-        getUpdateCursor: () => 9,
-        getPreparationSnapshots: async () => [preparation],
-        getAncillaryBootstrap: async () => ({ events: [ancillary], omittedItemCount: 1 }),
-      }
-    );
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      getUpdateCursor: () => 9,
+      getPreparationSnapshots: async () => [preparation],
+      getAncillaryBootstrap: async () => ({ events: [ancillary], omittedItemCount: 1 }),
+    });
     const parseSpy = vi.spyOn(JSON, 'parse');
 
     try {

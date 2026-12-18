@@ -124,10 +124,49 @@ const makeDeadline = (timeoutMs: number, caller: RemoteMcpAbort | undefined): De
   };
 };
 
-/** Whether a reply is a redirect a custom `fetch` failed to follow as an error. */
-const redirected = (response: Response): boolean =>
-  response.type === 'opaqueredirect' ||
-  (response.status >= 300 && response.status < 400 && response.status !== 304);
+/** A URL without its fragment, or the value unchanged when it cannot be parsed. */
+const canonicalUrl = (value: string): string => {
+  try {
+    const parsed = new URL(value);
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return value;
+  }
+};
+
+/**
+ * Whether a reply came from a URL other than the one requested: a 3xx a custom
+ * `fetch` failed to follow as an error, an opaque redirect, or a `fetch` that
+ * followed the redirect transparently and answered with the final URL.
+ */
+const redirected = (response: Response, requested: string | URL): boolean => {
+  if (
+    response.type === 'opaqueredirect' ||
+    (response.status >= 300 && response.status < 400 && response.status !== 304) ||
+    response.redirected === true
+  ) {
+    return true;
+  }
+  if (typeof response.url !== 'string' || response.url.length === 0) {
+    return false;
+  }
+  const asked = typeof requested === 'string' ? requested : requested.href;
+  return canonicalUrl(response.url) !== canonicalUrl(asked);
+};
+
+/** Releases the body of a reply this file refuses, so its connection is not held open. */
+const discard = (response: Response): void => {
+  const body = response.body;
+  if (body === null || body === undefined) {
+    return;
+  }
+  try {
+    void body.cancel().catch(() => undefined);
+  } catch {
+    // The body is already settled or the runtime has no cancellable stream.
+  }
+};
 
 /**
  * The `fetch` the transport is given: the caller's, under the deadline.
@@ -151,7 +190,8 @@ const bounded =
       signal: deadline.signal,
       redirect: 'error',
     });
-    if (redirected(response)) {
+    if (redirected(response, url)) {
+      discard(response);
       throw new Error(`remote MCP request was redirected (${String(response.status)})`);
     }
     return response;

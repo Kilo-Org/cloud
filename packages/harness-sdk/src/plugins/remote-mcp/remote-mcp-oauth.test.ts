@@ -89,6 +89,66 @@ describe('blocking outbound redirects', () => {
       deadline.stop();
     }
   });
+
+  it('rejects a reply a fetch followed to another URL', async () => {
+    const deadline = makeDeadline(1_000, { aborted: false });
+    try {
+      const followed = new Response('{}', { status: 200 });
+      Object.defineProperty(followed, 'url', { value: 'https://elsewhere.test/mcp' });
+      await expect(
+        bounded({ fetch: async () => followed }, deadline)('https://example.test/mcp')
+      ).rejects.toThrow(/redirect/iu);
+      const marked = new Response('{}', { status: 200 });
+      Object.defineProperty(marked, 'redirected', { value: true });
+      await expect(
+        bounded({ fetch: async () => marked }, deadline)('https://example.test/mcp')
+      ).rejects.toThrow(/redirect/iu);
+    } finally {
+      deadline.stop();
+    }
+  });
+
+  it('accepts a reply whose URL is the requested one', async () => {
+    const deadline = makeDeadline(1_000, { aborted: false });
+    try {
+      const same = new Response('{}', { status: 200 });
+      Object.defineProperty(same, 'url', {
+        value: 'https://example.test/mcp#section',
+      });
+      const answered = await bounded(
+        { fetch: async () => same },
+        deadline
+      )(new URL('https://example.test/mcp'));
+      expect(answered).toBe(same);
+    } finally {
+      deadline.stop();
+    }
+  });
+
+  it('cancels the body of a reply it rejects', async () => {
+    const deadline = makeDeadline(1_000, { aborted: false });
+    try {
+      let cancelled = false;
+      const response = {
+        status: 302,
+        type: 'default',
+        url: '',
+        redirected: false,
+        body: {
+          cancel: () => {
+            cancelled = true;
+            return Promise.resolve();
+          },
+        },
+      } as unknown as Response;
+      await expect(
+        bounded({ fetch: async () => response }, deadline)('https://example.test/mcp')
+      ).rejects.toThrow(/redirect/iu);
+      expect(cancelled).toBe(true);
+    } finally {
+      deadline.stop();
+    }
+  });
 });
 
 describe('blocking OAuth redirects', () => {

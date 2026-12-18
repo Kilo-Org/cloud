@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { withLogTags } from '../../logger.js';
 import {
   requireCurrentWorkspaceAccess,
-  resolveWorkspacePreviewTarget,
+  resolveWorkspacePreviewSandbox,
 } from '../../preview/workspace-target.js';
 import { getSandboxControlStub } from '../../sandbox-control/stub.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
@@ -65,22 +65,18 @@ export const listPreviewServices = protectedProcedure
         expectedOrganizationId: organizationId,
       });
       await requireInteractiveSessionSso(ctx.env, workspace.organizationId);
-      const target = await resolveWorkspacePreviewTarget({
+      const resolved = await resolveWorkspacePreviewSandbox({
         env: ctx.env,
         kiloUserId: ctx.userId,
         worktreeId: input.worktreeId,
         expectedOrganizationId: organizationId,
         workspace,
       });
-      if (target.status === 'ok') {
-        return getSandboxControlStub(ctx.env, target.coordinates.logicalSandboxId).previewServices({
-          ownerId: ctx.userId,
-          organizationId,
-          scopeId: input.worktreeId,
-        });
+      if (resolved.status === 'ok') {
+        return getSandboxControlStub(ctx.env, resolved.sandboxId).previewServices(resolved.scope);
       }
-      if (target.status === 'not_ready') return { services: [], status: 'not_ready' as const };
-      if (target.status === 'not_running') return { services: [], status: 'not_running' as const };
+      if (resolved.status === 'not_ready') return { services: [], status: 'not_ready' as const };
+      if (resolved.status === 'not_running') return { services: [], status: 'not_running' as const };
       return { services: [], status: 'unsupported' as const };
     })
   );

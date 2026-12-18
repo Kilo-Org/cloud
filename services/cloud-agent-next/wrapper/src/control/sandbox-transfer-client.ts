@@ -32,7 +32,7 @@ export type SandboxTransferUnavailableReason = 'timeout' | 'network' | 'aborted'
 
 export type SandboxTransferResult =
   | { status: 'ok'; statusCode: number; body?: unknown }
-  | { status: 'rejected'; statusCode: number; body?: unknown }
+  | { status: 'rejected'; statusCode: number; body?: unknown; grant?: string }
   | { status: 'unavailable'; statusCode?: number; reason: SandboxTransferUnavailableReason };
 
 export type SandboxTransferClientOptions = {
@@ -386,7 +386,7 @@ export function createSandboxTransferClient(
       if (result.status === 'unavailable' && result.reason === 'network') {
         if (attemptsUsed < attempts && reusableBody(input.body ?? '')) continue;
       }
-      return result;
+      return result.status === 'rejected' ? { ...result, grant: activeGrant.grant } : result;
     }
 
     function backoff(used: number): number {

@@ -4,6 +4,7 @@ import fsp, { type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import {
   WORKSPACE_ARTIFACT_EXCLUDED_SEGMENTS,
+  WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS,
   WORKSPACE_ARTIFACT_MAX_DEPTH,
   WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
   WORKSPACE_ARTIFACT_SCAN_INTERVAL_MS,
@@ -25,6 +26,11 @@ const MAX_FILE_BYTES = BigInt(WORKSPACE_ARTIFACT_MAX_FILE_BYTES);
 const EXCLUDED_SEGMENTS = new Set<string>(WORKSPACE_ARTIFACT_EXCLUDED_SEGMENTS);
 /** Bounds one scan so a folder flooded with entries cannot exhaust the wrapper. */
 export const WORKSPACE_ARTIFACT_MAX_SCAN_ENTRIES = 5_000;
+/**
+ * Bounded parallel transfers. Kept strictly below the reservation cap so
+ * abandoned attempts and retries still have reservation headroom.
+ */
+export const WORKSPACE_ARTIFACT_TRANSFER_CONCURRENCY = 4;
 const READ_CHUNK_BYTES = 64 * 1024;
 const OPEN_ARTIFACT_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const DEFAULT_STOP_BUDGET_MS = 10_000;
@@ -46,6 +52,7 @@ export type WorkspaceArtifactSyncOptions = {
   onDiagnostic: WorkspaceArtifactDiagnosticSink;
   scanIntervalMs?: number;
   stopBudgetMs?: number;
+  transferConcurrency?: number;
 };
 
 export type WorkspaceArtifactSync = {
@@ -280,12 +287,21 @@ function artifactObjectPath(relativePath: string, expectedHash?: string): string
   return `objects?${query.toString()}`;
 }
 
+function resolveTransferConcurrency(value: number | undefined): number {
+  const maxConcurrency = Math.max(1, WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS - 1);
+  if (value === undefined || !Number.isFinite(value)) {
+    return Math.min(WORKSPACE_ARTIFACT_TRANSFER_CONCURRENCY, maxConcurrency);
+  }
+  return Math.min(maxConcurrency, Math.max(1, Math.floor(value)));
+}
+
 export function createWorkspaceArtifactSync(
   options: WorkspaceArtifactSyncOptions
 ): WorkspaceArtifactSync {
   const log = options.log;
   const report = options.onDiagnostic;
   const scanIntervalMs = options.scanIntervalMs ?? WORKSPACE_ARTIFACT_SCAN_INTERVAL_MS;
+  const transferConcurrency = resolveTransferConcurrency(options.transferConcurrency);
 
   let state: SyncState = emptyState(options.allocationId);
   let baselinePending = true;
@@ -298,9 +314,14 @@ export function createWorkspaceArtifactSync(
   let flushPromise: Promise<void> | undefined;
   let flushing = false;
   let persistChain: Promise<void> = Promise.resolve();
+  let stateVersion = 0;
+  let persistedVersion = 0;
   let loaded: Promise<void> | undefined;
   let pausedGrant: string | undefined;
   let lastScanError: string | undefined;
+  let transferHealthy = false;
+  let batchPauseSeen = false;
+  let batchStopped = false;
   const stability = new Map<string, Stability>();
   const missingScans = new Map<string, number>();
   const reportedSkips = new Map<string, string>();
@@ -344,7 +365,13 @@ export function createWorkspaceArtifactSync(
     }
   }
 
-  function persist(): Promise<void> {
+  function markStateDirty(): void {
+    stateVersion += 1;
+  }
+
+  function flushState(): Promise<void> {
+    if (stateVersion === persistedVersion) return persistChain;
+    const version = stateVersion;
     const snapshot: SyncState = {
       version: state.version,
       allocationId: state.allocationId,
@@ -352,6 +379,9 @@ export function createWorkspaceArtifactSync(
     };
     persistChain = persistChain
       .then(() => writeStateAtomic(options.statePath, snapshot))
+      .then(() => {
+        if (version > persistedVersion) persistedVersion = version;
+      })
       .catch(error => {
         log(`workspace artifact state write failed: ${messageOf(error)}`);
       });
@@ -476,15 +506,18 @@ export function createWorkspaceArtifactSync(
     return { files, present, unreadableDirectories };
   }
 
-  function pauseForAuth(relativePath: string): void {
-    const grant = options.client.currentGrant()?.grant;
+  function pauseForAuth(relativePath: string, rejectedGrant: string | undefined): void {
+    batchPauseSeen = true;
+    const grant = rejectedGrant ?? options.client.currentGrant()?.grant;
     if (grant === undefined || pausedGrant === grant) return;
     pausedGrant = grant;
     diagnose(`workspace artifact transfer paused after rejection: ${relativePath}`);
   }
 
   function transferSucceeded(): void {
-    pausedGrant = undefined;
+    if (batchStopped) return;
+    transferHealthy = true;
+    if (!batchPauseSeen) pausedGrant = undefined;
   }
 
   async function openObserved(
@@ -554,7 +587,7 @@ export function createWorkspaceArtifactSync(
       };
       skippedUntilChange.delete(relativePath);
       reportedSkips.delete(relativePath);
-      await persist();
+      markStateDirty();
       return 'done';
     }
 
@@ -582,7 +615,7 @@ export function createWorkspaceArtifactSync(
         return 'halt';
       }
       if (outcome.statusCode === 401) {
-        pauseForAuth(relativePath);
+        pauseForAuth(relativePath, outcome.grant);
         return 'pause';
       }
       if (outcome.statusCode === 413) {
@@ -620,7 +653,7 @@ export function createWorkspaceArtifactSync(
     skippedUntilChange.delete(relativePath);
     reportedSkips.delete(relativePath);
     transferSucceeded();
-    await persist();
+    markStateDirty();
     log(`workspace artifact published: ${relativePath}`);
     return 'done';
   }
@@ -647,7 +680,7 @@ export function createWorkspaceArtifactSync(
         return 'halt';
       }
       if (outcome.statusCode === 401) {
-        pauseForAuth(relativePath);
+        pauseForAuth(relativePath, outcome.grant);
         return 'pause';
       }
       log(`workspace artifact delete rejected: ${relativePath} status=${outcome.statusCode}`);
@@ -658,7 +691,7 @@ export function createWorkspaceArtifactSync(
     skippedUntilChange.delete(relativePath);
     reportedSkips.delete(relativePath);
     transferSucceeded();
-    await persist();
+    markStateDirty();
     log(`workspace artifact removed: ${relativePath}`);
     return 'done';
   }
@@ -677,125 +710,224 @@ export function createWorkspaceArtifactSync(
     timer = undefined;
   }
 
-  async function baseline(observed: Map<string, ObservedFile>, signal: AbortSignal): Promise<void> {
-    for (const file of observed.values()) {
-      throwIfAborted(signal);
-      const handle = await openObserved(file, signal);
-      if (handle === undefined) {
-        if (signal.aborted || stopped) return;
-        continue;
-      }
-      let contentHash: string;
+  async function runTransferBatch<T>(
+    items: readonly T[],
+    scanSignal: AbortSignal,
+    execute: (item: T, signal: AbortSignal) => Promise<TransferAction>
+  ): Promise<'done' | 'stopped' | 'aborted'> {
+    if (items.length === 0) return 'done';
+    const batchController = new AbortController();
+    const onAbort = (): void => batchController.abort(scanSignal.reason);
+    if (scanSignal.aborted) batchController.abort(scanSignal.reason);
+    else scanSignal.addEventListener('abort', onAbort, { once: true });
+    batchPauseSeen = false;
+    batchStopped = false;
+    let stopped = false;
+    let firstError: unknown;
+    const stopBatch = (reason: string): void => {
+      if (stopped) return;
+      stopped = true;
+      batchStopped = true;
+      transferHealthy = false;
+      batchController.abort(new Error(reason));
+    };
+    const runOne = async (item: T): Promise<TransferAction | undefined> => {
+      if (batchController.signal.aborted) return undefined;
       try {
-        contentHash = await hashHandle(handle, file.signature.size, signal);
+        const result = await execute(item, batchController.signal);
+        if (result === 'halt' || result === 'pause' || result === 'backoff') {
+          stopBatch(result);
+        }
+        return result;
       } catch (error) {
-        if (signal.aborted || stopped) return;
-        reportSkip(file.relativePath, `unreadable:${messageOf(error)}`, file.signature);
-        continue;
-      } finally {
-        await handle.close().catch(() => undefined);
+        if (batchController.signal.aborted) return undefined;
+        if (firstError === undefined) firstError = error;
+        stopBatch('error');
+        return undefined;
       }
-      throwIfAborted(signal);
-      let afterHash: Signature;
-      try {
-        afterHash = signatureOf(await fsp.lstat(file.absolutePath, { bigint: true }));
-      } catch {
-        continue;
+    };
+    try {
+      let nextIndex = 0;
+      // Probe serially until a transfer actually succeeds so an unverified
+      // transport never fans out parallel attempts.
+      while (!transferHealthy && nextIndex < items.length) {
+        await runOne(items[nextIndex]);
+        nextIndex += 1;
+        if (stopped || batchController.signal.aborted) {
+          if (firstError !== undefined) throw firstError;
+          return scanSignal.aborted ? 'aborted' : 'stopped';
+        }
       }
-      if (!sameSignature(afterHash, file.signature)) {
-        log(`workspace artifact changed while baselining: ${file.relativePath}`);
-        continue;
-      }
-      state.files[file.relativePath] = { ...file.signature, hash: contentHash };
+      const worker = async (): Promise<void> => {
+        for (;;) {
+          if (batchController.signal.aborted) return;
+          const index = nextIndex;
+          if (index >= items.length) return;
+          nextIndex += 1;
+          await runOne(items[index]);
+        }
+      };
+      const workerCount = Math.min(transferConcurrency, items.length - nextIndex);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      if (firstError !== undefined) throw firstError;
+      if (batchController.signal.aborted) return scanSignal.aborted ? 'aborted' : 'stopped';
+      return 'done';
+    } finally {
+      scanSignal.removeEventListener('abort', onAbort);
     }
+  }
+
+  async function baseline(observed: Map<string, ObservedFile>, signal: AbortSignal): Promise<void> {
+    const entries = new Map<string, StateEntry>();
+    const files = [...observed.values()];
+    let nextIndex = 0;
+    let stop = false;
+    const worker = async (): Promise<void> => {
+      while (!stop) {
+        if (signal.aborted || stopped) {
+          stop = true;
+          return;
+        }
+        const index = nextIndex;
+        if (index >= files.length) return;
+        nextIndex += 1;
+        const file = files[index];
+        const handle = await openObserved(file, signal);
+        if (handle === undefined) {
+          if (signal.aborted || stopped) {
+            stop = true;
+            return;
+          }
+          continue;
+        }
+        let contentHash: string;
+        try {
+          contentHash = await hashHandle(handle, file.signature.size, signal);
+        } catch (error) {
+          if (signal.aborted || stopped) {
+            stop = true;
+            return;
+          }
+          reportSkip(file.relativePath, `unreadable:${messageOf(error)}`, file.signature);
+          continue;
+        } finally {
+          await handle.close().catch(() => undefined);
+        }
+        if (signal.aborted || stopped) {
+          stop = true;
+          return;
+        }
+        let afterHash: Signature;
+        try {
+          afterHash = signatureOf(await fsp.lstat(file.absolutePath, { bigint: true }));
+        } catch {
+          continue;
+        }
+        if (!sameSignature(afterHash, file.signature)) {
+          log(`workspace artifact changed while baselining: ${file.relativePath}`);
+          continue;
+        }
+        entries.set(file.relativePath, { ...file.signature, hash: contentHash });
+      }
+    };
+    const workerCount = Math.min(transferConcurrency, files.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    if (signal.aborted || stopped) return;
+    for (const [relativePath, entry] of entries) state.files[relativePath] = entry;
     baselinePending = false;
-    await persist();
+    markStateDirty();
     log(`workspace artifacts baselined: ${Object.keys(state.files).length}`);
   }
 
   async function runScan(kind: ScanKind, signal: AbortSignal): Promise<void> {
-    if (pausedGrant !== undefined) {
-      if (options.client.currentGrant()?.grant === pausedGrant) return;
-      pausedGrant = undefined;
-    }
-
-    let enumeration: Enumeration;
     try {
-      enumeration = await enumerate(signal);
-    } catch (error) {
-      if (signal.aborted || stopped) return;
-      stability.clear();
-      missingScans.clear();
-      const message = messageOf(error);
-      if (lastScanError !== message) {
-        lastScanError = message;
-        diagnose(`workspace artifact scan failed: ${message}`);
-      }
-      return;
-    }
-    lastScanError = undefined;
-    pruneBookkeeping(enumeration);
-
-    if (baselinePending) {
-      await baseline(enumeration.files, signal);
-      return;
-    }
-
-    for (const file of enumeration.files.values()) {
-      throwIfAborted(signal);
-      const previous = state.files[file.relativePath];
-      const skipped = skippedUntilChange.get(file.relativePath);
-      if (skipped !== undefined) {
-        if (sameSignature(skipped, file.signature)) continue;
-        skippedUntilChange.delete(file.relativePath);
-        reportedSkips.delete(file.relativePath);
+      if (pausedGrant !== undefined) {
+        if (options.client.currentGrant()?.grant === pausedGrant) return;
+        pausedGrant = undefined;
       }
 
-      if (previous !== undefined && sameSignature(previous, file.signature)) {
-        stability.delete(file.relativePath);
-        if (previous.hash !== undefined) continue;
+      let enumeration: Enumeration;
+      try {
+        enumeration = await enumerate(signal);
+      } catch (error) {
+        if (signal.aborted || stopped) return;
+        stability.clear();
+        missingScans.clear();
+        const message = messageOf(error);
+        if (lastScanError !== message) {
+          lastScanError = message;
+          diagnose(`workspace artifact scan failed: ${message}`);
+        }
+        return;
+      }
+      lastScanError = undefined;
+      pruneBookkeeping(enumeration);
+
+      if (baselinePending) {
+        await baseline(enumeration.files, signal);
+        return;
       }
 
-      const previousStability = stability.get(file.relativePath);
-      const scans =
-        previousStability !== undefined &&
-        sameSignature(previousStability.signature, file.signature)
-          ? previousStability.scans + 1
-          : 1;
-      stability.set(file.relativePath, { signature: file.signature, scans });
-      if (scans < (kind === 'flush' ? 1 : 2)) continue;
-      stability.delete(file.relativePath);
+      const uploads: ObservedFile[] = [];
+      for (const file of enumeration.files.values()) {
+        throwIfAborted(signal);
+        const previous = state.files[file.relativePath];
+        const skipped = skippedUntilChange.get(file.relativePath);
+        if (skipped !== undefined) {
+          if (sameSignature(skipped, file.signature)) continue;
+          skippedUntilChange.delete(file.relativePath);
+          reportedSkips.delete(file.relativePath);
+        }
 
-      const result = await upload(file, signal);
-      if (result === 'halt') return;
-      if (result === 'pause') return;
-      if (result === 'backoff') return;
-      if (result === 'retry' && signal.aborted) return;
-    }
+        if (previous !== undefined && sameSignature(previous, file.signature)) {
+          stability.delete(file.relativePath);
+          if (previous.hash !== undefined) continue;
+        }
 
-    const deletions: Array<{ relativePath: string; expectedHash: string }> = [];
-    for (const [relativePath, entry] of Object.entries(state.files)) {
-      if (
-        enumeration.present.has(relativePath) ||
-        inUnreadableDirectory(relativePath, enumeration.unreadableDirectories)
-      ) {
-        missingScans.delete(relativePath);
-        continue;
+        const previousStability = stability.get(file.relativePath);
+        const scans =
+          previousStability !== undefined &&
+          sameSignature(previousStability.signature, file.signature)
+            ? previousStability.scans + 1
+            : 1;
+        stability.set(file.relativePath, { signature: file.signature, scans });
+        if (scans < (kind === 'flush' ? 1 : 2)) continue;
+        uploads.push(file);
       }
-      if (entry.hash === undefined) continue;
-      const validation = validateWorkspaceArtifactPath(relativePath);
-      if (!validation.ok && validation.reason === 'excluded_segment') continue;
-      const count = (missingScans.get(relativePath) ?? 0) + 1;
-      missingScans.set(relativePath, count);
-      if (count < 2) continue;
-      deletions.push({ relativePath, expectedHash: entry.hash });
-    }
 
-    for (const deletion of deletions) {
-      throwIfAborted(signal);
-      const result = await remove(deletion.relativePath, deletion.expectedHash, signal);
-      if (result === 'halt' || result === 'pause' || result === 'backoff') return;
-      if (result === 'retry' && signal.aborted) return;
+      if (uploads.length > 0) {
+        const uploadResult = await runTransferBatch(uploads, signal, (file, transferSignal) => {
+          stability.delete(file.relativePath);
+          return upload(file, transferSignal);
+        });
+        if (uploadResult !== 'done') return;
+      }
+
+      const deletions: Array<{ relativePath: string; expectedHash: string }> = [];
+      for (const [relativePath, entry] of Object.entries(state.files)) {
+        if (
+          enumeration.present.has(relativePath) ||
+          inUnreadableDirectory(relativePath, enumeration.unreadableDirectories)
+        ) {
+          missingScans.delete(relativePath);
+          continue;
+        }
+        if (entry.hash === undefined) continue;
+        const validation = validateWorkspaceArtifactPath(relativePath);
+        if (!validation.ok && validation.reason === 'excluded_segment') continue;
+        const count = (missingScans.get(relativePath) ?? 0) + 1;
+        missingScans.set(relativePath, count);
+        if (count < 2) continue;
+        deletions.push({ relativePath, expectedHash: entry.hash });
+      }
+
+      if (deletions.length > 0) {
+        await runTransferBatch(deletions, signal, (deletion, transferSignal) =>
+          remove(deletion.relativePath, deletion.expectedHash, transferSignal)
+        );
+      }
+    } finally {
+      await flushState();
     }
   }
 

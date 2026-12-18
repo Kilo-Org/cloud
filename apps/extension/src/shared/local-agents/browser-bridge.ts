@@ -14,6 +14,7 @@ import type { BrowserCaller } from '../browser-caller';
 import { TAB_BUSY_ERROR, TAB_TAKEN_ERROR } from '../browser-caller';
 import { navigateDestinationCheck, tabsNewDestinationCheck } from '../browser-agent-gate';
 import type { BrowserRuntime } from '../browser-runtime';
+import type { BrowserTabGroupSessionSummary } from '../browser-tab-groups';
 import { BROWSER_TOOL_CONTRACT } from '../browser-tool-contract';
 import { publishedBrowserToolInputSchema } from '../browser-tool-published-schema';
 import { boundBrowserToolText } from '../browser-tool-snapshot';
@@ -235,9 +236,11 @@ export const createRuntimeBrowserBridge = ({
       .listSessions()
       .find(session => session.sessionHandle === sessionHandle && !session.ended);
 
-  const assertLive = (sessionHandle: string): void => {
-    if (liveSession(sessionHandle) !== undefined) {
-      return;
+  const assertLive = (sessionHandle: string): BrowserTabGroupSessionSummary => {
+    const session = liveSession(sessionHandle);
+
+    if (session !== undefined) {
+      return session;
     }
 
     // A session the bridge never ended and the runtime does not hold was lost; the CLI may open a new one.
@@ -247,13 +250,19 @@ export const createRuntimeBrowserBridge = ({
   };
 
   /** The tab one call runs on: the active tab when the session owns it, else the newest group tab. */
-  const targetTab = async (sessionHandle: string): Promise<number | undefined> => {
-    const session = liveSession(sessionHandle);
-    const tabs = session?.tabs ?? [];
+  const targetTab = async (session: BrowserTabGroupSessionSummary): Promise<number | undefined> => {
+    const { tabs } = session;
 
     // A session with no tab reads nothing: its first tab is one it opens for itself, never the user's.
     if (tabs.length === 0) {
       return undefined;
+    }
+
+    // A session with one tab always runs on it, so the active tab is never read.
+    if (tabs.length === 1) {
+      const [onlyTab] = tabs;
+
+      return onlyTab;
     }
 
     const active = activeTabId === undefined ? undefined : await activeTabId();
@@ -527,7 +536,7 @@ export const createRuntimeBrowserBridge = ({
       const input = { controllerId, sessionHandle: parsed.data.sessionHandle };
 
       await runtime().restoreSessions();
-      assertLive(input.sessionHandle);
+      const session = assertLive(input.sessionHandle);
 
       // Nothing can run it here: answered before the gate, so the CLI never asks for a grant it could not use.
       if (parsed.data.name === 'browser_run_code_unsafe') {
@@ -537,7 +546,7 @@ export const createRuntimeBrowserBridge = ({
         );
       }
 
-      const existing = await targetTab(input.sessionHandle);
+      const existing = await targetTab(session);
 
       // An agent gets its own tab rather than taking the user's; only the two tools that can start one do.
       if (existing === undefined) {

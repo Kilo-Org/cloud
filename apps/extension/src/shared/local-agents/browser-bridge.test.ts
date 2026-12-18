@@ -300,6 +300,22 @@ describe('local agent browser bridge', () => {
     expect(fake.releasedTabs).toStrictEqual([{ caller: `${CONTROLLER}:${HANDLE}`, tabId: 5 }]);
   });
 
+  it('skips the active tab lookup and duplicate session scan for a single-tab call', async () => {
+    const fake = createFakeRuntime({ share: { kind: 'shared', tabId: 5 } });
+    const activeTabId = vi.fn(async () => 9);
+    const bridge = createRuntimeBrowserBridge({ activeTabId, runtime: () => fake.runtime });
+    const listSessions = vi.spyOn(fake.runtime, 'listSessions');
+
+    await openAndShare(bridge);
+    listSessions.mockClear();
+    await bridge.callTool(CONTROLLER, snapshotParams());
+
+    expect(fake.run[0]?.tabId).toBe(5);
+    expect(activeTabId).not.toHaveBeenCalled();
+    // eslint-disable-next-line vitest/prefer-called-once -- Single-session scan reads clearer as an exact count.
+    expect(listSessions).toHaveBeenCalledTimes(1);
+  });
+
   it('prefers the browser\u2019s active tab when the session owns it', async () => {
     const fake = createFakeRuntime({ share: { kind: 'shared', tabId: 5 } });
     const bridge = createRuntimeBrowserBridge({

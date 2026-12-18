@@ -3,7 +3,7 @@ import type { IngestEvent } from '../../src/shared/protocol.js';
 import { FULL_COMMIT_HASH, immutableGit, readCommitObject } from './commit-objects.js';
 import type { WrapperCommitCoAuthor } from '../../src/shared/wrapper-bootstrap.js';
 import type { WrapperKiloClient } from './kilo-api.js';
-import { git, getCurrentBranch, hasGitUpstream, logToFile as writeLog } from './utils.js';
+import { git, getCurrentBranch, logToFile as writeLog } from './utils.js';
 import { createWorktreeGitExecutor, pushFailureReason } from './control/worktree-git-operations.js';
 import { gitSigningEnvironmentActive } from '../../src/shared/runtime-environment.js';
 import { createSecretRedactor } from './redact-output.js';
@@ -444,24 +444,12 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     }
   }
 
-  async function rememberPushedRemote(branch: string, trackingUpstream: boolean): Promise<void> {
+  async function rememberPushedRemote(branch: string, remoteBranch: string): Promise<void> {
     try {
       const executor = createWorktreeGitExecutor({
         directory: workspacePath,
         ...(env ? { env } : {}),
       });
-      let remoteBranch = branch;
-      if (trackingUpstream) {
-        const upstream = await executor.exec([
-          'rev-parse',
-          '--abbrev-ref',
-          '--symbolic-full-name',
-          '@{u}',
-        ]);
-        const name = upstream.exitCode === 0 ? upstream.stdout.trim() : '';
-        if (!name.startsWith('origin/')) return;
-        remoteBranch = name.slice('origin/'.length);
-      }
       await executor.rememberPushedRemote(branch, remoteBranch);
       logToFile(`auto-commit: recorded last known remote for ${branch}`);
     } catch {
@@ -534,60 +522,8 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       );
     }
 
-    // Check actual git upstream (not stale config) to decide push strategy
-    let trackingUpstream = await hasGitUpstream(workspacePath, GIT_LOCAL_TIMEOUT_MS, signal, env);
-    logToFile(`auto-commit: hasGitUpstream=${trackingUpstream}`);
-
-    const resolveUpstreamBranch = async (): Promise<string | undefined> => {
-      const upstream = await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], {
-        cwd: workspacePath,
-        ...(env ? { env, inheritEnv: false } : {}),
-        timeoutMs: GIT_LOCAL_TIMEOUT_MS,
-        signal,
-      });
-      if (upstream.exitCode !== 0) return undefined;
-      return upstream.stdout.trim() || undefined;
-    };
-
-    if (trackingUpstream) {
-      const upstreamName = await resolveUpstreamBranch();
-      if (upstreamName === undefined) {
-        logToFile('auto-commit: could not resolve upstream tracking branch');
-      } else if (upstreamName.startsWith('origin/')) {
-        const upstreamBranch = upstreamName.slice('origin/'.length);
-        if (!isValidBranchName(upstreamBranch)) {
-          logToFile('auto-commit: skipping - invalid upstream branch name');
-          emitCompleted(
-            onEvent,
-            {
-              success: true,
-              message: 'Skipped: invalid upstream branch name',
-              skipped: true,
-            },
-            messageId
-          );
-          return { success: true, skipped: true };
-        }
-        if (
-          isProtectedBranchName(upstreamBranch) &&
-          !allowsProtectedBranch(upstreamBranch, branch, opts.upstreamBranch)
-        ) {
-          logToFile(`auto-commit: skipping - protected upstream branch ${upstreamName}`);
-          emitCompleted(
-            onEvent,
-            {
-              success: true,
-              message: `Skipped: cannot commit to ${upstreamName}`,
-              skipped: true,
-            },
-            messageId
-          );
-          return { success: true, skipped: true };
-        }
-      }
-    }
-
-    // Check for uncommitted changes
+    // Check for uncommitted changes before resolving the upstream: a clean
+    // worktree skips without spawning any upstream lookup.
     const status = await git(['status', '--porcelain'], {
       cwd: workspacePath,
       ...(env ? { env, inheritEnv: false } : {}),
@@ -615,6 +551,54 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
         messageId
       );
       return { success: true, skipped: true };
+    }
+
+    const resolveUpstreamBranch = async (): Promise<string | undefined> => {
+      const upstream = await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], {
+        cwd: workspacePath,
+        ...(env ? { env, inheritEnv: false } : {}),
+        timeoutMs: GIT_LOCAL_TIMEOUT_MS,
+        signal,
+      });
+      if (upstream.exitCode !== 0) return undefined;
+      return upstream.stdout.trim() || undefined;
+    };
+
+    // Check actual git upstream (not stale config) to decide push strategy.
+    const upstreamName = await resolveUpstreamBranch();
+    let trackingUpstream = upstreamName !== undefined;
+    logToFile(`auto-commit: hasGitUpstream=${trackingUpstream}`);
+    if (upstreamName !== undefined && upstreamName.startsWith('origin/')) {
+      const upstreamBranch = upstreamName.slice('origin/'.length);
+      if (!isValidBranchName(upstreamBranch)) {
+        logToFile('auto-commit: skipping - invalid upstream branch name');
+        emitCompleted(
+          onEvent,
+          {
+            success: true,
+            message: 'Skipped: invalid upstream branch name',
+            skipped: true,
+          },
+          messageId
+        );
+        return { success: true, skipped: true };
+      }
+      if (
+        isProtectedBranchName(upstreamBranch) &&
+        !allowsProtectedBranch(upstreamBranch, branch, opts.upstreamBranch)
+      ) {
+        logToFile(`auto-commit: skipping - protected upstream branch ${upstreamName}`);
+        emitCompleted(
+          onEvent,
+          {
+            success: true,
+            message: `Skipped: cannot commit to ${upstreamName}`,
+            skipped: true,
+          },
+          messageId
+        );
+        return { success: true, skipped: true };
+      }
     }
 
     emitStarted(onEvent, 'Generating commit message...', messageId);
@@ -724,17 +708,12 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       pushStatus = 'failed';
       return completeLocalCommit(msg);
     }
-    trackingUpstream = await hasGitUpstream(workspacePath, GIT_LOCAL_TIMEOUT_MS, signal, env);
+    const committedUpstreamName = await resolveUpstreamBranch();
+    trackingUpstream = committedUpstreamName !== undefined;
     logToFile(`auto-commit: hasGitUpstream=${trackingUpstream} after commit`);
     let pushTarget = currentBranch;
-    if (trackingUpstream) {
-      const upstreamName = await resolveUpstreamBranch();
-      if (upstreamName === undefined) {
-        const msg = 'Changes committed (push failed: could not resolve upstream branch on origin)';
-        logToFile(`auto-commit: ${msg}`);
-        pushStatus = 'failed';
-        return completeLocalCommit(msg);
-      }
+    if (committedUpstreamName !== undefined) {
+      const upstreamName = committedUpstreamName;
       if (!upstreamName.startsWith('origin/')) {
         const msg = 'Changes committed (push failed: the branch tracks a remote other than origin)';
         logToFile(`auto-commit: ${msg}`);
@@ -790,7 +769,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       if (publication.kind === 'committed') {
         logToFile(`auto-commit: published signed commit ${publication.commitOid}`);
         await adoptPublishedCommit(publication.commitOid, publication.commitMessage);
-        await rememberPushedRemote(branch, trackingUpstream);
+        await rememberPushedRemote(branch, pushTarget);
         logToFile('auto-commit: push command completed');
         logToFile('auto-commit: completed successfully');
         return completeLocalCommit('Changes committed; push command completed');
@@ -860,7 +839,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     }
 
     await recordPushTracking(branch, pushTarget, !trackingUpstream, sourceCommit);
-    await rememberPushedRemote(branch, trackingUpstream);
+    await rememberPushedRemote(branch, pushTarget);
     logToFile('auto-commit: push command completed');
     logToFile('auto-commit: completed successfully');
     return completeLocalCommit('Changes committed; push command completed');

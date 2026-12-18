@@ -1214,6 +1214,24 @@ export async function getAllIntegrationsForOwner(owner: Owner) {
 }
 
 /**
+ * Gets only the scalar columns needed to derive setup statuses for an owner,
+ * avoiding TOAST reads and JSONB deserialization of unused integration blobs.
+ */
+export async function getIntegrationSetupStatusRowsForOwner(owner: Owner) {
+  const ownershipCondition = ownerCondition(owner);
+
+  return db
+    .select({
+      platform: platform_integrations.platform,
+      integration_type: platform_integrations.integration_type,
+      integration_status: platform_integrations.integration_status,
+      platform_account_login: platform_integrations.platform_account_login,
+    })
+    .from(platform_integrations)
+    .where(ownershipCondition);
+}
+
+/**
  * Deletes a platform integration for an owner (user or organization).
  *
  * Pass `githubAppType` when the caller knows it so a delete removes only the

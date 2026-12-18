@@ -53,7 +53,19 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings }: Props
     trpc.organizations.settings.updateGatewaySettings.mutationOptions(mutationCallbacks)
   );
   const newModelsMutation = useMutation(
-    trpc.organizations.settings.updateNewModelsPolicy.mutationOptions(mutationCallbacks)
+    trpc.organizations.settings.updateNewModelsPolicy.mutationOptions({
+      ...mutationCallbacks,
+      onSuccess: async () => {
+        // The Models tab reads the rewritten lists from the organization, not gateway settings.
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+          }),
+          queryClient.invalidateQueries({ queryKey: ['organization-defaults', organizationId] }),
+        ]);
+        await mutationCallbacks.onSuccess();
+      },
+    })
   );
   const newModelsEnabled = !settings.disable_new_models;
 

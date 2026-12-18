@@ -14,6 +14,7 @@ import {
   type StoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   createDirectByokReferenceResolver,
   getDirectByokModel,
@@ -106,27 +107,52 @@ export function createPolicyEvaluationMemo(
   };
 }
 
+// Bound both policy work and the /decide payload for a small pin. Only off-table hints
+// count: all routing-table candidates and any unknown worker pick are always evaluated.
+const MAX_OFF_TABLE_PIN_HINTS = 64;
+
 export async function collectDeniedAutoRoutingModelIds(
   policy: EffectiveOrganizationModelPolicy,
   router: AutoRouter,
   memo?: PolicyEvaluationMemo
 ): Promise<string[]> {
   if (!policyNeedsCandidateEvaluation(policy)) return [];
-  const candidates = candidateModelIdsFromTable(await getCachedRoutingTable(router));
-  // The worker may have a newer table. Check known exclusions too, through the same
-  // evaluator so grants and exemptions still win. Private IDs never enter a built-in pool.
-  if (policy.memberGrant.mode === 'organization_baseline') {
-    for (const id of policy.organizationModelDenyList) {
-      if (
-        id.trim() &&
-        !policy.organizationModelAllowList?.has(id) &&
-        !isByokPrivateModelId(id.toLowerCase())
-      ) {
-        candidates.push(id);
+  const usesOrganizationBaseline =
+    policy.memberGrant.mode === 'organization_baseline' ||
+    (policy.memberGrant.mode === 'selected' && policy.memberGrant.includeOrganizationBaseline);
+  const allowList = usesOrganizationBaseline ? policy.organizationModelAllowList : undefined;
+  const [table, catalog] = await Promise.all([
+    getCachedRoutingTable(router),
+    // The index includes exact variant IDs even for models with no non-training providers.
+    // This prefilter is best-effort; the gateway still checks a pick outside the cached table.
+    allowList ? getModelNonTrainingProviderSlugsIndex().catch(() => undefined) : undefined,
+  ]);
+  const candidates = new Set(candidateModelIdsFromTable(table));
+  if (policy.memberGrant.mode === 'organization_baseline' || allowList) {
+    // The worker may have a newer table. Add exclusions from history and the current catalog,
+    // then use the same evaluator for exemptions. Only evaluate catalog additions the pin excludes.
+    const limit = allowList ? candidates.size + MAX_OFF_TABLE_PIN_HINTS : Infinity;
+    for (const ids of [policy.organizationModelDenyList, catalog?.keys() ?? []]) {
+      for (const id of ids) {
+        if (candidates.size >= limit) break;
+        const trimmedId = id.trim();
+        const baseId = normalizeModelId(id);
+        if (
+          trimmedId &&
+          !allowList?.has(baseId) &&
+          !isVirtualAutoModelId(id) &&
+          !isByokPrivateModelId(trimmedId.toLowerCase())
+        ) {
+          candidates.add(id);
+          // Worker exclusions match exact IDs. Its table may name the base even when the
+          // gateway snapshot only lists a variant.
+          if (allowList && candidates.size < limit && baseId !== id && baseId.trim())
+            candidates.add(baseId);
+        }
       }
     }
   }
-  return deniedAutoRoutingCandidates(policy, candidates, memo);
+  return deniedAutoRoutingCandidates(policy, [...candidates], memo);
 }
 
 /**

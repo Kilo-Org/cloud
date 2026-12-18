@@ -36,6 +36,7 @@ import {
   lockSnapshotPublication,
   MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
   reconcileModelAllowLists,
+  preservePinnedModelAccess,
 } from '@/lib/organizations/model-allow-list';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
@@ -476,7 +477,7 @@ export async function applySnapshotChangesAndAudit(params: {
 }> {
   const { providers, aliasTargets, modelAllowListReconcile } = params;
 
-  const { row, previousSnapshot } = await db.transaction(async tx => {
+  const { row, previousSnapshot, diff } = await db.transaction(async tx => {
     await lockSnapshotPublication(tx);
 
     if (aliasTargets) {
@@ -503,22 +504,25 @@ export async function applySnapshotChangesAndAudit(params: {
       .orderBy(desc(modelsByProvider.id))
       .limit(1);
     const previousSnapshot = previousSnapshotRow?.data ?? null;
+    const diff = computeSnapshotDiff(previousSnapshot, providers);
+    await preservePinnedModelAccess(
+      tx,
+      new Set(diff.oldModelProvidersIndex.keys()),
+      new Set(diff.newModelProvidersIndex.keys())
+    );
 
     const results = await tx
       .insert(modelsByProvider)
       .values({ data: providers })
       .returning({ id: modelsByProvider.id, data: modelsByProvider.data });
     await tx.delete(modelsByProvider).where(lt(modelsByProvider.id, results[0].id));
-    return { row: results[0], previousSnapshot };
+    return { row: results[0], previousSnapshot, diff };
   });
 
-  // The catalog change goes first: the snapshot above already consumed the diff, so audit rows
-  // and deny list writes skipped now would be lost. It also writes the deny list before the
-  // reconcile pass computes catalog minus deny list, so a model this cycle disabled stays off the
-  // allow list of an organization the pass initializes.
+  // Audit the diff before the time-budgeted legacy cleanup. Pinned lists already exclude
+  // unapproved additions, even if auditing fails.
   try {
-    const diff = computeSnapshotDiff(previousSnapshot, providers);
-    await logAutoModelChangesForAllOrgs(diff, row.id).catch(err => {
+    await logAutoModelChangesForAllOrgs(diff).catch(err => {
       console.error('[sync-providers] auto-change audit logging failed', err);
       captureException(err, { tags: { component: 'sync-providers-auto-audit' } });
     });

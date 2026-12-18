@@ -1919,11 +1919,11 @@ const OrganizationSettingsSchema = z.object({
   provider_allow_list: z.array(z.string()).optional(),
 
   // Enterprise organizations accepting new models inherit the catalog minus these denials.
-  // Keep retired entries so they stay disabled on return. With a pinned allow list, denials
-  // distinguish disabled models from pending additions for the forms, audit log and sync.
+  // Keep retired entries so they stay disabled on return. With a pin this is only history
+  // for switching back to inheritance, not the complement of the approved models.
   model_deny_list: z.array(z.string()).optional(),
 
-  // The sorted, normalized ids of the current models catalog an enterprise organization may use,
+  // The sorted, normalized ids an enterprise organization approves, including unavailable ids,
   // independent of `provider_allow_list`. It is authoritative: model access is enforced from it,
   // whatever `disable_new_models` says. An empty list admits no catalog models. When the list
   // is absent, `model_deny_list` applies instead. See
@@ -1991,8 +1991,8 @@ const OrganizationSettingsSchema = z.object({
   // Set by Kilo admins: routes the organization's GitHub App installation calls through Kilo's shared GitHub egress.
   github_egress_enabled: z.boolean().optional(),
   // Enterprise-only advanced policy. Models new to the catalog are allowed by default
-  // unless this is true; then they are put on `model_deny_list`
-  // instead, and the ones that become available to the organization are recorded in the audit log.
+  // unless this is true; then only pinned approvals are admitted. The audit log records
+  // new models when a provider makes them available to the organization.
   // See `apps/web/src/lib/organizations/auto-model-change-log.ts`.
   disable_new_models: z.boolean().optional(),
   // Whether a request the organization's BYOK cannot serve (a missing, disabled, unreadable, or

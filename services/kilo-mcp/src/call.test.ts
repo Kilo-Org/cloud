@@ -451,6 +451,58 @@ describe('callCatalogEndpoint', () => {
     expect(headers['x-kilocode-organizationid']).toBe('org-uuid-1');
   });
 
+  it('sends ?input={} on GET when input is omitted for an optional-object query', async () => {
+    const optionalObjectCatalog: Catalog = {
+      'byok.list': {
+        path: 'byok.list',
+        kind: 'query',
+        summary: 'List saved BYOK keys.',
+        inputSchema: {
+          $schema: 'https://json-schema.org/draft/2020-12/schema',
+          type: 'object',
+          properties: {
+            organizationId: { type: 'string', format: 'uuid' },
+          },
+        },
+        tags: ['byok'],
+        searchBlob: 'byok.list List saved BYOK keys.',
+      },
+    };
+    const fetchImpl = vi.fn(async () => upstreamResponse({ result: { data: [] } }));
+    const outcome = await callCatalogEndpoint({
+      catalog: optionalObjectCatalog,
+      path: 'byok.list',
+      input: undefined,
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+    });
+    expect(outcome).toEqual({ text: '[]', truncated: false });
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    const parsed = new URL(url);
+    expect(parsed.pathname).toBe('/api/trpc/byok.list');
+    expect(parsed.searchParams.get('input')).toBe('{}');
+    expect(init.method).toBe('GET');
+  });
+
+  it('omits ?input on GET for a no-input query with an empty schema', async () => {
+    const fetchImpl = vi.fn(async () => upstreamResponse({ result: { data: [] } }));
+    const outcome = await callCatalogEndpoint({
+      catalog: testCatalog,
+      path: 'organizations.list',
+      input: undefined,
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+    });
+    expect(outcome).toEqual({ text: '[]', truncated: false });
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    const parsed = new URL(url);
+    expect(parsed.pathname).toBe('/api/trpc/organizations.list');
+    expect(parsed.searchParams.has('input')).toBe(false);
+    expect(init.method).toBe('GET');
+  });
+
   it('decodes a JSON-encoded object input against the published schema and forwards the object', async () => {
     // `call` publishes `input` with a description and no JSON Schema `type`
     // (the catalog row decides the shape), so some MCP clients send a

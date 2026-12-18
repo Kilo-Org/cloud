@@ -3696,8 +3696,8 @@ export function isByokPrivateProviderId(value: unknown): value is ByokPrivatePro
   return typeof value === 'string' && BYOK_PRIVATE_PROVIDER_ID_PATTERN.test(value);
 }
 
-export const ByokPrivateProviderIdSchema = z.custom<ByokPrivateProviderId>(
-  isByokPrivateProviderId,
+export const ByokPrivateProviderIdSchema = z.templateLiteral(
+  [BYOK_PRIVATE_PROVIDER_ID_PREFIX, z.string().regex(/^[a-z0-9]{10}$/)],
   { message: 'must be a private provider id such as "private-a1b2c3d4e5"' }
 );
 

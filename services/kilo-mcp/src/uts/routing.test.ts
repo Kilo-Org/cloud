@@ -700,8 +700,15 @@ describe('UTS /mcp handler wiring', () => {
       method: 'POST',
       org: organizationId,
     },
-    { path: 'user.listDeviceSessions', input: undefined, method: 'GET', org: undefined },
-  ])('forwards $path for tenant $org', async ({ path, input, method, org }) => {
+    {
+      path: 'user.listDeviceSessions',
+      input: undefined,
+      method: 'GET',
+      org: undefined,
+      query: '?input=%7B%7D',
+    },
+    { path: 'models.list', input: undefined, method: 'GET', org: undefined, query: '' },
+  ])('forwards $path for tenant $org', async ({ path, input, method, org, query = '' }) => {
     const exchange = vi.fn(async () => 'Bearer delegated');
     vi.mocked(readUtsRequest).mockResolvedValue({ ...caller(exchange, true), organizationId: org });
     const web = vi
@@ -715,7 +722,7 @@ describe('UTS /mcp handler wiring', () => {
     );
     expect(await response.text()).toContain('Call completed');
     expect(exchange).toHaveBeenCalledWith(path);
-    expect(web).toHaveBeenCalledWith(`${webBaseUrl}/api/trpc/${path}`, {
+    expect(web).toHaveBeenCalledWith(`${webBaseUrl}/api/trpc/${path}${query}`, {
       method,
       redirect: 'manual',
       headers: {

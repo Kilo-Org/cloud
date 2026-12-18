@@ -1150,7 +1150,7 @@ monotonic revision.
 | Table | Columns | Notes |
 |---|---|---|
 | `workspace_artifacts` | `relative_path` (PK), `object_key`, `content_hash`, `size_bytes`, `content_type`, `updated_at` | Normalized `/`-separated path; hash is hex SHA-256 |
-| `workspace_artifact_orphans` | `object_key` (PK), `queued_at` | Objects to delete from R2 |
+| `workspace_artifact_orphans` | `object_key` (PK), `queued_at`, `size_bytes` | Objects to delete from R2; `size_bytes` is `NULL` for legacy/replay rows |
 
 `object_key` is `<sandboxId>/<uuid>` in the private `WORKSPACE_ARTIFACTS_BUCKET`. Each upload
 uses a new key. An object carries `contentType` and `customMetadata: { sandboxId, sha256 }`.
@@ -1165,8 +1165,12 @@ key. It inserts the orphan row and writes a reservation with a 10-minute TTL
 their orphan rows. An unexpired reservation is an upload in flight that already holds bucket
 storage: at most `WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS` (8) may exist, and their declared
 bytes count against the byte quota. Exceeding either returns `busy` (route `429`), which the
-wrapper treats as a backoff. The Worker streams the request body to R2 with the declared SHA-256 and
-`onlyIf: { etagDoesNotMatch: '*' }`, verifies the stored size equals `Content-Length`, then calls
+wrapper treats as a backoff. Queued non-replay orphans that are not active reservations also
+count against the byte quota, with legacy rows lacking `size_bytes` conservatively charged
+`WORKSPACE_ARTIFACT_MAX_FILE_BYTES`, so replaced, deleted, released or expired objects cannot
+bypass the quota before the sweep deletes them. The Worker streams the request body to R2 with
+the declared SHA-256 and `onlyIf: { etagDoesNotMatch: '*' }`, verifies the stored size equals
+`Content-Length`, then calls
 `commitWorkspaceArtifact`. A failed stream calls `releaseWorkspaceArtifactReservation`, which frees
 the in-flight slot and leaves the orphan row for the sweep.
 

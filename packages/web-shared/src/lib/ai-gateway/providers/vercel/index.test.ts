@@ -459,6 +459,63 @@ describe('shouldRouteToVercel', () => {
     );
   });
 
+  describe('Chat Completions media input', () => {
+    const model = 'google/gemini-3.5-flash-lite';
+    const audio = { type: 'input_audio', input_audio: { data: 'AAAA', format: 'wav' } };
+    const video = { type: 'video_url', video_url: { url: 'data:video/webm;base64,AAAA' } };
+    const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } };
+
+    function routingWith(part: typeof audio | typeof video | typeof image) {
+      const request = {
+        kind: 'chat_completions',
+        body: {
+          model,
+          messages: [
+            { role: 'user', content: [{ type: 'text', text: 'Describe this' }, part] },
+            { role: 'assistant', content: 'Done' },
+            { role: 'user', content: 'What about the input_audio and video_url fields?' },
+          ],
+        },
+      } as GatewayRequest;
+      return { requestedModel: model, boundedSpending: false, request };
+    }
+
+    it.each([audio, video])('prefers OpenRouter for $type in an earlier turn', async part => {
+      const shouldRouteToVercel = await loadShouldRouteToVercel({ model });
+      await expect(shouldRouteToVercel(routingWith(part), async () => undefined)).resolves.toBe(
+        false
+      );
+    });
+
+    it('keeps images and text mentioning media fields on Vercel', async () => {
+      const shouldRouteToVercel = await loadShouldRouteToVercel({ model });
+      await expect(shouldRouteToVercel(routingWith(image), async () => undefined)).resolves.toBe(
+        true
+      );
+    });
+
+    it('respects an organization that disables OpenRouter', async () => {
+      const shouldRouteToVercel = await loadShouldRouteToVercel({ model });
+      await expect(
+        shouldRouteToVercel(
+          { ...routingWith(audio), openRouterDisabled: true },
+          async () => undefined
+        )
+      ).resolves.toBe(true);
+    });
+
+    it('keeps a provider available only through Vercel when pinned', async () => {
+      const shouldRouteToVercel = await loadShouldRouteToVercel({
+        model,
+        openRouterEndpointTags: ['google-ai-studio'],
+        vercelInferenceProviders: ['vertex'],
+      });
+      await expect(
+        shouldRouteToVercel(routingWith(video), async () => ({ only: ['google-vertex'] }))
+      ).resolves.toBe(true);
+    });
+  });
+
   it('stays on OpenRouter when data_collection is deny and no Vercel endpoint guarantees no training', async () => {
     const shouldRouteToVercel = await loadShouldRouteToVercel({
       model: 'minimax/minimax-m4',

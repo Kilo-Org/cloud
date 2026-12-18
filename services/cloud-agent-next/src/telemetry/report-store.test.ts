@@ -225,6 +225,20 @@ describe('cloud agent reporting store', () => {
     expect(fake.inserts[0]?.values).toMatchObject(containerColumns);
   });
 
+  it.each([
+    { name: 'insert', row: { createdAt: occurredAt } },
+    { name: 'update', row: { createdAt: occurredAt, ...storedFailedRun } },
+  ])('returns the parent kilo session id on the applied $name path', async ({ row }) => {
+    const kiloSessionId = 'ses_12345678901234567890123456';
+    const fake = makeDb([[{ ...row, kiloSessionId }]]);
+    const store = createCloudAgentReportStore(fake.db as never);
+
+    await expect(store.saveReport(failedReport, occurredAt)).resolves.toEqual({
+      outcome: 'applied',
+      kiloSessionId,
+    });
+  });
+
   it('fills a missing container snapshot on a terminal replay', async () => {
     const fake = makeDb([[{ createdAt: occurredAt, ...storedFailedRun }]]);
     const store = createCloudAgentReportStore(fake.db as never);
@@ -435,7 +449,10 @@ describe('cloud agent reporting store', () => {
     ]);
     const store = createCloudAgentReportStore(fake.db as never);
 
-    expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({ outcome: 'applied' });
+    expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({
+      outcome: 'applied',
+      kiloSessionId: anchor.kiloSessionId,
+    });
     expect(fake.inserts.find(call => call.table === cloud_agent_sessions)?.values).toEqual({
       cloud_agent_session_id: cloudAgentSessionId,
       kilo_session_id: anchor.kiloSessionId,
@@ -494,7 +511,10 @@ describe('cloud agent reporting store', () => {
     ]);
     const store = createCloudAgentReportStore(fake.db as never);
 
-    expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({ outcome: 'applied' });
+    expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({
+      outcome: 'applied',
+      kiloSessionId: anchor.kiloSessionId,
+    });
     expect(fake.inserts.some(call => call.table === cloud_agent_sessions)).toBe(false);
   });
 
@@ -514,7 +534,10 @@ describe('cloud agent reporting store', () => {
     );
     const store = createCloudAgentReportStore(fake.db as never);
 
-    expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({ outcome: 'applied' });
+    expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({
+      outcome: 'applied',
+      kiloSessionId: anchor.kiloSessionId,
+    });
     expect(fake.updates.find(call => call.table === cloud_agent_sessions)?.values).toEqual({
       initial_message_id: anchor.initialMessageId,
     });
@@ -646,7 +669,7 @@ describe('cloud agent reporting store', () => {
       },
       occurredAt
     );
-    expect(result).toEqual({ outcome: 'applied' });
+    expect(result).toEqual({ outcome: 'applied', kiloSessionId: null });
     expect(
       fake.inserts.find(call => call.table === cloud_agent_session_runs)?.values
     ).toMatchObject({
@@ -673,7 +696,7 @@ describe('cloud agent reporting store', () => {
       },
       occurredAt
     );
-    expect(result).toEqual({ outcome: 'applied' });
+    expect(result).toEqual({ outcome: 'applied', kiloSessionId: null });
     expect(
       fake.inserts.find(call => call.table === cloud_agent_session_runs)?.values
     ).toMatchObject({
@@ -786,7 +809,10 @@ describe('cloud agent reporting store', () => {
     const fake = makeDb([[{ createdAt: occurredAt }]]);
     const store = createCloudAgentReportStore(fake.db as never);
 
-    expect(await store.saveReport(failedReport, occurredAt)).toEqual({ outcome: 'applied' });
+    expect(await store.saveReport(failedReport, occurredAt)).toEqual({
+      outcome: 'applied',
+      kiloSessionId: null,
+    });
     expect(fake.inserts[0]?.values).toMatchObject({
       cloud_agent_session_id: cloudAgentSessionId,
       message_id: failedReport.run.messageId,
@@ -837,7 +863,10 @@ describe('cloud agent reporting store', () => {
       },
     };
 
-    expect(await store.saveReport(report, occurredAt)).toEqual({ outcome: 'applied' });
+    expect(await store.saveReport(report, occurredAt)).toEqual({
+      outcome: 'applied',
+      kiloSessionId: null,
+    });
     expect(fake.inserts[0]?.values).toMatchObject({ status: 'failed' });
     expect(fake.inserts[0]?.values).not.toHaveProperty('error_message_redacted');
     expect(fake.inserts[0]?.values).not.toHaveProperty('error_expires_at');
@@ -945,7 +974,10 @@ describe('cloud agent reporting store', () => {
   ])('does not fill diagnostics from a replay with conflicting $name', async ({ existing }) => {
     const fake = makeDb([[{ createdAt: occurredAt, ...storedFailedRun, ...existing }]]);
     const store = createCloudAgentReportStore(fake.db as never);
-    expect(await store.saveReport(failedReport, occurredAt)).toEqual({ outcome: 'applied' });
+    expect(await store.saveReport(failedReport, occurredAt)).toEqual({
+      outcome: 'applied',
+      kiloSessionId: null,
+    });
     expect(fake.updates[0]?.values).toMatchObject({
       error_message_redacted: null,
       error_expires_at: null,
@@ -1086,6 +1118,7 @@ describe('cloud agent reporting store', () => {
     const store = createCloudAgentReportStore(fake.db as never);
     expect(await store.saveReport(failedReport, diagnostic.errorExpiresAt)).toEqual({
       outcome: 'applied',
+      kiloSessionId: null,
     });
     expect(fake.inserts[0]?.values).toMatchObject({ status: 'failed' });
     expect(fake.inserts[0]?.values).not.toHaveProperty('error_message_redacted');
@@ -1208,9 +1241,9 @@ describe('cloud agent reporting store', () => {
     const createdAt = new Date(Date.parse(occurredAt) - age * 24 * 60 * 60 * 1000).toISOString();
     const fake = makeDb([[{ createdAt }]]);
     const store = createCloudAgentReportStore(fake.db as never);
-    expect(await store.saveReport(failedReport, occurredAt)).toEqual({
-      outcome: age < 90 ? 'applied' : 'expired',
-    });
+    expect(await store.saveReport(failedReport, occurredAt)).toEqual(
+      age < 90 ? { outcome: 'applied', kiloSessionId: null } : { outcome: 'expired' }
+    );
     expect(fake.inserts).toHaveLength(age < 90 ? 1 : 0);
   });
 

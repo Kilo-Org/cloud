@@ -72,7 +72,9 @@ const recordSessionFailureSchema = z
 
 type DatabaseTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 type MutationResult = { applied?: boolean };
-type SaveReportResult = { outcome: 'applied' | 'expired' | 'missing_parent' | 'conflict' };
+type SaveReportResult =
+  | { outcome: 'applied'; kiloSessionId: string | null }
+  | { outcome: 'expired' | 'missing_parent' | 'conflict' };
 type ReportingParent = {
   createdAt: string;
   kiloSessionId: string | null;
@@ -140,7 +142,7 @@ async function readReportingParentWithRun(
   if (!row) return undefined;
   const parent: ReportingParent = {
     createdAt: row.createdAt,
-    kiloSessionId: row.kiloSessionId,
+    kiloSessionId: row.kiloSessionId ?? null,
     initialMessageId: row.initialMessageId,
   };
   if (row.status == null) return { parent, run: undefined };
@@ -393,7 +395,7 @@ export function createCloudAgentReportStore(db: WorkerDb) {
         failure_reason: incoming.failureReason ?? null,
         ...(diagnostic ?? {}),
       });
-      return { outcome: 'applied' };
+      return { outcome: 'applied', kiloSessionId: parent.kiloSessionId };
     }
 
     const establishedTerminal = isTerminalStatus(existing.status);
@@ -526,7 +528,7 @@ export function createCloudAgentReportStore(db: WorkerDb) {
           eq(cloud_agent_session_runs.message_id, incoming.messageId)
         )
       );
-    return { outcome: 'applied' };
+    return { outcome: 'applied', kiloSessionId: parent.kiloSessionId };
   }
 
   return {

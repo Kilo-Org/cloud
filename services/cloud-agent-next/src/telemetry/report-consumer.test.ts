@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { getWorkerDb } from '@kilocode/db/client';
 
 vi.mock('../db/pg.js', () => ({
   getPgDb: vi.fn(() => ({})),
@@ -390,6 +392,122 @@ describe('Cloud Agent report consumer', () => {
 
     expect(message.retry).toHaveBeenCalledOnce();
     expect(message.ack).not.toHaveBeenCalled();
+  });
+
+  it('batches the post-commit session lookup and runs per-user refreshes in parallel', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const firstSessionId = 'workspace_12345678-1234-4234-8234-123456789aaa';
+    const secondSessionId = 'workspace_12345678-1234-4234-8234-123456789bbb';
+    const thirdSessionId = 'workspace_12345678-1234-4234-8234-123456789ccc';
+    const firstKiloId = 'ses_11111111111111111111111111';
+    const secondKiloId = 'ses_22222222222222222222222222';
+    const thirdKiloId = 'ses_33333333333333333333333333';
+    const kiloIdBySession = new Map([
+      [firstSessionId, firstKiloId],
+      [secondSessionId, secondKiloId],
+      [thirdSessionId, thirdKiloId],
+    ]);
+    const saveReport = vi.fn(async (incoming: { session: { cloudAgentSessionId: string } }) => ({
+      outcome: 'applied' as const,
+      kiloSessionId: kiloIdBySession.get(incoming.session.cloudAgentSessionId) ?? null,
+    }));
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+
+    const messages = [
+      makeMessage({
+        ...report,
+        session: { cloudAgentSessionId: firstSessionId },
+        run: { ...report.run, messageId: 'msg_a1' },
+      }),
+      makeMessage({
+        ...report,
+        session: { cloudAgentSessionId: firstSessionId },
+        run: { ...report.run, messageId: 'msg_a2' },
+      }),
+      makeMessage({
+        ...report,
+        session: { cloudAgentSessionId: secondSessionId },
+        run: { ...report.run, messageId: 'msg_b1' },
+      }),
+      makeMessage({
+        ...report,
+        session: { cloudAgentSessionId: thirdSessionId },
+        run: { ...report.run, messageId: 'msg_c1' },
+      }),
+    ];
+
+    const lookupRows = [
+      { userId: 'user-a', cliSessionId: firstKiloId },
+      { userId: 'user-a', cliSessionId: secondKiloId },
+      { userId: 'user-b', cliSessionId: thirdKiloId },
+    ];
+    const selectCalls: Array<{
+      fields: Record<string, unknown>;
+      table: unknown;
+      condition: unknown;
+    }> = [];
+    vi.mocked(getPgDb).mockReturnValue({
+      select(fields: Record<string, unknown>) {
+        return {
+          from(table: unknown) {
+            return {
+              where(condition: unknown) {
+                selectCalls.push({ fields, table, condition });
+                return Promise.resolve(lookupRows);
+              },
+            };
+          },
+        };
+      },
+    } as never);
+
+    const refreshCalls: Array<{ userId: string; cliSessionIds: string[] }> = [];
+    const refresh = vi.fn(async (params: { userId: string; cliSessionIds: string[] }) => {
+      refreshCalls.push(params);
+      await release.promise;
+    });
+    const release = Promise.withResolvers<void>();
+    const envWithNotifications = {
+      NOTIFICATIONS: { refreshGlanceableSessions: refresh },
+    } as never;
+
+    const consuming = consumeCloudAgentReportBatch(
+      { messages } as unknown as MessageBatch<unknown>,
+      envWithNotifications
+    );
+    try {
+      await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2), { timeout: 1000 });
+    } finally {
+      release.resolve();
+    }
+    await consuming;
+
+    for (const message of messages) {
+      expect(message.ack).toHaveBeenCalledOnce();
+    }
+    expect(selectCalls).toHaveLength(1);
+    expect(selectCalls[0]?.table).toBe(cli_sessions_v2);
+    expect(selectCalls[0]?.fields).toEqual({
+      userId: cli_sessions_v2.kilo_user_id,
+      cliSessionId: cli_sessions_v2.session_id,
+    });
+    const lookup = getWorkerDb('postgres://unused:unused@localhost:0/unused')
+      .select()
+      .from(cli_sessions_v2)
+      .where(selectCalls[0]?.condition as never)
+      .toSQL();
+    expect(lookup.params).toEqual(expect.arrayContaining([firstKiloId, secondKiloId, thirdKiloId]));
+    expect(refreshCalls).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          userId: 'user-a',
+          cliSessionIds: expect.arrayContaining([firstKiloId, secondKiloId]),
+        }),
+        expect.objectContaining({ userId: 'user-b', cliSessionIds: [thirdKiloId] }),
+      ])
+    );
+    expect(refreshCalls.find(call => call.userId === 'user-a')?.cliSessionIds).toHaveLength(2);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('processes distinct sessions concurrently while preserving same-session order', async () => {

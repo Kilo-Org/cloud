@@ -845,9 +845,10 @@ async function main(
   });
   previewServicesRef.current = createControlPlanePreviewServices({
     emit: frame => connection.send(frame),
-    ...(sandboxProvider === undefined
-      ? {}
-      : { excludedPorts: reservedPreviewPorts(sandboxProvider) }),
+    excludedPorts: () => [
+      ...(sandboxProvider === undefined ? [] : reservedPreviewPorts(sandboxProvider)),
+      ...runtimes.serverPorts(),
+    ],
     log: logToFile,
   });
   previewTunnelRef.current = createPreviewTunnelClient({

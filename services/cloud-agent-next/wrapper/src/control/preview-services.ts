@@ -5,7 +5,12 @@ import {
   PREVIEW_SERVICES_MAX_COUNT,
   type PreviewService,
 } from '../../../src/shared/preview-services.js';
-import { isKiloServerProcess, readProcessTable, type ProcessEntry } from '../tool-cgroup.js';
+import {
+  isKiloServerProcess,
+  readProcessTable,
+  type ProcessEntry,
+  type TrustedExecutableCheck,
+} from '../tool-cgroup.js';
 
 /**
  * Live preview discovery inside one sandbox. It reads listening TCP sockets
@@ -99,6 +104,8 @@ export type PreviewServiceScanOptions = {
   /** Injectable directory/link reads for deterministic concurrency tests. */
   readdir?: (path: string) => Promise<string[]>;
   readlink?: (path: string) => Promise<string>;
+  /** Injectable executable-file verification for deterministic tests. */
+  trustedExecutable?: TrustedExecutableCheck;
 };
 
 export class PreviewServiceScanTimeoutError extends Error {
@@ -378,7 +385,9 @@ export async function scanPreviewServices(
     options.readlink ?? (path => readlink(path))
   );
   const kiloPids = new Set(
-    [...table.values()].filter(entry => isKiloServerProcess(entry)).map(entry => entry.pid)
+    [...table.values()]
+      .filter(entry => isKiloServerProcess(entry, options.trustedExecutable))
+      .map(entry => entry.pid)
   );
   const discoverable = listeners.filter(listener => {
     const owner = owners.get(listener.inode);

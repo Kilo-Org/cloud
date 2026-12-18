@@ -20,7 +20,9 @@ import type {
 import {
   isKiloServerProcess,
   isNativeKiloServerBinary,
+  isTrustedExecutableFile,
   readMemTotalBytes,
+  type TrustedExecutableCheck,
 } from '../tool-cgroup.js';
 
 export const CONTROL_WORKLOAD_CGROUP_ENV = 'CONTROL_WORKLOAD_CGROUP';
@@ -79,7 +81,8 @@ export type WorkloadFailure =
   | 'oom_score_write_failed'
   | 'unavailable'
   | 'pid_changed'
-  | 'membership_unconfirmed';
+  | 'membership_unconfirmed'
+  | 'baseline_unavailable';
 
 export type WorkloadPhase =
   | 'probe'
@@ -124,6 +127,7 @@ export type WorkloadProcessEntry = {
   argv: string[];
   startedAt?: string;
   exe?: string;
+  environment?: readonly string[] | null;
 };
 
 export type WorkloadStats = {
@@ -371,7 +375,11 @@ export function classifyWorkloadMembers(
   members: Iterable<number>,
   table: Map<number, WorkloadProcessEntry>,
   rootPid: number,
-  baselineIdentities?: ReadonlySet<string>
+  baselineIdentities?: ReadonlySet<string>,
+  options: {
+    rootIsNative?: boolean;
+    trustedExecutable?: TrustedExecutableCheck;
+  } = {}
 ): { serverPids: number[]; toolPids: number[] } {
   const memberSet = new Set(members);
   const childrenByPpid = new Map<number, WorkloadProcessEntry[]>();
@@ -380,27 +388,35 @@ export function classifyWorkloadMembers(
     if (siblings) siblings.push(entry);
     else childrenByPpid.set(entry.ppid, [entry]);
   }
+  const trustedExecutable = options.trustedExecutable ?? isTrustedExecutableFile;
+  const rootEntry = table.get(rootPid);
+  const rootIsNative =
+    options.rootIsNative ??
+    (rootEntry !== undefined && isNativeKiloServerBinary(rootEntry, trustedExecutable));
   const serverPids: number[] = [];
   const toolPids: number[] = [];
   const reached = new Set<number>();
-  const baselineServer = (entry: WorkloadProcessEntry): boolean => {
-    if (baselineIdentities === undefined) return true;
-    return (
-      entry.startedAt !== undefined && baselineIdentities.has(`${entry.pid}:${entry.startedAt}`)
-    );
-  };
-  const queue: { pid: number; serverChain: boolean }[] = [{ pid: rootPid, serverChain: true }];
+  const baselineServer = (entry: WorkloadProcessEntry): boolean =>
+    baselineIdentities !== undefined &&
+    entry.startedAt !== undefined &&
+    baselineIdentities.has(`${entry.pid}:${entry.startedAt}`);
+  const queue: { pid: number; serverChain: boolean }[] = [
+    { pid: rootPid, serverChain: !rootIsNative },
+  ];
   for (let index = 0; index < queue.length; index += 1) {
     const parent = queue[index];
     for (const child of childrenByPpid.get(parent.pid) ?? []) {
       if (!memberSet.has(child.pid) || reached.has(child.pid)) continue;
       reached.add(child.pid);
-      const server = parent.serverChain && baselineServer(child) && isKiloServerProcess(child);
+      const server =
+        parent.serverChain &&
+        baselineServer(child) &&
+        isKiloServerProcess(child, trustedExecutable);
       if (server) {
         serverPids.push(child.pid);
         queue.push({
           pid: child.pid,
-          serverChain: !isNativeKiloServerBinary(child),
+          serverChain: !isNativeKiloServerBinary(child, trustedExecutable),
         });
       } else {
         toolPids.push(child.pid);

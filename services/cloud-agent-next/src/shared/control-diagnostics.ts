@@ -469,6 +469,7 @@ export const controlDiagnosticFieldsSchema = z
         'unavailable',
         'pid_changed',
         'membership_unconfirmed',
+        'baseline_unavailable',
       ])
       .optional(),
     containerLimitBytes: count.optional(),

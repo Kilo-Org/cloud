@@ -43,7 +43,7 @@
  * kernel default (100).
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'fs';
 import { appendFile, readFile, readdir, readlink } from 'fs/promises';
 import { join, posix } from 'path';
 import {
@@ -76,6 +76,10 @@ export type ToolCgroupConfig = {
   toolCgroupName: string;
   serverCgroupName: string;
   selfPid: number;
+  /** Immutable identities captured before tools spawn; only these may enter the server slice. */
+  serverBaselineIdentities?: ReadonlySet<string>;
+  /** Injectable executable-file verification; defaults to root-owned regular-file checks. */
+  trustedExecutable?: TrustedExecutableCheck;
 };
 
 export type SliceHealth = {
@@ -196,7 +200,21 @@ export type ProcessEntry = {
   startedAt?: string;
   /** Kernel-resolved /proc/<pid>/exe target, or absent when unreadable. */
   exe?: string;
+  /** Parsed /proc/<pid>/environ for interpreter executables; null when unreadable. */
+  environment?: readonly string[] | null;
 };
+
+export function parseProcessCmdline(cmdline: string): string[] {
+  const argv = cmdline.split('\0');
+  if (argv.length > 0 && argv[argv.length - 1] === '') argv.pop();
+  return argv;
+}
+
+export function parseProcessEnvironment(environment: string): string[] {
+  const entries = environment.split('\0');
+  if (entries.length > 0 && entries[entries.length - 1] === '') entries.pop();
+  return entries;
+}
 
 async function readProcessEntry(procRoot: string, pid: number): Promise<ProcessEntry | undefined> {
   try {
@@ -216,12 +234,23 @@ async function readProcessEntry(procRoot: string, pid: number): Promise<ProcessE
     } catch {
       exe = undefined;
     }
+    let environment: readonly string[] | null | undefined;
+    if (exe !== undefined && TRUSTED_INTERPRETER_BASENAMES.has(posix.basename(exe))) {
+      try {
+        environment = parseProcessEnvironment(
+          await readFile(join(procRoot, String(pid), 'environ'), 'utf8')
+        );
+      } catch {
+        environment = null;
+      }
+    }
     return {
       pid,
       ppid,
-      argv: cmdline.split('\0').filter(Boolean),
+      argv: parseProcessCmdline(cmdline),
       ...(startedAt !== undefined ? { startedAt } : {}),
       ...(exe !== undefined ? { exe } : {}),
+      ...(environment !== undefined ? { environment } : {}),
     };
   } catch {
     return undefined; // process exited mid-read
@@ -266,34 +295,141 @@ const TRUSTED_KILO_DIRECTORIES = [
   '/usr/lib/',
 ];
 
-function normalizedTrustedPath(value: string | undefined): string | undefined {
+export type TrustedExecutableCheck = (path: string) => boolean;
+
+type TrustedFileStat = {
+  uid: number;
+  mode: number;
+  isDirectory(): boolean;
+  isFile(): boolean;
+  isSymbolicLink(): boolean;
+};
+
+export type TrustedExecutableFileOptions = {
+  directories?: readonly string[];
+  lstat?: (path: string) => TrustedFileStat;
+  realpath?: (path: string) => string;
+};
+
+function withinTrustedDirectory(normalized: string, directories: readonly string[]): boolean {
+  return directories.some(
+    directory => normalized.startsWith(directory) && normalized.length > directory.length
+  );
+}
+
+function normalizedTrustedPath(
+  value: string | undefined,
+  directories: readonly string[] = TRUSTED_KILO_DIRECTORIES
+): string | undefined {
   if (value === undefined || !value.startsWith('/')) return undefined;
   const normalized = posix.normalize(value);
-  return TRUSTED_KILO_DIRECTORIES.some(
-    directory => normalized.startsWith(directory) && normalized.length > directory.length
-  )
-    ? normalized
-    : undefined;
+  return withinTrustedDirectory(normalized, directories) ? normalized : undefined;
 }
 
-function trustedBinaryBasename(value: string | undefined): string | undefined {
+function isRootOwnedDirectory(entry: TrustedFileStat): boolean {
+  return entry.isDirectory() && entry.uid === 0 && (entry.mode & 0o022) === 0;
+}
+
+function trustedPathComponents(
+  normalized: string,
+  stat: (path: string) => TrustedFileStat
+): boolean {
+  let current = '/';
+  for (const part of normalized.split('/').slice(1, -1)) {
+    current = posix.join(current, part);
+    const entry = stat(current);
+    if (entry.isSymbolicLink()) {
+      if (entry.uid !== 0) return false;
+      continue;
+    }
+    if (!isRootOwnedDirectory(entry)) return false;
+  }
+  return true;
+}
+
+/**
+ * Verifies a normalized trusted-path candidate against the live filesystem:
+ * every path component is root-owned and not group/other writable, intermediate
+ * symlinks must themselves be root-owned, and the resolved target must be a
+ * root-owned non-writable regular file under a trusted directory prefix.
+ */
+export function isTrustedExecutableFile(
+  value: string,
+  options: TrustedExecutableFileOptions = {}
+): boolean {
+  if (value.includes('\0') || value.endsWith(' (deleted)')) return false;
+  const normalized = normalizedTrustedPath(value, options.directories);
+  if (normalized === undefined || normalized !== value) return false;
+  const stat = options.lstat ?? (path => lstatSync(path));
+  const realpath = options.realpath ?? (path => realpathSync(path));
+  try {
+    if (!trustedPathComponents(normalized, stat)) return false;
+    const resolved = realpath(normalized);
+    const canonical = normalizedTrustedPath(resolved, options.directories);
+    if (canonical === undefined || canonical !== resolved) return false;
+    if (!trustedPathComponents(canonical, stat)) return false;
+    const entry = stat(normalized);
+    if (entry.uid !== 0) return false;
+    const target = entry.isSymbolicLink() ? stat(canonical) : entry;
+    return (
+      target.isFile() && !target.isSymbolicLink() && target.uid === 0 && (target.mode & 0o022) === 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+function trustedBinaryBasename(
+  value: string | undefined,
+  trustedExecutable: TrustedExecutableCheck
+): string | undefined {
   const normalized = normalizedTrustedPath(value);
-  return normalized === undefined ? undefined : posix.basename(normalized);
+  if (normalized === undefined || normalized !== value || !trustedExecutable(value)) {
+    return undefined;
+  }
+  return posix.basename(value);
 }
 
-function isTrustedKiloBinaryPath(value: string | undefined): boolean {
-  const basename = trustedBinaryBasename(value);
+function isTrustedKiloBinaryPath(
+  value: string | undefined,
+  trustedExecutable: TrustedExecutableCheck
+): boolean {
+  const basename = trustedBinaryBasename(value, trustedExecutable);
   return basename !== undefined && KILO_SERVER_BASENAMES.has(basename);
 }
 
-function isTrustedInterpreterPath(value: string | undefined): boolean {
-  const basename = trustedBinaryBasename(value);
-  return basename !== undefined && TRUSTED_INTERPRETER_BASENAMES.has(basename);
+function interpreterBasename(
+  value: string | undefined,
+  trustedExecutable: TrustedExecutableCheck
+): string | undefined {
+  const basename = trustedBinaryBasename(value, trustedExecutable);
+  return basename !== undefined && TRUSTED_INTERPRETER_BASENAMES.has(basename)
+    ? basename
+    : undefined;
+}
+
+function argumentBasename(value: string | undefined): string | undefined {
+  if (value === undefined || value.length === 0) return undefined;
+  const basename = value.slice(value.lastIndexOf('/') + 1);
+  return basename.length > 0 ? basename : undefined;
+}
+
+function hasInterpreterOptionOverrides(environment: readonly string[]): boolean {
+  return environment.some(entry => {
+    const separator = entry.indexOf('=');
+    const name = separator === -1 ? entry : entry.slice(0, separator);
+    if (name !== 'NODE_OPTIONS' && name !== 'BUN_OPTIONS') return false;
+    const value = separator === -1 ? '' : entry.slice(separator + 1);
+    return value.trim().length > 0;
+  });
 }
 
 /** True when the kernel /proc/<pid>/exe itself is a trusted native Kilo binary. */
-export function isNativeKiloServerBinary(entry: Pick<ProcessEntry, 'exe'>): boolean {
-  return isTrustedKiloBinaryPath(entry.exe);
+export function isNativeKiloServerBinary(
+  entry: Pick<ProcessEntry, 'exe'>,
+  trustedExecutable: TrustedExecutableCheck = isTrustedExecutableFile
+): boolean {
+  return isTrustedKiloBinaryPath(entry.exe, trustedExecutable);
 }
 
 /**
@@ -301,31 +437,36 @@ export function isNativeKiloServerBinary(entry: Pick<ProcessEntry, 'exe'>): bool
  * group kill there would take the session runtime down with the tool. Matches
  * `kilo serve` invocations through interpreter shims and re-execs (`node
  * /usr/local/bin/kilo serve …`, `.kilo serve …`). Classification fails closed
- * unless the kernel-resolved /proc/<pid>/exe points at a trusted root-owned
- * install prefix: either the real Kilo binary itself or a trusted node/bun
- * interpreter running a normalized absolute trusted Kilo script with `serve`
- * immediately after the script. argv alone is user-controlled and never
- * sufficient.
+ * unless /proc/<pid>/exe and any script path resolve to trusted root-owned
+ * non-writable regular files under a trusted install prefix: either the real
+ * Kilo binary itself or a trusted node/bun interpreter running a trusted Kilo
+ * script with `serve` immediately after the script. argv alone is
+ * user-controlled and never sufficient; callers also pin server lineage to
+ * immutable baseline identities.
  */
-export function isKiloServerProcess(entry: Pick<ProcessEntry, 'argv' | 'exe'>): boolean {
+export function isKiloServerProcess(
+  entry: Pick<ProcessEntry, 'argv' | 'exe' | 'environment'>,
+  trustedExecutable: TrustedExecutableCheck = isTrustedExecutableFile
+): boolean {
   const { argv, exe } = entry;
-  if (isTrustedKiloBinaryPath(exe)) {
+  if (isTrustedKiloBinaryPath(exe, trustedExecutable)) {
     const program = argv[0];
     if (program === undefined) return false;
-    return (
-      KILO_SERVER_BASENAMES.has(program.slice(program.lastIndexOf('/') + 1)) &&
-      argv[1] === 'serve'
-    );
+    return KILO_SERVER_BASENAMES.has(argumentBasename(program) ?? '') && argv[1] === 'serve';
   }
-  if (!isTrustedInterpreterPath(exe)) return false;
-  const interpreter = argv[0];
+  const interpreter = interpreterBasename(exe, trustedExecutable);
+  if (interpreter === undefined) return false;
+  if (argumentBasename(argv[0]) !== interpreter) return false;
+  const script = argv[1];
+  if (script === undefined || argv[2] !== 'serve') return false;
   if (
-    interpreter === undefined ||
-    !TRUSTED_INTERPRETER_BASENAMES.has(interpreter.slice(interpreter.lastIndexOf('/') + 1))
+    entry.environment === undefined ||
+    entry.environment === null ||
+    hasInterpreterOptionOverrides(entry.environment)
   ) {
     return false;
   }
-  return isTrustedKiloBinaryPath(argv[1]) && argv[2] === 'serve';
+  return isTrustedKiloBinaryPath(script, trustedExecutable);
 }
 
 /**
@@ -359,7 +500,9 @@ export async function pidStillMatches(procRoot: string, snapshot: ProcessEntry):
  */
 export function classifyProcesses(
   table: Map<number, ProcessEntry>,
-  rootPid: number
+  rootPid: number,
+  baselineIdentities?: ReadonlySet<string>,
+  trustedExecutable: TrustedExecutableCheck = isTrustedExecutableFile
 ): { toolPids: number[]; serverPids: number[] } {
   const childrenByPpid = new Map<number, ProcessEntry[]>();
   for (const entry of table.values()) {
@@ -373,17 +516,29 @@ export function classifyProcesses(
 
   const toolPids: number[] = [];
   const serverPids: number[] = [];
-  const queue: { pid: number; serverChain: boolean }[] = [{ pid: rootPid, serverChain: true }];
+  const baselineServer = (entry: ProcessEntry): boolean =>
+    baselineIdentities !== undefined &&
+    entry.startedAt !== undefined &&
+    baselineIdentities.has(`${entry.pid}:${entry.startedAt}`);
+  const rootEntry = table.get(rootPid);
+  const rootIsNative =
+    rootEntry !== undefined && isNativeKiloServerBinary(rootEntry, trustedExecutable);
+  const queue: { pid: number; serverChain: boolean }[] = [
+    { pid: rootPid, serverChain: !rootIsNative },
+  ];
   for (let i = 0; i < queue.length; i++) {
     const parent = queue[i];
     for (const child of childrenByPpid.get(parent.pid) ?? []) {
-      const server = parent.serverChain && isKiloServerProcess(child);
+      const server =
+        parent.serverChain &&
+        baselineServer(child) &&
+        isKiloServerProcess(child, trustedExecutable);
       if (server) {
         serverPids.push(child.pid);
         // A native Kilo binary ends the server chain: its descendants are tools.
         queue.push({
           pid: child.pid,
-          serverChain: !isNativeKiloServerBinary(child),
+          serverChain: !isNativeKiloServerBinary(child, trustedExecutable),
         });
       } else {
         toolPids.push(child.pid);
@@ -603,6 +758,7 @@ export class ToolCgroupManager {
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
   private statsTimer: ReturnType<typeof setInterval> | undefined;
   private toolMemoryMaxBytes: number | null = null;
+  private baselineUnavailableLogged = false;
 
   constructor(config: ToolCgroupConfig, log: Logger = logToFile) {
     this.config = config;
@@ -663,8 +819,22 @@ export class ToolCgroupManager {
   /** One sweep tick: classify + migrate pids into their slice, then check OOM events. */
   async sweep(): Promise<void> {
     try {
+      if (this.config.serverBaselineIdentities === undefined) {
+        if (!this.baselineUnavailableLogged) {
+          this.baselineUnavailableLogged = true;
+          this.log(
+            'tool_cgroup_baseline_unavailable — deferring migration until identities are captured'
+          );
+        }
+        return;
+      }
       const table = await readProcessTable(this.config.procRoot);
-      const { toolPids, serverPids } = classifyProcesses(table, this.config.selfPid);
+      const { toolPids, serverPids } = classifyProcesses(
+        table,
+        this.config.selfPid,
+        this.config.serverBaselineIdentities,
+        this.config.trustedExecutable
+      );
       const [toolMembers, serverMembers] = await Promise.all([
         this.toolSlice.currentMembers(),
         this.serverSlice.currentMembers(),

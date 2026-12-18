@@ -1,10 +1,21 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
   classifyProcesses,
   isKiloServerProcess,
+  isTrustedExecutableFile,
   parseToolCgroupConfig,
   pidStillMatches,
   readMemTotalBytes,
@@ -45,6 +56,7 @@ type FakeProcess = {
   cgroup?: string;
   exe?: string;
   startedAt?: number;
+  environment?: string[];
 };
 
 function statLine(pid: number, ppid: number, comm: string, startedAt: number): string {
@@ -87,6 +99,7 @@ function makeProcRoot(processes: FakeProcess[], memTotalKb = MEM_TOTAL_KB): stri
     );
     writeFileSync(join(dir, 'cmdline'), proc.argv.join('\0') + '\0');
     writeFileSync(join(dir, 'cgroup'), proc.cgroup ?? '0::/cloudchamber_v2/abc_oci');
+    writeFileSync(join(dir, 'environ'), proc.environment?.join('\0') ?? '');
     if (proc.exe !== undefined) symlinkSync(proc.exe, join(dir, 'exe'));
   }
   return root;
@@ -114,6 +127,8 @@ const PROCESS_TREE: FakeProcess[] = [
   { pid: 200, ppid: 1, argv: ['bash'] },
 ];
 
+const trustAllFakeExecutables = () => true;
+
 function makeConfig(overrides: Partial<ToolCgroupConfig>): ToolCgroupConfig {
   return {
     mode: 'enforce',
@@ -129,6 +144,8 @@ function makeConfig(overrides: Partial<ToolCgroupConfig>): ToolCgroupConfig {
     toolCgroupName: 'kilo-tools',
     serverCgroupName: 'kilo-server',
     selfPid: 100,
+    serverBaselineIdentities: new Set(['101:1101', '102:1102']),
+    trustedExecutable: trustAllFakeExecutables,
     ...overrides,
   };
 }
@@ -228,105 +245,321 @@ describe('readMemTotalBytes', () => {
   });
 });
 
+describe('isTrustedExecutableFile', () => {
+  const rootDirectory = {
+    uid: 0,
+    mode: 0o755,
+    isDirectory: () => true,
+    isFile: () => false,
+    isSymbolicLink: () => false,
+  };
+
+  function fixture() {
+    const base = realpathSync(makeTempDir());
+    const bin = join(base, 'bin');
+    mkdirSync(bin);
+    chmodSync(base, 0o755);
+    chmodSync(bin, 0o755);
+    const file = join(bin, 'kilo');
+    writeFileSync(file, '');
+    chmodSync(file, 0o755);
+    const options = (uid: (path: string) => number = () => 0) => ({
+      directories: [`${bin}/`],
+      lstat: (path: string) => {
+        if (path === '/' || path === '/tmp' || path === tmpdir()) return rootDirectory;
+        const entry = lstatSync(path);
+        return {
+          uid: uid(path),
+          mode: entry.mode,
+          isDirectory: () => entry.isDirectory(),
+          isFile: () => entry.isFile(),
+          isSymbolicLink: () => entry.isSymbolicLink(),
+        };
+      },
+      realpath: (path: string) => realpathSync(path),
+    });
+    return { base, bin, file, options };
+  }
+
+  it('accepts a root-owned non-writable regular file in a root-owned directory', () => {
+    const { file, options } = fixture();
+    expect(isTrustedExecutableFile(file, options())).toBe(true);
+  });
+
+  it('accepts root-owned symlinks to trusted files and rejects links outside them', () => {
+    const { base, bin, file, options } = fixture();
+    const link = join(bin, 'link');
+    symlinkSync(file, link);
+    expect(isTrustedExecutableFile(link, options())).toBe(true);
+    expect(
+      isTrustedExecutableFile(
+        link,
+        options(path => (path === link ? 1000 : 0))
+      )
+    ).toBe(false);
+    const outside = join(base, 'outside');
+    writeFileSync(outside, '');
+    chmodSync(outside, 0o755);
+    const escape = join(bin, 'escape');
+    symlinkSync(outside, escape);
+    expect(isTrustedExecutableFile(escape, options())).toBe(false);
+  });
+
+  it('accepts symlinked directories whose resolved target is trusted', () => {
+    const { base, bin, options } = fixture();
+    const alias = join(base, 'bin-alias');
+    symlinkSync(bin, alias);
+    const withAlias = {
+      ...options(),
+      directories: [`${bin}/`, `${alias}/`],
+    };
+    expect(isTrustedExecutableFile(join(alias, 'kilo'), withAlias)).toBe(true);
+    expect(
+      isTrustedExecutableFile(join(alias, 'kilo'), {
+        ...withAlias,
+        directories: [`${alias}/`],
+      })
+    ).toBe(false);
+  });
+
+  it('rejects directories and paths outside trusted directories', () => {
+    const { base, bin, options } = fixture();
+    const directory = join(bin, 'directory');
+    mkdirSync(directory);
+    chmodSync(directory, 0o755);
+    expect(isTrustedExecutableFile(directory, options())).toBe(false);
+    expect(isTrustedExecutableFile(join(base, 'kilo'), options())).toBe(false);
+  });
+
+  it('rejects writable directories, writable files and non-root owners', () => {
+    const { bin, file, options } = fixture();
+    chmodSync(file, 0o775);
+    expect(isTrustedExecutableFile(file, options())).toBe(false);
+    chmodSync(file, 0o755);
+    expect(isTrustedExecutableFile(file, options())).toBe(true);
+
+    chmodSync(bin, 0o775);
+    expect(isTrustedExecutableFile(file, options())).toBe(false);
+    chmodSync(bin, 0o755);
+    expect(isTrustedExecutableFile(file, options())).toBe(true);
+
+    expect(
+      isTrustedExecutableFile(
+        file,
+        options(path => (path === file ? 1000 : 0))
+      )
+    ).toBe(false);
+    expect(
+      isTrustedExecutableFile(
+        file,
+        options(path => (path === bin ? 1000 : 0))
+      )
+    ).toBe(false);
+  });
+
+  it('rejects deleted suffixes and non-normalized paths', () => {
+    const { bin, file, options } = fixture();
+    expect(isTrustedExecutableFile(`${file} (deleted)`, options())).toBe(false);
+    expect(isTrustedExecutableFile(`${bin}/../bin/kilo`, options())).toBe(false);
+  });
+});
+
 describe('isKiloServerProcess', () => {
+  const matches = (entry: Parameters<typeof isKiloServerProcess>[0]) =>
+    isKiloServerProcess({ environment: [], ...entry }, trustAllFakeExecutables);
+
   it('matches the kilo serve chain through shims and re-execs', () => {
     expect(
-      isKiloServerProcess({
+      matches({
         exe: '/usr/local/bin/node',
         argv: ['node', '/usr/local/bin/kilo', 'serve', '--port=0'],
       })
     ).toBe(true);
     expect(
-      isKiloServerProcess({
+      matches({
         exe: '/usr/local/lib/kilo/.kilo',
         argv: ['/usr/local/lib/kilo/.kilo', 'serve'],
       })
     ).toBe(true);
-    expect(isKiloServerProcess({ exe: '/usr/local/bin/kilo', argv: ['kilo', 'serve'] })).toBe(true);
+    expect(matches({ exe: '/usr/local/bin/kilo', argv: ['kilo', 'serve'] })).toBe(true);
     expect(
-      isKiloServerProcess({
+      matches({
         exe: '/usr/local/bin/kilo2',
         argv: ['/usr/local/bin/kilo2', 'serve', '--port=0'],
       })
     ).toBe(true);
     expect(
-      isKiloServerProcess({
+      matches({
         exe: '/usr/local/bin/node',
         argv: ['node', '/usr/local/bin/.kilo2', 'serve'],
       })
     ).toBe(true);
     expect(
-      isKiloServerProcess({
+      matches({
         exe: '/usr/local/bin/node',
         argv: ['node', '/usr/local/bin/../bin/kilo', 'serve'],
       })
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('does not match tool commands', () => {
-    expect(
-      isKiloServerProcess({ exe: '/usr/bin/bash', argv: ['bash', '-c', 'pnpm typecheck'] })
-    ).toBe(false);
-    expect(isKiloServerProcess({ exe: '/usr/bin/npx', argv: ['npx', 'serve'] })).toBe(false);
+    expect(matches({ exe: '/usr/bin/bash', argv: ['bash', '-c', 'pnpm typecheck'] })).toBe(false);
+    expect(matches({ exe: '/usr/bin/npx', argv: ['npx', 'serve'] })).toBe(false);
     // 'serve' inside a shell string is not a standalone argv token
-    expect(
-      isKiloServerProcess({ exe: '/usr/bin/bash', argv: ['bash', '-c', 'echo kilo serve'] })
-    ).toBe(false);
-    expect(
-      isKiloServerProcess({ exe: '/usr/bin/bash', argv: ['bash', '-c', 'echo kilo2 serve'] })
-    ).toBe(false);
+    expect(matches({ exe: '/usr/bin/bash', argv: ['bash', '-c', 'echo kilo serve'] })).toBe(false);
+    expect(matches({ exe: '/usr/bin/bash', argv: ['bash', '-c', 'echo kilo2 serve'] })).toBe(false);
     // 'kilo' beyond the executable/script positions does not qualify
     expect(
-      isKiloServerProcess({
+      matches({
         exe: '/usr/local/bin/node',
         argv: ['node', 'tool.js', 'build', 'serve', '--dir=/kilo'],
       })
     ).toBe(false);
     // a script merely named after kilo is not the real binary basename
     expect(
-      isKiloServerProcess({
+      matches({
         exe: '/usr/local/bin/node',
         argv: ['node', '/tmp/my-kilo-tool.js', 'serve'],
       })
     ).toBe(false);
     // 'serve' must immediately follow the binary, not just appear somewhere in argv
     expect(
-      isKiloServerProcess({
+      matches({
         exe: '/usr/local/bin/kilo',
         argv: ['/usr/local/bin/kilo', '--flag', 'serve'],
       })
     ).toBe(false);
-    expect(isKiloServerProcess({ exe: '/usr/local/bin/kilo', argv: [] })).toBe(false);
+    expect(matches({ exe: '/usr/local/bin/kilo', argv: [] })).toBe(false);
   });
 
-  it('rejects argv spoofing and missing or untrusted kernel exe targets', () => {
+  it('rejects mismatched arguments and missing or untrusted executable targets', () => {
     // exec -a /usr/local/bin/kilo python3 serve
-    expect(
-      isKiloServerProcess({ exe: '/usr/bin/python3', argv: ['/usr/local/bin/kilo', 'serve'] })
-    ).toBe(false);
+    expect(matches({ exe: '/usr/bin/python3', argv: ['/usr/local/bin/kilo', 'serve'] })).toBe(
+      false
+    );
     // Missing /proc/<pid>/exe fails closed.
-    expect(isKiloServerProcess({ argv: ['/usr/local/bin/kilo', 'serve'] })).toBe(false);
-    // User-writable copies and traversals outside trusted install prefixes.
-    expect(isKiloServerProcess({ exe: '/tmp/kilo', argv: ['/tmp/kilo', 'serve'] })).toBe(false);
+    expect(matches({ argv: ['/usr/local/bin/kilo', 'serve'] })).toBe(false);
+    // An empty argv[0] must not shift positional arguments into the script slot.
     expect(
-      isKiloServerProcess({ exe: '/usr/local/bin/node', argv: ['node', '/tmp/kilo', 'serve'] })
+      matches({
+        exe: '/usr/local/bin/node',
+        argv: ['', 'node', '/usr/local/bin/kilo', 'serve'],
+      })
     ).toBe(false);
+    // User-writable copies and traversals outside trusted install prefixes.
+    expect(matches({ exe: '/tmp/kilo', argv: ['/tmp/kilo', 'serve'] })).toBe(false);
+    expect(matches({ exe: '/usr/local/bin/node', argv: ['node', '/tmp/kilo', 'serve'] })).toBe(
+      false
+    );
     expect(
-      isKiloServerProcess({
+      matches({
         exe: '/usr/local/bin/node',
         argv: ['node', '/usr/local/bin/../../tmp/kilo', 'serve'],
       })
     ).toBe(false);
     // node -e ... /usr/local/bin/kilo serve does not execute the script.
     expect(
-      isKiloServerProcess({
+      matches({
         exe: '/usr/local/bin/node',
         argv: ['node', '-e', 'console.log(1)', '/usr/local/bin/kilo', 'serve'],
       })
     ).toBe(false);
     // An arbitrary interpreter under a trusted prefix is not node/bun.
+    expect(matches({ exe: '/usr/bin/perl', argv: ['perl', '/usr/local/bin/kilo', 'serve'] })).toBe(
+      false
+    );
+    // Non-normalized script paths are rejected before the trust check runs.
+    const checkedPaths: string[] = [];
     expect(
-      isKiloServerProcess({ exe: '/usr/bin/perl', argv: ['perl', '/usr/local/bin/kilo', 'serve'] })
+      isKiloServerProcess(
+        {
+          exe: '/usr/local/bin/node',
+          argv: ['node', '/usr/local/bin/../bin/kilo', 'serve'],
+          environment: [],
+        },
+        path => {
+          checkedPaths.push(path);
+          return true;
+        }
+      )
+    ).toBe(false);
+    expect(checkedPaths).not.toContain('/usr/local/bin/../bin/kilo');
+    // The executable and script files must both pass the trust check.
+    expect(
+      isKiloServerProcess(
+        {
+          exe: '/usr/local/bin/node',
+          argv: ['node', '/usr/local/bin/kilo', 'serve'],
+          environment: [],
+        },
+        path => path !== '/usr/local/bin/kilo'
+      )
+    ).toBe(false);
+    expect(
+      isKiloServerProcess(
+        {
+          exe: '/usr/local/bin/node',
+          argv: ['node', '/usr/local/bin/kilo', 'serve'],
+          environment: [],
+        },
+        path => path !== '/usr/local/bin/node'
+      )
+    ).toBe(false);
+  });
+
+  it('rejects interpreter startup overrides and unreadable environment', () => {
+    const entry = {
+      exe: '/usr/local/bin/node',
+      argv: ['node', '/usr/local/bin/kilo', 'serve'],
+      environment: [] as string[],
+    };
+    expect(matches(entry)).toBe(true);
+    expect(matches({ ...entry, environment: null })).toBe(false);
+    expect(matches({ ...entry, environment: undefined })).toBe(false);
+    expect(matches({ ...entry, environment: ['PATH=/usr/local/bin'] })).toBe(true);
+    expect(matches({ ...entry, environment: ['NODE_OPTIONS=--require /tmp/x.js'] })).toBe(false);
+    expect(matches({ ...entry, environment: ['BUN_OPTIONS=--preload /tmp/x.js'] })).toBe(false);
+    expect(matches({ ...entry, environment: ['NODE_OPTIONS='] })).toBe(true);
+  });
+
+  it('accepts a symlinked Kilo shim through the filesystem trust check', () => {
+    const directory = {
+      uid: 0,
+      mode: 0o755,
+      isDirectory: () => true,
+      isFile: () => false,
+      isSymbolicLink: () => false,
+    };
+    const regularFile = { ...directory, isDirectory: () => false, isFile: () => true };
+    let shimTarget = '/usr/local/lib/kilo';
+    const files = new Map<string, typeof directory>([
+      ['/usr', directory],
+      ['/usr/local', directory],
+      ['/usr/local/bin', directory],
+      ['/usr/local/lib', directory],
+      ['/usr/local/bin/node', regularFile],
+      ['/usr/local/bin/kilo', { ...regularFile, isSymbolicLink: () => true }],
+      ['/usr/local/lib/kilo', regularFile],
+    ]);
+    const options = {
+      lstat: (path: string) => {
+        const entry = files.get(path);
+        if (entry === undefined) throw new Error(`ENOENT: ${path}`);
+        return entry;
+      },
+      realpath: (path: string) => (path === '/usr/local/bin/kilo' ? shimTarget : path),
+    };
+    const trust = (path: string) => isTrustedExecutableFile(path, options);
+    const node = '/usr/local/bin/node';
+    const shim = '/usr/local/bin/kilo';
+    expect(
+      isKiloServerProcess({ exe: node, argv: ['node', shim, 'serve'], environment: [] }, trust)
+    ).toBe(true);
+    shimTarget = '/tmp/kilo';
+    files.set('/tmp', directory);
+    files.set('/tmp/kilo', regularFile);
+    expect(
+      isKiloServerProcess({ exe: node, argv: ['node', shim, 'serve'], environment: [] }, trust)
     ).toBe(false);
   });
 });
@@ -341,6 +574,45 @@ describe('readProcessEntries', () => {
       argv: ['git', 'commit', '-m', 'x'],
       startedAt: '1105',
     });
+  });
+
+  it('preserves empty argv tokens from cmdline', async () => {
+    const procRoot = makeProcRoot([
+      {
+        pid: 42,
+        ppid: 7,
+        argv: ['', 'node', '/usr/local/bin/kilo', 'serve'],
+      },
+    ]);
+    const table = await readProcessEntries(procRoot, [42]);
+    expect(table.get(42)?.argv).toEqual(['', 'node', '/usr/local/bin/kilo', 'serve']);
+  });
+
+  it('reads interpreter environment and records unreadable environments', async () => {
+    const procRoot = makeProcRoot([
+      {
+        pid: 41,
+        ppid: 7,
+        argv: ['node', '/usr/local/bin/kilo', 'serve'],
+        exe: '/usr/local/bin/node',
+        environment: ['PATH=/usr/local/bin', 'NODE_OPTIONS=--import /tmp/x.js'],
+      },
+      {
+        pid: 42,
+        ppid: 7,
+        argv: ['node', '/usr/local/bin/kilo', 'serve'],
+        exe: '/usr/local/bin/node',
+      },
+    ]);
+    rmSync(join(procRoot, '42', 'environ'));
+    const table = await readProcessEntries(procRoot, [41, 42]);
+    expect(table.get(41)?.environment).toEqual([
+      'PATH=/usr/local/bin',
+      'NODE_OPTIONS=--import /tmp/x.js',
+    ]);
+    expect(table.get(42)?.environment).toBeNull();
+    expect(isKiloServerProcess(table.get(41)!, trustAllFakeExecutables)).toBe(false);
+    expect(isKiloServerProcess(table.get(42)!, trustAllFakeExecutables)).toBe(false);
   });
 
   it('does no filesystem work for an empty pid list', async () => {
@@ -413,9 +685,43 @@ describe('readProcessTable / classifyProcesses', () => {
 
   it('classifies descendants of the wrapper into tool work vs. the kilo-server chain', async () => {
     const table = await readProcessTable(makeProcRoot(PROCESS_TREE));
-    const { toolPids, serverPids } = classifyProcesses(table, 100);
+    const { toolPids, serverPids } = classifyProcesses(
+      table,
+      100,
+      new Set(['101:1101', '102:1102']),
+      trustAllFakeExecutables
+    );
     expect(toolPids.sort((a, b) => a - b)).toEqual([103, 104, 105]);
     expect(serverPids.sort((a, b) => a - b)).toEqual([101, 102]);
+  });
+
+  it('does not promote server-like children without a baseline identity', async () => {
+    const table = await readProcessTable(makeProcRoot(PROCESS_TREE));
+    const { toolPids, serverPids } = classifyProcesses(table, 100);
+    expect(serverPids).toEqual([]);
+    expect(toolPids.sort((a, b) => a - b)).toEqual([101, 102, 103, 104, 105]);
+  });
+
+  it('never extends the server chain through a native root binary', async () => {
+    const table = await readProcessTable(
+      makeProcRoot([
+        { pid: 100, ppid: 1, argv: ['/usr/local/bin/kilo', 'serve'], exe: '/usr/local/bin/kilo' },
+        {
+          pid: 101,
+          ppid: 100,
+          argv: ['/usr/local/bin/kilo', 'serve'],
+          exe: '/usr/local/bin/kilo',
+        },
+      ])
+    );
+    const { toolPids, serverPids } = classifyProcesses(
+      table,
+      100,
+      new Set(['100:1100', '101:1101']),
+      trustAllFakeExecutables
+    );
+    expect(serverPids).toEqual([]);
+    expect(toolPids).toEqual([101]);
   });
 
   it('never promotes tool or post-native descendants into the server chain', async () => {
@@ -434,7 +740,12 @@ describe('readProcessTable / classifyProcesses', () => {
         { pid: 105, ppid: 104, argv: ['/usr/local/bin/kilo', 'serve'], exe: '/usr/local/bin/kilo' },
       ])
     );
-    const { toolPids, serverPids } = classifyProcesses(table, 100);
+    const { toolPids, serverPids } = classifyProcesses(
+      table,
+      100,
+      new Set(['103:1103', '104:1104', '105:1105']),
+      trustAllFakeExecutables
+    );
     expect(serverPids.sort((a, b) => a - b)).toEqual([103, 104]);
     expect(toolPids.sort((a, b) => a - b)).toEqual([101, 102, 105]);
   });
@@ -457,10 +768,14 @@ describe('readProcessTable / classifyProcesses', () => {
     // pid reused by the same parent with a new start time
     writeFileSync(join(procRoot, '42', 'stat'), statLine(42, 7, 'git', 9999));
     expect(await pidStillMatches(procRoot, snapshot)).toBe(false);
-    // exec()ed into a different binary/command since the snapshot
+    // exec()ed into a different binary while ppid, start time and cmdline stay unchanged
     writeFileSync(join(procRoot, '42', 'stat'), statLine(42, 7, 'git', 1042));
     rmSync(join(procRoot, '42', 'exe'));
     symlinkSync('/usr/local/bin/node', join(procRoot, '42', 'exe'));
+    expect(await pidStillMatches(procRoot, snapshot)).toBe(false);
+    // exec()ed into a different command since the snapshot
+    rmSync(join(procRoot, '42', 'exe'));
+    symlinkSync('/usr/bin/git', join(procRoot, '42', 'exe'));
     writeFileSync(join(procRoot, '42', 'cmdline'), 'node\0tsc\0');
     expect(await pidStillMatches(procRoot, snapshot)).toBe(false);
     // exited
@@ -619,6 +934,23 @@ describe('ToolCgroupManager.setup', () => {
 });
 
 describe('ToolCgroupManager.sweep', () => {
+  it('defers migration until server baseline identities are available', async () => {
+    const logs: string[] = [];
+    const config = makeConfig({});
+    const manager = new ToolCgroupManager(
+      { ...config, serverBaselineIdentities: undefined },
+      message => logs.push(message)
+    );
+    manager.setup();
+    await manager.sweep();
+    expect(manager.health().migratedTotal).toBe(0);
+    expect(manager.health().server.migratedTotal).toBe(0);
+    expect(logs.filter(line => line.includes('tool_cgroup_baseline_unavailable'))).toHaveLength(1);
+
+    await manager.sweep();
+    expect(logs.filter(line => line.includes('tool_cgroup_baseline_unavailable'))).toHaveLength(1);
+  });
+
   it('migrates tool pids into kilo-tools and the server chain into kilo-server', async () => {
     const config = makeConfig({});
     const manager = new ToolCgroupManager(config, () => {});
@@ -832,5 +1164,37 @@ describe('startToolCgroup', () => {
     expect(readCgroupFile(config, 'kilo-tools', 'memory.max')).toBe(
       String(MEM_TOTAL_KB * 1024 - config.reserveBytes)
     );
+  });
+
+  it('defers sweeps without baseline identities and migrates when they are provided', async () => {
+    const logs: string[] = [];
+    const config = makeConfig({});
+    const withoutBaseline = startToolCgroup({}, message => logs.push(message), {
+      mode: 'enforce',
+      cgroupRoot: config.cgroupRoot,
+      procRoot: config.procRoot,
+      selfPid: 100,
+      trustedExecutable: trustAllFakeExecutables,
+    });
+    expect(withoutBaseline).not.toBeNull();
+    withoutBaseline!.stop();
+    await withoutBaseline!.sweep();
+    expect(withoutBaseline!.health().migratedTotal).toBe(0);
+    expect(withoutBaseline!.health().server.migratedTotal).toBe(0);
+    expect(logs.some(line => line.includes('tool_cgroup_baseline_unavailable'))).toBe(true);
+
+    const withBaseline = startToolCgroup({}, () => {}, {
+      mode: 'enforce',
+      cgroupRoot: config.cgroupRoot,
+      procRoot: config.procRoot,
+      selfPid: 100,
+      serverBaselineIdentities: config.serverBaselineIdentities,
+      trustedExecutable: trustAllFakeExecutables,
+    });
+    expect(withBaseline).not.toBeNull();
+    withBaseline!.stop();
+    await withBaseline!.sweep();
+    expect(migratedPids(config, 'kilo-tools')).toEqual([103, 104, 105]);
+    expect(migratedPids(config, 'kilo-server')).toEqual([101, 102]);
   });
 });

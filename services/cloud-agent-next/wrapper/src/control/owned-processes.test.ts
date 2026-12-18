@@ -2,15 +2,20 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { classifyWorkloadMembers } from './workload-cgroup.js';
+import { classifyWorkloadMembers, type WorkloadPlacement } from './workload-cgroup.js';
 import {
   confirmedWorkloadMembers,
+  createOwnedProcessScope,
   isKernelThread,
   migrateWorkloadProcesses,
   PF_KTHREAD,
   processIdentity,
   scanProcessIdentities,
+  selectBaselineIdentities,
   setupDescendants,
+  workloadBaselineAllowsMigration,
+  workloadBaselineFailure,
+  type ProcessIdentity,
   type ProcessScan,
 } from './owned-processes';
 
@@ -251,14 +256,124 @@ describe('setup descendants', () => {
   });
 });
 
-describe('workload member classification', () => {
-  const entry = (
+describe('baseline capture state', () => {
+  it('defers migration until a valid baseline is captured', () => {
+    expect(workloadBaselineAllowsMigration('pending')).toBe(false);
+    expect(workloadBaselineAllowsMigration('failed')).toBe(false);
+    expect(workloadBaselineAllowsMigration('ready')).toBe(true);
+  });
+
+  it('reports the first failure once and keeps a valid baseline on later failures', () => {
+    expect(workloadBaselineFailure('pending')).toEqual({
+      state: 'failed',
+      clearIdentities: true,
+      report: true,
+    });
+    expect(workloadBaselineFailure('failed')).toEqual({
+      state: 'failed',
+      clearIdentities: true,
+      report: false,
+    });
+    expect(workloadBaselineFailure('ready')).toEqual({
+      state: 'ready',
+      clearIdentities: false,
+      report: false,
+    });
+  });
+});
+
+describe('baseline capture availability', () => {
+  it('returns false without reporting when no process cgroup is available or sealed', async () => {
+    const reports: unknown[] = [];
+    const placement: WorkloadPlacement = {
+      parentFd: -1,
+      parentDev: 0,
+      parentIno: 0,
+      parentReference: '/nonexistent',
+      parentDirectory: '/nonexistent',
+      aggregateMaxBytes: 1,
+      toolsMaxBytes: 1,
+      appliedReadbackBytes: 1,
+      containerLimitBytes: 1,
+      limitSource: 'cgroup',
+      cpuWeight: 100,
+      cpuController: false,
+      sweepIntervalMs: 1000,
+      report: (event, fields) => {
+        reports.push({ event, fields });
+      },
+    };
+    const scope = createOwnedProcessScope(placement);
+    expect(await scope.captureBaseline(() => true)).toBe(false);
+    scope.seal();
+    expect(await scope.captureBaseline(() => true)).toBe(false);
+    expect(reports).toEqual([]);
+  });
+});
+
+describe('baseline chain selection', () => {
+  const identity = (
     pid: number,
-    ppid: number,
-    argv: string[],
+    parent: number,
     exe: string,
-    startedAt = '1'
-  ) => ({ pid, ppid, argv, exe, startedAt });
+    allowed = true
+  ): ProcessIdentity & { allowed: boolean; exe: string } => ({
+    pid,
+    parent,
+    group: pid,
+    identity: `${pid}:${pid + 1}`,
+    state: 'S',
+    flags: 0,
+    allowed,
+    exe,
+  });
+  const isNative = (entry: { exe?: string }): boolean => entry.exe === '/usr/local/bin/kilo';
+
+  it('stops at a native Kilo binary root and excludes its children', () => {
+    const entries = [
+      identity(101, 1, '/usr/local/bin/kilo'),
+      identity(102, 101, '/usr/local/bin/kilo'),
+    ];
+    expect(selectBaselineIdentities(101, entries, isNative)).toEqual(new Set(['101:102']));
+  });
+
+  it('includes a native binary child and excludes its descendants', () => {
+    const entries = [
+      identity(101, 1, '/usr/local/bin/node'),
+      identity(102, 101, '/usr/local/bin/kilo'),
+      identity(103, 102, '/usr/local/bin/kilo'),
+    ];
+    expect(selectBaselineIdentities(101, entries, isNative)).toEqual(
+      new Set(['101:102', '102:103'])
+    );
+  });
+
+  it('rejects unavailable or ambiguous baseline chains', () => {
+    expect(() =>
+      selectBaselineIdentities(101, [identity(101, 1, '/usr/local/bin/node', false)], isNative)
+    ).toThrow('Native process identity unavailable');
+    const ambiguous = [
+      identity(101, 1, '/usr/local/bin/node'),
+      identity(102, 101, '/usr/local/bin/node'),
+      identity(103, 101, '/usr/local/bin/node'),
+    ];
+    expect(() => selectBaselineIdentities(101, ambiguous, isNative)).toThrow(
+      'Native process ownership is ambiguous'
+    );
+  });
+});
+
+describe('workload member classification', () => {
+  const entry = (pid: number, ppid: number, argv: string[], exe: string, startedAt = '1') => ({
+    pid,
+    ppid,
+    argv,
+    exe,
+    startedAt,
+    environment: [],
+  });
+  const trustedExecutable = () => true;
+  const options = { trustedExecutable };
 
   it('only allows baseline server identities along a contiguous server chain', () => {
     const table = new Map([
@@ -267,15 +382,48 @@ describe('workload member classification', () => {
       [102, entry(102, 100, ['bash', '-c', 'tool'], '/usr/bin/bash')],
       [103, entry(103, 102, ['/usr/local/bin/kilo', 'serve'], '/usr/local/bin/kilo')],
       [104, entry(104, 100, ['/usr/local/bin/kilo', 'serve'], '/usr/local/bin/kilo', '9')],
+      [105, entry(105, 101, ['/usr/local/bin/kilo', 'serve'], '/usr/local/bin/kilo', '5')],
+      [106, entry(106, 105, ['/usr/local/bin/kilo', 'serve'], '/usr/local/bin/kilo', '6')],
+      [107, entry(107, 100, ['node', '/usr/local/bin/kilo', 'serve'], '/usr/local/bin/node', '7')],
     ]);
     const result = classifyWorkloadMembers(
-      [100, 101, 102, 103, 104],
+      [100, 101, 102, 103, 104, 105, 106, 107],
       table,
       100,
-      new Set(['100:1', '101:2'])
+      new Set(['100:1', '101:2', '105:5', '106:6', '107:6']),
+      options
     );
 
-    expect(result.serverPids).toEqual([101]);
-    expect(result.toolPids.sort((a, b) => a - b)).toEqual([102, 103, 104]);
+    // 105 is a baselined native Kilo binary: it stays in the server slice, while
+    // its own `kilo serve` grandchild becomes tool work once the chain ends.
+    // 107 is absent from the baseline identity (PID present, start time differs).
+    expect(result.serverPids).toEqual([101, 105]);
+    expect(result.toolPids.sort((a, b) => a - b)).toEqual([102, 103, 104, 106, 107]);
+  });
+
+  it('keeps descendants as tool work when no baseline identities are available', () => {
+    const table = new Map([
+      [100, entry(100, 1, ['node', '/usr/local/bin/kilo', 'serve'], '/usr/local/bin/node')],
+      [101, entry(101, 100, ['node', '/usr/local/bin/kilo', 'serve'], '/usr/local/bin/node', '2')],
+    ]);
+    const result = classifyWorkloadMembers([100, 101], table, 100, undefined, options);
+    expect(result.serverPids).toEqual([]);
+    expect(result.toolPids).toEqual([101]);
+  });
+
+  it('does not extend the server chain through a native root binary', () => {
+    const table = new Map([
+      [100, entry(100, 1, ['/usr/local/bin/kilo', 'serve'], '/usr/local/bin/kilo')],
+      [101, entry(101, 100, ['/usr/local/bin/kilo', 'serve'], '/usr/local/bin/kilo', '2')],
+    ]);
+    const result = classifyWorkloadMembers(
+      [100, 101],
+      table,
+      100,
+      new Set(['100:1', '101:2']),
+      options
+    );
+    expect(result.serverPids).toEqual([]);
+    expect(result.toolPids).toEqual([101]);
   });
 });

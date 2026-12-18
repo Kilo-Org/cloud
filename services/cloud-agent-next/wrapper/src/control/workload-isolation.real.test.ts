@@ -81,6 +81,7 @@ suite('Linux workload memory isolation', () => {
       );
       parent.stdout.resume();
       parent.stderr.resume();
+      expect(await scope.captureBaseline(() => true)).toBe(true);
       let pid: string | undefined;
       await until(() => {
         try {

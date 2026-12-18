@@ -49,6 +49,18 @@ describe('control-plane preview discovery transport', () => {
     expect(scans[0]?.signal).toBeInstanceOf(AbortSignal);
   });
 
+  it('re-evaluates dynamic excluded ports for every scan', async () => {
+    let ports: readonly number[] = [3000];
+    const { adapter, scans } = harness({ excludedPorts: () => ports });
+
+    await adapter.handle(frame);
+    expect(scans[0]?.excludedPorts).toEqual([3000]);
+
+    ports = [3001, 3002];
+    await adapter.handle(frame);
+    expect(scans[1]?.excludedPorts).toEqual([3001, 3002]);
+  });
+
   it('reports a scan failure as an error instead of an empty list', async () => {
     const { adapter, frames, logs } = harness({
       scan: async () => {

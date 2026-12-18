@@ -19,6 +19,7 @@ type FakeProcess = {
   exe?: string;
   cwd?: string;
   socketInodes?: number[];
+  environment?: string[];
 };
 
 function tcpLine(port: number, inode: number, state = '0A', ipv6 = false): string {
@@ -44,6 +45,7 @@ function makeProcRoot(processes: FakeProcess[]): string {
       `${process.pid} (${process.argv[0] ?? 'x'}) S ${process.ppid ?? 1} 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ${process.pid} 0 0`
     );
     writeFileSync(join(directory, 'cmdline'), process.argv.join('\0') + '\0');
+    writeFileSync(join(directory, 'environ'), process.environment?.join('\0') ?? '');
     if (process.exe !== undefined) symlinkSync(process.exe, join(directory, 'exe'));
     mkdirSync(join(directory, 'fd'));
     for (const [index, inode] of (process.socketInodes ?? []).entries()) {
@@ -103,7 +105,10 @@ describe('preview service discovery scanner', () => {
       [tcpLine(3002, 12, '0A', true)]
     );
 
-    const services = await scanPreviewServices({ procRoot: root });
+    const services = await scanPreviewServices({
+      procRoot: root,
+      trustedExecutable: () => true,
+    });
     expect(services).toEqual([
       { port: 3001, name: 'Next.js', description: 'in web-app' },
       { port: 3002, name: 'Vite', description: 'in frontend' },

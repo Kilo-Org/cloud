@@ -27,7 +27,7 @@ export type ControlPlanePreviewServicesDeps = {
   emit: (frame: ControlPlaneWrapperFrame) => void;
   scan?: (options: PreviewServiceScanOptions) => Promise<PreviewService[]>;
   procRoot?: string;
-  excludedPorts?: readonly number[];
+  excludedPorts?: readonly number[] | (() => readonly number[]);
   timeoutMs?: number;
   deadlineMs?: number;
   log?: (message: string) => void;
@@ -56,9 +56,11 @@ export function createControlPlanePreviewServices(deps: ControlPlanePreviewServi
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
+      const excludedPorts =
+        typeof deps.excludedPorts === 'function' ? deps.excludedPorts() : deps.excludedPorts;
       const services = await scan({
         ...(deps.procRoot === undefined ? {} : { procRoot: deps.procRoot }),
-        ...(deps.excludedPorts === undefined ? {} : { excludedPorts: deps.excludedPorts }),
+        ...(excludedPorts === undefined ? {} : { excludedPorts }),
         deadlineMs: deps.deadlineMs ?? PREVIEW_SCAN_TIMEOUT_MS,
         signal: controller.signal,
       });

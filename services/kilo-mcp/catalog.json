@@ -4017,6 +4017,424 @@
     ],
     "searchBlob": "appReportedMessages.createReport Report a problematic app or extension message for review, such as an unparsed or unstyled message from a CLI session. Submit the message content, mode, model, and report type to store it for investigation. appreportedmessages createreport message cli_session_id mode model report_type message cli_session_id mode model report_type"
   },
+  "autoRouting.createCustomRouter": {
+    "path": "autoRouting.createCustomRouter",
+    "kind": "mutation",
+    "summary": "Create a personal or organization custom router pool with a base router, mode, entries, and default member. Organization writes require an editor role and active subscription.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "user",
+            "org"
+          ]
+        },
+        "slug": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "baseRouter": {
+          "type": "string",
+          "enum": [
+            "efficient",
+            "frontier"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "cost_per_accuracy",
+            "best_accuracy",
+            "cheapest"
+          ]
+        },
+        "entries": {},
+        "defaultEntryKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "slug",
+        "name",
+        "baseRouter",
+        "mode",
+        "entries",
+        "defaultEntryKey"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "createcustomrouter",
+      "organizationid",
+      "scope",
+      "slug",
+      "name",
+      "baserouter",
+      "mode",
+      "entries",
+      "defaultentrykey"
+    ],
+    "searchBlob": "autoRouting.createCustomRouter Create a personal or organization custom router pool with a base router, mode, entries, and default member. Organization writes require an editor role and active subscription. autorouting createcustomrouter organizationid scope slug name baserouter mode entries defaultentrykey organizationId scope slug name baseRouter mode entries defaultEntryKey"
+  },
+  "autoRouting.deleteCustomRouter": {
+    "path": "autoRouting.deleteCustomRouter",
+    "kind": "mutation",
+    "summary": "Delete a custom router pool by scope and slug, pausing any live benchmark before removing it.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "user",
+            "org"
+          ]
+        },
+        "slug": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "slug"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "deletecustomrouter",
+      "organizationid",
+      "scope",
+      "slug"
+    ],
+    "searchBlob": "autoRouting.deleteCustomRouter Delete a custom router pool by scope and slug, pausing any live benchmark before removing it. autorouting deletecustomrouter organizationid scope slug organizationId scope slug"
+  },
+  "autoRouting.getCustomRouter": {
+    "path": "autoRouting.getCustomRouter",
+    "kind": "query",
+    "summary": "Read one custom router pool by scope and slug, including its entries, variants, and whether the caller can edit it.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "user",
+            "org"
+          ]
+        },
+        "slug": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "slug"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "getcustomrouter",
+      "organizationid",
+      "scope",
+      "slug"
+    ],
+    "searchBlob": "autoRouting.getCustomRouter Read one custom router pool by scope and slug, including its entries, variants, and whether the caller can edit it. autorouting getcustomrouter organizationid scope slug organizationId scope slug"
+  },
+  "autoRouting.getMode": {
+    "path": "autoRouting.getMode",
+    "kind": "query",
+    "summary": "Read the effective and configured auto-routing mode for the caller's personal account or an organization.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      }
+    },
+    "tags": [
+      "autorouting",
+      "getmode",
+      "organizationid"
+    ],
+    "searchBlob": "autoRouting.getMode Read the effective and configured auto-routing mode for the caller's personal account or an organization. autorouting getmode organizationid organizationId"
+  },
+  "autoRouting.getPlatformMeasurements": {
+    "path": "autoRouting.getPlatformMeasurements",
+    "kind": "query",
+    "summary": "Read the platform benchmark measurements available for the efficient or frontier auto-routing base router.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "router": {
+          "type": "string",
+          "enum": [
+            "efficient",
+            "frontier"
+          ]
+        }
+      },
+      "required": [
+        "router"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "getplatformmeasurements",
+      "organizationid",
+      "router"
+    ],
+    "searchBlob": "autoRouting.getPlatformMeasurements Read the platform benchmark measurements available for the efficient or frontier auto-routing base router. autorouting getplatformmeasurements organizationid router organizationId router"
+  },
+  "autoRouting.listCustomRouters": {
+    "path": "autoRouting.listCustomRouters",
+    "kind": "query",
+    "summary": "List the caller's personal or organization custom router pools with their entries, base router, mode, default member, and editability. Organization lists require membership.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      }
+    },
+    "tags": [
+      "autorouting",
+      "listcustomrouters",
+      "organizationid"
+    ],
+    "searchBlob": "autoRouting.listCustomRouters List the caller's personal or organization custom router pools with their entries, base router, mode, default member, and editability. Organization lists require membership. autorouting listcustomrouters organizationid organizationId"
+  },
+  "autoRouting.registerClientEntry": {
+    "path": "autoRouting.registerClientEntry",
+    "kind": "mutation",
+    "summary": "Register or refresh a client-served model entry in a custom router pool by scope and slug.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "user",
+            "org"
+          ]
+        },
+        "slug": {
+          "type": "string"
+        },
+        "entry": {}
+      },
+      "required": [
+        "scope",
+        "slug",
+        "entry"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "registercliententry",
+      "organizationid",
+      "scope",
+      "slug",
+      "entry"
+    ],
+    "searchBlob": "autoRouting.registerClientEntry Register or refresh a client-served model entry in a custom router pool by scope and slug. autorouting registercliententry organizationid scope slug entry organizationId scope slug entry"
+  },
+  "autoRouting.removeClientEntry": {
+    "path": "autoRouting.removeClientEntry",
+    "kind": "mutation",
+    "summary": "Remove a client-served model entry from a custom router pool by scope and slug, refusing to remove the default member.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "user",
+            "org"
+          ]
+        },
+        "slug": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "slug",
+        "provider",
+        "model"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "removecliententry",
+      "organizationid",
+      "scope",
+      "slug",
+      "provider",
+      "model"
+    ],
+    "searchBlob": "autoRouting.removeClientEntry Remove a client-served model entry from a custom router pool by scope and slug, refusing to remove the default member. autorouting removecliententry organizationid scope slug provider model organizationId scope slug provider model"
+  },
+  "autoRouting.setMode": {
+    "path": "autoRouting.setMode",
+    "kind": "mutation",
+    "summary": "Set or clear the auto-routing mode for the caller's personal account or an organization.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "cost_per_accuracy",
+                "best_accuracy",
+                "cheapest"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "mode"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "setmode",
+      "organizationid",
+      "mode"
+    ],
+    "searchBlob": "autoRouting.setMode Set or clear the auto-routing mode for the caller's personal account or an organization. autorouting setmode organizationid mode organizationId mode"
+  },
+  "autoRouting.updateCustomRouter": {
+    "path": "autoRouting.updateCustomRouter",
+    "kind": "mutation",
+    "summary": "Update a custom router pool's name, base router, mode, entries, or default member by scope and slug. Risky edits that remove or relink gateway models pause any live benchmark first.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "user",
+            "org"
+          ]
+        },
+        "slug": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "baseRouter": {
+          "type": "string",
+          "enum": [
+            "efficient",
+            "frontier"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "cost_per_accuracy",
+            "best_accuracy",
+            "cheapest"
+          ]
+        },
+        "entries": {},
+        "defaultEntryKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "slug"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "updatecustomrouter",
+      "organizationid",
+      "scope",
+      "slug",
+      "name",
+      "baserouter",
+      "mode",
+      "entries",
+      "defaultentrykey"
+    ],
+    "searchBlob": "autoRouting.updateCustomRouter Update a custom router pool's name, base router, mode, entries, or default member by scope and slug. Risky edits that remove or relink gateway models pause any live benchmark first. autorouting updatecustomrouter organizationid scope slug name baserouter mode entries defaultentrykey organizationId scope slug name baseRouter mode entries defaultEntryKey"
+  },
   "autoRoutingAnalytics.getBreakdown": {
     "path": "autoRoutingAnalytics.getBreakdown",
     "kind": "query",

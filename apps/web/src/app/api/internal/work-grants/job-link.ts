@@ -59,6 +59,19 @@ function repositoryNotExcluded(root: SQLWrapper, repositoryId: SQLWrapper) {
   ) ? (${repositoryId}), false)`;
 }
 
+function matchingOwner(
+  inputOrg: string | null,
+  owner: { owned_by_organization_id: SQLWrapper; owned_by_user_id: SQLWrapper },
+  parent: { owned_by_organization_id: SQLWrapper; owned_by_user_id: SQLWrapper }
+) {
+  return inputOrg === null
+    ? and(
+        isNull(owner.owned_by_organization_id),
+        eq(owner.owned_by_user_id, parent.owned_by_user_id)
+      )
+    : and(eq(owner.owned_by_organization_id, inputOrg), isNull(owner.owned_by_user_id));
+}
+
 function activeFindingGitHubConnection() {
   return and(
     activeCanonicalGitHubInstallation(),
@@ -93,18 +106,11 @@ export async function activeFinding(
         eq(integrations.platform, 'github'),
         eq(integrations.integration_status, 'active'),
         isNull(integrations.auth_invalid_at),
-        sql`${integrations.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
-        sql`${integrations.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`
+        matchingOwner(input.org, integrations, findings)
       )
     )
     .innerJoin(installations, eq(installations.id, integrations.github_installation_id))
-    .innerJoin(
-      agent_configs,
-      and(
-        sql`${agent_configs.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
-        sql`${agent_configs.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`
-      )
-    )
+    .innerJoin(agent_configs, matchingOwner(input.org, agent_configs, findings))
     .where(
       and(
         eq(findings.id, findingId),
@@ -149,8 +155,7 @@ export async function activeFinding(
                 )
                 .limit(1)})`,
         eq(findings.status, 'open'),
-        sql`${queue.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
-        sql`${queue.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`,
+        matchingOwner(input.org, queue, findings),
         activeFindingGitHubConnection(),
         sql`jsonb_typeof(${repositoryId}) = 'number' AND ${installations.repositories} @>
           jsonb_build_array(jsonb_build_object('id', ${repositoryId}, 'full_name', ${findings.repo_full_name}))`,
@@ -254,8 +259,7 @@ export async function activeReview(
       and(
         eq(integrations.id, reviews.platform_integration_id),
         eq(integrations.platform, reviews.platform),
-        sql`${integrations.owned_by_organization_id} IS NOT DISTINCT FROM ${reviews.owned_by_organization_id}`,
-        sql`${integrations.owned_by_user_id} IS NOT DISTINCT FROM ${reviews.owned_by_user_id}`
+        matchingOwner(input.org, integrations, reviews)
       )
     )
     .leftJoin(installations, eq(installations.id, integrations.github_installation_id))
@@ -263,8 +267,7 @@ export async function activeReview(
       agent_configs,
       and(
         eq(agent_configs.platform, reviews.platform),
-        sql`${agent_configs.owned_by_organization_id} IS NOT DISTINCT FROM ${reviews.owned_by_organization_id}`,
-        sql`${agent_configs.owned_by_user_id} IS NOT DISTINCT FROM ${reviews.owned_by_user_id}`
+        matchingOwner(input.org, agent_configs, reviews)
       )
     )
     .where(

@@ -46,12 +46,37 @@ interface CachedSessionHistory {
   readonly pages?: readonly CachedSessionHistoryPage[];
 }
 
-function readFreshQueryData<T>(
+interface FreshQueryDataOptions {
+  readonly maxAgeMs: number;
+  readonly freshSince?: number | undefined;
+}
+
+function findCachedCloudSessionId(
+  history: CachedSessionHistory | undefined,
+  kiloSessionId: string
+): string | undefined {
+  if (history === undefined) {
+    return undefined;
+  }
+  for (const page of history.pages ?? []) {
+    const row = page.cliSessions?.find(session => session.session_id === kiloSessionId);
+    if (row !== undefined) {
+      const { cloud_agent_session_id: cloudAgentSessionId } = row;
+      return cloudAgentSessionId !== null &&
+        cloudAgentSessionId !== undefined &&
+        cloudAgentSessionId !== ''
+        ? cloudAgentSessionId
+        : undefined;
+    }
+  }
+  return undefined;
+}
+
+function readFreshQueryData<TData>(
   queryClient: QueryClient | undefined,
   queryKey: QueryKey,
-  maxAgeMs: number,
-  freshSince?: number
-): T | undefined {
+  { maxAgeMs, freshSince }: FreshQueryDataOptions
+): TData | undefined {
   if (queryClient === undefined) {
     return undefined;
   }
@@ -61,11 +86,11 @@ function readFreshQueryData<T>(
     state.status !== 'success' ||
     state.isInvalidated ||
     Date.now() - state.dataUpdatedAt > maxAgeMs ||
-    (freshSince !== undefined && state.dataUpdatedAt < freshSince)
+    (freshSince !== undefined && state.dataUpdatedAt <= freshSince)
   ) {
     return undefined;
   }
-  return queryClient.getQueryData<T>(queryKey);
+  return queryClient.getQueryData<TData>(queryKey);
 }
 
 export const useExtensionAgents = (): ExtensionAgentsContextValue => {
@@ -117,29 +142,18 @@ export const ExtensionAgentsProvider = ({
       getToken,
       organizationId,
       readCachedActiveSessions: (_organizationId, options) =>
-        readFreshQueryData<CachedActiveSessions>(
-          queryClient,
-          activeSessionsKey,
-          CACHED_AGENTS_QUERY_MAX_AGE_MS,
-          options?.freshSince
+        readFreshQueryData<CachedActiveSessions>(queryClient, activeSessionsKey, {
+          freshSince: options?.freshSince,
+          maxAgeMs: CACHED_AGENTS_QUERY_MAX_AGE_MS,
+        }),
+      readCachedCloudSessionId: (kiloSessionId, options) =>
+        findCachedCloudSessionId(
+          readFreshQueryData<CachedSessionHistory>(queryClient, sessionHistoryKey, {
+            freshSince: options?.freshSince,
+            maxAgeMs: CACHED_AGENTS_QUERY_MAX_AGE_MS,
+          }),
+          kiloSessionId
         ),
-      readCachedCloudSessionId: kiloSessionId => {
-        const history = readFreshQueryData<CachedSessionHistory>(
-          queryClient,
-          sessionHistoryKey,
-          CACHED_AGENTS_QUERY_MAX_AGE_MS
-        );
-        if (history === undefined) {
-          return undefined;
-        }
-        for (const page of history.pages ?? []) {
-          const row = page.cliSessions?.find(session => session.session_id === kiloSessionId);
-          if (row !== undefined) {
-            return row.cloud_agent_session_id ?? null;
-          }
-        }
-        return undefined;
-      },
       store,
       trpcClient,
       userWebConnection,

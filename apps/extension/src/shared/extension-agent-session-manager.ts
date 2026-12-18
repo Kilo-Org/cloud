@@ -27,15 +27,20 @@ const SPAWNED_NOT_FOUND_MAX_ATTEMPTS = 8;
 /**
  * Safety cap for the running-session history retry. The retry normally ends
  * when the persisted page carries messages or the session stops running (see
- * `ACTIVE_HISTORY_RECHECK_INTERVAL`); this budget bounds how long a genuinely
+ * `ACTIVE_HISTORY_RECHECK_WAIT_MS`); this budget bounds how long a genuinely
  * long-running turn can hold the initial history read open while exponential
  * backoff keeps the read count low.
  */
 const ACTIVE_HISTORY_MAX_RETRIES = 120;
 const ACTIVE_HISTORY_MAX_WAIT_MS =
   ACTIVE_HISTORY_MAX_RETRIES * FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS;
-/** Re-verify the session is still running every N retry reads. */
-const ACTIVE_HISTORY_RECHECK_INTERVAL = 5;
+/**
+ * Re-verify the session is still running on a wall-clock cadence. Retry reads
+ * back off up to `POLLING_BACKOFF_MAX_MS`, so counting reads stretched the
+ * liveness recheck to ~40s and could hold an ended session's empty page far
+ * longer than the grace window.
+ */
+const ACTIVE_HISTORY_RECHECK_WAIT_MS = 5000;
 /**
  * Extra reads after the session stops running. The CLI batches session-ingest
  * until the turn completes, and the ingest can land a moment after the
@@ -58,8 +63,8 @@ const ACTIVE_HISTORY_LIVENESS_GRACE_WAIT_MS =
 /** Cap for the polling backoff so long-running turns still poll at a bounded cadence. */
 const POLLING_BACKOFF_MAX_MS = 8000;
 /** TTL/entry bounds for the per-manager session discovery caches. */
-const SESSION_DETAILS_CACHE_TTL_MS = 30_000;
-const SESSION_DETAILS_CACHE_MAX_ENTRIES = 32;
+const SESSION_IDENTITY_CACHE_TTL_MS = 30_000;
+const SESSION_IDENTITY_CACHE_MAX_ENTRIES = 32;
 const ACTIVE_SESSIONS_CACHE_TTL_MS = 30_000;
 const ACTIVE_SESSIONS_CACHE_MAX_ENTRIES = 8;
 const RESOLVED_SESSION_CACHE_TTL_MS = 30_000;
@@ -70,6 +75,13 @@ const SESSION_INVALIDATION_EVENTS = [
   'session.status.updated',
   'session.deleted',
 ] as const;
+/** System events that can change the active-session roster membership. */
+const ROSTER_INVALIDATION_SYSTEM_EVENTS = new Set([
+  'sessions.list',
+  'sessions.heartbeat',
+  'cli.connected',
+  'cli.disconnected',
+]);
 
 const skipBatchOptions = { context: { skipBatch: true } } as const;
 
@@ -93,7 +105,17 @@ interface ExpiringEntry {
   readonly expiresAt: number;
 }
 
-function readFreshCacheEntry<K, V extends ExpiringEntry>(cache: Map<K, V>, key: K): V | undefined {
+interface BoundedCacheEntry<TKey, TValue> {
+  readonly cache: Map<TKey, TValue>;
+  readonly key: TKey;
+  readonly value: TValue;
+  readonly maxEntries: number;
+}
+
+function readFreshCacheEntry<TKey, TValue extends ExpiringEntry>(
+  cache: Map<TKey, TValue>,
+  key: TKey
+): TValue | undefined {
   const entry = cache.get(key);
   if (entry === undefined) {
     return undefined;
@@ -105,7 +127,12 @@ function readFreshCacheEntry<K, V extends ExpiringEntry>(cache: Map<K, V>, key: 
   return entry;
 }
 
-function setBoundedCacheEntry<K, V>(cache: Map<K, V>, key: K, value: V, maxEntries: number): void {
+function setBoundedCacheEntry<TKey, TValue>({
+  cache,
+  key,
+  value,
+  maxEntries,
+}: BoundedCacheEntry<TKey, TValue>): void {
   cache.delete(key);
   cache.set(key, value);
   if (cache.size > maxEntries) {
@@ -116,9 +143,16 @@ function setBoundedCacheEntry<K, V>(cache: Map<K, V>, key: K, value: V, maxEntri
   }
 }
 
-interface SessionDetailsCacheEntry extends ExpiringEntry {
-  readonly value: SessionWithRuntimeState;
-  readonly source: 'resolve' | 'fetch';
+interface SessionIdentityCacheEntry extends ExpiringEntry {
+  readonly cloudAgentSessionId: string | null;
+}
+
+interface CachedQueryFreshnessOptions {
+  readonly freshSince?: number;
+}
+
+function normalizeCloudAgentSessionId(value: string | null | undefined): string | null {
+  return value !== null && value !== undefined && value !== '' ? value : null;
 }
 
 interface ActiveSessionsCacheEntry extends ExpiringEntry {
@@ -138,7 +172,7 @@ function asString(value: unknown): string | undefined {
   return result.success ? result.data : undefined;
 }
 
-function isPromiseLike(value: unknown): value is Promise<unknown> {
+function isPromiseLike<TValue>(value: TValue | Promise<TValue>): value is Promise<TValue> {
   return value instanceof Object && 'then' in value;
 }
 
@@ -277,6 +311,7 @@ async function readActiveHistoryWithRetry(
 ): Promise<SessionMessagesPageResult> {
   let result = initialResult;
   let elapsedMs = 0;
+  let nextRecheckElapsedMs = ACTIVE_HISTORY_RECHECK_WAIT_MS;
   for (let attempt = 0; elapsedMs < ACTIVE_HISTORY_MAX_WAIT_MS; attempt += 1) {
     signal?.throwIfAborted();
     const delayMs = Math.min(
@@ -293,7 +328,8 @@ async function readActiveHistoryWithRetry(
     if (!isPageWithoutPersistedMessages(pageHistory(result)) || hasWatermarkEventId(result)) {
       return result;
     }
-    if ((attempt + 1) % ACTIVE_HISTORY_RECHECK_INTERVAL === 0) {
+    if (elapsedMs >= nextRecheckElapsedMs) {
+      nextRecheckElapsedMs = elapsedMs + ACTIVE_HISTORY_RECHECK_WAIT_MS;
       // eslint-disable-next-line no-await-in-loop -- ordered liveness recheck between retries
       const working = await checkSessionWorking();
       signal?.throwIfAborted();
@@ -433,11 +469,11 @@ function pinPageToSession(
   };
 }
 
-type CloudSessionLivenessRow = {
+interface CloudSessionLivenessRow {
   readonly cloud_agent_session_id?: string | null;
   readonly status?: string | null;
   readonly latest_run_status?: string | null;
-};
+}
 
 /**
  * Only these lifecycle states mean a single session is actively working.
@@ -529,10 +565,10 @@ async function fetchExtensionSessionSnapshotPage(
    * early. When identity is unknown, probe the targeted single-session row
    * once — it carries `cloud_agent_session_id` alongside the liveness fields.
    */
-  let livenessMode: 'cloud' | 'cli' | undefined;
-  let pendingCloudRow: CloudSessionLivenessRow | undefined;
+  let livenessMode: 'cloud' | 'cli' | null = null;
+  let pendingCloudRow: CloudSessionLivenessRow | null = null;
   const checkSessionWorking = async (): Promise<boolean> => {
-    if (livenessMode === undefined) {
+    if (livenessMode === null) {
       const rawHint = options.readCloudAgentSessionHint?.();
       const cloudAgentSessionHint = isPromiseLike(rawHint) ? await rawHint : rawHint;
       if (
@@ -559,7 +595,7 @@ async function fetchExtensionSessionSnapshotPage(
     }
     if (livenessMode === 'cloud') {
       const row = pendingCloudRow ?? (await queryCloudLivenessRow());
-      pendingCloudRow = undefined;
+      pendingCloudRow = null;
       return isCloudSessionWorking(row);
     }
     const input = { organizationId: options.organizationId };
@@ -703,11 +739,12 @@ interface CreateExtensionAgentSessionManagerOptions {
    * and `fetchSnapshotPage` remain authoritative.
    */
   readCachedCloudSessionId?: (
-    kiloSessionId: KiloSessionId
+    kiloSessionId: KiloSessionId,
+    options?: CachedQueryFreshnessOptions
   ) => string | null | undefined | Promise<string | null | undefined>;
   readCachedActiveSessions?: (
     organizationId: string | null,
-    options?: { readonly freshSince?: number }
+    options?: CachedQueryFreshnessOptions
   ) => ActiveSessionsResult | null | undefined | Promise<ActiveSessionsResult | null | undefined>;
 }
 
@@ -731,86 +768,127 @@ export function createExtensionAgentSessionManager({
   readCachedCloudSessionId,
   readCachedActiveSessions,
 }: Readonly<CreateExtensionAgentSessionManagerOptions>): SessionManager {
-  const sessionDetailsCache = new Map<KiloSessionId, SessionDetailsCacheEntry>();
+  const sessionIdentityCache = new Map<KiloSessionId, SessionIdentityCacheEntry>();
   const activeSessionsCache = new Map<string, ActiveSessionsCacheEntry>();
   const resolvedSessionCache = new Map<KiloSessionId, ResolvedSessionCacheEntry>();
   const eventUnsubscribers: (() => void)[] = [];
   const activeSessionsCacheKey = organizationId ?? '__personal__';
-  let externalCacheInvalidatedAt = 0;
+  // Fence cache writes from reads that started before an invalidation.
+  let cacheGeneration = 0;
+  let rosterGeneration = 0;
+  let sessionCacheInvalidatedAt = 0;
+  let rosterCacheInvalidatedAt = 0;
 
   const clearCaches = (): void => {
-    sessionDetailsCache.clear();
+    const invalidatedAt = Date.now();
+    cacheGeneration += 1;
+    rosterGeneration += 1;
+    sessionIdentityCache.clear();
     activeSessionsCache.clear();
     resolvedSessionCache.clear();
-    externalCacheInvalidatedAt = Date.now();
+    sessionCacheInvalidatedAt = invalidatedAt;
+    rosterCacheInvalidatedAt = invalidatedAt;
   };
 
-  const rememberResolvedSession = (kiloSessionId: KiloSessionId, result: ResolvedSession): void => {
-    setBoundedCacheEntry(
-      resolvedSessionCache,
-      kiloSessionId,
-      { expiresAt: Date.now() + RESOLVED_SESSION_CACHE_TTL_MS, result },
-      RESOLVED_SESSION_CACHE_MAX_ENTRIES
-    );
+  const invalidateActiveSessionsCache = (): void => {
+    rosterGeneration += 1;
+    activeSessionsCache.clear();
+    rosterCacheInvalidatedAt = Date.now();
   };
 
-  const readCachedCloudSessionHint = async (
+  const rememberSessionIdentity = (
+    kiloSessionId: KiloSessionId,
+    cloudAgentSessionId: string | null,
+    generation: number
+  ): void => {
+    if (cacheGeneration !== generation) {
+      return;
+    }
+    setBoundedCacheEntry({
+      cache: sessionIdentityCache,
+      key: kiloSessionId,
+      maxEntries: SESSION_IDENTITY_CACHE_MAX_ENTRIES,
+      value: {
+        cloudAgentSessionId,
+        expiresAt: Date.now() + SESSION_IDENTITY_CACHE_TTL_MS,
+      },
+    });
+  };
+
+  const rememberResolvedSession = (
+    kiloSessionId: KiloSessionId,
+    result: ResolvedSession,
+    generation: number
+  ): void => {
+    if (cacheGeneration !== generation) {
+      return;
+    }
+    setBoundedCacheEntry({
+      cache: resolvedSessionCache,
+      key: kiloSessionId,
+      maxEntries: RESOLVED_SESSION_CACHE_MAX_ENTRIES,
+      value: { expiresAt: Date.now() + RESOLVED_SESSION_CACHE_TTL_MS, result },
+    });
+  };
+
+  const awaitExternalCloudSessionId = async (
+    rawHint: Promise<string | null | undefined>,
+    generation: number
+  ): Promise<string | undefined> => {
+    const value = await rawHint;
+    return cacheGeneration === generation
+      ? (normalizeCloudAgentSessionId(value) ?? undefined)
+      : undefined;
+  };
+
+  const readExternalCloudSessionId = (
     kiloSessionId: KiloSessionId
-  ): Promise<string | null | undefined> => {
+  ): string | undefined | Promise<string | undefined> => {
+    if (readCachedCloudSessionId === undefined) {
+      return undefined;
+    }
+    const generation = cacheGeneration;
+    const rawHint =
+      sessionCacheInvalidatedAt === 0
+        ? readCachedCloudSessionId(kiloSessionId)
+        : readCachedCloudSessionId(kiloSessionId, { freshSince: sessionCacheInvalidatedAt });
+    if (isPromiseLike(rawHint)) {
+      return awaitExternalCloudSessionId(rawHint, generation);
+    }
+    /*
+     * A cached null history column is not proof of a local CLI session:
+     * hosted Cloud Agent rows can carry null while the manifest holds the runtime id.
+     */
+    return normalizeCloudAgentSessionId(rawHint) ?? undefined;
+  };
+
+  const readCachedCloudSessionHint = (
+    kiloSessionId: KiloSessionId
+  ): string | null | undefined | Promise<string | null | undefined> => {
     const resolved = readFreshCacheEntry(resolvedSessionCache, kiloSessionId);
     if (resolved !== undefined) {
       return resolved.result.type === 'cloud-agent' ? resolved.result.cloudAgentSessionId : null;
     }
-    const details = readFreshCacheEntry(sessionDetailsCache, kiloSessionId);
-    if (details !== undefined) {
-      const cloudAgentSessionId = details.value.cloud_agent_session_id;
-      return cloudAgentSessionId === null || cloudAgentSessionId === ''
-        ? null
-        : cloudAgentSessionId;
+    const identity = readFreshCacheEntry(sessionIdentityCache, kiloSessionId);
+    if (identity !== undefined) {
+      return identity.cloudAgentSessionId;
     }
-    if (readCachedCloudSessionId !== undefined) {
-      return readCachedCloudSessionId(kiloSessionId);
-    }
-    return undefined;
-  };
-
-  const readSessionDetailsForResolve = (
-    kiloSessionId: KiloSessionId
-  ): SessionWithRuntimeState | undefined => {
-    const entry = readFreshCacheEntry(sessionDetailsCache, kiloSessionId);
-    if (entry === undefined) {
-      return undefined;
-    }
-    if (entry.source === 'fetch') {
-      sessionDetailsCache.delete(kiloSessionId);
-    }
-    return entry.value;
-  };
-
-  const takeSessionDetailsForFetch = (
-    kiloSessionId: KiloSessionId
-  ): SessionWithRuntimeState | undefined => {
-    const entry = readFreshCacheEntry(sessionDetailsCache, kiloSessionId);
-    if (entry === undefined || entry.source !== 'resolve') {
-      return undefined;
-    }
-    sessionDetailsCache.delete(kiloSessionId);
-    return entry.value;
+    return readExternalCloudSessionId(kiloSessionId);
   };
 
   const fetchActiveSessionsForResolution = async (): Promise<ActiveSessionsResult> => {
     if (readCachedActiveSessions !== undefined) {
-      // A session event clears the manager caches; the external React Query
-      // entry may not have been invalidated yet, so require data refreshed
-      // after that event instead of trusting an up-to-30s-old entry.
+      const externalGeneration = rosterGeneration;
+      // A session or roster event clears the manager caches.
+      // External React Query data may predate that event, so require data refreshed afterward.
       const rawCachedActiveSessions = readCachedActiveSessions(
         organizationId,
-        externalCacheInvalidatedAt === 0 ? undefined : { freshSince: externalCacheInvalidatedAt }
+        rosterCacheInvalidatedAt === 0 ? undefined : { freshSince: rosterCacheInvalidatedAt }
       );
       const cached = isPromiseLike(rawCachedActiveSessions)
         ? await rawCachedActiveSessions
         : rawCachedActiveSessions;
-      if (cached !== undefined && cached !== null) {
+      if (cached !== undefined && cached !== null && rosterGeneration === externalGeneration) {
         return cached;
       }
     }
@@ -818,35 +896,51 @@ export function createExtensionAgentSessionManager({
     if (cachedEntry !== undefined) {
       return cachedEntry.value;
     }
+    const queryGeneration = rosterGeneration;
     try {
-      const input = { organizationId } as { organizationId: string | null };
+      const input = { organizationId };
       const active = await trpcClient.activeSessions.list.query(input);
-      setBoundedCacheEntry(
-        activeSessionsCache,
-        activeSessionsCacheKey,
-        { expiresAt: Date.now() + ACTIVE_SESSIONS_CACHE_TTL_MS, value: active },
-        ACTIVE_SESSIONS_CACHE_MAX_ENTRIES
-      );
+      if (rosterGeneration === queryGeneration) {
+        setBoundedCacheEntry({
+          cache: activeSessionsCache,
+          key: activeSessionsCacheKey,
+          maxEntries: ACTIVE_SESSIONS_CACHE_MAX_ENTRIES,
+          value: { expiresAt: Date.now() + ACTIVE_SESSIONS_CACHE_TTL_MS, value: active },
+        });
+      }
       return active;
     } catch (error) {
-      activeSessionsCache.clear();
+      if (rosterGeneration === queryGeneration) {
+        activeSessionsCache.clear();
+      }
       throw error;
     }
   };
 
   const subscribeToSessionInvalidation = (): void => {
-    if (typeof userWebConnection.onSessionEvent !== 'function') {
-      return;
-    }
     for (const event of SESSION_INVALIDATION_EVENTS) {
       // Call through the connection so the method keeps its receiver.
-      const unsubscribe = userWebConnection.onSessionEvent(event, clearCaches);
-      if (unsubscribe !== undefined) {
-        eventUnsubscribers.push(unsubscribe);
-      }
+      eventUnsubscribers.push(userWebConnection.onSessionEvent(event, clearCaches));
     }
   };
+
+  const subscribeToRosterInvalidation = (): void => {
+    eventUnsubscribers.push(
+      userWebConnection.onSystemEvent(event => {
+        if (ROSTER_INVALIDATION_SYSTEM_EVENTS.has(event.event)) {
+          invalidateActiveSessionsCache();
+        }
+      })
+    );
+    eventUnsubscribers.push(
+      userWebConnection.onConnectionChange(() => {
+        invalidateActiveSessionsCache();
+      })
+    );
+  };
+
   subscribeToSessionInvalidation();
+  subscribeToRosterInvalidation();
 
   const manager = createSessionManager({
     api: {
@@ -944,30 +1038,20 @@ export function createExtensionAgentSessionManager({
           }),
 
     fetchSession: async (kiloSessionId: KiloSessionId): Promise<FetchedSessionData> => {
-      const cachedSessionResult = takeSessionDetailsForFetch(kiloSessionId);
-      let sessionResult: SessionWithRuntimeState;
-      if (cachedSessionResult !== undefined) {
-        sessionResult = cachedSessionResult;
-      } else {
-        try {
-          sessionResult = await fetchSessionWithNotFoundRetry(kiloSessionId, {
-            query: id => trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: id }),
-          });
-        } catch (error) {
-          sessionDetailsCache.delete(kiloSessionId);
-          throw error;
+      const generation = cacheGeneration;
+      const sessionResult = await fetchSessionWithNotFoundRetry(kiloSessionId, {
+        query: id => trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: id }),
+      }).catch((error: unknown) => {
+        if (cacheGeneration === generation) {
+          sessionIdentityCache.delete(kiloSessionId);
         }
-        setBoundedCacheEntry(
-          sessionDetailsCache,
-          kiloSessionId,
-          {
-            expiresAt: Date.now() + SESSION_DETAILS_CACHE_TTL_MS,
-            source: 'fetch',
-            value: sessionResult,
-          },
-          SESSION_DETAILS_CACHE_MAX_ENTRIES
-        );
-      }
+        throw error;
+      });
+      rememberSessionIdentity(
+        kiloSessionId,
+        normalizeCloudAgentSessionId(sessionResult.cloud_agent_session_id),
+        generation
+      );
       const rs = sessionResult.runtimeState;
       return {
         // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC output type differs from SDK type
@@ -1088,83 +1172,77 @@ export function createExtensionAgentSessionManager({
     },
 
     resolveSession: async (kiloSessionId: KiloSessionId): Promise<ResolvedSession> => {
-      const rawCachedCloudSessionId =
-        readCachedCloudSessionId === undefined
-          ? undefined
-          : readCachedCloudSessionId(kiloSessionId);
+      const externalGeneration = cacheGeneration;
+      const rawCachedCloudSessionId = readExternalCloudSessionId(kiloSessionId);
       const cachedCloudAgentSessionId = isPromiseLike(rawCachedCloudSessionId)
         ? await rawCachedCloudSessionId
         : rawCachedCloudSessionId;
-      if (
-        cachedCloudAgentSessionId !== undefined &&
-        cachedCloudAgentSessionId !== null &&
-        cachedCloudAgentSessionId !== ''
-      ) {
+      if (cacheGeneration === externalGeneration && cachedCloudAgentSessionId !== undefined) {
         const resolved: ResolvedSession = {
           // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated branded string
           cloudAgentSessionId: cachedCloudAgentSessionId as CloudAgentSessionId,
           kiloSessionId,
           type: 'cloud-agent',
         };
-        rememberResolvedSession(kiloSessionId, resolved);
+        rememberResolvedSession(kiloSessionId, resolved, externalGeneration);
         return resolved;
       }
 
-      // A fresh React Query history entry proves a non-cloud session; skip
-      // the identity read and let the authoritative fetchSession read metadata.
-      const knownNonCloud = cachedCloudAgentSessionId === null;
-      let session = knownNonCloud ? undefined : readSessionDetailsForResolve(kiloSessionId);
-      if (!knownNonCloud && session === undefined) {
+      /*
+       * A cached null history column is not proof of a local CLI session:
+       * hosted Cloud Agent rows can carry null while the manifest supplies the
+       * runtime id. Query hosted-aware `cliSessionsV2.get` so retired hosted
+       * rows fall back to Session Sync and `workspace_*` opens avoid an unused
+       * runtime-state DO read.
+       */
+      const identityGeneration = cacheGeneration;
+      const cachedIdentity = readFreshCacheEntry(sessionIdentityCache, kiloSessionId);
+      let cloudAgentSessionId = cachedIdentity?.cloudAgentSessionId ?? null;
+      if (cachedIdentity === undefined) {
         try {
-          session = await trpcClient.cliSessionsV2.getWithRuntimeState.query({
+          const session = await trpcClient.cliSessionsV2.get.query({
             session_id: kiloSessionId,
           });
+          cloudAgentSessionId = normalizeCloudAgentSessionId(session.cloud_agent_session_id);
+          rememberSessionIdentity(kiloSessionId, cloudAgentSessionId, identityGeneration);
         } catch (error) {
-          sessionDetailsCache.delete(kiloSessionId);
-          resolvedSessionCache.delete(kiloSessionId);
+          if (cacheGeneration === identityGeneration) {
+            sessionIdentityCache.delete(kiloSessionId);
+            resolvedSessionCache.delete(kiloSessionId);
+          }
           throw error;
-        }
-        setBoundedCacheEntry(
-          sessionDetailsCache,
-          kiloSessionId,
-          {
-            expiresAt: Date.now() + SESSION_DETAILS_CACHE_TTL_MS,
-            source: 'resolve',
-            value: session,
-          },
-          SESSION_DETAILS_CACHE_MAX_ENTRIES
-        );
-      }
-      if (session !== undefined) {
-        const cloudAgentSessionId = session.cloud_agent_session_id;
-        if (cloudAgentSessionId !== null && cloudAgentSessionId !== '') {
-          const resolved: ResolvedSession = {
-            // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated branded string
-            cloudAgentSessionId: cloudAgentSessionId as CloudAgentSessionId,
-            kiloSessionId,
-            type: 'cloud-agent',
-          };
-          rememberResolvedSession(kiloSessionId, resolved);
-          return resolved;
         }
       }
 
-      let active: ActiveSessionsResult;
-      try {
-        active = await fetchActiveSessionsForResolution();
-      } catch (error) {
-        resolvedSessionCache.delete(kiloSessionId);
-        throw error;
+      if (cloudAgentSessionId !== null) {
+        const resolved: ResolvedSession = {
+          // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated branded string
+          cloudAgentSessionId: cloudAgentSessionId as CloudAgentSessionId,
+          kiloSessionId,
+          type: 'cloud-agent',
+        };
+        rememberResolvedSession(kiloSessionId, resolved, identityGeneration);
+        return resolved;
       }
+
+      const activeRosterGeneration = rosterGeneration;
+      const active = await fetchActiveSessionsForResolution().catch((error: unknown) => {
+        if (cacheGeneration === identityGeneration) {
+          resolvedSessionCache.delete(kiloSessionId);
+        }
+        throw error;
+      });
       const activeSession = active.sessions.find(item => item.id === kiloSessionId);
-      const resolved: ResolvedSession = !activeSession
-        ? { kiloSessionId, type: 'read-only' }
-        : {
+      const resolved: ResolvedSession = activeSession
+        ? {
             kiloSessionId,
             type: 'remote',
             ...(activeSession.capabilities ? { capabilities: activeSession.capabilities } : {}),
-          };
-      rememberResolvedSession(kiloSessionId, resolved);
+          }
+        : { kiloSessionId, type: 'read-only' };
+      if (rosterGeneration === activeRosterGeneration) {
+        rememberResolvedSession(kiloSessionId, resolved, identityGeneration);
+      }
       return resolved;
     },
 
@@ -1174,14 +1252,14 @@ export function createExtensionAgentSessionManager({
     websocketBaseUrl: getCloudAgentWsUrl(),
   });
 
-  const destroyManager = manager.destroy;
+  const destroyManager = manager.destroy.bind(manager);
   manager.destroy = () => {
     clearCaches();
     for (const unsubscribe of eventUnsubscribers) {
       unsubscribe();
     }
     eventUnsubscribers.length = 0;
-    destroyManager.call(manager);
+    destroyManager();
   };
   return manager;
 }

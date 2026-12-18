@@ -6,8 +6,19 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+interface TestManagerOptions {
+  readonly readCachedActiveSessions?: (
+    organizationId: string | null,
+    options?: { readonly freshSince?: number | undefined }
+  ) => unknown;
+  readonly readCachedCloudSessionId?: (
+    kiloSessionId: string,
+    options?: { readonly freshSince?: number | undefined }
+  ) => unknown;
+}
+
 const mocks = vi.hoisted(() => ({
-  createManager: vi.fn(),
+  createManager: vi.fn<(options: TestManagerOptions) => void>(),
   destroyManager: vi.fn(),
   destroyWebConnection: vi.fn(),
   retainConnection: vi.fn(() => () => {}),
@@ -22,7 +33,7 @@ vi.mock('@kilocode/cloud-agent-sdk', () => ({
 }));
 
 vi.mock('@/src/shared/extension-agent-session-manager', () => ({
-  createExtensionAgentSessionManager: (options: unknown) => {
+  createExtensionAgentSessionManager: (options: TestManagerOptions) => {
     mocks.createManager(options);
     return {
       destroy: mocks.destroyManager,
@@ -122,18 +133,52 @@ describe('ExtensionAgentsProvider teardown', () => {
       </QueryClientProvider>
     );
 
-    const options = mocks.createManager.mock.calls.at(-1)?.[0] as {
-      readCachedActiveSessions?: (org: string | null, options?: { freshSince?: number }) => unknown;
-      readCachedCloudSessionId?: (id: string) => unknown;
-    };
-    expect(options.readCachedCloudSessionId?.('ses_12345678901234567890123456')).toBe(
+    const options = mocks.createManager.mock.calls.at(-1)?.[0];
+    expect(options?.readCachedCloudSessionId?.('ses_12345678901234567890123456')).toBe(
       'workspace_12345678-1234-4234-9234-123456789abc'
     );
-    expect(options.readCachedCloudSessionId?.('ses_unknown')).toBeUndefined();
-    expect(options.readCachedActiveSessions?.(null)).toStrictEqual(activeSessions);
+    expect(options?.readCachedCloudSessionId?.('ses_unknown')).toBeUndefined();
+    expect(options?.readCachedActiveSessions?.(null)).toStrictEqual(activeSessions);
     // Data refreshed before a session-invalidation event is not reused.
     expect(
-      options.readCachedActiveSessions?.(null, { freshSince: Date.now() + 1000 })
+      options?.readCachedActiveSessions?.(null, { freshSince: Date.now() + 1000 })
+    ).toBeUndefined();
+  });
+
+  it('treats null history cloud ids as unknown and respects freshSince on cached history reads', () => {
+    const queryClient = new QueryClient();
+    const scope = { organizationId: null, token: credential.identity };
+    queryClient.setQueryData(sessionHistoryQueryKey(scope), {
+      pages: [
+        {
+          cliSessions: [
+            {
+              cloud_agent_session_id: 'workspace_12345678-1234-4234-9234-123456789abc',
+              session_id: 'ses_hosted_known_00000000000001',
+            },
+            {
+              cloud_agent_session_id: null,
+              session_id: 'ses_hosted_null_000000000000002',
+            },
+          ],
+        },
+      ],
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ExtensionAgentsProvider credential={credential} organizationId={null}>
+          <div />
+        </ExtensionAgentsProvider>
+      </QueryClientProvider>
+    );
+
+    const options = mocks.createManager.mock.calls.at(-1)?.[0];
+    expect(options?.readCachedCloudSessionId?.('ses_hosted_null_000000000000002')).toBeUndefined();
+    expect(
+      options?.readCachedCloudSessionId?.('ses_hosted_known_00000000000001', {
+        freshSince: Date.now() + 1000,
+      })
     ).toBeUndefined();
   });
 
@@ -144,11 +189,8 @@ describe('ExtensionAgentsProvider teardown', () => {
       </ExtensionAgentsProvider>
     );
 
-    const options = mocks.createManager.mock.calls.at(-1)?.[0] as {
-      readCachedActiveSessions?: (org: string | null) => unknown;
-      readCachedCloudSessionId?: (id: string) => unknown;
-    };
-    expect(options.readCachedCloudSessionId?.('ses_12345678901234567890123456')).toBeUndefined();
-    expect(options.readCachedActiveSessions?.(null)).toBeUndefined();
+    const options = mocks.createManager.mock.calls.at(-1)?.[0];
+    expect(options?.readCachedCloudSessionId?.('ses_12345678901234567890123456')).toBeUndefined();
+    expect(options?.readCachedActiveSessions?.(null)).toBeUndefined();
   });
 });

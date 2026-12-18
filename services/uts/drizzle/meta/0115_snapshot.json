@@ -1,5 +1,5 @@
 {
-  "id": "6bb555d8-c0ef-4d9b-8801-4ad8d27a25e5",
+  "id": "9bbc3aa3-b3d7-4d65-8f94-9226a813678d",
   "prevId": "eeceb28b-baf8-40fa-9396-743c4fa94f24",
   "version": "7",
   "dialect": "postgresql",
@@ -7738,6 +7738,10 @@
         "subject_operations_retention": {
           "name": "subject_operations_retention",
           "value": "(expires_at = (created_at + '7 days'::interval))"
+        },
+        "subject_operations_request_digest_check": {
+          "name": "subject_operations_request_digest_check",
+          "value": "((request_digest IS NULL) OR (octet_length(request_digest) = 32))"
         }
       },
       "isRLSEnabled": false

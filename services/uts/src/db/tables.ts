@@ -2331,6 +2331,10 @@ export const subjectOperations = uts.table(
       sql`(jsonb_typeof(feed_entries) = 'array'::text)`
     ),
     check('subject_operations_retention', sql`(expires_at = (created_at + '7 days'::interval))`),
+    check(
+      'subject_operations_request_digest_check',
+      sql`((request_digest IS NULL) OR (octet_length(request_digest) = 32))`
+    ),
   ]
 );
 

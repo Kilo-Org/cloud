@@ -1795,10 +1795,12 @@ already in recovery stays quarantined; an account Web never copied keeps its met
 quarantined; an account UTS does not hold gets a tombstone. A replay of the same `operation_id`
 must carry the same `provider_subject`, `verified_email`, `workos_connection_id` and
 `delete_passkeys`, or it is refused (`400`). A relink older than the account's copy version changes
-nothing and answers `already_applied`. A newer status or email version does not make it stale: a
-block, unblock or mailbox effect carries no methods, and Web's drain sends an access block ahead of
-an older relink still waiting to be delivered. A failed read of the connection answers `503` and
-writes nothing, unless the relink is older than the account's copy version.
+nothing and answers `already_applied` (or `409 refused credential_recovery_required` when the
+account is already in recovery). A newer status or email version does not make it stale: a block,
+unblock or mailbox effect carries no methods, and Web's drain sends an access block ahead of an
+older relink still waiting to be delivered. A failed read of the connection answers `503` and writes
+nothing for an existing account whose relink is not stale; replays, absent subjects, and stale
+relinks answer before consulting the connection result.
 
 **Before enabling migration beyond the canary:** Do not admit migrated traffic solely because
 an import succeeded or an outbox is drained. An asynchronous event cannot protect requests in

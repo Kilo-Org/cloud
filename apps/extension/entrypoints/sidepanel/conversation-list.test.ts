@@ -1,12 +1,18 @@
 /* eslint-disable import/no-namespace, max-lines, vitest/max-expects, vitest/no-conditional-in-test, vitest/prefer-called-once, vitest/prefer-called-times -- module namespace type for mock factory, explicit call counts, layout stubs, and the shared-observer assertions in one layout test */
 // @vitest-environment jsdom
 
-import { createElement } from 'react';
+import { createElement, memo } from 'react';
+import type { ComponentProps } from 'react';
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as AgentConversationModule from '@/src/shared/agent-conversation';
-import { getConversationScrollKey } from '@/src/shared/agent-conversation';
+import {
+  createConversationErrorEvent,
+  createToolCall,
+  getConversationScrollKey,
+} from '@/src/shared/agent-conversation';
 import type { GroupedConversationItem } from '@/src/shared/agent-conversation';
+import type * as AgentConversationEventsModule from './agent-conversation-events';
 import {
   ConversationList,
   decideConversationScroll,
@@ -14,9 +20,24 @@ import {
   isDifferentConversation,
 } from './conversation-list';
 
+const agentViews = vi.hoisted(() => ({ renders: 0 }));
+
 vi.mock(import('@/src/shared/agent-conversation'), async importOriginal => {
   const actual = await importOriginal<typeof AgentConversationModule>();
   return { ...actual, getConversationScrollKey: vi.fn(actual.getConversationScrollKey) };
+});
+
+vi.mock(import('./agent-conversation-events'), async importOriginal => {
+  const actual = await importOriginal<typeof AgentConversationEventsModule>();
+  return {
+    ...actual,
+    AgentConversationItemView: memo(
+      (props: ComponentProps<typeof actual.AgentConversationItemView>) => {
+        agentViews.renders += 1;
+        return createElement(actual.AgentConversationItemView, props);
+      }
+    ),
+  };
 });
 
 // eslint-disable-next-line vitest/no-hooks, vitest/require-top-level-describe -- global RTL cleanup runs after each test
@@ -213,10 +234,59 @@ describe('conversation virtual row measurement', () => {
     'offsetHeight'
   );
 
-  const createMessageItem = (id: string): GroupedConversationItem => ({
-    event: { id, role: 'assistant', text: `message ${id}`, type: 'message' },
+  const createMessageItem = (id: string, text = `message ${id}`): GroupedConversationItem => ({
+    event: { id, role: 'assistant', text, type: 'message' },
     type: 'event',
   });
+
+  const createToolItem = (tabId: number): GroupedConversationItem => {
+    const toolCall = createToolCall({
+      arguments: { url: 'https://example.com' },
+      name: 'kilo_browser_navigate',
+      tabId,
+    });
+
+    return {
+      result: {
+        id: `${toolCall.id}-result`,
+        ok: true,
+        toolCallId: toolCall.id,
+        type: 'tool-result',
+        value: 'ok',
+      },
+      toolCall,
+      type: 'tool-exchange',
+    };
+  };
+
+  const createErrorItem = (retryable: boolean): GroupedConversationItem => ({
+    event: createConversationErrorEvent({
+      title: 'Failed',
+      ...(retryable ? { retry: 'turn' as const } : {}),
+    }),
+    type: 'event',
+  });
+
+  const installLayoutStubs = (): void => {
+    Object.defineProperty(globalThis, 'ResizeObserver', {
+      configurable: true,
+      value: FakeResizeObserver,
+    });
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.tagName === 'SECTION') {
+          return 400;
+        }
+
+        if (this.dataset['index'] !== undefined) {
+          return 52;
+        }
+
+        return 0;
+      },
+    });
+  };
 
   // eslint-disable-next-line vitest/no-hooks -- stubs isolate each layout test
   afterEach(() => {
@@ -299,5 +369,152 @@ describe('conversation virtual row measurement', () => {
     for (const row of rows) {
       expect(observerRecords.filter(record => record.observed.has(row))).toHaveLength(0);
     }
+  });
+
+  it('re-renders only the changed row when stream chunks rewrap items with fresh list props', () => {
+    installLayoutStubs();
+
+    const toolItem = createToolItem(7);
+    const firstItem = createMessageItem('m1');
+    const secondEvent = {
+      id: 'm2',
+      role: 'assistant' as const,
+      text: 'before',
+      type: 'message' as const,
+    };
+    const rewrap = (item: GroupedConversationItem): GroupedConversationItem => {
+      if (item.type === 'event') {
+        return { event: item.event, type: 'event' };
+      }
+
+      return item.result === undefined
+        ? { toolCall: item.toolCall, type: 'tool-exchange' }
+        : { result: item.result, toolCall: item.toolCall, type: 'tool-exchange' };
+    };
+    const items: GroupedConversationItem[] = [
+      toolItem,
+      firstItem,
+      { event: secondEvent, type: 'event' },
+    ];
+    const { container, rerender } = render(
+      createElement(ConversationList, {
+        items,
+        onRetryError: vi.fn(),
+        streamingMessageId: 'm2',
+        tabLabels: new Map([[7, 'Example']]),
+      })
+    );
+
+    expect(container.querySelectorAll('[data-index]')).toHaveLength(3);
+
+    agentViews.renders = 0;
+    const jsonStringify = vi.spyOn(JSON, 'stringify');
+    const updatedSecond = { ...secondEvent, text: 'after' };
+
+    rerender(
+      createElement(ConversationList, {
+        items: [rewrap(toolItem), rewrap(firstItem), { event: updatedSecond, type: 'event' }],
+        onRetryError: vi.fn(),
+        streamingMessageId: 'm2',
+        tabLabels: new Map([[7, 'Example']]),
+      })
+    );
+
+    expect(agentViews.renders).toBe(1);
+    expect(jsonStringify).not.toHaveBeenCalled();
+    jsonStringify.mockRestore();
+  });
+
+  it('bails out every mounted row on a parent re-render with unchanged items', () => {
+    installLayoutStubs();
+
+    const items = [createToolItem(7), createMessageItem('m1'), createMessageItem('m2')];
+    const { rerender } = render(
+      createElement(ConversationList, {
+        items,
+        onRetryError: vi.fn(),
+        tabLabels: new Map([[7, 'Example']]),
+      })
+    );
+
+    agentViews.renders = 0;
+    rerender(
+      createElement(ConversationList, {
+        items,
+        onRetryError: vi.fn(),
+        tabLabels: new Map([[7, 'Example']]),
+      })
+    );
+
+    expect(agentViews.renders).toBe(0);
+  });
+
+  it('re-renders only the tool row whose targeted tab title changed', () => {
+    installLayoutStubs();
+
+    const tabSeven = createToolItem(7);
+    const tabEight = createToolItem(8);
+    const message = createMessageItem('m1');
+    const { container, rerender } = render(
+      createElement(ConversationList, {
+        items: [tabSeven, tabEight, message],
+        tabLabels: new Map([
+          [7, 'Old title'],
+          [8, 'Other tab'],
+        ]),
+      })
+    );
+
+    expect(container.textContent).toContain('Old title');
+
+    agentViews.renders = 0;
+    rerender(
+      createElement(ConversationList, {
+        items: [tabSeven, tabEight, message],
+        tabLabels: new Map([
+          [7, 'New title'],
+          [8, 'Other tab'],
+        ]),
+      })
+    );
+
+    expect(agentViews.renders).toBe(1);
+    expect(container.textContent).toContain('New title');
+  });
+
+  it('keeps retry row props stable across closure updates and toggles visibility when removed', () => {
+    installLayoutStubs();
+
+    const error = createErrorItem(true);
+    const message = createMessageItem('m1');
+    const firstRetry = vi.fn();
+    const secondRetry = vi.fn();
+    const { getByRole, queryByRole, rerender } = render(
+      createElement(ConversationList, {
+        items: [error, message],
+        onRetryError: firstRetry,
+      })
+    );
+
+    agentViews.renders = 0;
+    rerender(
+      createElement(ConversationList, {
+        items: [error, message],
+        onRetryError: secondRetry,
+      })
+    );
+
+    expect(agentViews.renders).toBe(0);
+    act(() => {
+      getByRole('button', { name: 'Retry' }).click();
+    });
+    expect(firstRetry).not.toHaveBeenCalled();
+    expect(secondRetry).toHaveBeenCalledWith(error.type === 'event' ? error.event : undefined);
+
+    agentViews.renders = 0;
+    rerender(createElement(ConversationList, { items: [error, message] }));
+
+    expect(agentViews.renders).toBe(1);
+    expect(queryByRole('button', { name: 'Retry' })).toBeNull();
   });
 });

@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 import {
   AgentConversationItemView,
+  getConversationItemTabLabel,
+  isSameConversationItem,
   retryStartEvents,
   withRetryOnlyOnLatestError,
 } from './agent-conversation-events';
@@ -35,6 +37,98 @@ vi.mock('#imports', () => ({
 
 type ToolCallEvent = Extract<AgentConversationEvent, { type: 'tool-call' }>;
 type ToolResultEvent = Extract<AgentConversationEvent, { type: 'tool-result' }>;
+
+describe('conversation item memoization', () => {
+  const createScreenshotExchange = (): Extract<
+    GroupedConversationItem,
+    { type: 'tool-exchange' }
+  > => {
+    const toolCall = createToolCall({
+      arguments: { url: 'https://example.com' },
+      name: 'kilo_browser_navigate',
+      tabId: 7,
+    });
+    const result = {
+      id: 'tr-1',
+      ok: true,
+      toolCallId: toolCall.id,
+      type: 'tool-result' as const,
+      value: 'Example Domain',
+    };
+
+    return { result, toolCall, type: 'tool-exchange' };
+  };
+
+  it('treats fresh grouped wrappers around unchanged references as equal', () => {
+    const event = createAssistantMessage('hello');
+    const { toolCall } = createScreenshotExchange();
+
+    expect(isSameConversationItem({ event, type: 'event' }, { event, type: 'event' })).toBe(true);
+    expect(
+      isSameConversationItem({ event, type: 'event' }, { event: { ...event }, type: 'event' })
+    ).toBe(false);
+    expect(
+      isSameConversationItem(
+        { toolCall, type: 'tool-exchange' },
+        { toolCall, type: 'tool-exchange' }
+      )
+    ).toBe(true);
+  });
+
+  it('does not re-run tool formatting when only the item wrapper changes', () => {
+    const toolCall = createToolCall({
+      arguments: { url: 'https://example.com' },
+      name: 'kilo_browser_navigate',
+      tabId: 7,
+    });
+    const result = {
+      id: 'tr-1',
+      ok: true,
+      toolCallId: toolCall.id,
+      type: 'tool-result' as const,
+      value: 'Example Domain',
+    };
+    const tabLabels = new Map([[7, 'Example']]);
+    const view = render(
+      <AgentConversationItemView
+        item={{ result, toolCall, type: 'tool-exchange' }}
+        tabLabels={tabLabels}
+      />
+    );
+
+    const jsonStringify = vi.spyOn(JSON, 'stringify');
+    view.rerender(
+      <AgentConversationItemView
+        item={{ result, toolCall, type: 'tool-exchange' }}
+        tabLabels={tabLabels}
+      />
+    );
+
+    expect(jsonStringify).not.toHaveBeenCalled();
+    jsonStringify.mockRestore();
+  });
+
+  it('resolves the tab label from tabLabels and accepts a pre-resolved tabLabel', () => {
+    const toolCall = createToolCall({ arguments: {}, name: 'kilo_browser_snapshot', tabId: 7 });
+    const item: GroupedConversationItem = { toolCall, type: 'tool-exchange' };
+
+    expect(getConversationItemTabLabel(item, new Map([[7, 'Tab Seven']]))).toBe('Tab Seven');
+    expect(
+      getConversationItemTabLabel(
+        { event: createAssistantMessage('hello'), type: 'event' },
+        new Map([[7, 'Tab Seven']])
+      )
+    ).toBeUndefined();
+
+    const view = render(<AgentConversationItemView item={item} tabLabel="Tab Seven" />);
+    expect(view.container.textContent).toContain('Tab Seven');
+
+    view.rerender(
+      <AgentConversationItemView item={item} tabLabels={new Map([[7, 'Tab Seven']])} />
+    );
+    expect(view.container.textContent).toContain('Tab Seven');
+  });
+});
 
 describe('workflow tool exchange rendering', () => {
   const renderToolExchange = (
@@ -573,6 +667,14 @@ describe('error retry scope', () => {
     const events = [first, error, second];
 
     expect(retryStartEvents(events, error.id)).toBeUndefined();
+  });
+
+  it('keeps the original reference for a historical error that already lacks retry', () => {
+    const historical = createConversationErrorEvent({ title: 'Already superseded.' });
+    const newer = createUserMessage('newer question');
+    const kept = withRetryOnlyOnLatestError([historical, newer]);
+
+    expect(kept[0]).toBe(historical);
   });
 
   it('drops the retry affordance only from an error the transcript moved past', () => {

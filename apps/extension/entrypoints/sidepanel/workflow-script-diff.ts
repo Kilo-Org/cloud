@@ -1,3 +1,4 @@
+/* eslint-disable max-lines, id-length, max-params -- Myers diagonal coordinates use compact x/y names and the split helpers mirror the algorithm's parameter lists. */
 /**
  * Pure unified-diff builder for workflow scripts. The side panel renders a
  * stored workflow update as one diff instead of two full scripts, so a user
@@ -17,9 +18,9 @@ export type ScriptDiff =
   | { kind: 'hunks'; hunks: ScriptDiffHunk[] };
 
 /**
- * MAX_DIFF_LINES caps each side at 1200 lines, which bounds Myers' trace
- * storage well below the quadratic DP table it replaces. Larger scripts fall
- * back to a plain script block.
+ * MAX_DIFF_LINES caps each side at 1200 lines. Larger scripts fall back to a
+ * plain script block. The Myers search below uses linear-space divide and
+ * conquer, so its scratch buffers stay O(n + m) regardless of edit distance.
  */
 export const MAX_DIFF_LINES = 1200;
 export const DIFF_CONTEXT_LINES = 3;
@@ -37,9 +38,11 @@ type EditOp =
   | { kind: 'add'; newIndex: number };
 
 /**
- * Myers shortest-edit-script line diff over the trimmed middle slice. Each
- * edit step's furthest-reaching coordinates are stored in a compact trace and
- * backtracked into operations; contiguous replacements are then ordered as
+ * Myers shortest-edit-script line diff using the linear-space divide-and-
+ * conquer refinement. Forward and backward furthest-reaching coordinates
+ * share two O(oldLength + newLength) scratch buffers, so a maximal edit
+ * distance cannot allocate a quadratic trace. Each recursive slice trims its
+ * common prefix and suffix, and contiguous replacements are ordered as
  * deletions before insertions.
  */
 const computeEditScript = (
@@ -50,136 +53,225 @@ const computeEditScript = (
 ): EditOp[] => {
   const oldLength = oldLines.length;
   const newLength = newLines.length;
+  const ops: EditOp[] = [];
+
   if (oldLength === 0) {
-    return Array.from({ length: newLength }, (_unused, index) => ({
-      kind: 'add' as const,
-      newIndex: newOffset + index,
-    }));
+    for (let index = 0; index < newLength; index += 1) {
+      ops.push({ kind: 'add', newIndex: newOffset + index });
+    }
+    return ops;
   }
   if (newLength === 0) {
-    return Array.from({ length: oldLength }, (_unused, index) => ({
-      kind: 'del' as const,
-      oldIndex: oldOffset + index,
-    }));
+    for (let index = 0; index < oldLength; index += 1) {
+      ops.push({ kind: 'del', oldIndex: oldOffset + index });
+    }
+    return ops;
   }
 
-  const maxDistance = oldLength + newLength;
-  const offset = maxDistance + 1;
-  const furthest = new Int16Array(2 * maxDistance + 3);
-  furthest[offset + 1] = 0;
-  const trace: Int16Array[] = [];
-  let foundDistance = -1;
+  const maxSteps = Math.ceil((oldLength + newLength) / 2);
+  const offset = maxSteps + 2;
+  const furthestForward = new Int16Array(2 * maxSteps + 5);
+  const furthestBackward = new Int16Array(2 * maxSteps + 5);
 
-  for (let distance = 0; distance <= maxDistance && foundDistance === -1; distance += 1) {
-    trace.push(furthest.slice(offset - distance, offset + distance + 1));
-    for (let diagonal = -distance; diagonal <= distance; diagonal += 2) {
-      let x: number;
-      if (diagonal === -distance) {
-        x = furthest[offset + diagonal + 1] ?? 0;
-      } else if (
-        diagonal !== distance &&
-        (furthest[offset + diagonal - 1] ?? 0) < (furthest[offset + diagonal + 1] ?? 0)
+  /**
+   * Find a split point lying on a shortest edit path through the middle of
+   * the edit graph. `furthestForward` tracks the furthest x on each diagonal
+   * from the start; `furthestBackward` tracks the same on reversed diagonals
+   * from the end.
+   */
+  const findMiddleSplit = (
+    oldStart: number,
+    oldEnd: number,
+    newStart: number,
+    newEnd: number
+  ): [number, number] => {
+    const oldCount = oldEnd - oldStart;
+    const newCount = newEnd - newStart;
+    const delta = oldCount - newCount;
+    const oddDelta = (delta & 1) === 1;
+    const maxDistance = Math.ceil((oldCount + newCount) / 2);
+
+    furthestForward[offset + 1] = 0;
+    furthestBackward[offset + 1] = 0;
+
+    const findOverlap = (
+      distance: number,
+      reverseDistance: number
+    ): [number, number] | undefined => {
+      for (
+        let reverseDiagonal = -reverseDistance;
+        reverseDiagonal <= reverseDistance;
+        reverseDiagonal += 2
       ) {
-        x = furthest[offset + diagonal + 1] ?? 0;
-      } else {
-        x = (furthest[offset + diagonal - 1] ?? 0) + 1;
+        const diagonal = delta - reverseDiagonal;
+        if (diagonal >= -distance && diagonal <= distance) {
+          const x = furthestForward[offset + diagonal] ?? 0;
+          const y = x - diagonal;
+          const reverseX = oldCount - (furthestBackward[offset + reverseDiagonal] ?? 0);
+          if (x <= oldCount && y >= 0 && y <= newCount && x >= reverseX) {
+            return [x, y];
+          }
+        }
       }
-      let y = x - diagonal;
-      while (x < oldLength && y < newLength && oldLines[x] === newLines[y]) {
-        x += 1;
-        y += 1;
-      }
-      furthest[offset + diagonal] = x;
-      if (x >= oldLength && y >= newLength) {
-        foundDistance = distance;
-        break;
-      }
-    }
-  }
+      return undefined;
+    };
 
-  const reversed: EditOp[] = [];
-  let x = oldLength;
-  let y = newLength;
-  for (let distance = foundDistance; distance >= 0; distance -= 1) {
-    if (distance === 0) {
-      while (x > 0 && y > 0) {
-        x -= 1;
-        y -= 1;
-        reversed.push({
-          kind: 'context',
-          oldIndex: oldOffset + x,
-          newIndex: newOffset + y,
-        });
+    for (let distance = 0; distance <= maxDistance; distance += 1) {
+      for (let diagonal = -distance; diagonal <= distance; diagonal += 2) {
+        const left = furthestForward[offset + diagonal - 1] ?? 0;
+        const right = furthestForward[offset + diagonal + 1] ?? 0;
+        let x =
+          diagonal === -distance || (diagonal !== distance && left < right) ? right : left + 1;
+        let y = x - diagonal;
+        while (x < oldCount && y < newCount && oldLines[oldStart + x] === newLines[newStart + y]) {
+          x += 1;
+          y += 1;
+        }
+        furthestForward[offset + diagonal] = x;
       }
-      break;
+
+      if (oddDelta && distance > 0) {
+        const split = findOverlap(distance, distance - 1);
+        if (split !== undefined) {
+          return split;
+        }
+      }
+
+      for (let reverseDiagonal = -distance; reverseDiagonal <= distance; reverseDiagonal += 2) {
+        const left = furthestBackward[offset + reverseDiagonal - 1] ?? 0;
+        const right = furthestBackward[offset + reverseDiagonal + 1] ?? 0;
+        let x =
+          reverseDiagonal === -distance || (reverseDiagonal !== distance && left < right)
+            ? right
+            : left + 1;
+        let y = x - reverseDiagonal;
+        while (
+          x < oldCount &&
+          y < newCount &&
+          oldLines[oldEnd - 1 - x] === newLines[newEnd - 1 - y]
+        ) {
+          x += 1;
+          y += 1;
+        }
+        furthestBackward[offset + reverseDiagonal] = x;
+      }
+
+      if (!oddDelta) {
+        const split = findOverlap(distance, distance);
+        if (split !== undefined) {
+          return split;
+        }
+      }
     }
-    const snapshot = trace[distance];
-    if (snapshot === undefined) {
-      break;
+
+    throw new Error('Myers middle snake did not find an overlap');
+  };
+
+  const diffRange = (oldStart: number, oldEnd: number, newStart: number, newEnd: number): void => {
+    const oldCount = oldEnd - oldStart;
+    const newCount = newEnd - newStart;
+    if (oldCount === 0) {
+      for (let index = 0; index < newCount; index += 1) {
+        ops.push({ kind: 'add', newIndex: newOffset + newStart + index });
+      }
+      return;
     }
-    const diagonal = x - y;
-    let previousDiagonal: number;
-    if (diagonal === -distance) {
-      previousDiagonal = diagonal + 1;
-    } else if (
-      diagonal !== distance &&
-      (snapshot[diagonal - 1 + distance] ?? 0) < (snapshot[diagonal + 1 + distance] ?? 0)
-    ) {
-      previousDiagonal = diagonal + 1;
-    } else {
-      previousDiagonal = diagonal - 1;
+    if (newCount === 0) {
+      for (let index = 0; index < oldCount; index += 1) {
+        ops.push({ kind: 'del', oldIndex: oldOffset + oldStart + index });
+      }
+      return;
     }
-    const previousX = snapshot[previousDiagonal + distance] ?? 0;
-    const previousY = previousX - previousDiagonal;
-    while (x > previousX && y > previousY) {
-      x -= 1;
-      y -= 1;
-      reversed.push({
+
+    const minimum = Math.min(oldCount, newCount);
+    let prefix = 0;
+    while (prefix < minimum && oldLines[oldStart + prefix] === newLines[newStart + prefix]) {
+      prefix += 1;
+    }
+    for (let index = 0; index < prefix; index += 1) {
+      ops.push({
         kind: 'context',
-        oldIndex: oldOffset + x,
-        newIndex: newOffset + y,
+        newIndex: newOffset + newStart + index,
+        oldIndex: oldOffset + oldStart + index,
       });
     }
-    if (x === previousX) {
-      y -= 1;
-      reversed.push({ kind: 'add', newIndex: newOffset + y });
-    } else {
-      x -= 1;
-      reversed.push({ kind: 'del', oldIndex: oldOffset + x });
-    }
-    x = previousX;
-    y = previousY;
-  }
-  reversed.reverse();
 
-  const ops: EditOp[] = [];
-  for (let index = 0; index < reversed.length; ) {
-    const op = reversed[index];
+    let suffix = 0;
+    while (
+      suffix < minimum - prefix &&
+      oldLines[oldEnd - 1 - suffix] === newLines[newEnd - 1 - suffix]
+    ) {
+      suffix += 1;
+    }
+
+    const oldMiddleStart = oldStart + prefix;
+    const oldMiddleEnd = oldEnd - suffix;
+    const newMiddleStart = newStart + prefix;
+    const newMiddleEnd = newEnd - suffix;
+    if (oldMiddleStart < oldMiddleEnd && newMiddleStart < newMiddleEnd) {
+      const [splitOld, splitNew] = findMiddleSplit(
+        oldMiddleStart,
+        oldMiddleEnd,
+        newMiddleStart,
+        newMiddleEnd
+      );
+      diffRange(
+        oldMiddleStart,
+        oldMiddleStart + splitOld,
+        newMiddleStart,
+        newMiddleStart + splitNew
+      );
+      diffRange(oldMiddleStart + splitOld, oldMiddleEnd, newMiddleStart + splitNew, newMiddleEnd);
+    } else if (oldMiddleStart < oldMiddleEnd) {
+      for (let index = oldMiddleStart; index < oldMiddleEnd; index += 1) {
+        ops.push({ kind: 'del', oldIndex: oldOffset + index });
+      }
+    } else if (newMiddleStart < newMiddleEnd) {
+      for (let index = newMiddleStart; index < newMiddleEnd; index += 1) {
+        ops.push({ kind: 'add', newIndex: newOffset + index });
+      }
+    }
+
+    for (let index = 0; index < suffix; index += 1) {
+      ops.push({
+        kind: 'context',
+        newIndex: newOffset + newMiddleEnd + index,
+        oldIndex: oldOffset + oldMiddleEnd + index,
+      });
+    }
+  };
+
+  diffRange(0, oldLength, 0, newLength);
+
+  const ordered: EditOp[] = [];
+  let index = 0;
+  while (index < ops.length) {
+    const op = ops[index];
     if (op === undefined) {
       break;
     }
     if (op.kind === 'context') {
-      ops.push(op);
+      ordered.push(op);
       index += 1;
-      continue;
-    }
-    const deletions: EditOp[] = [];
-    const additions: EditOp[] = [];
-    while (index < reversed.length) {
-      const current = reversed[index];
-      if (current === undefined || current.kind === 'context') {
-        break;
+    } else {
+      const deletions: EditOp[] = [];
+      const additions: EditOp[] = [];
+      while (index < ops.length) {
+        const current = ops[index];
+        if (current === undefined || current.kind === 'context') {
+          break;
+        }
+        if (current.kind === 'del') {
+          deletions.push(current);
+        } else {
+          additions.push(current);
+        }
+        index += 1;
       }
-      if (current.kind === 'del') {
-        deletions.push(current);
-      } else {
-        additions.push(current);
-      }
-      index += 1;
+      ordered.push(...deletions, ...additions);
     }
-    ops.push(...deletions, ...additions);
   }
-  return ops;
+  return ordered;
 };
 
 /**

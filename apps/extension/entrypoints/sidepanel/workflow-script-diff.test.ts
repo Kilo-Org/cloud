@@ -1,8 +1,43 @@
-/* eslint-disable sort-keys -- expected diff shapes mirror the plan's `{ kind: 'hunks', hunks }` contract */
+/* eslint-disable sort-keys, max-lines -- expected diff shapes mirror the plan's `{ kind: 'hunks', hunks }` contract */
 import { describe, expect, it, vi } from 'vitest';
-import { buildUnifiedScriptDiff, MAX_DIFF_LINES, type ScriptDiff } from './workflow-script-diff';
+import type { ScriptDiff, ScriptDiffHunk } from './workflow-script-diff';
+import { buildUnifiedScriptDiff, MAX_DIFF_LINES } from './workflow-script-diff';
 
 const splitLines = (script: string): string[] => (script === '' ? [] : script.split('\n'));
+
+const expectHunks = (diff: ScriptDiff): ScriptDiffHunk[] => {
+  if (diff.kind !== 'hunks') {
+    throw new Error(`expected hunks, received ${diff.kind}`);
+  }
+  return diff.hunks;
+};
+
+const requestedElements = (argument: unknown): number => {
+  if (typeof argument === 'number') {
+    return argument;
+  }
+  if (typeof argument === 'object' && argument !== null && 'length' in argument) {
+    const { length } = argument;
+    if (typeof length === 'number') {
+      return length;
+    }
+  }
+  return 0;
+};
+
+const trackTypedArray = <ArrayType extends Int16Array | Int32Array>(
+  Original: new (length: number) => ArrayType,
+  requestedLengths: number[]
+) =>
+  new Proxy(Original, {
+    construct(target, args: unknown[]) {
+      const [first] = args;
+      const length = requestedElements(first);
+      requestedLengths.push(length);
+      const TypedArray = target;
+      return new TypedArray(length);
+    },
+  });
 
 const applyDiff = (oldScript: string, diff: ScriptDiff): string[] => {
   if (diff.kind !== 'hunks') {
@@ -12,26 +47,40 @@ const applyDiff = (oldScript: string, diff: ScriptDiff): string[] => {
   const result: string[] = [];
   let oldCursor = 0;
   for (const hunk of diff.hunks) {
-    const match = /^@@ -(\d+),(\d+) \+\d+,\d+ @@$/.exec(hunk.header);
+    const match = /^@@ -(\d+),(\d+) \+(\d+),(\d+) @@$/.exec(hunk.header);
     if (!match) {
       throw new Error(`unexpected hunk header ${hunk.header}`);
     }
     const oldStart = Number(match[1]);
     const oldCount = Number(match[2]);
+    const newStart = Number(match[3]);
+    const newCount = Number(match[4]);
     const hunkOldStart = oldCount === 0 ? 0 : oldStart - 1;
+    const hunkNewStart = newCount === 0 ? 0 : newStart - 1;
+    if (hunkOldStart < oldCursor) {
+      throw new Error(`hunk old side overlaps previous hunk: ${hunk.header}`);
+    }
     result.push(...oldLines.slice(oldCursor, hunkOldStart));
+    expect(hunkNewStart).toBe(result.length);
     let oldIndex = hunkOldStart;
+    let oldEmitted = 0;
+    let newEmitted = 0;
     for (const line of hunk.lines) {
       if (line.kind === 'add') {
         result.push(line.text);
+        newEmitted += 1;
       } else {
         expect(line.text).toBe(oldLines[oldIndex]);
         oldIndex += 1;
+        oldEmitted += 1;
         if (line.kind === 'context') {
           result.push(line.text);
+          newEmitted += 1;
         }
       }
     }
+    expect(oldEmitted).toBe(oldCount);
+    expect(newEmitted).toBe(newCount);
     oldCursor = oldIndex;
   }
   result.push(...oldLines.slice(oldCursor));
@@ -316,23 +365,20 @@ describe('workflow script unified diff', () => {
     });
   });
 
-  it(
-    'handles repeated lines and disjoint scripts with hunks that reconstruct the new script',
-    () => {
-      const cases: [string, string][] = [
-        ['a\nb\na\nb', 'a\na\nb'],
-        ['a\nb\nc', 'x\ny\nz'],
-        ['x\ny\nz', 'a\nb\nc'],
-        ['a\nb\nc\nd', ''],
-        ['', 'a\nb\nc\nd'],
-      ];
-      for (const [oldScript, newScript] of cases) {
-        const diff = buildUnifiedScriptDiff(oldScript, newScript);
-        expect(diff.kind).toBe('hunks');
-        expect(applyDiff(oldScript, diff)).toStrictEqual(splitLines(newScript));
-      }
+  it('handles repeated lines and disjoint scripts with hunks that reconstruct the new script', () => {
+    const cases: [string, string][] = [
+      ['a\nb\na\nb', 'a\na\nb'],
+      ['a\nb\nc', 'x\ny\nz'],
+      ['x\ny\nz', 'a\nb\nc'],
+      ['a\nb\nc\nd', ''],
+      ['', 'a\nb\nc\nd'],
+    ];
+    for (const [oldScript, newScript] of cases) {
+      const diff = buildUnifiedScriptDiff(oldScript, newScript);
+      expect(diff.kind).toBe('hunks');
+      expect(applyDiff(oldScript, diff)).toStrictEqual(splitLines(newScript));
     }
-  );
+  });
 
   it('handles large near-ceiling scripts with multiple hunks', () => {
     const oldLines = Array.from(
@@ -347,41 +393,64 @@ describe('workflow script unified diff', () => {
     const oldScript = oldLines.join('\n');
     const newScript = newLines.join('\n');
     const diff = buildUnifiedScriptDiff(oldScript, newScript);
-    expect(diff.kind).toBe('hunks');
-    if (diff.kind === 'hunks') {
-      expect(diff.hunks.length).toBeGreaterThan(1);
-    }
+    const hunks = expectHunks(diff);
+    expect(hunks.length).toBeGreaterThan(1);
     expect(applyDiff(oldScript, diff)).toStrictEqual(splitLines(newScript));
   });
 
-  it('does not allocate a quadratic Int32Array for a localized edit in a large script', () => {
-    const oldLines = Array.from(
-      { length: MAX_DIFF_LINES },
-      (_unused, index) => `line ${index}`
-    );
-    const newLines = [...oldLines];
-    newLines[MAX_DIFF_LINES / 2] = 'changed';
+  it('keeps typed-array allocation linear for localized and disjoint large scripts', () => {
+    const oldLines = Array.from({ length: MAX_DIFF_LINES }, (_unused, index) => `line ${index}`);
+    const localized = [...oldLines];
+    localized[MAX_DIFF_LINES / 2] = 'changed';
+    const disjoint = Array.from({ length: MAX_DIFF_LINES }, (_unused, index) => `other ${index}`);
 
+    const OriginalInt16Array = globalThis.Int16Array;
     const OriginalInt32Array = globalThis.Int32Array;
     const requestedLengths: number[] = [];
-    const TrackingInt32Array = new Proxy(OriginalInt32Array, {
-      construct(target, args: unknown[]) {
-        const length = typeof args[0] === 'number' ? args[0] : 0;
-        requestedLengths.push(length);
-        return Reflect.construct(target, args) as Int32Array;
-      },
+    vi.stubGlobal('Int16Array', trackTypedArray(OriginalInt16Array, requestedLengths));
+    vi.stubGlobal('Int32Array', trackTypedArray(OriginalInt32Array, requestedLengths));
+    // eslint-disable-next-line typescript/unbound-method -- delegate to the original prototype method inside the spy
+    const originalSlice16 = OriginalInt16Array.prototype.slice;
+    // eslint-disable-next-line typescript/unbound-method -- delegate to the original prototype method inside the spy
+    const originalSlice32 = OriginalInt32Array.prototype.slice;
+    vi.spyOn(Int16Array.prototype, 'slice').mockImplementation(function trackedSlice16(
+      this: Int16Array,
+      start?: number,
+      end?: number
+    ) {
+      const result = originalSlice16.call(this, start, end);
+      requestedLengths.push(result.length);
+      return result;
     });
-    vi.stubGlobal('Int32Array', TrackingInt32Array);
-    const diff = (() => {
+    vi.spyOn(Int32Array.prototype, 'slice').mockImplementation(function trackedSlice32(
+      this: Int32Array,
+      start?: number,
+      end?: number
+    ) {
+      const result = originalSlice32.call(this, start, end);
+      requestedLengths.push(result.length);
+      return result;
+    });
+    const run = (newLines: string[]): number => {
+      requestedLengths.length = 0;
+      const oldScript = oldLines.join('\n');
+      const newScript = newLines.join('\n');
+      const diff = buildUnifiedScriptDiff(oldScript, newScript);
+      expect(diff.kind).toBe('hunks');
+      expect(applyDiff(oldScript, diff)).toStrictEqual(newLines);
+      return requestedLengths.reduce((total, length) => total + length, 0);
+    };
+    const totals = (() => {
       try {
-        return buildUnifiedScriptDiff(oldLines.join('\n'), newLines.join('\n'));
+        return [run(localized), run(disjoint)];
       } finally {
+        vi.restoreAllMocks();
         vi.unstubAllGlobals();
       }
     })();
 
-    expect(diff.kind).toBe('hunks');
-    expect(requestedLengths.filter(length => length > 10_000)).toStrictEqual([]);
-    expect(applyDiff(oldLines.join('\n'), diff)).toStrictEqual(newLines);
+    for (const total of totals) {
+      expect(total).toBeLessThanOrEqual(4 * MAX_DIFF_LINES + 10);
+    }
   });
 });

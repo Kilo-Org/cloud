@@ -155,9 +155,9 @@ describe('the GitHub partner key set', () => {
     });
     expect(fetcher).toHaveBeenCalledTimes(2);
     // Once FAILURE_BACKOFF_MS elapses, the next request retries instead of waiting 10 minutes.
-    expect((await githubPublicKey('rotated', cache, fetcher, tFail + FAILURE_BACKOFF_MS)).status).toBe(
-      'key'
-    );
+    expect(
+      (await githubPublicKey('rotated', cache, fetcher, tFail + FAILURE_BACKOFF_MS)).status
+    ).toBe('key');
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
 

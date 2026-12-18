@@ -38,6 +38,11 @@ import {
   adminActionContextFromHeaders,
   runElevatedOrganizationWrite,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
+import {
+  isBrowserSessionCredential,
+  type PrivilegedCredentialKind,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   getCustomRouterStatus,
   getPlatformMeasurements,
@@ -99,6 +104,26 @@ export function customRouterErrorResponse(error: CustomRouterApiError): NextResp
     },
   };
   return NextResponse.json(body, { status: CUSTOM_ROUTER_ERROR_HTTP_STATUS[error.code] });
+}
+
+function isJsonContentType(headers: Headers): boolean {
+  const contentType = headers.get('content-type');
+  if (contentType === null) return false;
+  const [mediaType] = contentType.split(';', 1);
+  return mediaType.trim().toLowerCase() === 'application/json';
+}
+
+function isBrowserSessionAuth(
+  auth: { credential?: PrivilegedCredentialKind },
+  request: NextRequest
+): boolean {
+  if (isBrowserSessionCredential(auth.credential)) return true;
+  return auth.credential === undefined && !request.headers.has('authorization');
+}
+
+function isWriteMethod(method: string): boolean {
+  const upper = method.toUpperCase();
+  return upper !== 'GET' && upper !== 'HEAD' && upper !== 'OPTIONS';
 }
 
 function invalidRequest(error: z.ZodError): CustomRouterApiError {
@@ -167,6 +192,18 @@ async function resolveRequestContext(
       status === 403 ? 'forbidden' : status === 400 ? 'invalid_request' : 'unauthorized',
       'Authentication required'
     );
+  }
+
+  if (isWriteMethod(request.method) && isBrowserSessionAuth(auth, request)) {
+    if (!isAppOriginRequest(request.headers)) {
+      throw new CustomRouterApiError('forbidden', 'Cross-origin request refused');
+    }
+    if (request.method.toUpperCase() !== 'DELETE' && !isJsonContentType(request.headers)) {
+      return NextResponse.json(
+        { error: { code: 'invalid_request', message: 'Content-Type must be application/json' } },
+        { status: 415 }
+      );
+    }
   }
 
   const authOrganizationId = auth.organizationId ?? null;

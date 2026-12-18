@@ -60,12 +60,20 @@ const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 
 const ROUTE = '/api/code-indexing/delete';
 
-function createRequest(body?: string, headers: Record<string, string> = {}) {
+function createRequest(body?: string, headers: Record<string, string | undefined> = {}) {
+  const requestHeaders = new Headers({
+    'Content-Type': 'application/json',
+    'sec-fetch-site': 'same-origin',
+    'x-pathname': ROUTE,
+  });
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined) requestHeaders.delete(name);
+    else requestHeaders.set(name, value);
+  }
   return new NextRequest(`http://localhost:3000${ROUTE}`, {
     method: 'POST',
     body,
-    // The app middleware sets `x-pathname` on every request.
-    headers: { 'Content-Type': 'application/json', 'x-pathname': ROUTE, ...headers },
+    headers: requestHeaders,
   });
 }
 
@@ -135,6 +143,127 @@ describe('POST /api/code-indexing/delete', () => {
     await db
       .delete(code_indexing_manifest)
       .where(inArray(code_indexing_manifest.organization_id, [organization.id, member.id]));
+  });
+
+  test('refuses a cookie-authenticated sibling-origin delete before changing anything', async () => {
+    signInWithSession(member);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          filePaths: ['src/old.ts'],
+        }),
+        { origin: 'https://sibling.example', 'sec-fetch-site': 'same-site' }
+      )
+    );
+
+    expect(response.status).toBe(403);
+    expect(milvusDeletes()).toEqual([]);
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+  });
+
+  test.each([
+    ['an absent provenance', { 'sec-fetch-site': undefined }],
+    ['a cross-site fetch', { 'sec-fetch-site': 'cross-site' }],
+    ['a same-site fetch', { 'sec-fetch-site': 'same-site' }],
+    ['a foreign origin', { origin: 'https://evil.example', 'sec-fetch-site': undefined }],
+    [
+      'a contradictory same-origin fetch with a foreign origin',
+      { origin: 'https://evil.example', 'sec-fetch-site': 'same-origin' },
+    ],
+  ])('refuses a cookie-authenticated delete with %s', async (_label, headers) => {
+    signInWithSession(member);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          filePaths: ['src/old.ts'],
+        }),
+        headers
+      )
+    );
+
+    expect(response.status).toBe(403);
+    expect(milvusDeletes()).toEqual([]);
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+  });
+
+  test.each([
+    ['text/plain', 'text/plain'],
+    ['form encoding', 'application/x-www-form-urlencoded'],
+    ['an absent content type', undefined],
+  ])(
+    'refuses a cookie-authenticated delete with %s before changing anything',
+    async (_label, contentType) => {
+      signInWithSession(member);
+
+      const response = await POST(
+        createRequest(
+          JSON.stringify({
+            organizationId: organization.id,
+            projectId: 'acme/app',
+            filePaths: ['src/old.ts'],
+          }),
+          { 'content-type': contentType }
+        )
+      );
+
+      expect(response.status).toBe(415);
+      expect(milvusDeletes()).toEqual([]);
+      expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    }
+  );
+
+  test('accepts a cookie-authenticated JSON content type with charset', async () => {
+    signInWithSession(member);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          gitBranch: 'main',
+          filePaths: ['src/old.ts'],
+        }),
+        { 'content-type': 'Application/JSON; charset=utf-8' }
+      )
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ success: true, deletedFiles: 1 });
+    expect(await manifestFiles(organization.id)).toEqual([]);
+  });
+
+  test('keeps a bearer-authenticated delete exempt from browser provenance and content-type checks', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      authFailedResponse: null,
+      user: member,
+      credential: 'human_bearer',
+    } as never);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          gitBranch: 'main',
+          filePaths: ['src/old.ts'],
+        }),
+        {
+          origin: 'https://evil.example',
+          'sec-fetch-site': 'cross-site',
+          'content-type': undefined,
+        }
+      )
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ success: true, deletedFiles: 1 });
+    expect(await manifestFiles(organization.id)).toEqual([]);
   });
 
   test('returns 400 for malformed JSON body', async () => {

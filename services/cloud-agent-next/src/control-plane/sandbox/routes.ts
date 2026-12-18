@@ -44,7 +44,12 @@ import {
 import { routes as routesTable } from './sqlite-schema.js';
 import type { SyncAcceptedHandleStorage } from './accepted-handles.js';
 import { lastSentHandleKey } from './scope-handle-delivery.js';
-import { readScopeGrant, removeScopeMember, scopeGrantId } from './scope-grants.js';
+import {
+  readScopeGrant,
+  readScopeGrantsByIds,
+  removeScopeMember,
+  scopeGrantId,
+} from './scope-grants.js';
 import { admissionFailureStage } from './scope-handle-adoption.js';
 import {
   OrganizationAccessRevokedError,
@@ -171,12 +176,21 @@ function parseFailureSubtype(
   return parsed.success ? parsed.data : undefined;
 }
 
-export function routeFromRow(db: RouteDatabase, row: RouteRow): RouteRecord {
+export function routeFromRow(
+  db: RouteDatabase,
+  row: RouteRow,
+  grantsById?: ReadonlyMap<string, SessionCredentialGrant>
+): RouteRecord {
   const failureSubtype = parseFailureSubtype(row.failure_subtype);
   return {
     sessionId: row.session_id,
     spec: controlPlaneRouteSpecSchema.parse(projectStoredRouteSpec(JSON.parse(row.spec))),
-    grant: row.grant === null ? null : readScopeGrant(db, row.grant),
+    grant:
+      row.grant === null
+        ? null
+        : grantsById === undefined
+          ? readScopeGrant(db, row.grant)
+          : (grantsById.get(row.grant) ?? null),
     credentialSource:
       row.credential_source === null || row.credential_source === undefined
         ? null
@@ -273,7 +287,11 @@ export async function readRoute(db: RouteDatabase, sessionId: string): Promise<R
 
 export async function listRoutes(db: RouteDatabase): Promise<RouteRecord[]> {
   const rows = await db.select().from(routesTable);
-  return rows.map(row => routeFromRow(db, row));
+  const grants = readScopeGrantsByIds(
+    db,
+    rows.flatMap(row => (row.grant === null ? [] : [row.grant]))
+  );
+  return rows.map(row => routeFromRow(db, row, grants));
 }
 
 export function writeRoute(db: Pick<RouteDatabase, 'insert'>, route: RouteRecord): void {
@@ -322,24 +340,39 @@ export async function earliestRouteDeadlineAt(db: RouteDatabase): Promise<number
   return values.length === 0 ? null : Math.min(...values);
 }
 
+export type StoredRouteRow = Pick<RouteRow, 'session_id' | 'state' | 'attempt_id' | 'grant'> & {
+  /** `credential_source IS NOT NULL`, projected without reading the JSON blob. */
+  credential_source: number;
+};
+
 /**
- * The rows as stored, unparsed: the cold start must see a grant written before scope grants
- * existed, which `routeFromRow` cannot read.
+ * The rows as stored, unparsed and projected to the fields cold-start
+ * inspection, restart cleanup, and session notifications need. The cold start
+ * must see a grant written before scope grants existed, which `routeFromRow`
+ * cannot read.
  */
-export function readStoredRoutes(db: RouteDatabase): RouteRow[] {
-  return db.select().from(routesTable).all();
+export function readStoredRoutes(db: RouteDatabase): StoredRouteRow[] {
+  return db
+    .select({
+      session_id: routesTable.session_id,
+      state: routesTable.state,
+      attempt_id: routesTable.attempt_id,
+      grant: routesTable.grant,
+      credential_source: sql<number>`(${routesTable.credential_source} is not null)`,
+    })
+    .from(routesTable)
+    .all();
 }
 
 /**
- * True when a stored route's credentials are not a scope grant this sandbox still holds: a
- * per-route grant written before scope grants existed, or a ready route whose scope grant is gone.
+ * True when a route needs retirement without consulting scope grants: a
+ * per-route grant written before scope grants existed, or a ready
+ * credential-bearing route with no scope grant reference.
  */
-export function storedRouteGrantLost(db: RouteDatabase, route: RouteRow): boolean {
+export function storedRouteRequiresRetirementWithoutGrants(route: StoredRouteRow): boolean {
   return (
-    route.grant?.trimStart().startsWith('{') ||
-    (route.state === 'ready' &&
-      route.credential_source !== null &&
-      (route.grant === null || readScopeGrant(db, route.grant) === null))
+    route.grant?.trimStart().startsWith('{') === true ||
+    (route.state === 'ready' && Boolean(route.credential_source) && route.grant === null)
   );
 }
 
@@ -349,7 +382,7 @@ export function storedRouteGrantLost(db: RouteDatabase, route: RouteRow): boolea
  */
 export function failStoredRoutesOnRestart(
   tx: Pick<RouteDatabase, 'update'>,
-  routes: readonly RouteRow[],
+  routes: readonly StoredRouteRow[],
   now: number
 ): void {
   for (const route of routes) {

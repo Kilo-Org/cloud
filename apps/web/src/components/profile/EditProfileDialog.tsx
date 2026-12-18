@@ -66,11 +66,13 @@ export function EditProfileDialog({
 }: EditProfileDialogProps) {
   const router = useRouter();
   const trpc = useTRPC();
+  const normalizedImageUrl = normalizeImageUrl(imageUrl);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const wasOpenRef = useRef(false);
+  const prevImageUrlRef = useRef<string | null>(normalizedImageUrl);
   const isMountedRef = useRef(true);
 
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(() => normalizeImageUrl(imageUrl));
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(() => normalizedImageUrl);
   const [avatarRemoved, setAvatarRemoved] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const [isEncodingAvatar, setIsEncodingAvatar] = useState(false);
@@ -96,7 +98,7 @@ export function EditProfileDialog({
     wasOpenRef.current = open;
     if (!opened) return;
 
-    setAvatarUrl(normalizeImageUrl(imageUrl));
+    setAvatarUrl(normalizedImageUrl);
     setAvatarRemoved(false);
     setAvatarError(null);
     setDisplayNameValue(displayName ?? '');
@@ -107,7 +109,7 @@ export function EditProfileDialog({
       setGithubValue(githubUrl ?? '');
       setGithubError(null);
     }
-  }, [open, imageUrl, displayName, linkedinUrl, githubUrl, githubLinkedViaOAuth]);
+  }, [open, normalizedImageUrl, displayName, linkedinUrl, githubUrl, githubLinkedViaOAuth]);
 
   const updateProfileMutation = useMutation(
     trpc.user.updateProfile.mutationOptions({
@@ -154,6 +156,14 @@ export function EditProfileDialog({
   const isRemovingAvatar = removeAvatarMutation.isPending;
   const isAvatarBusy = isUploadingAvatar || isRemovingAvatar;
   const canRemoveAvatar = Boolean(avatarUrl) || (hasCustomAvatar && !avatarRemoved);
+
+  useEffect(() => {
+    if (normalizedImageUrl === prevImageUrlRef.current) return;
+    prevImageUrlRef.current = normalizedImageUrl;
+    if (isAvatarBusy) return;
+    setAvatarUrl(normalizedImageUrl);
+    setAvatarRemoved(false);
+  }, [normalizedImageUrl, isAvatarBusy]);
 
   async function handleAvatarFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];

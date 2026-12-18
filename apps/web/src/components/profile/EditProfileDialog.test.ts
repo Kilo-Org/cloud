@@ -789,4 +789,125 @@ describe('EditProfileDialog validation', () => {
     ).toBeUndefined();
     expect(mockRefresh).toHaveBeenCalledTimes(1);
   });
+
+  it('syncs updated server imageUrl after close/reopen before router.refresh completes without clobbering text edits', () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    const oldUrl = 'https://lh3.googleusercontent.com/old-photo';
+    const newUrl = 'https://app.kilo.ai/api/avatars/12345678-1234-4234-8234-123456789abc';
+
+    mountDialog(dom, {
+      displayName: 'Ada Lovelace',
+      imageUrl: oldUrl,
+      hasCustomAvatar: false,
+      linkedinUrl: 'https://linkedin.com/in/ada',
+      githubUrl: 'https://github.com/ada',
+    });
+
+    // Simulate upload completing while isPending flips true -> false before router.refresh() arrives.
+    mutationPendingByKey.uploadAvatar = true;
+    act(() => {
+      root?.render(
+        React.createElement(EditProfileDialog, {
+          open: true,
+          onOpenChange: () => undefined,
+          displayName: 'Ada Lovelace',
+          email: 'ada@example.com',
+          imageUrl: oldUrl,
+          hasCustomAvatar: false,
+          linkedinUrl: 'https://linkedin.com/in/ada',
+          githubUrl: 'https://github.com/ada',
+          githubLinkedViaOAuth: false,
+        })
+      );
+    });
+    mutationPendingByKey.uploadAvatar = false;
+    act(() => {
+      mutationOptionsByKey.uploadAvatar?.onSuccess?.({ image_url: newUrl });
+      root?.render(
+        React.createElement(EditProfileDialog, {
+          open: true,
+          onOpenChange: () => undefined,
+          displayName: 'Ada Lovelace',
+          email: 'ada@example.com',
+          imageUrl: oldUrl,
+          hasCustomAvatar: false,
+          linkedinUrl: 'https://linkedin.com/in/ada',
+          githubUrl: 'https://github.com/ada',
+          githubLinkedViaOAuth: false,
+        })
+      );
+    });
+    expect(dom.container.querySelector('img')?.getAttribute('src')).toBe(newUrl);
+
+    // Close and immediately reopen before router.refresh() delivers the updated imageUrl prop.
+    act(() => {
+      root?.render(
+        React.createElement(EditProfileDialog, {
+          open: false,
+          onOpenChange: () => undefined,
+          displayName: 'Ada Lovelace',
+          email: 'ada@example.com',
+          imageUrl: oldUrl,
+          hasCustomAvatar: false,
+          linkedinUrl: 'https://linkedin.com/in/ada',
+          githubUrl: 'https://github.com/ada',
+          githubLinkedViaOAuth: false,
+        })
+      );
+    });
+    act(() => {
+      root?.render(
+        React.createElement(EditProfileDialog, {
+          open: true,
+          onOpenChange: () => undefined,
+          displayName: 'Ada Lovelace',
+          email: 'ada@example.com',
+          imageUrl: oldUrl,
+          hasCustomAvatar: false,
+          linkedinUrl: 'https://linkedin.com/in/ada',
+          githubUrl: 'https://github.com/ada',
+          githubLinkedViaOAuth: false,
+        })
+      );
+    });
+    expect(dom.container.querySelector('img')?.getAttribute('src')).toBe(oldUrl);
+
+    // User begins typing a display name edit while the stale preview is shown.
+    const input = dom.container.querySelector('#display-name') as HTMLInputElement | null;
+    if (!input) throw new Error('Display name input missing');
+    const reactPropsKey = Object.keys(input).find(key => key.startsWith('__reactProps$'));
+    const reactProps = reactPropsKey
+      ? ((input as unknown as Record<string, unknown>)[reactPropsKey] as
+          | { onChange?: (event: { target: { value: string } }) => void }
+          | undefined)
+      : undefined;
+    if (!reactProps?.onChange) throw new Error('React onChange handler missing');
+    act(() => {
+      input.value = 'Grace Hopper';
+      reactProps.onChange?.({ target: { value: 'Grace Hopper' } });
+    });
+
+    // router.refresh() finally delivers the new server imageUrl while the dialog is open.
+    act(() => {
+      root?.render(
+        React.createElement(EditProfileDialog, {
+          open: true,
+          onOpenChange: () => undefined,
+          displayName: 'Ada Lovelace',
+          email: 'ada@example.com',
+          imageUrl: newUrl,
+          hasCustomAvatar: true,
+          linkedinUrl: 'https://linkedin.com/in/ada',
+          githubUrl: 'https://github.com/ada',
+          githubLinkedViaOAuth: false,
+        })
+      );
+    });
+
+    expect(dom.container.querySelector('img')?.getAttribute('src')).toBe(newUrl);
+    expect((dom.container.querySelector('#display-name') as HTMLInputElement | null)?.value).toBe(
+      'Grace Hopper'
+    );
+  });
 });

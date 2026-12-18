@@ -261,7 +261,7 @@ import {
 import {
   isBlockedOpenAiIdentity,
   prepareOpenAiIdentityHasher,
-  type OpenAiIdentityHasher,
+  type PreparedOpenAiIdentityHasher,
   reserveBlockedOpenAiIdentities,
 } from './blocked-openai-identities';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
@@ -1363,7 +1363,7 @@ export async function createOrUpdateUser(
   let openAiHmac: string | undefined;
   if (args.provider === 'openai') {
     const hashIdentity = await prepareOpenAiIdentityHasher();
-    if (!hashIdentity) return failureResult('SIGNUP-UNAVAILABLE');
+    if (hashIdentity instanceof Error) return failureResult('SIGNUP-UNAVAILABLE');
     openAiHmac = hashIdentity(args.provider_account_id);
     if (await isBlockedOpenAiIdentity(openAiHmac, 'signup')) return failureResult('BLOCKED');
   }
@@ -2063,7 +2063,7 @@ export async function anonymizeCloudUserData(
   tx: DrizzleTransaction,
   userId: string,
   captureAuthority = true,
-  hashOpenAiIdentity: OpenAiIdentityHasher | null = null
+  hashOpenAiIdentity: PreparedOpenAiIdentityHasher | null = null
 ): Promise<AnonymizeCloudUserDataResult> {
   const deletedDeviceSessionIds: string[] = [];
   await lockAccountErasure(tx);
@@ -3617,7 +3617,7 @@ export async function linkAuthProviderToUser(
   let openAiHmac: string | undefined;
   if (authProviderData.provider === 'openai') {
     const hashIdentity = await prepareOpenAiIdentityHasher();
-    if (!hashIdentity) return failureResult('SIGNUP-UNAVAILABLE');
+    if (hashIdentity instanceof Error) return failureResult('SIGNUP-UNAVAILABLE');
     openAiHmac = hashIdentity(authProviderData.provider_account_id);
   }
   if (txHooks?.beforeTx) await txHooks.beforeTx();

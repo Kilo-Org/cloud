@@ -80,7 +80,28 @@ describe('runDeletionPreflight ticket resolution', () => {
     expect(request?.preflight_attention_code).toBeNull();
   });
 
-  it('propagates ticket email HMAC errors to the worker instead of retrying a reservation', async () => {
+  it('retries ticket resolution when the HMAC credential is unavailable, then resumes', async () => {
+    resolveTicketEmailMock.mockResolvedValue({ kind: 'resolved', email: 'resolved@example.com' });
+    const requestId = await enqueueTicket();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      USER_DELETION_AUDIT_HMAC_KEY: '',
+    });
+    try {
+      await expect(runDeletionPreflight(requestId)).resolves.toEqual({
+        kind: 'skipped',
+        reason: 'retryable',
+      });
+    } finally {
+      env.restore();
+    }
+    await expect(runDeletionPreflight(requestId)).resolves.toEqual({
+      kind: 'promoted',
+      userId: null,
+    });
+  });
+
+  it('propagates malformed ticket email HMAC keys to the worker', async () => {
     resolveTicketEmailMock.mockResolvedValue({ kind: 'resolved', email: 'resolved@example.com' });
     const requestId = await enqueueTicket();
     const env = jest.replaceProperty(process, 'env', {

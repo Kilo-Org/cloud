@@ -7,26 +7,21 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { DeletionHmacError, readDeletionHmacKey } from './deletion-queue/deletion-hmac';
 
-export type OpenAiIdentityHasher = (providerAccountId: string) => string;
-
-// Only a missing reservation hasher should roll preflight back for a retry.
-// Other deletion HMAC errors belong to the worker's normal failure handling.
-export class OpenAiReservationUnavailableError extends Error {
-  constructor() {
-    super('OpenAI identity reservation unavailable');
-    this.name = 'OpenAiReservationUnavailableError';
-  }
-}
+// Keep the original failure until we know whether this deletion needs a reservation.
+// Only unavailable credentials are retryable; malformed keys need operator attention.
+export type PreparedOpenAiIdentityHasher =
+  | ((providerAccountId: string) => string)
+  | DeletionHmacError;
 
 // Resolve the secret before taking locks, but hash the actual identities under the account lock.
-export async function prepareOpenAiIdentityHasher(): Promise<OpenAiIdentityHasher | null> {
+export async function prepareOpenAiIdentityHasher(): Promise<PreparedOpenAiIdentityHasher> {
   try {
     const key = await readDeletionHmacKey();
     return id => createHmac('sha256', key).update(`blocked-openai:${id}`).digest('hex');
   } catch (error) {
     if (!(error instanceof DeletionHmacError)) throw error;
     captureException(error, { tags: { source: 'blocked-openai-identities' } });
-    return null;
+    return error;
   }
 }
 
@@ -61,7 +56,7 @@ export async function isBlockedOpenAiIdentity(
 export async function reserveBlockedOpenAiIdentities(
   tx: DrizzleTransaction,
   user: Pick<User, 'id' | 'blocked_at' | 'blocked_reason'>,
-  hashIdentity: OpenAiIdentityHasher | null
+  hashIdentity: PreparedOpenAiIdentityHasher | null
 ) {
   if (!isBlockedAccount(user) || isGoneOrDeletingBlockedReason(user.blocked_reason)) return;
 
@@ -72,7 +67,8 @@ export async function reserveBlockedOpenAiIdentities(
       and(eq(user_auth_provider.kilo_user_id, user.id), eq(user_auth_provider.provider, 'openai'))
     );
   for (const identity of identities) {
-    if (!hashIdentity) throw new OpenAiReservationUnavailableError();
+    if (!hashIdentity) throw new Error('OpenAI identity hasher was not prepared');
+    if (hashIdentity instanceof DeletionHmacError) throw hashIdentity;
     const hmac = hashIdentity(identity.id);
     await lockIdentity(tx, hmac);
     await tx

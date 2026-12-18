@@ -24,7 +24,7 @@ import { anonymizeCloudUserData } from '@/lib/user';
 import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
 import {
   prepareOpenAiIdentityHasher,
-  type OpenAiIdentityHasher,
+  type PreparedOpenAiIdentityHasher,
 } from '../blocked-openai-identities';
 import { disableUserAccessForDeletion } from '@/lib/user/deletion-queue/deletion-access';
 import { catalogEntryFor, teardownStepKeys } from '@/lib/user/deletion-queue/deletion-catalog';
@@ -667,7 +667,7 @@ export async function persistPreflightOutcomeTx(
     hashOpenAiIdentity = null,
   }: {
     preparedAccess?: { subject: string; nowIso: string };
-    hashOpenAiIdentity?: OpenAiIdentityHasher | null;
+    hashOpenAiIdentity?: PreparedOpenAiIdentityHasher | null;
   } = {}
 ): Promise<PersistPreflightOutcomeResult> {
   if (outcome.kind === 'skipped') {

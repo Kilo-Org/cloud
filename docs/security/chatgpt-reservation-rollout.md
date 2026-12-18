@@ -5,6 +5,10 @@ ChatGPT identities to one that does, including after a rollback. The old worker
 replaces the account's prior block reason at preflight. After that point the
 deletion marker alone cannot distinguish an abuse block from ordinary deletion.
 
+This check covers only in-flight requests with a live provider link. It cannot
+detect or recover links already erased by the old worker, including deletions
+that finish during a rollback or while waiting for the worker to stop.
+
 1. Suspend the `process-user-deletions` schedule before promotion. Wait for
    existing invocations to finish and their 65-second task leases to expire.
    Leave new requests pending so the new worker can inspect their original state.

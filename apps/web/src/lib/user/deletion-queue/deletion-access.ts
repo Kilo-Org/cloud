@@ -12,7 +12,7 @@ import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
   reserveBlockedOpenAiIdentities,
-  type OpenAiIdentityHasher,
+  type PreparedOpenAiIdentityHasher,
 } from '../blocked-openai-identities';
 import {
   captureDeletedUserAuthority,
@@ -35,7 +35,7 @@ export async function disableUserAccessForDeletion(
     requestedByKiloUserId: string | null;
     nowIso: string;
     prepared?: boolean;
-    hashOpenAiIdentity?: OpenAiIdentityHasher | null;
+    hashOpenAiIdentity?: PreparedOpenAiIdentityHasher | null;
   }
 ): Promise<void> {
   const [user] = await tx

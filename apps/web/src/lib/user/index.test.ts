@@ -217,6 +217,7 @@ import { hashNormalizedEmailForDeletionTombstone } from '@/lib/impact/referral';
 import { disableUserAccessForDeletion } from './deletion-queue/deletion-access';
 import { enqueueUserDeletionTargets } from './deletion-queue/deletion-enqueue';
 import { runDeletionPreflight } from './deletion-queue/deletion-preflight';
+import { DeletionHmacError } from './deletion-queue/deletion-hmac';
 import { authAuditEmailHash } from '@/lib/auth/auth-audit';
 import { recordSignInContext } from '@/lib/auth/sign-in-context';
 import { generateOpenRouterDownstreamSafetyIdentifier } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
@@ -4507,9 +4508,11 @@ describe('User', () => {
           if (queued.status !== 'enqueued') throw new Error('expected enqueued');
           const env = jest.replaceProperty(process, 'env', {
             ...process.env,
-            USER_DELETION_AUDIT_HMAC_KEY: '',
+            USER_DELETION_AUDIT_HMAC_KEY: 'malformed',
           });
           try {
+            await expect(runDeletionPreflight(queued.requestId)).rejects.toThrow(DeletionHmacError);
+            env.replaceValue({ ...process.env, USER_DELETION_AUDIT_HMAC_KEY: '' });
             await expect(runDeletionPreflight(queued.requestId)).resolves.toEqual({
               kind: 'skipped',
               reason: 'retryable',

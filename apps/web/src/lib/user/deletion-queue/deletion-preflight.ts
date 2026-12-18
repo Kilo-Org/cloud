@@ -11,10 +11,7 @@ import {
 import { assertNoLiveSubscriptionsForSoftDelete, SoftDeletePreconditionError } from '@/lib/user';
 import { persistPreflightOutcomeTx } from '@/lib/user/deletion-queue/deletion-outcomes';
 import { accountDeletedAuthorityEvent } from './deletion-access';
-import {
-  OpenAiReservationUnavailableError,
-  prepareOpenAiIdentityHasher,
-} from '../blocked-openai-identities';
+import { prepareOpenAiIdentityHasher } from '../blocked-openai-identities';
 import {
   requiresWebAuthorityHold,
   runHeldWebAuthorityMutation,
@@ -23,6 +20,7 @@ import {
 import { classifyCloudSubject } from '@/lib/user/deletion-queue/deletion-enqueue';
 import {
   deletionAdvisoryLockKey,
+  DeletionHmacCredentialUnavailableError,
   hmacDeletionEmail,
 } from '@/lib/user/deletion-queue/deletion-hmac';
 import {
@@ -45,7 +43,7 @@ export type PreflightResult =
 async function handlePreflightError(requestId: string, error: unknown): Promise<PreflightResult> {
   if (
     !(error instanceof WebAuthorityHoldUnavailable) &&
-    !(error instanceof OpenAiReservationUnavailableError)
+    !(error instanceof DeletionHmacCredentialUnavailableError)
   ) {
     throw error;
   }

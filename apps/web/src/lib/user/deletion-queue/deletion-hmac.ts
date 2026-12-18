@@ -8,7 +8,7 @@ export class DeletionHmacError extends Error {
   }
 }
 
-class DeletionHmacCredentialUnavailableError extends DeletionHmacError {}
+export class DeletionHmacCredentialUnavailableError extends DeletionHmacError {}
 
 export function isDeletionHmacParseError(error: unknown): boolean {
   return (

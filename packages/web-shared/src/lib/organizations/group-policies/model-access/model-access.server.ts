@@ -312,13 +312,28 @@ export async function resolveOrganizationMemberModelPolicy(params: {
  */
 export async function resolveOrganizationDefaultModelPolicy(params: {
   organizationId: string;
+  fromDb?: typeof db;
 }): Promise<EffectiveOrganizationModelPolicy> {
   return evaluateEffectiveModelAccessPolicy(
     await getOrganizationGroupPolicyContext({
       organizationId: params.organizationId,
       subject: { type: 'defaultAccess' },
+      fromDb: params.fromDb,
     })
   );
+}
+
+/**
+ * Resolve the providers of many models with one batched lookup, for callers that
+ * evaluate the same policy across a catalog. The returned lookup matches
+ * `getProviderSlugsForModel` for every requested id, including unknown ones.
+ */
+export async function getProviderLookupForModels(
+  modelIds: readonly string[]
+): Promise<ProviderLookup> {
+  const providersByModel = await getProviderSlugsForModels(modelIds);
+  const noProviders: ReadonlySet<string> = new Set();
+  return async modelId => providersByModel.get(modelId) ?? noProviders;
 }
 
 export async function resolveOrganizationMemberModelDecision(params: {

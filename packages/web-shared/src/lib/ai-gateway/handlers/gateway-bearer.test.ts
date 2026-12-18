@@ -356,6 +356,68 @@ describe('legacy gateway organization header policy', () => {
     expect(ssoStatus).not.toHaveBeenCalled();
   });
 
+  test('organizationOnly skips a personal legacy bearer lookup', async () => {
+    legacyAuth.mockResolvedValue(personalAuth);
+
+    await expect(
+      getGatewayCatalogAuth(legacyHeaders(), undefined, { organizationOnly: true })
+    ).resolves.toBeNull();
+    expect(legacyAuth).not.toHaveBeenCalled();
+  });
+
+  test('organizationOnly still authenticates a UTS bearer', async () => {
+    const auth = await getGatewayCatalogAuth(
+      new Headers(),
+      { kind: 'uts', subject: SUBJECT, boundOrganizationId: ORG },
+      { organizationOnly: true }
+    );
+
+    expect(auth?.user?.id).toBe(SUBJECT);
+    expect(auth?.authFailedResponse).toBeNull();
+    expect(legacyAuth).not.toHaveBeenCalled();
+  });
+
+  test('organizationOnly skips a personal legacy JWT lookup', async () => {
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const payload = { kiloUserId: SUBJECT };
+    const token = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode(payload)}.signature`;
+    const headers = new Headers({ authorization: `Bearer ${token}` });
+
+    await expect(
+      getGatewayCatalogAuth(headers, undefined, { organizationOnly: true })
+    ).resolves.toBeNull();
+    expect(legacyAuth).not.toHaveBeenCalled();
+  });
+
+  test('organizationOnly preserves full authentication for a legacy organization header', async () => {
+    await expect(
+      getGatewayCatalogAuth(legacyHeaders(ORG), undefined, { organizationOnly: true })
+    ).resolves.toBe(orgAuth);
+    expect(legacyAuth).toHaveBeenCalledWith(
+      expect.objectContaining({ requestHeaders: expect.any(Headers) })
+    );
+  });
+
+  test.each([
+    ['organizationId', { organizationId: ORG }],
+    ['cloudAgentAuthority', { cloudAgentAuthority: { ownerId: SUBJECT, organizationId: ORG } }],
+  ])(
+    'organizationOnly preserves full authentication for a signed %s claim',
+    async (_claim, payload) => {
+      const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+      const token = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode(payload)}.signature`;
+      const headers = new Headers({ authorization: `Bearer ${token}` });
+
+      await expect(
+        getGatewayCatalogAuth(headers, undefined, { organizationOnly: true })
+      ).resolves.toBe(orgAuth);
+      expect(legacyAuth).toHaveBeenCalledWith({
+        adminOnly: false,
+        expectedAudience: KILO_GATEWAY_AUDIENCE,
+      });
+    }
+  );
+
   test('an unavailable policy preserves access in allow mode and is retryable during SSO enforcement', async () => {
     setPolicy('allow');
     ssoStatus.mockRejectedValue(new Error('policy database is unavailable'));

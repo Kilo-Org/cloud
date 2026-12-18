@@ -9,9 +9,10 @@ import {
 import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import {
   getEffectiveModelDecision,
+  getProviderLookupForModels,
   resolveOrganizationMemberModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 
@@ -23,6 +24,8 @@ jest.mock(
   '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server',
   () => ({
     getEffectiveModelDecision: jest.fn(),
+    getProviderLookupForModels: jest.fn(),
+    resolveOrganizationDefaultModelPolicy: jest.fn(),
     resolveOrganizationMemberModelPolicy: jest.fn(),
   })
 );
@@ -58,9 +61,14 @@ const catalog = {
 } satisfies KiloEmbeddingModelCatalog;
 
 const policy = {
-  requireModelInCurrentSnapshot: false,
+  requireModelInCurrentSnapshot: true,
   organizationModelDenyList: [],
-  memberGrant: { mode: 'unrestricted' },
+  memberGrant: {
+    mode: 'selected',
+    includeOrganizationBaseline: false,
+    modelAllowList: new Set<string>(),
+    providerAllowList: new Set<string>(),
+  },
   policyRevision: 1,
   customLlmGrantee: { organizationId: 'org-id', groupIds: [] },
 } satisfies Awaited<ReturnType<typeof resolveOrganizationMemberModelPolicy>>;
@@ -74,6 +82,10 @@ describe('GET /api/v1/embedding-models', () => {
       authFailedResponse: NextResponse.json(failureResult('Unauthorized'), { status: 401 }),
     });
     jest.mocked(resolveOrganizationMemberModelPolicy).mockResolvedValue(policy);
+    jest.mocked(getProviderLookupForModels).mockImplementation(async modelIds => {
+      const providers = new Map(modelIds.map(id => [id, new Set([id])]));
+      return async modelId => providers.get(modelId) ?? new Set();
+    });
     jest.mocked(getEffectiveModelDecision).mockResolvedValue({ allowed: true });
   });
 
@@ -85,10 +97,7 @@ describe('GET /api/v1/embedding-models', () => {
     expect(response.headers.get('Vary')).toBe('Authorization');
     expect(response.headers.get('ETag')).toMatch(/^"[0-9a-f]{64}"$/);
     await expect(response.json()).resolves.toEqual(catalog);
-    expect(getUserFromAuth).toHaveBeenCalledWith({
-      adminOnly: false,
-      expectedAudience: KILO_GATEWAY_AUDIENCE,
-    });
+    expect(getUserFromAuth).not.toHaveBeenCalled();
     expect(resolveOrganizationMemberModelPolicy).not.toHaveBeenCalled();
   });
 
@@ -101,6 +110,7 @@ describe('GET /api/v1/embedding-models', () => {
     expect(response.headers.get('Cache-Control')).toBe(PUBLIC_CACHE_CONTROL);
     expect(response.headers.get('Vary')).toBe('Authorization');
     await expect(response.json()).resolves.toEqual(catalog);
+    expect(getUserFromAuth).not.toHaveBeenCalled();
   });
 
   test('returns 304 for a matching If-None-Match', async () => {
@@ -144,6 +154,24 @@ describe('GET /api/v1/embedding-models', () => {
     expect(response.headers.get('Vary')).toBeNull();
   });
 
+  test('skips legacy personal bearer authentication while keeping responses private', async () => {
+    jest.mocked(getUserFromAuth).mockResolvedValue({
+      user: { id: 'user-id' } as NonNullable<Awaited<ReturnType<typeof getUserFromAuth>>['user']>,
+      organizationId: 'org-id',
+      authFailedResponse: null,
+    });
+
+    const response = await handleEmbeddingModelsRequest(
+      request({ Authorization: 'Bearer personal-token' })
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    await expect(response.json()).resolves.toEqual(catalog);
+    expect(getUserFromAuth).not.toHaveBeenCalled();
+    expect(resolveOrganizationMemberModelPolicy).not.toHaveBeenCalled();
+  });
+
   test('returns a retryable unavailable response when stored metadata and upstream fallback fail', async () => {
     jest.mocked(getKiloEmbeddingModelCatalogFromDatabase).mockResolvedValue(null);
 
@@ -166,7 +194,9 @@ describe('GET /api/v1/embedding-models', () => {
     });
 
     test('resolves policy once with readDb and checks every discovered model', async () => {
-      const response = await handleEmbeddingModelsRequest(new Request('https://example.test'));
+      const response = await handleEmbeddingModelsRequest(
+        request({ [ORGANIZATION_ID_HEADER]: 'org-id' })
+      );
 
       expect(resolveOrganizationMemberModelPolicy).toHaveBeenCalledTimes(1);
       const [policyInput] = jest.mocked(resolveOrganizationMemberModelPolicy).mock.calls[0];
@@ -178,8 +208,16 @@ describe('GET /api/v1/embedding-models', () => {
         kiloUserId: 'user-id',
       });
       expect(policyInput.fromDb === readDb).toBe(true);
+      expect(getProviderLookupForModels).toHaveBeenCalledTimes(1);
+      expect(getProviderLookupForModels).toHaveBeenCalledWith(
+        catalog.models.map(model => model.id)
+      );
       expect(jest.mocked(getEffectiveModelDecision).mock.calls).toEqual(
-        catalog.models.map(model => [policy, model.id])
+        catalog.models.map(model => [policy, model.id, expect.any(Function)])
+      );
+      const providerLookup = jest.mocked(getEffectiveModelDecision).mock.calls[0]?.[2];
+      await expect(providerLookup?.(KILO_DEFAULT_EMBEDDING_MODEL)).resolves.toEqual(
+        new Set([KILO_DEFAULT_EMBEDDING_MODEL])
       );
       await expect(response.json()).resolves.toEqual(catalog);
     });
@@ -189,7 +227,9 @@ describe('GET /api/v1/embedding-models', () => {
         allowed: modelId !== KILO_DEFAULT_EMBEDDING_MODEL,
       }));
 
-      const response = await handleEmbeddingModelsRequest(new Request('https://example.test'));
+      const response = await handleEmbeddingModelsRequest(
+        request({ [ORGANIZATION_ID_HEADER]: 'org-id' })
+      );
 
       expect(response.status).toBe(200);
       expect(response.headers.get('Cache-Control')).toBe('private, no-store');
@@ -203,7 +243,9 @@ describe('GET /api/v1/embedding-models', () => {
     test('returns 409 when no discovered model is allowed', async () => {
       jest.mocked(getEffectiveModelDecision).mockResolvedValue({ allowed: false });
 
-      const response = await handleEmbeddingModelsRequest(new Request('https://example.test'));
+      const response = await handleEmbeddingModelsRequest(
+        request({ [ORGANIZATION_ID_HEADER]: 'org-id' })
+      );
 
       expect(response.status).toBe(409);
       await expect(response.json()).resolves.toEqual({

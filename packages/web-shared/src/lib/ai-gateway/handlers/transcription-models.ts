@@ -12,6 +12,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/catalog-cache-headers';
 import {
   getEffectiveModelDecision,
+  getProviderLookupForModels,
   resolveOrganizationDefaultModelPolicy,
   resolveOrganizationMemberModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
@@ -24,24 +25,37 @@ export async function handleTranscriptionModelsRequest(
   request: Request
 ): Promise<NextResponse<{ error: string; message?: string } | OpenRouterModelsResponse>> {
   try {
-    const data = await getOpenRouterTranscriptionModels();
-    const bearer = await resolveGatewayBearer(request.headers);
-    const auth = await getGatewayCatalogAuth(request.headers, bearer ?? undefined);
+    const dataPromise = getOpenRouterTranscriptionModels();
+    const authPromise = (async () => {
+      const bearer = await resolveGatewayBearer(request.headers);
+      const auth = await getGatewayCatalogAuth(request.headers, bearer ?? undefined, {
+        organizationOnly: true,
+      });
+      return { bearer, auth };
+    })();
+    const [data, { bearer, auth }] = await Promise.all([dataPromise, authPromise]);
     if (auth?.authFailedResponse) return withoutHeadBody(request, auth.authFailedResponse);
     if (auth?.organizationId && auth.user && Array.isArray(data.data)) {
       // Resolve the member's policy once, then evaluate each catalog model.
       const policy =
         bearer?.kind === 'uts-org-bot' && bearer.botUserId === undefined
-          ? await resolveOrganizationDefaultModelPolicy({ organizationId: auth.organizationId })
+          ? await resolveOrganizationDefaultModelPolicy({
+              organizationId: auth.organizationId,
+              fromDb: readDb,
+            })
           : await resolveOrganizationMemberModelPolicy({
               organizationId: auth.organizationId,
               kiloUserId: auth.user.id,
               fromDb: readDb,
             });
-      const models = [];
-      for (const model of data.data) {
-        if ((await getEffectiveModelDecision(policy, model.id)).allowed) models.push(model);
-      }
+      const providerLookup =
+        policy.memberGrant.mode === 'unrestricted'
+          ? undefined
+          : await getProviderLookupForModels(data.data.map(model => model.id));
+      const decisions = await Promise.all(
+        data.data.map(model => getEffectiveModelDecision(policy, model.id, providerLookup))
+      );
+      const models = data.data.filter((_, index) => decisions[index]?.allowed);
       return catalogJsonResponse(request, { ...data, data: models }, { cacheScope: 'perCaller' });
     }
     const cacheScope: CatalogCacheScope =

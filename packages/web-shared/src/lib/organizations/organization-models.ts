@@ -9,6 +9,7 @@ import {
 import {
   allowsInferenceProviderUserByok,
   getEffectiveModelDecision,
+  getProviderLookupForModels,
   evaluateEffectiveModelAccessPolicy,
   type EffectiveModelDecision,
   type EffectiveOrganizationModelPolicy,
@@ -91,6 +92,19 @@ export async function getAvailableModelsForOrganization(
     countryCode: string | null;
   }
 ): Promise<OpenRouterModelsResponse> {
+  // The catalog, BYOK keys and policy context are independent reads. The BYOK
+  // serving decision waits for the policy, not the catalog.
+  const catalogPromise = getEnhancedOpenRouterModels({
+    countryCode,
+    fromDb,
+    includeEnkrypt: false,
+  });
+  const byokKeysPromise = getEnabledByokProviders(readDb, {
+    type: 'organization',
+    id: organizationId,
+  });
+  void catalogPromise.catch(() => undefined);
+  void byokKeysPromise.catch(() => undefined);
   const context = await getOrganizationGroupPolicyContext({ organizationId, subject, fromDb });
   const organization = context.organization;
   const policy = evaluateEffectiveModelAccessPolicy(context);
@@ -102,18 +116,17 @@ export async function getAvailableModelsForOrganization(
   // inference re-resolves the policy and the keys per request, so the lag cannot
   // change what a request may use. Threading `fromDb` would instead put the read on
   // the primary for list data alone.
-  const [responseData, { byokKeys, directByokCatalogServing }] = await Promise.all([
-    getEnhancedOpenRouterModels({ countryCode, fromDb }),
-    getEnabledByokProviders(readDb, { type: 'organization', id: organizationId }).then(
-      async byokKeys => ({
-        byokKeys,
-        directByokCatalogServing: await getAllowedDirectByokCatalogServing(
-          organizationId,
-          policy,
-          byokKeys
-        ),
-      })
+  const byokKeysWithServing = byokKeysPromise.then(async byokKeys => ({
+    byokKeys,
+    directByokCatalogServing: await getAllowedDirectByokCatalogServing(
+      organizationId,
+      policy,
+      byokKeys
     ),
+  }));
+  const [responseData, { byokKeys, directByokCatalogServing }] = await Promise.all([
+    catalogPromise,
+    byokKeysWithServing,
   ]);
   const byokProviderIds = byokKeys.map(key => key.providerId);
   const { filteredModels, allowedProvidersByModel } = await applyModelPolicyToCatalog(
@@ -139,14 +152,21 @@ export async function getAvailableModelsForOrganization(
     availableModels.push(buildAutoModelCatalogEntry(ORG_AUTO_MODEL));
   }
 
-  availableModels.push(...(await getDirectByokModels(byokKeys)));
-  availableModels.push(
-    ...(await listAvailableCustomLlms(
+  const [directByokModels, customLlms] = await Promise.all([
+    getDirectByokModels(byokKeys),
+    listAvailableCustomLlms(
       organizationId,
       context.groups.map(group => group.id),
       countryCode
-    ))
-  );
+    ),
+  ]);
+  availableModels.push(...directByokModels);
+  availableModels.push(...customLlms);
+
+  // Start the benchmark snapshot before the independent tagging reads so the two
+  // overlap, while still capturing it after BYOK and custom LLM lookups settle.
+  const enkryptSnapshot = getEnkryptBenchmarks({ fromDb });
+  void enkryptSnapshot.catch(() => undefined);
 
   const chatGptOwner = chatGptByokOwner(organizationId, subject, audience, organizationBot);
   if (chatGptOwner) {
@@ -173,7 +193,7 @@ export async function getAvailableModelsForOrganization(
     isNonTrialEnterprise
   );
 
-  const snapshot = await getEnkryptBenchmarks({ fromDb });
+  const snapshot = await enkryptSnapshot;
   return {
     ...responseData,
     data: publishEnkryptModels(
@@ -273,9 +293,14 @@ async function applyModelPolicyToCatalog(
     return { filteredModels, allowedProvidersByModel };
   }
 
+  const providerLookup = await getProviderLookupForModels(candidates.map(model => model.id));
+  const decisions = await Promise.all(
+    candidates.map(model => getEffectiveModelDecision(policy, model.id, providerLookup))
+  );
   const inferenceCheck = { checked: 0, withoutProviders: 0 };
-  for (const model of candidates) {
-    const decision = await getEffectiveModelDecision(policy, model.id);
+  for (const [index, model] of candidates.entries()) {
+    const decision = decisions[index];
+    if (decision === undefined) continue;
     if (!decision.allowed && !directByokCatalogServing.has(model.id)) {
       if (!allowsInferenceProviderUserByok(decision)) {
         continue;

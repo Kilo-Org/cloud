@@ -10,6 +10,7 @@ import {
 } from '@kilocode/db/schema';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { interactiveSsoProof, patSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import {
@@ -23,7 +24,10 @@ import { failureResult, type FailureResult } from '@kilocode/web-shared/lib/mayb
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import {
+  decodeSegment,
+  kiloApiBearerFamily,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import {
@@ -609,6 +613,25 @@ export async function refuseVerifiedLegacyGatewayOrganization(organizationId: st
   return undefined;
 }
 
+/**
+ * Unverified hint: whether a legacy bearer names an organization or carries a Cloud Agent
+ * authority. Only such credentials can produce an organization on a catalog route; the
+ * verifier proves the claim before it is used.
+ */
+function legacyBearerMaySelectOrganization(headers: Headers): boolean {
+  const authorization = headers.get('authorization');
+  if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) return false;
+  const token = extractBearerToken(authorization);
+  if (token === null || token === 'anonymous') return false;
+  if (kiloApiBearerFamily(token) === 'uts') return true;
+  const payload = decodeSegment(token.split('.')[1] ?? '');
+  return (
+    typeof payload === 'object' &&
+    payload !== null &&
+    (Object.hasOwn(payload, 'organizationId') || Object.hasOwn(payload, 'cloudAgentAuthority'))
+  );
+}
+
 async function getGatewayLegacyAuth(headers: Headers) {
   const organizationHeader = requestedOrganizationId(headers);
   const token =
@@ -629,9 +652,20 @@ export async function getGatewayUserFromAuth(headers: Headers, bearer?: GatewayB
 
 /** Public catalog routes preserve the legacy fallback only for the legacy path. */
 /** The bearer the catalog route resolves; passed in so the route can see its kind too. */
-export async function getGatewayCatalogAuth(headers: Headers, bearer?: GatewayBearer) {
+export async function getGatewayCatalogAuth(
+  headers: Headers,
+  bearer?: GatewayBearer,
+  options?: { organizationOnly?: boolean }
+) {
   const decision = bearer ?? (await resolveGatewayBearer(headers));
   if (decision.kind !== 'legacy') return authorizePresentedBearer(decision, headers);
+  if (
+    options?.organizationOnly &&
+    requestedOrganizationId(headers) === null &&
+    !legacyBearerMaySelectOrganization(headers)
+  ) {
+    return null;
+  }
   try {
     const auth = await getGatewayLegacyAuth(headers);
     return auth.user || auth.utsRefusal ? auth : null;

@@ -3571,6 +3571,13 @@
       "when": 1797590000000,
       "tag": "0509_cli_sessions_v2_live_roster_active_index",
       "breakpoints": true
+    },
+    {
+      "idx": 510,
+      "version": "7",
+      "when": 1797600000000,
+      "tag": "0510_security_audit_log_finding_occurred_index",
+      "breakpoints": true
     }
   ]
 }

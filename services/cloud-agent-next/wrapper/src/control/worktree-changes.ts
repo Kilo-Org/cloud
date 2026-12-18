@@ -826,7 +826,7 @@ async function collectSnapshotFiles({
         ? undefined
         : (cached?.state ??
           (await inspectWorktreeFile(root, file.path, file.status === 'deleted')));
-      if (state) await verifyWorktreeFile(state);
+      if (cached?.state) await verifyWorktreeFile(cached.state);
       const input = { state, bytes: cached?.bytes };
       contentInputs.set(identity, input);
       let patchBytes: Buffer;
@@ -879,7 +879,9 @@ async function collectSnapshotFiles({
         const bytes = deleted
           ? await readBlob(beforeRef, file.path, MAX_WORKTREE_FILE_BYTES)
           : (cached?.bytes ??
-            (await readWorktreeFile(state, MAX_WORKTREE_FILE_BYTES, remainingTime)));
+            (await readWorktreeFile(state, MAX_WORKTREE_FILE_BYTES, remainingTime, {
+              preVerified: true,
+            })));
         input.bytes = bytes;
         if (isBinary(bytes)) throw new WorktreeFileCaptureError('binary');
         decodeWorktreeUtf8(bytes);
@@ -971,22 +973,36 @@ async function collectSnapshotFiles({
       remainingTime();
       if (input.state) await verifyWorktreeFile(input.state);
       let bytes: Buffer;
+      let stateVerified = false;
       if (file.status === 'deleted') {
         const beforeRef =
           file.scope === 'uncommitted' ? summary.comparison.head : summary.comparison.mergeBase;
-        bytes =
-          input.bytes ?? (await readBlob(beforeRef, file.path, MAX_WORKTREE_CONTENT_BYTES - 1));
+        if (input.bytes) {
+          bytes = input.bytes;
+          stateVerified = true;
+        } else {
+          bytes = await readBlob(beforeRef, file.path, MAX_WORKTREE_CONTENT_BYTES - 1);
+        }
       } else if (file.scope === 'against-base-branch') {
         bytes = await readBlob(summary.comparison.head, file.path, MAX_WORKTREE_CONTENT_BYTES - 1);
       } else {
         if (!input.state?.stat || input.state.stat.size >= MAX_WORKTREE_CONTENT_BYTES) {
           throw new WorktreeFileCaptureError('too_large');
         }
-        bytes =
-          input.bytes ??
-          (await readWorktreeFile(input.state, MAX_WORKTREE_CONTENT_BYTES - 1, remainingTime));
+        if (input.bytes) {
+          bytes = input.bytes;
+          stateVerified = true;
+        } else {
+          bytes = await readWorktreeFile(
+            input.state,
+            MAX_WORKTREE_CONTENT_BYTES - 1,
+            remainingTime,
+            { preVerified: true }
+          );
+          stateVerified = true;
+        }
       }
-      if (input.state) await verifyWorktreeFile(input.state);
+      if (input.state && !stateVerified) await verifyWorktreeFile(input.state);
       remainingTime();
       if (isBinary(bytes)) throw new WorktreeFileCaptureError('binary');
       const text = decodeWorktreeUtf8(bytes);

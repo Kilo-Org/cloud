@@ -2,7 +2,10 @@ import type { IngestEvent } from '../../../src/shared/protocol.js';
 import { runAutoCommit, type AutoCommitOptions, type AutoCommitResult } from '../auto-commit.js';
 import { isEnvironmentRoot, type RouteRoot } from './workspace-roots.js';
 
-type RootAutoCommitOptions = Omit<AutoCommitOptions, 'workspacePath' | 'upstreamBranch'>;
+type RootAutoCommitOptions = Omit<
+  AutoCommitOptions,
+  'workspacePath' | 'upstreamBranch' | 'remoteUrl'
+>;
 
 export type RootAutoCommitOutcome = {
   root: RouteRoot;
@@ -65,6 +68,7 @@ export async function autoCommitRoots(input: {
           const result = await autoCommit({
             ...input.options,
             workspacePath: root.directory,
+            ...(root.gitUrl === undefined ? {} : { remoteUrl: root.gitUrl }),
             ...(root.requestedBranch === undefined ? {} : { upstreamBranch: root.requestedBranch }),
             onEvent: event => input.options.onEvent(eventForRoot(root, event)),
           });

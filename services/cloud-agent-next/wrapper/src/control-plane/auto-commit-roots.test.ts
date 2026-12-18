@@ -152,6 +152,27 @@ describe('autoCommitRoots result handling', () => {
     expect('upstreamBranch' in (calls[1] ?? {})).toBe(false);
   });
 
+  it('passes each root clone URL as the trusted push destination', async () => {
+    const calls: AutoCommitOptions[] = [];
+    await autoCommitRoots({
+      roots: [
+        {
+          directory: '/workspace/web',
+          repoFullName: 'acme/web',
+          gitUrl: 'https://github.com/acme/web.git',
+          requestedBranch: undefined,
+        },
+      ],
+      options: { kiloClient, onEvent: () => undefined },
+      autoCommit: async opts => {
+        calls.push(opts);
+        return { success: true };
+      },
+    });
+
+    expect(calls[0]?.remoteUrl).toBe('https://github.com/acme/web.git');
+  });
+
   it('passes cancellation to every concurrent root', async () => {
     const controller = new AbortController();
     const seen: string[] = [];

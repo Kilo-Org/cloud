@@ -207,7 +207,6 @@ export async function POST(request: Request) {
   if (!isSameOriginBotConsentPost(request)) {
     return errorPage(
       'Invalid Request',
-
       'This confirmation has to be submitted from the Kilo app.',
       403
     );

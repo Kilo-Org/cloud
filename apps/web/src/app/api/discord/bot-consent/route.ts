@@ -42,8 +42,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (!isSameOriginBotConsentPost(request))
-    return new Response(null, { status: 403, headers });
+  if (!isSameOriginBotConsentPost(request)) return new Response(null, { status: 403, headers });
 
   const form = await request.formData().catch(() => null);
   const value = form?.get('state');

@@ -143,7 +143,7 @@ export type CustomRouterRequestContext = {
   headers: Headers;
   /** `uts` when a verified UTS user bearer authenticated the request, never a browser session. */
   bearerFamily: 'legacy' | 'uts';
-  /** The organization a UTS bearer is bound to; null for a personal UTS grant. */
+  /** The organization the credential itself is bound to; null for an unbound credential. */
   verifiedOrganizationId: string | null;
 };
 
@@ -207,7 +207,20 @@ async function resolveRequestContext(
   }
 
   const authOrganizationId = auth.organizationId ?? null;
+  const bearerFamily = auth.userBearerFamily === 'uts' ? ('uts' as const) : ('legacy' as const);
+  const verifiedOrganizationId =
+    auth.signedOrganizationId?.toLowerCase() ??
+    (auth.userBearerFamily === 'uts' ? (authOrganizationId?.toLowerCase() ?? null) : null);
+  if (verifiedOrganizationId !== null && queryOrganizationId !== null) {
+    if (!z.uuid().safeParse(queryOrganizationId).success) {
+      throw new CustomRouterApiError('invalid_request', 'Invalid organization ID');
+    }
+    if (queryOrganizationId.toLowerCase() !== verifiedOrganizationId) {
+      throw new CustomRouterApiError('forbidden', 'You do not have access to this organization');
+    }
+  }
   if (
+    verifiedOrganizationId === null &&
     auth.userBearerFamily !== 'uts' &&
     queryOrganizationId &&
     authOrganizationId &&
@@ -218,9 +231,7 @@ async function resolveRequestContext(
       'The organizationId query parameter does not match the organization header'
     );
   }
-  const organizationId = authOrganizationId ?? queryOrganizationId;
-  const bearerFamily = auth.userBearerFamily === 'uts' ? ('uts' as const) : ('legacy' as const);
-  const verifiedOrganizationId = auth.userBearerFamily === 'uts' ? authOrganizationId : null;
+  const organizationId = verifiedOrganizationId ?? authOrganizationId ?? queryOrganizationId;
   if (!organizationId)
     return {
       user: auth.user,
@@ -387,13 +398,17 @@ async function readJsonBody(request: NextRequest): Promise<unknown> {
 type ScopedOwner = { owner: CustomRouterOwner; canEdit: boolean };
 
 function resolveScopedOwner(context: CustomRouterRequestContext, scope: OwnerType): ScopedOwner {
-  // A verified UTS bearer names its tenant: an organization-bound token never reaches a personal
-  // router, and a personal token never reaches an organization router.
-  if (context.bearerFamily === 'uts' && context.verifiedOrganizationId !== null) {
-    if (scope === 'user') throw routerNotFound();
-  }
+  // A credential bound to an organization names its tenant: it never reaches a personal router,
+  // and a personal UTS token never reaches an organization router.
+  if (context.verifiedOrganizationId !== null && scope === 'user') throw routerNotFound();
   if (scope === 'user') return { owner: { type: 'user', id: context.user.id }, canEdit: true };
   if (!context.organization) throw routerNotFound();
+  if (
+    context.verifiedOrganizationId !== null &&
+    context.organization.id.toLowerCase() !== context.verifiedOrganizationId
+  ) {
+    throw routerNotFound();
+  }
   if (context.bearerFamily === 'uts' && context.verifiedOrganizationId === null) {
     throw routerNotFound();
   }
@@ -897,10 +912,13 @@ export async function listCustomRoutersResponse(
   context: CustomRouterRequestContext
 ): Promise<NextResponse> {
   const utsTenant = context.bearerFamily === 'uts';
-  const personalVisible = !utsTenant || context.verifiedOrganizationId === null;
+  const organizationBound = context.verifiedOrganizationId !== null;
+  const personalVisible = !organizationBound;
   const organizationVisible =
     context.organization !== null &&
-    (!utsTenant || context.verifiedOrganizationId === context.organization.id);
+    (organizationBound
+      ? context.organization.id.toLowerCase() === context.verifiedOrganizationId
+      : !utsTenant);
   const owners: CustomRouterOwner[] = [];
   if (personalVisible) owners.push({ type: 'user', id: context.user.id });
   if (organizationVisible && context.organization)
@@ -918,7 +936,11 @@ export async function listCustomRoutersResponse(
   );
   return NextResponse.json({
     routers: summaries,
-    canCreate: utsTenant ? personalVisible || orgCanEdit : !context.organization || orgCanEdit,
+    canCreate: organizationBound
+      ? orgCanEdit
+      : utsTenant
+        ? personalVisible || orgCanEdit
+        : !context.organization || orgCanEdit,
   });
 }
 

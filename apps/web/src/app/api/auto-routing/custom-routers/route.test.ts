@@ -178,12 +178,13 @@ function request(
 
 const params = (scope: string, slug: string) => ({ params: Promise.resolve({ scope, slug }) });
 
-function signIn(user: User, organizationId?: string) {
+function signIn(user: User, organizationId?: string, signedOrganizationId?: string) {
   mockedGetUserFromAuth.mockResolvedValue({
     user,
     authFailedResponse: null,
     credential: 'session',
     ...(organizationId ? { organizationId } : {}),
+    ...(signedOrganizationId ? { signedOrganizationId } : {}),
   } as never);
 }
 
@@ -969,6 +970,100 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(listed.body.routers.map(router => router.modelId)).toEqual([
         'kilo-auto/custom/coding',
       ]);
+    });
+
+    test('a legacy organization-bound bearer token cannot list or mutate personal routers', async () => {
+      const organization = await createTestOrganization('Acme', user.id, 0);
+      await create(routerBody());
+      await create(
+        routerBody({ scope: 'org', slug: 'team' }),
+        `?organizationId=${organization.id}`
+      );
+      signIn(user, organization.id, organization.id);
+
+      const listed = await list();
+      expect(listed.status).toBe(200);
+      expect(listed.body.routers.map(router => router.modelId)).toEqual([
+        'kilo-auto/custom/org/team',
+      ]);
+      expect(listed.body.canCreate).toBe(true);
+
+      expect(
+        await errorOf(await getRouter(request('/user/coding'), params('user', 'coding')))
+      ).toMatchObject({ status: 404, body: { error: { code: 'router_not_found' } } });
+      expect(
+        (
+          await updateRouter(
+            request('/user/coding', { method: 'PATCH', body: { name: 'Stolen' } }),
+            params('user', 'coding')
+          )
+        ).status
+      ).toBe(404);
+      expect(
+        (
+          await deleteRouter(
+            request('/user/coding', { method: 'DELETE' }),
+            params('user', 'coding')
+          )
+        ).status
+      ).toBe(404);
+      expect((await create(routerBody({ scope: 'user', slug: 'stolen' }))).status).toBe(404);
+      expect(
+        (
+          await registerClientEntry(
+            request('/user/coding/client-entries', {
+              method: 'POST',
+              body: { entry: clientEntry('qwen3:8b') },
+            }),
+            params('user', 'coding')
+          )
+        ).status
+      ).toBe(404);
+      expect(
+        (
+          await removeClientEntry(
+            request('/user/coding/client-entries?provider=ollama&model=qwen3%3A8b', {
+              method: 'DELETE',
+            }),
+            params('user', 'coding')
+          )
+        ).status
+      ).toBe(404);
+      const [row] = await db
+        .select()
+        .from(auto_routing_custom_routers)
+        .where(eq(auto_routing_custom_routers.slug, 'coding'));
+      expect(row?.name).toBe('Coding');
+      expect((await getRouter(request('/org/team'), params('org', 'team'))).status).toBe(200);
+    });
+
+    test('a legacy organization-bound bearer token validates its tenant selector and edit rights', async () => {
+      const organization = await createTestOrganization('Acme', user.id, 0);
+      const other = await createTestOrganization('Other', user.id, 0);
+      const member = await insertTestUser();
+      await addUserToOrganization(organization.id, member.id, 'member');
+      await create(
+        routerBody({ scope: 'org', slug: 'team' }),
+        `?organizationId=${organization.id}`
+      );
+      signIn(member);
+      await create(routerBody());
+      signIn(member, organization.id, organization.id);
+
+      const listed = await list();
+      expect(listed.status).toBe(200);
+      expect(listed.body.routers.map(router => [router.modelId, router.canEdit])).toEqual([
+        ['kilo-auto/custom/org/team', false],
+      ]);
+      expect(listed.body.canCreate).toBe(false);
+
+      expect((await list(`?organizationId=${organization.id.toUpperCase()}`)).status).toBe(200);
+      expect(
+        await errorOf(await listRouters(request(`?organizationId=${other.id}`)))
+      ).toMatchObject({ status: 403, body: { error: { code: 'forbidden' } } });
+      expect(await errorOf(await listRouters(request('?organizationId=not-a-uuid')))).toMatchObject(
+        { status: 400, body: { error: { code: 'invalid_request' } } }
+      );
     });
   });
 

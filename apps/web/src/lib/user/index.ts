@@ -35,7 +35,10 @@ import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import { runAfterResponse } from '@/lib/after-response';
 import { addSsoUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  resolveSsoAuthorityForDomain,
+  type SsoDomainAuthority,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import type {
   UtsAuthMethodObservation,
@@ -448,6 +451,7 @@ export type CreateOrUpdateUserResult =
         user: User;
         isNew: boolean;
         deferredSignInEvent?: DeferredSignInEvent;
+        verifiedSsoAuthority?: SsoDomainAuthority;
       },
       UserSettlementError
     >
@@ -1057,6 +1061,7 @@ export async function createOrUpdateUser(
   }
   const existingUser = options.newAccountOnly ? null : await findAndSyncExistingUser(args);
   if (existingUser) {
+    let verifiedSsoAuthority: SsoDomainAuthority | undefined;
     if (options.forbidSsoRequiredDomain) {
       const domain = getLowerDomainFromEmail(existingUser.google_user_email);
       if (!domain) return failureResult('SYSTEM_ERROR');
@@ -1071,11 +1076,13 @@ export async function createOrUpdateUser(
       if (domainCheck === null) return failureResult('SIGNUP-UNAVAILABLE');
       if (domainCheck.status === 'required') throw new SsoRequiredDomainError();
       if (domainCheck.status !== 'not_required') return failureResult('SIGNUP-UNAVAILABLE');
+      verifiedSsoAuthority = domainCheck;
     }
     if (deferSignInAnalytics) {
       return successResult({
         user: existingUser,
         isNew: false,
+        ...(verifiedSsoAuthority ? { verifiedSsoAuthority } : {}),
         deferredSignInEvent: {
           distinctId: existingUser.google_user_email,
           event: 'user_signed_in',
@@ -1100,7 +1107,11 @@ export async function createOrUpdateUser(
         id: existingUser.id,
       },
     });
-    return successResult({ user: existingUser, isNew: false });
+    return successResult({
+      user: existingUser,
+      isNew: false,
+      ...(verifiedSsoAuthority ? { verifiedSsoAuthority } : {}),
+    });
   }
 
   // check to see if we have a user with the same email. An identity provider may
@@ -1158,6 +1169,7 @@ export async function createOrUpdateUser(
 
     if (shouldLink) {
       let linkedUser = userByEmail;
+      let verifiedSsoAuthority: SsoDomainAuthority | undefined;
       if (args.provider === 'workos') {
         if (isBlockedAccount(userByEmail)) {
           return failureResult('BLOCKED');
@@ -1244,6 +1256,7 @@ export async function createOrUpdateUser(
                     ssoDomainUnavailable = true;
                     return false;
                   }
+                  verifiedSsoAuthority = authority;
                   return true;
                 },
               }
@@ -1259,6 +1272,7 @@ export async function createOrUpdateUser(
         return successResult({
           user: linkedUser,
           isNew: false,
+          ...(verifiedSsoAuthority ? { verifiedSsoAuthority } : {}),
           deferredSignInEvent: {
             distinctId: userByEmail.google_user_email,
             event: 'user_signed_in_with_different_id_and_auto_linked',
@@ -1292,7 +1306,11 @@ export async function createOrUpdateUser(
           new_hosted_domain: args.hosted_domain,
         },
       });
-      return successResult({ user: linkedUser, isNew: false });
+      return successResult({
+        user: linkedUser,
+        isNew: false,
+        ...(verifiedSsoAuthority ? { verifiedSsoAuthority } : {}),
+      });
     } else {
       // User signed in with a different ID, but same email
       posthogClient.capture({
@@ -1522,6 +1540,7 @@ export async function createOrUpdateUser(
   type TxResult = Result<{ user: User }, UserSettlementError>;
   let txResult: TxResult;
   let caughtError: unknown;
+  let verifiedSignupSsoAuthority: SsoDomainAuthority | undefined;
   try {
     const writeSignup = async (tx: DrizzleTransaction): Promise<TxResult> => {
       // WorkOS settlement rechecks its domain authority under the domain lock
@@ -1558,6 +1577,7 @@ export async function createOrUpdateUser(
         }
         if (authority.status === 'required') throw new SsoRequiredDomainError();
         if (authority.status !== 'not_required') return failureResult('SIGNUP-UNAVAILABLE');
+        verifiedSignupSsoAuthority = authority;
       }
       const dedupResult = await checkNormalizedEmailUnique(
         args.google_user_email,
@@ -1681,6 +1701,7 @@ export async function createOrUpdateUser(
   return successResult({
     user: savedUser,
     isNew: true,
+    ...(verifiedSignupSsoAuthority ? { verifiedSsoAuthority: verifiedSignupSsoAuthority } : {}),
   });
 }
 

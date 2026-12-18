@@ -551,6 +551,12 @@ export const AgentChatPanel = ({
       // Refresh stale enabled servers with the PLAIN global fetch (never the gateway-authed fetch — that would leak the Kilo token to a third party).
       const nextServers = await refreshRemoteMcpServersOnMount({
         fetch: globalThis.fetch,
+        onProgress: update => {
+          if (cancelled) {
+            return;
+          }
+          store.set(remoteMcpStoreAtom, update(store.get(remoteMcpStoreAtom)));
+        },
         servers: loaded.servers,
         signal: abort.signal,
         storageArea: storage,

@@ -173,7 +173,7 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
     const sid2Grant = await mintNativeDeviceFromBrowser(accountId, sid2Browser);
 
     // Redeem a first-party device code approved by sid1Browser to prove gatePassOrigin copies sid.
-    const redeemedGatePassId = await insertGatePass(owner, accountId, sid1Browser, 'device_approve');
+    const redeemedGatePassId = await insertGatePass(owner, accountId, 'device_approve', sid1Browser);
     const redeemedDeviceCodeHash = sha256(randomUUID());
     await owner.query(
       `INSERT INTO uts.device_codes (
@@ -193,7 +193,12 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
           clientId: 'kilo-cli',
           firstParty: {
             clientClass: 'desktop',
-            dpopJkt: randomBytes(32),
+            grantId: deviceGrantId,
+            proof: {
+              jkt: randomBytes(32),
+              jti: randomUUID(),
+              iat: Math.floor(Date.now() / 1000),
+            },
             device: {
               label: 'CLI Box',
               platform: 'linux',
@@ -203,7 +208,6 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
               city: 'San Francisco',
             },
           },
-          grantId: deviceGrantId,
           refreshTokenHash: sha256(randomUUID()),
           scopes: null,
           resources: null,
@@ -214,8 +218,8 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
     expect(redeemedDevice.outcome).toBe('issued');
 
     // Leave approved device codes bound to sid1Browser (must be denied) and sid2Browser (must stay approved).
-    const sid1PendingGate = await insertGatePass(owner, accountId, sid1Browser, 'device_approve');
-    const sid2PendingGate = await insertGatePass(owner, accountId, sid2Browser, 'device_approve');
+    const sid1PendingGate = await insertGatePass(owner, accountId, 'device_approve', sid1Browser);
+    const sid2PendingGate = await insertGatePass(owner, accountId, 'device_approve', sid2Browser);
     const sid1DeviceCodeHash = sha256(randomUUID());
     const sid2DeviceCodeHash = sha256(randomUUID());
     await owner.query(
@@ -437,7 +441,7 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
        VALUES ($1, 'TP Client', ARRAY['https://tp.example.com/cb'], '{}'::jsonb, now(), now() + interval '1 day')`,
       [tpClientId]
     );
-    const consentGate = await insertGatePass(owner, accountId, browser1, 'third_party_consent');
+    const consentGate = await insertGatePass(owner, accountId, 'third_party_approve', browser1);
     const consentId = randomUUID();
     await owner.query(
       `INSERT INTO uts.third_party_consents (id, account_id, client_id, scopes, gate_pass_id)
@@ -450,8 +454,8 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
        VALUES ($1, $2, $3, $4, ARRAY['kilo-api:user.read']::uts.scope_set, now(), ARRAY['oauth']::uts.auth_method[], now() + interval '30 days')`,
       [tpFamilyId, accountId, tpClientId, consentId]
     );
-    const fpDeviceGate = await insertGatePass(owner, accountId, browser1, 'device_approve');
-    const tpDeviceGate = await insertGatePass(owner, accountId, browser2, 'device_approve');
+    const fpDeviceGate = await insertGatePass(owner, accountId, 'device_approve', browser1);
+    const tpDeviceGate = await insertGatePass(owner, accountId, 'device_approve', browser2);
     const fpDeviceCodeHash = sha256(randomUUID());
     const tpDeviceCodeHash = sha256(randomUUID());
     await owner.query(

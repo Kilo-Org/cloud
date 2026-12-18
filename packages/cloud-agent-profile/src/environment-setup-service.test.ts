@@ -150,8 +150,7 @@ function createFakeDatabase(target: CloudAgentEnvironment | null) {
     },
     insertedRunData: () => {
       const statement = statements.find(
-        entry =>
-          entry.kind === 'insert' && entry.table === cloud_agent_environment_setup_runs
+        entry => entry.kind === 'insert' && entry.table === cloud_agent_environment_setup_runs
       );
       if (!statement || statement.kind !== 'insert') {
         throw new Error('expected a setup run insert');

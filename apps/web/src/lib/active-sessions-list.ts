@@ -444,7 +444,7 @@ export type ListActiveSessionsInput = {
   signal?: AbortSignal;
   /**
    * The earlier absolute deadline the caller already has (the mobile procedure
-   * window). The read budget may not end after it.
+   * window). Both the read and merge phases may not end after it.
    */
   deadlineAt?: number;
 };
@@ -580,7 +580,10 @@ export async function listActiveSessions({
   signal,
   deadlineAt,
 }: ListActiveSessionsInput): Promise<{ sessions: ActiveSession[] }> {
-  const mergeDeadlineAt = Date.now() + ACTIVE_SESSIONS_LIST_BUDGET_MS;
+  const mergeDeadlineAt = Math.min(
+    Date.now() + ACTIVE_SESSIONS_LIST_BUDGET_MS,
+    deadlineAt ?? Number.POSITIVE_INFINITY
+  );
   // Normal list callers retain best-effort behavior. Background snapshots
   // require an authoritative read so outages never erase last-known work.
   let parsed: { sessions: ActiveSession[] } = { sessions: [] };

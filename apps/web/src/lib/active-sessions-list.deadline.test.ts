@@ -324,6 +324,149 @@ describe('listActiveSessions budgets', () => {
     }
   });
 
+  it('caps a stalled enrichment read at an earlier caller deadline', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const deadlineAt = Date.now() + 1_000;
+      const pending = listActiveSessions({
+        userId: 'user-1',
+        organizationId: undefined,
+        includeCloudAgentSessions: false,
+        deadlineAt,
+      });
+      const { settled } = trackSettled(pending);
+
+      await jest.advanceTimersByTimeAsync(999);
+      expect(settled()).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toEqual({ sessions: liveSessions });
+      expect(warn).toHaveBeenCalledWith(
+        '[active-sessions] enrichment db query failed:',
+        expect.anything()
+      );
+    } finally {
+      warn.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('caps a stalled cloud-candidate read at an earlier caller deadline', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      selectMock.mockReturnValueOnce(fakeQuery('fail'));
+      const deadlineAt = Date.now() + 1_000;
+      const pending = listActiveSessions({
+        userId: 'user-1',
+        organizationId: undefined,
+        includeCloudAgentSessions: true,
+        deadlineAt,
+      });
+      const { settled } = trackSettled(pending);
+
+      await jest.advanceTimersByTimeAsync(999);
+      expect(settled()).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toEqual({ sessions: liveSessions });
+      expect(warn).toHaveBeenCalledWith(
+        '[active-sessions] cloud candidates db query failed:',
+        expect.anything()
+      );
+    } finally {
+      warn.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('fails an organization-filtered merge at an earlier caller deadline', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const deadlineAt = Date.now() + 1_000;
+      const pending = listActiveSessions({
+        userId: 'user-1',
+        organizationId: ORGANIZATION_ID,
+        includeCloudAgentSessions: false,
+        deadlineAt,
+      });
+      const rejection = pending.catch((error: unknown) => error);
+      const { settled } = trackSettled(pending);
+
+      await jest.advanceTimersByTimeAsync(999);
+      expect(settled()).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1);
+      const error = await rejection;
+      expect(error).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Active sessions took too long to resolve',
+      });
+      expect(isAnswerBudgetError(error)).toBe(true);
+      expect(loggedBudgetEvent(warn)).toEqual({
+        event: 'active_sessions_list_budget_exhausted',
+        phase: 'enrichment',
+        budget: 'active_sessions_list',
+      });
+    } finally {
+      warn.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not extend the merge budget for a later caller deadline', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const pending = listActiveSessions({
+        userId: 'user-1',
+        organizationId: undefined,
+        includeCloudAgentSessions: false,
+        deadlineAt: Date.now() + 60_000,
+      });
+      const { settled } = trackSettled(pending);
+
+      await jest.advanceTimersByTimeAsync(ANSWER_BUDGET_MS - 1);
+      expect(settled()).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toEqual({ sessions: liveSessions });
+    } finally {
+      warn.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('rejects an already-elapsed caller deadline without dispatching merge queries', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const deadlineAt = Date.now();
+      const pending = listActiveSessions({
+        userId: 'user-1',
+        organizationId: ORGANIZATION_ID,
+        includeCloudAgentSessions: true,
+        deadlineAt,
+      });
+      const rejection = pending.catch((error: unknown) => error);
+
+      const error = await rejection;
+      expect(error).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(isAnswerBudgetError(error)).toBe(true);
+      expect(selectMock).not.toHaveBeenCalled();
+      expect(loggedBudgetEvent(warn)).toEqual({
+        event: 'active_sessions_list_budget_exhausted',
+        phase: 'cloud_candidates',
+        budget: 'active_sessions_list',
+      });
+    } finally {
+      warn.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
   it('caps the session-ingest read at an earlier caller deadline', async () => {
     selectMock.mockImplementation(() => fakeQuery([]));
     const deadlineAt = Date.now() + 1_000;

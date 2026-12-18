@@ -346,6 +346,19 @@ export async function injectVercelModels({
   const openRouterProvidersByVercelId = new Map<string, ProviderData[]>();
   for (const providerData of providerModelData) {
     const vercelProviderId = openRouterToVercelInferenceProviderId(providerData.provider.slug);
+    // Match original listings before adding Vercel-only ones. Variants such as :free can have
+    // their own Vercel ID and providers, independent of the standard model's endpoints.
+    for (const model of providerData.models) {
+      if (!model.endpoint) continue;
+      const vercelId = mapResolvedModelIdToVercel(
+        getSnapshotModelVariantId(model),
+        vercelModelIdOverrides
+      );
+      const shared = vercelModels[vercelId]?.endpoints.some(
+        endpoint => getVercelEndpointProviderId(endpoint) === vercelProviderId
+      );
+      if (!shared) model.endpoint.openrouter_required = true;
+    }
     openRouterProvidersByVercelId.set(vercelProviderId, [
       ...(openRouterProvidersByVercelId.get(vercelProviderId) ?? []),
       providerData,

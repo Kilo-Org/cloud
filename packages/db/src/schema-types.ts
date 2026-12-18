@@ -3129,6 +3129,8 @@ export const OpenRouterEndpoint = z.object({
    * inference for it there.
    */
   vercel_inference_regions: z.array(OrganizationDataRegionSchema).optional().catch(undefined),
+  /** Only OpenRouter serves this model at this provider. Older snapshots omit the flag. */
+  openrouter_required: z.literal(true).optional().catch(undefined),
 });
 
 export type OpenRouterModel = z.infer<typeof OpenRouterModel>;

@@ -59,6 +59,7 @@ function toVirtualSnapshotModel(model: OpenRouterCatalogModel): SnapshotModel {
     updated_at: new Date(model.created * 1000).toISOString(),
     endpoint: {
       provider_display_name: VIRTUAL_PROVIDER.displayName,
+      openrouter_required: true,
       ...(variant && { variant }),
       is_free: isFree,
       pricing: { prompt, completion },

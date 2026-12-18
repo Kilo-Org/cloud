@@ -18,7 +18,6 @@ jest.mock('@/components/ui/dialog', () => {
   };
 });
 jest.mock('@/components/security-agent/MarkdownProse', () => ({ MarkdownProse: () => null }));
-jest.mock('./GatewayAvailabilityList', () => ({ GatewayAvailabilityList: () => null }));
 
 let ModelDetailsDialog: typeof ModelDetailsDialogComponent;
 let ProviderDetailsDialog: typeof ProviderDetailsDialogComponent;
@@ -68,12 +67,17 @@ function expectRetentionStates(document: Document) {
   expect(document.body.textContent).toContain('Based on public sources. Not verified by Anaconda.');
 }
 
-it('shows model retention by provider in the model details dialog', () => {
+function openRouterLabels(document: Document) {
+  return [...document.querySelectorAll('tbody tr td:nth-child(2)')].map(cell =>
+    cell.textContent?.includes('OpenRouter required')
+  );
+}
+
+it('shows retention and OpenRouter requirements per provider in model details', () => {
   const document = renderDialog(
     createElement(ModelDetailsDialog, {
       ...dialogProps,
-      organizationId: 'org-1',
-      showGatewayAvailability: false,
+      showGatewayAvailability: true,
       infoModel: {
         modelId: 'vendor/model-0',
         modelName: 'Model 0',
@@ -88,6 +92,7 @@ it('shows model retention by provider in the model details dialog', () => {
         providerSlug: `provider-${index}`,
         providerDisplayName: `Provider ${index}`,
         providerIconUrl: null,
+        openRouterRequired: index === 1,
         trains: false,
         inferenceRegions: [],
       })),
@@ -95,10 +100,11 @@ it('shows model retention by provider in the model details dialog', () => {
   );
 
   expectRetentionStates(document);
+  expect(openRouterLabels(document)).toEqual([false, true, false]);
 });
 
 it.each([true, false])(
-  'shows model retention and gates inference regions (available: %s)',
+  'shows retention and gates OpenRouter requirements and regions per model (available: %s)',
   showGatewayAvailability => {
     const document = renderDialog(
       createElement(ProviderDetailsDialog, {
@@ -117,6 +123,7 @@ it.each([true, false])(
           ...policy,
           modelId: `vendor/model-${index}`,
           modelName: `Model ${index}`,
+          openRouterRequired: index === 1,
           inferenceRegions: index === 0 ? ['us', 'eu'] : [],
           preferredIndex: undefined,
           sourceIndex: index,
@@ -128,6 +135,7 @@ it.each([true, false])(
     );
 
     expectRetentionStates(document);
+    expect(openRouterLabels(document)).toEqual([false, showGatewayAvailability, false]);
     expect([...document.querySelectorAll('span[title]')].map(tag => tag.textContent)).toContain(
       'Retains'
     );

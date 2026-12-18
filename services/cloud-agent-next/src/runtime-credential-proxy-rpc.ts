@@ -360,11 +360,20 @@ export async function issuePersistedRuntimeProxyGrant(input: {
       // invalidation could have repopulated the cache while UTS was rotating. On failure, also
       // clear whatever handle is currently stored: a concurrent issuance may have written it
       // while UTS replaced it.
+      if (previousHandle !== undefined && previousHandle !== persistedHandle)
+        invalidateUtsRuntimeHandleVerificationCache({ handle: previousHandle });
       if (persistedHandle === undefined) {
-        pending = runtimeProxyGrantSchema.safeParse(
-          await input.storage.get(RUNTIME_PROXY_GRANT_KEY).catch(() => undefined)
-        );
+        let current: unknown;
+        try {
+          current = await input.storage.get(RUNTIME_PROXY_GRANT_KEY);
+        } catch {
+          current = undefined;
+        }
+        if (current !== undefined) pending = runtimeProxyGrantSchema.safeParse(current);
       }
+      // A verification may have repopulated the cache while the storage read was pending, so
+      // close that race again before returning. On failure, also clear the currently stored
+      // handle: a concurrent issuance may have written it while UTS replaced its predecessor.
       if (previousHandle !== undefined && previousHandle !== persistedHandle)
         invalidateUtsRuntimeHandleVerificationCache({ handle: previousHandle });
       const pendingHandle = pending?.success ? pending.data.utsHandle : undefined;

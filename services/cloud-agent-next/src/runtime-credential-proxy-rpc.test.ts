@@ -680,6 +680,8 @@ describe('persisted runtime credential proxy RPC', () => {
     delete session.identity.orgId;
     const utsEnv = { ENVIRONMENT: 'development', NEXTAUTH_SECRET: secret } as never;
     let issueCount = 0;
+    let handle: string | undefined;
+    let verifyDuringIssue: Promise<unknown> | undefined;
     const request = vi
       .spyOn(localCredentials, 'requestUtsLocalCredential')
       .mockImplementation(async (_env, path, _scope, body) => {
@@ -689,7 +691,14 @@ describe('persisted runtime credential proxy RPC', () => {
         }
         expect(path).toBe(UTS_RUNTIME_HANDLE_PATH);
         issueCount += 1;
-        if (issueCount > 1) return { status: 'unavailable' };
+        if (issueCount > 1) {
+          const previousHandle = handle;
+          if (previousHandle !== undefined) {
+            verifyDuringIssue = verifyRuntimeCredentialProxyHandle(utsEnv, previousHandle);
+            await verifyDuringIssue;
+          }
+          return { status: 'unavailable' };
+        }
         const { binding } = RuntimeHandleIssueSchema.parse(body);
         const claims = {
           ...binding,
@@ -716,15 +725,184 @@ describe('persisted runtime credential proxy RPC', () => {
         sandboxSessionKey: `${session.identity.sessionId}:3`,
         issuer: 'uts' as const,
       };
-      const handle = await issuePersistedRuntimeProxyGrant(options);
-      expect(typeof handle).toBe('string');
-      await verifyRuntimeCredentialProxyHandle(utsEnv, handle as string);
+      const first = await issuePersistedRuntimeProxyGrant(options);
+      expect(typeof first).toBe('string');
+      const previousHandle = first as string;
+      handle = previousHandle;
+      await verifyRuntimeCredentialProxyHandle(utsEnv, previousHandle);
       expect(verifyCalls()).toBe(1);
 
       await expect(issuePersistedRuntimeProxyGrant(options)).resolves.toBeNull();
-      await verifyRuntimeCredentialProxyHandle(utsEnv, handle as string);
+      expect(verifyDuringIssue).toBeDefined();
+      expect(verifyCalls()).toBe(2);
+      await verifyRuntimeCredentialProxyHandle(utsEnv, previousHandle);
+      expect(verifyCalls()).toBe(3);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it('invalidates a concurrently stored UTS handle when issuance fails after UTS was called', async () => {
+    const store = storage();
+    const token = signedToken(Date.now() + 10 * 60_000);
+    const session = metadata();
+    delete session.identity.orgId;
+    const utsEnv = { ENVIRONMENT: 'development', NEXTAUTH_SECRET: secret } as never;
+    let issueCount = 0;
+    let racedHandle: string | undefined;
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockImplementation(async (_env, path, _scope, body) => {
+        if (path === UTS_RUNTIME_HANDLE_VERIFY_PATH) {
+          const credential = (body as { credential: string }).credential;
+          return { status: 'ok', body: jwt.decode(credential) };
+        }
+        expect(path).toBe(UTS_RUNTIME_HANDLE_PATH);
+        issueCount += 1;
+        const nextRacedHandle = racedHandle;
+        if (issueCount > 1 && nextRacedHandle !== undefined) {
+          // A concurrent issuance stores a replacement handle while this call's UTS issue is in
+          // flight and caches its verification; the failure path must still clear it.
+          const storedGrant = await store.get<RuntimeProxyGrant>(RUNTIME_PROXY_GRANT_KEY);
+          if (storedGrant === undefined) throw new Error('Expected stored grant');
+          await store.put(RUNTIME_PROXY_GRANT_KEY, { ...storedGrant, utsHandle: nextRacedHandle });
+          await verifyRuntimeCredentialProxyHandle(utsEnv, nextRacedHandle);
+          return { status: 'unavailable' };
+        }
+        if (issueCount > 1) return { status: 'unavailable' };
+        const { binding } = RuntimeHandleIssueSchema.parse(body);
+        const claims = {
+          ...binding,
+          aud: UTS_RUNTIME_HANDLE_AUDIENCE,
+          userId: session.identity.userId,
+          ...(session.identity.orgId ? { orgId: session.identity.orgId } : {}),
+        };
+        return {
+          status: 'ok',
+          body: { credential: utsHandleWithSecret(claims, 'd'.repeat(43)) },
+        };
+      });
+    const verifyCalls = () =>
+      request.mock.calls.filter(([, path]) => path === UTS_RUNTIME_HANDLE_VERIFY_PATH).length;
+    try {
+      const options = {
+        env: utsEnv,
+        storage: store,
+        metadata: session,
+        authorization: authorization(),
+        fence: fence(1),
+        token,
+        mode: 'contained' as const,
+        sandboxSessionKey: `${session.identity.sessionId}:3`,
+        issuer: 'uts' as const,
+      };
+      const first = await issuePersistedRuntimeProxyGrant(options);
+      expect(typeof first).toBe('string');
+      const handle = first as string;
+      const claims = jwt.decode(handle);
+      if (claims === null || typeof claims !== 'object') throw new Error('Expected handle claims');
+      const nextRacedHandle = utsHandleWithSecret(claims, 'e'.repeat(43));
+      racedHandle = nextRacedHandle;
+
+      await expect(issuePersistedRuntimeProxyGrant(options)).resolves.toBeNull();
+      expect(verifyCalls()).toBe(1);
+      await verifyRuntimeCredentialProxyHandle(utsEnv, nextRacedHandle);
       expect(verifyCalls()).toBe(2);
     } finally {
+      request.mockRestore();
+    }
+  });
+
+  it('invalidates the previous UTS handle before and after the failure-path storage read', async () => {
+    const base = storage();
+    let armedReads: number | undefined;
+    let releaseRead: (() => void) | undefined;
+    const readPending = new Promise<void>(resolve => {
+      releaseRead = resolve;
+    });
+    let waiting: (() => void) | undefined;
+    const readWaiting = new Promise<void>(resolve => {
+      waiting = resolve;
+    });
+    const store = {
+      get: async <T>(key: string) => {
+        if (armedReads !== undefined && ++armedReads === 2) {
+          waiting?.();
+          await readPending;
+        }
+        return base.get<T>(key);
+      },
+      put: base.put,
+    };
+    const token = signedToken(Date.now() + 10 * 60_000);
+    const session = metadata();
+    delete session.identity.orgId;
+    const utsEnv = { ENVIRONMENT: 'development', NEXTAUTH_SECRET: secret } as never;
+    let issueCount = 0;
+    let handle: string | undefined;
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockImplementation(async (_env, path, _scope, body) => {
+        if (path === UTS_RUNTIME_HANDLE_VERIFY_PATH) {
+          const credential = (body as { credential: string }).credential;
+          return { status: 'ok', body: jwt.decode(credential) };
+        }
+        expect(path).toBe(UTS_RUNTIME_HANDLE_PATH);
+        issueCount += 1;
+        if (issueCount > 1) {
+          const previousHandle = handle;
+          if (previousHandle !== undefined)
+            await verifyRuntimeCredentialProxyHandle(utsEnv, previousHandle);
+          return { status: 'unavailable' };
+        }
+        const { binding } = RuntimeHandleIssueSchema.parse(body);
+        const claims = {
+          ...binding,
+          aud: UTS_RUNTIME_HANDLE_AUDIENCE,
+          userId: session.identity.userId,
+          ...(session.identity.orgId ? { orgId: session.identity.orgId } : {}),
+        };
+        return {
+          status: 'ok',
+          body: { credential: utsHandleWithSecret(claims, 'f'.repeat(43)) },
+        };
+      });
+    const verifyCalls = () =>
+      request.mock.calls.filter(([, path]) => path === UTS_RUNTIME_HANDLE_VERIFY_PATH).length;
+    try {
+      const options = {
+        env: utsEnv,
+        storage: store,
+        metadata: session,
+        authorization: authorization(),
+        fence: fence(1),
+        token,
+        mode: 'contained' as const,
+        sandboxSessionKey: `${session.identity.sessionId}:3`,
+        issuer: 'uts' as const,
+      };
+      const first = await issuePersistedRuntimeProxyGrant(options);
+      expect(typeof first).toBe('string');
+      const previousHandle = first as string;
+      handle = previousHandle;
+      await verifyRuntimeCredentialProxyHandle(utsEnv, previousHandle);
+      expect(verifyCalls()).toBe(1);
+
+      armedReads = 0;
+      const failing = issuePersistedRuntimeProxyGrant(options);
+      await readWaiting;
+      // The failure path must not wait for the storage read before clearing the old handle.
+      expect(verifyCalls()).toBe(2);
+      await verifyRuntimeCredentialProxyHandle(utsEnv, previousHandle);
+      expect(verifyCalls()).toBe(3);
+
+      releaseRead?.();
+      await expect(failing).resolves.toBeNull();
+      // A verification that repopulated the cache during the storage read must be cleared again.
+      await verifyRuntimeCredentialProxyHandle(utsEnv, previousHandle);
+      expect(verifyCalls()).toBe(4);
+    } finally {
+      releaseRead?.();
       request.mockRestore();
     }
   });

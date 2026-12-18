@@ -1549,6 +1549,277 @@ describe('organization modes tRPC router', () => {
       expect(modes.find(mode => mode.slug === 'concurrent-policy-mode')).toBeUndefined();
     });
 
+    it('does not retry when group policy revision churns without changing the default model access policy', async () => {
+      let revision = 1;
+      const recorder = recordModeMutationScope(async (organization, insideOrganizationLock) => {
+        if (insideOrganizationLock) return;
+        revision += 1;
+        await db
+          .update(organization_group_policy_settings)
+          .set({ policy_revision: revision })
+          .where(eq(organization_group_policy_settings.organization_id, organization.id));
+      });
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization(
+        `Revision Churn Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+      await db.insert(organization_group_policy_settings).values({
+        organization_id: freshOrg.id,
+        default_policies: [{ type: 'model_access', data: { mode: 'all' } }],
+        policy_revision: 1,
+      });
+
+      recorder.resetCounters();
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Revision Churn Mode',
+        slug: 'revision-churn-mode',
+        route_model: 'kilo-auto/balanced',
+      });
+
+      expect(recorder.validateCalls).toBe(1);
+      expect(created.mode.slug).toBe('revision-churn-mode');
+      expect((await getOrganizationById(freshOrg.id))?.settings.org_auto_model?.routes).toEqual({
+        'revision-churn-mode': 'kilo-auto/balanced',
+      });
+    });
+
+    it('does not retry when an unrelated default group policy changes before lock acquisition', async () => {
+      let toolAction: 'allow' | 'deny' = 'allow';
+      const recorder = recordModeMutationScope(async (organization, insideOrganizationLock) => {
+        if (insideOrganizationLock) return;
+        toolAction = toolAction === 'allow' ? 'deny' : 'allow';
+        await db
+          .update(organization_group_policy_settings)
+          .set({
+            default_policies: [
+              { type: 'model_access', data: { mode: 'all' } },
+              {
+                type: 'agent_permissions',
+                data: { schema_version: 1, tools: { bash: toolAction } },
+              },
+            ],
+          })
+          .where(eq(organization_group_policy_settings.organization_id, organization.id));
+      });
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization(
+        `Unrelated Policy Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+      await db.insert(organization_group_policy_settings).values({
+        organization_id: freshOrg.id,
+        default_policies: [{ type: 'model_access', data: { mode: 'all' } }],
+        policy_revision: 1,
+      });
+
+      recorder.resetCounters();
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Unrelated Policy Mode',
+        slug: 'unrelated-policy-mode',
+        route_model: 'kilo-auto/balanced',
+      });
+
+      expect(recorder.validateCalls).toBe(1);
+      expect(created.mode.slug).toBe('unrelated-policy-mode');
+      expect((await getOrganizationById(freshOrg.id))?.settings.org_auto_model?.routes).toEqual({
+        'unrelated-policy-mode': 'kilo-auto/balanced',
+      });
+    });
+
+    it('does not record an elevated audit when a retry resolves member access', async () => {
+      const freshOrg = await createTestOrganization(
+        `Elevated Retry Create Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+      let policyChanged = false;
+      const recorder = recordModeMutationScope(async (organization, insideOrganizationLock) => {
+        if (policyChanged || insideOrganizationLock) return;
+        policyChanged = true;
+        await db
+          .update(organizations)
+          .set({ settings: { ...organization.settings, model_deny_list: [] } })
+          .where(eq(organizations.id, organization.id));
+      });
+      jest
+        .mocked(organizationRouterUtils.resolveOrganizationAccessWithRoles)
+        .mockImplementationOnce(async () => ({
+          kind: 'support',
+          grantId: randomUUID(),
+          organizationId: freshOrg.id,
+          actionClass: 'support_write',
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          supportActionId: randomUUID(),
+          inventoryId: null,
+          inheritedFromOrganizationId: null,
+          inheritedFromOrganizationName: null,
+        }));
+      const caller = await createCallerForUser(owner.id);
+
+      recorder.resetCounters();
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Elevated Retry Create Mode',
+        slug: 'elevated-retry-create-mode',
+        route_model: 'kilo-auto/balanced',
+      });
+
+      expect(recorder.validateCalls).toBe(2);
+      expect(created.mode.slug).toBe('elevated-retry-create-mode');
+      expect(
+        await db
+          .select()
+          .from(admin_action_audit_logs)
+          .where(
+            and(
+              eq(admin_action_audit_logs.actor_id, owner.id),
+              eq(admin_action_audit_logs.target_id, freshOrg.id),
+              eq(admin_action_audit_logs.action, 'organization.elevated_write')
+            )
+          )
+      ).toHaveLength(0);
+    });
+
+    it('does not record an elevated audit after a retried update resolves member access', async () => {
+      const freshOrg = await createTestOrganization(
+        `Elevated Retry Update Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+      const caller = await createCallerForUser(owner.id);
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Elevated Retry Update Mode',
+        slug: 'elevated-retry-update-mode',
+      });
+      let policyChanged = false;
+      const recorder = recordModeMutationScope(async (organization, insideOrganizationLock) => {
+        if (policyChanged || insideOrganizationLock) return;
+        policyChanged = true;
+        await db
+          .update(organizations)
+          .set({ settings: { ...organization.settings, model_deny_list: [] } })
+          .where(eq(organizations.id, organization.id));
+      });
+      jest
+        .mocked(organizationRouterUtils.resolveOrganizationAccessWithRoles)
+        .mockImplementationOnce(async () => ({
+          kind: 'support',
+          grantId: randomUUID(),
+          organizationId: freshOrg.id,
+          actionClass: 'support_write',
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          supportActionId: randomUUID(),
+          inventoryId: null,
+          inheritedFromOrganizationId: null,
+          inheritedFromOrganizationName: null,
+        }));
+
+      recorder.resetCounters();
+      const updated = await caller.organizations.modes.update({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+        route_model: 'kilo-auto/balanced',
+      });
+
+      expect(recorder.validateCalls).toBe(2);
+      expect(updated.mode.id).toBe(created.mode.id);
+      expect(
+        await db
+          .select()
+          .from(admin_action_audit_logs)
+          .where(
+            and(
+              eq(admin_action_audit_logs.actor_id, owner.id),
+              eq(admin_action_audit_logs.target_id, freshOrg.id),
+              eq(admin_action_audit_logs.action, 'organization.elevated_write')
+            )
+          )
+      ).toHaveLength(0);
+    });
+
+    it('does not record an elevated audit after a retried delete resolves member access', async () => {
+      const freshOrg = await createTestOrganization(
+        `Elevated Retry Delete Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+      const caller = await createCallerForUser(owner.id);
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Elevated Retry Delete Mode',
+        slug: 'code',
+      });
+      await caller.organizations.settings.setOrganizationAutoRoute({
+        organizationId: freshOrg.id,
+        mode_slug: 'code',
+        model_id: 'kilo-auto/frontier',
+      });
+      let policyChanged = false;
+      const recorder = recordModeMutationScope(async (organization, insideOrganizationLock) => {
+        if (policyChanged || insideOrganizationLock) return;
+        policyChanged = true;
+        await db
+          .update(organizations)
+          .set({ settings: { ...organization.settings, model_deny_list: [] } })
+          .where(eq(organizations.id, organization.id));
+      });
+      jest
+        .mocked(organizationRouterUtils.resolveOrganizationAccessWithRoles)
+        .mockImplementationOnce(async () => ({
+          kind: 'support',
+          grantId: randomUUID(),
+          organizationId: freshOrg.id,
+          actionClass: 'support_write',
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          supportActionId: randomUUID(),
+          inventoryId: null,
+          inheritedFromOrganizationId: null,
+          inheritedFromOrganizationName: null,
+        }));
+
+      recorder.resetCounters();
+      const deleted = await caller.organizations.modes.delete({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+        preserve_route: true,
+        route_model: 'kilo-auto/balanced',
+      });
+
+      expect(recorder.validateCalls).toBe(2);
+      expect(deleted.success).toBe(true);
+      expect((await getOrganizationById(freshOrg.id))?.settings.org_auto_model?.routes.code).toBe(
+        'kilo-auto/balanced'
+      );
+      expect(
+        await db
+          .select()
+          .from(admin_action_audit_logs)
+          .where(
+            and(
+              eq(admin_action_audit_logs.actor_id, owner.id),
+              eq(admin_action_audit_logs.target_id, freshOrg.id),
+              eq(admin_action_audit_logs.action, 'organization.elevated_write')
+            )
+          )
+      ).toHaveLength(0);
+    });
+
     it('retries when the default group model policy changes before lock acquisition', async () => {
       let policyChanged = false;
       const recorder = recordModeMutationScope(async (organization, insideOrganizationLock) => {

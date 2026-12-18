@@ -178,10 +178,15 @@ async function organizationAutoPolicyFingerprint(
   client: typeof db | DrizzleTransaction = db
 ): Promise<string> {
   const { settings } = organization;
-  const { defaultPolicies, policyRevision } = canonicalSettingsFrom(
+  const { defaultPolicies } = canonicalSettingsFrom(
     await readOrganizationGroupPolicySettingsRow(client, organization.id),
     organization.id
   );
+  // Validation reads only the default model_access policy. Unrelated policy
+  // revisions (membership, seat, plan, and named-policy edits) must not
+  // invalidate preflight validation and trigger spurious retries.
+  const defaultModelAccessPolicy =
+    defaultPolicies.find(policy => policy.type === 'model_access') ?? null;
   return JSON.stringify({
     plan: organization.plan,
     provider_allow_list: settings.provider_allow_list ?? null,
@@ -189,8 +194,7 @@ async function organizationAutoPolicyFingerprint(
     model_allow_list: settings.model_allow_list ?? null,
     disable_new_models: settings.disable_new_models ?? null,
     data_collection: settings.data_collection ?? null,
-    group_default_policies: defaultPolicies,
-    group_policy_revision: policyRevision,
+    default_model_access_policy: defaultModelAccessPolicy,
   });
 }
 
@@ -421,6 +425,7 @@ export const organizationModesRouter = createTRPCRouter({
 
       let createdMode: OrganizationMode | null | undefined;
       for (let attempt = 0; ; attempt++) {
+        elevated = false;
         createdMode = undefined;
         let routeAuditMessage: string | undefined;
         let validatedRouteModel: string | null = null;
@@ -638,6 +643,7 @@ export const organizationModesRouter = createTRPCRouter({
       let updatedMode: OrganizationMode | null | undefined;
 
       for (let attempt = 0; ; attempt++) {
+        elevated = false;
         existingMode = undefined;
         updatedMode = undefined;
         const routeAuditChanges: string[] = [];
@@ -989,6 +995,7 @@ export const organizationModesRouter = createTRPCRouter({
       };
 
       for (let attempt = 0; ; attempt++) {
+        elevated = false;
         const routeAuditChanges: string[] = [];
         let validatedRouteModel: string | null = null;
         let policyFingerprint: string | undefined;

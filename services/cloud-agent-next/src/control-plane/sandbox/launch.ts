@@ -194,7 +194,7 @@ export type LaunchOwners = SnapshotStartOwners & {
     | 'setHarness'
   >;
   wrapper: Pick<WrapperLink, 'expect' | 'expected'>;
-  stop: Pick<WorkspaceStopState, 'inFlight' | 'read'>;
+  stop: Pick<WorkspaceStopState, 'factoryGrantDenied' | 'inFlight' | 'read'>;
   prepare: Pick<WorkspacePrepareState, 'authorizes'>;
   teardown: RetainedWorkspaceReleaseState;
   routes: {
@@ -294,6 +294,8 @@ async function assertV1ComputeAdmission(
   owners: LaunchOwners,
   allocationId?: string | null
 ): Promise<FreshBillingAdmission | undefined> {
+  if (owners.stop.factoryGrantDenied())
+    throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
   const admission = await workspaceComputeAdmission(platform, db, owners, allocationId);
   if (admission.ok) return admission.freshAdmission;
   if (admission.retryable)
@@ -874,7 +876,7 @@ export async function runCreate(
       if (createdRef !== null) {
         const latest = await owners.allocation.read();
         if (latest.kind === 'creating' && latest.allocationId === allocationId) {
-          await owners.provider.stopRef(createdRef, allocationId);
+          if (!(await stopFailedLaunch(platform, db, owners, createdRef, allocationId))) return;
         }
       }
       willRetrySnapshotCreate = await dispatchCreateFailed(
@@ -1033,6 +1035,27 @@ async function dispatchCreateFailed(
   return next.kind === 'creating' && next.allocationId === nextAllocationId;
 }
 
+async function stopFailedLaunch(
+  platform: Platform,
+  db: LaunchDatabase,
+  owners: LaunchOwners,
+  providerRef: string,
+  allocationId: string
+): Promise<boolean> {
+  const { confirmed } = await owners.provider.stopRef(providerRef, allocationId);
+  if (confirmed || readWorkspaceSpec(db)?.spec.factoryGrantId === undefined) return true;
+  await platform.enqueue(async () => {
+    const current = await owners.allocation.read();
+    if (current.kind !== 'creating' || current.allocationId !== allocationId) return;
+    await platform.dispatch({
+      type: 'provider-failed',
+      at: Date.now(),
+      reason: 'sandbox_create_failed',
+    });
+  });
+  return false;
+}
+
 async function dispatchResult(platform: Platform, event: AllocationEvent): Promise<void> {
   await platform.enqueue(() => platform.dispatch(event));
 }
@@ -1164,8 +1187,9 @@ export async function reconcileLaunch(
         );
       });
       if (cleanup) return;
-      await owners.provider.stopRef(state.providerRef, state.allocationId);
-      await dispatchCreateFailed(platform, db, owners, state.allocationId);
+      if (await stopFailedLaunch(platform, db, owners, state.providerRef, state.allocationId)) {
+        await dispatchCreateFailed(platform, db, owners, state.allocationId);
+      }
     }
   } finally {
     owners.launch.end();

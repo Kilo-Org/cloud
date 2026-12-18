@@ -95,6 +95,42 @@ describe('projectSettledMessageFailure', () => {
     });
   });
 
+  it.each([
+    {
+      reason: 'compute_admission_unavailable',
+      diagnostic: 'Sandbox compute admission could not be verified',
+      copy: 'Sandbox compute eligibility could not be verified. Try again shortly.',
+    },
+    {
+      reason: 'billing_unavailable',
+      diagnostic: 'Sandbox billing or capacity verification is unavailable. Try again shortly.',
+      copy: 'Sandbox billing or capacity verification is unavailable. Try again shortly.',
+    },
+  ])(
+    'preserves the $reason admission outage in reports and terminal callbacks',
+    ({ reason, diagnostic, copy }) => {
+      const settled = message({ state: 'failed', reason });
+      const report = buildControlPlaneMessageReport({
+        cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+        message: settled,
+      });
+
+      expect(report?.run).toMatchObject({
+        status: 'failed',
+        failureStage: 'pre_dispatch',
+        failureCode: 'admission_billing_unavailable',
+        failureResponsibility: 'platform',
+        failureReason: 'admission_billing_unavailable',
+        diagnostic: { errorMessageRedacted: diagnostic },
+      });
+      expect(projectSettledMessageFailure(settled, {})).toEqual({
+        stage: 'pre_dispatch',
+        code: 'admission_billing_unavailable',
+        message: copy,
+      });
+    }
+  );
+
   it.each(['completion_unconfirmed', 'no_outcome'])(
     'keeps %s classified in reports and terminal callbacks',
     reason => {

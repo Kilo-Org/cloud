@@ -383,8 +383,16 @@ async function issueRouteGrant(
     environment,
   });
   const scopes = listScopeGrants(db);
+  const factoryWorkspace = readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined;
   const stored = scopes.find(
-    grant => grant.scopeId === scopeId && hasRuntimeCredentialProxy(grant)
+    grant =>
+      grant.scopeId === scopeId &&
+      hasRuntimeCredentialProxy(grant) &&
+      (!factoryWorkspace ||
+        grant.members.every(
+          member =>
+            member.sessionId === spec.sessionId && member.kiloSessionId === source.kiloSessionId
+        ))
   );
   // A chat on a sandbox v1 workspace uses the workspace grant's repositories and mints none, so
   // its grant gets no repository, environment member or stored capability to renew.
@@ -445,7 +453,7 @@ async function issueRouteGrant(
   // would let two different handles share one directory process after the
   // flip, so it is refused. The requesting member is excluded, so an
   // incumbent's own re-issue is never refused.
-  if (runtimeContract !== 'legacy' && isWorkspaceProxyScope(grant)) {
+  if (!factoryWorkspace && runtimeContract !== 'legacy' && isWorkspaceProxyScope(grant)) {
     const incumbents = (grant.kilo.runtimeProxy?.members ?? []).filter(
       member => member.sessionId !== spec.sessionId && member.kiloSessionId !== source.kiloSessionId
     );
@@ -647,7 +655,6 @@ async function renewRouteGrant(
   return { kind: 'ready', route: (await readRoute(db, route.sessionId)) ?? route };
 }
 
-/** The route's grant expired and could not be re-issued: fail with the real reason. */
 async function failUnrenewableRoute(
   owners: CredentialOwners,
   sessionId: string,
@@ -806,7 +813,7 @@ async function maintainAdoptedScopeHandle(
   const proxy = grant.kilo.runtimeProxy;
   if (proxy === undefined || proxy.members.length === 0) return { grant, adopted: false };
   const fence = runtimeProxyFenceFor(platform, owners, state);
-  if (fence === null || !(await isAdoptedScopeAtFence(storage, grant, fence))) {
+  if (fence === null || !(await isAdoptedScopeAtFence(storage, db, grant, fence))) {
     return { grant, adopted: false };
   }
   const now = Date.now();
@@ -1047,7 +1054,7 @@ async function ensureRouteCredentialsCurrent(
   let grant = route?.grant ?? null;
   if (route === null || grant === null) return;
   const fence = runtimeProxyFenceFor(platform, owners, state);
-  if (!(await isAdoptedScopeAtFence(storage, grant, fence))) return;
+  if (!(await isAdoptedScopeAtFence(storage, db, grant, fence))) return;
   if (platform.env().RUNTIME_HANDLE_ISSUER === 'uts' && fence !== null) {
     const entries = await listAcceptedHandlesForScope(storage, scopeGrantId(grant), fence);
     if (!entries.some(entry => entry.fence.connectionId === fence.connectionId)) {
@@ -1086,13 +1093,18 @@ async function ensureRouteCredentialsCurrent(
   }
 }
 
-/** Whether this route's runtime-proxy handle has verifiably expired. */
+/** Whether this route's runtime-proxy handle is past its usable lifetime. */
 async function routeRuntimeProxyExpired(
   platform: Platform,
   grant: SessionCredentialGrant,
-  sessionId: string
+  sessionId: string,
+  factory: boolean
 ): Promise<boolean> {
   const handle = memberHandleForSession(grant, sessionId);
+  if (factory) {
+    const deadline = handle === null ? null : persistedHandleDeadline(handle);
+    return deadline === null || deadline <= Date.now();
+  }
   if (handle === null) return false;
   const expiresAt = await verifyRuntimeCredentialProxyHandleExpiresAt(
     platform.env(),
@@ -1110,10 +1122,15 @@ async function routeRuntimeProxyExpired(
  */
 async function isAdoptedScopeAtFence(
   storage: DurableObjectStorage,
+  db: RouteDatabase,
   grant: SessionCredentialGrant,
   fence: ControlRuntimeCredentialProxyFence | null
 ): Promise<boolean> {
-  if (fence === null || readRuntimeContract(storage.kv, fence.allocationId) !== 'worktree')
+  if (
+    fence === null ||
+    readRuntimeContract(storage.kv, fence.allocationId) !== 'worktree' ||
+    readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined
+  )
     return false;
   const marker = await hasAcceptedScopeHandle(storage, scopeGrantId(grant), fence);
   return isAdoptableWorktreeScope({ grant, acceptedMarker: marker });
@@ -1222,8 +1239,7 @@ function prepareCredentials(
  * Runtime credential proxy: mint the handle through the Session DO (bounded by
  * the grant bound, fence passed in), bind it, then send
  * `session.prepare`. Runs off the serial queue; a mint or bind failure fails
- * the fenced attempt as `workspace_setup_failed`. An adopted worktree scope
- * routes through the canonical-handle path instead.
+ * the fenced attempt. An adopted worktree scope routes through the canonical-handle path instead.
  */
 async function sendSessionPrepareWithRuntimeProxy(
   platform: Platform,
@@ -1244,7 +1260,7 @@ async function sendSessionPrepareWithRuntimeProxy(
     const peer = ownerId === null ? null : owners.sessions.peer(ownerId, sessionId);
     const fence = runtimeProxyFenceFor(platform, owners, await owners.allocation.read());
 
-    if (fence !== null && (await isAdoptedScopeAtFence(storage, route.grant, fence))) {
+    if (fence !== null && (await isAdoptedScopeAtFence(storage, db, route.grant, fence))) {
       const outcome = await sendSessionPrepareWithAdoptedScope(
         platform,
         storage,
@@ -1359,6 +1375,7 @@ async function refreshReadyRuntimeHandles(
   if (fence === null) return [];
   const ownerId = await owners.sessions.owner();
   if (ownerId === null) return [];
+  const factory = readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined;
   const nextRetry: ReadyRuntimeRetryRoute[] = [];
   const deadlines = retry && new Map(retry.map(route => [route.sessionId, route.deadline]));
   for (const route of await listRoutes(db)) {
@@ -1368,7 +1385,7 @@ async function refreshReadyRuntimeHandles(
     const shared = await platform.enqueue(async () => {
       const current = await owners.allocation.read();
       if (current.kind !== 'connected' || current.connectionId !== fence.connectionId) return true;
-      if (!(await isAdoptedScopeAtFence(storage, grant, fence))) return false;
+      if (!(await isAdoptedScopeAtFence(storage, db, grant, fence))) return false;
       await ensureRouteCredentialsCurrent(
         platform,
         storage,
@@ -1384,14 +1401,31 @@ async function refreshReadyRuntimeHandles(
     const oldHandle = memberHandleForSession(grant, route.sessionId);
     if (oldHandle === null) continue;
     const originalDeadline = deadlines?.get(route.sessionId) ?? persistedHandleDeadline(oldHandle);
-    if (originalDeadline === null || originalDeadline <= Date.now()) continue;
+    if (originalDeadline === null || originalDeadline <= Date.now()) {
+      if (factory) {
+        await platform.enqueue(async () => {
+          const current = await owners.allocation.read();
+          if (current.kind !== 'connected' || current.connectionId !== fence.connectionId) return;
+          const latest = await readRoute(db, route.sessionId);
+          if (
+            latest?.state === 'ready' &&
+            latest.attemptId === route.attemptId &&
+            latest.grant !== null &&
+            (await routeRuntimeProxyExpired(platform, latest.grant, route.sessionId, factory))
+          ) {
+            await failUnrenewableRoute(owners, route.sessionId, current);
+          }
+        });
+      }
+      continue;
+    }
     const retryRoute = { sessionId: route.sessionId, deadline: originalDeadline };
     const peer = owners.sessions.peer(ownerId, route.sessionId);
     const handle =
       peer === null
         ? null
         : await mintRuntimeProxyGrant(platform, cred, owners, peer, fence, route.attemptId);
-    if (handle === null) {
+    if (handle === null || (typeof handle !== 'string' && handle.type === 'unavailable')) {
       nextRetry.push(retryRoute);
       continue;
     }
@@ -1478,19 +1512,29 @@ async function sendSessionPrepareWithPerSessionHandle(
     // Fence-keyed and idempotent: the same allocation/wrapper returns the same
     // persisted grant, a restart or reallocation returns a new one.
     const handle = await mintRuntimeProxyGrant(platform, cred, owners, peer, fence, attemptId);
-    if (typeof handle !== 'string') {
-      await owners.routes.failAttempt(
-        sessionId,
-        attemptId,
-        handle === null ? undefined : 'runtime_authorization_denied'
-      );
-      return;
-    }
-    // A wrapper restart or reallocation during the mint means another task
-    // owns the current fence; drop out without failing the attempt it is
-    // preparing.
+    // A wrapper restart or reallocation supersedes this mint, even if it failed.
     const afterMint = runtimeProxyFenceFor(platform, owners, await owners.allocation.read());
     if (afterMint === null || !sameRuntimeProxyControlBinding(fence, afterMint)) return;
+    if (typeof handle !== 'string') {
+      if (
+        handle?.type === 'unavailable' ||
+        (handle === null && readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined)
+      ) {
+        await owners.routes.failAttempt(
+          sessionId,
+          attemptId,
+          'factory_authorization_unavailable',
+          'factory_authorization_unavailable'
+        );
+      } else {
+        await owners.routes.failAttempt(
+          sessionId,
+          attemptId,
+          handle === null ? undefined : 'runtime_authorization_denied'
+        );
+      }
+      return;
+    }
     // A member minted under the current fence is already bound; a member from
     // a superseded fence (wrapper restart or reallocation while the route is
     // still preparing) must be replaced, or the wrapper receives a stale
@@ -2222,8 +2266,8 @@ export function createCredentials(
       renewRouteGrant(wire.platform(), storage, db, cred, wire.owners(), route, state),
     refreshMcp: (route: RouteRecord, state: AllocationState) =>
       refreshCloudAgentMcp(wire.platform(), db, cred, wire.owners(), route, state),
-    runtimeProxyExpired: (grant: SessionCredentialGrant, sessionId: string) =>
-      routeRuntimeProxyExpired(wire.platform(), grant, sessionId),
+    runtimeProxyExpired: (grant: SessionCredentialGrant, sessionId: string, factory: boolean) =>
+      routeRuntimeProxyExpired(wire.platform(), grant, sessionId, factory),
     ensureCurrent: (sessionId: string, state: AllocationState) =>
       ensureRouteCredentialsCurrent(
         wire.platform(),

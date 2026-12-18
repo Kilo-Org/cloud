@@ -9,6 +9,8 @@ import type { V1Auth } from './auth.js';
 import type { V1WorkspaceSummary } from './workspace-peer.js';
 import {
   deleteSandbox,
+  requireSandbox,
+  workspaceSpecFor,
   requireRunning,
   startOutcome,
   startSandbox,
@@ -263,6 +265,71 @@ function layers(): SandboxLayers {
     startCommands: ['pnpm start'],
   };
 }
+
+it('conceals other sandboxes of the same user, tenant and repository from a Factory grant', async () => {
+  const principal = { userId: 'user-1', orgId: crypto.randomUUID() };
+  const factory = {
+    grantId: crypto.randomUUID(),
+    workflowId: crypto.randomUUID(),
+    workspaceId: crypto.randomUUID(),
+    repository: 'o/r',
+    activationVersion: crypto.randomUUID(),
+  };
+  const spec = workspaceSpecFor({
+    owner: principal,
+    factoryGrantId: factory.grantId,
+    label: null,
+    idleTimeoutSeconds: undefined,
+    layers: { ...layers(), mode: 'repository', environment: null },
+  });
+  expect(spec.payer).toEqual({ type: 'org', id: principal.orgId });
+  const row = {
+    ...handle('running').row,
+    ...principal,
+    worktreeId: workspaceId,
+    deletionStartedAt: null,
+    deletionCompletedAt: null,
+  };
+  vi.mocked(loadWorkspaceForOwner).mockResolvedValue({ ...row, readAt: new Date().toISOString() });
+  const getV1WorkspaceSummary = async () => ({
+    workspace: { workspaceId, contract: 'sandbox_v1', spec },
+  });
+  const worker = {
+    SANDBOX_CONTROL: { getByName: () => ({ getV1WorkspaceSummary }) },
+  } as unknown as Env;
+  await expect(requireSandbox(worker, { principal, factory }, workspaceId)).resolves.toMatchObject({
+    row,
+  });
+  for (const deletionStartedAt of [null, new Date().toISOString()]) {
+    const visibleRow = { ...row, deletionStartedAt, readAt: new Date().toISOString() };
+    vi.mocked(loadWorkspaceForOwner).mockResolvedValue(visibleRow);
+    for (const action of ['use', 'cleanup'] as const) {
+      for (const other of [{ grantId: crypto.randomUUID() }, { repository: 'o/other' }]) {
+        await expect(
+          requireSandbox(
+            worker,
+            { principal, factory: { ...factory, ...other } },
+            workspaceId,
+            action
+          )
+        ).rejects.toMatchObject({ status: 404, code: 'not_found', message: 'No such sandbox' });
+      }
+    }
+    await expect(
+      requireSandbox(worker, { principal, factory }, workspaceId, 'cleanup')
+    ).resolves.toMatchObject({ row: visibleRow });
+  }
+  for (const caller of [{ principal, factory }, { principal }]) {
+    await expect(requireSandbox(worker, caller, workspaceId)).rejects.toMatchObject({
+      status: 409,
+      code: 'workspace_deleting',
+    });
+  }
+  delete spec.factoryGrantId;
+  await expect(requireSandbox(worker, { principal, factory }, workspaceId)).rejects.toMatchObject({
+    status: 404,
+  });
+});
 
 function startHandle(
   spec: WorkspaceSpecRecord['spec'],

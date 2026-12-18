@@ -12,6 +12,8 @@ import {
   STS_UTS_GRANTS_LIVE_READ,
   STS_UTS_RECOVERY_CLEAR,
   STS_UTS_SIGNUP_JA4_WRITE,
+  STS_UTS_WORKFLOW_GRANT_VERIFY,
+  STS_UTS_WORKFLOW_TOKEN_MINT,
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
@@ -2407,6 +2409,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:accounts.read': 'UTS',
     'uts:grants.live.read': 'UTS',
     'uts:workflow-token.mint': 'UTS',
+    'uts:workflow-grant.verify': 'UTS',
     'uts:workflow-grant.migrate-git-forge': 'UTS',
     'uts:keys.revoke-kid': 'UTS',
     'uts:recovery.clear': 'UTS credential-recovery clear',
@@ -3311,25 +3314,26 @@ describe('the UTS grant liveness grant of the shipped policies', () => {
   });
 });
 
-describe('the workflow-token mint grant of the shipped policies', () => {
-  const SCOPE = 'uts:workflow-token.mint';
+describe.each([
+  { grant: STS_UTS_WORKFLOW_TOKEN_MINT, productionWorkloads: ['web'] },
+  { grant: STS_UTS_WORKFLOW_GRANT_VERIFY, productionWorkloads: [] },
+])('shipped $grant.scope policy', ({ grant, productionWorkloads }) => {
+  it.each(STS_ENVIRONMENTS)(
+    'grants only the intended production workloads access (%s)',
+    environment => {
+      expect(STS_SCOPE_REGISTRY.uts.scopes).toContain(grant.scope);
+      const holders = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(grant.scope))
+        .map(policy => policy.workload)
+        .sort();
+      expect(holders).toEqual(environment === 'production' ? productionWorkloads : []);
+    }
+  );
+});
 
-  it.each(STS_ENVIRONMENTS)('grants it to Web in production only (%s)', environment => {
-    expect(STS_SCOPE_REGISTRY.uts.scopes).toContain(SCOPE);
-    const holders = policyIndex
-      .forEnvironment(environment)
-      .filter(policy => policy.scopes.includes(SCOPE))
-      .map(policy => policy.workload)
-      .sort();
-    expect(holders).toEqual(environment === 'production' ? ['web'] : []);
-  });
-
-  it('pairs it with the uts audience the Web mint presents', () => {
-    expect(policyIndex.get('production', 'web')).toMatchObject({
-      audiences: expect.arrayContaining(['uts']),
-      scopes: expect.arrayContaining([SCOPE]),
-    });
-  });
+it('pairs the web workflow-token mint grant with the UTS audience', () => {
+  expect(policyIndex.get('production', 'web')?.audiences).toContain('uts');
 });
 
 describe('the retired git-forge migration grant of the shipped policies', () => {

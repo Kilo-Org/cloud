@@ -20,6 +20,7 @@ export const STS_UTS_DELEGATION_RENEW = stsScope('uts', 'delegation-renew');
 export const STS_UTS_BOT_TOKEN_MINT = stsScope('uts', 'bot-token.mint');
 export const STS_UTS_CI_BOT_ACCOUNT_PROVISION = stsScope('uts', 'ci-bot-account.provision');
 export const STS_UTS_WORKFLOW_TOKEN_MINT = stsScope('uts', 'workflow-token.mint');
+export const STS_UTS_WORKFLOW_GRANT_VERIFY = stsScope('uts', 'workflow-grant.verify');
 export const STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE = stsScope(
   'uts',
   'workflow-grant.migrate-git-forge'

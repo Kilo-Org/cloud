@@ -1,5 +1,6 @@
 import {
   STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE,
+  STS_UTS_WORKFLOW_GRANT_VERIFY,
   STS_UTS_WORKFLOW_TOKEN_MINT,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
@@ -12,6 +13,7 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
   GITHUB_USER_TOKEN_SCOPE,
   GITLAB_CREDENTIALS_READ_SCOPE,
+  SANDBOX_V1_SCOPES,
   UTS_ACCOUNT_AUDIENCE,
   UTS_CREDENTIAL_SCOPES,
   type UtsScopeEntry,
@@ -46,6 +48,31 @@ import { UtsWorkGrantTargetSchema } from './work-grants';
 /** The BFF create route, and the STS mint route. */
 export const UTS_WORKFLOW_GRANTS_PATH = '/account/workflow-grants';
 export const UTS_WORKFLOW_TOKENS_PATH = '/internal/workflow-tokens';
+export const UTS_FACTORY_WORKFLOW_VERIFY_PATH = '/internal/workflow-grants/verify-factory';
+export const UTS_FACTORY_WORKFLOW_VERIFY_SCOPE = STS_UTS_WORKFLOW_GRANT_VERIFY.scope;
+
+export const FactoryWorkflowBindingSchema = z.strictObject({
+  workspaceId: z.uuid(),
+  workflowId: z.uuid(),
+  activationVersion: z.uuid(),
+  repository: z
+    .string()
+    .regex(/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9._-]{1,100}$/)
+    .refine(value => {
+      const [owner] = value.split('/');
+      return owner !== undefined && !owner.includes('--') && !/\/(?:\.|\.\.)$|\.git$/.test(value);
+    }),
+});
+export type FactoryWorkflowBinding = z.infer<typeof FactoryWorkflowBindingSchema>;
+
+export const FactoryWorkflowVerifyRequestSchema = z.strictObject({
+  grant_id: z.uuid(),
+  user_id: z.string().min(1).max(255),
+  org: z.uuid(),
+});
+export const FactoryWorkflowVerifyResponseSchema = z.strictObject({
+  factory: FactoryWorkflowBindingSchema,
+});
 /**
  * The audited server-side migration mint the web app's checkpointed backfill calls: an existing
  * forge connection that predates the `git-forge` cutover gains the grant a fresh connection gets
@@ -247,6 +274,7 @@ export const UTS_WORKFLOW_PURPOSES = {
   'webhook-trigger': 'webhook-agent-ingest',
   'slack-bot': 'web',
   'discord-bot': 'web',
+  'factory-workflow': 'factory',
   'git-forge': 'web',
   'github-bot': 'web',
   'kiloclaw-instance': 'kiloclaw',
@@ -258,12 +286,22 @@ export const UtsWorkflowPurposeSchema = z.enum(
 );
 
 /** The grant the BFF asks for: the automation's purpose, its exact scopes and its organization. */
-export const WorkflowGrantRequestSchema = z.strictObject({
-  purpose: UtsWorkflowPurposeSchema,
-  scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
-  org: z.uuid().optional(),
-  target: UtsWorkGrantTargetSchema.optional(),
-});
+export const WorkflowGrantRequestSchema = z.discriminatedUnion('purpose', [
+  z.strictObject({
+    purpose: UtsWorkflowPurposeSchema.exclude(['factory-workflow']),
+    scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
+    org: z.uuid().optional(),
+    target: UtsWorkGrantTargetSchema.optional(),
+    factory: z.never().optional(),
+  }),
+  z.strictObject({
+    purpose: z.literal('factory-workflow'),
+    scopes: z.tuple([z.literal(SANDBOX_V1_SCOPES.use)]),
+    org: z.uuid(),
+    target: z.never().optional(),
+    factory: FactoryWorkflowBindingSchema,
+  }),
+]);
 export type WorkflowGrantRequest = z.infer<typeof WorkflowGrantRequestSchema>;
 
 export const WorkflowGrantResponseSchema = z.strictObject({ grant_id: z.uuid() });

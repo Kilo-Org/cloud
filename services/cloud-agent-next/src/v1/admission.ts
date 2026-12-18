@@ -11,6 +11,7 @@ import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { readEnvironmentReference, verifyProfileOwnership } from '@kilocode/cloud-agent-profile';
 import { TRPCError } from '@trpc/server';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
+import { matchesFactorySandbox, verifyFactoryGrant } from './factory-workflow.js';
 import type { EnvironmentBuildTarget } from '../environment-build/target.js';
 import { getPgDb } from '../db/pg.js';
 import { validateBalanceOnly } from '../balance-validation.js';
@@ -523,17 +524,57 @@ export async function admitWorkspaceCompute(input: {
   owner: { userId: string; orgId: string | null };
   providerBinding: unknown;
   allocation: string | null;
+  factoryWorkspace?: WorkspaceSpecRecord['spec'];
+  /** Factory grant verification must finish before consulting the meter's billing generation. */
+  loadRecordedAdmission?: () => Promise<
+    RecordedWorkspaceBillingAdmission | 'unavailable' | undefined
+  >;
   /** Admission already recorded for this allocation's lease, when reused on a renewal. */
   recordedAdmission?: RecordedWorkspaceBillingAdmission;
 }): Promise<
   | { ok: true; freshAdmission?: FreshBillingAdmission }
-  | { ok: false; reason: string; retryable?: true }
+  | { ok: false; reason: string; retryable?: true; factoryVerifierUnavailable?: never }
+  | {
+      ok: false;
+      reason: 'authentication_unavailable';
+      retryable: true;
+      factoryVerifierUnavailable: true;
+    }
 > {
   const principal = { userId: input.owner.userId, orgId: input.owner.orgId };
   if (!sandboxV1Enabled(input.env, principal)) return { ok: false, reason: 'rollout_not_enabled' };
   try {
+    // Give the bounded Factory check its budget before account or placement IO can consume it.
+    if (input.factoryWorkspace) {
+      const grantId = input.factoryWorkspace.factoryGrantId;
+      const { userId, orgId } = principal;
+      if (!grantId || !orgId) return { ok: false, reason: 'workflow_not_authorized' };
+      let binding: Awaited<ReturnType<typeof verifyFactoryGrant>>;
+      try {
+        binding = await verifyFactoryGrant(input.env, { userId, orgId, grantId });
+      } catch (error) {
+        if (!(error instanceof V1Failure) || error.code !== 'authentication_unavailable') {
+          throw error;
+        }
+        return {
+          ok: false,
+          reason: error.code,
+          retryable: true,
+          factoryVerifierUnavailable: true,
+        };
+      }
+      if (!binding || !matchesFactorySandbox({ ...binding, grantId }, input.factoryWorkspace)) {
+        return { ok: false, reason: 'workflow_not_authorized' };
+      }
+    }
     await assertAccountHealthy(input.env, input.owner.userId);
-    return await checkWorkspacePlacement(input, input.env, principal);
+    const recordedAdmission = input.loadRecordedAdmission
+      ? await input.loadRecordedAdmission()
+      : input.recordedAdmission;
+    if (recordedAdmission === 'unavailable') {
+      return { ok: false, reason: 'billing_generation_unavailable', retryable: true };
+    }
+    return await checkWorkspacePlacement({ ...input, recordedAdmission }, input.env, principal);
   } catch (error) {
     if (error instanceof V1Failure) {
       return {

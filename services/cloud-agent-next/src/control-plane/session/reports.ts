@@ -34,7 +34,7 @@ import {
   type ControlPlaneRunFailure,
 } from '../../telemetry/control-plane-failure.js';
 import type { ReportAnchor } from '../../sandbox-session/report-outbox.js';
-import { storedDiagnosticText } from './failure-messages.js';
+import { messageFailureText, storedDiagnosticText } from './failure-messages.js';
 import type { SessionMessage } from './messages.js';
 
 /**
@@ -139,7 +139,10 @@ export function projectSettledMessageFailure(
     safeFailureMessage:
       classification.code === 'assistant_error'
         ? reportedCatalogMessage(message, facts)
-        : undefined,
+        : classification.code === 'admission_billing_unavailable' &&
+            message.reason === 'compute_admission_unavailable'
+          ? messageFailureText(message.reason)
+          : undefined,
     providerOwnership,
   });
   const publicSubtype =
@@ -184,6 +187,11 @@ function diagnosticForFailure(
     errorMessageRedacted =
       reportedCatalogMessage(message, facts) ??
       assistantFailureMessage(facts.assistantReason ?? 'unknown');
+  } else if (
+    code === 'admission_billing_unavailable' &&
+    message.reason === 'compute_admission_unavailable'
+  ) {
+    errorMessageRedacted = 'Sandbox compute admission could not be verified';
   }
   return {
     errorMessageRedacted: errorMessageRedacted ?? 'Run failed without a classified cause',

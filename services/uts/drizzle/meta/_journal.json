@@ -855,6 +855,13 @@
       "when": 1797593956546,
       "tag": "0121_backchannel_logout_access",
       "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1797598221484,
+      "tag": "0122_factory_workflow_binding",
+      "breakpoints": true
     }
   ]
 }

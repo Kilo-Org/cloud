@@ -104,6 +104,7 @@ const MetadataIdentitySchema = z
 const MetadataAuthSchema = z
   .object({
     kiloSessionId: z.string().optional(),
+    factoryGrantId: z.uuid().optional(),
     runtimeCredentialKind: z.literal('uts-inference').optional(),
     /**
      * The session's Kilo credential. For a runtime-authorized session it is the

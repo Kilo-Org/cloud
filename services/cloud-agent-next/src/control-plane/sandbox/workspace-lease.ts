@@ -3,14 +3,18 @@ import { withTimeout } from '@kilocode/worker-utils';
 import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
+import { FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS } from '../../shared/control-plane-timers.js';
 import type {
   admitWorkspaceCompute,
-  FreshBillingAdmission,
   RecordedWorkspaceBillingAdmission,
 } from '../../v1/admission.js';
 import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
-import { startWorkspaceStop, type StopOwners } from './workspace-stop.js';
+import {
+  beginFactoryWorkspaceStop,
+  startWorkspaceStop,
+  type StopOwners,
+} from './workspace-stop.js';
 import { isSandboxV1Workspace, readWorkspaceSpec, workspaceMutable } from './workspace-spec.js';
 
 const COMPUTE_ADMISSION_CHECK_KEY = 'workspace_compute_admission_check';
@@ -178,9 +182,7 @@ export type LeaseOwners = StopOwners & {
   provider: { adapter(): ProviderAdapter; leaseMs(): number };
 };
 
-export type WorkspaceAdmissionResult =
-  | { ok: true; freshAdmission?: FreshBillingAdmission }
-  | { ok: false; reason: string; retryable?: true };
+export type WorkspaceAdmissionResult = Awaited<ReturnType<typeof admitWorkspaceCompute>>;
 
 type WorkspaceAdmissionReadOwners = Pick<LeaseOwners, 'lease'> & {
   provider: { adapter(): ProviderAdapter };
@@ -216,9 +218,11 @@ async function evaluateWorkspaceComputeAdmission(
 }> {
   const workspace = readWorkspaceSpec(db);
   if (workspace === null || !isSandboxV1Workspace(workspace)) return { result: { ok: true } };
-  let recordedAdmission = owners.lease.readBillingAdmission(allocationId ?? null);
+  const recordedAdmission = owners.lease.readBillingAdmission(allocationId ?? null);
+  const factoryWorkspace = workspace.spec.factoryGrantId === undefined ? undefined : workspace.spec;
   let currentBillingGeneration: BillingGenerationRead | undefined;
-  if (recordedAdmission !== undefined) {
+  const loadRecordedAdmission = async () => {
+    if (recordedAdmission === undefined) return undefined;
     currentBillingGeneration = await readCurrentBillingGeneration(owners);
     if (currentBillingGeneration.kind === 'unavailable') {
       logControlDiagnostic(
@@ -226,30 +230,32 @@ async function evaluateWorkspaceComputeAdmission(
         { sandboxId: platform.sandboxId, allocationId: allocationId ?? null, phase: 'renewal' },
         'warn'
       );
-      return { result: { ok: false, reason: 'billing_generation_unavailable', retryable: true } };
+      return 'unavailable' as const;
     }
     if (
       currentBillingGeneration.kind !== 'generation' ||
       currentBillingGeneration.generation !== recordedAdmission.billingGeneration
     ) {
       // A replacement billing generation is a fresh interval and needs fresh admission.
-      recordedAdmission = undefined;
+      return undefined;
     }
+    return {
+      admitted: recordedAdmission.admitted,
+      ...(recordedAdmission.policy === undefined ? {} : { policy: recordedAdmission.policy }),
+      billingGeneration: recordedAdmission.billingGeneration,
+    };
+  };
+  const recorded = factoryWorkspace === undefined ? await loadRecordedAdmission() : undefined;
+  if (recorded === 'unavailable') {
+    return { result: { ok: false, reason: 'billing_generation_unavailable', retryable: true } };
   }
-  const recorded =
-    recordedAdmission === undefined
-      ? undefined
-      : {
-          admitted: recordedAdmission.admitted,
-          ...(recordedAdmission.policy === undefined ? {} : { policy: recordedAdmission.policy }),
-          billingGeneration: recordedAdmission.billingGeneration,
-        };
   const result = await owners.lease.admit({
     env: platform.env(),
     owner: { userId: workspace.spec.owner.userId, orgId: workspace.spec.owner.orgId },
     providerBinding: workspace.spec.providerBinding,
     allocation: workspace.spec.allocation,
     ...(recorded === undefined ? {} : { recordedAdmission: recorded }),
+    ...(factoryWorkspace === undefined ? {} : { factoryWorkspace, loadRecordedAdmission }),
   });
   if (!result.ok) {
     logControlDiagnostic(
@@ -386,9 +392,10 @@ async function checkWorkspaceLease(
   // Keep time for the normal disk capture and stop after the last confirmed lease.
   const stopBy =
     lease.expiresAt === undefined ? Infinity : lease.expiresAt - DEADLINE_MS.idleStopLeaseMargin;
+  const factory = readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined;
   const admission = await withTimeout(
     workspaceComputeAdmission(platform, db, owners, allocationId),
-    COMPUTE_ADMISSION_TIMEOUT_MS,
+    factory ? FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS : COMPUTE_ADMISSION_TIMEOUT_MS,
     'Compute admission timed out'
   ).catch(() => {
     logControlDiagnostic(
@@ -467,7 +474,13 @@ async function checkWorkspaceLease(
         reason: retryUntil === undefined ? 'entitlement_denied' : 'lease_retry_exhausted',
       });
       // Before the alarm is rearmed: the alarm time depends on the stop in flight.
-      platform.waitUntil(startWorkspaceStop(platform, db, owners, { kind: 'lease', allocationId }));
+      if (readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined) {
+        await beginFactoryWorkspaceStop(platform, db, owners, allocationId);
+      } else {
+        platform.waitUntil(
+          startWorkspaceStop(platform, db, owners, { kind: 'lease', allocationId })
+        );
+      }
     }
     await platform.reschedule();
   });

@@ -27,6 +27,7 @@ import type {
 import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
 import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
 import type { Env } from '../types.js';
+import { assertFactorySandbox } from './factory-workflow.js';
 import type { V1Auth } from './auth.js';
 import type { V1Provider, V1Size, V1WorkspaceRow } from './admission.js';
 import {
@@ -163,7 +164,7 @@ export type SandboxHandle = {
 /** Resolves one sandbox for its exact owner and tenant; any other caller sees `404`. */
 export async function requireSandbox(
   env: Env,
-  auth: Pick<V1Auth, 'principal'>,
+  auth: Pick<V1Auth, 'principal' | 'factory'>,
   id: string,
   action: 'use' | 'cleanup' = 'use'
 ): Promise<SandboxHandle> {
@@ -171,12 +172,21 @@ export async function requireSandbox(
   if (worktreeId === null) throw notFound('No such sandbox');
   const row = await loadWorkspaceForOwner(env, auth.principal, worktreeId);
   if (row === null || row.deletionCompletedAt !== null) throw notFound('No such sandbox');
-  if (row.deletionStartedAt !== null && action !== 'cleanup') {
+  const deleting = row.deletionStartedAt !== null && action !== 'cleanup';
+  if (!auth.factory && deleting) {
     throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
   }
   const sandboxId = await sandboxIdForWorktree(worktreeId);
   const control = getV1WorkspaceControl(env, sandboxId);
   const summary = await readSummary(control, row);
+  if (auth.factory) {
+    if (summary.unavailable)
+      throw unavailable('workspace_unavailable', 'The workspace is unavailable', 2);
+    assertFactorySandbox(auth.factory, summary.runtime?.workspace?.spec);
+    if (deleting) {
+      throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
+    }
+  }
   return {
     row,
     control,
@@ -376,6 +386,7 @@ function assertLayersMatchAdopted(spec: WorkspaceSpecPayload, layers: SandboxLay
  */
 export function workspaceSpecFor(input: {
   owner: { userId: string; orgId: string | null };
+  factoryGrantId?: string;
   layers: SandboxLayers;
   label: string | null;
   idleTimeoutSeconds: number | undefined;
@@ -385,6 +396,7 @@ export function workspaceSpecFor(input: {
     mode: layers.mode,
     directory: layers.directory,
     owner,
+    ...(input.factoryGrantId === undefined ? {} : { factoryGrantId: input.factoryGrantId }),
     provider: layers.provider,
     providerBinding: layers.binding,
     allocation: layers.allocation,
@@ -506,6 +518,7 @@ export async function createSandbox(
     }
     spec = workspaceSpecFor({
       owner,
+      factoryGrantId: auth.factory?.grantId,
       layers,
       label: input.label ?? null,
       idleTimeoutSeconds: input.idleTimeoutSeconds,
@@ -522,6 +535,7 @@ export async function createSandbox(
     spec = result.spec;
   }
 
+  if (auth.factory) assertFactorySandbox(auth.factory, spec);
   const anchor = workspaceAnchorSessionId(worktreeId);
   if (anchor === undefined) throw new Error('The workspace cannot have a canonical chat');
   const established = await withTimeout(

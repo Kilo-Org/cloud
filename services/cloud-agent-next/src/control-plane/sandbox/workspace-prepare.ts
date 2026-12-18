@@ -143,6 +143,11 @@ const WORKSPACE_STOPPING: ControlPlaneRequestError = {
   message: 'The workspace is stopping',
   retryable: true,
 };
+const FACTORY_GRANT_DENIED: ControlPlaneRequestError = {
+  code: 'compute_not_entitled',
+  message: 'Factory workflow authorization denied',
+  retryable: false,
+};
 const PREPARE_SUPERSEDED: ControlPlaneRequestError = {
   code: 'prepare_superseded',
   message: 'The preparation was superseded',
@@ -450,6 +455,7 @@ export async function startWorkspacePrepare(
     throw new Error('The preparation spec must not carry disk provenance');
   const workspace = requireLiveWorkspace(readWorkspaceSpec(db));
   const allocation = await owners.allocation.read();
+  if (owners.stop.factoryGrantDenied()) return { error: FACTORY_GRANT_DENIED };
   const refused = prepareRefusal({
     spec,
     workspace,
@@ -493,6 +499,7 @@ export async function startWorkspacePrepare(
     async (): Promise<{ attempt: number } | { error: ControlPlaneRequestError }> => {
       const current = requireLiveWorkspace(readWorkspaceSpec(db));
       const state = await owners.allocation.read();
+      if (owners.stop.factoryGrantDenied()) return { error: FACTORY_GRANT_DENIED };
       if (
         owners.stop.inFlight() ||
         state.kind === 'stopping' ||
@@ -951,6 +958,7 @@ export async function wakeWorkspace(
     error,
   });
   const workspace = requireLiveWorkspace(readWorkspaceSpec(db));
+  if (owners.stop.factoryGrantDenied()) return refused(FACTORY_GRANT_DENIED);
   const allocation = await owners.allocation.read();
   // A started release owns the retained disk: report the retryable pending state before any disk
   // read can advance the provider teardown outside the alarm's retry backoff.

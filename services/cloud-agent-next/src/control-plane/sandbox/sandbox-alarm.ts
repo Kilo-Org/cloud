@@ -38,7 +38,12 @@ import {
 import type { WorkspaceProcesses } from './workspace-processes.js';
 import type { Platform } from './platform.js';
 import { type WorkspaceLeaseState } from './workspace-lease.js';
-import { workspaceReconnectAt, type StopOwners } from './workspace-stop.js';
+import {
+  factoryWorkspaceStopAt,
+  forceFactoryWorkspaceStop,
+  workspaceReconnectAt,
+  type StopOwners,
+} from './workspace-stop.js';
 import { type SessionPeers } from './session-peers.js';
 import { type StatusSockets } from './status-sockets.js';
 import { type WrapperLink } from './wrapper-link.js';
@@ -82,7 +87,7 @@ export type SandboxAlarmBackoff = Map<SandboxAlarmObligation, number>;
 export type SandboxAlarmOwners = TeardownOwners &
   CaptureOwners &
   LaunchOwners &
-  Pick<StopOwners, 'stop'> &
+  StopOwners &
   Pick<PrepareOwners, 'prepare'> &
   Pick<ArtifactOwners, 'artifacts'> & {
     status: Pick<StatusSockets, 'alarmAt' | 'recheck'>;
@@ -167,6 +172,14 @@ export async function runSandboxAlarm(
           async () => owners.sessions.redispatchStops()
         );
         let state = await owners.allocation.read();
+        await runAlarmObligation(
+          platform,
+          backoff,
+          SANDBOX_ALARM_OBLIGATIONS.factoryStop,
+          async () => {
+            state = await forceFactoryWorkspaceStop(platform, db, owners, state);
+          }
+        );
         await runAlarmObligation(
           platform,
           backoff,
@@ -438,6 +451,8 @@ function allocationAlarmAt(
   owners: SandboxAlarmOwners,
   state: AllocationState
 ): number | null {
+  const factoryStopAt = factoryWorkspaceStopAt(owners, state);
+  if (factoryStopAt !== null) return null;
   const workspaceOwned = requiresSandboxV1(db) && workspaceMutable(db);
   if (workspaceOwned && owners.provider.durable() && state.kind === 'disconnected') {
     const reconnectAt = workspaceReconnectAt(platform, owners, state);
@@ -546,6 +561,10 @@ async function alarmCandidates(
       : undefined;
   const readyRetryAt = owners.credentials.readyRetryAt(state);
   return [
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.factoryStop],
+      at: factoryWorkspaceStopAt(owners, state),
+    },
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.providerDeadline],
       at: deadline?.at ?? null,

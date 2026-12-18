@@ -2,28 +2,31 @@ import {
   BitbucketWorkspaceAccessTokenGrantRevokeRequestSchema,
   BITBUCKET_CODE_REVIEW_SCOPES,
   BitbucketCodeReviewGrantRevokeRequestSchema,
-  UTS_WORKFLOW_GRANT_MAX_SCOPES,
+  FactoryWorkflowVerifyRequestSchema,
+  FactoryWorkflowVerifyResponseSchema,
+  SANDBOX_V1_SCOPES,
+  UTS_FACTORY_WORKFLOW_VERIFY_SCOPE,
+  UTS_SANDBOX_WORKLOAD,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MINT_SCOPE,
   UtsAccessTokenClaimsSchema,
-  UtsScopeSchema,
-  UtsWorkflowPurposeSchema,
-  UtsWorkGrantTargetSchema,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
   type UtsEnvironment,
   WorkflowGrantMigrateGitForgeRequestSchema,
   WorkflowGrantMigrateGitForgeResponseSchema,
   WorkflowGrantMigrateGitForgeRevokeRequestSchema,
   WorkflowGrantMigrateGitForgeRevokeResponseSchema,
+  WorkflowGrantRequestSchema,
   WorkflowGrantResponseSchema,
   WorkflowTokenRequestSchema,
   WorkflowTokenResponseSchema,
   audienceOfScope,
   bitbucketCodeReviewerSubject,
   isCanonicalGitForgeGrantScopeSet,
+  sandboxV1AllowlistAdmits,
+  workflowScopeEligible,
 } from '@kilocode/uts-contracts';
 
-import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import { type Params, readForm } from '../oauth/params';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
@@ -101,9 +104,10 @@ export type WorkflowTokenDeps = {
 
 /** This isolate's workflow-token budgets when the caller wires none. */
 const WORKFLOW_TOKEN_WINDOWS = newExchangeWindows();
+const FACTORY_VERIFY_WINDOWS = newExchangeWindows();
 
-/** The audited migration route's dependency: the STS check and the workflow-grant store. */
-export type WorkflowGrantMigrationDeps = {
+/** STS-authorized grant operations without a token signer. */
+export type WorkflowGrantServiceDeps = {
   config: UtsConfig;
   callers: ServiceTokenVerifier;
   scopes: ScopeRegistry;
@@ -111,9 +115,31 @@ export type WorkflowGrantMigrationDeps = {
   policies: WorkflowTokenPolicies;
 };
 
-const OrgSchema = z.uuid();
+const FACTORY_WORKLOAD = UTS_WORKFLOW_PURPOSES['factory-workflow'];
 const BITBUCKET_SCOPES = new Set<string>(Object.values(BITBUCKET_CODE_REVIEW_SCOPES));
 const BITBUCKET_WORKLOAD = UTS_WORKFLOW_PURPOSES['git-forge'];
+
+function factoryWorkflowEnabled({
+  config,
+  policies,
+  scopes,
+}: Pick<WorkflowGrantDeps, 'config' | 'policies' | 'scopes'>) {
+  const rollout = config.sandboxV1EnabledIds;
+  const entry = scopes(SANDBOX_V1_SCOPES.use);
+  return (
+    config.environment === 'development' &&
+    rollout !== undefined &&
+    (rollout.any || rollout.ids.size > 0) &&
+    entry !== null &&
+    !entry.accountOnly &&
+    !entry.forbidsOrgClaim &&
+    workflowScopeEligible(SANDBOX_V1_SCOPES.use, entry) &&
+    policies.status === 'on' &&
+    workflowTokenPoliciesFor(policies.policies, FACTORY_WORKLOAD, SANDBOX_V1_SCOPES.use).includes(
+      'factory-workflow'
+    )
+  );
+}
 
 function policiesOff(policies: Exclude<WorkflowTokenPolicies, { status: 'on' }>): Response {
   if (policies.status === 'misconfigured') {
@@ -131,41 +157,41 @@ async function createGrant(
   assertion: { jkt: Uint8Array; jti: string; expiresAt: Date }
 ): Promise<Response> {
   const purposeParam = params.one('purpose');
-  const purpose =
-    purposeParam.status === 'present'
-      ? UtsWorkflowPurposeSchema.safeParse(purposeParam.value)
-      : null;
-  const rawScopes = params.all('scope');
-  const scopes = rawScopes.every(scope => UtsScopeSchema.safeParse(scope).success)
-    ? rawScopes
-    : null;
   const orgParam = params.one('org');
-  const org = orgParam.status === 'present' ? OrgSchema.safeParse(orgParam.value) : null;
   const targetParam = params.one('target');
-  const target =
-    targetParam.status === 'present' ? UtsWorkGrantTargetSchema.safeParse(targetParam.value) : null;
-  if (
-    purpose === null ||
-    !purpose.success ||
-    scopes === null ||
-    scopes.length === 0 ||
-    scopes.length > UTS_WORKFLOW_GRANT_MAX_SCOPES ||
-    new Set(scopes).size !== scopes.length ||
-    orgParam.status === 'repeated' ||
-    (org !== null && !org.success) ||
-    targetParam.status === 'repeated' ||
-    (target !== null && !target.success)
-  ) {
-    return oauthError(
-      'invalid_request',
-      400,
-      'purpose, one to eight distinct scopes and one optional organization are required'
-    );
+  const factoryParam = params.one('factory');
+  let factory: unknown;
+  if (factoryParam.status === 'present') {
+    try {
+      factory = JSON.parse(factoryParam.value);
+    } catch {
+      return oauthError('invalid_request', 400, 'invalid factory binding');
+    }
   }
-  const orgId = org?.data ?? null;
+  const parsed = WorkflowGrantRequestSchema.safeParse({
+    purpose: purposeParam.status === 'present' ? purposeParam.value : undefined,
+    scopes: params.all('scope'),
+    org: orgParam.status === 'present' ? orgParam.value : undefined,
+    target: targetParam.status === 'present' ? targetParam.value : undefined,
+    factory,
+  });
+  if (
+    !parsed.success ||
+    new Set(parsed.data.scopes).size !== parsed.data.scopes.length ||
+    orgParam.status === 'repeated' ||
+    targetParam.status === 'repeated' ||
+    factoryParam.status === 'repeated'
+  ) {
+    return oauthError('invalid_request', 400, 'invalid workflow grant parameters');
+  }
+  const { purpose, scopes, target, org } = parsed.data;
+  const orgId = org?.toLowerCase() ?? null;
+  if (purpose === 'factory-workflow' && !factoryWorkflowEnabled(deps)) {
+    return oauthError('access_denied', 403);
+  }
   if (
     scopes.some(scope => BITBUCKET_SCOPES.has(scope)) &&
-    (purpose.data !== 'git-forge' ||
+    (purpose !== 'git-forge' ||
       orgId === null ||
       scopes.length !== BITBUCKET_SCOPES.size ||
       scopes.some(scope => !BITBUCKET_SCOPES.has(scope)))
@@ -173,16 +199,16 @@ async function createGrant(
     return oauthError('invalid_scope', 400, 'Bitbucket Code Reviewer needs an organization grant');
   }
   const binding =
-    target?.data === undefined
+    target === undefined
       ? null
       : workSourceEnrollment({
           environment: deps.config.environment,
-          purpose: purpose.data,
+          purpose,
           scopes,
           orgId,
-          target: target.data,
+          target,
         });
-  if (target?.data === undefined ? scopes.some(isWorkGrantScope) : binding === null) {
+  if (target === undefined ? scopes.some(isWorkGrantScope) : binding === null) {
     return oauthError('invalid_scope', 400, 'the target and scopes do not name one work source');
   }
   const refusal = workflowGrantScopeRefusal(scopes, orgId, deps.scopes);
@@ -193,14 +219,14 @@ async function createGrant(
     environment: deps.config.environment,
     handleHash,
     assertion,
-    purpose: purpose.data,
-    requestingWorkload: binding?.actor ?? UTS_WORKFLOW_PURPOSES[purpose.data],
+    purpose,
+    requestingWorkload: binding?.actor ?? UTS_WORKFLOW_PURPOSES[purpose],
     scopes: [...scopes].sort(),
     orgId,
   };
   let result;
   try {
-    if (binding !== null && target?.data !== undefined) {
+    if (binding !== null && target !== undefined) {
       if (deps.workSources === undefined) return jsonResponse({ error: 'not_found' }, 404);
       if (deps.workSources === null) return temporarilyUnavailable();
       const { source, subjectAudience, principal } = binding.rule;
@@ -209,11 +235,17 @@ async function createGrant(
         source: binding.root ? 'root' : source,
         subjectAudience,
         principal,
-        target: target.data,
+        target,
       });
     } else {
       if (deps.grants === null) return temporarilyUnavailable();
-      result = await deps.grants(store => store.create(input));
+      result = await deps.grants(store =>
+        store.create({
+          ...input,
+          factory: parsed.data.factory,
+          sandboxV1EnabledIds: deps.config.sandboxV1EnabledIds,
+        })
+      );
     }
   } catch (error) {
     return failureResponse(error, 'workflow_grants');
@@ -284,6 +316,9 @@ export async function handleWorkflowTokenRequest(
     return oauthError('invalid_request', 400, 'the body names a grant and a scope');
   }
   const { grant_id: grantId, scope } = body.data;
+  if (workload === FACTORY_WORKLOAD && !factoryWorkflowEnabled(deps)) {
+    return oauthError('access_denied', 403);
+  }
   const grantWait = exchangeRetryAfter(
     windows,
     'subject',
@@ -319,6 +354,7 @@ export async function handleWorkflowTokenRequest(
         scope,
         purposes,
         lifetimeSeconds,
+        sandboxV1EnabledIds: deps.config.sandboxV1EnabledIds,
       })
     );
   } catch (error) {
@@ -339,6 +375,15 @@ export async function handleWorkflowTokenRequest(
     return oauthError('invalid_scope', 400, 'the scope is account-only');
   }
   let subject = stored.subjectId;
+  if (
+    workload === FACTORY_WORKLOAD &&
+    (scope !== SANDBOX_V1_SCOPES.use ||
+      stored.purpose !== 'factory-workflow' ||
+      stored.orgId === null ||
+      !deps.config.sandboxV1EnabledIds ||
+      !sandboxV1AllowlistAdmits(deps.config.sandboxV1EnabledIds, subject, stored.orgId))
+  )
+    return oauthError('access_denied', 403, 'grant_inactive');
   if (BITBUCKET_SCOPES.has(scope)) {
     if (
       stored.purpose !== 'git-forge' ||
@@ -379,12 +424,68 @@ export async function handleWorkflowTokenRequest(
   return jsonResponse(answer, 200, { Pragma: 'no-cache' });
 }
 
+export async function handleFactoryWorkflowVerifyRequest(
+  request: Request,
+  deps: WorkflowGrantServiceDeps & { windows?: ExchangeWindows }
+): Promise<Response> {
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+  }
+  const caller = await admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_FACTORY_WORKFLOW_VERIFY_SCOPE,
+    workload => workload === UTS_SANDBOX_WORKLOAD
+  );
+  if (caller instanceof Response) return caller;
+  if (deps.policies.status === 'misconfigured') return temporarilyUnavailable();
+  if (!factoryWorkflowEnabled(deps)) return oauthError('access_denied', 403);
+  const windows = deps.windows ?? FACTORY_VERIFY_WINDOWS;
+  const callerWait = exchangeRetryAfter(windows, 'caller', caller.workload, Date.now());
+  if (callerWait !== null) return slowDown('caller', callerWait);
+  const body = FactoryWorkflowVerifyRequestSchema.safeParse(
+    await readBoundedJson(request, MAX_BODY_BYTES)
+  );
+  if (!body.success) return oauthError('access_denied', 403);
+  const { grant_id: grantId, user_id: accountId } = body.data;
+  const orgId = body.data.org.toLowerCase();
+  if (
+    !deps.config.sandboxV1EnabledIds ||
+    !sandboxV1AllowlistAdmits(deps.config.sandboxV1EnabledIds, accountId, orgId)
+  ) {
+    return oauthError('access_denied', 403);
+  }
+  const grantWait = exchangeRetryAfter(
+    windows,
+    'subject',
+    `${caller.workload}:${grantId.toLowerCase()}`,
+    Date.now()
+  );
+  if (grantWait !== null) return slowDown('subject', grantWait);
+  if (deps.grants === null) return temporarilyUnavailable();
+  try {
+    const factory = await deps.grants(store =>
+      store.verifyFactory({
+        environment: deps.config.environment,
+        sandboxV1EnabledIds: deps.config.sandboxV1EnabledIds,
+        grantId,
+        accountId,
+        orgId,
+      })
+    );
+    if (factory === null) return oauthError('access_denied', 403);
+    return jsonResponse(FactoryWorkflowVerifyResponseSchema.parse({ factory }), 200);
+  } catch (error) {
+    return failureResponse(error, 'workflow_grant_verify_factory');
+  }
+}
+
 /** The one workload that consents to and mints from a `git-forge` grant: the web app. */
 const FORGE_WORKLOAD = 'web';
 
 function forgeMigrationCaller(
   request: Request,
-  deps: Pick<WorkflowGrantMigrationDeps, 'config' | 'callers'>
+  deps: Pick<WorkflowGrantServiceDeps, 'config' | 'callers'>
 ) {
   if (deps.config.environment !== 'production') {
     return jsonResponse({ error: 'access_denied' }, 403);
@@ -413,7 +514,7 @@ function forgeMigrationCaller(
  */
 export async function handleWorkflowGrantMigrateGitForgeRequest(
   request: Request,
-  deps: WorkflowGrantMigrationDeps
+  deps: WorkflowGrantServiceDeps
 ): Promise<Response> {
   if (deps.policies.status !== 'on') {
     if (deps.policies.status === 'misconfigured') {
@@ -499,7 +600,7 @@ export async function handleWorkflowGrantMigrateGitForgeRequest(
  */
 export async function handleWorkflowGrantMigrateGitForgeRevokeRequest(
   request: Request,
-  deps: Pick<WorkflowGrantMigrationDeps, 'config' | 'callers' | 'grants'> & {
+  deps: Pick<WorkflowGrantServiceDeps, 'config' | 'callers' | 'grants'> & {
     publish: FeedPublish;
   }
 ): Promise<Response> {

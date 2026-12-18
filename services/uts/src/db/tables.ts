@@ -2718,6 +2718,7 @@ export const workflowGrants = uts.table(
     /** The WorkOS connection and organization the SSO sign-in behind this grant proved. */
     ssoConnectionId: text('sso_connection_id'),
     ssoOrganizationId: text('sso_organization_id'),
+    factoryBinding: jsonb('factory_binding'),
   },
   table => [
     index('workflow_grants_account_idx').using('btree', table.accountId),

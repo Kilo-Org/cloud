@@ -19,6 +19,8 @@ export type V1WorkspaceControl = Pick<
   | 'getV1WorkspaceSummary'
   | 'patchV1WorkspaceSpec'
   | 'adoptWorkspace'
+  | 'claimFactoryChat'
+  | 'releaseFactoryChat'
   | 'prepareV1WorkspaceSandbox'
   | 'wakeWorkspaceSandbox'
   | 'stopWorkspaceSandbox'

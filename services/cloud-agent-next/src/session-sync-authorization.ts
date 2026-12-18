@@ -226,8 +226,8 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
       verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx)
     );
     if (!claims) return null;
-    const credential = await trace.run('grant_resolution', () =>
-      withCallScope({ deadlineAt }, () =>
+    const credential = await trace.run('grant_resolution', async () => {
+      const resolution = await withCallScope({ deadlineAt }, () =>
         // The token is not forwarded: this reads only the grant's identity.
         readRuntimeCredentialProxyGrant(
           getSandboxSessionStub(this.env, claims.userId, claims.sessionId, {
@@ -244,8 +244,12 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
           sessionID,
           ...(sessionID === undefined ? [] : (['session-sync'] as const))
         )
-      )
-    );
+      );
+      if (resolution && 'type' in resolution && resolution.type === 'unavailable') {
+        throw new Error('Runtime credential proxy unavailable');
+      }
+      return resolution;
+    });
     if (
       !credential ||
       'type' in credential ||

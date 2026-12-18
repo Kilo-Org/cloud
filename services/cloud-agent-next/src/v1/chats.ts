@@ -20,6 +20,7 @@ import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { readPendingInteractions } from '../sandbox-session/session-rpc.js';
 import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
 import { generateSessionId } from '../session-identity.js';
+import { fetchSessionMetadata, InvalidSessionMetadataError } from '../session/metadata.js';
 import { createMessageId } from '../session/message-id.js';
 import { requestHash } from './idempotency.js';
 import { buildControlPlaneSandboxSelection } from '../session/control-plane-session-input.js';
@@ -48,6 +49,7 @@ import {
 import {
   V1Failure,
   authenticationUnavailable,
+  conflict,
   forbidden,
   invalid,
   notFound,
@@ -177,6 +179,7 @@ export function chatMetadata(input: {
     },
     auth: {
       kiloSessionId: input.kiloSessionId,
+      ...(input.auth.factory ? { factoryGrantId: input.auth.factory.grantId } : {}),
       ...input.runtimeAuth,
     },
     agent: {
@@ -300,6 +303,10 @@ export async function createChat(
   const spec = handle.runtime?.workspace?.spec;
   if (spec === undefined)
     throw unavailable('workspace_not_ready', 'The workspace is unavailable', 2);
+  if (spec.factoryGrantId !== auth.factory?.grantId) throw notFound('No such sandbox');
+  if (auth.factory && input.messageId === undefined) {
+    throw invalid('invalid_idempotency_key', 'Workflow requests require an Idempotency-Key');
+  }
   // A profile or environment the workspace was created with is pinned here, so a
   // chat merges the same configuration and the workspace pin cannot conflict.
   const layers = await resolveChatLayers(env, auth, spec);
@@ -313,13 +320,17 @@ export async function createChat(
     input.messageId === undefined
       ? generateKiloSessionId()
       : `ses_${(0xffffffffffffn - BigInt(`0x${initialMessageId.slice(4, 16)}`)).toString(16).padStart(12, '0')}${initialMessageId.slice(16)}`;
-  const uid = input.messageId === undefined ? null : await requestHash(kiloSessionId);
-  const proposedId =
-    uid === null
+  const anchor = workspaceAnchorSessionId(handle.row.worktreeId);
+  const uid =
+    auth.factory || input.messageId === undefined ? null : await requestHash(kiloSessionId);
+  const proposedId = auth.factory
+    ? anchor
+    : uid === null
       ? generateSessionId()
       : `workspace_${uid.slice(0, 8)}-${uid.slice(8, 12)}-4${uid.slice(13, 16)}-8${uid.slice(17, 20)}-${uid.slice(20, 32)}`;
-  const anchor = workspaceAnchorSessionId(handle.row.worktreeId);
+  if (proposedId === undefined) throw notFound('No such sandbox');
   const preferWorkspaceAnchor =
+    !auth.factory &&
     anchor !== undefined &&
     (await sessionStub(env, auth.principal.userId, anchor).getSession()).type ===
       'session-not-found';
@@ -327,7 +338,28 @@ export async function createChat(
     () => null
   );
   if (secret === null) throw authenticationUnavailable();
-  const ownership = await sessionIngest(env, executionCtx).createSessionForCloudAgent({
+  const authorizeRuntime = async (cloudAgentSessionId: string) => {
+    const runtime = await createRuntimeAuthorization({
+      token: auth.token,
+      secret,
+      connectionString: env.HYPERDRIVE.connectionString,
+      resourceKind: 'cloud-agent-next',
+      resourceId: cloudAgentSessionId,
+      environment: resolveRuntimeEnvironment(env.ENVIRONMENT),
+      ...runtimeAuthorizationLifetime(env),
+      audienceMode: runtimeTokenAudienceMode(),
+      ...(auth.principal.orgId === null ? {} : { organizationId: auth.principal.orgId }),
+    }).catch((error: unknown) => {
+      if (error instanceof RuntimeAuthorizationRevokedError)
+        throw forbidden('runtime_authorization_denied', 'Runtime authorization denied');
+      throw error;
+    });
+    return {
+      runtimeAuth: runtimeTokenAuth(runtime.tokens),
+      runtimeAuthorizationSeal: await sealRuntimeAuthorization(runtime.authorization, secret),
+    };
+  };
+  const ownershipInput = {
     sessionId: kiloSessionId,
     kiloUserId: auth.principal.userId,
     cloudAgentSessionId: proposedId,
@@ -341,37 +373,50 @@ export async function createChat(
     createdOnPlatform: 'sandbox-v1',
     ...(handle.row.gitUrl === null ? {} : { gitUrl: handle.row.gitUrl }),
     ...(handle.row.gitBranch === null ? {} : { gitBranch: handle.row.gitBranch }),
-  });
+  };
+  const ingest = sessionIngest(env, executionCtx);
+  const claim = auth.factory && {
+    grantId: auth.factory.grantId,
+    sessionId: proposedId,
+    kiloSessionId,
+    rollbackToken: crypto.randomUUID(),
+  };
+  const factoryRuntime = claim && (await authorizeRuntime(proposedId));
+  if (claim) {
+    const reservation = await handle.control.claimFactoryChat(claim);
+    if (reservation === 'workspace_not_found') throw notFound('No such sandbox');
+    if (reservation === 'chat_conflict') {
+      throw conflict('workspace_chat_exists', 'This Factory sandbox already has a chat');
+    }
+  }
+  const ownership = await ingest.createSessionForCloudAgent(ownershipInput);
   if (ownership.status !== 'ready') {
+    // These non-clone refusals happen before the ownership transaction commits.
+    if (
+      claim &&
+      ownership.status === 'rejected' &&
+      (ownership.code === 'organization_access_denied' || ownership.code === 'session_retired')
+    ) {
+      await handle.control.releaseFactoryChat(claim).catch(() => {
+        logControlDiagnostic('cloud_agent_sandbox_v1_chat_claim_release_failed', {}, 'warn');
+      });
+    }
     throw invalid('chat_not_created', 'The chat ownership row was refused');
   }
 
   const cloudAgentSessionId = ownership.cloudAgentSessionId;
-  if (cloudAgentSessionId === undefined) {
+  if (cloudAgentSessionId === undefined || (auth.factory && cloudAgentSessionId !== proposedId)) {
     throw unavailable('chat_registration_unavailable', 'Chat registration is unavailable', 2);
   }
-  const runtime = await createRuntimeAuthorization({
-    token: auth.token,
-    secret,
-    connectionString: env.HYPERDRIVE.connectionString,
-    resourceKind: 'cloud-agent-next',
-    resourceId: cloudAgentSessionId,
-    environment: resolveRuntimeEnvironment(env.ENVIRONMENT),
-    ...runtimeAuthorizationLifetime(env),
-    audienceMode: runtimeTokenAudienceMode(),
-    ...(auth.principal.orgId === null ? {} : { organizationId: auth.principal.orgId }),
-  }).catch((error: unknown) => {
-    if (error instanceof RuntimeAuthorizationRevokedError)
-      throw forbidden('runtime_authorization_denied', 'Runtime authorization denied');
-    throw error;
-  });
+  const { runtimeAuth, runtimeAuthorizationSeal } =
+    factoryRuntime ?? (await authorizeRuntime(cloudAgentSessionId));
   const metadata = chatMetadata({
     auth,
     handle,
     spec,
     cloudAgentSessionId,
     kiloSessionId,
-    runtimeAuth: runtimeTokenAuth(runtime.tokens),
+    runtimeAuth,
     agent: input.agent,
     model: input.model,
     effort: input.effort,
@@ -380,7 +425,7 @@ export async function createChat(
   const stub = sessionStub(env, auth.principal.userId, cloudAgentSessionId);
   const registered = await stub.registerSessionFromMetadata({
     metadata,
-    runtimeAuthorizationSeal: await sealRuntimeAuthorization(runtime.authorization, secret),
+    runtimeAuthorizationSeal,
     sandboxSelection: buildControlPlaneSandboxSelection(metadata, env, handle.sandboxId),
   });
   if (!registered.success) {
@@ -440,11 +485,31 @@ export async function requireChat(env: Env, auth: V1Auth, id: string): Promise<C
   const { loadChat } = await import('./workspaces.js');
   const row = await loadChat(env, auth, id);
   if (row === null || row.cloudAgentSessionId === '') throw notFound('No such chat');
+  const stub = sessionStub(env, auth.principal.userId, row.cloudAgentSessionId);
+  if (auth.factory) {
+    const metadata = await fetchSessionMetadata(
+      env,
+      auth.principal.userId,
+      row.cloudAgentSessionId
+    ).catch((error: unknown) => {
+      if (error instanceof InvalidSessionMetadataError) throw error;
+      throw unavailable('chat_unavailable', 'The chat could not be read; retry the request', 1);
+    });
+    if (
+      metadata?.auth.factoryGrantId !== auth.factory.grantId ||
+      metadata.identity.userId !== auth.principal.userId ||
+      metadata.identity.orgId !== auth.principal.orgId ||
+      metadata.workspace?.worktreeId !== row.worktreeId ||
+      metadata.repository?.type !== 'github' ||
+      metadata.repository.repo.toLowerCase() !== auth.factory.repository
+    )
+      throw notFound('No such chat');
+  }
   return {
     sessionId: row.sessionId,
     cloudAgentSessionId: row.cloudAgentSessionId,
     worktreeId: row.worktreeId,
-    stub: sessionStub(env, auth.principal.userId, row.cloudAgentSessionId),
+    stub,
   };
 }
 

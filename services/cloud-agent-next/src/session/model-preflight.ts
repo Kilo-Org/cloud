@@ -57,7 +57,7 @@ async function assertModelFromStoredContext(
   // inference; it must never be presented to the model-catalog authorization path.
   if (metadata.auth.runtimeCredentialKind === 'uts-inference') return;
   let token = metadata.auth.kilocodeToken;
-  if (hasModernRuntimeAuthorization(metadata)) {
+  if (metadata.auth.factoryGrantId !== undefined || hasModernRuntimeAuthorization(metadata)) {
     // The owning DO renews short-lived backing tokens within the existing delegation.
     const destination = modelValidationAudience(input.env, metadata.identity.orgId);
     const outcome = await getSandboxSessionStub(input.env, input.userId, input.cloudAgentSessionId)

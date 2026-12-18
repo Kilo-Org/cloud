@@ -1,14 +1,33 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
 import { EC2_TEST_CONFIG } from '../../test/fixtures/aws-ec2.js';
 import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
+import type { ByocSource } from '../byoc/owner.js';
+import type { AwsEc2Workspace } from '../sandbox-control/aws-ec2-lifecycle.js';
 import type { Env } from '../types.js';
 import type { EnvironmentActorAccess } from './access.js';
-import { awsBuildEgressContext, createAwsEnvironmentBuildServices } from './aws-build.js';
+import {
+  awsBuildEgressContext,
+  createAwsByocConfigurationCache,
+  createAwsEnvironmentBuildServices,
+} from './aws-build.js';
 import { createAwsBuildContexts } from './aws-build-context.js';
-import { BuildInactiveError } from './builder-errors.js';
+import { builderSandboxIdForBuild } from './builder-identity.js';
+import { BuildInactiveError, type BuilderRefusal } from './builder-errors.js';
 import type { BuildScmGrant } from './scm-credentials.js';
 import type { BuildInputRecord, BuildRow } from './store.js';
+import type * as AwsCredentialResolver from '../byoc/aws-credential-resolver.js';
+
+const resolveByocConfig = vi.hoisted(() => vi.fn());
+vi.mock('../byoc/aws-credential-resolver.js', async importOriginal => ({
+  ...(await importOriginal<typeof AwsCredentialResolver>()),
+  resolveAwsEc2ByocConfiguration: resolveByocConfig,
+}));
+
+beforeEach(() => {
+  resolveByocConfig.mockReset();
+  resolveByocConfig.mockResolvedValue(EC2_TEST_CONFIG);
+});
 
 const credentialId = '11111111-1111-4111-8111-111111111111';
 const environmentId = '22222222-2222-4222-8222-222222222222';
@@ -111,6 +130,166 @@ describe('createAwsBuildContexts', () => {
   });
 });
 
+const activeProof = { instanceId: 'i-0123456789abcdef0', allocationId };
+const publicDownload = {
+  target: {
+    url: 'https://github.com/cli/cli/releases/download/v2.103.3/gh_2.103.3_linux_amd64.tar.gz',
+    method: 'GET' as const,
+  },
+  authorization: {},
+};
+
+function activeServices(
+  options: {
+    now?: () => number;
+    reference?: (environmentId: string) => Promise<EnvironmentReference | null>;
+    actorAccess?: (
+      owner: EnvironmentReference['owner'],
+      userId: string
+    ) => Promise<EnvironmentActorAccess>;
+    refuse?: (buildId: string, reason: BuilderRefusal) => Promise<void>;
+  } = {}
+) {
+  const row = buildRow('preparing');
+  const workspace: AwsEc2Workspace = {
+    sandboxId: builderSandboxIdForBuild(row.id),
+    config: EC2_TEST_CONFIG,
+    generation: '66666666-6666-4666-8666-666666666666',
+    createdForAllocation: row.allocation_id!,
+    phase: 'active',
+    instanceId: activeProof.instanceId,
+    allocation: { id: row.allocation_id!, startedAt: 1_000_000, granted: true },
+  };
+  return createAwsEnvironmentBuildServices({
+    env: { BYOC_AWS_IDS: input.reference.owner.id } as unknown as Env,
+    store: {
+      build: () => row,
+      environment: () => ({ environmentId, deletedAt: null }),
+      providerState: () => ({ format: 1, workspace }),
+      setProviderState: () => {},
+    },
+    transaction: write => write(),
+    reference:
+      options.reference ?? (async () => input.reference as unknown as EnvironmentReference),
+    actorAccess: options.actorAccess ?? (async () => 'manage' as const),
+    refuse: options.refuse ?? (async () => {}),
+    now: options.now ?? (() => 1_000_000),
+  });
+}
+
+describe('AWS build admission authority', () => {
+  it('checks PostgreSQL authority concurrently once per admission outside the serial mutex', async () => {
+    let releaseReference = () => {};
+    const referenceGate = new Promise<void>(resolve => {
+      releaseReference = resolve;
+    });
+    const reference = vi.fn(async () => {
+      await referenceGate;
+      return input.reference as unknown as EnvironmentReference;
+    });
+    const actorAccess = vi.fn(async () => 'manage' as const);
+    const services = activeServices({ reference, actorAccess });
+
+    const first = services.admitScm(buildId, activeProof, publicDownload);
+    await vi.waitFor(() => {
+      expect(reference).toHaveBeenCalledOnce();
+      expect(actorAccess).toHaveBeenCalledOnce();
+    });
+
+    releaseReference();
+    await expect(first).resolves.toEqual({
+      ok: true,
+      authority: { type: 'unmanaged', exception: 'public-scm-download' },
+    });
+    expect(reference).toHaveBeenCalledTimes(1);
+    expect(actorAccess).toHaveBeenCalledTimes(1);
+
+    await expect(services.admitScm(buildId, activeProof, publicDownload)).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(reference).toHaveBeenCalledTimes(2);
+    expect(actorAccess).toHaveBeenCalledTimes(2);
+  });
+
+  it('caches decrypted BYOC configuration within TTL and invalidates failures and explicit clears', async () => {
+    let now = 1_000_000;
+    const reference = vi.fn(async () => input.reference as unknown as EnvironmentReference);
+    const actorAccess = vi.fn(async () => 'manage' as const);
+    const services = activeServices({ now: () => now, reference, actorAccess });
+    const admit = () => services.admitScm(buildId, activeProof, publicDownload);
+
+    await expect(admit()).resolves.toMatchObject({ ok: true });
+    expect(resolveByocConfig).toHaveBeenCalledTimes(1);
+    await expect(admit()).resolves.toMatchObject({ ok: true });
+    expect(resolveByocConfig).toHaveBeenCalledTimes(1);
+    expect(reference).toHaveBeenCalledTimes(2);
+    expect(actorAccess).toHaveBeenCalledTimes(2);
+
+    now += 15_000;
+    await expect(admit()).resolves.toMatchObject({ ok: true });
+    expect(resolveByocConfig).toHaveBeenCalledTimes(2);
+
+    services.invalidateByocConfig();
+    await expect(admit()).resolves.toMatchObject({ ok: true });
+    expect(resolveByocConfig).toHaveBeenCalledTimes(3);
+
+    services.invalidateByocConfig();
+    resolveByocConfig.mockRejectedValueOnce(new Error('configuration unavailable'));
+    await expect(admit()).resolves.toMatchObject({ ok: false, status: 503 });
+    expect(resolveByocConfig).toHaveBeenCalledTimes(4);
+    await expect(admit()).resolves.toMatchObject({ ok: true });
+    expect(resolveByocConfig).toHaveBeenCalledTimes(5);
+  });
+
+  it('deduplicates concurrent BYOC configuration resolutions', async () => {
+    let release = (_: typeof EC2_TEST_CONFIG) => {};
+    resolveByocConfig.mockReset();
+    resolveByocConfig.mockImplementationOnce(
+      () =>
+        new Promise<typeof EC2_TEST_CONFIG>(resolve => {
+          release = resolve;
+        })
+    );
+    const services = activeServices();
+
+    const both = Promise.all([
+      services.admitScm(buildId, activeProof, publicDownload),
+      services.admitScm(buildId, activeProof, publicDownload),
+    ]);
+    await vi.waitFor(() => expect(resolveByocConfig).toHaveBeenCalledOnce());
+    release(EC2_TEST_CONFIG);
+    const results = await both;
+    expect(results.every(result => result.ok)).toBe(true);
+    expect(resolveByocConfig).toHaveBeenCalledOnce();
+  });
+});
+
+describe('createAwsByocConfigurationCache', () => {
+  it('bounds entries to 32 and evicts the least recently used source', async () => {
+    const resolve = vi.fn(async () => EC2_TEST_CONFIG);
+    const cache = createAwsByocConfigurationCache({ now: () => 0, resolve });
+    const sources = Array.from(
+      { length: 33 },
+      (_, index) =>
+        ({
+          organizationId: `org-${index}`,
+          credentialId: `credential-${index}`,
+        }) as ByocSource
+    );
+
+    for (const source of sources.slice(0, 32)) await cache.resolve(source);
+    expect(resolve).toHaveBeenCalledTimes(32);
+    await cache.resolve(sources[0]);
+    expect(resolve).toHaveBeenCalledTimes(32);
+    await cache.resolve(sources[32]);
+    expect(resolve).toHaveBeenCalledTimes(33);
+    await cache.resolve(sources[0]);
+    expect(resolve).toHaveBeenCalledTimes(33);
+    await cache.resolve(sources[1]);
+    expect(resolve).toHaveBeenCalledTimes(34);
+  });
+});
+
 describe('AWS build admission refusals', () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -141,7 +320,7 @@ describe('AWS build admission refusals', () => {
       refuse,
       now: () => 1_000_000,
     });
-    const proof = { instanceId: 'i-0123456789abcdef0', allocationId };
+    const proof = activeProof;
     const request = {
       target: { url: 'https://github.com/acme/widgets.git/info/refs', method: 'GET' as const },
       authorization: {},

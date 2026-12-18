@@ -14,6 +14,7 @@ import {
   type SecurityAnalysisCallbackPayload,
 } from './callbacks.js';
 import { logger } from './logger.js';
+import { SessionIngestHttpError, UpstreamResponseValidationError } from './session-result.js';
 
 const failedPayload = {
   sessionId: 'session-123',
@@ -26,6 +27,10 @@ const ATTEMPT_TOKEN = 'attempt-token-123';
 
 vi.mock('./analysis-start-lifecycle.js', () => ({
   transitionAnalysisCallbackLifecycle: vi.fn(),
+}));
+
+vi.mock('@kilocode/db/client', () => ({
+  getWorkerDb: vi.fn(() => ({})),
 }));
 
 beforeEach(() => {
@@ -495,6 +500,9 @@ describe('consumeAnalysisCallbackBatch', () => {
       lastAssistantMessageText: '# Completed',
     },
   };
+  const callbackEnv = {
+    HYPERDRIVE: { connectionString: 'unused-database' },
+  } as unknown as CloudflareEnv;
 
   it('acknowledges callback messages after durable finalization succeeds', async () => {
     const ack = vi.fn();
@@ -589,7 +597,7 @@ describe('consumeAnalysisCallbackBatch', () => {
     expect(JSON.stringify(logged)).not.toContain(rawMessage);
   });
 
-  it('acknowledges deterministic finalization failures instead of retrying them', async () => {
+  it('settles and acknowledges deterministic finalization failures instead of retrying them', async () => {
     const ack = vi.fn();
     const retry = vi.fn();
     const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
@@ -598,6 +606,182 @@ describe('consumeAnalysisCallbackBatch', () => {
       .fn()
       .mockRejectedValue(
         new AnalysisCallbackFailureError('analysis_actor_unavailable', rawMessage)
+      );
+    let logged: unknown[][] = [];
+
+    try {
+      await consumeAnalysisCallbackBatch(
+        { messages: [{ body: callbackBody, ack, retry }] } as never,
+        callbackEnv,
+        finalizeCallback
+      );
+    } finally {
+      logged = errorSpy.mock.calls.map(call => [...call]);
+      errorSpy.mockRestore();
+    }
+
+    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(expect.anything(), {
+      findingId: callbackBody.findingId,
+      attemptToken: ATTEMPT_TOKEN,
+      outcome: {
+        type: 'failed',
+        errorMessage: 'Security analysis callback failed: analysis_actor_unavailable',
+        failureCode: 'ACTOR_RESOLUTION_FAILED',
+      },
+    });
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    expect(logged).toHaveLength(1);
+    expect(logged[0]?.[0]).toBe('Security analysis callback failed');
+    expect(logged[0]?.[1]).toEqual(
+      expect.objectContaining({
+        findingId: callbackBody.findingId,
+        stage: 'callback_finalization',
+        reason: 'analysis_actor_unavailable',
+        retryable: false,
+        action: 'ack',
+        settlement: 'settled',
+        exceptionName: 'AnalysisCallbackFailureError',
+      })
+    );
+    expect(JSON.stringify(logged)).not.toContain(ATTEMPT_TOKEN);
+    expect(JSON.stringify(logged)).not.toContain(rawMessage);
+  });
+
+  it('settles configuration failures with an invalid config code before acking', async () => {
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    const finalizeCallback = vi
+      .fn()
+      .mockRejectedValue(new Error('NEXTAUTH_SECRET is not configured'));
+    let logged: unknown[][] = [];
+
+    try {
+      await consumeAnalysisCallbackBatch(
+        { messages: [{ body: callbackBody, ack, retry }] } as never,
+        callbackEnv,
+        finalizeCallback
+      );
+    } finally {
+      logged = errorSpy.mock.calls.map(call => [...call]);
+      errorSpy.mockRestore();
+    }
+
+    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(expect.anything(), {
+      findingId: callbackBody.findingId,
+      attemptToken: ATTEMPT_TOKEN,
+      outcome: {
+        type: 'failed',
+        errorMessage: 'Security analysis callback failed: configuration_error',
+        failureCode: 'INVALID_CONFIG',
+      },
+    });
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    expect(logged[0]?.[1]).toEqual(
+      expect.objectContaining({
+        reason: 'configuration_error',
+        retryable: false,
+        action: 'ack',
+        settlement: 'settled',
+      })
+    );
+  });
+
+  it('retries deterministic failures when terminal settlement fails', async () => {
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    vi.mocked(transitionAnalysisCallbackLifecycle).mockRejectedValueOnce(
+      new Error('settlement read failed')
+    );
+    const finalizeCallback = vi
+      .fn()
+      .mockRejectedValue(
+        new AnalysisCallbackFailureError('analysis_actor_unavailable', 'actor missing')
+      );
+    let logged: unknown[][] = [];
+
+    try {
+      await consumeAnalysisCallbackBatch(
+        { messages: [{ body: callbackBody, ack, retry }] } as never,
+        callbackEnv,
+        finalizeCallback
+      );
+    } finally {
+      logged = errorSpy.mock.calls.map(call => [...call]);
+      errorSpy.mockRestore();
+    }
+
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(ack).not.toHaveBeenCalled();
+    expect(logged.map(call => call[0])).toContain(
+      'Security analysis callback failure settlement failed'
+    );
+    expect(logged[0]?.[1]).toEqual(
+      expect.objectContaining({
+        findingId: callbackBody.findingId,
+        retryable: true,
+        action: 'retry',
+      })
+    );
+  });
+
+  it('acknowledges deterministic failures when settlement fails deterministically', async () => {
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    vi.mocked(transitionAnalysisCallbackLifecycle).mockRejectedValueOnce(
+      new Error('Security analysis finding has no audit owner')
+    );
+    const finalizeCallback = vi
+      .fn()
+      .mockRejectedValue(
+        new AnalysisCallbackFailureError('analysis_actor_unavailable', 'actor missing')
+      );
+    let logged: unknown[][] = [];
+
+    try {
+      await consumeAnalysisCallbackBatch(
+        { messages: [{ body: callbackBody, ack, retry }] } as never,
+        callbackEnv,
+        finalizeCallback
+      );
+    } finally {
+      logged = errorSpy.mock.calls.map(call => [...call]);
+      errorSpy.mockRestore();
+    }
+
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    expect(logged[0]?.[0]).toBe('Security analysis callback failure settlement failed');
+    expect(logged[0]?.[1]).toEqual(
+      expect.objectContaining({
+        findingId: callbackBody.findingId,
+        reason: 'audit_invariant_violation',
+        retryable: false,
+        action: 'ack',
+      })
+    );
+    expect(logged[1]?.[1]).toEqual(
+      expect.objectContaining({
+        findingId: callbackBody.findingId,
+        reason: 'analysis_actor_unavailable',
+        retryable: false,
+        action: 'ack',
+      })
+    );
+  });
+
+  it('acknowledges deterministic failures when the database binding is missing', async () => {
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    const finalizeCallback = vi
+      .fn()
+      .mockRejectedValue(
+        new AnalysisCallbackFailureError('analysis_actor_unavailable', 'actor missing')
       );
     let logged: unknown[][] = [];
 
@@ -614,20 +798,16 @@ describe('consumeAnalysisCallbackBatch', () => {
 
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
-    expect(logged).toHaveLength(1);
-    expect(logged[0]?.[0]).toBe('Security analysis callback failed');
+    expect(logged[0]?.[0]).toBe('Security analysis callback failure settlement failed');
     expect(logged[0]?.[1]).toEqual(
       expect.objectContaining({
         findingId: callbackBody.findingId,
-        stage: 'callback_finalization',
-        reason: 'analysis_actor_unavailable',
+        reason: 'configuration_error',
         retryable: false,
         action: 'ack',
-        exceptionName: 'AnalysisCallbackFailureError',
       })
     );
-    expect(JSON.stringify(logged)).not.toContain(ATTEMPT_TOKEN);
-    expect(JSON.stringify(logged)).not.toContain(rawMessage);
+    expect(JSON.stringify(logged)).not.toContain('unused-database');
   });
 });
 
@@ -704,15 +884,20 @@ describe('classifyAnalysisCallbackError', () => {
     } catch (error) {
       zodError = error;
     }
-    expect(classifyAnalysisCallbackError(zodError, 'callback_finalization')).toMatchObject({
+    expect(classifyAnalysisCallbackError(zodError, 'attempt_verification')).toMatchObject({
       reason: 'validation_failed',
       retryable: false,
+      exceptionName: 'ZodError',
+    });
+    expect(classifyAnalysisCallbackError(zodError, 'callback_finalization')).toMatchObject({
+      reason: 'upstream_transient',
+      retryable: true,
       exceptionName: 'ZodError',
     });
 
     expect(
       classifyAnalysisCallbackError(
-        new Error('Session ingest export failed with 403'),
+        new SessionIngestHttpError('Session ingest export failed with 403', 403),
         'callback_finalization'
       )
     ).toMatchObject({
@@ -723,7 +908,7 @@ describe('classifyAnalysisCallbackError', () => {
 
     expect(
       classifyAnalysisCallbackError(
-        new Error('Session ingest result read failed with 503'),
+        new SessionIngestHttpError('Session ingest result read failed with 503', 503),
         'callback_finalization'
       )
     ).toMatchObject({
@@ -731,6 +916,34 @@ describe('classifyAnalysisCallbackError', () => {
       retryable: true,
       httpStatus: 503,
     });
+
+    const upstreamValidation = new UpstreamResponseValidationError(
+      'Session ingest response failed validation',
+      { cause: zodError }
+    );
+    expect(
+      classifyAnalysisCallbackError(upstreamValidation, 'callback_finalization')
+    ).toMatchObject({
+      reason: 'upstream_transient',
+      retryable: true,
+      exceptionName: 'UpstreamResponseValidationError',
+    });
+
+    const wrapper = new Error(
+      'Failed query: update security_findings set analysis = $1 params: ["HTTP 403 status 404 failed with 403"]',
+      {
+        cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+      }
+    );
+    expect(classifyAnalysisCallbackError(wrapper, 'callback_finalization')).toMatchObject({
+      reason: 'network_error',
+      retryable: true,
+      exceptionName: 'Error',
+      errorCode: 'ECONNRESET',
+    });
+    expect(classifyAnalysisCallbackError(wrapper, 'callback_finalization')).not.toHaveProperty(
+      'httpStatus'
+    );
 
     const timeout = Object.assign(new Error('socket timed out'), { name: 'TimeoutError' });
     expect(classifyAnalysisCallbackError(timeout, 'attempt_verification')).toMatchObject({
@@ -743,6 +956,21 @@ describe('classifyAnalysisCallbackError', () => {
     expect(
       classifyAnalysisCallbackError(new Error('unclassified'), 'callback_finalization')
     ).toMatchObject({ reason: 'unknown', retryable: true, exceptionName: 'Error' });
+  });
+
+  it.each([
+    'NEXTAUTH_SECRET is not configured',
+    'CALLBACK_TOKEN_SECRET is not configured',
+    'INTERNAL_API_SECRET is not configured',
+    'STS_BROKER_CALLER_HMAC_KEY is missing',
+    'STS_BROKER_CALLER_HMAC_KEY is malformed',
+  ])('classifies deterministic configuration failure %s', message => {
+    expect(
+      classifyAnalysisCallbackError(new Error(message), 'callback_finalization')
+    ).toMatchObject({
+      reason: 'configuration_error',
+      retryable: false,
+    });
   });
 });
 

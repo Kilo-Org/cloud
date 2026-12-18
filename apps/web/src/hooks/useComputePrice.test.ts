@@ -1,5 +1,8 @@
 import { useComputePrice } from './useComputePrice';
 
+jest.mock('./useComputePolicy', () => ({
+  useComputePolicy: () => ({ policy: 'charged', admitted: true }),
+}));
 let mockRates: { instance: string; hourlyUsd: number | null; available: boolean }[] | undefined;
 
 jest.mock('@tanstack/react-query', () => ({

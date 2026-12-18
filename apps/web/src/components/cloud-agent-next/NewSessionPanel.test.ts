@@ -109,7 +109,7 @@ function mockQueryResult(options: { __testKind?: string }) {
   if (kind.endsWith('recentRepositories')) {
     return { ...base, data: { repositories: [] } };
   }
-  if (kind === 'cloudAgentNext.getSandboxSelectionOptions') {
+  if (kind.endsWith('cloudAgentNext.getSandboxSelectionOptions')) {
     return {
       ...base,
       data: {
@@ -125,7 +125,7 @@ function mockQueryResult(options: { __testKind?: string }) {
   if (kind === 'computeBilling.rates') {
     return { ...base, data: [{ instance: 'standard-3', hourlyUsd: 0.18, available: true }] };
   }
-  if (kind === 'computeBilling.personalBillingMode') {
+  if (kind === 'computeBilling.containerPolicy') {
     return mockBillingMode
       ? { ...base, data: { billingMode: mockBillingMode } }
       : { ...base, isError: true };
@@ -800,16 +800,14 @@ describe('NewSessionPanel compute price', () => {
     }
   });
 
-  it('shows no price and runs no pricing queries for organizations', async () => {
-    mockBillingMode = 'shadow';
+  it('shows the organization price from organization selection', async () => {
+    mockBillingMode = 'paid';
     const { context, cleanup } = await renderContext('org-123');
     try {
-      expect(context?.textContent).not.toContain('Compute');
-      expect(mockQueryOptions).not.toHaveBeenCalledWith(
+      expect(context?.textContent).toContain('Compute price');
+      expect(mockQueryOptions).toHaveBeenCalledWith(
         expect.objectContaining({
-          __testKind: expect.stringMatching(
-            /getSandboxSelectionOptions$|^computeBilling\.(rates|personalBillingMode)$/
-          ),
+          __testKind: 'organizations.cloudAgentNext.getSandboxSelectionOptions',
         })
       );
     } finally {

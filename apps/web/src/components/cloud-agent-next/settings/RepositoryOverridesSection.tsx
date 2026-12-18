@@ -135,6 +135,7 @@ export function RepositoryOverridesSection({
         <ul className="divide-y rounded-lg border">
           {draft && (
             <RepositoryRow
+              organizationId={organizationId}
               key={`draft:${draft.platform}:${draft.fullName}`}
               row={showPending(toDraftRow(draft))}
               profiles={profiles}
@@ -165,6 +166,7 @@ export function RepositoryOverridesSection({
             const shown = showPending(row);
             return (
               <RepositoryRow
+                organizationId={organizationId}
                 key={rowKey(row)}
                 row={shown}
                 profiles={profiles}

@@ -630,6 +630,166 @@ describe('UTS CLI relay authorization', () => {
     }
   });
 
+  it('delivers a same-session burst larger than one relay batch', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const personalRow = { id: 'personal', parent: null, root: 'personal' };
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          await new Promise<void>(resolve => setTimeout(resolve, 0));
+          return { rows: [personalRow] };
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const web = addWebSocket(mockCtx, 'viewer', ['personal']);
+    try {
+      const frames = Array.from({ length: 65 }, (_, index) =>
+        doInstance.webSocketMessage(
+          cli as never,
+          JSON.stringify({
+            type: 'event',
+            sessionId: 'personal',
+            event: 'message.updated',
+            data: { index },
+          })
+        )
+      );
+      await Promise.all(frames);
+
+      expect(web.close).not.toHaveBeenCalled();
+      const delivered = allSent(web).filter(message => message.type === 'event');
+      expect(delivered).toHaveLength(65);
+      expect(
+        new Set(delivered.map(message => (message.data as { index: number }).index)).size
+      ).toBe(65);
+    } finally {
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('reads no personal lineage for an event with no subscribed viewer', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          return { rows: [] };
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    try {
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'personal',
+          event: 'message.updated',
+          data: {},
+        })
+      );
+
+      expect(reads).toBe(0);
+    } finally {
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('shares one personal lineage read across concurrent outbound subscription notices', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const personalRow = { id: 'personal', parent: null, root: 'personal' };
+    const lineage = Promise.withResolvers<{ rows: (typeof personalRow)[] }>();
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          return lineage.promise;
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValue({
+      kiloSessionId: 'fixture-session',
+      organizationId: null,
+      cloudAgentSessionScopeId: null,
+    });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const firstViewer = addWebSocket(mockCtx, 'viewer-1');
+    const secondViewer = addWebSocket(mockCtx, 'viewer-2');
+    try {
+      const subscribing = [firstViewer, secondViewer].map(viewer =>
+        doInstance.webSocketMessage(
+          viewer as never,
+          JSON.stringify({ type: 'subscribe', sessionId: 'personal' })
+        )
+      );
+      await vi.waitFor(() => expect(reads).toBe(1));
+      lineage.resolve({ rows: [personalRow] });
+      await Promise.all(subscribing);
+      await flushAsync();
+
+      expect(reads).toBe(1);
+      expect(
+        allSent(cli).filter(
+          message => message.type === 'subscribe' && message.sessionId === 'personal'
+        )
+      ).toHaveLength(2);
+    } finally {
+      verify.mockRestore();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockReset();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
   it('drops a stale unsubscribe that a new viewer overtakes during the lineage retry', async () => {
     const { doInstance, mockCtx } = setup(databaseEnv());
     const personalRow = { id: 'personal', parent: null, root: 'personal' };

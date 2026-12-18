@@ -173,7 +173,12 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
     const sid2Grant = await mintNativeDeviceFromBrowser(accountId, sid2Browser);
 
     // Redeem a first-party device code approved by sid1Browser to prove gatePassOrigin copies sid.
-    const redeemedGatePassId = await insertGatePass(owner, accountId, 'device_approve', sid1Browser);
+    const redeemedGatePassId = await insertGatePass(
+      owner,
+      accountId,
+      'device_approve',
+      sid1Browser
+    );
     const redeemedDeviceCodeHash = sha256(randomUUID());
     await owner.query(
       `INSERT INTO uts.device_codes (

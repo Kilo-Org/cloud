@@ -277,17 +277,25 @@ describe('verifyLogoutToken', () => {
 
     // 1. Initial fetch populates cache (must NOT arm forced-refresh cooldown).
     const validToken = await signLogoutToken();
-    expect((await verifyLogoutToken(validToken, config, { jwks: loader, nowSeconds: () => NOW })).ok).toBe(true);
+    expect(
+      (await verifyLogoutToken(validToken, config, { jwks: loader, nowSeconds: () => NOW })).ok
+    ).toBe(true);
     expect(fetchCount).toBe(1);
 
     // 2. First rotated-key miss immediately after initial fetch DOES trigger forced refresh -> unknown kid is terminal invalid (400).
     const unknownToken = await signLogoutToken({}, { kid: 'rotated-soon', key: rotatedPrivateKey });
-    const firstMiss = await verifyLogoutToken(unknownToken, config, { jwks: loader, nowSeconds: () => NOW });
+    const firstMiss = await verifyLogoutToken(unknownToken, config, {
+      jwks: loader,
+      nowSeconds: () => NOW,
+    });
     expect(firstMiss).toEqual({ ok: false, kind: 'invalid', reason: 'unknown_kid' });
     expect(fetchCount).toBe(2);
 
     // 3. Second miss inside 30s forced-refresh cooldown returns unavailable (503) without another fetch!
-    const secondMiss = await verifyLogoutToken(unknownToken, config, { jwks: loader, nowSeconds: () => NOW });
+    const secondMiss = await verifyLogoutToken(unknownToken, config, {
+      jwks: loader,
+      nowSeconds: () => NOW,
+    });
     expect(secondMiss).toEqual({ ok: false, kind: 'unavailable', reason: 'jwks_refresh_cooldown' });
     expect(fetchCount).toBe(2);
 

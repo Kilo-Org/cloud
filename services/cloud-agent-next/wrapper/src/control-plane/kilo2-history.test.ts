@@ -240,15 +240,14 @@ describe('restoreKilo2History', async () => {
     const fields: Record<string, number> = {};
     let indices = 0;
     let messageFields = 0;
-    const items = [
-      message(`msg_${'b'.repeat(26)}`, 2),
-      message(`msg_${'c'.repeat(26)}`, 1),
-    ].map(item => ({
-      get message() {
-        messageFields++;
-        return item.message;
-      },
-    }));
+    const items = [message(`msg_${'b'.repeat(26)}`, 2), message(`msg_${'c'.repeat(26)}`, 1)].map(
+      item => ({
+        get message() {
+          messageFields++;
+          return item.message;
+        },
+      })
+    );
     const messages = new Proxy(items, {
       get(target, property, receiver) {
         if (typeof property === 'string' && /^\d+$/.test(property)) indices++;

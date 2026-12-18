@@ -1,7 +1,7 @@
 import type { Part } from '@kilocode/app-shared/opencode';
 import type { ReadonlyPart } from '../types';
 import type { SessionStorage } from './types';
-import { clearStorage, deleteMessageFromStorage } from './lifecycle';
+import { clearStorage, deleteMessageFromStorage, deletePartFromStorage } from './lifecycle';
 import type { StorageContainers } from './lifecycle';
 import type {
   PartOrderingEvidence,
@@ -9,7 +9,12 @@ import type {
   PartsSnapshot,
   SubscriberRegistry,
 } from './helpers';
-import { createPartViewCache, createReadonlyPartView, createSubscriberRegistry } from './helpers';
+import {
+  createPartViewCache,
+  createReadonlyPartView,
+  createSubscriberRegistry,
+  partsKey,
+} from './helpers';
 
 /** The containers a lifecycle step mutates, backed by plain maps. */
 type Harness = {
@@ -93,6 +98,26 @@ function primeViews(harness: Harness, messageId: string): void {
     [...byPart.values()].map(entry => entry.view)
   );
 }
+
+describe('deletePartFromStorage', () => {
+  test('removing an absent part leaves the snapshot and subscribers alone', () => {
+    const harness = createHarness();
+    const storage = {} as SessionStorage;
+    harness.parts.set('msg-1', [makePart('a', 'msg-1')]);
+    primeViews(harness, 'msg-1');
+    const onInvalidated = jest.fn();
+    const onParts = jest.fn();
+    harness.subscribers.subscribeInvalidated(onInvalidated);
+    harness.subscribers.subscribe(partsKey('msg-1'), onParts);
+
+    deletePartFromStorage(storage, harness.containers, 'msg-1', 'missing');
+
+    expect(harness.parts.get('msg-1')?.map(part => part.id)).toEqual(['a']);
+    expect(harness.snapshot.get('msg-1')).not.toBeNull();
+    expect(onInvalidated).not.toHaveBeenCalled();
+    expect(onParts).not.toHaveBeenCalled();
+  });
+});
 
 describe('deleteMessageFromStorage', () => {
   test('drops the message row, its parts, its snapshot and its cached views', () => {

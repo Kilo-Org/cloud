@@ -61,10 +61,9 @@ function deletePartFromStorage(
   containers.beforeStructuralChange();
   const arr = containers.parts.get(messageId);
   if (!arr) return;
-  containers.parts.set(
-    messageId,
-    arr.filter(p => p.id !== partId)
-  );
+  const nextArr = arr.filter(p => p.id !== partId);
+  if (nextArr.length === arr.length) return;
+  containers.parts.set(messageId, nextArr);
   forgetPartUpdateTime(containers.evidence, messageId, partId);
   containers.publishPartsRevision();
   publishPartsChanged(containers.snapshot, containers.subscribers, messageId);

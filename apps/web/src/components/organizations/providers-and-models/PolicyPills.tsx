@@ -78,12 +78,13 @@ export function OpenRouterRequiredTag() {
   return (
     <span
       className={`${PILL_BASE} border-border bg-muted text-muted-foreground gap-1 whitespace-nowrap`}
+      title="OpenRouter required"
     >
       <span
         aria-hidden="true"
         className="size-3 bg-current mask-[url(/logos/openrouter.svg)] mask-contain mask-no-repeat"
       />
-      OpenRouter required
+      <span className="sr-only">OpenRouter </span>required
     </span>
   );
 }

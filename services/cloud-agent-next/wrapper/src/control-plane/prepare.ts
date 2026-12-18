@@ -1195,6 +1195,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           redact,
           branch: spec.branch,
           branchMode: spec.branchMode,
+          baseBranch: spec.baseBranch,
           git: (args, options) =>
             options?.network
               ? runWorkspaceNetworkGit(

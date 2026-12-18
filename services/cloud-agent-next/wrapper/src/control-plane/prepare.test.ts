@@ -4593,6 +4593,9 @@ describe('adopting an environment snapshot', () => {
     harness.setGit(args => {
       if (args[0] === 'show-ref') return result(1);
       if (args[0] === 'rev-parse') return { stdout: 'new-commit\n', stderr: '', exitCode: 0 };
+      if (args[0] === 'symbolic-ref') {
+        return { stdout: 'refs/remotes/origin/main\n', stderr: '', exitCode: 0 };
+      }
       return result(0);
     });
     return harness;
@@ -4612,11 +4615,14 @@ describe('adopting an environment snapshot', () => {
     expect(setUrl?.[3]).toBe(REPO);
     expect(gitKinds(harness.gitCalls).slice(0, 4)).toEqual([
       'remote set-url',
-      'fetch',
       'remote set-head',
-      'checkout',
+      'symbolic-ref',
+      'fetch',
     ]);
-    expect(harness.gitCalls).toContainEqual(['fetch', '--prune', 'origin']);
+    expect(harness.gitCalls).toContainEqual(['fetch', '--no-tags', 'origin', 'refs/heads/main']);
+    expect(harness.gitCalls.some(args => args[0] === 'fetch' && args.includes('--prune'))).toBe(
+      false
+    );
     expect(harness.gitCalls.some(args => args[0] === 'branch')).toBe(false);
     expect(harness.gitCalls).toContainEqual([
       'checkout',

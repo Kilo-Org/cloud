@@ -244,17 +244,32 @@ function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]):
     }
   }
 
+  // A single run between the fixed literal prefix and suffix covers every
+  // middle token sequence once the minimum-length and boundary checks pass.
+  if (prefix + suffix + 1 === rightLength && right[prefix].kind === 'run') return true;
+
+  // The matched literal prefix and suffix are injective on both languages, so
+  // the NFA walk only needs to examine the middle slices.
+  const leftStart = prefix;
+  const trimmedLeftLength = leftLength - prefix - suffix;
+  const rightStart = prefix;
+  const trimmedRightLength = rightLength - prefix - suffix;
+
   let runMask = 0n;
   let oneMask = 0n;
   const literalMasks = new Map<string, bigint>();
-  for (let index = 0; index < rightLength; index++) {
-    const token = right[index];
+  for (let index = 0; index < trimmedRightLength; index++) {
+    const token = right[rightStart + index];
     const bit = 1n << BigInt(index);
     if (token.kind === 'run') runMask |= bit;
     else if (token.kind === 'one') oneMask |= bit;
     else literalMasks.set(token.value, (literalMasks.get(token.value) ?? 0n) | bit);
   }
-  const acceptBit = 1n << BigInt(rightLength);
+  const acceptBit = 1n << BigInt(trimmedRightLength);
+  const trailingRunBit =
+    right[rightStart + trimmedRightLength - 1].kind === 'run'
+      ? 1n << BigInt(trimmedRightLength - 1)
+      : 0n;
   const literalClassIndex = new Map<string, number>();
   const classMasks: bigint[] = [];
   for (const [char, mask] of literalMasks) {
@@ -288,17 +303,18 @@ function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]):
   // right mask that contains an already explored one accepts every continuation
   // that mask accepts, so a counterexample reachable from the larger mask is
   // reachable from the smaller one too.
-  const seen: bigint[][] = Array.from({ length: leftLength + 1 }, () => []);
+  const seen: bigint[][] = Array.from({ length: trimmedLeftLength + 1 }, () => []);
   const stackPosition: number[] = [0];
   const stackMask: bigint[] = [startMask];
   while (stackPosition.length > 0) {
     const position = stackPosition.pop() as number;
     const mask = stackMask.pop() as bigint;
-    if (position === leftLength) {
+    if (position === trimmedLeftLength) {
       if ((mask & acceptBit) === 0n) return false;
       continue;
     }
     if (mask === 0n) return false;
+    if (trailingRunBit !== 0n && (mask & trailingRunBit) !== 0n) continue;
     const masks = seen[position];
     let subsumed = false;
     for (const existing of masks) {
@@ -316,7 +332,7 @@ function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]):
     masks.length = kept;
     masks.push(mask);
 
-    const token = left[position];
+    const token = left[leftStart + position];
     if (token.kind === 'run') {
       stackPosition.push(position + 1);
       stackMask.push(mask);
@@ -442,17 +458,28 @@ function createPolicyContext(session: PermissionMap): PolicyContext {
 
 function getActiveDenies(context: PolicyContext, policy: ToolPolicy): ActiveDeny[] {
   if (policy.activeDenies !== undefined) return policy.activeDenies;
+  const entries = policy.entries;
+  let lastAllowIndex = -1;
+  for (let index = entries.length - 1; index >= 0; index--) {
+    if (entries[index][1] === 'allow') {
+      lastAllowIndex = index;
+      break;
+    }
+  }
   const active: ActiveDeny[] = [];
-  for (const [denyIndex, [denyPattern, denyAction]] of policy.entries.entries()) {
+  for (let denyIndex = 0; denyIndex < entries.length; denyIndex++) {
+    const [denyPattern, denyAction] = entries[denyIndex];
     if (denyAction !== 'deny') continue;
     // A later session allow that matches every command of the refusal decides
     // it on its own, so carrying the refusal would only repeat that decision.
-    const overridden = policy.entries.some(
-      ([later, laterAction], laterIndex) =>
-        laterIndex > denyIndex &&
-        laterAction === 'allow' &&
-        context.coveredBy(denyPattern, later)
-    );
+    let overridden = false;
+    for (let laterIndex = denyIndex + 1; laterIndex <= lastAllowIndex; laterIndex++) {
+      const [later, laterAction] = entries[laterIndex];
+      if (laterAction === 'allow' && context.coveredBy(denyPattern, later)) {
+        overridden = true;
+        break;
+      }
+    }
     if (overridden) continue;
     active.push({ index: denyIndex, pattern: denyPattern });
   }
@@ -474,6 +501,7 @@ function agentEntriesBroadestFirst(
   entries: Array<[string, PermissionAction]>
 ): Array<[string, PermissionAction]> {
   const count = entries.length;
+  if (count <= 1) return [...entries];
   const successors: number[][] = entries.map(() => []);
   const inDegree = new Array<number>(count).fill(0);
   for (let leftIndex = 0; leftIndex < count; leftIndex++) {
@@ -553,7 +581,7 @@ function composeRuleMap(
 ): PermissionRuleMap | undefined {
   if (policy === undefined) return { ...agent };
   const entries = policy.entries;
-  const activeDenies = getActiveDenies(context, policy);
+  let activeDenies: ActiveDeny[] | undefined;
   const composed: Array<[string, PermissionAction]> = [];
   for (const [pattern, action] of agentEntriesBroadestFirst(context, Object.entries(agent))) {
     // A refusal and an ask apply as written; an allowance needs the session to
@@ -565,6 +593,7 @@ function composeRuleMap(
     // The profile rule sits after every session rule from this index on, so a
     // session refusal written earlier cannot follow it, unless it names the
     // same key.
+    activeDenies ??= getActiveDenies(context, policy);
     const refusals: Array<[string, 'deny']> = [];
     for (const deny of activeDenies) {
       if (!(index < 0 || deny.index > index || deny.pattern === pattern)) continue;

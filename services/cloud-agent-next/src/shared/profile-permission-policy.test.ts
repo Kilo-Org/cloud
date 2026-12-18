@@ -761,10 +761,7 @@ describe('glob coverage edge cases', () => {
       {
         slug: 'finder',
         name: 'Finder',
-        config: {
-          mode: 'primary' as const,
-          permission: { bash: { 'find *': 'allow' as const } },
-        },
+        config: { mode: 'primary' as const, permission: { bash: { 'find *': 'allow' as const } } },
       },
     ];
     const [reviewer, finder] = narrowProfileAgents(session, agents);
@@ -797,15 +794,65 @@ describe('glob coverage edge cases', () => {
     // allocate those sets at all. Count the structural work rather than time it.
     const addSpy = vi.spyOn(Set.prototype, 'add');
     let narrowed: ReturnType<typeof narrowProfileAgents> | undefined;
+    let addCalls = 0;
     try {
       narrowed = narrowProfileAgents(session, agents);
+      addCalls = addSpy.mock.calls.length;
     } finally {
       addSpy.mockRestore();
     }
     expect(narrowed!.map(agent => agent.config.permission)).toEqual(
       agents.map(() => ({ bash: { '*': 'allow' } }))
     );
-    expect(addSpy.mock.calls.length).toBeLessThan(1000);
+    expect(addCalls).toBeLessThan(1000);
+  });
+
+  it('handles single-run prefix/suffix coverage edge cases without NFA literal maps', () => {
+    // `aba` cannot satisfy `ab*ba` because the fixed prefix and suffix overlap.
+    expect(
+      narrowProfilePermission(
+        { bash: { 'a*a': 'allow', aba: 'deny', abba: 'deny', abxba: 'deny', 'ab*ba': 'allow' } },
+        { bash: { 'a*a': 'allow' } }
+      )
+    ).toEqual({ bash: { 'a*a': 'allow', aba: 'deny' } });
+
+    const coveringAllow = 'git-abcdefghijklmnopqrstuvwxyz-*--0123456789';
+    const sessionBash: Record<string, 'allow' | 'deny'> = { '*': 'allow' };
+    for (let index = 0; index < 10; index++) {
+      sessionBash[`git-abcdefghijklmnopqrstuvwxyz-sub-${index}--0123456789`] = 'deny';
+    }
+    sessionBash[coveringAllow] = 'allow';
+    const setSpy = vi.spyOn(Map.prototype, 'set');
+    let narrowed: ReturnType<typeof narrowProfilePermission>;
+    let mapSetCalls = 0;
+    try {
+      narrowed = narrowProfilePermission({ bash: sessionBash }, { bash: { '*': 'allow' } });
+      mapSetCalls = setSpy.mock.calls.length;
+    } finally {
+      setSpy.mockRestore();
+    }
+    expect(narrowed).toEqual({ bash: { '*': 'allow' } });
+    // Without the single-run prefix/suffix fast path, each of the 10 denials
+    // builds literal-class Maps over all 43 literal tokens of coveringAllow.
+    expect(mapSetCalls).toBeLessThan(100);
+  });
+
+  it('skips session deny-override analysis when an agent only writes denials', () => {
+    const bashPolicy = buildCommandGuardBashPermissions(
+      getCommandGuardPolicy('code-review', 'github')!
+    );
+    const session: PermissionMap = { bash: bashPolicy };
+    const setSpy = vi.spyOn(Map.prototype, 'set');
+    let narrowed: ReturnType<typeof narrowProfilePermission>;
+    let mapSetCalls = 0;
+    try {
+      narrowed = narrowProfilePermission(session, { bash: { 'git push *': 'deny' } });
+      mapSetCalls = setSpy.mock.calls.length;
+    } finally {
+      setSpy.mockRestore();
+    }
+    expect(narrowed).toEqual({ bash: { 'git push *': 'deny' } });
+    expect(mapSetCalls).toBeLessThanOrEqual(Object.keys(bashPolicy).length + 10);
   });
 });
 

@@ -27,6 +27,7 @@ const platform = vi.hoisted(() => ({ OS: 'ios' as 'android' | 'ios' }));
  * and sets the value.
  */
 const keyboardMotion = vi.hoisted(() => ({ value: 0 }));
+const keyboardDismissMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/components/keyboard-motion-provider', () => ({
   useKeyboardMotionProgress: () => keyboardMotion,
@@ -43,6 +44,8 @@ function reactNativeMock() {
   return {
     AccessibilityInfo: { announceForAccessibility: vi.fn() },
     I18nManager: { isRTL: false },
+    InputAccessoryView: 'InputAccessoryView',
+    Keyboard: { dismiss: keyboardDismissMock },
     Platform: platform,
     Pressable: 'Pressable',
     Text: 'Text',
@@ -372,6 +375,49 @@ const BOTTOM_SCROLLED_OFFSET = 10;
  * past the edge.
  */
 const ALMOST_WHOLE_LINE_SCROLLED_OFFSET = 12.12;
+
+describe('NewSessionPrompt iOS keyboard Done accessory', () => {
+  beforeEach(() => {
+    keyboardDismissMock.mockReset();
+  });
+
+  it('wires an InputAccessoryView Done button on iOS that dismisses the keyboard', async () => {
+    platform.OS = 'ios';
+    const { platformAct, renderer } = await mountPromptAfterPlatformChange();
+    const input = findPromptInput(renderer);
+    const accessoryId = input.props.inputAccessoryViewID as string | undefined;
+    expect(accessoryId).toBeTruthy();
+
+    const accessory = renderer.root.find(node => String(node.type) === 'InputAccessoryView');
+    expect(accessory.props.nativeID).toBe(accessoryId);
+
+    const doneButton = accessory.find(
+      node => String(node.type) === 'Pressable' && node.props.accessibilityRole === 'button'
+    );
+    expect(String(doneButton.props.className)).toContain('min-h-[44px]');
+    expect(String(doneButton.props.className)).toContain('min-w-[44px]');
+    await platformAct(() => {
+      (doneButton.props.onPress as () => void)();
+    });
+
+    expect(keyboardDismissMock).toHaveBeenCalledTimes(1);
+    await platformAct(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('omits the iOS keyboard accessory on Android', async () => {
+    platform.OS = 'android';
+    const { platformAct, renderer } = await mountPromptAfterPlatformChange();
+    const input = findPromptInput(renderer);
+    expect(input.props.inputAccessoryViewID).toBeUndefined();
+    const accessories = renderer.root.findAll(node => String(node.type) === 'InputAccessoryView');
+    expect(accessories).toHaveLength(0);
+    await platformAct(() => {
+      renderer.unmount();
+    });
+  });
+});
 
 describe('NewSessionPrompt bottom fade band', () => {
   beforeEach(() => {

@@ -20,6 +20,7 @@ const mockedRevokeConsent = vi.hoisted(() => vi.fn());
 const mockedSignOut = vi.hoisted(() => vi.fn());
 const mockedConfirmRequest = vi.hoisted(() => vi.fn());
 const currentUserId = vi.hoisted(() => ({ value: 'test-user-1' as string | undefined }));
+const safeAreaInsets = vi.hoisted(() => ({ top: 0, bottom: 0, left: 0, right: 0 }));
 
 vi.mock('@/lib/consent', () => ({
   acceptConsent: mockedAcceptConsent,
@@ -40,7 +41,7 @@ vi.mock('@/lib/hooks/use-current-user-id', () => ({
   }),
 }));
 vi.mock('react-native-safe-area-context', () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
+  useSafeAreaInsets: () => safeAreaInsets,
 }));
 const mockedReplace = vi.hoisted(() => vi.fn());
 const mockedPush = vi.hoisted(() => vi.fn());
@@ -254,6 +255,10 @@ describe('ConsentCard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     currentUserId.value = 'test-user-1';
+    safeAreaInsets.top = 0;
+    safeAreaInsets.bottom = 0;
+    safeAreaInsets.left = 0;
+    safeAreaInsets.right = 0;
     mockedReadConsent.mockResolvedValue({ mandatory: true, optional: false });
     mockedAcceptConsent.mockResolvedValue(undefined);
     mockedSetOptionalConsent.mockResolvedValue(undefined);
@@ -1040,5 +1045,62 @@ describe('ConsentCard', () => {
       pathname: '/(app)/legal/[document]',
       params: { document: 'privacy' },
     });
+  });
+
+  it('uses h3 heading, readable intro size, centered wide column, and Duo corner clearance on onboarding', () => {
+    safeAreaInsets.top = 0;
+    safeAreaInsets.right = 64;
+    const renderer = mountCard('onboarding');
+    const root = renderer.root;
+
+    const scroll = root.find(
+      n => typeof n.type === 'string' && (n.type as string) === 'ScrollView'
+    );
+    expect(scroll.props.style).toEqual({ paddingTop: 24, marginLeft: 8, marginRight: 64 });
+
+    const title = root.find(
+      n =>
+        typeof n.type === 'string' &&
+        (n.type as string) === 'Text' &&
+        n.props.children === i18n.t('consent.beforeWeGetStarted')
+    );
+    expect(title.props.variant).toBe('h3');
+
+    const intro = root.find(
+      n =>
+        typeof n.type === 'string' &&
+        (n.type as string) === 'Text' &&
+        n.props.children === i18n.t('consent.introDescription')
+    );
+    expect(intro.props.className).toBe('text-base');
+
+    const bodyColumn = scroll.find(
+      n => typeof n.type === 'string' && String(n.props.className).includes('max-w-xl')
+    );
+    expect(String(bodyColumn.props.className)).toContain('self-center');
+
+    const footer = requireParent(findButton(root, 'Accept and continue'));
+    expect(String(footer.props.className)).toContain('max-w-xl');
+    expect(String(footer.props.className)).toContain('self-center');
+  });
+
+  it('keeps review mode full-width to match its ScreenHeader while still clearing side insets', () => {
+    safeAreaInsets.top = 0;
+    safeAreaInsets.right = 64;
+    const renderer = mountCard('review');
+    const root = renderer.root;
+
+    const scroll = root.find(
+      n => typeof n.type === 'string' && (n.type as string) === 'ScrollView'
+    );
+    expect(scroll.props.style).toEqual({ marginLeft: 8, marginRight: 64 });
+    expect(
+      scroll.findAll(
+        n => typeof n.type === 'string' && String(n.props.className).includes('max-w-xl')
+      )
+    ).toHaveLength(0);
+
+    const footer = requireParent(findButton(root, 'Revoke consent'));
+    expect(String(footer.props.className)).not.toContain('max-w-xl');
   });
 });

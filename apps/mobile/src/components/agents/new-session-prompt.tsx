@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- The new-session prompt owns its uncontrolled input, starter chips, counter, newline control, voice dictation, and attachment strip end-to-end in one cohesive surface. */
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import Animated, {
   createAnimatedComponent,
   useAnimatedStyle,
@@ -10,6 +10,8 @@ import Animated, {
 import { useKeyboardMotionProgress } from '@/components/keyboard-motion-provider';
 import {
   AccessibilityInfo,
+  InputAccessoryView,
+  Keyboard,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   Platform,
@@ -21,7 +23,7 @@ import {
   View,
 } from 'react-native';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
-import { TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
+import { textActionTargetClass, TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
 import { CornerDownLeft } from '@/components/ui/icons';
 import { toast } from 'sonner-native';
 import { useTranslation } from 'react-i18next';
@@ -31,6 +33,7 @@ import { QueryError } from '@/components/query-error';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { InputFrame } from '@/components/ui/input-frame';
 import { RemainingCharactersCounter } from '@/components/ui/remaining-characters-counter';
+import { Text } from '@/components/ui/text';
 import {
   type ComposerSelection,
   pasteTextIntoComposer,
@@ -208,6 +211,7 @@ export function NewSessionPrompt({
   const takesFocusOnMount = autoFocusOnMount && (shareId === undefined || shareId === '');
   const colors = useThemeColors();
   const { t } = useTranslation();
+  const accessoryId = useId();
   const fontScale = useLiveFontScale();
   const { returnSendsMessage } = useReturnSendsMessagePreference();
   // The counter's remaining count, or null while it is hidden. Only the value
@@ -520,206 +524,229 @@ export function NewSessionPrompt({
   }
 
   return (
-    <InputFrame className="overflow-hidden">
-      <View
-        className="pb-2"
-        onLayout={event => {
-          setTopChromeHeight(event.nativeEvent.layout.height);
-        }}
-      >
-        {/* A failed models read keeps the toolbar: the pinned footer names that
-            failure as the reason Start waits and carries its Retry, so the
-            composer does not state it a second time above the prompt. */}
-        <ChatToolbar
-          modeControl={{ mode, onModeChange, customOptions }}
-          model={model}
-          variant={variant}
-          modelOptions={modelOptions}
-          onModelSelect={onModelSelect}
-          disabled={isCreating}
-          isLoadingModels={isLoadingModels}
-          modelLocked={modelLocked}
-          modelLockLabel={modelLockLabel}
-          onRetryModels={onRefetchModels}
-          className="border-b-[0.5px] border-hair-soft bg-neutral-100 dark:bg-neutral-900 px-3 py-3"
-        />
-        {/* The organization default was the only input left that could pick the
-            model, so its failed read is stated where the model row sits. The
-            toolbar keeps its tiles: the catalog itself may be fine. */}
-        {modelSelectionFailure ? (
-          <QueryError
-            placement="top"
-            compact
-            variant="server"
-            title={t('common.couldNotLoadModels')}
-            onRetry={() => {
-              modelSelectionFailure.onRetry();
-            }}
-            isRetrying={modelSelectionFailure.isRetrying}
-            className="px-3"
-          />
-        ) : null}
-        {sharePrefill.failed ? (
-          <SharePrefillFailure
-            onRetry={() => {
-              sharePrefill.retry();
-            }}
-            onDismiss={() => {
-              sharePrefill.dismiss();
-            }}
-          />
-        ) : null}
-        <AttachmentPreviewStrip
-          attachments={attachments}
-          onRemove={onRemoveAttachment}
-          onRetry={onRetryAttachment}
-          onMove={onMoveAttachment}
-          onReorder={onReorderAttachments}
-        />
-        {showsAttachmentStatus ? (
-          <AccessibleStatus
-            tone="error"
-            message={t('agentChat.composer.photoMetadataNotRemoved')}
-            className="mb-2 px-4 text-xs"
-          />
-        ) : null}
-      </View>
-      <View className="px-2">
-        <View>
-          <AnimatedPromptInput
-            ref={promptInputRef}
-            // The placeholder is the field's accessible name. Android reports a
-            // TextInput's hint only while the field is empty, so without this
-            // the name became whatever was typed: the draft once it held text,
-            // and spaces when it held only spaces. The typed draft stays the
-            // field's value.
-            accessibilityLabel={t('agentChat.newSession.promptPlaceholder')}
-            placeholder={t('agentChat.newSession.promptPlaceholder')}
-            placeholderTextColor={colors.mutedForeground}
-            multiline
-            defaultValue={initialPrompt}
-            // No dimming while a create is in flight: the field stays editable
-            // (an in-flight create must not steal the IME from the pinned
-            // footer), so it must not read as disabled. The busy affordance is
-            // the Start button's own spinner. An edit made mid-flight is not
-            // discarded: the creator cancels the attempt before it dispatches
-            // and keeps this draft (see `createSessionFromDraft`).
-            className="w-full px-2 py-2 text-base leading-[1.5rem] text-foreground"
-            style={[
-              promptInputStyle,
-              promptHeightStyle,
-              Platform.OS === 'android'
-                ? { paddingHorizontal: PROMPT_INPUT_ANDROID_HORIZONTAL_INSET }
-                : undefined,
-            ]}
-            onChangeText={handlePromptChange}
-            onSelectionChange={handlePromptSelectionChange}
-            hitSlop={
-              promptHitSlopDp > 0
-                ? { top: promptHitSlopDp, right: 0, bottom: promptHitSlopDp, left: 0 }
-                : undefined
-            }
-            onContentSizeChange={event => {
-              const next = Math.round(event.nativeEvent.contentSize.height * 100) / 100;
-              setContentHeight(current => (current === next ? current : next));
-              if (!shouldEnableComposerInputScroll(next, promptHeight)) {
-                // The draft fits again: the field is back at its top, where the
-                // first line is whole.
-                promptScrollOffset.value = 0;
-                setPromptFaded(false);
-              }
-            }}
-            onScroll={handlePromptScroll}
-            scrollEnabled={promptScrolls}
-            maxLength={PROMPT_INPUT_MAX_CHARS}
-            returnKeyType={returnSendsMessage ? 'send' : 'default'}
-            submitBehavior={returnSendsMessage ? 'submit' : 'newline'}
-            onSubmitEditing={returnSendsMessage ? handleReturnSubmit : undefined}
-            maxFontSizeMultiplier={1}
-            // The app rewrites this field's text programmatically (voice
-            // transcript, paste, share prefill), so Android keeps the
-            // framework suggestion popup off — it crashes against rewritten
-            // text (see REWRITTEN_INPUT_AUTO_CORRECT).
-            autoCorrect={REWRITTEN_INPUT_AUTO_CORRECT}
-            // Focus on arrival only when the form has nothing left to configure
-            // (the host resolves this) and no share payload prefills it: the
-            // keyboard it raises would otherwise shrink the frame past the
-            // repository, Environment and Advanced sections the session still
-            // needs before it can start.
-            autoFocus={takesFocusOnMount}
-            // Android's IME swaps the app for its full-screen extract editor in a
-            // landscape window; IME_FLAG_NO_FULLSCREEN keeps the field in place.
-            disableFullscreenUI
-          />
-          {promptFaded ? (
-            <Animated.View
-              className="absolute left-0 right-0"
-              pointerEvents="none"
-              style={[PROMPT_TOP_FADE_STYLE, promptTopFadeStyle]}
-            >
-              <LinearGradient
-                // The card's own color, so the slice fades into the surface
-                // behind it instead of drawing a bar of its own.
-                colors={[resolveAlphaColor(colors.card, 1), resolveAlphaColor(colors.card, 0)]}
-                start={{ x: 0.5, y: 0 }}
-                end={{ x: 0.5, y: 1 }}
-                style={PROMPT_TOP_FADE_FILL}
-              />
-            </Animated.View>
-          ) : null}
-          {Platform.OS === 'ios' ? (
-            <Animated.View
-              className="absolute left-0 right-0"
-              pointerEvents="none"
-              style={[PROMPT_BOTTOM_FADE_STYLE, promptBottomFadeStyle]}
-            >
-              <LinearGradient
-                // Transparent above and the card's own color at the cut edge,
-                // so the line fades into the surface under it instead of ending
-                // hard.
-                colors={[resolveAlphaColor(colors.card, 0), resolveAlphaColor(colors.card, 1)]}
-                start={{ x: 0.5, y: 0 }}
-                end={{ x: 0.5, y: 1 }}
-                style={PROMPT_BOTTOM_FADE_FILL}
-              />
-            </Animated.View>
-          ) : null}
-        </View>
+    <>
+      <InputFrame className="overflow-hidden">
         <View
+          className="pb-2"
           onLayout={event => {
-            setBottomChromeHeight(event.nativeEvent.layout.height);
+            setTopChromeHeight(event.nativeEvent.layout.height);
           }}
         >
-          {showsCounter ? (
-            <RemainingCharactersCounter remaining={counterRemaining} className="px-1 pb-1" />
+          {/* A failed models read keeps the toolbar: the pinned footer names that
+            failure as the reason Start waits and carries its Retry, so the
+            composer does not state it a second time above the prompt. */}
+          <ChatToolbar
+            modeControl={{ mode, onModeChange, customOptions }}
+            model={model}
+            variant={variant}
+            modelOptions={modelOptions}
+            onModelSelect={onModelSelect}
+            disabled={isCreating}
+            isLoadingModels={isLoadingModels}
+            modelLocked={modelLocked}
+            modelLockLabel={modelLockLabel}
+            onRetryModels={onRefetchModels}
+            className="border-b-[0.5px] border-hair-soft bg-neutral-100 dark:bg-neutral-900 px-3 py-3"
+          />
+          {/* The organization default was the only input left that could pick the
+            model, so its failed read is stated where the model row sits. The
+            toolbar keeps its tiles: the catalog itself may be fine. */}
+          {modelSelectionFailure ? (
+            <QueryError
+              placement="top"
+              compact
+              variant="server"
+              title={t('common.couldNotLoadModels')}
+              onRetry={() => {
+                modelSelectionFailure.onRetry();
+              }}
+              isRetrying={modelSelectionFailure.isRetrying}
+              className="px-3"
+            />
           ) : null}
-          <NewSessionPromptControls
-            control={control}
-            voiceInput={voiceInput}
-            onAddAttachment={onAddAttachment}
-            pasteClipboard={pasteClipboard}
-          >
-            {returnSendsMessage ? (
-              <View className="ml-1">
-                <Pressable
-                  onPress={handleInsertNewline}
-                  disabled={control.draftMutationLocked}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('agentChat.composer.insertNewline')}
-                  accessibilityState={{ disabled: control.draftMutationLocked }}
-                  style={{ minHeight: PROMPT_HIT_TARGET, minWidth: PROMPT_HIT_TARGET }}
-                  className={cn(
-                    'items-center justify-center rounded-full active:opacity-70',
-                    control.draftMutationLocked && 'opacity-50'
-                  )}
-                >
-                  <CornerDownLeft size={18} color={colors.mutedForeground} />
-                </Pressable>
-              </View>
-            ) : null}
-          </NewSessionPromptControls>
+          {sharePrefill.failed ? (
+            <SharePrefillFailure
+              onRetry={() => {
+                sharePrefill.retry();
+              }}
+              onDismiss={() => {
+                sharePrefill.dismiss();
+              }}
+            />
+          ) : null}
+          <AttachmentPreviewStrip
+            attachments={attachments}
+            onRemove={onRemoveAttachment}
+            onRetry={onRetryAttachment}
+            onMove={onMoveAttachment}
+            onReorder={onReorderAttachments}
+          />
+          {showsAttachmentStatus ? (
+            <AccessibleStatus
+              tone="error"
+              message={t('agentChat.composer.photoMetadataNotRemoved')}
+              className="mb-2 px-4 text-xs"
+            />
+          ) : null}
         </View>
-      </View>
-    </InputFrame>
+        <View className="px-2">
+          <View>
+            <AnimatedPromptInput
+              ref={promptInputRef}
+              // The placeholder is the field's accessible name. Android reports a
+              // TextInput's hint only while the field is empty, so without this
+              // the name became whatever was typed: the draft once it held text,
+              // and spaces when it held only spaces. The typed draft stays the
+              // field's value.
+              accessibilityLabel={t('agentChat.newSession.promptPlaceholder')}
+              placeholder={t('agentChat.newSession.promptPlaceholder')}
+              placeholderTextColor={colors.mutedForeground}
+              multiline
+              defaultValue={initialPrompt}
+              // No dimming while a create is in flight: the field stays editable
+              // (an in-flight create must not steal the IME from the pinned
+              // footer), so it must not read as disabled. The busy affordance is
+              // the Start button's own spinner. An edit made mid-flight is not
+              // discarded: the creator cancels the attempt before it dispatches
+              // and keeps this draft (see `createSessionFromDraft`).
+              className="w-full px-2 py-2 text-base leading-[1.5rem] text-foreground"
+              style={[
+                promptInputStyle,
+                promptHeightStyle,
+                Platform.OS === 'android'
+                  ? { paddingHorizontal: PROMPT_INPUT_ANDROID_HORIZONTAL_INSET }
+                  : undefined,
+              ]}
+              onChangeText={handlePromptChange}
+              onSelectionChange={handlePromptSelectionChange}
+              hitSlop={
+                promptHitSlopDp > 0
+                  ? { top: promptHitSlopDp, right: 0, bottom: promptHitSlopDp, left: 0 }
+                  : undefined
+              }
+              onContentSizeChange={event => {
+                const next = Math.round(event.nativeEvent.contentSize.height * 100) / 100;
+                setContentHeight(current => (current === next ? current : next));
+                if (!shouldEnableComposerInputScroll(next, promptHeight)) {
+                  // The draft fits again: the field is back at its top, where the
+                  // first line is whole.
+                  promptScrollOffset.value = 0;
+                  setPromptFaded(false);
+                }
+              }}
+              onScroll={handlePromptScroll}
+              scrollEnabled={promptScrolls}
+              inputAccessoryViewID={Platform.OS === 'ios' ? accessoryId : undefined}
+              maxLength={PROMPT_INPUT_MAX_CHARS}
+              returnKeyType={returnSendsMessage ? 'send' : 'default'}
+              submitBehavior={returnSendsMessage ? 'submit' : 'newline'}
+              onSubmitEditing={returnSendsMessage ? handleReturnSubmit : undefined}
+              maxFontSizeMultiplier={1}
+              // The app rewrites this field's text programmatically (voice
+              // transcript, paste, share prefill), so Android keeps the
+              // framework suggestion popup off — it crashes against rewritten
+              // text (see REWRITTEN_INPUT_AUTO_CORRECT).
+              autoCorrect={REWRITTEN_INPUT_AUTO_CORRECT}
+              // Focus on arrival only when the form has nothing left to configure
+              // (the host resolves this) and no share payload prefills it: the
+              // keyboard it raises would otherwise shrink the frame past the
+              // repository, Environment and Advanced sections the session still
+              // needs before it can start.
+              autoFocus={takesFocusOnMount}
+              // Android's IME swaps the app for its full-screen extract editor in a
+              // landscape window; IME_FLAG_NO_FULLSCREEN keeps the field in place.
+              disableFullscreenUI
+            />
+            {promptFaded ? (
+              <Animated.View
+                className="absolute left-0 right-0"
+                pointerEvents="none"
+                style={[PROMPT_TOP_FADE_STYLE, promptTopFadeStyle]}
+              >
+                <LinearGradient
+                  // The card's own color, so the slice fades into the surface
+                  // behind it instead of drawing a bar of its own.
+                  colors={[resolveAlphaColor(colors.card, 1), resolveAlphaColor(colors.card, 0)]}
+                  start={{ x: 0.5, y: 0 }}
+                  end={{ x: 0.5, y: 1 }}
+                  style={PROMPT_TOP_FADE_FILL}
+                />
+              </Animated.View>
+            ) : null}
+            {Platform.OS === 'ios' ? (
+              <Animated.View
+                className="absolute left-0 right-0"
+                pointerEvents="none"
+                style={[PROMPT_BOTTOM_FADE_STYLE, promptBottomFadeStyle]}
+              >
+                <LinearGradient
+                  // Transparent above and the card's own color at the cut edge,
+                  // so the line fades into the surface under it instead of ending
+                  // hard.
+                  colors={[resolveAlphaColor(colors.card, 0), resolveAlphaColor(colors.card, 1)]}
+                  start={{ x: 0.5, y: 0 }}
+                  end={{ x: 0.5, y: 1 }}
+                  style={PROMPT_BOTTOM_FADE_FILL}
+                />
+              </Animated.View>
+            ) : null}
+          </View>
+          <View
+            onLayout={event => {
+              setBottomChromeHeight(event.nativeEvent.layout.height);
+            }}
+          >
+            {showsCounter ? (
+              <RemainingCharactersCounter remaining={counterRemaining} className="px-1 pb-1" />
+            ) : null}
+            <NewSessionPromptControls
+              control={control}
+              voiceInput={voiceInput}
+              onAddAttachment={onAddAttachment}
+              pasteClipboard={pasteClipboard}
+            >
+              {returnSendsMessage ? (
+                <View className="ml-1">
+                  <Pressable
+                    onPress={handleInsertNewline}
+                    disabled={control.draftMutationLocked}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('agentChat.composer.insertNewline')}
+                    accessibilityState={{ disabled: control.draftMutationLocked }}
+                    style={{ minHeight: PROMPT_HIT_TARGET, minWidth: PROMPT_HIT_TARGET }}
+                    className={cn(
+                      'items-center justify-center rounded-full active:opacity-70',
+                      control.draftMutationLocked && 'opacity-50'
+                    )}
+                  >
+                    <CornerDownLeft size={18} color={colors.mutedForeground} />
+                  </Pressable>
+                </View>
+              ) : null}
+            </NewSessionPromptControls>
+          </View>
+        </View>
+      </InputFrame>
+      {Platform.OS === 'ios' ? (
+        /* eslint-disable-next-line typescript-eslint/no-deprecated -- the iOS Done bar needs the keyboard accessory view this SDK still exports */
+        <InputAccessoryView nativeID={accessoryId}>
+          <View className="flex-row justify-end border-t-[0.5px] border-hair-soft bg-background px-4">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('common.done')}
+              onPress={() => {
+                Keyboard.dismiss();
+              }}
+              className={cn(
+                textActionTargetClass(),
+                'items-center justify-center px-3 active:opacity-70'
+              )}
+            >
+              <Text className="text-sm font-medium text-primary">{t('common.done')}</Text>
+            </Pressable>
+          </View>
+        </InputAccessoryView>
+      ) : null}
+    </>
   );
 }

@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { signKiloToken } from '@kilocode/worker-utils';
 import jwt from 'jsonwebtoken';
 import { validateKiloToken } from './validate-kilo-token.js';
@@ -16,6 +18,7 @@ const getWorkerDb = vi.hoisted(() => vi.fn());
 const dbFailure = vi.hoisted(() => ({ error: null as Error | null }));
 const organizationMembership = vi.hoisted(() => ({
   accessible: false,
+  organizationDeletedAt: null as string | null,
   error: null as Error | null,
 }));
 
@@ -28,12 +31,18 @@ getWorkerDb.mockImplementation(() => ({
     from: () => {
       const membershipChain = {
         leftJoin: () => membershipChain,
-        where: () => ({
+        where: (condition: SQL) => ({
           limit: async () => {
             if (organizationMembership.error) throw organizationMembership.error;
-            return organizationMembership.accessible
-              ? [{ directRole: 'member', inheritedRole: null }]
-              : [];
+            if (!organizationMembership.accessible) return [];
+            if (organizationMembership.organizationDeletedAt !== null) {
+              const query = new PgDialect().sqlToQuery(condition).sql;
+              // Without the deleted_at filter the live membership row survives.
+              return query.includes('"organizations"."deleted_at" is null')
+                ? []
+                : [{ directRole: 'member', inheritedRole: null }];
+            }
+            return [{ directRole: 'member', inheritedRole: null }];
           },
         }),
       };
@@ -100,6 +109,7 @@ describe('validateKiloToken', () => {
     getWorkerDb.mockClear();
     dbFailure.error = null;
     organizationMembership.accessible = false;
+    organizationMembership.organizationDeletedAt = null;
     organizationMembership.error = null;
   });
 
@@ -437,22 +447,26 @@ describe('validateKiloToken', () => {
   });
 
   it.each([
-    ['a removed member', false],
-    ['a soft-deleted organization', false],
-  ])('refuses a legacy organization-bound token for %s', async (_description, accessible) => {
-    const organizationId = '11111111-1111-4111-8111-111111111111';
-    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
-    organizationMembership.accessible = accessible;
-    const token = signResourceToken({
-      apiTokenPepper: 'pepper-current',
-      organizationId,
-    });
+    ['a removed member', false, null],
+    ['a soft-deleted organization', true, '2026-01-01T00:00:00.000Z'],
+  ] as const)(
+    'refuses a legacy organization-bound token for %s',
+    async (_description, accessible, organizationDeletedAt) => {
+      const organizationId = '11111111-1111-4111-8111-111111111111';
+      userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+      organizationMembership.accessible = accessible;
+      organizationMembership.organizationDeletedAt = organizationDeletedAt;
+      const token = signResourceToken({
+        apiTokenPepper: 'pepper-current',
+        organizationId,
+      });
 
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
-      success: false,
-      error: 'Invalid or expired token',
-    });
-  });
+      await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+        success: false,
+        error: 'Invalid or expired token',
+      });
+    }
+  );
 
   it.each([
     'not-a-uuid',

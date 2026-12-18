@@ -32,8 +32,9 @@ import {
 } from '../shared/preview-headers.js';
 import { logger } from '../logger.js';
 import type { Env } from '../types.js';
-import type { UtsSocketRecord } from '../uts-socket-revocation.js';
+import type { UtsSocketRecord, UtsSocketRevocationOutcome } from '../uts-socket-revocation.js';
 import { setPreviewParentMarkers } from './socket-auth.js';
+import { previewSocketGate, relaySockets } from './websocket-bridge.js';
 import {
   isPreviewEnabled,
   matchPreviewHost,
@@ -534,6 +535,10 @@ function isForbiddenAccessError(error: unknown): boolean {
   return error instanceof TRPCError && error.code === 'FORBIDDEN';
 }
 
+function isForbiddenPreviewError(error: unknown): boolean {
+  return isForbiddenAccessError(error) || (error instanceof V1Failure && error.status === 403);
+}
+
 async function resolveClaimsTarget(
   claims: PreviewEntryClaims | PreviewClaims,
   env: Env,
@@ -566,7 +571,7 @@ async function resolveStoredTarget(
 
 function claimsMatchTarget(
   claims: Pick<PreviewClaims, 'logicalSandboxId' | 'allocationRef'> & { provider: string },
-  coordinates: PreviewProviderCoordinates
+  coordinates: { provider: string; logicalSandboxId: string; allocationRef: string }
 ): boolean {
   return (
     claims.provider === coordinates.provider &&
@@ -932,6 +937,7 @@ async function handleProxy(
   let expiresAtMs: number | undefined;
   let parentSession: UtsSocketRecord | undefined;
   let credentialOutcome: Promise<CredentialOutcome> | null = null;
+  let socketCheck: (() => Promise<UtsSocketRevocationOutcome>) | undefined;
   if (credential.startsWith(UTS_PREVIEW_SESSION_PREFIX)) {
     if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT)) {
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
@@ -941,9 +947,31 @@ async function handleProxy(
     });
     if (result.status === 'unavailable') return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
     if (result.status !== 'ok') return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
-    claims = result.value;
-    expiresAtMs = result.value.expiresAt * 1000;
-    if (websocket) parentSession = result.value.parentSession;
+    const verifiedClaims = result.value;
+    claims = verifiedClaims;
+    expiresAtMs = verifiedClaims.expiresAt * 1000;
+    if (websocket) {
+      parentSession = verifiedClaims.parentSession;
+      socketCheck = async () => {
+        const verified = await verifyUtsPreviewSession(env, credential, url.host, match, ctx, {
+          bypassCache: true,
+        });
+        if (verified.status === 'unavailable') return 'unavailable';
+        if (verified.status !== 'ok') return 'revoked';
+        const next = verified.value;
+        if (
+          next.userId !== verifiedClaims.userId ||
+          next.port !== verifiedClaims.port ||
+          (next.organizationId ?? null) !== (verifiedClaims.organizationId ?? null) ||
+          next.worktreeId !== verifiedClaims.worktreeId ||
+          next.cloudAgentSessionId !== verifiedClaims.cloudAgentSessionId ||
+          !claimsMatchTarget(verifiedClaims, next)
+        ) {
+          return 'revoked';
+        }
+        return 'live';
+      };
+    }
   } else {
     const [secret, previewSessionSecret] = await Promise.all([
       readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null),
@@ -953,27 +981,60 @@ async function handleProxy(
     if (!session.success || !claimsMatchHost(session.claims, match)) {
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     }
-    claims = session.claims;
+    const tokenClaims = session.claims;
+    claims = tokenClaims;
     expiresAtMs = session.expiresAt * 1000;
-    if (claims.allocationGeneration !== undefined && claims.credential === undefined) {
+    if (tokenClaims.allocationGeneration !== undefined && tokenClaims.credential === undefined) {
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     }
-    if (claims.credential !== undefined) {
-      const boundExpiresAtMs = Math.min(session.expiresAt, claims.credential.exp) * 1000;
+    const parentCredential = tokenClaims.credential;
+    if (parentCredential !== undefined) {
+      const boundExpiresAtMs = Math.min(session.expiresAt, parentCredential.exp) * 1000;
       if (boundExpiresAtMs <= Date.now()) {
         return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
       }
       expiresAtMs = boundExpiresAtMs;
-      if (websocket && claims.credential.kind === 'access_token') {
+      if (websocket && parentCredential.kind === 'access_token') {
         parentSession = {
-          sub: claims.userId,
-          sid: claims.credential.sid,
-          issuedAt: claims.credential.issuedAt,
-          expiresAt: Math.min(session.expiresAt, claims.credential.exp),
-          kid: claims.credential.kid,
+          sub: tokenClaims.userId,
+          sid: parentCredential.sid,
+          issuedAt: parentCredential.issuedAt,
+          expiresAt: Math.min(session.expiresAt, parentCredential.exp),
+          kid: parentCredential.kid,
         };
       }
-      credentialOutcome = revalidatePreviewCredentialCoalesced(claims, env, deps, ctx);
+      credentialOutcome = revalidatePreviewCredentialCoalesced(tokenClaims, env, deps, ctx);
+      if (websocket) {
+        socketCheck = async () => {
+          const outcome = await revalidatePreviewCredentialCoalesced(tokenClaims, env, deps, ctx);
+          if (outcome.status === 'ok') return 'live';
+          if (outcome.status === 'unavailable') return 'unavailable';
+          return 'revoked';
+        };
+      }
+    } else if (websocket && tokenClaims.organizationId !== undefined) {
+      socketCheck = async () => {
+        const outcome = await resolveProxyAccessAndTarget(
+          tokenClaims,
+          env,
+          deps,
+          expiresAtMs,
+          false
+        );
+        if (outcome.status !== 'ok') {
+          return isForbiddenPreviewError(outcome.error) ? 'revoked' : 'unavailable';
+        }
+        const resolved = outcome.target;
+        if (resolved.status !== 'ok') return 'unavailable';
+        if (
+          !claimsMatchTarget(tokenClaims, resolved.coordinates) ||
+          (tokenClaims.allocationGeneration !== undefined &&
+            tokenClaims.allocationGeneration !== resolved.allocationGeneration)
+        ) {
+          return 'revoked';
+        }
+        return 'live';
+      };
     }
   }
 
@@ -1038,7 +1099,28 @@ async function handleProxy(
   if (response.status === 502 || response.status === 503) {
     invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
   }
-  return sanitizedResponse(response, claims.port, url.origin, secure);
+  const sanitized = sanitizedResponse(response, claims.port, url.origin, secure);
+  if (socketCheck === undefined || sanitized.status !== 101 || sanitized.webSocket == null) {
+    return sanitized;
+  }
+  const pair = new WebSocketPair();
+  relaySockets(pair[1], sanitized.webSocket, {
+    gate: previewSocketGate({ check: socketCheck, expiresAtMs }),
+    ...(expiresAtMs === undefined
+      ? {}
+      : {
+          deadline: {
+            atMs: expiresAtMs,
+            closeCode: 1008,
+            reason: 'Preview session expired',
+          },
+        }),
+  });
+  return new Response(null, {
+    status: sanitized.status,
+    headers: sanitized.headers,
+    webSocket: pair[0],
+  });
 }
 
 export async function handlePreviewRequest(

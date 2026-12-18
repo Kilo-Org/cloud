@@ -13,6 +13,7 @@ import type {
   ResolvedPreviewTarget,
 } from '../control-plane/sandbox/preview-target.js';
 import { PREVIEW_COOKIE_NAME, PREVIEW_HOST_COOKIE_NAME } from '../shared/preview-headers.js';
+import { UTS_SOCKET_RECHECK_INTERVAL_MS } from '../uts-socket-revocation.js';
 import type { Env } from '../types.js';
 import * as utsLocalCredentials from '../uts-local-credentials.js';
 import { PREVIEW_SESSION_MISSING_TEXT } from './container-port-fetch.js';
@@ -115,6 +116,81 @@ function workspaceToken(overrides: Record<string, unknown> = {}): string {
     } as unknown as PreviewClaims,
     SECRET
   );
+}
+
+type PreviewSocketListener = (event: unknown) => void;
+
+class FakePreviewSocket {
+  readonly sent: unknown[] = [];
+  readonly closes: Array<{ code: number; reason: string }> = [];
+  private closed = false;
+  private readonly listeners = new Map<string, PreviewSocketListener[]>();
+
+  accept(): void {}
+
+  addEventListener(type: string, listener: PreviewSocketListener): void {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+  }
+
+  send(data: unknown): void {
+    if (this.closed) throw new TypeError('WebSocket is closed');
+    this.sent.push(data);
+  }
+
+  close(code: number, reason: string): void {
+    if (this.closed) throw new TypeError('WebSocket already closed');
+    this.closed = true;
+    this.closes.push({ code, reason });
+  }
+
+  emit(type: string, event: unknown): void {
+    for (const listener of this.listeners.get(type) ?? []) listener(event);
+  }
+}
+
+function stubPreviewUpgradeRuntime(): Array<{
+  client: FakePreviewSocket;
+  server: FakePreviewSocket;
+}> {
+  const RealResponse = globalThis.Response;
+  type PreviewResponseInit = ResponseInit & { webSocket?: WebSocket | null };
+  class PreviewResponse extends RealResponse {
+    constructor(body?: BodyInit | null, init?: PreviewResponseInit) {
+      super(body, init?.status === 101 ? { ...init, status: 200 } : init);
+      if (init?.status === 101) Object.defineProperty(this, 'status', { value: 101 });
+      if (init?.webSocket != null) {
+        Object.defineProperty(this, 'webSocket', { value: init.webSocket });
+      }
+    }
+  }
+  vi.stubGlobal('Response', PreviewResponse);
+  const pairs: Array<{ client: FakePreviewSocket; server: FakePreviewSocket }> = [];
+  vi.stubGlobal(
+    'WebSocketPair',
+    class {
+      readonly 0: FakePreviewSocket;
+      readonly 1: FakePreviewSocket;
+
+      constructor() {
+        const client = new FakePreviewSocket();
+        const server = new FakePreviewSocket();
+        this[0] = client;
+        this[1] = server;
+        pairs.push({ client, server });
+      }
+    }
+  );
+  return pairs;
+}
+
+function upgradedResponse(
+  socket: FakePreviewSocket,
+  headers: Record<string, string> = {}
+): Response {
+  const response = new Response(null, { status: 200, headers });
+  Object.defineProperty(response, 'status', { value: 101 });
+  Object.defineProperty(response, 'webSocket', { value: socket });
+  return response;
 }
 
 function fixture(
@@ -1930,5 +2006,330 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
     expect(validateAccess).toHaveBeenCalledTimes(3);
     expect(resolvePreviewTarget).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('upgraded preview WebSocket revalidation', () => {
+  const utsOrigin = `https://${HOST}`;
+  const utsEnv = { ...env, ENVIRONMENT: 'development' };
+  const utsCookie = `${PREVIEW_HOST_COOKIE_NAME}=kilo_pvs_${'a'.repeat(43)}`;
+
+  function utsUpgradeRequest(): Request {
+    return new Request(`${utsOrigin}/ws`, {
+      headers: {
+        Cookie: utsCookie,
+        Origin: utsOrigin,
+        Upgrade: 'websocket',
+        Connection: 'Upgrade',
+      },
+    });
+  }
+
+  function utsBody(overrides: Record<string, unknown> = {}) {
+    return {
+      provider: FENCE.provider,
+      logicalSandboxId: FENCE.logicalSandboxId,
+      allocationRef: FENCE.allocationRef,
+      userId: 'user-1',
+      targetId: SESSION_ID,
+      host: HOST,
+      port: PORT,
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      ...overrides,
+    };
+  }
+
+  it('revalidates an upgraded UTS socket while idle and closes both on org denial', async () => {
+    vi.useFakeTimers();
+    const pairs = stubPreviewUpgradeRuntime();
+    const { deps, fetchUpstream } = fixture();
+    const upstreamSocket = new FakePreviewSocket();
+    const verify = vi
+      .spyOn(utsLocalCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValueOnce({ status: 'ok', body: utsBody() })
+      .mockResolvedValueOnce({ status: 'denied', error: null, description: null });
+    try {
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      const response = await handlePreviewRequest(utsUpgradeRequest(), utsEnv, deps);
+      expect(response.status).toBe(101);
+      expect(pairs).toHaveLength(1);
+      expect(upstreamRequestOf(fetchUpstream).headers.get('cookie')).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      expect(pairs[0]?.server.closes).toEqual([expect.objectContaining({ code: 1008 })]);
+      expect(upstreamSocket.closes).toEqual(pairs[0]?.server.closes);
+      expect(verify).toHaveBeenCalledTimes(2);
+    } finally {
+      verify.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes an upgraded UTS socket with 1008 when the live target binding changes', async () => {
+    vi.useFakeTimers();
+    const pairs = stubPreviewUpgradeRuntime();
+    const { deps, fetchUpstream } = fixture();
+    const upstreamSocket = new FakePreviewSocket();
+    const verify = vi
+      .spyOn(utsLocalCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValueOnce({ status: 'ok', body: utsBody() })
+      .mockResolvedValueOnce({
+        status: 'ok',
+        body: utsBody({ allocationRef: 'other-allocation' }),
+      });
+    try {
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      await handlePreviewRequest(utsUpgradeRequest(), utsEnv, deps);
+      expect(pairs).toHaveLength(1);
+      vi.setSystemTime(Date.now() + UTS_SOCKET_RECHECK_INTERVAL_MS);
+      pairs[0]?.server.emit('message', { data: 'must not relay' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(upstreamSocket.sent).toEqual([]);
+      expect(pairs[0]?.server.closes).toEqual([expect.objectContaining({ code: 1008 })]);
+      expect(upstreamSocket.closes).toEqual(pairs[0]?.server.closes);
+    } finally {
+      verify.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes an upgraded UTS socket with 1013 before relaying when verification is unavailable', async () => {
+    vi.useFakeTimers();
+    const pairs = stubPreviewUpgradeRuntime();
+    const { deps, fetchUpstream } = fixture();
+    const upstreamSocket = new FakePreviewSocket();
+    const verify = vi
+      .spyOn(utsLocalCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValueOnce({ status: 'ok', body: utsBody() })
+      .mockResolvedValueOnce({ status: 'unavailable' });
+    try {
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      await handlePreviewRequest(utsUpgradeRequest(), utsEnv, deps);
+      expect(pairs).toHaveLength(1);
+      vi.setSystemTime(Date.now() + UTS_SOCKET_RECHECK_INTERVAL_MS);
+      pairs[0]?.server.emit('message', { data: 'must not relay' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(upstreamSocket.sent).toEqual([]);
+      expect(pairs[0]?.server.closes).toEqual([expect.objectContaining({ code: 1013 })]);
+    } finally {
+      verify.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes an upgraded V1 PAT socket before relaying when mandatory org SSO is denied', async () => {
+    vi.useFakeTimers();
+    const pairs = stubPreviewUpgradeRuntime();
+    const generation = 'allocation-1';
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: generation,
+    };
+    const { deps, fetchUpstream } = fixture({ workspaceTarget: target });
+    const upstreamSocket = new FakePreviewSocket();
+    const proof = vi
+      .spyOn(sandboxAuth, 'revalidatePreviewCredential')
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new V1Failure(403, 'sso_required', 'SSO required'));
+    try {
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      const response = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_COOKIE_NAME}=${workspaceToken({
+              allocationGeneration: generation,
+              credential,
+              organizationId: 'org-1',
+            })}`,
+            Origin: WORKTREE_ORIGIN,
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(response.status).toBe(101);
+      expect(pairs).toHaveLength(1);
+      vi.setSystemTime(Date.now() + UTS_SOCKET_RECHECK_INTERVAL_MS);
+      pairs[0]?.server.emit('message', { data: 'must not relay' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(upstreamSocket.sent).toEqual([]);
+      expect(pairs[0]?.server.closes).toEqual([expect.objectContaining({ code: 1008 })]);
+      expect(upstreamSocket.closes).toEqual(pairs[0]?.server.closes);
+      expect(proof).toHaveBeenCalledTimes(2);
+    } finally {
+      proof.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('shares one credential revalidation between a socket recheck and an overlapping HTTP request', async () => {
+    vi.useFakeTimers();
+    const pairs = stubPreviewUpgradeRuntime();
+    const generation = 'allocation-1';
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: generation,
+    };
+    const { deps, fetchUpstream, resolveWorkspaceTarget } = fixture({ workspaceTarget: target });
+    const upstreamSocket = new FakePreviewSocket();
+    let resolveSecond!: (valid: boolean) => void;
+    const proof = vi
+      .spyOn(sandboxAuth, 'revalidatePreviewCredential')
+      .mockResolvedValueOnce(true)
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>(resolve => {
+            resolveSecond = resolve;
+          })
+      );
+    const token = workspaceToken({ allocationGeneration: generation, credential });
+    try {
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      const upgrade = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_COOKIE_NAME}=${token}`,
+            Origin: WORKTREE_ORIGIN,
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(upgrade.status).toBe(101);
+      expect(pairs).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      expect(proof).toHaveBeenCalledTimes(2);
+
+      const http = handlePreviewRequest(workspaceProxyRequest(token), env, deps);
+      for (let i = 0; i < 20 && resolveWorkspaceTarget.mock.calls.length < 2; i += 1) {
+        await Promise.resolve();
+      }
+      expect(resolveWorkspaceTarget).toHaveBeenCalledTimes(2);
+      expect(proof).toHaveBeenCalledTimes(2);
+      resolveSecond(true);
+      expect((await http).status).toBe(200);
+      expect(proof).toHaveBeenCalledTimes(2);
+    } finally {
+      proof.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('rechecks a legacy organization-scoped socket and closes when access is revoked', async () => {
+    vi.useFakeTimers();
+    const pairs = stubPreviewUpgradeRuntime();
+    const { deps, fetchUpstream, resolveWorkspaceTarget } = fixture();
+    const upstreamSocket = new FakePreviewSocket();
+    resolveWorkspaceTarget
+      .mockResolvedValueOnce(CONTAINERS_TARGET)
+      .mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN', message: 'Workspace denied' }));
+    try {
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      const response = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_COOKIE_NAME}=${workspaceToken({ organizationId: 'org-1' })}`,
+            Origin: WORKTREE_ORIGIN,
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(response.status).toBe(101);
+      expect(pairs).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      expect(pairs[0]?.server.closes).toEqual([expect.objectContaining({ code: 1008 })]);
+      expect(upstreamSocket.closes).toEqual(pairs[0]?.server.closes);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves upgraded status, protocol, sanitized headers, and forwards access_token kid markers', async () => {
+    vi.useFakeTimers();
+    const generation = 'allocation-1';
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const credential = {
+      kind: 'access_token' as const,
+      sid: '22222222-2222-4222-8222-222222222222',
+      issuedAt: nowSeconds - 10,
+      kid: 'kid-1',
+      exp: nowSeconds + 300,
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: generation,
+    };
+    const pairs = stubPreviewUpgradeRuntime();
+    const { deps, fetchUpstream } = fixture({ workspaceTarget: target });
+    const upstreamSocket = new FakePreviewSocket();
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+    try {
+      fetchUpstream.mockResolvedValueOnce(
+        upgradedResponse(upstreamSocket, {
+          'Sec-WebSocket-Protocol': 'chat',
+          'X-App': '1',
+          'Set-Cookie': `${PREVIEW_COOKIE_NAME}=leak`,
+        })
+      );
+      const response = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_COOKIE_NAME}=${workspaceToken({
+              allocationGeneration: generation,
+              credential,
+            })}`,
+            Origin: WORKTREE_ORIGIN,
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(response.status).toBe(101);
+      expect(response.headers.get('sec-websocket-protocol')).toBe('chat');
+      expect(response.headers.get('x-app')).toBe('1');
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(response.headers.get('x-frame-options')).toBe('DENY');
+      expect(pairs).toHaveLength(1);
+      const upstream = upstreamRequestOf(fetchUpstream);
+      expect(upstream.headers.get('x-kilo-preview-parent-sub')).toBe('user-1');
+      expect(upstream.headers.get('x-kilo-preview-parent-sid')).toBe(credential.sid);
+      expect(upstream.headers.get('x-kilo-preview-parent-issued-at')).toBe(
+        String(credential.issuedAt)
+      );
+      expect(upstream.headers.get('x-kilo-preview-parent-kid')).toBe('kid-1');
+      expect(upstream.headers.get('cookie')).toBeNull();
+    } finally {
+      proof.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 });

@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { bridgeSockets, relaySockets } from './websocket-bridge.js';
-import { UTS_SOCKET_RECHECK_INTERVAL_MS } from '../uts-socket-revocation.js';
+import { bridgeSockets, previewSocketGate, relaySockets } from './websocket-bridge.js';
+import {
+  UTS_SOCKET_MAX_UNCHECKED_MS,
+  UTS_SOCKET_RECHECK_INTERVAL_MS,
+} from '../uts-socket-revocation.js';
 
 type Listener = (event: unknown) => void;
 
@@ -170,6 +173,127 @@ describe('bridgeSockets', () => {
         check,
       });
       vi.setSystemTime(now + 21 * 60_000);
+      container.emit('message', { data: 'must not relay' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(browser.sent).toEqual([]);
+      expect(browser.closes).toEqual([{ code: 1013, reason: 'Session revalidation required' }]);
+      expect(check).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('previewSocketGate', () => {
+  it('coalesces concurrent revalidation checks from both directions', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveCheck: ((outcome: 'live') => void) | undefined;
+      const check = vi.fn(
+        () =>
+          new Promise<'live'>(resolve => {
+            resolveCheck = resolve;
+          })
+      );
+      const gate = previewSocketGate({ check });
+      vi.setSystemTime(Date.now() + UTS_SOCKET_RECHECK_INTERVAL_MS);
+      const first = gate.check();
+      const second = gate.check();
+      await Promise.resolve();
+      expect(check).toHaveBeenCalledTimes(1);
+      resolveCheck?.('live');
+      expect(await Promise.all([first, second])).toEqual([
+        { action: 'allow' },
+        { action: 'allow' },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the idle cadence anchored to check start when verification has latency', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      let resolveFirst: ((outcome: 'live') => void) | undefined;
+      const check = vi.fn(
+        () =>
+          new Promise<'live'>(resolve => {
+            resolveFirst = resolve;
+          })
+      );
+      const gate = previewSocketGate({ check });
+      vi.setSystemTime(start + UTS_SOCKET_RECHECK_INTERVAL_MS);
+      const first = gate.check();
+      await Promise.resolve();
+      expect(check).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(start + UTS_SOCKET_RECHECK_INTERVAL_MS + 100);
+      resolveFirst?.('live');
+      expect(await first).toEqual({ action: 'allow' });
+
+      vi.setSystemTime(start + 2 * UTS_SOCKET_RECHECK_INTERVAL_MS);
+      void gate.check();
+      await Promise.resolve();
+      expect(check).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['revoked', 1008],
+    ['unavailable', 1013],
+  ] as const)('closes both idle sockets when preview revalidation is %s', async (outcome, code) => {
+    vi.useFakeTimers();
+    try {
+      const browser = new FakeSocket();
+      const container = new FakeSocket();
+      const check = vi.fn().mockResolvedValueOnce('live').mockResolvedValueOnce(outcome);
+      relaySockets(browser as unknown as WebSocket, container as unknown as WebSocket, {
+        gate: previewSocketGate({ check }),
+      });
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      expect(browser.closes).toEqual([]);
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      expect(browser.closes).toEqual([expect.objectContaining({ code })]);
+      expect(container.closes).toEqual(browser.closes);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes before relaying a frame once the credential expires', async () => {
+    vi.useFakeTimers();
+    try {
+      const browser = new FakeSocket();
+      const container = new FakeSocket();
+      const check = vi.fn(async () => 'live' as const);
+      const expiresAtMs = Date.now() + 1000;
+      relaySockets(browser as unknown as WebSocket, container as unknown as WebSocket, {
+        gate: previewSocketGate({ check, expiresAtMs }),
+      });
+      vi.setSystemTime(expiresAtMs);
+      container.emit('message', { data: 'must not relay' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(browser.sent).toEqual([]);
+      expect(browser.closes).toEqual([{ code: 1008, reason: 'Preview session expired' }]);
+      expect(check).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes with 1013 before relaying a frame after the unchecked window lapses', async () => {
+    vi.useFakeTimers();
+    try {
+      const browser = new FakeSocket();
+      const container = new FakeSocket();
+      const check = vi.fn(async () => 'live' as const);
+      relaySockets(browser as unknown as WebSocket, container as unknown as WebSocket, {
+        gate: previewSocketGate({ check }),
+      });
+      vi.setSystemTime(Date.now() + UTS_SOCKET_MAX_UNCHECKED_MS + 1);
       container.emit('message', { data: 'must not relay' });
       await vi.advanceTimersByTimeAsync(0);
       expect(browser.sent).toEqual([]);

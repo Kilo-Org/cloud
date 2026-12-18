@@ -168,6 +168,8 @@ type RouterBinding = {
 };
 
 type FileRouteInfo = {
+  /** Exported symbol aliases (e.g. `export const internal = createInternalRoutes()` -> `routes`). */
+  readonly aliases: ReadonlyMap<string, string>;
   /** Direct HTTP registrations grouped by receiver identifier (or `*` for raw fetch handlers). */
   readonly byReceiver: ReadonlyMap<string, ReadonlySet<string>>;
   /** `.route(prefix, childSymbol)` mounts grouped by parent receiver identifier. */
@@ -192,11 +194,39 @@ function addReceiverRoute(
 }
 
 function extractFileRouteInfo(code: string): FileRouteInfo {
+  const aliases = new Map<string, string>();
   const byReceiver = new Map<string, Set<string>>();
   const mounts: { parentReceiver: string; prefix: string; childSymbol: string }[] = [];
 
+  // Map factory-exported routers: `export const foo = createFoo()` -> `function createFoo() { ... return bar; }`
+  for (const match of code.matchAll(
+    /export\s+const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*([A-Za-z_$][A-Za-z0-9_$]*)\(\s*\)/g
+  )) {
+    const exportedSym = match[1];
+    const factoryName = match[2];
+    if (!exportedSym || !factoryName) continue;
+    const fnMatch = new RegExp(
+      `function\\s+${factoryName}\\b[\\s\\S]*?return\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*;`
+    ).exec(code);
+    if (fnMatch?.[1]) {
+      aliases.set(exportedSym, fnMatch[1]);
+    }
+  }
+
   for (const match of code.matchAll(
     /\b([A-Za-z_$][A-Za-z0-9_$]*)\.(get|post|put|patch|delete|all)\(\s*['"]([^'"]+)['"]/g
+  )) {
+    const receiver = match[1];
+    const method = match[2]?.toUpperCase();
+    const routePath = match[3];
+    if (receiver && method && routePath) {
+      addReceiverRoute(byReceiver, receiver, `${method} ${routePath}`);
+    }
+  }
+
+  // Capture chained `const foo = new Hono<...>().get('/path', ...)` registrations on the declared binding.
+  for (const match of code.matchAll(
+    /\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*new\s+Hono(?:<[^;]*?>)?\(\s*\)\s*\.(get|post|put|patch|delete|all)\(\s*['"]([^'"]+)['"]/g
   )) {
     const receiver = match[1];
     const method = match[2]?.toUpperCase();
@@ -258,7 +288,7 @@ function extractFileRouteInfo(code: string): FileRouteInfo {
     }
   }
 
-  return { byReceiver, mounts };
+  return { aliases, byReceiver, mounts };
 }
 
 function followBarrelReexport(
@@ -388,55 +418,64 @@ function indexServiceSources(serviceName: string, serviceDir: string): ServiceSo
     fileImportsMap.set(fullPath, parseRelativeImports(fullPath, stripped));
   }
 
+  const canonicalReceiverOf = (filePath: string, symbolName: string): string => {
+    const info = fileInfoMap.get(filePath);
+    if (symbolName === 'default') {
+      const code = fileCodeMap.get(filePath) ?? '';
+      const defIdent = /export\s+default\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(code)?.[1];
+      if (defIdent) return info?.aliases.get(defIdent) ?? defIdent;
+    }
+    return info?.aliases.get(symbolName) ?? symbolName;
+  };
+
   const receiverRoutesFor = (
     filePath: string,
-    receiverName: string,
+    symbolName: string,
     visiting: Set<string>
   ): Set<string> => {
+    const receiverName = canonicalReceiverOf(filePath, symbolName);
     const key = `${filePath}::${receiverName}`;
     if (visiting.has(key)) return new Set();
     visiting.add(key);
-    const info = fileInfoMap.get(filePath);
-    if (!info) return new Set();
-    const collected = new Set<string>();
-    const direct = info.byReceiver.get(receiverName);
-    if (direct) {
-      for (const reg of direct) collected.add(reg);
-    } else if (receiverName === 'default') {
-      const code = fileCodeMap.get(filePath) ?? '';
-      const defIdent = /export\s+default\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(code)?.[1];
-      if (defIdent) {
-        for (const reg of receiverRoutesFor(filePath, defIdent, visiting)) collected.add(reg);
+    try {
+      const info = fileInfoMap.get(filePath);
+      if (!info) return new Set();
+      const collected = new Set<string>();
+      const direct = info.byReceiver.get(receiverName);
+      if (direct) {
+        for (const reg of direct) collected.add(reg);
       }
+      const imports = fileImportsMap.get(filePath);
+      for (const mount of info.mounts) {
+        if (mount.parentReceiver !== receiverName) continue;
+        let targetFile = filePath;
+        let targetSymbol = mount.childSymbol;
+        const imported = imports?.get(mount.childSymbol);
+        if (imported) {
+          const resolved = followBarrelReexport(
+            imported.filePath,
+            imported.exportedName,
+            fileCodeMap
+          );
+          targetFile = resolved.filePath;
+          targetSymbol = resolved.exportedName;
+        }
+        const childRoutes = receiverRoutesFor(targetFile, targetSymbol, visiting);
+        for (const reg of childRoutes) {
+          const idx = reg.indexOf(' ');
+          if (idx === -1) continue;
+          const method = reg.slice(0, idx);
+          const subPath = reg.slice(idx + 1);
+          collected.add(`${method} ${joinMountPath(mount.prefix, subPath)}`);
+        }
+      }
+      return collected;
+    } finally {
+      visiting.delete(key);
     }
-    const imports = fileImportsMap.get(filePath);
-    for (const mount of info.mounts) {
-      if (mount.parentReceiver !== receiverName) continue;
-      let targetFile = filePath;
-      let targetSymbol = mount.childSymbol;
-      const imported = imports?.get(mount.childSymbol);
-      if (imported) {
-        const resolved = followBarrelReexport(
-          imported.filePath,
-          imported.exportedName,
-          fileCodeMap
-        );
-        targetFile = resolved.filePath;
-        targetSymbol = resolved.exportedName;
-      }
-      const childRoutes = receiverRoutesFor(targetFile, targetSymbol, visiting);
-      for (const reg of childRoutes) {
-        const idx = reg.indexOf(' ');
-        if (idx === -1) continue;
-        const method = reg.slice(0, idx);
-        const subPath = reg.slice(idx + 1);
-        collected.add(`${method} ${joinMountPath(mount.prefix, subPath)}`);
-      }
-    }
-    return collected;
   };
 
-  // Track which `(filePath, receiver)` instances are mounted as child routers so they are not also exposed unprefixed.
+  // Track which `(filePath, canonicalReceiver)` instances are mounted as child routers so they are not also exposed unprefixed.
   const mountedReceivers = new Set<string>();
   for (const [filePath, info] of fileInfoMap.entries()) {
     const imports = fileImportsMap.get(filePath);
@@ -448,21 +487,23 @@ function indexServiceSources(serviceName: string, serviceDir: string): ServiceSo
           imported.exportedName,
           fileCodeMap
         );
+        const canonical = canonicalReceiverOf(resolved.filePath, resolved.exportedName);
         mountedReceivers.add(`${resolved.filePath}::${resolved.exportedName}`);
-        if (resolved.exportedName === 'default') {
-          const code = fileCodeMap.get(resolved.filePath) ?? '';
-          const defIdent = /export\s+default\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(code)?.[1];
-          if (defIdent) mountedReceivers.add(`${resolved.filePath}::${defIdent}`);
-        }
+        mountedReceivers.add(`${resolved.filePath}::${canonical}`);
       } else {
-        mountedReceivers.add(`${filePath}::${mount.childSymbol}`);
+        const canonical = canonicalReceiverOf(filePath, mount.childSymbol);
+        mountedReceivers.add(`${filePath}::${canonical}`);
       }
     }
   }
 
   const httpRegistrations = new Set<string>();
   for (const [filePath, info] of fileInfoMap.entries()) {
-    for (const receiverName of info.byReceiver.keys()) {
+    const rootCandidates = new Set<string>([
+      ...info.byReceiver.keys(),
+      ...info.mounts.map(mount => mount.parentReceiver),
+    ]);
+    for (const receiverName of rootCandidates) {
       if (mountedReceivers.has(`${filePath}::${receiverName}`)) continue;
       for (const reg of receiverRoutesFor(filePath, receiverName, new Set())) {
         httpRegistrations.add(reg);

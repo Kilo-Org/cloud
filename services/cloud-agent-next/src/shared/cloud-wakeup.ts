@@ -44,5 +44,5 @@ export function cloudWakeupInstruction(wakeup: CloudWakeup): string {
     wakeup.mode === 'sleep'
       ? 'Sleep. A snapshot preserves files and chat state, not running processes, terminals, or memory.'
       : 'Stay awake.';
-  return `${wakeup.id}: due ${new Date(wakeup.dueAt).toISOString()}. Mode: ${mode}\nWhen it fires this session resumes with: ${wakeup.prompt}`;
+  return `${wakeup.id}: due ${new Date(wakeup.dueAt).toISOString()}. Mode: ${mode}`;
 }

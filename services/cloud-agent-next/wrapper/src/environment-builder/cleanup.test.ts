@@ -127,7 +127,7 @@ describe('stopOwnedProcesses', () => {
     }
   });
 
-  it('stops a double-forked setup daemon beneath a pre-existing child subreaper', () => {
+  it.skipIf(process.platform !== 'linux')('stops a double-forked setup daemon beneath a pre-existing child subreaper', () => {
     const directory = mkdtempSync(join(tmpdir(), 'kilo-subreaper-'));
     let daemonPid: number | undefined;
     try {
@@ -174,12 +174,19 @@ describe('stopOwnedProcesses', () => {
         ancestorPath,
         [
           "import { dlopen, FFIType } from 'bun:ffi';",
-          'const libc = dlopen("libc.so.6", {',
-          '  prctl: {',
-          '    args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64],',
-          '    returns: FFIType.i32,',
-          '  },',
-          '});',
+          'let libc;',
+          'for (const name of ["libc.so.6", "libc.so", "libc.musl-x86_64.so.1", "libc.musl-aarch64.so.1"]) {',
+          '  try {',
+          '    libc = dlopen(name, {',
+          '      prctl: {',
+          '        args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64],',
+          '        returns: FFIType.i32,',
+          '      },',
+          '    });',
+          '    break;',
+          '  } catch {}',
+          '}',
+          'if (!libc) throw new Error("libc unavailable");',
           'if (libc.symbols.prctl(36, 1, 0, 0, 0) !== 0) throw new Error("prctl failed");',
           `const child = Bun.spawn([process.execPath, ${JSON.stringify(builderPath)}], {`,
           '  stdout: "inherit",',

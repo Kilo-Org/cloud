@@ -108,6 +108,7 @@ export type ProcessIdentity = {
   state: string;
   flags: number;
 };
+type CgroupMember = { identity: ProcessIdentity; directory: string };
 export const PF_KTHREAD = 0x00200000;
 type OwnedChild = {
   process: ChildProcessWithoutNullStreams;
@@ -979,6 +980,7 @@ export function createOwnedProcessScope(
   let preSpawnCaptured = false;
   let subreaperAcquired = false;
   let subreaperHeld = false;
+  let spawnBaselineCapture: Promise<boolean> | undefined;
   const observations = new Set<Deadline>();
   const workloadReporter = placement?.report ? createWorkloadReporter(placement.report) : undefined;
   const live = (child: OwnedChild): boolean => !child.exited && child.process.pid !== undefined;
@@ -1250,7 +1252,6 @@ export function createOwnedProcessScope(
   };
 
   const capturePreSpawnIdentities = async (): Promise<boolean> => {
-    if (process.platform !== 'linux' || used || children.size > 0 || sealed) return false;
     if (!subreaperHeld && acquireChildSubreaper()) {
       subreaperHeld = true;
       subreaperAcquired = true;
@@ -1310,13 +1311,23 @@ export function createOwnedProcessScope(
     }
   };
 
-  const liveCgroupMembers = async (observed: Cgroup, deadline: Deadline): Promise<number[]> => {
+  const liveCgroupMembers = async (
+    observed: Cgroup,
+    deadline: Deadline
+  ): Promise<CgroupMember[]> => {
     const snapshot = await snapshotCgroup(observed, deadline);
-    const live: number[] = [];
+    const directoryForPid = new Map<number, string>();
+    for (const directory of snapshot.directories) {
+      for (const pid of directory.pids) directoryForPid.set(pid, directory.path);
+    }
+    const live: CgroupMember[] = [];
     for (const pid of snapshot.pids) {
       try {
-        const { state } = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
-        if (isLiveProcessState(state)) live.push(pid);
+        const identity = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
+        const directory = directoryForPid.get(pid);
+        if (isLiveProcessState(identity.state) && directory !== undefined) {
+          live.push({ identity, directory });
+        }
       } catch (error) {
         deadline.check();
         if (isDefinitelyGone(error)) continue;
@@ -1331,14 +1342,24 @@ export function createOwnedProcessScope(
     signal: NodeJS.Signals,
     deadline: Deadline
   ): Promise<void> => {
-    for (const pid of await liveCgroupMembers(observed, deadline)) {
+    for (const member of await liveCgroupMembers(observed, deadline)) {
+      const pid = member.identity.pid;
       deadline.check();
       try {
+        const fresh = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
+        if (fresh.identity !== member.identity.identity || !isLiveProcessState(fresh.state)) {
+          continue;
+        }
+        const members = parsePids(
+          await readText(path.join(member.directory, 'cgroup.procs'), deadline)
+        );
+        if (!members.includes(pid)) continue;
+        deadline.check();
         process.kill(pid, signal);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
-          console.warn('Owned process cgroup signal failed; cleanup requires verification');
-        }
+        deadline.check();
+        if (isDefinitelyGone(error)) continue;
+        console.warn('Owned process cgroup signal failed; cleanup requires verification');
       }
     }
   };
@@ -1559,9 +1580,10 @@ export function createOwnedProcessScope(
     dispose() {
       sealed = true;
       stopSweep();
-      releaseSubreaper();
-      if (removed) return true;
-      if (stopped) return true;
+      if (removed || stopped) {
+        releaseSubreaper();
+        return true;
+      }
       if (abandoned) return false;
       if (used && (!occupancyObservable() || [...children].some(live))) return false;
       if (
@@ -1571,10 +1593,21 @@ export function createOwnedProcessScope(
         return false;
       removed = true;
       children.clear();
+      releaseSubreaper();
       return true;
     },
     captureSpawnBaseline() {
-      return capturePreSpawnIdentities();
+      if (process.platform !== 'linux' || used || children.size > 0 || sealed) {
+        return Promise.resolve(false);
+      }
+      if (spawnBaselineCapture) return spawnBaselineCapture;
+      const capture = capturePreSpawnIdentities();
+      spawnBaselineCapture = capture;
+      const clear = (): void => {
+        if (spawnBaselineCapture === capture) spawnBaselineCapture = undefined;
+      };
+      void capture.then(clear, clear);
+      return capture;
     },
     async captureBaseline(allowed, deadlineAt = Date.now() + OBSERVATION_TIMEOUT_MS) {
       baseline.clear();
@@ -1722,7 +1755,9 @@ export function createOwnedProcessScope(
         if (!used) return true;
         if (!preSpawnCaptured) return false;
         const observed = occupancyGroup();
-        const failClosed = !observed && !subreaperAcquired && selfHasIntermediateAncestor();
+        // A delegated cgroup does not prevent a member from moving to a writable
+        // parent cgroup, so the child subreaper is the only reliable guarantee.
+        const failClosed = !subreaperAcquired && selfHasIntermediateAncestor();
         await signalUnbaselinedProcesses('SIGTERM', deadline);
         if (group) await signalCgroupMembers(group, 'SIGTERM', deadline);
         const pending =

@@ -30,7 +30,10 @@ import {
 } from '../../../src/shared/control-plane-protocol.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
-import { commitReadTimeoutSubtypeEnabled } from '../../../src/shared/runtime-environment.js';
+import {
+  MULTI_MEMBER_GIT_CREDENTIAL_ENV,
+  commitReadTimeoutSubtypeEnabled,
+} from '../../../src/shared/runtime-environment.js';
 import type { Harness } from './harness.js';
 import { isPermanentRulesetFailure, SessionRulesetError } from '../kilo-api.js';
 import {
@@ -47,6 +50,7 @@ import {
   additionalHostCredentials,
   credentialFreeGitUrl,
   normalizeOriginCredential,
+  writeGitCredentialRecordSet,
   writeGitCredentialRecords,
 } from '../control/git-credentials.js';
 import {
@@ -610,9 +614,10 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     options: ProcessOptions,
     redact: (text: string) => string,
     signal: AbortSignal,
-    legacyRun: (args: string[], options: ProcessOptions) => Promise<ExecResult>
+    legacyRun: (args: string[], options: ProcessOptions) => Promise<ExecResult>,
+    writeRootCredential = true
   ): Promise<ExecResult> {
-    await writeRootGitCredential(options.env?.HOME, root.spec.git);
+    if (writeRootCredential) await writeRootGitCredential(options.env?.HOME, root.spec.git);
     const workload = deps.sandboxWorkload;
     const repo = root.spec.git;
     if (
@@ -635,7 +640,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     const isolated = {
       remoteUrl: credentialFreeGitUrl(repo.url),
       remoteConfig: managedGitHubPreparationGitArgs(root.spec, 'fetch'),
-      remoteEnv: cloneEnv,
+      remoteEnv: writeRootCredential
+        ? cloneEnv
+        : { ...cloneEnv, ...MULTI_MEMBER_GIT_CREDENTIAL_ENV },
       options,
       workloadGid: workload.gid,
       runRemote: (remoteArgs: string[], remoteOptions: ProcessOptions) =>
@@ -813,10 +820,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     redact: (text: string) => string,
     signal: AbortSignal,
     onCheckout: () => void,
-    cloneCwd?: string
+    cloneCwd?: string,
+    writeRootCredential = true
   ): Promise<void> {
     const { spec, directory } = root;
-    await writeRootGitCredential(env.HOME, spec.git);
+    if (writeRootCredential) await writeRootGitCredential(env.HOME, spec.git);
     await repository.cloneRepository({
       git: spec.git,
       sessionId: spec.sessionId,
@@ -837,7 +845,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     });
     if (!spec.git) return;
     onCheckout();
-    await checkoutWorkspace(root, env, redact, signal, false);
+    await checkoutWorkspace(root, env, redact, signal, false, undefined, writeRootCredential);
   }
 
   /**
@@ -850,7 +858,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     redact: (text: string) => string,
     signal: AbortSignal,
     restoring: boolean,
-    startRef?: string
+    startRef?: string,
+    writeRootCredential = true
   ): Promise<void> {
     const { spec, directory } = root;
     emitProgress(
@@ -892,7 +901,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           { cwd: directory, env, inheritEnv: false, signal },
           redact,
           signal,
-          runBoundedFetch
+          runBoundedFetch,
+          writeRootCredential
         );
         if (refreshed.exitCode === 0) resolved = await readHead();
       }
@@ -923,7 +933,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
                 { ...options, cwd: directory, env, inheritEnv: false, signal },
                 redact,
                 signal,
-                runBoundedFetch
+                runBoundedFetch,
+                writeRootCredential
               )
             : runBranchGit(args, options),
         workspacePath: directory,
@@ -966,7 +977,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           { cwd: directory, env, inheritEnv: false, signal },
           redact,
           signal,
-          runBoundedFetch
+          runBoundedFetch,
+          writeRootCredential
         );
         signal.throwIfAborted();
         if (fetched.exitCode !== 0) {
@@ -1169,7 +1181,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     redact: (text: string) => string,
     setStep: (step: ControlPlanePreparationStep) => void,
     restoreBudget: StepBudget,
-    preparationSignal: AbortSignal
+    preparationSignal: AbortSignal,
+    writeRootCredential = true
   ): Promise<void> {
     const { spec, directory } = root;
     const git = spec.git;
@@ -1204,13 +1217,14 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
                   redact,
                   signal,
                   (networkArgs, networkOptions) =>
-                    runNetworkGit(networkArgs, networkOptions, redact, signal)
+                    runNetworkGit(networkArgs, networkOptions, redact, signal),
+                  writeRootCredential
                 )
               : runGit(args, { cwd: directory, env, inheritEnv: false, signal }),
         });
         signal.throwIfAborted();
         setStep('checkout');
-        await checkoutWorkspace(root, env, redact, signal, true, startRef);
+        await checkoutWorkspace(root, env, redact, signal, true, startRef, writeRootCredential);
       })
     );
   }
@@ -1398,45 +1412,139 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     // second repository must not wait past it for its own full allowance.
     const restoreBudget = createStepBudget(timers.restoreMs);
     const cloneBudget = createStepBudget(timers.cloneMs);
-    const reconciled = await reconcileRoots(roots, {
-      inspect: async root => {
-        signal.throwIfAborted();
-        const { inspection } = await inspectWorkspace(root.directory);
-        return inspection;
-      },
-      adopt: root => adoptWorkspace(root, env, redact, setStep, restoreBudget, signal),
-      hasGit,
-      clone: async root => {
-        if (
-          sandbox !== undefined &&
-          (await workloadOwnsDirectory(root.directory, sandbox.workload.uid))
-        ) {
-          // A retry may find a checkout that this wrapper already gave to the
-          // workload. Reuse it without cloning into a workload-owned path.
-          if (root.spec.git === undefined) return;
-          setStep('checkout');
-          return cloneBudget.spend(remainingMs =>
-            withinStep('checkout', remainingMs, signal, stepSignal =>
-              checkoutWorkspace(root, env, redact, stepSignal, false)
-            )
-          );
-        }
-        setStep('clone');
-        return cloneBudget.spend(remainingMs =>
-          withinStep('clone', remainingMs, signal, stepSignal =>
-            cloneWorkspace(
-              root,
-              env,
-              redact,
-              stepSignal,
-              () => setStep('checkout'),
-              sandbox && home
-            )
-          )
-        );
-      },
-      log,
-    });
+    // Concurrent roots of one route must not overwrite the single credential
+    // record with each other's pathless host record. Install one path-qualified
+    // record per repository, ask Git for the request path, and let the host set
+    // be restored after reconciliation.
+    const multiRootCredentials = roots.length > 1;
+    const reconcileEnv = multiRootCredentials
+      ? { ...env, ...MULTI_MEMBER_GIT_CREDENTIAL_ENV }
+      : env;
+    const writeRootCredential = !multiRootCredentials;
+    if (multiRootCredentials) {
+      try {
+        await writeGitCredentialRecordSet({
+          home,
+          entries: roots.flatMap(root => {
+            const rootGit = root.spec.git;
+            return rootGit?.token === undefined
+              ? []
+              : [
+                  {
+                    url: credentialFreeGitUrl(rootGit.url),
+                    token: rootGit.token,
+                    platform: rootGit.platform,
+                  },
+                ];
+          }),
+        });
+      } catch {
+        throw new WrapperBootstrapError({
+          code: 'WORKSPACE_SETUP_FAILED',
+          message: 'Git credential setup failed',
+          retryable: true,
+        });
+      }
+    }
+    let reconciled: Awaited<ReturnType<typeof reconcileRoots>>;
+    // Other roots can finish while one fails; the failing operation's step wins
+    // and no later success may overwrite it.
+    let reconcileFailed = false;
+    const guardedSetStep = (step: ControlPlanePreparationStep): void => {
+      if (!reconcileFailed) setStep(step);
+    };
+    try {
+      reconciled = await reconcileRoots(
+        roots,
+        {
+          inspect: async (root, rootSignal) => {
+            rootSignal.throwIfAborted();
+            const { inspection } = await inspectWorkspace(root.directory);
+            return inspection;
+          },
+          adopt: async (root, rootSignal) => {
+            let checkoutStarted = false;
+            try {
+              return await adoptWorkspace(
+                root,
+                reconcileEnv,
+                redact,
+                step => {
+                  if (step === 'checkout') checkoutStarted = true;
+                  guardedSetStep(step);
+                },
+                restoreBudget,
+                rootSignal,
+                writeRootCredential
+              );
+            } catch (error) {
+              if (!reconcileFailed) {
+                reconcileFailed = true;
+                setStep(checkoutStarted ? 'checkout' : 'restore');
+              }
+              throw error;
+            }
+          },
+          hasGit,
+          clone: async (root, rootSignal) => {
+            let checkoutStarted = false;
+            try {
+              if (
+                sandbox !== undefined &&
+                (await workloadOwnsDirectory(root.directory, sandbox.workload.uid))
+              ) {
+                // A retry may find a checkout that this wrapper already gave to the
+                // workload. Reuse it without cloning into a workload-owned path.
+                if (root.spec.git === undefined) return;
+                checkoutStarted = true;
+                guardedSetStep('checkout');
+                return await cloneBudget.spend(remainingMs =>
+                  withinStep('checkout', remainingMs, rootSignal, stepSignal =>
+                    checkoutWorkspace(
+                      root,
+                      reconcileEnv,
+                      redact,
+                      stepSignal,
+                      false,
+                      undefined,
+                      writeRootCredential
+                    )
+                  )
+                );
+              }
+              guardedSetStep('clone');
+              return await cloneBudget.spend(remainingMs =>
+                withinStep('clone', remainingMs, rootSignal, stepSignal =>
+                  cloneWorkspace(
+                    root,
+                    reconcileEnv,
+                    redact,
+                    stepSignal,
+                    () => {
+                      checkoutStarted = true;
+                      guardedSetStep('checkout');
+                    },
+                    sandbox && home,
+                    writeRootCredential
+                  )
+                )
+              );
+            } catch (error) {
+              if (!reconcileFailed) {
+                reconcileFailed = true;
+                setStep(checkoutStarted ? 'checkout' : 'clone');
+              }
+              throw error;
+            }
+          },
+          log,
+        },
+        signal
+      );
+    } catch (error) {
+      if (multiRootCredentials) await writeHostCredentialRecords().catch(() => undefined);
+      throw error;
+    }
     signal.throwIfAborted();
     log(
       `control-plane workspace inspect session=${spec.sessionId} inspection=${reconciled.inspections.join(',')} elapsedMs=${Date.now() - inspectStartedAt}`

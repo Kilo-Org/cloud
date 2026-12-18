@@ -15,14 +15,22 @@ import type {
   EnvironmentBuildGit,
   EnvironmentBuildInput,
 } from '../../../src/shared/environment-build-protocol.js';
-import { createRepositoryPreparation } from '../control-plane/repository-preparation.js';
+import {
+  LOCAL_GIT_TIMEOUT_MS,
+  createRepositoryPreparation,
+} from '../control-plane/repository-preparation.js';
 import { directoryHome } from '../control-plane/workspace-home.js';
 import { readWorkspaceStamp, writeWorkspaceStamp } from '../control-plane/workspace-stamp.js';
 import { gitCredentialRecordPath } from '../control/git-credentials.js';
-import { git, runProcess } from '../utils.js';
-import { removeBuildCredentials, stopOtherProcesses } from './cleanup.js';
+import { git, runProcess, type ProcessOptions } from '../utils.js';
+import { removeBuildCredentials, stopOtherProcesses, type CleanupInput } from './cleanup.js';
 import { createBuildReporter } from './reporter.js';
-import { builderSetupEnvironment, runEnvironmentBuild, setupEventLine } from './run.js';
+import {
+  ENVIRONMENT_BUILD_CONCURRENCY,
+  builderSetupEnvironment,
+  runEnvironmentBuild,
+  setupEventLine,
+} from './run.js';
 
 const GIT_ENV = {
   ...process.env,
@@ -139,7 +147,7 @@ function harness(
   const steps: string[] = [];
   let stopped = 0;
   const repository = createRepositoryPreparation({
-    runGit: (args, opts) => git(args, opts),
+    runGit: (args, opts) => (options.runGit ?? git)(args, opts),
     runSetup: (command, dir, env, onOutput, signal) =>
       runProcess('sh', ['-c', command], {
         cwd: dir,
@@ -332,6 +340,196 @@ describe('environment build run', () => {
     }
     // The cwd of several repositories is not a git root and is never stamped.
     expect(await readWorkspaceStamp(cwd)).toBeNull();
+  });
+
+  it('resolves each target with one rev-parse and shares one credential cleanup', async () => {
+    const second = await secondOrigin();
+    const input = v2Input('/workspace', [
+      {
+        url: pathToFileURL(origin).toString(),
+        directory: '/workspace/one',
+        repoFullName: 'acme/one',
+      },
+      { url: second.url, directory: '/workspace/two', repoFullName: 'acme/two' },
+    ]);
+    const revParses: Array<{ cwd: string | undefined; args: string[] }> = [];
+    const cleanups: CleanupInput[] = [];
+    const h = harness({
+      runGit: (args, options) => {
+        if (args[0] === 'rev-parse') revParses.push({ cwd: options?.cwd, args });
+        return git(args, options);
+      },
+      cleanup: async cleanupInput => {
+        cleanups.push(cleanupInput);
+        return removeBuildCredentials(cleanupInput);
+      },
+    });
+
+    const result = await h.run(input);
+
+    expect(result).toMatchObject({
+      outcome: 'ready',
+      members: {
+        members: [
+          { repoFullName: 'acme/one', commit: tip, branch: 'main' },
+          { repoFullName: 'acme/two', commit: second.tip, branch: 'main' },
+        ],
+      },
+    });
+    expect(revParses).toHaveLength(2);
+    for (const leaf of ['one', 'two']) {
+      const calls = revParses.filter(call => call.cwd === path.join(root, 'workspace', leaf));
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.args).toEqual(['rev-parse', 'HEAD', '--abbrev-ref', 'HEAD']);
+    }
+    expect(cleanups).toHaveLength(2);
+    const sharedCleanups = cleanups.filter(cleanup => cleanup.includeSharedCleanup !== false);
+    expect(sharedCleanups).toHaveLength(1);
+    expect(sharedCleanups[0]?.directory).toBe(path.join(root, 'workspace', 'one'));
+    for (const cleanup of cleanups.filter(item => item !== sharedCleanups[0])) {
+      expect(cleanup.includeSharedCleanup).toBe(false);
+    }
+  });
+
+  it('fails the build at clone when rev-parse reports a detached HEAD', async () => {
+    const h = harness({
+      runGit: (args, options) => {
+        if (args[0] === 'rev-parse') {
+          const output =
+            args.length > 2
+              ? `${tip}\nHEAD\n`
+              : args.includes('--abbrev-ref')
+                ? 'HEAD\n'
+                : `${tip}\n`;
+          return Promise.resolve({ stdout: output, stderr: '', exitCode: 0 });
+        }
+        return git(args, options);
+      },
+    });
+
+    const result = await h.run(buildInput({ commands: ['touch setup-ran'] }));
+
+    expect(result).toEqual({
+      outcome: 'failed',
+      step: 'clone',
+      reason: 'clone_failed',
+      detail: 'default branch could not be resolved',
+    });
+    expect(await readWorkspaceStamp(directory)).toBeNull();
+    expect(
+      await fs.access(path.join(directory, 'setup-ran')).then(
+        () => true,
+        () => false
+      )
+    ).toBe(false);
+  });
+
+  it('fails the build at clone when rev-parse returns an invalid SHA', async () => {
+    const h = harness({
+      runGit: (args, options) => {
+        if (args[0] === 'rev-parse') {
+          const output =
+            args.length > 2
+              ? 'not-a-sha\nmain\n'
+              : args.includes('--abbrev-ref')
+                ? 'main\n'
+                : 'not-a-sha\n';
+          return Promise.resolve({ stdout: output, stderr: '', exitCode: 0 });
+        }
+        return git(args, options);
+      },
+    });
+
+    const result = await h.run(buildInput({ commands: ['touch setup-ran'] }));
+
+    expect(result).toEqual({
+      outcome: 'failed',
+      step: 'clone',
+      reason: 'clone_failed',
+      detail: 'default branch could not be resolved',
+    });
+    expect(await readWorkspaceStamp(directory)).toBeNull();
+    expect(
+      await fs.access(path.join(directory, 'setup-ran')).then(
+        () => true,
+        () => false
+      )
+    ).toBe(false);
+  });
+
+  it('passes the build signal and a bounded timeout to each target rev-parse', async () => {
+    const second = await secondOrigin();
+    const input = v2Input('/workspace', [
+      {
+        url: pathToFileURL(origin).toString(),
+        directory: '/workspace/one',
+        repoFullName: 'acme/one',
+      },
+      { url: second.url, directory: '/workspace/two', repoFullName: 'acme/two' },
+    ]);
+    const revParseOptions: Array<ProcessOptions | undefined> = [];
+    const h = harness({
+      runGit: (args, options) => {
+        if (args[0] === 'rev-parse') revParseOptions.push(options);
+        return git(args, options);
+      },
+    });
+
+    const result = await h.run(input);
+
+    expect(result).toMatchObject({ outcome: 'ready' });
+    expect(revParseOptions).toHaveLength(2);
+    for (const options of revParseOptions) {
+      expect(options?.signal).toBeDefined();
+      expect(options?.timeoutMs).toBe(LOCAL_GIT_TIMEOUT_MS);
+    }
+  });
+
+  it('clones and cleans up with bounded concurrency and preserves order', async () => {
+    const members = Array.from({ length: 6 }, (_, index) => ({
+      url: pathToFileURL(origin).toString(),
+      directory: `/workspace/m${index}`,
+      repoFullName: `acme/m${index}`,
+    }));
+    let cloneActive = 0;
+    let maxClones = 0;
+    let cleanupActive = 0;
+    let maxCleanups = 0;
+    const h = harness({
+      onClone: async () => {
+        cloneActive += 1;
+        maxClones = Math.max(maxClones, cloneActive);
+        await new Promise<void>(resolve => setTimeout(resolve, 5));
+        cloneActive -= 1;
+      },
+      cleanup: async cleanupInput => {
+        cleanupActive += 1;
+        maxCleanups = Math.max(maxCleanups, cleanupActive);
+        await new Promise<void>(resolve => setTimeout(resolve, 5));
+        try {
+          return await removeBuildCredentials(cleanupInput);
+        } finally {
+          cleanupActive -= 1;
+        }
+      },
+    });
+
+    const result = await h.run(v2Input('/workspace', members));
+
+    expect(result).toMatchObject({
+      outcome: 'ready',
+      members: {
+        members: members.map(member => ({
+          repoFullName: member.repoFullName,
+          commit: tip,
+          branch: 'main',
+        })),
+      },
+    });
+    expect(maxClones).toBeGreaterThan(1);
+    expect(maxClones).toBeLessThanOrEqual(ENVIRONMENT_BUILD_CONCURRENCY);
+    expect(maxCleanups).toBeGreaterThan(1);
+    expect(maxCleanups).toBeLessThanOrEqual(ENVIRONMENT_BUILD_CONCURRENCY);
   });
 
   it('builds a one-repository V2 environment at /workspace/<leaf>, the cwd and home a session has', async () => {

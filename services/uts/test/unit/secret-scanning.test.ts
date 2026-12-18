@@ -513,9 +513,9 @@ describe('POST /webhooks/github/secret-scanning', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toHaveLength(MAX_ALERTS);
     const over = JSON.stringify([...alerts, alert('kilo_pat_one_more')]);
-    expect((await handleGithubSecretScanning(await signedRequest(over), harness().deps)).status).toBe(
-      400
-    );
+    expect(
+      (await handleGithubSecretScanning(await signedRequest(over), harness().deps)).status
+    ).toBe(400);
   });
 
   it('never writes a raw credential to a log, a store call or the answer', async () => {

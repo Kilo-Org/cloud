@@ -654,7 +654,9 @@ const EXCEPTIONS = {
     reason:
       'UTS, the issuer: offline-parses and SHA-256-hashes leaked kilo_pat_ / kilo_bot_ strings reported by GitHub secret scanning via @kilocode/verify format helpers so UTS can revoke them; it admits no inbound Kilo API credential',
     signals: { 'verify-library': 1 },
-    pins: ["import { hashSecret, parseBotKey, parsePat, secretReference } from '@kilocode/verify';"],
+    pins: [
+      "import { hashSecret, parseBotKey, parsePat, secretReference } from '@kilocode/verify';",
+    ],
   },
   'services/uts/src/signin/providers/exchange.ts': {
     reason:

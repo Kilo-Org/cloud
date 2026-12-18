@@ -155,6 +155,7 @@ describe('initializeControlWorkload', () => {
       procRoot,
       isCgroupMount: () => true,
       handlePath: (_descriptor: number, directory: string) => directory,
+      platform: 'linux' as const,
     };
     return { cgroupRoot, dir, write, options };
   }

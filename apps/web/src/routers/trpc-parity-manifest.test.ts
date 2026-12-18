@@ -96,7 +96,10 @@ function discoverRouteBearingWorkers(servicesRoot: string): string[] {
 }
 
 function readProcedureType(entry: unknown): string {
-  if (typeof entry !== 'object' || entry === null || !('_def' in entry)) {
+  if ((typeof entry !== 'object' && typeof entry !== 'function') || entry === null) {
+    return '';
+  }
+  if (!('_def' in entry)) {
     return '';
   }
   const { _def } = entry;
@@ -124,7 +127,10 @@ function liveRootRouterProcedureTypes(): Map<string, string> {
 
 function readServiceSources(serviceDir: string): string {
   const srcRoot = path.join(serviceDir, 'src');
-  if (!fs.existsSync(srcRoot)) return '';
+  if (!fs.existsSync(srcRoot)) {
+    const readmePath = path.join(serviceDir, 'README.md');
+    return fs.existsSync(readmePath) ? fs.readFileSync(readmePath, 'utf8') : '';
+  }
   const chunks: string[] = [];
   for (const entry of fs.readdirSync(srcRoot, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || !/\.(?:ts|tsx|js|mjs)$/.test(entry.name)) continue;
@@ -132,7 +138,10 @@ function readServiceSources(serviceDir: string): string {
     chunks.push(fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8'));
   }
   // Also include packages/auto-routing-contracts when validating constant-backed paths in auto-routing.
-  const contractsPath = path.join(REPO_ROOT, 'packages/auto-routing-contracts/src/custom-router.ts');
+  const contractsPath = path.join(
+    REPO_ROOT,
+    'packages/auto-routing-contracts/src/custom-router.ts'
+  );
   if (path.basename(serviceDir) === 'auto-routing' && fs.existsSync(contractsPath)) {
     chunks.push(fs.readFileSync(contractsPath, 'utf8'));
   }
@@ -149,7 +158,10 @@ function workerRouteExistsInSource(source: string, routeSpec: string): boolean {
   if (rawPath === '/*') return true;
   // Match full path or sub-router path after stripping a mounted prefix (/api, /api/kiloclaw, etc.).
   if (source.includes(rawPath)) return true;
-  if (rawPath.startsWith('/api/kiloclaw/') && source.includes(rawPath.slice('/api/kiloclaw'.length))) {
+  if (
+    rawPath.startsWith('/api/kiloclaw/') &&
+    source.includes(rawPath.slice('/api/kiloclaw'.length))
+  ) {
     return true;
   }
   if (rawPath.startsWith('/api/') && source.includes(rawPath.slice('/api'.length))) {

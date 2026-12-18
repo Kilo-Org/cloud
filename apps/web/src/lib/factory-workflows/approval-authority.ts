@@ -19,7 +19,8 @@ import {
   UTS_FACTORY_WORKFLOW_REVOKE_PATH,
   WorkflowGrantResponseSchema,
 } from '@kilocode/uts-contracts';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, primaryDatabaseHost } from '@kilocode/web-shared/lib/drizzle';
+import { isLoopbackHostname } from '@kilocode/web-shared/lib/loopback-host';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -51,15 +52,15 @@ export type FactoryApprovalSetup = {
   secret: string;
 };
 
-function loopbackService(value: string | undefined, protocol: 'http' | 'postgres'): boolean {
+function loopbackHttpService(value: string | undefined): boolean {
   if (!value) return false;
   try {
     const url = new URL(value);
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return false;
-    if (protocol === 'postgres')
-      return url.protocol === 'postgres:' || url.protocol === 'postgresql:';
     return (
-      (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password
+      isLoopbackHostname(url.hostname) &&
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      !url.username &&
+      !url.password
     );
   } catch {
     return false;
@@ -67,12 +68,12 @@ function loopbackService(value: string | undefined, protocol: 'http' | 'postgres
 }
 
 export function factoryApprovalSetup(): FactoryApprovalSetup | null {
-  if (
-    process.env.NODE_ENV !== 'development' ||
-    process.env.VERCEL ||
-    !loopbackService(process.env.POSTGRES_URL, 'postgres')
-  )
+  if (process.env.NODE_ENV !== 'development' || process.env.VERCEL) return null;
+  try {
+    if (!isLoopbackHostname(primaryDatabaseHost())) return null;
+  } catch {
     return null;
+  }
   const deployment = deploymentId.safeParse(process.env.FACTORY_WORKFLOW_DEV_DEPLOYMENT);
   const organizationId = canonicalUuid.safeParse(process.env.FACTORY_WORKFLOW_DEV_ORGANIZATION_ID);
   const secret = process.env.FACTORY_WORKFLOW_DEV_HANDOFF_SECRET;
@@ -84,9 +85,9 @@ export function factoryApprovalSetup(): FactoryApprovalSetup | null {
   const browser = existingBrowserSessionSetup();
   if (
     browser?.environment !== 'development' ||
-    !loopbackService(browser.appOrigin, 'http') ||
-    !loopbackService(browser.issuer, 'http') ||
-    !loopbackService(process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL, 'http')
+    !loopbackHttpService(browser.appOrigin) ||
+    !loopbackHttpService(browser.issuer) ||
+    !loopbackHttpService(process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL)
   ) {
     return null;
   }

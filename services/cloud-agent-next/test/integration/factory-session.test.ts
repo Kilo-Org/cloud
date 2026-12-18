@@ -601,10 +601,32 @@ it('clears retained Factory stop cleanup and logs a claim mismatch when the allo
   ]);
 });
 
-it('keeps the retained Factory stop alarm through deletion even if finalization fails', async () => {
-  const { stub, register, peer } = await setup();
+it('clears Factory receipts on deletion but retains the stop alarm even if finalization fails', async () => {
+  const { stub, register, peer, input } = await setup();
   await register();
-  await stub.send(message);
+  const operationRequest = await operation('follow-up', message);
+  const claim = await stub.claimFactoryMessage(operationRequest);
+  if (claim.type !== 'message') throw new Error('Expected a message claim');
+  await stub.send({ ...message, messageId: claim.messageId });
+  await stub.onEvents({
+    events: [
+      {
+        type: 'question.asked',
+        properties: {
+          id: 'deletion-question',
+          sessionID: input.metadata.auth.kiloSessionId,
+          questions: [],
+        },
+      },
+    ],
+  });
+  const receiptCounts = () =>
+    runInDurableObject(stub, (_, state) =>
+      ['factory_operation/', 'factory_question/'].map(
+        prefix => [...state.storage.kv.list({ prefix })].length
+      )
+    );
+  await expect(receiptCounts()).resolves.toEqual([1, 1]);
   const stop = vi.spyOn(peer, 'stopFactoryAllocation').mockResolvedValue('pending');
   verify.mockResolvedValue(null);
   await fire(stub);
@@ -627,6 +649,8 @@ it('keeps the retained Factory stop alarm through deletion even if finalization 
   await evictAllDurableObjects();
   await attach(stub, peer);
   expect(await stub.getSession()).toEqual({ type: 'session-not-found' });
+  await expect(receiptCounts()).resolves.toEqual([0, 0]);
+  await expect(stub.claimFactoryMessage(operationRequest)).resolves.toEqual({ type: 'not_found' });
   expect(await termination(stub)).toEqual(pending);
   await runInDurableObject(stub, async (_, state) => {
     expect(await state.storage.getAlarm()).toBe(cleanup.dueAt);

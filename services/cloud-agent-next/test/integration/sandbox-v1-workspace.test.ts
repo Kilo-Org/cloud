@@ -38,6 +38,7 @@ import {
 import {
   adoptWorkspaceSpec,
   markWorkspaceDeleted,
+  markWorkspacePrepareFailed,
   readWorkspaceSpec,
   type WorkspaceSpecPayload,
 } from '../../src/control-plane/sandbox/workspace-spec.js';
@@ -1620,26 +1621,88 @@ describe('sandbox v1 workspace spec', () => {
     await expect(stub.claimFactoryChat(loser)).resolves.toBe('chat_conflict');
   });
 
-  it('does not retarget a confirmed Factory sandbox stop after allocation and eviction', async () => {
+  it('confirms the original Factory stop after eviction without stopping a running replacement', async () => {
     const grantId = crypto.randomUUID();
     const { stub, provider } = await adoptedStub({ factoryGrantId: grantId });
     const request = { grantId, keyHash: 'a'.repeat(64) };
+    const { wrapper, allocationId } = await prepareToReady(stub, provider);
+    const providerStop = vi.spyOn(provider.adapter, 'stop');
     await expect(
       stub.stopFactoryWorkspace({ ...request, grantId: crypto.randomUUID() })
     ).resolves.toBe('not_owned');
+    await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('pending');
+    await waitFor(async () => {
+      expect(await stub.getAllocationState()).toMatchObject({
+        kind: 'stopped',
+        unconfirmedProviderRef: null,
+      });
+    });
+    expect(providerStop).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({ intentId: allocationId })
+    );
     await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('confirmed');
+    wrapper.close();
     await evictDurableObject(stub);
     await installTestDoubles(stub, provider);
-    await expect(stub.prepareV1WorkspaceSandbox({ spec: prepareSpec })).resolves.toEqual({});
-    const before = await stub.getAllocationState();
-    expect(before.allocationId).not.toBeNull();
+    await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({ preparing: true });
+    const replacement = await connect(provider, 1);
+    expect(replacement.allocationId).not.toBe(allocationId);
+    await replacement.wrapper.hello({
+      wrapperId: 'wr_stop_replacement',
+      allocationId: replacement.allocationId,
+      sandboxV1: true,
+    });
     await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('confirmed');
     await expect(stub.getAllocationState()).resolves.toMatchObject({
-      allocationId: before.allocationId,
+      kind: 'connected',
+      allocationId: replacement.allocationId,
     });
+    expect(providerStop).toHaveBeenCalledOnce();
+    replacement.wrapper.close();
+  });
+
+  it('prunes Factory sandbox stop receipts in batches only after permanent deletion', async () => {
+    const grantId = crypto.randomUUID();
+    const { stub, provider } = await adoptedStub({ factoryGrantId: grantId });
+    const request = { grantId, keyHash: 'a'.repeat(64) };
+    const prefix = 'factory_explicit_stop/';
+    await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('confirmed');
     await runInDurableObject(stub, (_, state) => {
-      expect(state.storage.kv.get('factory_workspace_stop')).toBeUndefined();
+      for (let index = 0; index < 128; index++) {
+        state.storage.kv.put(prefix + index.toString(16).padStart(64, '0'), {
+          allocationId: null,
+        });
+      }
+      state.storage.kv.put('unrelated_test_data', true);
     });
+    const count = () =>
+      runInDurableObject(stub, (_, state) => [...state.storage.kv.list({ prefix })].length);
+    await alarmAt(stub);
+    await expect(count()).resolves.toBe(129);
+
+    await expect(
+      stub.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID })
+    ).resolves.toEqual({ deleted: true, cleanup: 'complete' });
+    await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('not_owned');
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await expect(count()).resolves.toBe(1);
+
+    await evictDurableObject(stub);
+    await installTestDoubles(stub, provider);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('not_owned');
+    await expect(stub.stopFactoryWorkspace({ ...request, keyHash: 'b'.repeat(64) })).resolves.toBe(
+      'not_owned'
+    );
+    await expect(count()).resolves.toBe(0);
+    await runInDurableObject(stub, (_, state) => {
+      expect(state.storage.kv.get('unrelated_test_data')).toBe(true);
+      expect(
+        markWorkspacePrepareFailed(sandboxDb(state), { error: 'late launch failure' })
+      ).toMatchObject({ desiredState: 'deleted' });
+    });
+    await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('not_owned');
   });
 
   it('releases only the exact Factory claim that still belongs to one attempt', async () => {

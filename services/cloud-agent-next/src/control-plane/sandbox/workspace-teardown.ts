@@ -40,6 +40,7 @@ import {
   readWorkspaceSpec,
   workspaceIdleTimeoutMs,
 } from './workspace-spec.js';
+import { FACTORY_EXPLICIT_STOP_PREFIX } from './workspace-stop.js';
 import {
   beginWorktreeDeletion,
   controlPlaneWorktreeDeletionInputSchema,
@@ -57,6 +58,7 @@ const RETAINED_WORKSPACE_RELEASE_KEY = 'retained_workspace_release';
 const WORKSPACE_INTERACTIVE_KEY = 'workspace_interactive';
 const WORKSPACE_RESET_KEY = 'workspace_reset';
 const WORKSPACE_DELETION_RETRY_AT_KEY = 'workspace_deletion_retry_at';
+const FACTORY_STOP_RECEIPT_BATCH_SIZE = 128;
 /** Bounded retry of an unattended release: 15 s, doubling to 5 minutes. */
 const RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS = 15_000;
 const RETAINED_WORKSPACE_RELEASE_RETRY_MAX_MS = 5 * 60_000;
@@ -290,13 +292,36 @@ async function workspaceDeletionPending(
   return journal?.resourcesCleaned !== true || !journal.destroyed;
 }
 
-/** When the alarm retries a deletion that has not finished; null while none is pending. */
+export function pruneDeletedFactoryStopReceipts(
+  storage: DurableObjectStorage,
+  db: TeardownDatabase
+): void {
+  const workspace = readWorkspaceSpec(db);
+  if (workspace?.desiredState !== 'deleted' || workspace.spec.factoryGrantId === undefined) return;
+  storage.transactionSync(() => {
+    const entries = [
+      ...storage.kv.list({
+        prefix: FACTORY_EXPLICIT_STOP_PREFIX,
+        limit: FACTORY_STOP_RECEIPT_BATCH_SIZE,
+      }),
+    ];
+    for (const [key] of entries) storage.kv.delete(key);
+  });
+}
+
+/** When the alarm retries workspace deletion or prunes its fenced stop receipts. */
 export async function workspaceDeletionRetryAt(
   storage: DurableObjectStorage,
   db: TeardownDatabase,
   owners: TeardownOwners
 ): Promise<number | null> {
-  return (await workspaceDeletionPending(storage, readWorkspaceSpec(db)))
+  const workspace = readWorkspaceSpec(db);
+  if (workspace?.desiredState !== 'deleted') return null;
+  const [stopReceipt] =
+    workspace.spec.factoryGrantId === undefined
+      ? []
+      : storage.kv.list({ prefix: FACTORY_EXPLICIT_STOP_PREFIX, limit: 1 });
+  return stopReceipt !== undefined || (await workspaceDeletionPending(storage, workspace))
     ? (owners.teardown.retryAt() ?? owners.teardown.nextRetryAt())
     : null;
 }

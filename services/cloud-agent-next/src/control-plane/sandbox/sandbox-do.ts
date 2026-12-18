@@ -222,6 +222,7 @@ import { createWorkspaceLeaseState, previewWorkspaceComputeAdmission } from './w
 import {
   createWorkspaceStopState,
   beginFactoryWorkspaceStop,
+  FACTORY_EXPLICIT_STOP_PREFIX,
   requestFactoryAllocationStop,
   stopWorkspace,
 } from './workspace-stop.js';
@@ -756,11 +757,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
       .parse(input);
     return this.enqueue(async () => {
       const workspace = readWorkspaceSpec(this.db);
-      if (!isSandboxV1Workspace(workspace) || workspace?.spec.factoryGrantId !== grantId)
+      if (
+        !isSandboxV1Workspace(workspace) ||
+        workspace?.desiredState === 'deleted' ||
+        workspace?.spec.factoryGrantId !== grantId
+      )
         return 'not_owned';
       const state = await this.owners.allocation.read();
       const storage = this.ctx.storage.kv;
-      const key = `factory_explicit_stop/${keyHash}`;
+      const key = FACTORY_EXPLICIT_STOP_PREFIX + keyHash;
       const value = storage.get(key);
       const receipt =
         value === undefined

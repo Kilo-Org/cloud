@@ -156,7 +156,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'POST /v1/sandboxes/:id/start': { summary: 'Start a stopped sandbox', success: ACCEPTED },
   'POST /v1/sandboxes/:id/stop': {
     summary:
-      'Stop a running sandbox. Factory clients retry the same operation until it confirms termination',
+      'Stop a running sandbox. For Factory clients, a stop key targets only its original allocation (or confirmed absence). A stopped operation does not mean a replacement allocation is stopped. Read the sandbox for current state and use a new key to stop a replacement',
     success: {
       status: 200,
       schema: z.strictObject({ operationId: z.uuid(), status: z.literal('stopped') }),

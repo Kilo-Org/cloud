@@ -10,7 +10,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { cleanupDbForTest, db, primaryDatabaseHost } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
@@ -18,7 +18,7 @@ import {
   type KiloWebClient,
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { browserSessionCookieNames } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { POST as browserPost } from '@/app/api/factory/workflow-approval/route';
+import { POST as browserPost } from '@/app/api/auth/factory/workflow-approval/route';
 import { POST as handoffPost } from '@/app/api/internal/factory/workflow-approval/route';
 import ApprovalPage from '@/app/factory-workflow-approval/page';
 import {
@@ -31,13 +31,23 @@ import {
   type FactoryApprovalSetup,
   type FactoryBrowser,
 } from './approval-authority';
-import { approvalKey, type ApprovalBinding, readApproval } from './approval-state';
+import {
+  approvalKey,
+  type Approval,
+  type ApprovalBinding,
+  readApproval,
+  transitionApproval,
+} from './approval-state';
 
 Object.assign(globalThis, { React });
 
 jest.mock('next/headers', () => ({ headers: async () => new Headers() }));
 jest.mock('@/app/passkey-approval/PasskeyApprovalSignOutButton', () => ({
   PasskeyApprovalSignOutButton: ({ label }: { label: string }) => label,
+}));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/drizzle'),
+  primaryDatabaseHost: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({}));
 jest.mock('./approval-authority', () => ({
@@ -61,10 +71,27 @@ jest.mock('@kilocode/web-shared/lib/redis', () => ({
     eval: async (
       _script: string,
       [key]: [string],
-      [before, after, deadline]: [string, string, string]
+      [revision, fromPhase, expiry, idempotencyKey, toPhase, after]: [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
     ) => {
-      if (mockRedisData.get(key) !== before || (deadline && Date.now() >= Number(deadline)))
+      const stored = mockRedisData.get(key);
+      if (stored === undefined) return 0;
+      const current = JSON.parse(stored) as Approval;
+      if (
+        (current.revision ?? '') !== revision ||
+        current.phase !== fromPhase ||
+        current.expiresAt !== Number(expiry) ||
+        current.idempotencyKey !== idempotencyKey ||
+        (toPhase === 'issuing' && Date.now() >= current.expiresAt)
+      ) {
         return 0;
+      }
       mockRedisData.set(key, after);
       return 1;
     },
@@ -117,7 +144,7 @@ async function browserSubmit(
   );
   if (!record) throw new Error('Expected a pending approval');
   return browserPost(
-    new Request(`${appOrigin}/api/factory/workflow-approval`, {
+    new Request(`${appOrigin}/api/auth/factory/workflow-approval`, {
       method: 'POST',
       headers,
       body: new URLSearchParams({
@@ -321,6 +348,30 @@ it('checks current SSO, membership and the exact organization repository again a
   expect(createGrant).not.toHaveBeenCalled();
 });
 
+it('asks the user to sign in again when the grant handle is missing without consuming consent', async () => {
+  expect((await handoff('begin')).status).toBe(200);
+  expect(await html()).toContain('Approve workflow and spending');
+
+  jest.mocked(browserGrantHandle).mockResolvedValue(null);
+  const response = await browserSubmit('approve');
+  expect(response.status).toBe(303);
+  expect(response.headers.get('Location')).toBe(
+    `${appOrigin}/factory-workflow-approval?request=${binding.factory.activationVersion}`
+  );
+  const page = await html();
+  expect(page).toContain('Sign in again to approve this workflow');
+  expect(page).toContain('No approval was recorded.');
+  expect(page).not.toContain('Approve workflow and spending');
+  expect(page).toContain('value="deny"');
+  expect(createGrant).not.toHaveBeenCalled();
+  await expect((await handoff('status')).json()).resolves.toEqual({ status: 'pending' });
+
+  jest.mocked(approvalBrowserAuth).mockResolvedValue(makeSession(session.user));
+  jest.mocked(browserGrantHandle).mockResolvedValue('fresh-browser-handle');
+  expect(await html()).toContain('Approve workflow and spending');
+  expect(createGrant).not.toHaveBeenCalled();
+});
+
 it('never issues on denial, expiry, or revocation before approval', async () => {
   expect((await handoff('begin')).status).toBe(200);
   expect((await browserSubmit('deny')).status).toBe(303);
@@ -408,6 +459,7 @@ it('revokes the original UTS grant after losing the Redis approval record', asyn
 });
 
 it('invalidates a consent form when its Redis approval record is recreated', async () => {
+  jest.spyOn(Date, 'now').mockReturnValue(Date.now());
   expect((await handoff('begin')).status).toBe(200);
   const key = approvalKey(appOrigin, setup.deployment, binding.factory.activationVersion);
   const record = await readApproval(key);
@@ -415,14 +467,50 @@ it('invalidates a consent form when its Redis approval record is recreated', asy
   const oldCsrf = approvalCsrf(setup, record, session);
 
   mockRedisData.clear();
-  jest.spyOn(Date, 'now').mockReturnValue(record.expiresAt);
   expect((await handoff('begin')).status).toBe(200);
+  const recreated = await readApproval(key);
+  expect(recreated).toMatchObject({
+    expiresAt: record.expiresAt,
+    idempotencyKey: record.idempotencyKey,
+  });
+  await expect(transitionApproval(key, record, 'issuing')).resolves.toBeNull();
   expect((await browserSubmit('approve', oldCsrf)).status).toBe(403);
   expect(createGrant).not.toHaveBeenCalled();
   expect((await browserSubmit('approve')).status).toBe(303);
 });
 
-it('fails closed when the development handoff is unavailable', async () => {
+it('transitions a versioned Redis approval regardless of serialized key order', async () => {
+  expect((await handoff('begin')).status).toBe(200);
+  const key = approvalKey(appOrigin, setup.deployment, binding.factory.activationVersion);
+  const record = await readApproval(key);
+  if (!record) throw new Error('Expected a pending approval');
+  mockRedisData.set(key, JSON.stringify(Object.fromEntries(Object.entries(record).reverse())));
+
+  expect((await browserSubmit('approve')).status).toBe(303);
+  expect(createGrant).toHaveBeenCalledTimes(1);
+  const approved = await readApproval(key);
+  expect(approved).toMatchObject({ phase: 'approved', revision: expect.any(String) });
+  expect(approved?.revision).not.toBe(record.revision);
+  await expect(transitionApproval(key, record, 'denied')).resolves.toBeNull();
+});
+
+it('settles an existing revocation that was saved without a Redis revision', async () => {
+  jest.mocked(revokeFactoryGrant).mockResolvedValueOnce(false);
+  expect((await handoff('revoke')).status).toBe(202);
+  const key = approvalKey(appOrigin, setup.deployment, binding.factory.activationVersion);
+  const record = await readApproval(key);
+  if (!record) throw new Error('Expected a revoking approval');
+  const legacyFields = Object.entries(record).filter(([field]) => field !== 'revision');
+  mockRedisData.set(key, JSON.stringify(Object.fromEntries(legacyFields.reverse())));
+
+  await expect((await handoff('status')).json()).resolves.toEqual({ status: 'revoked' });
+  await expect(readApproval(key)).resolves.toMatchObject({
+    phase: 'revoked',
+    revision: expect.any(String),
+  });
+});
+
+it('fails closed outside development or when the development handoff is unavailable', async () => {
   expect(
     jest
       .requireActual<{ factoryApprovalSetup: typeof factoryApprovalSetup }>('./approval-authority')
@@ -431,4 +519,24 @@ it('fails closed when the development handoff is unavailable', async () => {
   jest.mocked(factoryApprovalSetup).mockReturnValue(null);
   expect((await handoff('begin')).status).toBe(404);
   expect(createGrant).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['a remote primary', 'shared.example'],
+  ['an unavailable primary target', null],
+] as const)('disables the development handoff for %s', async (_description, host) => {
+  const env = { ...process.env, NODE_ENV: 'development' as const };
+  delete env.VERCEL;
+  jest.replaceProperty(process, 'env', env);
+  jest.mocked(primaryDatabaseHost).mockImplementation(() => {
+    if (host === null) throw new Error('Primary connection target unavailable');
+    return host;
+  });
+  const authority = jest.requireActual<{ factoryApprovalSetup: typeof factoryApprovalSetup }>(
+    './approval-authority'
+  );
+  jest.mocked(factoryApprovalSetup).mockImplementation(authority.factoryApprovalSetup);
+
+  expect((await handoff('begin')).status).toBe(404);
+  expect(primaryDatabaseHost).toHaveBeenCalled();
 });

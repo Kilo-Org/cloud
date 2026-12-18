@@ -8,6 +8,7 @@ import {
   approvalBrowserAuth,
   approvalCsrf,
   approvalEligibility,
+  browserGrantHandle,
   factoryApprovalSetup,
   isApprovalBrowser,
 } from '@/lib/factory-workflows/approval-authority';
@@ -124,7 +125,7 @@ export default async function FactoryWorkflowApprovalPage({
               ? 'Factory cannot retrieve this approval. Retry withdrawal to confirm the grant is revoked.'
               : 'Return to Factory to check the activation status. You can withdraw this approval here.'}
           </p>
-          <form method="post" action="/api/factory/workflow-approval">
+          <form method="post" action="/api/auth/factory/workflow-approval">
             {formFields}
             <Button type="submit" name="action" value="revoke" variant="destructive">
               {record.phase === 'revoking' ? 'Retry withdrawal' : 'Withdraw approval'}
@@ -160,7 +161,8 @@ export default async function FactoryWorkflowApprovalPage({
         </Frame>
       );
     }
-
+    const canApprove =
+      (await browserGrantHandle(setup, auth, requestHeaders.get('cookie'))) !== null;
     const { factory, organizationId, workflowRevision } = record.binding;
     const details = [
       ['Workspace', factory.workspaceId],
@@ -171,7 +173,11 @@ export default async function FactoryWorkflowApprovalPage({
       ['Payer', `${eligibility.payer} (${organizationId})`],
     ];
     return (
-      <Frame title="Approve this Factory workflow?">
+      <Frame
+        title={
+          canApprove ? 'Approve this Factory workflow?' : 'Sign in again to approve this workflow'
+        }
+      >
         <p className="text-sm text-muted-foreground">
           This allows Factory to run this activation using the organization&apos;s Cloud Agent
           budget, even after you sign out.
@@ -189,15 +195,30 @@ export default async function FactoryWorkflowApprovalPage({
           App for this repository only. Its existing permissions may allow the agent to push changes
           or open pull requests.
         </p>
+        {!canApprove && (
+          <>
+            <p className="text-sm text-muted-foreground">
+              Kilo could not verify this browser session for workflow approval. No approval was
+              recorded.
+            </p>
+            <PasskeyApprovalSignOutButton
+              callbackUrl={signIn()}
+              expectedUserId={auth.user.id}
+              label="Sign in again"
+            />
+          </>
+        )}
         <form
           method="post"
-          action="/api/factory/workflow-approval"
+          action="/api/auth/factory/workflow-approval"
           className="flex flex-wrap gap-2"
         >
           {formFields}
-          <Button type="submit" name="action" value="approve">
-            Approve workflow and spending
-          </Button>
+          {canApprove && (
+            <Button type="submit" name="action" value="approve">
+              Approve workflow and spending
+            </Button>
+          )}
           <Button type="submit" name="action" value="deny" variant="outline">
             Deny
           </Button>

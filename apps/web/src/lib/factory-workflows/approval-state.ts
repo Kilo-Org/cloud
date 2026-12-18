@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { randomUUID } from 'node:crypto';
 import { FactoryWorkflowBindingSchema } from '@kilocode/uts-contracts';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { v5 as uuidv5 } from 'uuid';
@@ -42,6 +43,7 @@ const recordSchema = z.strictObject({
   idempotencyKey: z.uuid(),
   expiresAt: z.int(),
   phase: z.enum(['pending', 'denied', 'refused', 'issuing', 'approved', 'revoking', 'revoked']),
+  revision: z.uuid().optional(),
 });
 
 export type Approval = z.infer<typeof recordSchema>;
@@ -94,6 +96,7 @@ export async function insertApproval(
     idempotencyKey: uuidv5(key, FACTORY_CONSENT_NAMESPACE),
     expiresAt: Date.now() + APPROVAL_WINDOW_MS,
     phase: repository === null ? 'revoking' : 'pending',
+    revision: randomUUID(),
   });
   const redis = await getRedisClient();
   if (await redis.set(key, JSON.stringify(record), { nx: true })) return record;
@@ -108,17 +111,31 @@ export async function transitionApproval(
   phase: ApprovalPhase
 ): Promise<Approval | null> {
   const redis = await getRedisClient();
-  const next = { ...from, phase };
-  const changed = await redis.eval<[string, string, string], number>(
-    `if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-     if ARGV[3] ~= '' then
-       local now = redis.call('TIME')
-       if tonumber(now[1]) * 1000 + tonumber(now[2]) / 1000 >= tonumber(ARGV[3]) then return 0 end
+  const next = { ...from, phase, revision: randomUUID() };
+  // The phase, expiry and grant ID also fence records written before revisions existed.
+  const changed = await redis.eval<[string, string, string, string, string, string], number>(
+    `local stored = redis.call('GET', KEYS[1])
+     if not stored then return 0 end
+     local current = cjson.decode(stored)
+     if (current.revision or '') ~= ARGV[1] or current.phase ~= ARGV[2]
+        or current.expiresAt ~= tonumber(ARGV[3]) or current.idempotencyKey ~= ARGV[4] then
+       return 0
      end
-     redis.call('SET', KEYS[1], ARGV[2])
+     if ARGV[5] == 'issuing' then
+       local now = redis.call('TIME')
+       if tonumber(now[1]) * 1000 + tonumber(now[2]) / 1000 >= current.expiresAt then return 0 end
+     end
+     redis.call('SET', KEYS[1], ARGV[6])
      return 1`,
     [key],
-    [JSON.stringify(from), JSON.stringify(next), phase === 'issuing' ? String(from.expiresAt) : '']
+    [
+      from.revision ?? '',
+      from.phase,
+      String(from.expiresAt),
+      from.idempotencyKey,
+      phase,
+      JSON.stringify(next),
+    ]
   );
   return changed === 1 ? next : null;
 }

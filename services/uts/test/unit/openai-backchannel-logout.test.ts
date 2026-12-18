@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { OIDC_BACKCHANNEL_LOGOUT_EVENT, UTS_LOGOUT_TOKEN_JWT_TYPE } from '@kilocode/uts-contracts';
 import { exportJWK, generateKeyPair, type JWK, type JWTPayload, SignJWT } from 'jose';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -27,7 +28,7 @@ let primaryJwk: JWK;
 let rotatedPrivateKey: CryptoKey;
 let rotatedJwk: JWK;
 let strangerPrivateKey: CryptoKey;
-let weakPrivateKey: CryptoKey;
+let weakPrivateKey: ReturnType<typeof generateKeyPairSync>['privateKey'];
 let weakJwk: JWK;
 let es256PrivateKey: CryptoKey;
 let es256Jwk: JWK;
@@ -50,7 +51,7 @@ beforeAll(async () => {
   const stranger = await generateKeyPair('RS256', { modulusLength: 2048 });
   strangerPrivateKey = stranger.privateKey;
 
-  const weak = await generateKeyPair('RS256', { modulusLength: 1024, extractable: true });
+  const weak = generateKeyPairSync('rsa', { modulusLength: 1024 });
   weakPrivateKey = weak.privateKey;
   weakJwk = { ...(await exportJWK(weak.publicKey)), kid: 'weak-k1', alg: 'RS256', use: 'sig' };
 
@@ -69,7 +70,7 @@ async function signLogoutToken(
     alg?: string;
     typ?: string;
     kid?: string | null;
-    key?: CryptoKey;
+    key?: CryptoKey | ReturnType<typeof generateKeyPairSync>['privateKey'];
     omitClaims?: string[];
   } = {}
 ): Promise<string> {

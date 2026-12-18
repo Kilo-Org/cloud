@@ -807,7 +807,7 @@ describe('glob coverage edge cases', () => {
     expect(addCalls).toBeLessThan(1000);
   });
 
-  it('handles single-run prefix/suffix coverage edge cases without NFA literal maps', () => {
+  it('handles single-run prefix/suffix coverage edge cases without entering the NFA walk', () => {
     // `aba` cannot satisfy `ab*ba` because the fixed prefix and suffix overlap.
     expect(
       narrowProfilePermission(
@@ -822,18 +822,25 @@ describe('glob coverage edge cases', () => {
       sessionBash[`git-abcdefghijklmnopqrstuvwxyz-sub-${index}--0123456789`] = 'deny';
     }
     sessionBash[coveringAllow] = 'allow';
+    const popSpy = vi.spyOn(Array.prototype, 'pop');
     const setSpy = vi.spyOn(Map.prototype, 'set');
     let narrowed: ReturnType<typeof narrowProfilePermission>;
+    let popCalls = 0;
     let mapSetCalls = 0;
     try {
       narrowed = narrowProfilePermission({ bash: sessionBash }, { bash: { '*': 'allow' } });
+      popCalls = popSpy.mock.calls.length;
       mapSetCalls = setSpy.mock.calls.length;
     } finally {
+      popSpy.mockRestore();
       setSpy.mockRestore();
     }
     expect(narrowed).toEqual({ bash: { '*': 'allow' } });
-    // Without the single-run prefix/suffix fast path, each of the 10 denials
-    // builds literal-class Maps over all 43 literal tokens of coveringAllow.
+    // The single-run fast path decides coverage before entering the NFA walk,
+    // so no search state is popped. Deleting only the fast path would walk each
+    // of the 10 denials and pop two states apiece even though prefix/suffix
+    // trimming keeps the literal-class Maps small.
+    expect(popCalls).toBe(0);
     expect(mapSetCalls).toBeLessThan(100);
   });
 

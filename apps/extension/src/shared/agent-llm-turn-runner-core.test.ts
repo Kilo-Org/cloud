@@ -499,6 +499,107 @@ describe('stream delta coalescing', () => {
     expect(thinkingUpdates).toStrictEqual([{ id: thinkingEvent?.id, text: 'Plan more now' }]);
   });
 
+  it('batches interleaved answer and reasoning deltas onto the same update window', async () => {
+    vi.useFakeTimers();
+    try {
+      const encoder = new TextEncoder();
+      const stream: { controller?: ReadableStreamDefaultController<Uint8Array> } = {};
+      const fetch: FetchLike = () =>
+        Promise.resolve(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(streamController) {
+                stream.controller = streamController;
+              },
+            }),
+            { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+          )
+        );
+      const appended: AgentConversationEvent[] = [];
+      const assistantUpdates: { id: string; text: string }[] = [];
+      const thinkingUpdates: { id: string; text: string }[] = [];
+      const send = (payload: string): void => {
+        stream.controller?.enqueue(encoder.encode(payload));
+      };
+      const run = runLlmTurn({
+        ...baseOptions(fetch, events => appended.push(...events)),
+        updateAssistantMessage: (id, text) => assistantUpdates.push({ id, text }),
+        updateThinkingBlock: (id, text) => thinkingUpdates.push({ id, text }),
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      send('data: {"choices":[{"delta":{"reasoning":"R1","content":"C1"}}]}\n\n');
+      send('data: {"choices":[{"delta":{"reasoning":"R2","content":"C2"}}]}\n\n');
+      await vi.advanceTimersByTimeAsync(0);
+
+      // First events append immediately, retaining their ids.
+      const assistantEvent = appended.find(
+        (event): event is Extract<AgentConversationEvent, { type: 'message' }> =>
+          event.type === 'message'
+      );
+      const thinkingEvent = appended.find(
+        (event): event is Extract<AgentConversationEvent, { type: 'thinking' }> =>
+          event.type === 'thinking'
+      );
+      expect({
+        assistantText: assistantEvent?.text,
+        assistantUpdates,
+        thinkingText: thinkingEvent?.text,
+        thinkingUpdates,
+      }).toStrictEqual({
+        assistantText: 'C1',
+        assistantUpdates: [],
+        thinkingText: 'R1',
+        thinkingUpdates: [],
+      });
+
+      // Repeated mixed and alternating deltas neither flush early nor move the deadline.
+      send('data: {"choices":[{"delta":{"reasoning":"R3","content":"C3"}}]}\n\n');
+      send('data: {"choices":[{"delta":{"content":"C4"}}]}\n\n');
+      send('data: {"choices":[{"delta":{"reasoning":"R4"}}]}\n\n');
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(30);
+      send('data: {"choices":[{"delta":{"reasoning":"R5","content":"C5"}}]}\n\n');
+      await vi.advanceTimersByTimeAsync(0);
+      expect([assistantUpdates, thinkingUpdates]).toStrictEqual([[], []]);
+
+      await vi.advanceTimersByTimeAsync(20);
+      expect([assistantUpdates, thinkingUpdates]).toStrictEqual([
+        [{ id: assistantEvent?.id, text: 'C1C2C3C4C5' }],
+        [{ id: thinkingEvent?.id, text: 'R1R2R3R4R5' }],
+      ]);
+
+      // A second mixed tail is published once at the stream boundary without another interval.
+      send('data: {"choices":[{"delta":{"reasoning":"R6","content":"C6"}}]}\n\n');
+      await vi.advanceTimersByTimeAsync(0);
+      expect([assistantUpdates.length, thinkingUpdates.length]).toStrictEqual([1, 1]);
+
+      send('data: {"choices":[{"finish_reason":"stop"}]}\n\n');
+      send('data: [DONE]\n\n');
+      stream.controller?.close();
+      await vi.advanceTimersByTimeAsync(0);
+      await run;
+
+      expect({
+        assistantUpdates,
+        thinkingUpdates,
+        timerCount: vi.getTimerCount(),
+      }).toStrictEqual({
+        assistantUpdates: [
+          { id: assistantEvent?.id, text: 'C1C2C3C4C5' },
+          { id: assistantEvent?.id, text: 'C1C2C3C4C5C6' },
+        ],
+        thinkingUpdates: [
+          { id: thinkingEvent?.id, text: 'R1R2R3R4R5' },
+          { id: thinkingEvent?.id, text: 'R1R2R3R4R5R6' },
+        ],
+        timerCount: 0,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not issue redundant updates after a single-delta stream append', async () => {
     const appended: AgentConversationEvent[] = [];
     const assistantUpdates: string[] = [];
@@ -588,7 +689,17 @@ describe('stream delta coalescing', () => {
           );
         },
         (controller: ReadableStreamDefaultController<Uint8Array>) => {
+          controller.enqueue(
+            encoder.encode('data: {"choices":[{"delta":{"reasoning":"Think"}}]}\n\n')
+          );
+        },
+        (controller: ReadableStreamDefaultController<Uint8Array>) => {
           controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"ial"}}]}\n\n'));
+        },
+        (controller: ReadableStreamDefaultController<Uint8Array>) => {
+          controller.enqueue(
+            encoder.encode('data: {"choices":[{"delta":{"reasoning":"ing"}}]}\n\n')
+          );
         },
         (controller: ReadableStreamDefaultController<Uint8Array>) => {
           controller.error(new Error('socket closed'));
@@ -614,12 +725,15 @@ describe('stream delta coalescing', () => {
         updateAssistantMessage: (_id, text) => {
           log.push(`update:${text}`);
         },
+        updateThinkingBlock: (_id, text) => {
+          log.push(`thinking:${text}`);
+        },
       });
 
       await vi.advanceTimersByTimeAsync(0);
       await run;
 
-      expect(log).toStrictEqual(['start', 'update:Partial', 'end']);
+      expect(log).toStrictEqual(['start', 'update:Partial', 'thinking:Thinking', 'end']);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
@@ -642,7 +756,17 @@ describe('stream delta coalescing', () => {
             },
             (controller: ReadableStreamDefaultController<Uint8Array>) => {
               controller.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"reasoning":"Consider"}}]}\n\n')
+              );
+            },
+            (controller: ReadableStreamDefaultController<Uint8Array>) => {
+              controller.enqueue(
                 encoder.encode('data: {"choices":[{"delta":{"content":" way"}}]}\n\n')
+              );
+            },
+            (controller: ReadableStreamDefaultController<Uint8Array>) => {
+              controller.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"reasoning":"ing"}}]}\n\n')
               );
             },
             (controller: ReadableStreamDefaultController<Uint8Array>) => {
@@ -664,20 +788,27 @@ describe('stream delta coalescing', () => {
         }
         return Promise.resolve(
           streamResponse([
-            'data: {"choices":[{"delta":{"content":"Full answer."},"finish_reason":"stop"}]}\n\n',
+            'data: {"choices":[{"delta":{"content":"Full answer."}}]}\n\n',
+            'data: {"choices":[{"delta":{"reasoning":"Final thought."}}]}\n\n',
+            'data: {"choices":[{"finish_reason":"stop"}]}\n\n',
             'data: [DONE]\n\n',
           ])
         );
       };
       const appended: AgentConversationEvent[] = [];
       const updates: { id: string; text: string }[] = [];
+      const thinkingUpdates: { id: string; text: string }[] = [];
       const run = runLlmTurn({
         ...baseOptions(fetch, events => appended.push(...events)),
         updateAssistantMessage: (id, text) => updates.push({ id, text }),
+        updateThinkingBlock: (id, text) => thinkingUpdates.push({ id, text }),
       });
 
       await vi.advanceTimersByTimeAsync(0);
-      expect(updates.map(update => update.text)).toStrictEqual(['Half way']);
+      expect([
+        updates.map(update => update.text),
+        thinkingUpdates.map(update => update.text),
+      ]).toStrictEqual([['Half way'], ['Considering']]);
 
       await vi.advanceTimersByTimeAsync(1000);
       await vi.advanceTimersByTimeAsync(0);
@@ -685,10 +816,15 @@ describe('stream delta coalescing', () => {
 
       expect(calls).toBe(2);
       const firstAppendedMessage = appended.find(event => event.type === 'message');
+      const firstAppendedThinking = appended.find(event => event.type === 'thinking');
       // Exact equality also proves no empty update slipped in between.
       expect(updates).toStrictEqual([
         { id: firstAppendedMessage?.id, text: 'Half way' },
         { id: firstAppendedMessage?.id, text: 'Full answer.' },
+      ]);
+      expect(thinkingUpdates).toStrictEqual([
+        { id: firstAppendedThinking?.id, text: 'Considering' },
+        { id: firstAppendedThinking?.id, text: 'Final thought.' },
       ]);
       expect(vi.getTimerCount()).toBe(0);
     } finally {

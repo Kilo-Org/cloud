@@ -23,6 +23,7 @@ import {
  */
 
 const MAX_PUBLIC_NATIVE_JSON_BYTES = 8 * 1024 * 1024;
+const textEncoder = new TextEncoder();
 const MAX_NATIVE_MESSAGE_WINDOW = 100;
 const MAX_NATIVE_STATUSES = 1_000;
 /**
@@ -66,7 +67,7 @@ const nativePartSchema = z.object({ sessionID: z.string().min(1) }).passthrough(
 const nativePartsSchema = z.array(nativePartSchema);
 
 export type NativeReadOutcome =
-  | { kind: 'ok'; body: unknown }
+  | { kind: 'ok'; body: unknown; encodedBody: Uint8Array<ArrayBuffer> }
   | { kind: 'too_large' }
   | { kind: 'not_ready'; message: string }
   | { kind: 'failed'; code: string; message: string; retryable: boolean };
@@ -106,9 +107,9 @@ function withoutPrivatePaths(value: unknown): unknown {
 }
 
 function bounded(publicValue: unknown): NativeReadOutcome {
-  const bytes = new TextEncoder().encode(JSON.stringify(publicValue)).length;
-  if (bytes > MAX_PUBLIC_NATIVE_JSON_BYTES) return { kind: 'too_large' };
-  return { kind: 'ok', body: publicValue };
+  const encodedBody = textEncoder.encode(JSON.stringify(publicValue)) as Uint8Array<ArrayBuffer>;
+  if (encodedBody.byteLength > MAX_PUBLIC_NATIVE_JSON_BYTES) return { kind: 'too_large' };
+  return { kind: 'ok', body: publicValue, encodedBody };
 }
 
 /** A collection read answers an empty list when the runtime reports nothing. */

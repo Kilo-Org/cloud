@@ -14,6 +14,7 @@ import {
   type SecurityAnalysisCallbackPayload,
 } from './callbacks.js';
 import { logger } from './logger.js';
+import { dispatchSecurityLifecycleEventForFinding } from './remediation.js';
 import { SessionIngestHttpError, UpstreamResponseValidationError } from './session-result.js';
 
 const failedPayload = {
@@ -33,9 +34,16 @@ vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(() => ({})),
 }));
 
+vi.mock('./remediation.js', () => ({
+  dispatchSecurityLifecycleEventForFinding: vi.fn(),
+  maybeAdmitAutoRemediationForCompletedAnalysis: vi.fn(),
+}));
+
 beforeEach(() => {
   vi.mocked(transitionAnalysisCallbackLifecycle).mockReset();
   vi.mocked(transitionAnalysisCallbackLifecycle).mockResolvedValue({ status: 'completed' });
+  vi.mocked(dispatchSecurityLifecycleEventForFinding).mockReset();
+  vi.mocked(dispatchSecurityLifecycleEventForFinding).mockResolvedValue(undefined);
 });
 
 describe('classifyAnalysisCallback', () => {
@@ -602,6 +610,8 @@ describe('consumeAnalysisCallbackBatch', () => {
     const retry = vi.fn();
     const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
     const rawMessage = `analysis actor unavailable ${ATTEMPT_TOKEN}`;
+    const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+    vi.mocked(transitionAnalysisCallbackLifecycle).mockResolvedValueOnce({ status: 'failed' });
     const finalizeCallback = vi
       .fn()
       .mockRejectedValue(
@@ -613,7 +623,8 @@ describe('consumeAnalysisCallbackBatch', () => {
       await consumeAnalysisCallbackBatch(
         { messages: [{ body: callbackBody, ack, retry }] } as never,
         callbackEnv,
-        finalizeCallback
+        finalizeCallback,
+        ctx
       );
     } finally {
       logged = errorSpy.mock.calls.map(call => [...call]);
@@ -628,6 +639,13 @@ describe('consumeAnalysisCallbackBatch', () => {
         errorMessage: 'Security analysis callback failed: analysis_actor_unavailable',
         failureCode: 'ACTOR_RESOLUTION_FAILED',
       },
+    });
+    expect(dispatchSecurityLifecycleEventForFinding).toHaveBeenCalledWith({
+      env: callbackEnv,
+      db: expect.anything(),
+      findingId: callbackBody.findingId,
+      event: 'analysis_failed',
+      ctx,
     });
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
@@ -646,6 +664,41 @@ describe('consumeAnalysisCallbackBatch', () => {
     );
     expect(JSON.stringify(logged)).not.toContain(ATTEMPT_TOKEN);
     expect(JSON.stringify(logged)).not.toContain(rawMessage);
+  });
+
+  it('does not emit analysis_failed when deterministic settlement is superseded', async () => {
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    vi.mocked(transitionAnalysisCallbackLifecycle).mockResolvedValueOnce({ status: 'superseded' });
+    const finalizeCallback = vi
+      .fn()
+      .mockRejectedValue(
+        new AnalysisCallbackFailureError('analysis_actor_unavailable', 'actor missing')
+      );
+    let logged: unknown[][] = [];
+
+    try {
+      await consumeAnalysisCallbackBatch(
+        { messages: [{ body: callbackBody, ack, retry }] } as never,
+        callbackEnv,
+        finalizeCallback
+      );
+    } finally {
+      logged = errorSpy.mock.calls.map(call => [...call]);
+      errorSpy.mockRestore();
+    }
+
+    expect(dispatchSecurityLifecycleEventForFinding).not.toHaveBeenCalled();
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    expect(logged[0]?.[1]).toEqual(
+      expect.objectContaining({
+        reason: 'analysis_actor_unavailable',
+        action: 'ack',
+        settlement: 'settled',
+      })
+    );
   });
 
   it('settles configuration failures with an invalid config code before acking', async () => {
@@ -890,8 +943,8 @@ describe('classifyAnalysisCallbackError', () => {
       exceptionName: 'ZodError',
     });
     expect(classifyAnalysisCallbackError(zodError, 'callback_finalization')).toMatchObject({
-      reason: 'upstream_transient',
-      retryable: true,
+      reason: 'validation_failed',
+      retryable: false,
       exceptionName: 'ZodError',
     });
 

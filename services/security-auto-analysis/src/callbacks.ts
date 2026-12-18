@@ -328,9 +328,7 @@ export function classifyAnalysisCallbackError(
       return { ...classified, reason: 'upstream_transient', retryable: true };
     }
     if (entry instanceof z.ZodError || entry.name === 'ZodError') {
-      return stage === 'attempt_verification'
-        ? { ...classified, reason: 'validation_failed', retryable: false }
-        : { ...classified, reason: 'upstream_transient', retryable: true };
+      return { ...classified, reason: 'validation_failed', retryable: false };
     }
     if (entry.name === 'RetryableGitHubRepositoryError') {
       return { ...classified, reason: 'upstream_transient', retryable: true };
@@ -883,6 +881,7 @@ async function settleDeterministicCallbackFailure(params: {
   findingId: string;
   attemptToken?: string;
   classification: AnalysisCallbackErrorClassification;
+  ctx?: ExecutionContext;
 }): Promise<'settled' | 'no-active-attempt'> {
   const connectionString = params.env.HYPERDRIVE?.connectionString;
   if (!connectionString) throw new Error('database_not_configured');
@@ -899,6 +898,15 @@ async function settleDeterministicCallbackFailure(params: {
       failureCode: callbackFailureCode(params.classification.reason),
     },
   });
+  if (transition.status === 'failed') {
+    await dispatchSecurityLifecycleEventForFinding({
+      env: params.env,
+      db,
+      findingId: params.findingId,
+      event: 'analysis_failed',
+      ctx: params.ctx,
+    });
+  }
   return transition.status === 'stale-attempt' ? 'no-active-attempt' : 'settled';
 }
 
@@ -949,6 +957,7 @@ export async function consumeAnalysisCallbackBatch(
             findingId: parsed.data.findingId,
             attemptToken: parsed.data.attemptToken,
             classification,
+            ctx,
           });
         } catch (settlementError) {
           const settlementClassification = classifyAnalysisCallbackError(settlementError, stage);

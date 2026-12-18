@@ -805,7 +805,7 @@ export const activeSessionsRouter = createTRPCRouter({
   getToken: baseProcedure.query(({ ctx }) => mintRelayTicket(ctx)),
 
   list: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(listInputSchema)
     .query(async ({ ctx, input, signal }): Promise<{ sessions: ActiveSession[] }> => {
       const requestedOrganizationId = input?.organizationId;

@@ -72,6 +72,7 @@ export async function createUtsBearerCallerForUser(
     headers?: Record<string, string>;
     userBearerClientId?: string;
     utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
+    signedOrganizationId?: string;
   }
 ) {
   const user = await findUserById(userId);
@@ -87,6 +88,9 @@ export async function createUtsBearerCallerForUser(
       userBearerClientId: opts.userBearerClientId,
     }),
     ...(opts?.utsInteractiveSso !== undefined && { utsInteractiveSso: opts.utsInteractiveSso }),
+    ...(opts?.signedOrganizationId !== undefined && {
+      signedOrganizationId: opts.signedOrganizationId,
+    }),
     headersList: new Headers(
       opts?.headers ?? {
         Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,

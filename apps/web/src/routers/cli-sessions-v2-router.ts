@@ -658,14 +658,12 @@ function isPersonalOnlyUtsBearer(ctx: CliSessionTenantContext): boolean {
 
 async function assertCliSessionTenant(
   ctx: CliSessionTenantContext,
-  organizationId: string | null,
-  access: 'read' | 'write'
+  organizationId: string | null
 ): Promise<void> {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
   if (organizationId === null) return;
-  // A personal UTS grant reads an organization's session only from the mobile app, and changes
-  // none.
-  if (isPersonalOnlyUtsBearer(ctx) || (access === 'write' && isPersonalUtsBearer(ctx))) {
+  // A personal UTS grant reaches an organization's session only from the mobile app.
+  if (isPersonalOnlyUtsBearer(ctx)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
   await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), organizationId);
@@ -685,11 +683,7 @@ async function assertWorktreeSignedScopeAndSso(
 }
 
 /** Verify the user owns the session and still has access to its organization. */
-async function findSessionWithAccessCheck(
-  sessionId: string,
-  ctx: CliSessionTenantContext,
-  access: 'read' | 'write'
-) {
+async function findSessionWithAccessCheck(sessionId: string, ctx: CliSessionTenantContext) {
   const [session] = await db
     .select()
     .from(cli_sessions_v2)
@@ -703,21 +697,17 @@ async function findSessionWithAccessCheck(
   // tenant index can resolve at all.
   if (!session && hostedSummariesConfigured()) {
     const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId });
-    if (hosted !== null) await assertCliSessionTenant(ctx, hosted.organizationId, access);
+    if (hosted !== null) await assertCliSessionTenant(ctx, hosted.organizationId);
     return hosted?.row;
   }
 
-  if (session) await assertCliSessionTenant(ctx, session.organization_id, access);
+  if (session) await assertCliSessionTenant(ctx, session.organization_id);
 
   return session;
 }
 
-async function getSessionWithAccessCheck(
-  sessionId: string,
-  ctx: CliSessionTenantContext,
-  access: 'read' | 'write'
-) {
-  const session = await findSessionWithAccessCheck(sessionId, ctx, access);
+async function getSessionWithAccessCheck(sessionId: string, ctx: CliSessionTenantContext) {
+  const session = await findSessionWithAccessCheck(sessionId, ctx);
   if (!session) throw sessionNotFound();
   return session;
 }
@@ -1884,7 +1874,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * Search sessions by title or session_id with ILIKE matching.
    */
   search: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(SearchInputSchema)
     .query(async ({ ctx, input }) => {
       const {
@@ -2048,7 +2038,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     }),
 
   recentRepositories: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(
       z.object({
         organizationId: z.uuid().nullable().optional(),
@@ -2136,7 +2126,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * Get a single session by session_id.
    */
   get: sessionLookupProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .query(async ({ ctx, input }) => {
       const { session_id } = input;
 
@@ -2179,7 +2169,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       ) {
         const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId: session_id });
         if (hosted !== null) {
-          await assertCliSessionTenant(ctx, hosted.organizationId, 'read');
+          await assertCliSessionTenant(ctx, hosted.organizationId);
           return {
             ...hosted.row,
             prLinkVerificationKey: getPrLinkVerificationKey(hosted.row),
@@ -2207,7 +2197,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         );
       }
 
-      await assertCliSessionTenant(ctx, session.organization_id, 'read');
+      await assertCliSessionTenant(ctx, session.organization_id);
 
       return { ...session, prLinkVerificationKey: getPrLinkVerificationKey(session) };
     }),
@@ -2274,7 +2264,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
-      const session = await getSessionWithAccessCheck(input.session_id, ctx, 'read');
+      const session = await getSessionWithAccessCheck(input.session_id, ctx);
       const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'read');
 
       try {
@@ -2306,10 +2296,10 @@ export const cliSessionsV2Router = createTRPCRouter({
    * retryable from non-retryable failures without inferring retry semantics.
    */
   getSessionMessagesPage: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(getSessionMessagesPageInputSchema)
     .query(async ({ ctx, input, signal }) => {
-      const session = await getSessionWithAccessCheck(input.session_id, ctx, 'read');
+      const session = await getSessionWithAccessCheck(input.session_id, ctx);
 
       // The first page also carries what the stream would replay first: the
       // event-log watermark, so the transport can use `fromId` on its first
@@ -2455,7 +2445,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
-      await getSessionWithAccessCheck(input.session_id, ctx, 'read');
+      await getSessionWithAccessCheck(input.session_id, ctx);
 
       let diff: SessionDiffRead | null;
       try {
@@ -2489,7 +2479,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * Failures reading a supported runtime ID still propagate to the caller.
    */
   getWithRuntimeState: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(GetSessionInputSchema)
     .output(
       z.object({
@@ -2564,24 +2554,20 @@ export const cliSessionsV2Router = createTRPCRouter({
       // A `cli_sessions_v2` row with our `kilo_user_id` is not proof of current
       // access — for org-scoped sessions, a removed member must not receive
       // cached PR metadata via the stale session row.
-      await assertCliSessionTenant(ctx, session.organization_id, 'read');
+      await assertCliSessionTenant(ctx, session.organization_id);
 
       // 2. If session has cloud_agent_session_id, fetch runtime state from DO
       let runtimeState: z.infer<typeof baseGetSessionNextOutputSchema> | null = null;
 
       if (session.cloud_agent_session_id && SESSION_ID_RE.test(session.cloud_agent_session_id)) {
-        const nativeUts = ctx.userBearerFamily === 'uts';
-        if (nativeUts && !usesNativeUtsRuntimeRead(ctx, session.organization_id)) {
-          throw new TRPCError({
-            code: 'SERVICE_UNAVAILABLE',
-            message: 'Cloud Agent runtime state is unavailable',
-          });
-        }
+        const nativeUts = usesNativeUtsRuntimeRead(ctx, session.organization_id);
         const cloudAgentSessionId = session.cloud_agent_session_id;
         const useUts = usesPersonalUtsRuntimeRead(ctx, session.organization_id);
         // Mint the control token before entering the Worker-error catch so local
         // resource-delegation refusals (401/403/503) propagate unchanged instead
-        // of being translated to INTERNAL_SERVER_ERROR.
+        // of being translated to INTERNAL_SERVER_ERROR. A native UTS bearer reading an
+        // organization session forwards itself as that control token, which rechecks the
+        // organization binding, membership and SSO policy.
         const readRuntime = nativeUts
           ? () => readNativeUtsSession(ctx, cloudAgentSessionId)
           : useUts
@@ -3187,11 +3173,14 @@ export const cliSessionsV2Router = createTRPCRouter({
     }),
 
   delete: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(DeleteSessionInputSchema)
     .mutation(async ({ ctx, input }) => {
       const { session_id } = input;
-      const session = await findSessionWithAccessCheck(session_id, ctx, 'write');
+      const session = await findSessionWithAccessCheck(session_id, ctx);
+      // A credential bound to an organization never deletes in the personal namespace a missing
+      // row falls back to.
+      if (!session) assertSignedOrganizationScope(ctx, null);
       let cleanup: 'complete' | 'pending' = 'complete';
       let scopedManagedCloudId: string | undefined;
 
@@ -3498,11 +3487,11 @@ export const cliSessionsV2Router = createTRPCRouter({
    * session-ingest (Next `after` — rename response never fails on notify errors).
    */
   rename: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(RenameSessionInputSchema)
     .mutation(async ({ ctx, input }) => {
       const { session_id, title } = input;
-      const session = await getSessionWithAccessCheck(session_id, ctx, 'write');
+      const session = await getSessionWithAccessCheck(session_id, ctx);
 
       const [updated] = await db
         .update(cli_sessions_v2)
@@ -3569,11 +3558,11 @@ export const cliSessionsV2Router = createTRPCRouter({
    * previous link.
    */
   share: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(ShareSessionInputSchema)
     .mutation(async ({ ctx, input }) => {
       const { session_id, ...shareOptions } = input;
-      const session = await getSessionWithAccessCheck(session_id, ctx, 'write');
+      const session = await getSessionWithAccessCheck(session_id, ctx);
       const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'share');
 
       try {
@@ -3613,11 +3602,11 @@ export const cliSessionsV2Router = createTRPCRouter({
    * session is NOT_FOUND. Worker 404 is mapped the same way.
    */
   unshare: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(UnshareSessionInputSchema)
     .mutation(async ({ ctx, input }) => {
       const { session_id } = input;
-      const session = await getSessionWithAccessCheck(session_id, ctx, 'write');
+      const session = await getSessionWithAccessCheck(session_id, ctx);
       const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'share');
 
       try {

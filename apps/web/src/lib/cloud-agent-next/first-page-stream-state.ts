@@ -7,6 +7,7 @@ import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-c
 import {
   readNativeUtsFirstPageStreamState,
   readUtsFirstPageStreamState,
+  usesNativeUtsRuntimeRead,
 } from './personal-session-read';
 import type { ScopedBrowserContext } from './scoped-browser-client';
 
@@ -29,9 +30,10 @@ export async function readFirstPageStreamState(
     return { watermarkEventId: null, preparationAttempts: [] };
   }
 
-  // A verified native UTS request reads over its own forwarded bearer, never the legacy
-  // control-token mint.
-  if (ctx.userBearerFamily === 'uts') {
+  // A verified native UTS request reads a personal session over its own forwarded bearer. For an
+  // organization session the control-token path below forwards the same bearer, never a legacy
+  // mint, and rechecks the organization binding, membership and SSO policy.
+  if (usesNativeUtsRuntimeRead(ctx, organizationId)) {
     return readNativeUtsFirstPageStreamState(ctx, cloudAgentSessionId);
   }
 

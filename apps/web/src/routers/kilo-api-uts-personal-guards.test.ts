@@ -9,7 +9,7 @@ import {
   organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { KILO_EXTENSION_CLIENT_ID, KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
 import type { Organization, User } from '@kilocode/db/schema';
 import { baseGetSessionNextOutputSchema } from '@/routers/cloud-agent-next-schemas';
@@ -23,8 +23,18 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
     SESSION_INGEST_WORKER_URL: 'https://test-ingest.example.com',
   };
 });
+// `after()` requires a Next request scope; a rename's best-effort notify is not under test.
+jest.mock('next/server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('next/server'),
+  after: jest.fn(),
+}));
 const createCloudAgentNextClient = jest.fn();
 const fetchSessionMessagesPage = jest.fn();
+const createControlTokenForRequest = jest.fn();
+jest.mock('@/lib/auth/resource-delegation', () => ({
+  ...jest.requireActual('@/lib/auth/resource-delegation'),
+  createControlTokenForRequest: (...args: unknown[]) => createControlTokenForRequest(...args),
+}));
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   ...jest.requireActual('@/lib/cloud-agent-next/cloud-agent-client'),
   createCloudAgentNextClient: (...args: unknown[]) => createCloudAgentNextClient(...args),
@@ -37,6 +47,10 @@ jest.mock('@/lib/session-ingest-client', () => ({
 const PERSONAL_ID = 'ses_uts_personal_guard_01';
 const ORG_ID = 'ses_uts_org_guard_01';
 const TITLE = 'UTS guard fixture';
+const RENAMED_TITLE = 'UTS guard fixture renamed';
+const ORG_RUNTIME_ID = 'ses_uts_org_runtime_guard_01';
+const ORG_CLOUD_ID = 'workspace_00000000-0000-4000-8000-000000000003';
+const FORWARDED_CONTROL_TOKEN = 'forwarded-uts-control-token';
 const PERSONAL_GIT_URL = 'https://github.com/uts-guards/personal';
 const ORG_GIT_URL = 'https://github.com/uts-guards/organization';
 
@@ -58,8 +72,8 @@ function recentSince(): string {
   return new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 }
 
-/** Every organization history read the caller makes with an explicit organization or session. */
-async function expectOrganizationReadsRefused(
+/** Every organization history read, and a rename, the caller makes with an explicit target. */
+async function expectOrganizationAccessRefused(
   caller: UtsCaller,
   organizationId: string,
   sessionId: string
@@ -84,6 +98,71 @@ async function expectOrganizationReadsRefused(
     caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId })
   ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   expect(fetchSessionMessagesPage).not.toHaveBeenCalled();
+  await expect(
+    caller.cliSessionsV2.rename({ session_id: sessionId, title: RENAMED_TITLE })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(await storedTitle(sessionId)).toBe(TITLE);
+}
+
+async function storedTitle(sessionId: string): Promise<string | null | undefined> {
+  const [row] = await db
+    .select({ title: cli_sessions_v2.title })
+    .from(cli_sessions_v2)
+    .where(eq(cli_sessions_v2.session_id, sessionId));
+  return row?.title;
+}
+
+/** Renames an owned organization row, then restores the fixture title for the next case. */
+async function expectOrganizationRenameAdmitted(caller: UtsCaller, sessionId: string) {
+  try {
+    await expect(
+      caller.cliSessionsV2.rename({ session_id: sessionId, title: RENAMED_TITLE })
+    ).resolves.toEqual({ title: RENAMED_TITLE });
+    expect(await storedTitle(sessionId)).toBe(RENAMED_TITLE);
+  } finally {
+    await db
+      .update(cli_sessions_v2)
+      .set({ title: TITLE })
+      .where(eq(cli_sessions_v2.session_id, sessionId));
+  }
+}
+
+/**
+ * An organization Cloud Agent session's runtime state, read through the control-token path that
+ * forwards the caller's own bearer with the organization, never the personal native read.
+ */
+async function expectOrganizationRuntimeRead(
+  caller: UtsCaller,
+  sessionId: string,
+  cloudAgentSessionId: string,
+  organizationId: string
+): Promise<void> {
+  const runtime = baseGetSessionNextOutputSchema.parse({
+    sessionId: cloudAgentSessionId,
+    userId: user.id,
+    execution: null,
+    timestamp: 1,
+    version: 1,
+  });
+  const getSessionIfPresent = jest.fn().mockResolvedValue(runtime);
+  createControlTokenForRequest.mockReset().mockResolvedValue({
+    token: FORWARDED_CONTROL_TOKEN,
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    user,
+  });
+  createCloudAgentNextClient.mockReset().mockImplementation(() => ({ getSessionIfPresent }));
+
+  const result = await caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId });
+
+  expect(result.organization_id).toBe(organizationId);
+  expect(result.runtimeState?.sessionId).toBe(cloudAgentSessionId);
+  expect(createControlTokenForRequest).toHaveBeenCalledWith(
+    expect.objectContaining({ id: user.id }),
+    'cloud-agent-next',
+    expect.objectContaining({ organizationId, tokenSource: 'cloud-agent' })
+  );
+  expect(createCloudAgentNextClient).toHaveBeenCalledWith(FORWARDED_CONTROL_TOKEN);
+  expect(getSessionIfPresent).toHaveBeenCalledWith(cloudAgentSessionId, organizationId);
 }
 
 async function expectOrganizationReadsAdmitted(
@@ -159,6 +238,14 @@ describe('UTS personal-only Agent history guards', () => {
         created_on_platform: 'cli',
         git_url: ORG_GIT_URL,
       },
+      {
+        session_id: ORG_RUNTIME_ID,
+        kilo_user_id: user.id,
+        organization_id: organization.id,
+        title: 'Organization runtime fixture',
+        created_on_platform: 'cloud-agent',
+        cloud_agent_session_id: ORG_CLOUD_ID,
+      },
     ]);
   });
 
@@ -217,7 +304,7 @@ describe('UTS personal-only Agent history guards', () => {
       userBearerClientId: KILO_EXTENSION_CLIENT_ID,
       utsInteractiveSso: { amr: ['sso'] },
     });
-    await expectOrganizationReadsRefused(uts, organization.id, ORG_ID);
+    await expectOrganizationAccessRefused(uts, organization.id, ORG_ID);
   });
 
   it("reads a named member organization's history with the mobile app's personal token", async () => {
@@ -243,16 +330,54 @@ describe('UTS personal-only Agent history guards', () => {
     ]);
   });
 
-  it("refuses organization session writes to the mobile app's personal token", async () => {
-    const uts = await mobileCaller({ amr: ['sso'] });
-    await expect(
-      uts.cliSessionsV2.rename({ session_id: ORG_ID, title: 'Renamed by a personal token' })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    const [row] = await db
-      .select({ title: cli_sessions_v2.title })
-      .from(cli_sessions_v2)
-      .where(eq(cli_sessions_v2.session_id, ORG_ID));
-    expect(row?.title).toBe(TITLE);
+  it("reads an organization Cloud Agent session's runtime state for a mobile personal token", async () => {
+    await expectOrganizationRuntimeRead(
+      await mobileCaller({ amr: ['email'] }),
+      ORG_RUNTIME_ID,
+      ORG_CLOUD_ID,
+      organization.id
+    );
+  });
+
+  it("reads an organization Cloud Agent session's runtime state for an org-bound extension token", async () => {
+    const uts = await createUtsBearerCallerForUser(user.id, {
+      userBearerClientId: KILO_EXTENSION_CLIENT_ID,
+      utsInteractiveSso: { amr: ['email'] },
+      signedOrganizationId: organization.id,
+    });
+    await expectOrganizationRuntimeRead(uts, ORG_RUNTIME_ID, ORG_CLOUD_ID, organization.id);
+  });
+
+  it('refuses an org-bound extension token every other organization and its personal rows', async () => {
+    const other = await createTestOrganization('UTS Personal Guards Other Org', user.id, 0);
+    try {
+      const uts = await createUtsBearerCallerForUser(user.id, {
+        userBearerClientId: KILO_EXTENSION_CLIENT_ID,
+        utsInteractiveSso: { amr: ['email'] },
+        signedOrganizationId: other.id,
+      });
+      await expect(
+        uts.cliSessionsV2.search({ search_string: 'UTS', organizationId: organization.id })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(uts.cliSessionsV2.get({ session_id: ORG_ID })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      await expect(uts.cliSessionsV2.get({ session_id: PERSONAL_ID })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      await expect(
+        uts.cliSessionsV2.rename({ session_id: ORG_ID, title: RENAMED_TITLE })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(await storedTitle(ORG_ID)).toBe(TITLE);
+    } finally {
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, other.id));
+    }
+  });
+
+  it("renames an owned member organization session with the mobile app's personal token", async () => {
+    await expectOrganizationRenameAdmitted(await mobileCaller({ amr: ['email'] }), ORG_ID);
   });
 
   it('leaves the legacy bearer able to read an owned organization row', async () => {
@@ -319,6 +444,8 @@ describe('UTS personal-only Agent history guards', () => {
   describe('an SSO-required organization', () => {
     const SSO_ID = 'ses_uts_sso_org_guard_01';
     const SSO_GIT_URL = 'https://github.com/uts-guards/sso-organization';
+    const SSO_RUNTIME_ID = 'ses_uts_sso_runtime_guard_01';
+    const SSO_CLOUD_ID = 'workspace_00000000-0000-4000-8000-000000000004';
     const workosOrganizationId = `org_uts_guards_${randomUUID()}`;
     let ssoOrganization: Organization;
 
@@ -332,18 +459,30 @@ describe('UTS personal-only Agent history guards', () => {
         organization_id: ssoOrganization.id,
         domain: 'uts-personal-guards-sso.example',
       });
-      await db.insert(cli_sessions_v2).values({
-        session_id: SSO_ID,
-        kilo_user_id: user.id,
-        organization_id: ssoOrganization.id,
-        title: TITLE,
-        created_on_platform: 'cli',
-        git_url: SSO_GIT_URL,
-      });
+      await db.insert(cli_sessions_v2).values([
+        {
+          session_id: SSO_ID,
+          kilo_user_id: user.id,
+          organization_id: ssoOrganization.id,
+          title: TITLE,
+          created_on_platform: 'cli',
+          git_url: SSO_GIT_URL,
+        },
+        {
+          session_id: SSO_RUNTIME_ID,
+          kilo_user_id: user.id,
+          organization_id: ssoOrganization.id,
+          title: 'SSO organization runtime fixture',
+          created_on_platform: 'cloud-agent',
+          cloud_agent_session_id: SSO_CLOUD_ID,
+        },
+      ]);
     });
 
     afterAll(async () => {
-      await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, SSO_ID));
+      await db
+        .delete(cli_sessions_v2)
+        .where(inArray(cli_sessions_v2.session_id, [SSO_ID, SSO_RUNTIME_ID]));
       await db
         .delete(organization_sso_domains)
         .where(eq(organization_sso_domains.organization_id, ssoOrganization.id));
@@ -381,7 +520,7 @@ describe('UTS personal-only Agent history guards', () => {
       'refuses session history to a mobile personal token with %s',
       async (_proof, utsInteractiveSso) => {
         const uts = await mobileCaller(utsInteractiveSso);
-        await expectOrganizationReadsRefused(uts, ssoOrganization.id, SSO_ID);
+        await expectOrganizationAccessRefused(uts, ssoOrganization.id, SSO_ID);
       }
     );
 
@@ -420,12 +559,37 @@ describe('UTS personal-only Agent history guards', () => {
       }
     );
 
+    it.each(admittedProofs)(
+      'admits a session rename to a mobile personal token with %s',
+      async (_proof, utsInteractiveSso) => {
+        await expectOrganizationRenameAdmitted(await mobileCaller(utsInteractiveSso), SSO_ID);
+      }
+    );
+
+    it('reads Cloud Agent runtime state for a mobile personal token with an SSO sign-in', async () => {
+      await expectOrganizationRuntimeRead(
+        await mobileCaller({ amr: ['sso'], ssoOrganizationId: workosOrganizationId }),
+        SSO_RUNTIME_ID,
+        SSO_CLOUD_ID,
+        ssoOrganization.id
+      );
+    });
+
+    it('refuses Cloud Agent runtime state to a mobile personal token without SSO', async () => {
+      createControlTokenForRequest.mockReset();
+      const uts = await mobileCaller({ amr: ['email'] });
+      await expect(
+        uts.cliSessionsV2.getWithRuntimeState({ session_id: SSO_RUNTIME_ID })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(createControlTokenForRequest).not.toHaveBeenCalled();
+    });
+
     it('refuses session history to an extension personal token with an SSO sign-in', async () => {
       const uts = await createUtsBearerCallerForUser(user.id, {
         userBearerClientId: KILO_EXTENSION_CLIENT_ID,
         utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: workosOrganizationId },
       });
-      await expectOrganizationReadsRefused(uts, ssoOrganization.id, SSO_ID);
+      await expectOrganizationAccessRefused(uts, ssoOrganization.id, SSO_ID);
     });
   });
 

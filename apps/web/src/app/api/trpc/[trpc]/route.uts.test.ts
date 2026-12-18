@@ -681,6 +681,53 @@ describe('/api/trpc managed personal history', () => {
     ]);
   });
 
+  test.each([
+    ['a mobile personal token', KILO_MOBILE_CLIENT_ID, false],
+    ['an org-bound extension token', KILO_EXTENSION_CLIENT_ID, true],
+  ] as const)(
+    'forwards %s for an organization session runtime state',
+    async (_label, clientId, bound) => {
+      const organization = await createTestOrganization(
+        `runtime-${crypto.randomUUID()}`,
+        owner.id,
+        0
+      );
+      const sessionId = `ses_uts_org_runtime_${crypto.randomUUID()}`;
+      await db.insert(cli_sessions_v2).values({
+        session_id: sessionId,
+        kilo_user_id: owner.id,
+        organization_id: organization.id,
+        title: 'UTS organization runtime forwarding',
+        created_on_platform: 'cloud-agent',
+        cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+      });
+      try {
+        const token = await policyFixture.token({
+          sub: owner.id,
+          scope: readScope,
+          client_id: clientId,
+          sid: crypto.randomUUID(),
+          ...(bound && { org: organization.id }),
+        });
+        const response = await trpcBatch(
+          ['cliSessionsV2.getWithRuntimeState'],
+          token,
+          {},
+          { 0: { session_id: sessionId } }
+        );
+        expect(response.status).toBe(200);
+        const [item] = (await response.json()) as BatchItem[];
+        expect(item?.result?.data).toMatchObject({
+          organization_id: organization.id,
+          runtimeState: { sessionId: cloud },
+        });
+        expect(forwardedPaths(token)).toEqual([`${origin}/trpc/getSession`]);
+      } finally {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+      }
+    }
+  );
+
   test('forwards the separately scoped mobile bearer for personal history hydration', async () => {
     const token = await historyToken(owner, hydrateScope);
     const response = await trpcBatch([hydratePath], token, {}, { 0: { sessionId: cloud } });
@@ -810,6 +857,58 @@ describe('/api/trpc with a UTS token', () => {
 
     const [item] = (await response.json()) as BatchItem[];
     expect(item?.error?.data?.bearerRefusal).not.toEqual({ error: 'org_mismatch' });
+  });
+
+  test('an org-bound extension token searches only its own organization sessions', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`bound-${crypto.randomUUID()}`, user.id, 0);
+    const other = await createTestOrganization(`bound-${crypto.randomUUID()}`, user.id, 0);
+    const title = `Bound search ${crypto.randomUUID()}`;
+    const organizationSession = `ses_uts_bound_org_${crypto.randomUUID()}`;
+    const personalSession = `ses_uts_bound_personal_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values([
+      {
+        session_id: organizationSession,
+        kilo_user_id: user.id,
+        organization_id: organization.id,
+        title,
+        created_on_platform: 'cli',
+      },
+      { session_id: personalSession, kilo_user_id: user.id, title, created_on_platform: 'cli' },
+    ]);
+    try {
+      const token = await fixture.token({
+        sub: user.id,
+        org: organization.id,
+        client_id: KILO_EXTENSION_CLIENT_ID,
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+        sid: crypto.randomUUID(),
+      });
+
+      const own = await trpcBatch(
+        ['cliSessionsV2.search'],
+        token,
+        {},
+        { 0: { search_string: title } }
+      );
+      expect(own.status).toBe(200);
+      const body = await own.text();
+      expect(body).toContain(organizationSession);
+      expect(body).not.toContain(personalSession);
+
+      for (const organizationId of [other.id, null]) {
+        const refused = await trpcBatch(
+          ['cliSessionsV2.search'],
+          token,
+          {},
+          { 0: { search_string: title, organizationId } }
+        );
+        expect(refused.status).toBe(403);
+        expect(await refused.text()).not.toContain(personalSession);
+      }
+    } finally {
+      await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, user.id));
+    }
   });
 
   test('the extension picker returns only the repositories of its authorized owner', async () => {

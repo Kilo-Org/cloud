@@ -23,7 +23,9 @@ import {
 } from '@/lib/integrations/linear-service';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import {
+  assertOAuthOrganizationSso,
   buildInteractiveOrganizationSsoContext,
+  oauthCallbackActorSsoContext,
   oauthCallbackRedirectPath,
   resolveOAuthCallbackActor,
 } from '@/lib/integrations/oauth/common';
@@ -240,6 +242,7 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
       );
     }
     const user = actor.user;
+    const ssoContext = oauthCallbackActorSsoContext(actor);
 
     // Bot-link branch: dispatch on the discriminator-bearing state shape
     // BEFORE running install-flow logic. The two HMACs are over different
@@ -279,7 +282,12 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     }
 
     if (error) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'linear' });
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'linear',
+        ssoContext,
+      });
       captureMessage('Linear OAuth error', {
         level: 'warning',
         tags: { endpoint: 'linear/callback', source: 'linear_oauth' },
@@ -299,7 +307,12 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     }
 
     if (!code) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'linear' });
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'linear',
+        ssoContext,
+      });
       captureMessage('Linear callback missing code', {
         level: 'warning',
         tags: { endpoint: 'linear/callback', source: 'linear_oauth' },
@@ -358,6 +371,7 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     // completion requires the organization role that governs the integration.
     if (owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      await assertOAuthOrganizationSso(ssoContext, owner.id);
     } else if (user.id !== owner.id) {
       return NextResponse.redirect(
         new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)

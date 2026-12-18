@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { NextRequest } from 'next/server';
+import { TRPCError } from '@trpc/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
@@ -8,7 +9,15 @@ import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/org
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   BITBUCKET_CLIENT_ID: 'bitbucket-client-id',
 }));
+const mockAssertOrganizationSso = jest.fn(
+  async (_context: unknown, _organizationId: unknown) => undefined
+);
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
+  assertOrganizationSso: (context: unknown, organizationId: unknown) =>
+    mockAssertOrganizationSso(context, organizationId),
+}));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: jest.fn(),
@@ -71,6 +80,30 @@ describe('GET /api/integrations/bitbucket/connect', () => {
       expect.objectContaining({ id: USER_ID }),
       ORGANIZATION_ID,
       ORGANIZATION_BILLING_ROLES
+    );
+  });
+
+  test('refuses an organization connect when the live SSO policy denies a non-SSO session', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    const response = await callPublicBitbucketConnect();
+
+    const location = response.headers.get('location');
+    expect(location).toBeTruthy();
+    const url = new URL(location ?? '');
+    expect(`${url.pathname}${url.search}`).toBe(
+      `/organizations/${ORGANIZATION_ID}/integrations/bitbucket?error=sso_required`
+    );
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID,
+      ORGANIZATION_BILLING_ROLES
+    );
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      ORGANIZATION_ID
     );
   });
 

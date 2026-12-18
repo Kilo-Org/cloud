@@ -32,6 +32,8 @@ import {
   buildIntegrationOAuthRedirectPathFromState,
   parseOAuthStateOwner,
   cancelMissingCodeProviderOAuthAttempt,
+  assertOAuthOrganizationSso,
+  oauthCallbackActorSsoContext,
   organizationAccessDenialErrorCode,
 } from '@/lib/integrations/oauth/common';
 import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
@@ -59,6 +61,7 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
       );
     }
     const user = actor.user;
+    const ssoContext = oauthCallbackActorSsoContext(actor);
 
     const verifiedOwner = verified?.owner ? parseOAuthStateOwner(verified.owner) : null;
     if (actor.status === 'web_session') {
@@ -71,7 +74,12 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
 
     // Handle OAuth errors from Discord
     if (error) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'discord' });
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'discord',
+        ssoContext,
+      });
       captureMessage('Discord OAuth error', {
         level: 'warning',
         tags: { endpoint: 'discord/callback', source: 'discord_oauth' },
@@ -92,7 +100,12 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
 
     // Validate code is present
     if (!code) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'discord' });
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'discord',
+        ssoContext,
+      });
       captureMessage('Discord callback missing code', {
         level: 'warning',
         tags: { endpoint: 'discord/callback', source: 'discord_oauth' },
@@ -154,6 +167,7 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
     // organization role that governs the integration, not just membership.
     if (owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      await assertOAuthOrganizationSso(ssoContext, owner.id);
     } else {
       // For user-owned integrations, verify it's the same user
       if (user.id !== owner.id) {

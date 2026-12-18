@@ -15,9 +15,19 @@ import {
 } from '@/lib/integrations/platforms/bitbucket/credentials';
 import { scheduleBitbucketRepositoryCachePrime } from '@/lib/integrations/platforms/bitbucket/repository-cache';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { TRPCError } from '@trpc/server';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
+const mockAssertOrganizationSso = jest.fn(
+  async (_context: unknown, _organizationId: unknown) => undefined
+);
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
+  assertOrganizationSso: (context: unknown, organizationId: unknown) =>
+    mockAssertOrganizationSso(context, organizationId),
+}));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: jest.fn(),
@@ -43,6 +53,7 @@ jest.mock('@sentry/nextjs', () => ({
 
 const mockedCaptureException = jest.mocked(captureException);
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
 const mockedExchangeBitbucketOAuthCode = jest.mocked(exchangeBitbucketOAuthCode);
 const mockedFetchBitbucketUser = jest.mocked(fetchBitbucketUser);
 const mockedFetchBitbucketWorkspaces = jest.mocked(fetchBitbucketWorkspaces);
@@ -261,6 +272,35 @@ describe('GET /api/integrations/bitbucket/callback', () => {
 
     expectRedirectLocation(response, '/integrations/bitbucket?error=no_workspaces');
     expect(mockedStoreBitbucketIntegration).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization callback when the live SSO policy denies a non-SSO session', async () => {
+    mockedEnsureMemberOrganizationAccess.mockResolvedValue('owner');
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+      provider: 'bitbucket',
+    });
+
+    const response = await callBitbucketCallbackImplementation(makeRequest(state));
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/bitbucket?error=sso_required`
+    );
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID,
+      expect.any(Array)
+    );
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      ORGANIZATION_ID
+    );
+    expect(mockedExchangeBitbucketOAuthCode).not.toHaveBeenCalled();
+    expect(mockedStoreBitbucketIntegration).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
   });
 
   test('reports authorization revoked during storage as unauthorized', async () => {

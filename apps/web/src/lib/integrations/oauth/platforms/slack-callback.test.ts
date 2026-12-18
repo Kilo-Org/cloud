@@ -6,8 +6,16 @@ const mockUpsertSlackInstallation = jest.fn();
 const mockExchangeSlackOAuthCode = jest.fn();
 const mockCaptureException = jest.fn();
 const mockCaptureMessage = jest.fn();
+const mockAssertOrganizationSso = jest.fn(
+  async (_context: unknown, _organizationId: unknown) => undefined
+);
 
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
+  assertOrganizationSso: (context: unknown, organizationId: unknown) =>
+    mockAssertOrganizationSso(context, organizationId),
+}));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: (...args: unknown[]) =>
@@ -152,6 +160,50 @@ describe('handleSlackOAuthCallback organization authority', () => {
     );
     expect(mockUpsertSlackInstallation).not.toHaveBeenCalled();
     expect(mockExchangeSlackOAuthCode).not.toHaveBeenCalled();
+  });
+
+  it('refuses an organization completion when the live SSO policy denies a non-SSO session', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    const { response } = await callCallback(`org_${ORGANIZATION_ID}`);
+
+    expect(new URL(response.headers.get('location') ?? '').searchParams.get('error')).toBe(
+      'sso_required'
+    );
+    expect(mockEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID,
+      ORGANIZATION_MANAGE_ROLES
+    );
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      ORGANIZATION_ID
+    );
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockExchangeSlackOAuthCode).not.toHaveBeenCalled();
+    expect(mockUpsertSlackInstallation).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without side effects when the SSO policy lookup is unavailable', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      })
+    );
+
+    const { response } = await callCallback(`org_${ORGANIZATION_ID}`);
+
+    expect(new URL(response.headers.get('location') ?? '').searchParams.get('error')).toBe(
+      'installation_failed'
+    );
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockExchangeSlackOAuthCode).not.toHaveBeenCalled();
+    expect(mockUpsertSlackInstallation).not.toHaveBeenCalled();
+    expect(mockCaptureException).toHaveBeenCalled();
   });
 
   it('completes an organization installation', async () => {

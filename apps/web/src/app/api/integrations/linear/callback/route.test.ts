@@ -879,6 +879,54 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
     );
     expect(mockConsumeProviderOAuthAttempt).toHaveBeenCalledTimes(1);
   });
+
+  test('refuses an organization install when the live SSO policy denies a non-SSO session', async () => {
+    mockSsoPolicy = REQUIRED_SSO_POLICY;
+    const state = await createOrgProviderState();
+
+    const response = await callLinearCallback(
+      makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+    );
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/linear?error=sso_required`
+    );
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID,
+      ORGANIZATION_BILLING_ROLES
+    );
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      ORGANIZATION_ID
+    );
+    expect(mockedEnsureMemberOrganizationAccess.mock.invocationCallOrder[0]!).toBeLessThan(
+      mockAssertOrganizationSso.mock.invocationCallOrder[0]!
+    );
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertLinearInstallation).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('fails closed without consuming the attempt when the SSO policy lookup is unavailable', async () => {
+    mockSsoPolicy = 'error';
+    const state = await createOrgProviderState();
+
+    const response = await callLinearCallback(
+      makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+    );
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/linear?error=installation_failed`
+    );
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertLinearInstallation).not.toHaveBeenCalled();
+    expect(mockedCaptureException).toHaveBeenCalled();
+  });
 });
 
 describe('GET /api/integrations/linear/callback bot-link flow', () => {

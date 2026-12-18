@@ -12,7 +12,15 @@ import {
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { handleDoltHubOAuthCallback } from '@/lib/integrations/oauth/platforms/dolthub-callback';
 
+const mockAssertOrganizationSso = jest.fn(
+  async (_context: unknown, _organizationId: unknown) => undefined
+);
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
+  assertOrganizationSso: (context: unknown, organizationId: unknown) =>
+    mockAssertOrganizationSso(context, organizationId),
+}));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: jest.fn(),
@@ -166,6 +174,34 @@ describe('handleDoltHubOAuthCallback owner authorization', () => {
     });
     expect(redirectPath(response)).toBe(
       `/organizations/${ORGANIZATION_ID}/integrations/dolthub?success=installed`
+    );
+  });
+
+  test('refuses an organization completion when the live SSO policy denies a non-SSO session', async () => {
+    mockedEnsureMemberOrganizationAccess.mockResolvedValue('owner');
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+      provider: 'dolthub',
+    });
+
+    const response = await handleDoltHubOAuthCallback(makeRequest(state));
+
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID,
+      ORGANIZATION_BILLING_ROLES
+    );
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      ORGANIZATION_ID
+    );
+    expect(mockedExchangeDoltHubOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertDoltHubInstallation).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+    expect(redirectPath(response)).toBe(
+      `/organizations/${ORGANIZATION_ID}/integrations/dolthub?error=sso_required`
     );
   });
 

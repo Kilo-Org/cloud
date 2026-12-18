@@ -79,7 +79,7 @@ describe('GET /api/avatars/[id]', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('Content-Type')).toBe('image/png');
     expect(response.headers.get('Content-Length')).toBe(String(rawBytes.byteLength));
-    expect(response.headers.get('Cache-Control')).toBe('public, max-age=3600, s-maxage=86400');
+    expect(response.headers.get('Cache-Control')).toBe('public, max-age=300, s-maxage=300');
     expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
     expect(response.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
     expect(response.headers.get('Cross-Origin-Resource-Policy')).toBe('cross-origin');

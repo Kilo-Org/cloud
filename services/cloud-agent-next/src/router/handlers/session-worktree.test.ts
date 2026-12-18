@@ -289,6 +289,7 @@ function fixture(options?: {
   omitAuthToken?: boolean;
   omitNextAuthSecret?: boolean;
   worktreeChatAdmission?: WorktreeChatAdmission;
+  legacyTokenOrganizationId?: string;
 }) {
   const userId = options?.userId ?? USER_ID;
   const metadata =
@@ -333,6 +334,9 @@ function fixture(options?: {
       ? { worktreeChatAdmission: options.worktreeChatAdmission }
       : {}),
     ...(options?.botId ? { botId: options.botId } : {}),
+    ...(options?.legacyTokenOrganizationId
+      ? { legacyTokenOrganizationId: options.legacyTokenOrganizationId }
+      : {}),
     request: { headers } as Request,
     env: {
       CONTAINER_USAGE_METER: {
@@ -482,6 +486,14 @@ describe('createWorktreeChat request validation and authorization', () => {
     expect(createSessionForCloudAgentMock).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: proposed })
     );
+  });
+
+  it('rejects an organization-bound legacy token creating a personal worktree chat', async () => {
+    const { caller, input } = fixture({ legacyTokenOrganizationId: ORGANIZATION_ID });
+
+    await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(admitOperationMock).not.toHaveBeenCalled();
+    expect(createSessionForCloudAgentMock).not.toHaveBeenCalled();
   });
 
   it('requires a user token before loading source ownership', async () => {

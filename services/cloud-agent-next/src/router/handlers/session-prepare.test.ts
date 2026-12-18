@@ -875,6 +875,27 @@ describe('prepareSession operation-ledger admission gate', () => {
     });
   });
 
+  it('checks the session tenant before updating a session for an organization-bound legacy token', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    requireCurrentSessionAccessMock.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Credential is bound to another organization' })
+    );
+    const context = { ...createContext(), legacyTokenOrganizationId: organizationId };
+
+    await expect(
+      router.createCaller(context).updateSession({
+        cloudAgentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cloudAgentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+        expectedOrganizationId: organizationId,
+      })
+    );
+    expect(getSandboxSessionStubMock).not.toHaveBeenCalled();
+  });
+
   it('retains normal repository and model access checks for interactive parents', async () => {
     const input = {
       prompt: 'parent',

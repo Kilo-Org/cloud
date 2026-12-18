@@ -105,7 +105,7 @@ describe('balanceMiddleware', () => {
     );
   }
 
-  function createTrpcApp(authority?: CloudAgentAuthority) {
+  function createTrpcApp(authority?: CloudAgentAuthority, legacyTokenOrganizationId?: string) {
     const calls: string[] = [];
     const sendInputs: unknown[] = [];
     const testRouter = router({
@@ -149,6 +149,7 @@ describe('balanceMiddleware', () => {
       c.set('userId', 'user-123');
       c.set('authToken', 'token-123');
       if (authority) c.set('cloudAgentAuthority', authority);
+      if (legacyTokenOrganizationId) c.set('legacyTokenOrganizationId', legacyTokenOrganizationId);
       await next();
     });
     app.use('/trpc/*', balanceMiddleware);
@@ -161,6 +162,7 @@ describe('balanceMiddleware', () => {
           userId: c.get('userId'),
           authToken: c.get('authToken'),
           cloudAgentAuthority: c.get('cloudAgentAuthority'),
+          legacyTokenOrganizationId: c.get('legacyTokenOrganizationId'),
           request: c.req.raw,
         }),
       })
@@ -822,6 +824,56 @@ describe('balanceMiddleware', () => {
         organizationId: 'org-current',
       },
     });
+  });
+
+  it('enforces an organization-bound legacy token on session-scoped mutations', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    requireCurrentSessionAccessMock.mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId,
+    });
+    const { app, calls } = createTrpcApp(undefined, organizationId);
+
+    const response = await postTrpcApp(app, '/trpc/sendMessageV2', {
+      cloudAgentSessionId: 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+      payload: { type: 'prompt', prompt: 'follow up', mode: 'code', model: 'test/model' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith({
+      env,
+      kiloUserId: 'user-123',
+      cloudAgentSessionId: 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      expectedOrganizationId: organizationId,
+    });
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', organizationId, env, undefined);
+    expect(calls).toEqual(['sendMessageV2']);
+  });
+
+  it('rejects a non-session mutation that escapes an organization-bound legacy token before balance', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const otherOrganizationId = '22222222-2222-4222-8222-222222222222';
+    const { app, calls } = createTrpcApp(undefined, organizationId);
+
+    for (const input of [{}, { options: { kilocodeOrganizationId: otherOrganizationId } }]) {
+      const response = await postTrpcApp(app, '/trpc/start', input);
+      expect(response.status).toBe(403);
+    }
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
+
+  it('accepts a matching organization scope for an organization-bound legacy token', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const { app } = createTrpcApp(undefined, organizationId);
+
+    const response = await postTrpcApp(app, '/trpc/start', {
+      options: { kilocodeOrganizationId: organizationId.toUpperCase() },
+    });
+
+    expect(response.status).toBe(200);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', organizationId, env, undefined);
   });
 
   it('overlaps workspace spawn context and parent balance checks with session access', async () => {

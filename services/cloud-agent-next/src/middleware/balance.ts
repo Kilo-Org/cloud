@@ -32,6 +32,7 @@ import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../internal-serv
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 import { validateUtsWriteAdmission } from '../uts-write-admission.js';
 import { SendMessageV2Input } from '../router/schemas.js';
+import { effectiveHostedTenant } from '../hosted-tenant.js';
 
 const SESSION_SCOPED_MUTATIONS = new Set([
   'sendMessageV2',
@@ -243,7 +244,10 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       return buildTrpcErrorResponse(401, 'Missing auth token', procedureLabel);
     }
     const cloudAgentAuthority = c.get('cloudAgentAuthority');
-    const hostedTenant = c.get('hostedTenant');
+    const tenant = effectiveHostedTenant({
+      hostedTenant: c.get('hostedTenant'),
+      legacyTokenOrganizationId: c.get('legacyTokenOrganizationId'),
+    });
 
     const validationCache = new Map<string, Promise<BalanceOnlyResult>>();
     const validateScope = (
@@ -359,8 +363,8 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
               scope.sessionId,
               authority !== undefined
                 ? authority.organizationId
-                : hostedTenant !== undefined
-                  ? hostedTenant.organizationId
+                : tenant !== undefined
+                  ? tenant.organizationId
                   : scope.orgId
             )
           : undefined;
@@ -426,7 +430,11 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         });
       }
 
-      return checkBalance(authToken, scope.orgId, 'user').then((balanceOutcome): CallOutcome => {
+      return checkBalance(
+        authToken,
+        tenant !== undefined ? (tenant.organizationId ?? undefined) : scope.orgId,
+        'user'
+      ).then((balanceOutcome): CallOutcome => {
         const balanceFailure = balanceFailureOf(balanceOutcome);
         return balanceFailure ? { ok: false, failure: balanceFailure } : { ok: true };
       });
@@ -452,6 +460,23 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       const sessionScoped = SESSION_SCOPED_MUTATIONS.has(call.procedure);
       if (sessionScoped && !scope.sessionId) {
         return buildTrpcErrorResponse(400, 'Invalid request body', call.procedure);
+      }
+      if (tenant !== undefined && !sessionScoped && authority === undefined) {
+        const requestedOrganizationId = scope.orgId ?? null;
+        const boundOrganizationId =
+          tenant.organizationId === null ? null : tenant.organizationId.toLowerCase();
+        const matches =
+          requestedOrganizationId === null
+            ? boundOrganizationId === null
+            : boundOrganizationId !== null &&
+              requestedOrganizationId.toLowerCase() === boundOrganizationId;
+        if (!matches) {
+          return buildTrpcErrorResponse(
+            403,
+            'Credential is bound to another organization',
+            call.procedure
+          );
+        }
       }
       preparedCalls.push({ call, authority, scope, sessionScoped });
     }
@@ -488,7 +513,7 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         const failure = outcome.failure;
         switch (failure.kind) {
           case 'sessionAccess': {
-            if (hostedTenant !== undefined) {
+            if (tenant !== undefined) {
               const refused =
                 failure.error instanceof TRPCError && failure.error.code === 'FORBIDDEN';
               logger

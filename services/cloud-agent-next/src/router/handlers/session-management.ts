@@ -365,8 +365,23 @@ export function createSessionManagementHandlers() {
       )
       .mutation(async ({ input, ctx }) => {
         const sessionId = input.sessionId as SessionId;
+        const expectedOrganizationId = expectedSessionOrganizationId(ctx);
         return withLogTags({ source: 'cleanupSession' }, () =>
-          deleteSessionResources(sessionId, ctx.userId, ctx.env)
+          deleteSessionResources(
+            sessionId,
+            ctx.userId,
+            ctx.env,
+            expectedOrganizationId === undefined
+              ? undefined
+              : async () => {
+                  await requireCurrentSessionAccess({
+                    env: ctx.env,
+                    kiloUserId: ctx.userId,
+                    cloudAgentSessionId: sessionId,
+                    expectedOrganizationId,
+                  });
+                }
+          )
         );
       }),
 

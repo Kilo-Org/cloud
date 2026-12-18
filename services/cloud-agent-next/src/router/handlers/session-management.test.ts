@@ -193,6 +193,27 @@ it('does not require session access to delete a session that was never reserved'
   expect(stub.deleteSession).not.toHaveBeenCalled();
 });
 
+it('checks session tenant ownership before cleaning up for an organization-bound legacy token', async () => {
+  const { context, stub } = setup();
+  const organizationId = '11111111-1111-4111-8111-111111111111';
+  access.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+  const caller = router(createSessionManagementHandlers()).createCaller({
+    ...context,
+    legacyTokenOrganizationId: organizationId,
+    request: { headers: new Headers({ 'x-internal-api-key': 'internal-secret' }) } as Request,
+    env: { ...context.env, INTERNAL_API_SECRET: 'internal-secret' },
+  });
+
+  await expect(caller.cleanupSession({ sessionId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(access).toHaveBeenCalledWith(
+    expect.objectContaining({
+      cloudAgentSessionId: sessionId,
+      expectedOrganizationId: organizationId,
+    })
+  );
+  expect(stub.deleteSession).not.toHaveBeenCalled();
+});
+
 describe('personal session deletion', () => {
   const expectedKiloSessionId = 'ses_12345678901234567890123456';
   const deleteInput = { sessionId, kiloSessionId: expectedKiloSessionId };

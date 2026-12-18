@@ -11,6 +11,7 @@ import { getSandboxSelectionCapabilities } from '../../sandbox-selection.js';
 import { resolveSavedSandboxAllocation } from '../../session/sandbox-allocation-resolution.js';
 import { cloudAgentAllocationOffersReadProcedure } from '../auth.js';
 import { assertOrganizationMembership } from './organization-membership.js';
+import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 
 export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedure
   .input(
@@ -31,6 +32,7 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
   )
   .output(sandboxSelectionCapabilitiesSchema)
   .query(async ({ input, ctx }) => {
+    assertHostedTenant(effectiveHostedTenant(ctx), input.kilocodeOrganizationId);
     const scopedUserId = ctx.utsAllocationOffersUserId;
     // The scope names one organization; a request for another (or for none) is refused.
     if (

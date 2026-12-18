@@ -16,11 +16,44 @@ export function assertHostedTenant(
   tenant: HostedTenant | undefined,
   organizationId: string | null | undefined
 ): void {
-  if (tenant === undefined || (organizationId ?? null) === tenant.organizationId) return;
+  if (tenant === undefined) return;
+  const expected = tenant.organizationId === null ? null : tenant.organizationId.toLowerCase();
+  const requested =
+    organizationId === null || organizationId === undefined
+      ? null
+      : organizationId.toLowerCase();
+  if (requested === expected) return;
   throw new TRPCError({
     code: 'FORBIDDEN',
     message: 'Credential is bound to another organization',
   });
+}
+
+function assertBoundTenantInput(ctx: TRPCContext, rawInput: unknown): void {
+  const tenant = effectiveHostedTenant(ctx);
+  if (tenant === undefined) return;
+  if (typeof rawInput !== 'object' || rawInput === null || Array.isArray(rawInput)) return;
+  const input = rawInput as Record<string, unknown>;
+  const candidates: unknown[] = [];
+  for (const key of ['organizationId', 'kilocodeOrganizationId']) {
+    if (Object.hasOwn(input, key) && input[key] !== undefined) candidates.push(input[key]);
+  }
+  const options = input.options;
+  if (typeof options === 'object' && options !== null && !Array.isArray(options)) {
+    const record = options as Record<string, unknown>;
+    if (
+      Object.hasOwn(record, 'kilocodeOrganizationId') &&
+      record.kilocodeOrganizationId !== undefined
+    )
+      candidates.push(record.kilocodeOrganizationId);
+  }
+  for (const value of candidates) {
+    assertHostedTenant(tenant, typeof value === 'string' ? value : null);
+  }
+}
+
+export function assertHostedTenantInput(ctx: TRPCContext, rawInput: unknown): void {
+  assertBoundTenantInput(ctx, rawInput);
 }
 
 /**

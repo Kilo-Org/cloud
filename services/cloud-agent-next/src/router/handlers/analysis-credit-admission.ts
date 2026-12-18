@@ -3,6 +3,7 @@ import { TRPCError } from '@trpc/server';
 import { authorizeBotSession, botGrantDenied } from '../../bot-work-grant.js';
 import { validateBalanceOnly } from '../../balance-validation.js';
 import { protectedProcedure } from '../auth.js';
+import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 
 export const analysisCreditAdmissionResultSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('admitted') }),
@@ -59,6 +60,7 @@ export const getAnalysisCreditAdmission = protectedProcedure
         throw error;
       }
     }
+    assertHostedTenant(effectiveHostedTenant(ctx), input.organizationId);
     const balance = await validateBalanceOnly(
       ctx.authToken,
       input.organizationId,

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { isPreviewEnabled, previewHostTemplate, previewTargetId } from '../../preview/host.js';
 import { previewTargetSchema } from '../../shared/preview-target.js';
 import { cloudAgentPreviewOptionsReadProcedure } from '../auth.js';
+import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 
 const previewOptionsInputSchema = z
   .object({
@@ -36,6 +37,7 @@ export const getPreviewOptions = cloudAgentPreviewOptionsReadProcedure
     ])
   )
   .query(({ ctx, input }) => {
+    assertHostedTenant(effectiveHostedTenant(ctx), input.organizationId);
     const suffix = ctx.env.PREVIEW_HOST_SUFFIX;
     if (ctx.utsSessionReaderUserId !== undefined && input.organizationId !== undefined) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Preview scope is personal only' });

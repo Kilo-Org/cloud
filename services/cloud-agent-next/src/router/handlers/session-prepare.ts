@@ -25,6 +25,7 @@ import { logger, withLogTags } from '../../logger.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import type { TRPCContext } from '../../types.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 
@@ -513,6 +514,14 @@ const updateSessionHandler = internalApiProtectedProcedure
       });
       logger.info('Updating session');
 
+      if (ctx.botWorkGrant === undefined) {
+        await requireCurrentSessionAccess({
+          env: ctx.env,
+          kiloUserId: ctx.userId,
+          cloudAgentSessionId: input.cloudAgentSessionId,
+          expectedOrganizationId: expectedSessionOrganizationId(ctx),
+        });
+      }
       await authorizeBotExecution(ctx, input.cloudAgentSessionId, 'continue', undefined, true);
       const stub = getSandboxSessionStub(ctx.env, ctx.userId, input.cloudAgentSessionId);
 

@@ -389,6 +389,7 @@ async function loadWorktreeSource(
   if (ctx.botId !== undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
+  assertHostedTenant(effectiveHostedTenant(ctx), input.kilocodeOrganizationId);
 
   if (input.kilocodeOrganizationId) {
     await assertOrganizationMembership(db, ctx.userId, input.kilocodeOrganizationId);

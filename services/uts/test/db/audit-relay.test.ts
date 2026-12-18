@@ -29,6 +29,10 @@ beforeAll(async () => {
   app = await db.connect('uts_app_a');
   owner = await db.connectAsOwner();
   outbox = identityStoreOutbox(new IdentityStore(app));
+  for (;;) {
+    const steps = await withStore(store => maintainAuditPartitions(store));
+    if (!steps.some(step => step.action === 'created')) break;
+  }
 });
 afterAll(() => db.drop());
 
@@ -199,10 +203,17 @@ describe('audit outbox relay against the identity store', () => {
   it('reports the age of a shard first unrelayed row', async () => {
     const shard = 5;
     await insertIntoShard(app, shard, 1);
+    const createdAt = (
+      await owner.query<{ created_at: Date }>(`SELECT now() - interval '90 seconds' AS created_at`)
+    ).rows[0].created_at;
     await owner.query(
-      `UPDATE uts.audit_events SET created_at = now() - interval '90 seconds' WHERE shard = $1`,
-      [shard]
+      `SELECT 1 FROM uts.audit_partition_maintenance_at($1, 1) WHERE action = 'created'`,
+      [createdAt]
     );
+    await owner.query(`UPDATE uts.audit_events SET created_at = $1 WHERE shard = $2`, [
+      createdAt,
+      shard,
+    ]);
     const ages = await withStore(store => unrelayedAges(store));
     const age = ages.find(entry => entry.shard === shard)?.ageSeconds ?? 0;
     expect(age).toBeGreaterThan(60);

@@ -12,6 +12,7 @@ import {
 } from './native-conversation-reducer';
 import { messageIDFromEventID } from './message-id';
 import {
+  clearNativeConversationProjectionCache,
   reduceNativePendingRequests,
   type NativePendingRequests,
 } from './native-conversation-source';
@@ -1700,6 +1701,7 @@ export class NativeSyncClient {
     const clearTranscript = () => {
       for (const item of state.messages) clearedIDs.add(item.message.id);
       known.clear();
+      clearNativeConversationProjectionCache(sessionID);
       publish({ messages: [] });
     };
     return {
@@ -1792,6 +1794,7 @@ export class NativeSyncClient {
         // The closed session's snapshot history is gone, so its retained attachment bodies
         // leave with it instead of occupying the shared budget.
         this.snapshotBlobs.forgetSession(sessionID);
+        clearNativeConversationProjectionCache(sessionID);
         state = {
           ...state,
           session: undefined,

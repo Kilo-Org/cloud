@@ -46,6 +46,7 @@ const mocks = vi.hoisted(() => ({
   purgeChat: vi.fn(),
   sendMessage: vi.fn(),
   reply: vi.fn(),
+  membership: vi.fn(),
 }));
 
 vi.mock('@kilocode/db/client', async importOriginal => ({
@@ -54,6 +55,10 @@ vi.mock('@kilocode/db/client', async importOriginal => ({
 }));
 vi.mock('@kilocode/worker-utils/organization-sso', () => ({
   readOrganizationCredentialAccess: mocks.access,
+}));
+vi.mock('@kilocode/worker-utils/organization-membership', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  hasEffectiveOrganizationAccess: mocks.membership,
 }));
 vi.mock('@kilocode/worker-utils/kilo-token-auth', async importOriginal => ({
   ...(await importOriginal<object>()),
@@ -198,6 +203,7 @@ beforeEach(async () => {
   mocks.access.mockReset().mockResolvedValue('admitted');
   mocks.pepper.mockReset().mockResolvedValue({ pepper: 'fixture-pepper', blocked: false });
   mocks.serviceToken.mockReset().mockResolvedValue({ kind: 'token', token: 'fixture-caller' });
+  mocks.membership.mockReset().mockResolvedValue(true);
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: URL, init: RequestInit) => {
@@ -1518,6 +1524,24 @@ it('checks the Factory grant even when the billing generation cannot be read', a
     retryable: true,
   });
   expect(loadRecordedAdmission).toHaveBeenCalledOnce();
+});
+
+it('denies an org workspace with a recorded admission after organization membership is revoked', async () => {
+  mocks.membership.mockResolvedValue(false);
+  await expect(
+    admitWorkspaceCompute({
+      env,
+      owner: { userId: USER, orgId: ORG_ID },
+      providerBinding: BINDING,
+      allocation: 'cloudflare-containers-standard-3',
+      recordedAdmission: { admitted: true, policy: 'charged', billingGeneration: 'gen-1' },
+    })
+  ).resolves.toEqual({ ok: false, reason: 'organization_access_revoked' });
+  expect(mocks.membership).toHaveBeenCalledOnce();
+  expect(mocks.membership.mock.calls[0]?.[1]).toEqual({
+    kiloUserId: USER,
+    organizationId: ORG_ID,
+  });
 });
 
 it('rechecks a downgrade, preserves the managed allowlist, and treats billing failure as retryable', async () => {

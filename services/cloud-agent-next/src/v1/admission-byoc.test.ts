@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import type * as KiloTokenAuthModule from '@kilocode/worker-utils/kilo-token-auth';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
 import type * as AwsResolverModule from '../byoc/aws-credential-resolver.js';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import type { Env } from '../types.js';
@@ -16,6 +18,11 @@ vi.mock('@kilocode/worker-utils/kilo-token-auth', async importOriginal => ({
   ...(await importOriginal<typeof KiloTokenAuthModule>()),
   findKiloUserPepper: vi.fn(),
 }));
+vi.mock('@kilocode/worker-utils/organization-membership', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationMembershipModule>()),
+  hasEffectiveOrganizationAccess: vi.fn(),
+}));
+vi.mock('../db/pg.js', () => ({ getPgDb: () => ({}) }));
 
 const env = {
   ENVIRONMENT: 'test',
@@ -37,6 +44,7 @@ function workspace(providerBinding: unknown): WorkspaceSpecRecord {
 beforeEach(() => {
   vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
   vi.mocked(fetchAwsByocConnection).mockReset();
+  vi.mocked(hasEffectiveOrganizationAccess).mockReset().mockResolvedValue(true);
 });
 
 describe('a transient BYOC entitlement lookup', () => {
@@ -180,6 +188,70 @@ describe('managed workspace admission', () => {
         env: { ...managedEnv(getBillingPolicy), SANDBOX_V1_ENABLED_IDS: '' },
       })
     ).resolves.toEqual({ ok: false, reason: 'rollout_not_enabled' });
+  });
+
+  it('denies a removed organization member even with a recorded admission', async () => {
+    vi.mocked(hasEffectiveOrganizationAccess).mockResolvedValueOnce(false);
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+    await expect(
+      admitWorkspaceCompute({
+        env: managedEnv(getBillingPolicy),
+        owner: { userId: 'user-removed', orgId: 'org-removed' },
+        providerBinding: binding,
+        allocation: 'cloudflare-containers-standard-3',
+        recordedAdmission: { admitted: true, policy: 'charged', billingGeneration: 'gen-1' },
+      })
+    ).resolves.toEqual({ ok: false, reason: 'organization_access_revoked' });
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: 'user-removed',
+      organizationId: 'org-removed',
+    });
+    expect(getBillingPolicy).not.toHaveBeenCalled();
+  });
+
+  it('treats a transient organization membership lookup failure as retryable', async () => {
+    vi.mocked(hasEffectiveOrganizationAccess).mockRejectedValueOnce(new Error('db offline'));
+    await expect(
+      admitWorkspaceCompute({
+        env: managedEnv(vi.fn()),
+        owner: { userId: 'user-org', orgId: 'org-1' },
+        providerBinding: binding,
+        allocation: 'cloudflare-containers-standard-3',
+        recordedAdmission: { admitted: true, policy: 'charged', billingGeneration: 'gen-1' },
+      })
+    ).resolves.toEqual({
+      ok: false,
+      reason: 'organization_membership_unavailable',
+      retryable: true,
+    });
+  });
+
+  it('reuses a recorded admission for an active organization member', async () => {
+    const getBillingPolicy = vi.fn();
+    await expect(
+      admitWorkspaceCompute({
+        env: managedEnv(getBillingPolicy),
+        owner: { userId: 'user-active', orgId: 'org-1' },
+        providerBinding: binding,
+        allocation: 'cloudflare-containers-standard-3',
+        recordedAdmission: { admitted: true, policy: 'charged', billingGeneration: 'gen-1' },
+      })
+    ).resolves.toEqual({ ok: true });
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+    expect(getBillingPolicy).not.toHaveBeenCalled();
+  });
+
+  it('does not query organization membership for a personal workspace', async () => {
+    await expect(
+      admitWorkspaceCompute({
+        env: managedEnv(vi.fn()),
+        owner: { userId: 'user-personal', orgId: null },
+        providerBinding: binding,
+        allocation: 'cloudflare-containers-standard-3',
+        recordedAdmission: { admitted: true, policy: 'charged', billingGeneration: 'gen-1' },
+      })
+    ).resolves.toEqual({ ok: true });
+    expect(hasEffectiveOrganizationAccess).not.toHaveBeenCalled();
   });
 
   it('keeps the live BYOC check when a recorded admission exists', async () => {

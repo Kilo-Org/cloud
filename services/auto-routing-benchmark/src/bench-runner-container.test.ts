@@ -481,3 +481,311 @@ it('refuses a probe envelope that is not the issued capability pair', async () =
   expect(response.headers.get('x-benchmark-runner')).toBe('invalid');
   expect(worker).not.toHaveBeenCalled();
 });
+
+const RUN_DELIVERY_STATE_HEADER = 'x-kilo-benchmark-delivery-state';
+const IDLE_STOP_CALLBACK = 'postRunIdleStop';
+
+function runRequest(signal?: AbortSignal) {
+  return new Request('http://container/run', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+    signal,
+  });
+}
+
+function settledRunResponse(deliveryState: string | null = 'settled', status = 200) {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (deliveryState !== null) headers[RUN_DELIVERY_STATE_HEADER] = deliveryState;
+  return Response.json(
+    status === 200
+      ? { exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' }
+      : { error: 'failed' },
+    { status, headers }
+  );
+}
+
+it('stops a running container promptly after a settled synchronous run', async () => {
+  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  const getState = vi
+    .spyOn(Container.prototype, 'getState')
+    .mockResolvedValue({ status: 'healthy', lastChange: 0 });
+  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
+  const container = createContainer();
+
+  const response = await container.fetch(runRequest());
+
+  expect(response.status).toBe(200);
+  expect(schedule).toHaveBeenCalledExactlyOnceWith(30, IDLE_STOP_CALLBACK, expect.any(Number));
+  const token = schedule.mock.calls[0][2];
+  await container.postRunIdleStop(token);
+  expect(getState).toHaveBeenCalledOnce();
+  expect(stop).toHaveBeenCalledOnce();
+});
+
+it('schedules prompt shutdown after a settled synchronous cancellation', async () => {
+  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(
+    Response.json(
+      { error: 'case cancelled', cancelled: true },
+      { status: 409, headers: { [RUN_DELIVERY_STATE_HEADER]: 'settled' } }
+    )
+  );
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  const container = createContainer();
+
+  const response = await container.fetch(runRequest());
+
+  expect(response.status).toBe(409);
+  expect(schedule).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['retrying delivery', () => settledRunResponse('retrying')],
+  ['missing delivery state', () => settledRunResponse(null)],
+  ['a 500 response', () => settledRunResponse('settled', 500)],
+] as const)('keeps the full idle fallback for %s', async (_name, makeResponse) => {
+  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(makeResponse());
+  const schedule = vi.spyOn(Container.prototype, 'schedule');
+  const container = createContainer();
+
+  const response = await container.fetch(runRequest());
+
+  expect(response.status).toBeGreaterThanOrEqual(200);
+  expect(schedule).not.toHaveBeenCalled();
+});
+
+it('keeps the full idle fallback when the caller aborts before the run settles', async () => {
+  const caller = new AbortController();
+  vi.spyOn(Container.prototype, 'fetch').mockImplementation(async () => {
+    caller.abort();
+    return settledRunResponse();
+  });
+  const schedule = vi.spyOn(Container.prototype, 'schedule');
+  const container = createContainer();
+
+  await container.fetch(runRequest(caller.signal));
+
+  expect(schedule).not.toHaveBeenCalled();
+});
+
+it('does not alter a completed run response when idle-stop scheduling fails', async () => {
+  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
+  vi.spyOn(Container.prototype, 'schedule').mockRejectedValue(new Error('alarm unavailable'));
+  const container = createContainer();
+
+  const response = await container.fetch(runRequest());
+
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ exitCode: 0 });
+});
+
+it('cancels a pending idle stop on new container work but not on a probe', async () => {
+  const containerFetch = vi
+    .spyOn(Container.prototype, 'fetch')
+    .mockResolvedValue(settledRunResponse());
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  const deleteSchedules = vi.spyOn(Container.prototype, 'deleteSchedules');
+  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
+  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
+    status: 'healthy',
+    lastChange: 0,
+  });
+  const container = createContainer();
+
+  await container.fetch(runRequest());
+  const token = schedule.mock.calls[0][2];
+  deleteSchedules.mockClear();
+
+  const worker = vi.fn(
+    async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+  );
+  vi.stubGlobal('fetch', worker);
+  const probe = await container.fetch(
+    probeRequest({ execution: { ...probeExecution, runId: 'probe-run' } })
+  );
+  expect(probe.status).toBe(200);
+  expect(deleteSchedules).not.toHaveBeenCalled();
+
+  containerFetch.mockResolvedValue(Response.json({ exitCode: 0, durationMs: 1 }));
+  await container.fetch(new Request('http://container/warmup', { method: 'POST' }));
+  expect(deleteSchedules).toHaveBeenCalledWith(IDLE_STOP_CALLBACK);
+  await container.postRunIdleStop(token);
+  expect(stop).not.toHaveBeenCalled();
+});
+
+it('does not stop a container while another container request is active', async () => {
+  const release = Promise.withResolvers<Response>();
+  const containerFetch = vi
+    .spyOn(Container.prototype, 'fetch')
+    .mockResolvedValueOnce(settledRunResponse())
+    .mockImplementationOnce(() => release.promise);
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
+  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
+    status: 'healthy',
+    lastChange: 0,
+  });
+  const container = createContainer();
+
+  await container.fetch(runRequest());
+  const token = schedule.mock.calls[0][2];
+  const inFlight = container.fetch(runRequest());
+  await vi.waitFor(() => expect(containerFetch).toHaveBeenCalledTimes(2));
+  await container.postRunIdleStop(token);
+  expect(stop).not.toHaveBeenCalled();
+
+  release.resolve(settledRunResponse());
+  await inFlight;
+});
+
+it('leaves a container that is no longer running untouched when the idle callback fires', async () => {
+  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
+    status: 'stopped',
+    lastChange: 0,
+  });
+  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
+  const container = createContainer();
+
+  await container.fetch(runRequest());
+  await container.postRunIdleStop(schedule.mock.calls[0][2]);
+
+  expect(stop).not.toHaveBeenCalled();
+});
+
+it('persists the idle-stop generation so a restarted object still stops promptly', async () => {
+  const storage = fakeStorage();
+  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
+  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
+    status: 'healthy',
+    lastChange: 0,
+  });
+  const beforeRestart = createContainer({ storage });
+
+  await beforeRestart.fetch(runRequest());
+  const token = schedule.mock.calls[0][2];
+
+  const afterRestart = createContainer({ storage });
+  await afterRestart.postRunIdleStop(token);
+  expect(stop).toHaveBeenCalledOnce();
+});
+
+function gatedStorage() {
+  const base = fakeStorage();
+  let blocking = false;
+  let entered = Promise.withResolvers<void>();
+  let gate = Promise.withResolvers<void>();
+  return {
+    storage: {
+      get: base.get,
+      delete: base.delete,
+      list: base.list,
+      put: async (key: string, value: unknown) => {
+        if (blocking) {
+          entered.resolve();
+          await gate.promise;
+        }
+        await base.put(key, value);
+      },
+    },
+    blockPuts() {
+      blocking = true;
+      entered = Promise.withResolvers<void>();
+      gate = Promise.withResolvers<void>();
+    },
+    waitForPut() {
+      return entered.promise;
+    },
+    releasePuts() {
+      blocking = false;
+      gate.resolve();
+    },
+  };
+}
+
+it('counts a new container request before awaiting idle-stop cancellation', async () => {
+  const gated = gatedStorage();
+  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  const getStateGate = Promise.withResolvers<{ status: 'healthy'; lastChange: number }>();
+  const getState = vi
+    .spyOn(Container.prototype, 'getState')
+    .mockReturnValueOnce(getStateGate.promise);
+  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
+  const container = createContainer({ storage: gated.storage });
+
+  await container.fetch(runRequest());
+  const token = schedule.mock.calls[0][2];
+
+  const stopping = container.postRunIdleStop(token);
+  await vi.waitFor(() => expect(getState).toHaveBeenCalledOnce());
+
+  gated.blockPuts();
+  const next = container.fetch(new Request('http://container/warmup', { method: 'POST' }));
+  await gated.waitForPut();
+
+  getStateGate.resolve({ status: 'healthy', lastChange: 0 });
+  await stopping;
+  expect(stop).not.toHaveBeenCalled();
+
+  gated.releasePuts();
+  await next;
+});
+
+it('does not arm a superseded idle stop while a new request is being accepted', async () => {
+  const gated = gatedStorage();
+  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  const deleteSchedules = vi.spyOn(Container.prototype, 'deleteSchedules');
+  const container = createContainer({ storage: gated.storage });
+
+  gated.blockPuts();
+  const first = container.fetch(runRequest());
+  await gated.waitForPut();
+  const second = container.fetch(new Request('http://container/warmup', { method: 'POST' }));
+  gated.releasePuts();
+  await Promise.all([first, second]);
+
+  expect(schedule).not.toHaveBeenCalled();
+  expect(deleteSchedules).toHaveBeenCalledWith(IDLE_STOP_CALLBACK);
+});
+
+it('keeps a pending idle stop when a /run is refused before reaching the container', async () => {
+  const forwarded = vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  const deleteSchedules = vi.spyOn(Container.prototype, 'deleteSchedules');
+  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
+  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
+    status: 'healthy',
+    lastChange: 0,
+  });
+  const container = createContainer({ ledgerLive: false });
+  const generation = encodePaidGenerationHeader(probeExecution);
+  if (generation === null) throw new Error('generation header was not encoded');
+
+  await container.fetch(runRequest());
+  const token = schedule.mock.calls[0][2];
+  deleteSchedules.mockClear();
+  forwarded.mockClear();
+
+  const refused = await container.fetch(
+    new Request('http://container/run', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-benchmark-paid-generation': generation,
+      },
+      body: '{}',
+    })
+  );
+
+  expect(refused.status).toBe(409);
+  expect(forwarded).not.toHaveBeenCalled();
+  expect(deleteSchedules).not.toHaveBeenCalled();
+  await container.postRunIdleStop(token);
+  expect(stop).toHaveBeenCalledOnce();
+});

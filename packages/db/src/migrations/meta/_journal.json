@@ -3634,6 +3634,13 @@
       "when": 1797620000005,
       "tag": "0518_cloud_agent_profile_activity_and_repo_binding_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 519,
+      "version": "7",
+      "when": 1797620000006,
+      "tag": "0519_exa_monthly_usage_user_month_index",
+      "breakpoints": true
     }
   ]
 }

@@ -111,7 +111,13 @@ const createFakeSession = ({
       if (method === 'Runtime.callFunctionOn') {
         const args = (params?.['arguments'] as readonly { value: unknown }[] | undefined) ?? [];
         const objectId = String(params?.['objectId'] ?? '');
-        const targetNode = remoteNodes.get(objectId) ?? node;
+        const resolvedNode = remoteNodes.get(objectId);
+
+        if (resolvedNode === undefined && nodes !== undefined) {
+          throw new Error(`Unknown remote object: ${objectId}`);
+        }
+
+        const targetNode = resolvedNode ?? node;
         const value = callOnNode(
           targetNode,
           String(params?.['functionDeclaration'] ?? ''),
@@ -911,12 +917,12 @@ describe('browser_select_option', () => {
 
     const result = await runInteractBrowserTool(
       'browser_select_option',
-      { target: '#drink', values: ['Tea'] },
+      { target: '#drink', values: ['Coffee'] },
       session
     );
 
-    expect(result).toEqual({ ok: true, value: 'Selected "Tea" in "#drink".' });
-    expect(select.value).toBe('tea');
+    expect(result).toEqual({ ok: true, value: 'Selected "Coffee" in "#drink".' });
+    expect(select.value).toBe('coffee');
     expect(events).toEqual(['input', 'change']);
     expect(commands.map(command => command.method)).toEqual([
       'DOM.resolveNode',
@@ -951,6 +957,8 @@ describe('browser_select_option', () => {
 
   it('selects multiple values case-insensitively and clears options that were not requested', async () => {
     const select = makeSelect(['Tea', 'Coffee', 'Water'], true);
+
+    select.options[1]!.selected = true;
     const events = recordEventsInParent(select);
     const { session } = createFakeSession({
       nodes: { '5': select },
@@ -999,22 +1007,22 @@ describe('browser_select_option', () => {
 
     const result = await runInteractBrowserTool(
       'browser_select_option',
-      { element: 'Drink', target: 'e70', values: ['Tea'] },
+      { element: 'Drink', target: 'e70', values: ['Coffee'] },
       session
     );
 
-    expect(result).toEqual({ ok: true, value: 'Selected "Tea" in "Drink".' });
+    expect(result).toEqual({ ok: true, value: 'Selected "Coffee" in "Drink".' });
     expect(commands).toContainEqual({
       method: 'DOM.resolveNode',
       params: { backendNodeId: 70 },
     });
-    expect(select.value).toBe('tea');
+    expect(select.value).toBe('coffee');
     expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
     expect(JSON.stringify(commands)).not.toContain('data-kilo-tool-target');
   });
 
   it('works when the page disables Element.prototype.setAttribute', async () => {
-    const select = makeSelect(['Tea']);
+    const select = makeSelect(['Tea', 'Coffee']);
 
     select.setAttribute = () => {
       throw new Error('setAttribute is disabled');
@@ -1026,12 +1034,12 @@ describe('browser_select_option', () => {
 
     const result = await runInteractBrowserTool(
       'browser_select_option',
-      { target: '#drink', values: ['Tea'] },
+      { target: '#drink', values: ['Coffee'] },
       session
     );
 
-    expect(result).toEqual({ ok: true, value: 'Selected "Tea" in "#drink".' });
-    expect(select.value).toBe('tea');
+    expect(result).toEqual({ ok: true, value: 'Selected "Coffee" in "#drink".' });
+    expect(select.value).toBe('coffee');
   });
 
   it('reports a stale ref when the ref node is detached from the document', async () => {
@@ -1114,6 +1122,26 @@ describe('browser_select_option', () => {
       expect(result.error).toContain('The target element is not a <select> element.');
     }
   });
+
+  it('reports a non-select built-in shadow part with guidance', async () => {
+    const host = document.createElement('div');
+    const part = document.createElement('div');
+
+    document.body.append(host);
+    host.attachShadow({ mode: 'closed' }).append(part);
+    const { session } = createFakeSession({ node: part, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: 'e1', values: ['Tea'] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('Target the control itself with a CSS selector');
+    }
+  });
 });
 
 describe('browser_fill_form', () => {
@@ -1190,12 +1218,12 @@ describe('browser_fill_form', () => {
 
     const result = await runInteractBrowserTool(
       'browser_fill_form',
-      { fields: [{ name: 'Drink', target: 'e1', type: 'combobox', value: '  tEa ' }] },
+      { fields: [{ name: 'Drink', target: 'e1', type: 'combobox', value: '  cOfFeE ' }] },
       session
     );
 
     expect(result.ok).toBe(true);
-    expect(select.value).toBe('tea');
+    expect(select.value).toBe('coffee');
     expect(events).toEqual(['input', 'change']);
     expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
   });
@@ -1571,6 +1599,69 @@ describe('browser_fill_form', () => {
     expect(part.value).toBe('05');
     expect(part.dataset['kiloToolTarget']).toBeUndefined();
     expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+  });
+
+  it('composes input events so shadow-root fills reach host listeners', async () => {
+    const host = document.createElement('div');
+    const part = document.createElement('input');
+    const events: string[] = [];
+
+    document.body.append(host);
+    host.attachShadow({ mode: 'closed' }).append(part);
+    host.addEventListener('input', () => events.push('input'));
+    const { session } = createFakeSession({ node: part, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Month', target: 'e1', type: 'textbox', value: '05' }] },
+      session
+    );
+
+    expect(result.ok).toBe(true);
+    expect(events).toEqual(['input']);
+  });
+
+  it('selects the matching option when options share the same value', async () => {
+    const select = document.createElement('select');
+    const placeholder = document.createElement('option');
+    const target = document.createElement('option');
+
+    placeholder.value = '';
+    placeholder.textContent = 'Choose';
+    target.value = '';
+    target.textContent = 'Other';
+    select.append(placeholder, target);
+    document.body.append(select);
+    const { session } = createFakeSession({ node: select, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Choice', target: 'e1', type: 'combobox', value: 'Other' }] },
+      session
+    );
+
+    expect(result.ok).toBe(true);
+    expect(select.selectedOptions[0]).toBe(target);
+  });
+
+  it('composes input events so shadow-root selections reach host listeners', async () => {
+    const host = document.createElement('div');
+    const part = makeSelect(['Tea', 'Coffee']);
+    const events: string[] = [];
+
+    document.body.append(host);
+    host.attachShadow({ mode: 'closed' }).append(part);
+    host.addEventListener('input', () => events.push('input'));
+    const { session } = createFakeSession({ node: part, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: 'e1', values: ['Coffee'] },
+      session
+    );
+
+    expect(result.ok).toBe(true);
+    expect(events).toEqual(['input']);
   });
 
   it('reports a non-fillable built-in shadow part at once with guidance', async () => {

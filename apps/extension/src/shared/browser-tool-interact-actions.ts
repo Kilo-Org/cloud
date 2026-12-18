@@ -484,7 +484,9 @@ const FILL_FORM_FIELD_FUNCTION = `function (value) {
         status: 'error'
       };
     }
-    el.value = option.value;
+    for (var optionIndex = 0; optionIndex < options.length; optionIndex += 1) {
+      options[optionIndex].selected = options[optionIndex] === option;
+    }
   } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
     var proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     var descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
@@ -500,7 +502,7 @@ const FILL_FORM_FIELD_FUNCTION = `function (value) {
       status: 'error'
     };
   }
-  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
   return { status: 'filled' };
 }`;
@@ -508,6 +510,9 @@ const FILL_FORM_FIELD_FUNCTION = `function (value) {
 const SELECT_OPTION_FUNCTION = `function (values) {
   if (this.isConnected !== true) { return { status: 'detached' }; }
   if (!(this instanceof HTMLSelectElement)) {
+    if (this.getRootNode() instanceof ShadowRoot) {
+      return { message: ${JSON.stringify(SHADOW_PART_ERROR)}, status: 'error' };
+    }
     return { message: 'The target element is not a <select> element.', status: 'error' };
   }
   var el = this;
@@ -535,7 +540,7 @@ const SELECT_OPTION_FUNCTION = `function (values) {
   for (var index = 0; index < options.length; index += 1) {
     options[index].selected = matched.indexOf(options[index]) !== -1;
   }
-  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
   return { status: 'selected' };
 }`;

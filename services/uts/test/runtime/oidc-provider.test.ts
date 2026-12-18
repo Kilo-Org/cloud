@@ -697,50 +697,75 @@ describe('OIDC authorization code flow', () => {
 
       // When the user lands on sign-in, prompt=create mints a fresh stamp cookie rather than
       // reusing or clearing the prompt=login stamp.
+      const interactiveSeen: PendingAuthorization[] = [];
       const interactive = await call(
         new Request(createUrl, { headers: { Cookie: loginCookie } }),
         withReauthKey(
-          oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: interacting([]) })
+          oauthDeps(fakeGrants().access, {
+            clients: cimdClients,
+            handoff: interacting(interactiveSeen),
+          })
         )
       );
       const createCookie = interactive.headers.get('Set-Cookie') ?? '';
       expect(createCookie).toContain('__Host-uts_oidc_reauth=');
       expect(createCookie).not.toContain('Max-Age=0');
-      expect(createCookie.split(';', 1)[0]).not.toBe(loginCookie);
+      expect(interactiveSeen[0]?.oidc?.freshAfterMs ?? 0).toBeGreaterThan(loginStamp);
     } finally {
       vi.useRealTimers();
     }
   });
 
   it('completes prompt=create combined with acr_values=aal2 in one round trip', async () => {
-    const url = await authorizeUrl({
-      scope: 'openid',
-      prompt: 'create',
-      acr_values: UTS_ACR_AAL2,
-    });
-    const first = await call(
-      new Request(url),
-      withReauthKey(
-        oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: interacting([]) })
-      )
-    );
-    const cookie = first.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
-    expect(cookie).toContain('__Host-uts_oidc_reauth=');
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-18T12:00:00.000Z'));
+      const url = await authorizeUrl({
+        scope: 'openid',
+        prompt: 'create',
+        acr_values: UTS_ACR_AAL2,
+      });
+      const firstSeen: PendingAuthorization[] = [];
+      const first = await call(
+        new Request(url),
+        withReauthKey(
+          oauthDeps(fakeGrants().access, {
+            clients: cimdClients,
+            handoff: interacting(firstSeen),
+          })
+        )
+      );
+      const cookie = first.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
+      expect(cookie).toContain('__Host-uts_oidc_reauth=');
+      const firstStamp = firstSeen[0]?.oidc?.freshAfterMs ?? 0;
+      expect(firstStamp).toBeGreaterThan(0);
 
-    const createdGrants = fakeGrants({
-      issueCode: async () => ({ outcome: 'issued', orgRole: null }),
-    });
-    const second = await call(
-      new Request(url, { headers: { Cookie: cookie } }),
-      withReauthKey(
-        oauthDeps(createdGrants.access, {
-          clients: cimdClients,
-          handoff: approving(new Date(Date.now() + 1_000)),
-        })
-      )
-    );
-    expect(locationOf(second).searchParams.get('code')).not.toBeNull();
-    expect(second.headers.get('Set-Cookie')).toContain('__Host-uts_oidc_reauth=;');
+      // Advance time past the sign-in authTime so both prompt=create and acr_values=aal2 must
+      // read the same create-purpose stamp cookie; if stepUp looked for OIDC_REAUTH_PURPOSE,
+      // stepUp.afterMs would reset to the later nowMs instead of matching firstStamp.
+      const authTimeAfterFirstStamp = new Date(firstStamp + 500);
+      vi.advanceTimersByTime(1_000);
+
+      const secondSeen: PendingAuthorization[] = [];
+      const createdGrants = fakeGrants({
+        issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+      });
+      const second = await call(
+        new Request(url, { headers: { Cookie: cookie } }),
+        withReauthKey(
+          oauthDeps(createdGrants.access, {
+            clients: cimdClients,
+            handoff: approving(authTimeAfterFirstStamp, secondSeen),
+          })
+        )
+      );
+      expect(secondSeen[0]?.oidc?.freshAfterMs).toBe(firstStamp);
+      expect(secondSeen[0]?.stepUp?.afterMs).toBe(firstStamp);
+      expect(locationOf(second).searchParams.get('code')).not.toBeNull();
+      expect(second.headers.get('Set-Cookie')).toContain('__Host-uts_oidc_reauth=;');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refuses prompt=create beside any other prompt value with a direct invalid_request', async () => {

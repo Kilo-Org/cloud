@@ -14,6 +14,8 @@ export const UTS_DEVICE_VERIFICATION_PATH = '/device';
 export const UTS_DEVICE_DECISION_PATH = '/device/decision';
 /** The approval page's same-origin form for ending the issuer session. */
 export const UTS_DEVICE_SIGN_OUT_PATH = '/device/sign-out';
+/** The approval pages' same-origin form that ends the issuer session and signs in again. */
+export const UTS_SWITCH_ACCOUNT_PATH = '/signin/switch-account';
 
 /** The passkey pages' JSON calls: ceremony options, then the authenticator's response. */
 export const UTS_PASSKEY_OPTIONS_PATH = '/signin/passkey/options';

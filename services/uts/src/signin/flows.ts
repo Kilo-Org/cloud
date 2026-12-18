@@ -145,6 +145,17 @@ export function offeredStepUpProviders(
   );
 }
 
+/** What an authorization request adds to its sign-in page. */
+export type SignInChoiceOptions = {
+  /** The validated SSO hint: show the address form first, naming its domain. */
+  hint?: { domain: string | null };
+  mode?: 'signup';
+  /** Where the address form returns when the hinted SSO start fails. */
+  ssoHintReturnTo?: string;
+  /** The validated `login_hint` address the address fields start with. */
+  loginHint?: string;
+};
+
 /**
  * What the sign-in page offers: every configured method, returning to `returnTo`, and the method
  * the request's browser last signed in with (`lastMethodOf`) for its "Last used" badge.
@@ -153,9 +164,7 @@ export function signInChoices(
   methods: SignInMethods,
   request: Request,
   returnTo: string,
-  hint?: { domain: string | null },
-  mode?: 'signup',
-  ssoHintReturnTo?: string
+  { hint, mode, ssoHintReturnTo, loginHint }: SignInChoiceOptions = {}
 ): SignInChoices {
   const { settings, config } = methods;
   const ssoOn = settings.sso.status === 'on';
@@ -176,6 +185,7 @@ export function signInChoices(
               methods.email.delivery.kind === 'mailgun' ? methods.email.delivery.siteKey : null,
           },
     sso: ssoOn,
+    ...(loginHint === undefined ? {} : { loginHint }),
     ...(hint !== undefined && ssoOn ? { ssoHint: { domain: hint.domain } } : {}),
     ...(hint !== undefined && ssoOn && ssoHintReturnTo !== undefined ? { ssoHintReturnTo } : {}),
     device: null,
@@ -251,11 +261,11 @@ export function returnPathOf(value: string | null): string {
 }
 
 /**
- * Where a completed sign-in returns: the request's sign-in hint (`sso`, `domain`) is spent, so it
- * is dropped. For a verified named WorkOS flow completing a `confidential_web` authorization, the
- * forced-confirmation `prompt` is spent too; third-party requests and other sign-in methods keep
- * `prompt=consent` intact so they still review consent after signing in. Only completion does this;
- * a failed or cancelled start keeps the original request.
+ * Where a completed sign-in returns: the request's sign-in hint (`sso`, `domain`, `login_hint`) is
+ * spent, so it is dropped. For a verified named WorkOS flow completing a `confidential_web`
+ * authorization, the forced-confirmation `prompt` is spent too; third-party requests and other
+ * sign-in methods keep `prompt=consent` intact so they still review consent after signing in. Only
+ * completion does this; a failed or cancelled start keeps the original request.
  */
 export function completedReturnPath(
   path: string,
@@ -268,9 +278,11 @@ export function completedReturnPath(
     url.searchParams.get('connection_id') === completedWorkosConnectionId &&
     url.searchParams.has('prompt') &&
     firstPartyClient(url.searchParams.get('client_id') ?? '')?.kind === 'confidential_web';
-  if (!url.searchParams.has('sso') && !url.searchParams.has('domain') && !dropPrompt) return path;
+  const hinted = ['sso', 'domain', 'login_hint'].some(name => url.searchParams.has(name));
+  if (!hinted && !dropPrompt) return path;
   url.searchParams.delete('sso');
   url.searchParams.delete('domain');
+  url.searchParams.delete('login_hint');
   if (dropPrompt) url.searchParams.delete('prompt');
   return `${url.pathname}${url.search}${url.hash}`;
 }

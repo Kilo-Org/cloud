@@ -78,11 +78,16 @@ export function authorizationUrl(
   return url;
 }
 
+/**
+ * WorkOS's authorization URL for one flow. `loginHint`, the address the person already typed,
+ * lets WorkOS and the organization's identity provider pre-fill it.
+ */
 export function workosAuthorizationUrl(
   sso: Extract<SsoConfig, { status: 'on' }>,
   redirectUri: string,
   state: string,
-  connection: string
+  connection: string,
+  loginHint?: string
 ): URL {
   const url = new URL(sso.endpoints.authorization);
   url.searchParams.set('response_type', 'code');
@@ -90,6 +95,7 @@ export function workosAuthorizationUrl(
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('state', state);
   url.searchParams.set('connection', connection);
+  if (loginHint !== undefined) url.searchParams.set('login_hint', loginHint);
   return url;
 }
 

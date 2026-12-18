@@ -61,7 +61,9 @@ export async function startSso(
       failureReturnTo,
     },
     ({ state }, connection) =>
-      connection === null ? null : workosAuthorizationUrl(sso, redirectUri, state, connection)
+      connection === null
+        ? null
+        : workosAuthorizationUrl(sso, redirectUri, state, connection, email)
   );
 }
 

@@ -22,10 +22,13 @@ import type { SignInMethods } from '../flows';
 import type { PasskeyDescriptor, SignInStore, StepUpPurpose } from '../store';
 import {
   AuthenticationResponseSchema,
+  AuthenticatorAttachmentSchema,
+  ClientExtensionResultsSchema,
   PASSKEY_CEREMONY_TIMEOUT_MS,
   type ResponseChallenge,
   challengeHashOf,
   newChallenge,
+  optionalNativeField,
   sessionHashOf,
   signInWithPasskeyAssertion,
   verifyAssertion,
@@ -77,19 +80,20 @@ const Base64Url = z
   .max(8192);
 const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'] as const;
 
-const RegistrationResponseSchema = z.strictObject({
+/** The authenticator's attestation, as the platform's WebAuthn API or a native bridge returns it. */
+export const RegistrationResponseSchema = z.strictObject({
   id: Base64Url,
   rawId: Base64Url,
   type: z.literal('public-key'),
-  authenticatorAttachment: z.enum(['cross-platform', 'platform']).optional(),
-  clientExtensionResults: z.looseObject({}),
+  authenticatorAttachment: AuthenticatorAttachmentSchema,
+  clientExtensionResults: ClientExtensionResultsSchema,
   response: z.strictObject({
     clientDataJSON: Base64Url,
     attestationObject: Base64Url,
-    authenticatorData: Base64Url.optional(),
-    transports: z.array(z.enum(TRANSPORTS)).max(8).optional(),
-    publicKeyAlgorithm: z.number().int().optional(),
-    publicKey: Base64Url.optional(),
+    authenticatorData: optionalNativeField(Base64Url),
+    transports: optionalNativeField(z.array(z.enum(TRANSPORTS)).max(8)),
+    publicKeyAlgorithm: optionalNativeField(z.number().int()),
+    publicKey: optionalNativeField(Base64Url),
   }),
 });
 

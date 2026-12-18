@@ -1538,6 +1538,8 @@ describe('SSO routes', () => {
     const location = new URL(target.replaceAll('&amp;', '&'));
     expect(location.origin + location.pathname).toBe('https://api.workos.com/sso/authorize');
     expect(location.searchParams.get('connection')).toBe('conn_1');
+    // The typed address, normalized, so WorkOS and the identity provider do not ask for it again.
+    expect(location.searchParams.get('login_hint')).toBe('person@corp.example');
     expect(html).toContain('id="continue"');
     expect(calls).toMatchObject([
       { method: 'startFlow', input: { provider: 'workos', ssoDomain: 'corp.example' } },

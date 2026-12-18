@@ -23,6 +23,7 @@ export function createAwsScopedEgressAdmission<
   readContext: () => Promise<C>;
   resolve: ScopedScmAdmissionDependencies<G, C>['resolve'];
   persist: ScopedScmAdmissionDependencies<G, C>['persist'];
+  revalidate?: ScopedScmAdmissionDependencies<G, C>['revalidate'];
   memberIds: (grant: G) => readonly string[];
   resolveEc2Configuration?: (source: ByocSource) => Promise<AwsEc2ByocConfiguration>;
   now?: () => number;

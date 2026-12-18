@@ -198,14 +198,26 @@ const definitionsOf = (
  *
  * A session that names no tool never asks for the registry, so a caller with no
  * tools needs no layer for them.
+ *
+ * One requested name is a short-circuiting scan, because building a lookup
+ * costs more than the scan it replaces. Several names share one reading of the
+ * registry and one pass over its tools, so each definition is read at most
+ * once.
  */
 const resolveTools = (names: readonly string[]): Effect.Effect<readonly Tool[], ToolMissingError> =>
   names.length === 0
     ? Effect.succeed([])
-    : Effect.flatMap(Effect.serviceOption(ToolRegistry), registry =>
-        Option.match(registry, {
-          onNone: () => Effect.fail(new ToolMissingError({ tool: names[0] ?? '' })),
-          onSome: held => {
+    : Effect.flatMap(Effect.serviceOption(ToolRegistry), registry => {
+        const first = names[0] ?? '';
+        return Option.match(registry, {
+          onNone: () => Effect.fail(new ToolMissingError({ tool: first })),
+          onSome: (held): Effect.Effect<readonly Tool[], ToolMissingError> => {
+            if (names.length === 1) {
+              return Option.match(toolNamed(held.tools, first), {
+                onNone: () => Effect.fail(new ToolMissingError({ tool: first })),
+                onSome: (tool: Tool) => Effect.succeed([tool]),
+              });
+            }
             const byName = new Map<string, Tool>();
             for (const tool of held.tools) {
               const { name } = tool.definition;
@@ -220,8 +232,8 @@ const resolveTools = (names: readonly string[]): Effect.Effect<readonly Tool[], 
                 : Effect.fail(new ToolMissingError({ tool: name }));
             });
           },
-        })
-      );
+        });
+      });
 
 export type { JsonSchema, Tool, ToolCall, ToolDefinition, ToolRegistryService, ToolResult };
 export {

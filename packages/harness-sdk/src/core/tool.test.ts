@@ -67,33 +67,48 @@ it('resolves duplicate requested names and preserves registry order for duplicat
   }
 });
 
-it('reads the registry once and each tool name once for many requested names', async () => {
-  let registryReads = 0;
-  let definitionNameReads = 0;
-  const counted = (name: string): Tool => ({
+const counted = (...names: string[]) => {
+  const reads = { registryReads: 0, definitionNameReads: 0 };
+  const tools: Tool[] = names.map(name => ({
     definition: {
       get name() {
-        definitionNameReads += 1;
+        reads.definitionNameReads += 1;
         return name;
       },
       description: name,
       parameters: { type: 'object', properties: {} },
     },
     run: () => Effect.succeed('done'),
-  });
-  const tools = [counted('a'), counted('b'), counted('c'), counted('d')];
+  }));
   const layer = Layer.succeed(ToolRegistry, {
     get tools() {
-      registryReads += 1;
+      reads.registryReads += 1;
       return tools;
     },
   });
+  return { layer, reads, tools };
+};
+
+it('reads the registry once and each tool name once for many requested names', async () => {
+  const { layer, reads, tools } = counted('a', 'b', 'c', 'd');
 
   const resolved = await Effect.runPromise(
     Effect.result(Effect.provide(resolveTools(['d', 'c', 'b', 'a', 'd']), layer))
   );
 
   expect(resolved._tag).toBe('Success');
-  expect(registryReads).toBe(1);
-  expect(definitionNameReads).toBeLessThanOrEqual(tools.length);
+  expect(reads.registryReads).toBe(1);
+  expect(reads.definitionNameReads).toBeLessThanOrEqual(tools.length);
+});
+
+it('stops at the matching tool for a single requested name', async () => {
+  const { layer, reads } = counted('a', 'b', 'c', 'd');
+
+  const resolved = await Effect.runPromise(
+    Effect.result(Effect.provide(resolveTools(['a']), layer))
+  );
+
+  expect(resolved._tag).toBe('Success');
+  expect(reads.registryReads).toBe(1);
+  expect(reads.definitionNameReads).toBe(1);
 });

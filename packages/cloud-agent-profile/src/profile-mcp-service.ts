@@ -459,6 +459,42 @@ function parseSecretValueRecord(raw: unknown): Record<string, StoredMcpSecretVal
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+export type McpServerSessionRow = {
+  name: string;
+  type: 'local' | 'remote';
+  enabled: boolean;
+  timeout?: number | null;
+  config: unknown;
+};
+
+/**
+ * Normalize one persisted MCP server row into its session shape. Shared by the
+ * per-collection loader and the single-query profile resolution path.
+ */
+export function mapMcpServerForSession(server: McpServerSessionRow): McpServerForSession {
+  const config = server.config as StoredMcpConfig;
+  if (server.type === 'local') {
+    const c = config as StoredMcpLocalConfig;
+    return {
+      name: server.name,
+      type: 'local' as const,
+      enabled: server.enabled,
+      timeout: server.timeout ?? undefined,
+      command: c.command,
+      environment: parseSecretValueRecord(c.environment),
+    };
+  }
+  const c = config as StoredMcpRemoteConfig;
+  return {
+    name: server.name,
+    type: 'remote' as const,
+    enabled: server.enabled,
+    timeout: server.timeout ?? undefined,
+    url: c.url,
+    headers: parseSecretValueRecord(c.headers),
+  };
+}
+
 /**
  * Internal: load MCP servers (with encrypted envelopes intact) for session preparation.
  * No ownership check — the caller must have already verified.
@@ -472,27 +508,5 @@ export async function getMcpServersForSession(
     .from(agent_environment_profile_mcp_servers)
     .where(eq(agent_environment_profile_mcp_servers.profile_id, profileId));
 
-  return servers.map(server => {
-    const config = server.config as StoredMcpConfig;
-    if (server.type === 'local') {
-      const c = config as StoredMcpLocalConfig;
-      return {
-        name: server.name,
-        type: 'local' as const,
-        enabled: server.enabled,
-        timeout: server.timeout ?? undefined,
-        command: c.command,
-        environment: parseSecretValueRecord(c.environment),
-      };
-    }
-    const c = config as StoredMcpRemoteConfig;
-    return {
-      name: server.name,
-      type: 'remote' as const,
-      enabled: server.enabled,
-      timeout: server.timeout ?? undefined,
-      url: c.url,
-      headers: parseSecretValueRecord(c.headers),
-    };
-  });
+  return servers.map(mapMcpServerForSession);
 }

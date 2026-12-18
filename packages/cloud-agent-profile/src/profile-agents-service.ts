@@ -206,6 +206,29 @@ export type SessionAgents = {
   skippedSlugs: string[];
 };
 
+export type AgentSessionRow = {
+  slug: string;
+  name: string;
+  config: unknown;
+};
+
+/**
+ * Normalize stored agent rows into their session shape. Shared by the
+ * per-collection loader and the single-query profile resolution path.
+ */
+export function mapAgentsForSession(rows: readonly AgentSessionRow[]): SessionAgents {
+  return {
+    agents: rows
+      .filter(row => !isReservedAgentSlug(row.slug))
+      .map(row => ({
+        slug: row.slug,
+        name: row.name,
+        config: AgentConfigSchema.parse(row.config ?? {}),
+      })),
+    skippedSlugs: rows.filter(row => isReservedAgentSlug(row.slug)).map(row => row.slug),
+  };
+}
+
 /**
  * A stored agent whose id belongs to the CLI stays visible in the profile
  * editor, and a session materializes only the agents that have an id of their
@@ -221,14 +244,5 @@ export async function getAgentsForSession(db: WorkerDb, profileId: string): Prom
     .from(agent_environment_profile_agents)
     .where(eq(agent_environment_profile_agents.profile_id, profileId))
     .orderBy(agent_environment_profile_agents.slug);
-  return {
-    agents: rows
-      .filter(row => !isReservedAgentSlug(row.slug))
-      .map(row => ({
-        slug: row.slug,
-        name: row.name,
-        config: AgentConfigSchema.parse(row.config ?? {}),
-      })),
-    skippedSlugs: rows.filter(row => isReservedAgentSlug(row.slug)).map(row => row.slug),
-  };
+  return mapAgentsForSession(rows);
 }

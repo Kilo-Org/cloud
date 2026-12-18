@@ -1188,12 +1188,12 @@ describe('mergeProfileConfiguration', () => {
       expect(result.setupCommands).toEqual(['profile-setup-command']);
       expect(result.agents?.map(a => a.slug)).toEqual(['reviewer']);
 
-      // The default resolution reads each profile table exactly once: the
-      // session layer transaction holds the only collection reads.
+      // The default resolution aggregates every profile collection in one
+      // SELECT statement, so each table is read once and no transaction is opened.
       for (const name of profileCollectionTables) {
         expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
       }
-      expect(statements.length).toBeGreaterThanOrEqual(profileCollectionTables.length);
+      expect(statements.length).toBe(1);
     });
 
     test('an explicit profileId reads its collections once', async () => {
@@ -1213,6 +1213,7 @@ describe('mergeProfileConfiguration', () => {
       for (const name of profileCollectionTables) {
         expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
       }
+      expect(statements.length).toBe(1);
     });
   });
 });

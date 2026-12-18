@@ -281,6 +281,35 @@ export type SkillForSession =
       source: string;
     };
 
+export type SkillSessionRow = {
+  name: string;
+  sourceType: string;
+  sourceUrl: string | null;
+  rawMarkdown: string;
+  files: Record<string, string> | null | undefined;
+};
+
+/**
+ * Normalize one enabled skill row into its session shape. Shared by the
+ * per-collection loader and the single-query profile resolution path.
+ */
+export function mapSkillForSession(skill: SkillSessionRow): SkillForSession {
+  if (skill.sourceType === 'skills-sh') {
+    const parsed = skill.sourceUrl ? parseSkillsShSourceUrl(skill.sourceUrl) : null;
+    if (!parsed || parsed.skill !== skill.name) {
+      throw new Error(`Skill '${skill.name}' does not match its skills.sh source URL`);
+    }
+    return { name: skill.name, source: parsed.ownerRepo };
+  }
+  return {
+    name: skill.name,
+    rawMarkdown: skill.rawMarkdown,
+    // Stored rows keep their accepted entries; entries outside the path rule
+    // are dropped.
+    files: acceptedSkillCompanionFiles(skill.files ?? {}),
+  };
+}
+
 export async function getSkillsForSession(
   db: WorkerDb,
   profileId: string
@@ -302,20 +331,5 @@ export async function getSkillsForSession(
     )
     .orderBy(agent_environment_profile_skills.name);
 
-  return skills.map(skill => {
-    if (skill.sourceType === 'skills-sh') {
-      const parsed = skill.sourceUrl ? parseSkillsShSourceUrl(skill.sourceUrl) : null;
-      if (!parsed || parsed.skill !== skill.name) {
-        throw new Error(`Skill '${skill.name}' does not match its skills.sh source URL`);
-      }
-      return { name: skill.name, source: parsed.ownerRepo };
-    }
-    return {
-      name: skill.name,
-      rawMarkdown: skill.rawMarkdown,
-      // Stored rows keep their accepted entries; entries outside the path rule
-      // are dropped.
-      files: acceptedSkillCompanionFiles(skill.files ?? {}),
-    };
-  });
+  return skills.map(mapSkillForSession);
 }

@@ -1,5 +1,6 @@
-import type { NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
+import { NETWORK_SECRET_LIMITS, type NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
 import type { EnvironmentBuildInput as ProfileBuildInput } from '@kilocode/cloud-agent-profile';
+import { decryptWithPrivateKey } from '@kilocode/encryption';
 import {
   mintNetworkSecretGrants,
   networkSecretEnvironment,
@@ -7,16 +8,15 @@ import {
   networkSecretInfrastructureUrls,
 } from '../network-secrets/grants.js';
 import { builderCredentialScope } from '../network-secrets/builder-scope.js';
-import {
-  admitNetworkSecretCredential,
-  type NetworkSecretAuthority,
-} from '../network-secrets/admission.js';
-import type { CredentialAdmissionContext } from '../sandbox-control/credential-admission.js';
-import { encodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
+import { matchNetworkSecret, type NetworkSecretAuthority } from '../network-secrets/admission.js';
 import type { Env } from '../types.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import type { NetworkSecretResolution } from '../network-secrets/contract.js';
+import {
+  resolvedNetworkSecretSchema,
+  type NetworkSecretResolution,
+} from '../network-secrets/contract.js';
+import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
 import type { EnvironmentBuildTarget } from './target.js';
 import { parseBuildInput, type BuildRow, type BuildStore } from './store.js';
 
@@ -64,73 +64,141 @@ export function buildNetworkSecretEnvironment(
   return networkSecretEnvironment(readBuildNetworkSecretGrants(build));
 }
 
-function readAdmissionContext(input: {
+const NETWORK_SECRET_CACHE_TTL_MS = 5 * 60_000;
+// A build carries at most NETWORK_SECRET_LIMITS.MAX_SECRETS grants, so the per-store cache
+// holds every envelope the active build can resolve without evicting one before reuse.
+const NETWORK_SECRET_CACHE_MAX_SECRETS = NETWORK_SECRET_LIMITS.MAX_SECRETS;
+
+type CachedBuildNetworkSecrets = {
+  signature: string;
+  grants: ReturnType<typeof readBuildNetworkSecretGrants>;
+  expiresAt: number;
+};
+
+type CachedNetworkSecretValue = {
+  value: string;
+  expiresAt: number;
+};
+
+type BuilderNetworkSecretCache = {
+  build: CachedBuildNetworkSecrets | null;
+  secrets: Map<string, CachedNetworkSecretValue>;
+};
+
+const builderNetworkSecretCaches = new WeakMap<object, BuilderNetworkSecretCache>();
+
+function cacheFor(store: object): BuilderNetworkSecretCache {
+  let cache = builderNetworkSecretCaches.get(store);
+  if (cache === undefined) {
+    cache = { build: null, secrets: new Map() };
+    builderNetworkSecretCaches.set(store, cache);
+  }
+  return cache;
+}
+
+function clearCache(cache: BuilderNetworkSecretCache): void {
+  cache.build = null;
+  cache.secrets.clear();
+}
+
+/** Drop a store's cached builder state and decrypted values after a build lifecycle change. */
+export function invalidateBuilderNetworkSecretCache(store: object): void {
+  builderNetworkSecretCaches.delete(store);
+}
+
+function buildSignature(build: BuildRow): string {
+  return `${build.id}\0${build.input}\0${build.network_secret_grants ?? ''}`;
+}
+
+function readLiveBuilderBuild(input: {
   store: Pick<BuildStore, 'environment' | 'activeBuild'>;
   environmentId: string;
-  physicalSandboxId: string;
-  containerId: string;
   now: number;
-}): CredentialAdmissionContext<NetworkSecretAuthority> {
-  const scope = builderCredentialScope(input.environmentId);
-  const context: CredentialAdmissionContext<NetworkSecretAuthority> = {
-    sandboxId: scope,
-    ownerId: null,
-    provider: 'cloudflare-containers',
-    containmentEnabled: true,
-    allocation: { kind: 'stopped', allocationId: null, providerRef: null },
-    outboundContainerId: input.containerId,
-    grants: [],
-    liveSessionIds: [],
-    identityBinding: '',
-    available: false,
-  };
+}): (CachedBuildNetworkSecrets & { build: BuildRow }) | null {
+  const cache = cacheFor(input.store);
   const environment = input.store.environment();
-  if (environment?.environmentId !== input.environmentId || environment.deletedAt !== null)
-    return context;
+  if (environment?.environmentId !== input.environmentId || environment.deletedAt !== null) {
+    clearCache(cache);
+    return null;
+  }
   const build = input.store.activeBuild();
   if (
     !build ||
     build.state !== 'preparing' ||
     !build.allocation_id ||
+    build.created_at > input.now ||
     build.deadline_at <= input.now
-  )
-    return context;
+  ) {
+    clearCache(cache);
+    return null;
+  }
+  const signature = buildSignature(build);
+  const cached = cache.build;
+  if (cached && cached.signature === signature && cached.expiresAt > input.now) {
+    return { ...cached, build };
+  }
+  clearCache(cache);
   const record = parseBuildInput(build);
-  if (record.target?.provider === 'vercel') return context;
-  const networkSecrets = readBuildNetworkSecretGrants(build);
-  if (networkSecrets.length === 0) return context;
-  const orgId =
-    record.reference.owner.type === 'organization' ? record.reference.owner.id : undefined;
-  return {
-    ...context,
-    ownerId: build.actor_user_id,
-    available: true,
-    identityBinding: build.id,
-    ...(orgId ? { organizationId: orgId } : {}),
-    allocation: {
-      kind: 'connected',
-      allocationId: build.allocation_id,
-      providerRef: encodeCloudflareProviderRef({
-        sandboxId: input.physicalSandboxId,
-        containment: false,
-        instanceId: build.allocation_id,
-      }),
-    },
-    liveSessionIds: [build.id],
-    grants: [
-      {
-        userId: build.actor_user_id,
-        ...(orgId ? { orgId } : {}),
-        sandboxId: scope,
-        provider: 'cloudflare-containers',
-        outboundContainerId: input.containerId,
-        preparedAt: build.created_at,
-        expiresAt: build.deadline_at,
-        members: [{ sessionId: build.id }],
-        networkSecrets,
-      },
-    ],
+  if (record.target?.provider === 'vercel') return null;
+  const grants = readBuildNetworkSecretGrants(build);
+  if (grants.length === 0) return null;
+  const live: CachedBuildNetworkSecrets = {
+    signature,
+    grants,
+    expiresAt: Math.min(build.deadline_at, input.now + NETWORK_SECRET_CACHE_TTL_MS),
   };
+  cache.build = live;
+  return { ...live, build };
+}
+
+type EnvelopeSecret = Extract<
+  ReturnType<typeof readBuildNetworkSecretGrants>[number],
+  { envelope: unknown }
+>;
+
+function envelopeCacheKey(secret: EnvelopeSecret): string {
+  return `${secret.key}\0${secret.envelope.encryptedData}\0${secret.envelope.encryptedDEK}`;
+}
+
+function readCachedSecret(
+  cache: BuilderNetworkSecretCache,
+  key: string,
+  now: number
+): string | undefined {
+  const entry = cache.secrets.get(key);
+  if (entry === undefined) return undefined;
+  if (entry.expiresAt <= now) {
+    cache.secrets.delete(key);
+    return undefined;
+  }
+  cache.secrets.delete(key);
+  cache.secrets.set(key, entry);
+  return entry.value;
+}
+
+function writeCachedSecret(
+  cache: BuilderNetworkSecretCache,
+  key: string,
+  value: string,
+  expiresAt: number
+): void {
+  cache.secrets.delete(key);
+  cache.secrets.set(key, { value, expiresAt });
+  while (cache.secrets.size > NETWORK_SECRET_CACHE_MAX_SECRETS) {
+    const oldest = cache.secrets.keys().next().value;
+    if (oldest === undefined) break;
+    cache.secrets.delete(oldest);
+  }
+}
+
+function resolvedNetworkSecret(secret: EnvelopeSecret, value: string): NetworkSecretResolution {
+  return resolvedNetworkSecretSchema.parse({
+    type: 'network',
+    key: secret.key,
+    allowedHosts: [...secret.allowedHosts],
+    locations: [...secret.locations],
+    value,
+  });
 }
 
 export async function resolveBuilderNetworkSecret(input: {
@@ -143,28 +211,62 @@ export async function resolveBuilderNetworkSecret(input: {
   request: { credential: string; outboundContainerId: string; url: string; method: string };
   now?: () => number;
 }): Promise<NetworkSecretResolution | null> {
+  const alias = parseControlPlaneCredential(input.request.credential);
+  if (alias?.purpose !== 'secret') return null;
+  const scope = builderCredentialScope(input.environmentId);
+  if (alias.sandboxId !== scope) return null;
   const containerId = input.env.SANDBOX_CONTAINERS.idFromName(input.physicalSandboxId).toString();
-  // A missing key stays optional: a build with no encrypted secrets needs none.
+  if (containerId !== input.request.outboundContainerId) return null;
+
+  const now = (input.now ?? Date.now)();
+  const live = readLiveBuilderBuild({
+    store: input.store,
+    environmentId: input.environmentId,
+    now,
+  });
+  if (!live) return null;
+  const authority: NetworkSecretAuthority = {
+    userId: live.build.actor_user_id,
+    sandboxId: scope,
+    provider: 'cloudflare-containers',
+    outboundContainerId: containerId,
+    preparedAt: live.build.created_at,
+    expiresAt: live.build.deadline_at,
+    members: [{ sessionId: live.build.id }],
+    networkSecrets: live.grants,
+  };
+  const match = matchNetworkSecret(
+    [authority],
+    input.request.credential,
+    networkSecretInfrastructureUrls(input.env),
+    input.request.url
+  );
+  if (match === null || 'type' in match) return match;
+  const { secret } = match;
+  if (!('envelope' in secret)) return null;
+
+  const cache = cacheFor(input.store);
+  const cacheKey = envelopeCacheKey(secret);
+  const cached = readCachedSecret(cache, cacheKey, now);
+  if (cached !== undefined) return resolvedNetworkSecret(secret, cached);
+
+  // A missing key stays optional until a matched envelope actually needs decryption.
   const privateKey = await readCloudAgentNextSecret(
     input.env,
     'AGENT_ENV_VARS_PRIVATE_KEY',
     input.ctx
   ).catch(() => undefined);
-  return admitNetworkSecretCredential(
-    input.request.credential,
-    {
-      serial: operation => operation(),
-      readContext: async () =>
-        readAdmissionContext({ ...input, containerId, now: (input.now ?? Date.now)() }),
-      authenticate: async context =>
-        context.outboundContainerId === input.request.outboundContainerId
-          ? { ok: true, isCurrent: () => true }
-          : { ok: false, status: 403, code: 'invalid_identity' },
-      grantAdmitted: () => true,
-      now: input.now,
-    },
-    privateKey,
-    networkSecretInfrastructureUrls(input.env),
-    input.request.url
-  );
+  const afterNow = (input.now ?? Date.now)();
+  const current = readLiveBuilderBuild({
+    store: input.store,
+    environmentId: input.environmentId,
+    now: afterNow,
+  });
+  if (!current || current.signature !== live.signature) return null;
+  if (!privateKey) throw new Error('Network secret encryption key unavailable');
+  const value = decryptWithPrivateKey(secret.envelope, privateKey);
+  const result = resolvedNetworkSecret(secret, value);
+  const expiresAt = Math.min(current.build.deadline_at, afterNow + NETWORK_SECRET_CACHE_TTL_MS);
+  if (expiresAt > afterNow) writeCachedSecret(cache, cacheKey, value, expiresAt);
+  return result;
 }

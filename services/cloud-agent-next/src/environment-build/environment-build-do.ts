@@ -344,7 +344,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
     environmentId: string;
     buildId: string;
   }): Promise<EnvironmentBuildCancelResult> {
-    return (await this.coordinatorFor(input.environmentId)).cancel(input.buildId);
+    return await (await this.coordinatorFor(input.environmentId)).cancel(input.buildId);
   }
 
   async environmentDeleted(input: { environmentId: string }): Promise<void> {
@@ -393,7 +393,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
   // --- builder callbacks (authenticated Worker routes) ------------------------
 
   async runnerStartupFailure(auth: RunnerAuth, code: StartupFailureCode) {
-    return (await this.coordinatorFor(auth.environmentId)).runnerStartupFailure(auth, code);
+    return await (await this.coordinatorFor(auth.environmentId)).runnerStartupFailure(auth, code);
   }
   async recordAwsBuildEgressAudit(
     environmentId: string,
@@ -417,7 +417,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
   }
 
   async runnerInput(auth: RunnerAuth): Promise<EnvironmentBuildInput | RunnerRefusal> {
-    return (await this.coordinatorFor(auth.environmentId)).runnerInput(auth);
+    return await (await this.coordinatorFor(auth.environmentId)).runnerInput(auth);
   }
 
   async resolveCredential(input: {
@@ -461,14 +461,14 @@ export class EnvironmentBuild extends DurableObject<Env> {
     auth: RunnerAuth,
     events: EnvironmentBuildEvents
   ): Promise<EnvironmentBuildEventsReply | RunnerRefusal> {
-    return (await this.coordinatorFor(auth.environmentId)).runnerEvents(auth, events);
+    return await (await this.coordinatorFor(auth.environmentId)).runnerEvents(auth, events);
   }
 
   async runnerResult(
     auth: RunnerAuth,
     result: EnvironmentBuildResult
   ): Promise<'ok' | RunnerRefusal> {
-    return (await this.coordinatorFor(auth.environmentId)).runnerResult(auth, result);
+    return await (await this.coordinatorFor(auth.environmentId)).runnerResult(auth, result);
   }
 
   async alarm(): Promise<void> {

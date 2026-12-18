@@ -63,6 +63,10 @@ const MODEL_REQUEST_ID_HEADER = 'x-kilo-benchmark-model-request-id';
 // The Worker-origin-only stop marker. It is trusted only on a refusal (never on an admitted
 // upstream reply), never taken from provider text, and it is never forwarded to the CLI.
 const CASE_STOP_HEADER = 'x-kilo-benchmark-stop';
+// Distinguishes a synchronous `/run` response whose callback delivery already settled (or
+// has no callback delivery pending) from one answered early while `deliverResult` retries in
+// the background. The worker only arms its prompt idle shutdown on the former.
+const RUN_DELIVERY_STATE_HEADER = 'x-kilo-benchmark-delivery-state';
 const ADMISSION_HEADER = 'x-kilo-benchmark-admission';
 const CASE_STOP_REASONS = new Set([
   'paused',
@@ -1092,7 +1096,11 @@ const server = createServer(
           },
           { outcome: 'cancelled', category: state }
         );
-        sendResponse(200, { cancelled: state !== 'not_running', state });
+        sendResponse(
+          200,
+          { cancelled: state !== 'not_running', state },
+          { [RUN_DELIVERY_STATE_HEADER]: pendingDeliveries > 0 ? 'retrying' : 'settled' }
+        );
         return;
       }
       if (stopRequested) {
@@ -1276,12 +1284,21 @@ const server = createServer(
             category,
           });
           let responded = false;
+          let deliveryState = 'settled';
           const respond = () => {
             if (responded) return;
             responded = true;
             // The trusted stop rides on the HTTP answer too, so the caller classifies the case
             // without parsing CLI stderr or provider text.
-            const stopHeaders = stop === null ? null : { [CASE_STOP_HEADER]: stop.reason };
+            // Any earlier `/run` whose callback delivery is still retrying in the
+            // background keeps this response non-settled, so the worker does not shut the
+            // container down while that delivery is still relying on it.
+            const otherPendingDeliveries = pendingDeliveries - (callback ? 1 : 0);
+            const responseHeaders = {
+              ...(stop === null ? {} : { [CASE_STOP_HEADER]: stop.reason }),
+              [RUN_DELIVERY_STATE_HEADER]:
+                deliveryState === 'retrying' || otherPendingDeliveries > 0 ? 'retrying' : 'settled',
+            };
             if (cancelled) {
               // The stopped case's outcome is already reported to the callback; the caller
               // gets a typed cancellation instead of a result, so the worker neither grades
@@ -1293,12 +1310,12 @@ const server = createServer(
                   cancelled: true,
                   ...(stop === null ? {} : { stop }),
                 },
-                stopHeaders
+                responseHeaders
               );
             } else if (outcome.kind === 'completed') {
-              sendResponse(200, outcome.response, stopHeaders);
-            } else if (failure) sendResponse(500, { error: failure });
-            else sendResponse(503, { error: 'container is stopping' });
+              sendResponse(200, outcome.response, responseHeaders);
+            } else if (failure) sendResponse(500, { error: failure }, responseHeaders);
+            else sendResponse(503, { error: 'container is stopping' }, responseHeaders);
             if (callback && !responseSettled) {
               responseDeadline = setTimeout(() => {
                 finishRequest();
@@ -1314,7 +1331,10 @@ const server = createServer(
               outcome.kind === 'not_started' ||
               outcome.kind === 'cancelled')
           ) {
-            await deliverResult(callback, outcome, context, respond);
+            await deliverResult(callback, outcome, context, () => {
+              deliveryState = 'retrying';
+              respond();
+            });
           }
           respond();
         } finally {

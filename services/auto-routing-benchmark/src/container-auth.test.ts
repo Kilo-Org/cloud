@@ -139,8 +139,10 @@ function request(
   );
   let status = 0;
   const res = Object.assign(new EventEmitter(), {
-    writeHead: vi.fn((code: number) => {
+    headers: {} as Record<string, string>,
+    writeHead: vi.fn((code: number, headers?: Record<string, string>) => {
       status = code;
+      res.headers = headers ?? {};
     }),
     end: vi.fn((payload: string) => {
       res.emit('result', { status, body: JSON.parse(payload) });
@@ -710,6 +712,74 @@ it('delivers rollout-orphaned outcomes to the worker before exiting', async () =
   expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
 });
 
+it('marks a synchronous run answered after callback delivery as settled', async () => {
+  const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const pending = request('/run', { ...runBody, resultCallback });
+  await flushServer();
+  mocks.children[0].emit('close', 0);
+  await pending.done;
+  expect(pending.res.headers['x-kilo-benchmark-delivery-state']).toBe('settled');
+  stopServer();
+  await flushServer();
+  expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
+});
+
+it('marks a run answered early while callback delivery retries as retrying', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError('callback unavailable'))
+    .mockResolvedValue(new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const pending = request('/run', { ...runBody, resultCallback });
+  await flushServer();
+  mocks.children[0].emit('close', 0);
+  await flushServer();
+  const result = await pending.done;
+  expect(result.status).toBe(200);
+  expect(pending.res.headers['x-kilo-benchmark-delivery-state']).toBe('retrying');
+  stopServer();
+  await vi.advanceTimersByTimeAsync(1_000);
+  await flushServer();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
+});
+
+it('marks a later run retrying while an earlier background delivery is still pending', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError('callback unavailable'))
+    .mockResolvedValue(new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const first = request('/run', { ...runBody, resultCallback });
+  await flushServer();
+  mocks.children[0].emit('close', 0);
+  await flushServer();
+  expect((await first.done).status).toBe(200);
+  expect(first.res.headers['x-kilo-benchmark-delivery-state']).toBe('retrying');
+
+  const second = request('/run', {
+    ...runBody,
+    resultCallback: paidCallback(2_000, 'other-case'),
+  });
+  await flushServer();
+  mocks.children[1].emit('close', 0);
+  const secondResult = await second.done;
+  expect(secondResult.status).toBe(200);
+  expect(second.res.headers['x-kilo-benchmark-delivery-state']).toBe('retrying');
+
+  stopServer();
+  await vi.advanceTimersByTimeAsync(1_000);
+  await flushServer();
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
+});
+
 it('persists completed output before answering a connected caller', async () => {
   let acknowledge = () => {};
   const acknowledgement = new Promise<void>(resolve => {
@@ -1255,10 +1325,12 @@ it('cancels the running paid case and keeps the output it already produced', asy
   expect(mocks.spawn).toHaveBeenCalledOnce();
   mocks.children[0].stdout.emit('data', Buffer.from(`${PARTIAL_EVENT}\n`));
 
-  expect(await request('/cancel', { execution: callback.execution }).done).toEqual({
+  const cancellation = request('/cancel', { execution: callback.execution });
+  expect(await cancellation.done).toEqual({
     status: 200,
     body: { cancelled: true, state: 'killed' },
   });
+  expect(cancellation.res.headers['x-kilo-benchmark-delivery-state']).toBe('retrying');
   expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(-12345, 'SIGKILL');
   expect(mocks.children[0].kill).not.toHaveBeenCalled();
 
@@ -1267,6 +1339,7 @@ it('cancels the running paid case and keeps the output it already produced', asy
     status: 409,
     body: { error: 'case cancelled', cancelled: true },
   });
+  expect(running.res.headers['x-kilo-benchmark-delivery-state']).toBe('settled');
   expect(fetch).toHaveBeenCalledOnce();
   const delivered = JSON.parse(fetch.mock.calls[0][1].body as string);
   expect(delivered.execution).toEqual(callback.execution);
@@ -1327,10 +1400,12 @@ it('refuses to start a generation whose cancel arrived first', async () => {
   await loadServer();
   const callback = paidCallback(2_000);
 
-  expect(await request('/cancel', { execution: callback.execution }).done).toEqual({
+  const cancellation = request('/cancel', { execution: callback.execution });
+  expect(await cancellation.done).toEqual({
     status: 200,
     body: { cancelled: false, state: 'not_running' },
   });
+  expect(cancellation.res.headers['x-kilo-benchmark-delivery-state']).toBe('settled');
   expect(await request('/run', { ...runBody, resultCallback: callback }).done).toEqual({
     status: 409,
     body: { error: 'case cancelled', cancelled: true },

@@ -19,8 +19,8 @@ function packages(text) {
 }
 
 test('the EC2 image toolset matches the Cloudflare container image', () => {
-  const image = versions(toolset, /^([A-Z_]+)="([^"]+)"$/gm);
-  const container = versions(dockerfile, /^ARG ([A-Z_]+)="([^"]+)"$/gm);
+  const image = versions(toolset, /^([A-Z0-9_]+)="([^"]+)"$/gm);
+  const container = versions(dockerfile, /^ARG ([A-Z0-9_]+)="([^"]+)"$/gm);
   for (const name of [
     'NODE_VERSION',
     'BUN_VERSION',
@@ -34,8 +34,10 @@ test('the EC2 image toolset matches the Cloudflare container image', () => {
     'BUN_SHA256',
     'PNPM_SHA256',
     'GH_STACK_SHA256',
-  ])
+  ]) {
+    assert.ok(image[name], `${name} missing from toolset.sh`);
     assert.equal(image[name], container[name], name);
+  }
   const extra = packages(toolset).filter(name => !packages(dockerfile).includes(name));
   // The VM also runs the stack proxy's DNS sinkhole and the host firewall tools.
   assert.deepEqual(extra, ['dnsmasq-base', 'nftables']);

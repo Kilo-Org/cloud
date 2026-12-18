@@ -91,18 +91,32 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const owner = await requireManageOwner(ctx, input.organizationId);
-      const entries = await Promise.all(
-        input.repositories.map(repository =>
-          toEnvironmentRepositoryEntry(repository, ctx.user.id, input.organizationId)
-        )
-      );
+      const firstInput = input.repositories[0];
+      if (!firstInput || firstInput.platform !== 'github')
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'The first repository must be a GitHub repository.',
+        });
+      const [entries, capabilities, client, github] = await Promise.all([
+        Promise.all(
+          input.repositories.map(repository =>
+            toEnvironmentRepositoryEntry(repository, ctx.user.id, input.organizationId)
+          )
+        ),
+        loadSandboxCapabilities(ctx, input.organizationId, 'github'),
+        userCloudAgentClient(ctx, input.organizationId, input.model),
+        resolveGitHubPrepareParams({
+          userId: ctx.user.id,
+          organizationId: input.organizationId,
+          githubRepo: firstInput.fullName,
+        }),
+      ]);
       const first = entries[0];
       if (!first || first.platform !== 'github')
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'The first repository must be a GitHub repository.',
         });
-      const capabilities = await loadSandboxCapabilities(ctx, input.organizationId, 'github');
       const sandboxOptions = capabilities.options
         .flatMap(option => {
           const allocation = getSandboxAllocation(option.allocation);
@@ -124,9 +138,6 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
           message:
             'Environment setup needs a sandbox with network auditing, and none is available for this account.',
         });
-      const target = input.targetEnvironmentId
-        ? await getEnvironment(db, input.targetEnvironmentId, owner)
-        : null;
       const setupAllocation = 'cloudflare-containers-standard-4';
       if (
         !sandboxOptions.includes(setupAllocation) ||
@@ -155,12 +166,6 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
       );
       let createdSessionId: string | undefined;
       try {
-        const client = await userCloudAgentClient(ctx, input.organizationId, input.model);
-        const github = await resolveGitHubPrepareParams({
-          userId: ctx.user.id,
-          organizationId: input.organizationId,
-          githubRepo: first.repoFullName,
-        });
         const paths = setupRepositoryPaths(entries);
         const result = await client.prepareSession({
           ...github,
@@ -171,7 +176,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
               path: paths[index],
             })),
             workingDirectory: setupWorkingDirectory(entries),
-            isRefinement: !!target,
+            isRefinement: Boolean(input.targetEnvironmentId),
           }),
           mode: 'code',
           model: input.model,
@@ -209,7 +214,6 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
       } catch (error) {
         if (createdSessionId) {
           try {
-            const client = await userCloudAgentClient(ctx, input.organizationId);
             await client.interruptSession(createdSessionId);
           } catch (interruptError) {
             captureException(interruptError, {

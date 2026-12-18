@@ -1,5 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { canContinueEnvironmentSetup } from '@/components/cloud-agent-next/environment-setup-display';
+import type * as CloudAgentProfileModule from '@kilocode/cloud-agent-profile';
 import type * as SetupWorker from '@/lib/cloud-agent/environment-setup/worker';
 import type * as PublishValidation from '@/lib/cloud-agent/environment-setup/publish-validation';
 import { beforeAll, beforeEach, afterEach, describe, expect, jest, test } from '@jest/globals';
@@ -87,22 +88,35 @@ const mockCapabilities = jest.fn<
     { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-4') },
   ],
 }));
+const mockUserCloudAgentClient = jest.fn(async () => mockClient);
+const mockResolveGitHubPrepareParams = jest.fn(async (input: { githubRepo: string }) => ({
+  githubRepo: input.githubRepo,
+  platform: 'github',
+}));
 
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   isReleaseToggleEnabled: mockEnabled,
 }));
+jest.mock('@kilocode/cloud-agent-profile', () => {
+  const actual = jest.requireActual<typeof CloudAgentProfileModule>(
+    '@kilocode/cloud-agent-profile'
+  );
+  return {
+    ...actual,
+    getEnvironment: jest.fn((...args: Parameters<typeof CloudAgentProfileModule.getEnvironment>) =>
+      actual.getEnvironment(...args)
+    ),
+  };
+});
 jest.mock('@/lib/cloud-agent/environment-setup/worker', () => ({
   ...jest.requireActual<typeof SetupWorker>('@/lib/cloud-agent/environment-setup/worker'),
-  userCloudAgentClient: jest.fn(async () => mockClient),
+  userCloudAgentClient: mockUserCloudAgentClient,
 }));
 jest.mock('@/lib/cloud-agent-next/sandbox-allocation-offers', () => ({
   loadSandboxCapabilities: mockCapabilities,
 }));
 jest.mock('@/lib/cloud-agent-next/github-prepare-params', () => ({
-  resolveGitHubPrepareParams: jest.fn(async (input: { githubRepo: string }) => ({
-    githubRepo: input.githubRepo,
-    platform: 'github',
-  })),
+  resolveGitHubPrepareParams: mockResolveGitHubPrepareParams,
 }));
 
 async function buildCaller() {
@@ -263,6 +277,68 @@ describe('environment setup user procedures', () => {
     expect(await db.select().from(runs)).toEqual([]);
     expect(await db.select().from(environments)).toEqual([]);
     expect(mockPrepare).not.toHaveBeenCalled();
+  });
+  test('refinement start skips the target environment lookup', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user', id: user.id } as const;
+    const target = await db.transaction(tx =>
+      createEnvironment(tx, '', {
+        owner,
+        createdByUserId: user.id,
+        name: 'Existing environment',
+        repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+        sandboxAllocation: 'cloudflare-containers-standard-4',
+      })
+    );
+    await caller(user).start({
+      repositories,
+      requirements: 'Run tests',
+      model: 'test/model',
+      targetEnvironmentId: target.id,
+    });
+    const mockedGetEnvironment = jest.requireMock<{
+      getEnvironment: jest.Mock;
+    }>('@kilocode/cloud-agent-profile').getEnvironment;
+    expect(mockedGetEnvironment).not.toHaveBeenCalled();
+  });
+  test('independent preflight operations run concurrently', async () => {
+    const user = await insertTestUser();
+    let capabilitiesStarted!: () => void;
+    let releaseCapabilities!: () => void;
+    const capabilitiesStartedPromise = new Promise<void>(resolve => {
+      capabilitiesStarted = resolve;
+    });
+    const capabilitiesGate = new Promise<void>(resolve => {
+      releaseCapabilities = resolve;
+    });
+    mockCapabilities.mockImplementationOnce(async () => {
+      capabilitiesStarted();
+      await capabilitiesGate;
+      return {
+        enabled: true,
+        options: [
+          { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3') },
+          { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-4') },
+        ],
+      };
+    });
+    const pending = caller(user).start({
+      repositories,
+      requirements: 'Run tests',
+      model: 'test/model',
+    });
+    await capabilitiesStartedPromise;
+    let assertionError: unknown;
+    try {
+      expect(mockUserCloudAgentClient).toHaveBeenCalledTimes(1);
+      expect(mockResolveGitHubPrepareParams).toHaveBeenCalledTimes(1);
+    } catch (error) {
+      assertionError = error;
+    } finally {
+      releaseCapabilities();
+      await pending.catch(() => undefined);
+    }
+    if (assertionError) throw assertionError;
   });
   test.each([undefined, 'unrestricted', 'allowlist'] as const)(
     'start applies network choice %s and attaches the setup session',

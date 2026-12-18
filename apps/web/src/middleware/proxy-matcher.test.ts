@@ -35,7 +35,9 @@ const MATCHER_CASES = [
   ['/foo%20bar.png', true],
   ['/favicon.ico', false],
   ['/_next/static/chunk.js', false],
+  ['/_next/static/%2e%2e/%2e%2e/admin/users', true],
   ['/_next/image?url=%2Flogo.png', false],
+  ['/_next/image/%2e%2e/%2e%2e/admin/users', true],
   // Public avatar asset route (owns its own CSP and avoids Set-Cookie / generic app CSP).
   ['/api/avatars', false],
   ['/api/avatars/', false],
@@ -66,7 +68,53 @@ const MATCHER_CASES = [
   ['/api/stripe/webhook/', false],
   ['/api/up', false],
   ['/api/up/', false],
+  // Server-to-server webhooks, cron, and health/liveness probes.
+  ['/api/chat/webhooks/slack', false],
+  ['/api/chat/webhooks/slack/events', false],
+  ['/api/chat/webhooks/', false],
+  ['/api/discord/gateway', false],
+  ['/api/discord/gateway/', false],
+  ['/api/kilo-pass/apple/notifications', false],
+  ['/api/kilo-pass/apple/notifications/', false],
+  ['/api/kilo-pass/play/notifications', false],
+  ['/api/kilo-pass/play/notifications/', false],
+  ['/api/auth/apple-notifications', false],
+  ['/api/auth/apple-notifications/', false],
+  ['/api/code-reviews/up', false],
+  ['/api/models/up', false],
+  ['/api/models/live', false],
+  ['/api/cloud-agent/dispatch-health', false],
+  ['/discord/webhook', false],
+  ['/discord/webhook/', false],
+  // Query strings do not affect matching.
+  ['/api/models/live?probe=1', false],
+  ['/api/models/live?probe=%20', false],
+  ['/api/gateway/v1/models?x=1', false],
+  ['/discord/webhook?token=abc', false],
+  // Percent-encoded paths never take a bypass, even under excluded prefixes.
+  ['/api/gateway/%2e%2e/%2e%2e/admin/users', true],
+  ['/api/internal/%2e%2e/trpc/admin.users.list', true],
+  ['/api/chat/webhooks/%2e%2e/admin', true],
+  ['/api/organizations/org%2F..%2Fadmin/models', true],
+  ['/api/avatars/%2e%2e/admin', true],
+  ['/discord/%77ebhook', true],
+  ['/discord/webhook%2F..%2Fadmin', true],
   // Strict boundaries: prefix-adjacent and non-rewrite routes still run.
+  ['/api/chat/webhooks-other', true],
+  ['/api/chat/link-account', true],
+  ['/api/discord/bot-consent', true],
+  ['/api/discord/gateway-other', true],
+  ['/api/discord/gateway/extra', true],
+  ['/api/kilo-pass/apple/notifications/extra', true],
+  ['/api/kilo-pass/play/notifications-other', true],
+  ['/api/auth/apple-notifications-extra', true],
+  ['/api/auth/session', true],
+  ['/api/auth/callback/apple', true],
+  ['/api/code-reviews/up-other', true],
+  ['/api/models/stats', true],
+  ['/api/cloud-agent/dispatch-health-other', true],
+  ['/discord/webhook-other', true],
+  ['/discord/webhook/extra', true],
   ['/api/avatars-other', true],
   ['/api/gateway-other', true],
   ['/api/gateway-other/v1/models', true],
@@ -124,23 +172,32 @@ describe('proxy matcher', () => {
     expect(config.matcher).toContain('/admin/:path*');
   });
 
-  test('AI Gateway and M2M exclusions appear in both matcher entries', () => {
+  test('AI Gateway, M2M, and S2S exclusions appear in both matcher entries', () => {
     const [apiEntry, , catchAllEntry] = PROXY_MATCHER;
     for (const fragment of [
-      'avatars(?:/|$)',
-      'gateway(?:/|$)',
-      'openrouter(?:/|$)',
+      'avatars(?:/[^%]*)?$',
+      'gateway(?:/[^%]*)?$',
+      'openrouter(?:/[^%]*)?$',
       'fim/completions/?$',
-      'organizations/[^/]+/models(?:/validate)?/?$',
-      'internal(?:/|$)',
-      'cron(?:/|$)',
-      'webhooks(?:/|$)',
+      'organizations/[^/%]+/models(?:/validate)?/?$',
+      'internal(?:/[^%]*)?$',
+      'cron(?:/[^%]*)?$',
+      'webhooks(?:/[^%]*)?$',
       'stripe/webhook/?$',
       'up/?$',
+      'chat/webhooks(?:/[^%]*)?$',
+      'discord/gateway/?$',
+      'kilo-pass/(?:apple|play)/notifications/?$',
+      'auth/apple-notifications/?$',
+      'code-reviews/up/?$',
+      'models/(?:up|live)/?$',
+      'cloud-agent/dispatch-health/?$',
     ]) {
       expect(apiEntry).toContain(fragment);
       expect(catchAllEntry).toContain(`api/${fragment}`);
     }
+    expect(apiEntry).not.toContain('discord/webhook');
+    expect(catchAllEntry).toContain('discord/webhook/?$');
   });
 });
 

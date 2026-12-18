@@ -33,7 +33,7 @@ export const WORKSPACE_SNAPSHOT_IDLE_MS = 60_000;
 export const WORKSPACE_SNAPSHOT_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 /** How long snapshot metadata stays in the in-memory cache before SQLite is read again. */
 export const WORKSPACE_SNAPSHOT_CACHE_TTL_MS = 60_000;
-/** Maximum number of workspace descriptor entries cached per RouteDatabase. */
+/** Maximum number of workspace descriptor entries cached per DO storage. */
 export const WORKSPACE_SNAPSHOT_CACHE_MAX_ENTRIES = 64;
 const descriptorSchema = workspaceSnapshotIdentitySchema.extend({
   provider: snapshotProviderSchema.default('cloudflare-containers'),
@@ -102,22 +102,31 @@ type WorkspaceSnapshotAllocationCacheEntry = {
   expiresAt: number;
 };
 type WorkspaceSnapshotDescriptorCacheEntry = {
-  value: WorkspaceSnapshotDescriptor | null;
-  serialized: string | null;
+  value: WorkspaceSnapshotDescriptor;
+  serialized: string;
   expiresAt: number;
 };
 type WorkspaceSnapshotCache = {
   allocation?: WorkspaceSnapshotAllocationCacheEntry;
   descriptors: Map<string, WorkspaceSnapshotDescriptorCacheEntry>;
 };
-/** Snapshot metadata is scoped to one RouteDatabase so separate DO instances never share rows. */
-const workspaceSnapshotCaches = new WeakMap<RouteDatabase, WorkspaceSnapshotCache>();
+/** Snapshot metadata is scoped to one DO storage so all RouteDatabase wrappers share rows. */
+const workspaceSnapshotCaches = new WeakMap<object, WorkspaceSnapshotCache>();
+
+function workspaceSnapshotCacheKey(db: RouteDatabase): object {
+  return db.$client;
+}
+
+function cachedWorkspaceSnapshotCache(db: RouteDatabase): WorkspaceSnapshotCache | undefined {
+  return workspaceSnapshotCaches.get(workspaceSnapshotCacheKey(db));
+}
 
 function workspaceSnapshotCache(db: RouteDatabase): WorkspaceSnapshotCache {
-  let cache = workspaceSnapshotCaches.get(db);
+  const key = workspaceSnapshotCacheKey(db);
+  let cache = workspaceSnapshotCaches.get(key);
   if (cache === undefined) {
     cache = { descriptors: new Map() };
-    workspaceSnapshotCaches.set(db, cache);
+    workspaceSnapshotCaches.set(key, cache);
   }
   return cache;
 }
@@ -129,10 +138,10 @@ function cacheEntryFresh(expiresAt: number, now: number): boolean {
 function setDescriptorCacheEntry(
   db: RouteDatabase,
   workspaceId: string,
-  value: WorkspaceSnapshotDescriptor | null,
-  serialized: string | null,
+  value: WorkspaceSnapshotDescriptor,
+  serialized: string,
   now: number
-): WorkspaceSnapshotDescriptorCacheEntry {
+): void {
   const cache = workspaceSnapshotCache(db);
   cache.descriptors.delete(workspaceId);
   while (cache.descriptors.size >= WORKSPACE_SNAPSHOT_CACHE_MAX_ENTRIES) {
@@ -140,9 +149,11 @@ function setDescriptorCacheEntry(
     if (oldest === undefined) break;
     cache.descriptors.delete(oldest);
   }
-  const entry = { value, serialized, expiresAt: now + WORKSPACE_SNAPSHOT_CACHE_TTL_MS };
-  cache.descriptors.set(workspaceId, entry);
-  return entry;
+  cache.descriptors.set(workspaceId, {
+    value,
+    serialized,
+    expiresAt: now + WORKSPACE_SNAPSHOT_CACHE_TTL_MS,
+  });
 }
 
 function cacheDescriptor(
@@ -150,10 +161,14 @@ function cacheDescriptor(
   workspaceId: string,
   raw: unknown,
   now: number
-): WorkspaceSnapshotDescriptorCacheEntry {
+): WorkspaceSnapshotDescriptor | null {
   const parsed = descriptorSchema.safeParse(raw);
-  if (!parsed.success) return setDescriptorCacheEntry(db, workspaceId, null, null, now);
-  return setDescriptorCacheEntry(db, workspaceId, parsed.data, JSON.stringify(parsed.data), now);
+  if (!parsed.success) {
+    cachedWorkspaceSnapshotCache(db)?.descriptors.delete(workspaceId);
+    return null;
+  }
+  setDescriptorCacheEntry(db, workspaceId, parsed.data, JSON.stringify(parsed.data), now);
+  return parsed.data;
 }
 
 function readWorkspaceSnapshotData(db: RouteDatabase, workspaceId: string): unknown {
@@ -164,8 +179,17 @@ function readWorkspaceSnapshotData(db: RouteDatabase, workspaceId: string): unkn
     .get()?.data;
 }
 
+function readFreshWorkspaceSnapshot(
+  db: RouteDatabase,
+  workspaceId: string
+): { raw: unknown; descriptor: WorkspaceSnapshotDescriptor | null } {
+  const raw = readWorkspaceSnapshotData(db, workspaceId);
+  const descriptor = cacheDescriptor(db, workspaceId, raw, Date.now());
+  return { raw, descriptor };
+}
+
 export function invalidateWorkspaceSnapshotCache(db: RouteDatabase, workspaceId?: string): void {
-  const cache = workspaceSnapshotCaches.get(db);
+  const cache = cachedWorkspaceSnapshotCache(db);
   if (cache === undefined) return;
   if (workspaceId !== undefined) {
     cache.descriptors.delete(workspaceId);
@@ -223,7 +247,7 @@ export function readWorkspaceSnapshotAllocation(
   db: RouteDatabase
 ): WorkspaceSnapshotAllocation | undefined {
   const now = Date.now();
-  const cache = workspaceSnapshotCaches.get(db);
+  const cache = cachedWorkspaceSnapshotCache(db);
   const cached = cache?.allocation;
   if (cached !== undefined) {
     if (cacheEntryFresh(cached.expiresAt, now)) return cached.value;
@@ -327,20 +351,20 @@ export function markWorkspaceSnapshotPrepared(
 
 export function clearWorkspaceSnapshotAllocation(db: RouteDatabase): void {
   db.delete(workspaceDiskAllocation).where(eq(workspaceDiskAllocation.id, 'current')).run();
-  const cache = workspaceSnapshotCaches.get(db);
+  const cache = cachedWorkspaceSnapshotCache(db);
   if (cache !== undefined) cache.allocation = undefined;
 }
 
 export function readWorkspaceSnapshot(db: RouteDatabase, workspaceId: string) {
   const now = Date.now();
-  const cache = workspaceSnapshotCaches.get(db);
+  const cache = cachedWorkspaceSnapshotCache(db);
   const cached = cache?.descriptors.get(workspaceId);
   if (cached !== undefined) {
     if (cacheEntryFresh(cached.expiresAt, now)) return cached.value;
     cache?.descriptors.delete(workspaceId);
   }
   const raw = readWorkspaceSnapshotData(db, workspaceId);
-  return cacheDescriptor(db, workspaceId, raw, now).value;
+  return cacheDescriptor(db, workspaceId, raw, now);
 }
 
 export function writeWorkspaceSnapshot(db: RouteDatabase, descriptor: WorkspaceSnapshotDescriptor) {
@@ -374,9 +398,7 @@ export function writeWorkspaceSnapshot(db: RouteDatabase, descriptor: WorkspaceS
  * and fails selection; it never silently falls through to another startup source.
  */
 export function readWorkspaceSnapshotRaw(db: RouteDatabase, workspaceId: string): unknown {
-  const raw = readWorkspaceSnapshotData(db, workspaceId);
-  cacheDescriptor(db, workspaceId, raw, Date.now());
-  return raw;
+  return readFreshWorkspaceSnapshot(db, workspaceId).raw;
 }
 
 /** The snapshot fields a status projection adds for one workspace identity. */
@@ -402,8 +424,7 @@ export function deleteWorkspaceSnapshot(
   const disk = readWorkspaceSnapshotAllocation(db);
   const currentWorkspaceId = workspaceId ?? disk?.owner.workspaceId;
   if (currentWorkspaceId === undefined) return false;
-  readWorkspaceSnapshotRaw(db, currentWorkspaceId);
-  const descriptor = readWorkspaceSnapshot(db, currentWorkspaceId);
+  const { descriptor } = readFreshWorkspaceSnapshot(db, currentWorkspaceId);
   db.delete(workspaceDiskSnapshots)
     .where(eq(workspaceDiskSnapshots.workspace_id, currentWorkspaceId))
     .run();

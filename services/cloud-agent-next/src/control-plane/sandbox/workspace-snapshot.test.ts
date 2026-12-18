@@ -143,13 +143,20 @@ function conditionValue(condition: unknown): string | undefined {
   return undefined;
 }
 
-function fakeDatabase(initial?: { allocation?: unknown; snapshots?: Record<string, unknown> }) {
-  const state: { allocation?: unknown; snapshots: Map<string, unknown> } = {
+type FakeDatabaseState = { allocation?: unknown; snapshots: Map<string, unknown> };
+type FakeDatabaseOps = { selects: number; upserts: number; deletes: number };
+
+function fakeDatabase(
+  initial?: { allocation?: unknown; snapshots?: Record<string, unknown> },
+  shared?: { state: FakeDatabaseState; ops: FakeDatabaseOps; client: object }
+) {
+  const state: FakeDatabaseState = shared?.state ?? {
     allocation: initial?.allocation,
     snapshots: new Map(Object.entries(initial?.snapshots ?? {})),
   };
-  const ops = { selects: 0, upserts: 0, deletes: 0 };
+  const ops: FakeDatabaseOps = shared?.ops ?? { selects: 0, upserts: 0, deletes: 0 };
   const db = {
+    $client: shared?.client ?? {},
     select() {
       return {
         from(table: unknown) {
@@ -293,7 +300,7 @@ describe('workspace snapshot metadata cache', () => {
     expect(ops.selects).toBe(2);
   });
 
-  it('isolates cached snapshot metadata per RouteDatabase', () => {
+  it('isolates cached snapshot metadata per storage database', () => {
     const first = fakeDatabase();
     const second = fakeDatabase();
     const disk = allocationFixture();
@@ -308,6 +315,52 @@ describe('workspace snapshot metadata cache', () => {
     expect(readWorkspaceSnapshot(second.db, WORKSPACE_ID)).toBeNull();
     expect(first.ops.selects).toBe(0);
     expect(second.ops.selects).toBe(2);
+  });
+
+  it('shares cached metadata across RouteDatabase wrappers for one storage', () => {
+    const shared = {
+      state: { snapshots: new Map() },
+      ops: { selects: 0, upserts: 0, deletes: 0 },
+      client: {},
+    };
+    const first = fakeDatabase(undefined, shared);
+    const second = fakeDatabase(undefined, shared);
+    const disk = allocationFixture();
+    const descriptor = descriptorFixture();
+
+    writeWorkspaceSnapshotAllocation(first.db, disk);
+    writeWorkspaceSnapshot(first.db, descriptor);
+    expect(readWorkspaceSnapshotAllocation(second.db)).toEqual(disk);
+    expect(readWorkspaceSnapshot(second.db, WORKSPACE_ID)).toEqual(descriptor);
+    expect(shared.ops.selects).toBe(0);
+
+    const changed = { ...disk, idleConnectionId: 'conn-2' };
+    writeWorkspaceSnapshotAllocation(second.db, changed);
+    expect(readWorkspaceSnapshotAllocation(first.db)).toEqual(changed);
+    expect(shared.ops.upserts).toBe(3);
+    expect(shared.ops.selects).toBe(0);
+
+    const updatedDescriptor = descriptorFixture({ snapshotId: 'snap-2' });
+    writeWorkspaceSnapshot(second.db, updatedDescriptor);
+    expect(readWorkspaceSnapshot(first.db, WORKSPACE_ID)).toEqual(updatedDescriptor);
+    expect(deleteWorkspaceSnapshot(second.db, WORKSPACE_ID)).toBe(true);
+    expect(readWorkspaceSnapshot(first.db, WORKSPACE_ID)).toBeNull();
+
+    invalidateWorkspaceSnapshotCache(second.db);
+    expect(readWorkspaceSnapshotAllocation(first.db)).toEqual(changed);
+    clearWorkspaceSnapshotAllocation(second.db);
+    expect(readWorkspaceSnapshotAllocation(first.db)).toBeUndefined();
+  });
+
+  it('does not cache a missing descriptor so a later write becomes visible', () => {
+    const { db, state, ops } = fakeDatabase();
+    expect(readWorkspaceSnapshot(db, WORKSPACE_ID)).toBeNull();
+    expect(ops.selects).toBe(1);
+
+    const descriptor = descriptorFixture();
+    state.snapshots.set(WORKSPACE_ID, descriptor);
+    expect(readWorkspaceSnapshot(db, WORKSPACE_ID)).toEqual(descriptor);
+    expect(ops.selects).toBe(2);
   });
 
   it('expires cached allocation and descriptor entries after the cache TTL', () => {

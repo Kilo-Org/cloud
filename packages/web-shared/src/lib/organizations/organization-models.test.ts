@@ -94,8 +94,11 @@ function catalogServing(modelIds: string[]): DirectByokCatalogServing {
 }
 const mockCatalogServing = catalogServing(['provider/allowed']);
 const mockDirectByokCatalogServing = jest.fn(
-  async (_organizationId: string, _policy: unknown): Promise<DirectByokCatalogServing> =>
-    mockCatalogServing
+  async (
+    _organizationId: string,
+    _policy: unknown,
+    _enabledKeys?: readonly MockByokKey[]
+  ): Promise<DirectByokCatalogServing> => mockCatalogServing
 );
 const mockCatalogAvailability = jest.fn(
   (models: OpenRouterCatalogModel[], _serving: DirectByokCatalogServing) => models
@@ -466,7 +469,9 @@ describe('organization model producer publication', () => {
       type: 'organization',
       id: 'fixture-org',
     });
-    expect(mockDirectByokCatalogServing).toHaveBeenCalledWith('fixture-org', mockPolicy);
+    expect(mockDirectByokCatalogServing).toHaveBeenCalledWith('fixture-org', mockPolicy, [
+      { providerId: 'openai', serveCatalogModels: false },
+    ]);
     expect(mockAvailability).toHaveBeenCalledWith(
       [mockCatalog.data[0], mockCatalog.data[2]],
       ['openai'],
@@ -565,6 +570,28 @@ describe('organization model producer publication', () => {
       lastCheckedAt: checkedAt,
       freshness: 'fresh',
     });
+  });
+
+  it('starts the direct BYOK catalog serving check while the catalog fetch is pending', async () => {
+    const { getEnhancedOpenRouterModels } = jest.requireMock<{
+      getEnhancedOpenRouterModels: jest.Mock;
+    }>('@kilocode/web-shared/lib/ai-gateway/providers/openrouter');
+    const catalog = Promise.withResolvers<typeof mockCatalog>();
+    const serving = Promise.withResolvers<DirectByokCatalogServing>();
+    getEnhancedOpenRouterModels.mockImplementationOnce(() => catalog.promise);
+    mockDirectByokCatalogServing.mockImplementationOnce(() => serving.promise);
+
+    const response = resultFor();
+    for (let i = 0; i < 20 && mockDirectByokCatalogServing.mock.calls.length === 0; i++) {
+      await Promise.resolve();
+    }
+    const startedBeforeCatalog = mockDirectByokCatalogServing.mock.calls.length === 1;
+
+    serving.resolve(mockCatalogServing);
+    catalog.resolve(mockCatalog);
+    await response;
+
+    expect(startedBeforeCatalog).toBe(true);
   });
 
   it('builds the public and private custom LLM lists for the requester country', async () => {
@@ -772,7 +799,10 @@ describe('organization model producer publication', () => {
       'morph-byok/private',
       'kilo-internal/private',
     ]);
-    expect(mockDirectByokCatalogServing).toHaveBeenCalledWith('fixture-org', mockPolicy);
+    expect(mockDirectByokCatalogServing).toHaveBeenCalledWith('fixture-org', mockPolicy, [
+      { providerId: 'moonshotai', serveCatalogModels: false },
+      { providerId: 'openrouter', serveCatalogModels: false },
+    ]);
     expect(mockCatalogAvailability).toHaveBeenCalledWith(expect.any(Array), serving);
     expect(mockInferenceProviderUserByok).toHaveBeenCalledWith('provider/ceiling-gateway', [
       'moonshotai',

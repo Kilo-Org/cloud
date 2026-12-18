@@ -59,13 +59,16 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   }),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
+  getDirectByokModels: jest.fn(),
   getDirectByokModelsForUser: jest.fn(),
   getDirectByokCatalogServing: jest.fn(async () => new Map()),
+  getDirectByokCatalogServingForKeys: jest.fn(async () => new Map()),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   addDirectByokCatalogAvailability: jest.requireActual('@kilocode/web-shared/lib/ai-gateway/byok')
     .addDirectByokCatalogAvailability,
   addUserByokAvailability: jest.fn(),
+  getEnabledByokProviders: jest.fn(),
   getUserByokProviderIds: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
@@ -151,12 +154,14 @@ const { db, readDb } = drizzle;
 const { getEnhancedOpenRouterModels } = jest.requireMock(
   '@kilocode/web-shared/lib/ai-gateway/providers/openrouter'
 );
-const { getDirectByokModelsForUser, getDirectByokCatalogServing } = jest.requireMock(
-  '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok'
-);
-const { addUserByokAvailability, getUserByokProviderIds } = jest.requireMock(
-  '@kilocode/web-shared/lib/ai-gateway/byok'
-);
+const {
+  getDirectByokModels,
+  getDirectByokModelsForUser,
+  getDirectByokCatalogServing,
+  getDirectByokCatalogServingForKeys,
+} = jest.requireMock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok');
+const { addUserByokAvailability, getEnabledByokProviders, getUserByokProviderIds } =
+  jest.requireMock('@kilocode/web-shared/lib/ai-gateway/byok');
 const { getAvailableModelsForOrganization } = jest.requireMock(
   '@kilocode/web-shared/lib/organizations/organization-models'
 );
@@ -290,8 +295,11 @@ describe('gateway models audience authentication', () => {
     mockHeaders.mockImplementation(() => currentHeaders);
     mockGetServerSession.mockResolvedValue(null);
     getEnhancedOpenRouterModels.mockResolvedValue(publicCatalog);
+    getDirectByokModels.mockResolvedValue([{ id: 'private/byok' }]);
     getDirectByokModelsForUser.mockResolvedValue([{ id: 'private/byok' }]);
     getDirectByokCatalogServing.mockResolvedValue(new Map());
+    getDirectByokCatalogServingForKeys.mockResolvedValue(new Map());
+    getEnabledByokProviders.mockResolvedValue([]);
     getUserByokProviderIds.mockResolvedValue([]);
     addUserByokAvailability.mockImplementation(async (models: unknown[]) => models);
     getAvailableModelsForOrganization.mockResolvedValue({ data: [{ id: 'organization/model' }] });
@@ -422,8 +430,11 @@ describe('gateway models audience authentication', () => {
     expect(await response.json()).toEqual({
       data: [{ id: 'public/model' }, { id: 'private/byok' }],
     });
-    expect(getDirectByokModelsForUser).toHaveBeenCalledWith(user.id);
-    expect(getUserByokProviderIds).toHaveBeenCalledWith(expect.anything(), user.id);
+    expect(getEnabledByokProviders).toHaveBeenCalledWith(expect.anything(), {
+      type: 'user',
+      id: user.id,
+    });
+    expect(getDirectByokModels).toHaveBeenCalledWith([]);
     expect(getAvailableModelsForOrganization).not.toHaveBeenCalled();
   });
 
@@ -469,8 +480,8 @@ describe('gateway models audience authentication', () => {
 
     expect(await response.json()).toEqual(publicCatalog);
     expect(mockGetServerSession).not.toHaveBeenCalled();
-    expect(getDirectByokModelsForUser).not.toHaveBeenCalled();
-    expect(getUserByokProviderIds).not.toHaveBeenCalled();
+    expect(getDirectByokModels).not.toHaveBeenCalled();
+    expect(getEnabledByokProviders).not.toHaveBeenCalled();
     expect(getAvailableModelsForOrganization).not.toHaveBeenCalled();
   });
 
@@ -492,8 +503,8 @@ describe('gateway models audience authentication', () => {
 
       expect(await response.json()).toEqual(publicCatalog);
       expect(mockGetServerSession).not.toHaveBeenCalled();
-      expect(getDirectByokModelsForUser).not.toHaveBeenCalled();
-      expect(getUserByokProviderIds).not.toHaveBeenCalled();
+      expect(getDirectByokModels).not.toHaveBeenCalled();
+      expect(getEnabledByokProviders).not.toHaveBeenCalled();
     });
 
     test('is refused by an authenticated-only route', async () => {
@@ -551,14 +562,17 @@ describe('gateway models audience authentication', () => {
       expect(await response.json()).toEqual({
         data: [{ id: 'public/model' }, { id: 'private/byok' }],
       });
-      expect(getDirectByokModelsForUser).toHaveBeenLastCalledWith(user.id);
+      expect(getEnabledByokProviders).toHaveBeenLastCalledWith(expect.anything(), {
+        type: 'user',
+        id: user.id,
+      });
     }
     const wrongPepper = await modelsRequest(
       signToken(user.id, crypto.randomUUID(), KILO_GATEWAY_AUDIENCE)
     );
     expect(wrongPepper.status).toBe(200);
     expect(await wrongPepper.json()).toEqual(publicCatalog);
-    expect(getDirectByokModelsForUser).toHaveBeenCalledTimes(4);
+    expect(getEnabledByokProviders).toHaveBeenCalledTimes(4);
     expect(mockUtsTransport).not.toHaveBeenCalled();
   });
 
@@ -710,7 +724,10 @@ describe('gateway models audience authentication', () => {
       expect(await response.json()).toEqual({
         data: [{ id: 'public/model' }, { id: 'private/byok' }],
       });
-      expect(getDirectByokModelsForUser).toHaveBeenLastCalledWith(user.id);
+      expect(getEnabledByokProviders).toHaveBeenLastCalledWith(expect.anything(), {
+        type: 'user',
+        id: user.id,
+      });
     }
     expect(bootstrap).toHaveBeenCalledTimes(1);
     expect(mockUtsTransport).toHaveBeenCalledTimes(1);
@@ -750,7 +767,7 @@ describe('gateway models audience authentication', () => {
     const wrongOrg = await modelsRequest(await fixture.token(claims), crypto.randomUUID());
     expect(wrongOrg.status).toBe(403);
     expect(getEnhancedOpenRouterModels).toHaveBeenCalledTimes(3);
-    expect(getDirectByokModelsForUser).toHaveBeenCalledTimes(3);
+    expect(getEnabledByokProviders).toHaveBeenCalledTimes(3);
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 

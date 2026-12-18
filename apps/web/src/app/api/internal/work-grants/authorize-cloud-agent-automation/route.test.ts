@@ -824,11 +824,7 @@ it('gates worker trigger lookup on payer, membership, and trigger-row checks', a
   expect((await postAdmission(body)).status).toBe(403);
   expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
 
-  const nonMember = organizationSource(
-    organization.id,
-    `non-member-${randomUUID()}`,
-    triggerId
-  );
+  const nonMember = organizationSource(organization.id, `non-member-${randomUUID()}`, triggerId);
   expect(
     (
       await postAdmission({

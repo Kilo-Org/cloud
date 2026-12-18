@@ -6,6 +6,7 @@ import {
   STS_UTS_RECOVERY_CLEAR,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
+import { UtsAuthorizationDetailsSchema } from './authorization-details';
 import { UtsEnvironmentSchema } from './environment';
 import {
   BotRuntimeClaimFields,
@@ -109,14 +110,16 @@ export function isValidRuntimeDelegationClaim(claims: RuntimeDelegationClaims): 
 
 /**
  * The claims of a UTS access token, exactly (design 5.3, RFC 9068): `iss exp aud sub client_id iat
- * jti scope org act req target sid auth_time amr acr env bot_user root_session_id`, one audience and
- * one scope of that audience. `org` names the one bound organization; `act` appears only on a
- * delegated token (RFC 8693) and `req` on a delegated token or a bot token; `target` appears only
- * on a short-lived work-grant token or a delegated `kilo-api:mcp.call` token (its one exact
- * procedure path); `sid`, `auth_time` and `amr` appear on every token minted from a grant, and
- * `acr` (`acr.ts`) beside them while UTS emits it;
- * `bot_user` is `true` on a bot token (`bot-token.ts`) and absent on every other token;
- * `root_session_id` appears exactly on a runtime Session Ingest token (`session-ingest-runtime.ts`).
+ * jti scope org act req target sid auth_time amr acr env bot_user root_session_id
+ * authorization_details`, one audience and one scope of that audience. `org` names the one bound
+ * organization; `act` appears only on a delegated token (RFC 8693) and `req` on a delegated token
+ * or a bot token; `target` appears only on a short-lived work-grant token or a delegated
+ * `kilo-api:mcp.call` token (its one exact procedure path); `sid`, `auth_time` and `amr` appear on
+ * every token minted from a grant, and `acr` (`acr.ts`) beside them while UTS emits it; `bot_user`
+ * is `true` on a bot token (`bot-token.ts`) and absent on every other token; `root_session_id`
+ * appears exactly on a runtime Session Ingest token (`session-ingest-runtime.ts`);
+ * `authorization_details` appears only on a token of a third-party grant authorized with RFC 9396
+ * details.
  *
  * Phase 2 owns the published claim contract (`AccessTokenClaimsSchema` in
  * `@kilocode/sts-contracts`). Until that package carries it on this branch, UTS declares its own
@@ -187,6 +190,11 @@ const UtsAccessTokenClaimShape = {
   target: UtsWorkGrantTargetSchema.optional(),
   /** The personal runtime delegation the token came from (`isValidRuntimeDelegationClaim`). */
   dlg: z.uuid().optional(),
+  /**
+   * RFC 9396 section 9.1: the authorization details the user approved for a third-party grant,
+   * on every token minted from it; absent on every grant authorized by scope alone.
+   */
+  authorization_details: UtsAuthorizationDetailsSchema.optional(),
   ...BotRuntimeClaimFields,
 };
 

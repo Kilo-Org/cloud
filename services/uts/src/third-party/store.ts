@@ -85,6 +85,11 @@ export type GrantConsentInput = {
   serviceAccountId?: string | null;
   /** The canonical resource set the request named (`PendingAuthorization.resources`). */
   resources?: readonly string[];
+  /**
+   * The request carries RFC 9396 `authorization_details`: a consent this call writes approves this
+   * request only and never a later one silently (`requires_review`).
+   */
+  requiresReview?: boolean;
 };
 
 export type GrantConsentResult =
@@ -184,7 +189,8 @@ export type ThirdPartyStore = {
   >;
   /**
    * The active consent of the account that covers every scope for exactly these resources (none
-   * named matches only a consent that named none), or null.
+   * named matches only a consent that named none), or null. A consent written for a request with
+   * RFC 9396 details (`requires_review`) never matches: it approved that request only.
    */
   findConsent(input: FindConsentInput): Promise<string | null>;
   /**
@@ -472,7 +478,7 @@ export function identityStoreThirdParty(
             WHERE account_id = ${input.accountId} AND client_id = ${input.clientId} AND org_id = ${orgId}
               AND scopes = ${sql.param(input.scopes)}::text[] AND status = 'active'
               AND selected_sso_activation = ${proof.activation}
-              AND ${sameResources(input.resources)}`);
+              AND NOT requires_review AND ${sameResources(input.resources)}`);
           return typeof rows[0]?.id === 'string' ? rows[0].id : null;
         });
       }
@@ -488,6 +494,7 @@ export function identityStoreThirdParty(
               sql`${thirdPartyConsents.scopes} @> ${sql.param(input.scopes)}::text[]`,
               sql`${thirdPartyConsents.serviceAccountId} IS NULL`,
               sameResources(input.resources),
+              eq(thirdPartyConsents.requiresReview, false),
               eq(thirdPartyConsents.status, 'active')
             )
           )

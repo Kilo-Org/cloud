@@ -3,6 +3,7 @@ export * from './account-import-continuity';
 export * from './account-operator';
 export * from './acr';
 export * from './attestation';
+export * from './authorization-details';
 export * from './automation-runtime';
 export * from './bot-token';
 export * from './browser-sessions';

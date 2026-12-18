@@ -10,6 +10,7 @@ import {
   KILO_MCP_AUDIENCE,
   UTS_ACCOUNT_AUDIENCE,
 } from './scopes';
+import { UtsAuthorizationDetailsSchema } from './authorization-details';
 import { UTS_MAX_TOKENS_PER_CALL, UtsAudienceSchema, UtsScopeSchema } from './token';
 
 /** Paths of the mint Worker's OAuth endpoints on the issuer origin (design 5.4). */
@@ -269,6 +270,8 @@ export const OAUTH_ERROR_CODES = [
    * `acr_values` is one UTS offers, or the sign-in did not reach the requested level.
    */
   'unmet_authentication_requirements',
+  /** RFC 9396 section 5: `authorization_details` is malformed or names an unsupported type. */
+  'invalid_authorization_details',
 ] as const;
 export type OAuthErrorCode = (typeof OAUTH_ERROR_CODES)[number];
 
@@ -305,6 +308,8 @@ export const TokenResponseSchema = z
     refresh_token_expires_in: z.number().int().positive().optional(),
     /** OIDC Core 1.0 section 3.1.3.3: present when the grant holds an OIDC scope. */
     id_token: z.string().min(1).optional(),
+    /** RFC 9396 section 7: present when the grant was authorized with `authorization_details`. */
+    authorization_details: UtsAuthorizationDetailsSchema.optional(),
   })
   .refine(
     response =>

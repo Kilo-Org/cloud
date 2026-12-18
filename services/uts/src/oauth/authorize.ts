@@ -14,6 +14,7 @@ import {
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UTS_MAX_TOKENS_PER_CALL,
+  type UtsAuthorizationDetails,
   WorkosConnectionIdSchema,
   acrOfAmr,
   acrSatisfies,
@@ -21,6 +22,7 @@ import {
   firstPartyClient,
   isOidcScope,
   isPreregisteredThirdPartyClientId,
+  parseAuthorizationDetails,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { AttestationService } from '../attest/gate';
@@ -128,6 +130,7 @@ const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
   'max_age',
   'nonce',
   'acr_values',
+  'authorization_details',
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
 ]);
 
@@ -297,6 +300,11 @@ export type PendingAuthorization = {
    * `unmet_authentication_requirements` instead of a code.
    */
   stepUp?: { acr: UtsAcr; afterMs: number };
+  /**
+   * The RFC 9396 `authorization_details` of a third-party request: the consent page shows them and
+   * never approves them from an earlier consent, and the code carries them to the grant.
+   */
+  authorizationDetails?: UtsAuthorizationDetails;
 };
 
 type ApprovalSubject = {
@@ -368,6 +376,8 @@ const DIRECT_ERROR_COPY: Partial<Record<OAuthErrorCode, string>> = {
     'This app asked for a sign-in response Kilo does not grant. Return to Kilo and start sign-in again from the app.',
   invalid_target:
     'This app asked to sign in to a service Kilo cannot grant. Return to Kilo and start sign-in again from the app.',
+  invalid_authorization_details:
+    'This app asked for detailed permissions Kilo cannot grant. Return to Kilo and start sign-in again, or contact the app developer.',
 };
 
 /** An error before the redirect URI is trusted: shown, never redirected. */
@@ -823,6 +833,30 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return refuse('invalid_request', 'DPoP binding is available to first-party clients only');
   }
 
+  // RFC 9396 section 5: a malformed `authorization_details`, or one naming a type UTS does not
+  // support, answers `invalid_authorization_details`. Only a third-party grant carries details.
+  const detailsParam = params.one('authorization_details');
+  let authorizationDetails: UtsAuthorizationDetails | undefined;
+  if (detailsParam.status === 'repeated') {
+    return refuse('invalid_request', 'authorization_details must appear once');
+  }
+  if (detailsParam.status === 'present') {
+    if (client.kind !== 'third_party') {
+      return refuse(
+        'invalid_authorization_details',
+        'authorization_details is available to third-party clients only'
+      );
+    }
+    const parsed = parseAuthorizationDetails(detailsParam.value);
+    if (parsed === null) {
+      return refuse(
+        'invalid_authorization_details',
+        'authorization_details must be a JSON array of supported authorization details'
+      );
+    }
+    authorizationDetails = parsed;
+  }
+
   const orgParam = params.one('org');
   const orgHint =
     orgParam.status === 'present' ? (z.uuid().safeParse(orgParam.value).data ?? null) : null;
@@ -1158,6 +1192,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     ...(ssoConnectionId === undefined ? {} : { ssoConnectionId }),
     ...(oidc === undefined ? {} : { oidc }),
     ...(stepUp === undefined ? {} : { stepUp }),
+    ...(authorizationDetails === undefined ? {} : { authorizationDetails }),
   });
   if (decision.status === 'interaction') {
     return oidcReauthCookieToSet === null
@@ -1264,6 +1299,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         serviceAccountId:
           approval.clientKind === 'third_party' ? (approval.serviceAccountId ?? null) : null,
         nonce: oidc?.nonce ?? null,
+        authorizationDetails: authorizationDetails ?? null,
       })
     );
   } catch (error) {

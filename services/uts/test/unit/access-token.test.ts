@@ -262,4 +262,35 @@ describe('token response', () => {
       refresh_token_expires_in: 30 * 86_400,
     });
   });
+
+  it('returns the grant authorization details once and puts them on every token (RFC 9396)', () => {
+    const authorizationDetails = [
+      { type: 'kilo_mcp_tool' as const, server: 'github', actions: ['read_file'], max_usd: 5 },
+    ];
+    const claims = accessTokenClaims(
+      config,
+      'https://client.example.com/oauth/client.json',
+      grantId,
+      minted({ authorizationDetails }),
+      NOW
+    );
+    expect(claims.map(claimSet => claimSet.authorization_details)).toEqual([
+      authorizationDetails,
+      authorizationDetails,
+    ]);
+    expect(claims.every(claimSet => SignableClaimsSchema.safeParse(claimSet).success)).toBe(true);
+    const body = TokenResponseSchema.parse(
+      tokenResponseBody(claims, ['token-a', 'token-b'], null, NOW * 1000)
+    );
+    expect(body.authorization_details).toEqual(authorizationDetails);
+    expect(body.issued_tokens[0]).not.toHaveProperty('authorization_details');
+  });
+
+  it('keeps a scope-only grant byte-identical: no claim, no response member', () => {
+    const claims = accessTokenClaims(config, 'kilo-cli', grantId, minted(), NOW);
+    expect(claims.some(claimSet => 'authorization_details' in claimSet)).toBe(false);
+    expect(tokenResponseBody(claims, ['token-a', 'token-b'], null, NOW * 1000)).not.toHaveProperty(
+      'authorization_details'
+    );
+  });
 });

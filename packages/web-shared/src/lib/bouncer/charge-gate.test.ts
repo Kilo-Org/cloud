@@ -10,7 +10,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 
 import type * as ChargeGate from './charge-gate';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { organizations } from '@kilocode/db/schema';
+import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -52,14 +52,17 @@ async function childOfParent(facts: { ssoDomain?: string; freeTrialEndAt?: strin
   const member = await insertTestUser();
   const parent = await createTestOrganization('Parent Org', owner.id, 100_000);
   const child = await createTestOrganization('Child Org', owner.id, 5_000, undefined, false);
-  if (facts.ssoDomain || facts.freeTrialEndAt) {
+  if (facts.freeTrialEndAt) {
     await db
       .update(organizations)
-      .set({
-        ...(facts.ssoDomain ? { sso_domain: facts.ssoDomain } : {}),
-        ...(facts.freeTrialEndAt ? { free_trial_end_at: facts.freeTrialEndAt } : {}),
-      })
+      .set({ free_trial_end_at: facts.freeTrialEndAt })
       .where(eq(organizations.id, parent.id));
+  }
+  if (facts.ssoDomain) {
+    await db.insert(organization_sso_domains).values({
+      organization_id: parent.id,
+      domain: facts.ssoDomain,
+    });
   }
   await db
     .update(organizations)
@@ -72,7 +75,7 @@ async function childOfParent(facts: { ssoDomain?: string; freeTrialEndAt?: strin
 describe('decideCheckoutCharge', () => {
   it('asks about the family root with its trust answer for an established sub-organization', async () => {
     const { member, parent, child } = await childOfParent({
-      ssoDomain: 'parent.example.com',
+      ssoDomain: `parent-${crypto.randomUUID()}.example.com`,
       freeTrialEndAt: '2025-01-01T00:00:00.000Z',
     });
 
@@ -87,6 +90,28 @@ describe('decideCheckoutCharge', () => {
       requestId: 'checkout:r',
       accountId: `org:${parent.id}`,
       trustedOrganization: true,
+    });
+  });
+
+  it('does not trust a parent whose legacy sso_domain has no canonical row', async () => {
+    const { member, parent, child } = await childOfParent({
+      freeTrialEndAt: '2025-01-01T00:00:00.000Z',
+    });
+    await db
+      .update(organizations)
+      .set({ sso_domain: 'stale-parent.example.com' })
+      .where(eq(organizations.id, parent.id));
+
+    await decideCheckoutCharge({
+      userId: member.id,
+      organizationId: child.id,
+      flow: 'topup',
+      requestId: 'checkout:r',
+    });
+
+    expect(lastRequestBody()).toMatchObject({
+      accountId: `org:${parent.id}`,
+      trustedOrganization: false,
     });
   });
 

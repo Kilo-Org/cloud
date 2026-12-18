@@ -22,7 +22,11 @@ import type {
   BuilderAllocation,
   BuilderProvider,
 } from '../../src/environment-build/builder-provider.js';
-import { parseBuildBillingAdmission, type BuildStore } from '../../src/environment-build/store.js';
+import {
+  parseBuildBillingAdmission,
+  parseBuildInput,
+  type BuildStore,
+} from '../../src/environment-build/store.js';
 import type { NativeBuildScm } from '../../src/environment-build/native-build-scm.js';
 import type { SnapshotCaptureResult } from '../../src/sandbox-control/snapshots.js';
 import { BuilderRetryableError } from '../../src/environment-build/builder-errors.js';
@@ -58,7 +62,11 @@ type Harness = {
     allocation: BuilderAllocation;
     runner: { url: string; credential: string };
     networkSecretHosts?: string[];
+    egressAllowlist?: string[];
+    repositoryUrls?: string[];
   }>;
+  egressMode: 'allowlist' | 'unrestricted' | null;
+  egressAllowlist?: string[];
   captures: Array<{ captureId: string }>;
   snapshotsTaken: Map<string, number>;
   stops: BuilderAllocation[];
@@ -114,6 +122,7 @@ async function setup(): Promise<Harness> {
     environment: { revision: 1, deleted: false, access: 'manage' },
     repositories: null,
     launches: [],
+    egressMode: null,
     captures: [],
     snapshotsTaken: new Map(),
     stops: [],
@@ -146,6 +155,8 @@ async function setup(): Promise<Harness> {
           allocation,
           runner: launch.runner,
           networkSecretHosts: launch.networkSecretHosts,
+          egressAllowlist: launch.egressAllowlist,
+          repositoryUrls: launch.repositoryUrls,
         });
       },
       capture: async captureId => {
@@ -206,7 +217,10 @@ async function setup(): Promise<Harness> {
                 plainVars: { PLAIN: 'value' },
                 networkSecrets: harness.networkSecrets,
                 sandboxAllocation: null,
-                egressMode: null,
+                egressMode: harness.egressMode,
+                ...(harness.egressAllowlist === undefined
+                  ? {}
+                  : { egressAllowlist: harness.egressAllowlist }),
                 encryptedSecrets: {
                   TOKEN: {
                     encryptedData: 'x',
@@ -441,6 +455,47 @@ describe('network secrets for environment builds', () => {
         (instance as unknown as { store: BuildStore }).store.build(buildId)?.network_secret_grants
     );
     expect(retained).toBeNull();
+  });
+});
+
+describe('egress allowlist for native environment builders', () => {
+  it('persists and forwards the allowlist and GitLab repository URLs', async () => {
+    const h = await setup();
+    const cloneUrl = 'https://gitlab.example.com/team/repository.git';
+    h.repositories = [
+      {
+        identity: { platform: 'gitlab', cloneUrl },
+        repoFullName: 'team/repository',
+        leaf: 'repository',
+      },
+    ];
+    h.egressMode = 'allowlist';
+    h.egressAllowlist = ['registry.npmjs.org'];
+
+    const { buildId } = await readyBuild(h);
+
+    expect(h.launches[0]).toMatchObject({
+      egressAllowlist: ['registry.npmjs.org'],
+      repositoryUrls: [cloneUrl],
+    });
+    const persisted = await runInDurableObject(h.stub, async instance => {
+      const build = (instance as unknown as { store: BuildStore }).store.build(buildId);
+      return build === null ? null : parseBuildInput(build);
+    });
+    expect(persisted?.egressPolicy).toEqual({
+      egressMode: 'allowlist',
+      egressAllowlist: ['registry.npmjs.org'],
+    });
+  });
+
+  it('omits the allowlist from unrestricted native builds', async () => {
+    const h = await setup();
+    h.egressMode = 'unrestricted';
+
+    await readyBuild(h);
+
+    expect(h.launches[0].egressAllowlist).toBeUndefined();
+    expect(h.launches[0].repositoryUrls).toBeUndefined();
   });
 });
 

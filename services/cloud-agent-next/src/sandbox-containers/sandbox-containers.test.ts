@@ -3540,6 +3540,100 @@ describe('SandboxContainers environment builder', () => {
     expect(container.execCalls).toHaveLength(execs + 1);
   });
 
+  it('enforces a builder egress allowlist on fresh and retry launches', async () => {
+    const { instance, container, readRecord } = setup();
+    const outbound = attachOutbound(instance);
+    const egressAllowlist = ['registry.npmjs.org'];
+
+    await expect(launchBuilder(instance, REF_A, { egressAllowlist })).resolves.toEqual({
+      started: true,
+      startSource: 'image',
+    });
+    expect(container.startCalls[0]).toMatchObject({ enableInternet: false });
+    expect(outbound).toHaveBeenCalledWith({
+      props: { containerId: 'do-id', egressAllowlist },
+    });
+    expect(readRecord().egressPolicy).toEqual({ allocationRef: REF_A, allowlist: egressAllowlist });
+
+    outbound.mockClear();
+    await expect(launchBuilder(instance, REF_A, { egressAllowlist })).resolves.toEqual({
+      started: false,
+      startSource: 'image',
+    });
+    expect(outbound).toHaveBeenCalledWith({
+      props: { containerId: 'do-id', egressAllowlist },
+    });
+  });
+
+  it('reinstalls the builder allowlist when confirming an in-flight launch', async () => {
+    const { instance, container } = setup({
+      record: {
+        ...idleRecord,
+        state: 'launching',
+        allocationRef: REF_A,
+        instance: 'standard-4',
+        wrapperAttempt: 'exec_pending',
+        egressPolicy: { allocationRef: REF_A, allowlist: ['registry.npmjs.org'] },
+      },
+      running: true,
+    });
+    container.mainProcess = 'environment-builder';
+    const outbound = attachOutbound(instance);
+
+    await expect(
+      launchBuilder(instance, REF_A, { egressAllowlist: ['registry.npmjs.org'] })
+    ).resolves.toEqual({ started: true, startSource: 'image' });
+    expect(container.startCalls).toEqual([]);
+    expect(outbound).toHaveBeenCalledWith({
+      props: { containerId: 'do-id', egressAllowlist: ['registry.npmjs.org'] },
+    });
+  });
+
+  it('rejects a builder egress policy change within one allocation', async () => {
+    const { instance, container } = setup();
+    attachOutbound(instance);
+    await launchBuilder(instance, REF_A, { egressAllowlist: ['registry.npmjs.org'] });
+    const calls = container.calls.length;
+
+    await expect(
+      launchBuilder(instance, REF_A, { egressAllowlist: ['other.example.com'] })
+    ).rejects.toThrow('Container egress policy cannot change within an allocation');
+    expect(container.calls).toHaveLength(calls);
+  });
+
+  it('validates the builder allowlist before touching the container', async () => {
+    const { instance, container } = setup();
+    attachOutbound(instance);
+
+    await expect(
+      launchBuilder(instance, REF_A, { egressAllowlist: ['https://bad.example'] })
+    ).rejects.toThrow();
+    expect(container.calls).toEqual([]);
+  });
+
+  it('replaces or clears a stopped allocation egress policy for the next builder', async () => {
+    const cleared = setup({
+      record: {
+        ...idleRecord,
+        egressPolicy: { allocationRef: REF_A, allowlist: ['old.example.com'] },
+      },
+    });
+    await launchBuilder(cleared.instance, REF_B);
+    expect(cleared.readRecord().egressPolicy).toBeUndefined();
+
+    const replaced = setup({
+      record: {
+        ...idleRecord,
+        egressPolicy: { allocationRef: REF_A, allowlist: ['old.example.com'] },
+      },
+    });
+    await launchBuilder(replaced.instance, REF_B, { egressAllowlist: ['new.example.com'] });
+    expect(replaced.readRecord().egressPolicy).toEqual({
+      allocationRef: REF_B,
+      allowlist: ['new.example.com'],
+    });
+  });
+
   it('does not fall back to app when runtime-free is unavailable', async () => {
     const { instance, container } = setup();
     delete container.images['runtime-free'];

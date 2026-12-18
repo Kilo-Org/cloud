@@ -24,15 +24,15 @@ export function buildInputMembers(record: BuildInputRecord): EnvironmentReferenc
 }
 
 /**
- * Only the AWS builder reads `egressPolicy`. Other targets omit it, so the
- * previous release's strict record schema still reads their builds after a
- * revert deploy.
+ * The AWS and native Containers builders enforce `egressPolicy`. The retired
+ * Vercel target omits it, so the previous release's strict record schema still
+ * reads its legacy builds after a revert deploy.
  */
 function egressPolicyOf(
   input: ProfileBuildInput,
   target: EnvironmentBuildTarget
 ): Pick<BuildInputRecord, 'egressPolicy'> {
-  if (target.provider !== 'aws-ec2') return {};
+  if (target.provider !== 'aws-ec2' && target.provider !== 'cloudflare-containers') return {};
   if (input.egressMode === undefined) return {};
   return {
     egressPolicy:

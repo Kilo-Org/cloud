@@ -20,15 +20,26 @@ const input: EnvironmentBuildInput = {
 };
 
 describe('buildInputRecordOf', () => {
-  it('keeps a Containers build in the shape the previous release reads', () => {
+  it('pins the egress policy for native Containers builds', () => {
     const target: EnvironmentBuildTarget = {
       provider: 'cloudflare-containers',
       instance: 'standard-4',
     };
-    // The previous release's strict record has exactly these keys.
-    expect(Object.keys(buildInputRecordOf(input, target)).sort()).toEqual(
-      ['commands', 'plainVars', 'reference', 'repoFullName', 'target'].sort()
-    );
+    expect(buildInputRecordOf(input, target).egressPolicy).toEqual({
+      egressMode: 'allowlist',
+      egressAllowlist: ['registry.npmjs.org'],
+    });
+  });
+
+  it('defaults a missing Containers allowlist to an empty list', () => {
+    const target: EnvironmentBuildTarget = {
+      provider: 'cloudflare-containers',
+      instance: 'standard-4',
+    };
+    expect(buildInputRecordOf({ ...input, egressAllowlist: undefined }, target).egressPolicy).toEqual({
+      egressMode: 'allowlist',
+      egressAllowlist: [],
+    });
   });
 
   it('pins the egress policy for an AWS build, which enforces it in the customer VPC', () => {
@@ -37,5 +48,24 @@ describe('buildInputRecordOf', () => {
       egressMode: 'allowlist',
       egressAllowlist: ['registry.npmjs.org'],
     });
+  });
+
+  it('omits the policy for a legacy target or an environment without an egress mode', () => {
+    const target: EnvironmentBuildTarget = {
+      provider: 'cloudflare-containers',
+      instance: 'standard-4',
+    };
+    expect(buildInputRecordOf({ ...input, egressMode: undefined }, target).egressPolicy).toBeUndefined();
+    expect(
+      buildInputRecordOf(input, {
+        provider: 'vercel',
+        credentialId: '33333333-3333-4333-8333-333333333333',
+        teamId: 'team',
+        projectId: 'project',
+        runtimeBuildId: 'runtime',
+        baseSnapshotId: 'snapshot',
+        instance: 'vercel-small',
+      }).egressPolicy
+    ).toBeUndefined();
   });
 });

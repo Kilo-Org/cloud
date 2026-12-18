@@ -19,6 +19,7 @@ import { hashToSandboxId } from '../sandbox-id.js';
 import type { EnvironmentBuildRunner } from '../shared/environment-build-protocol.js';
 import type { SandboxBillingInput } from '../container-usage-context.js';
 import { ProviderCreationError } from '../sandbox-control/provider.js';
+import { buildNativeEgressAllowlist } from '../sandbox-control/egress-policy.js';
 import { createCloudflareContainersProviderAdapter } from '../sandbox-control/cloudflare-containers-provider.js';
 import { encodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
 import { leaseAtLeastMs } from '../sandbox-control/deadlines.js';
@@ -64,6 +65,10 @@ import type { BuilderLifecycleState } from './builder-state.js';
 
 export type BuilderLaunch = {
   networkSecretHosts?: string[];
+  /** Present only for an allowlist build; absent means the builder has unrestricted egress. */
+  egressAllowlist?: string[];
+  /** GitLab repository clone URLs that the builder must reach through the allowlist. */
+  repositoryUrls?: string[];
   /** Delivered to the running builder by exec or write, never as image environment. */
   runner: EnvironmentBuildRunner;
   deadlineAt: number;
@@ -189,12 +194,22 @@ export function createBuilderProvider(deps: {
             if (builderRuntimeUnsupportedReason(deps.env) !== null || !descriptor) {
               throw new ProviderCreationError('invalid_configuration');
             }
+            const egressAllowlist =
+              launch.egressAllowlist === undefined
+                ? undefined
+                : buildNativeEgressAllowlist({
+                    env: deps.env,
+                    allowlist: launch.egressAllowlist,
+                    networkSecretHosts: launch.networkSecretHosts,
+                    repositoryUrls: launch.repositoryUrls,
+                  });
             await stub().launchBuilder({
               allocationRef: ref,
               runner: launch.runner,
               instance: allocation.instance,
               deadlineAt: launch.deadlineAt,
               command: await startup(allocation, launch, descriptor),
+              ...(egressAllowlist === undefined ? {} : { egressAllowlist }),
             });
             await stub().ensureLeaseAtLeast(ref, leaseAtLeastMs());
           },

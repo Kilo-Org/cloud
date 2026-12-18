@@ -51,7 +51,10 @@ async function bufferUpload(
     return content;
   }
   if (content.byteLength > maxFileBytes) tooLarge();
-  if (content instanceof Uint8Array) return content as Uint8Array<ArrayBuffer>;
+  if (content instanceof Uint8Array) {
+    if (content.buffer instanceof ArrayBuffer) return content as Uint8Array<ArrayBuffer>;
+    return new Uint8Array(content);
+  }
   return content;
 }
 

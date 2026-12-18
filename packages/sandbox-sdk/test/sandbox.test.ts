@@ -459,6 +459,34 @@ void test('streaming UTF-8 decoding handles split code points, BOM and invalid b
   assert.equal(await box.files.readText('file.txt'), expected);
 });
 
+void test('file uploads copy SharedArrayBuffer views and send ArrayBuffer views without copying', async () => {
+  const bodies: unknown[] = [];
+  const client = createClient({
+    url: api,
+    token: 'fixture-use',
+    fetch: async (input, init) => {
+      const url = new URL(input.toString());
+      if (url.pathname === sandboxPath) return Response.json(sandbox);
+      bodies.push(init?.body);
+      return Response.json({ path: 'file.txt', bytes: 5 });
+    },
+  });
+  const box = await client.sandboxes.get(sandboxId);
+
+  const sharedBacking = new Uint8Array(new SharedArrayBuffer(7));
+  sharedBacking.set(new TextEncoder().encode('xxhello'), 0);
+  await box.files.write('file.txt', sharedBacking.subarray(2));
+  const sharedBody = bodies[0];
+  assert.ok(sharedBody instanceof Uint8Array);
+  assert.ok(sharedBody.buffer instanceof ArrayBuffer);
+  assert.deepEqual([...sharedBody], [...new TextEncoder().encode('hello')]);
+
+  const normalBacking = new TextEncoder().encode('xxhello');
+  const normalView = normalBacking.subarray(2);
+  await box.files.write('file.txt', normalView);
+  assert.equal(bodies[1], normalView);
+});
+
 void test('file uploads preserve sub-views, empty strings and UTF-8 byte limits', async () => {
   const { client, calls } = mock(call =>
     call.url.pathname === sandboxPath

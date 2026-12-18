@@ -168,7 +168,10 @@ describe('GitHub egress routing', () => {
     await readState();
 
     expect(mockEgressForInstallation).toHaveBeenCalledWith('inst-1');
-    expect(mockConstructed).toHaveBeenCalledWith({ auth: 'installation-token' });
+    expect(mockConstructed).toHaveBeenCalledWith({
+      auth: 'installation-token',
+      log: expect.any(Object),
+    });
   });
 
   it('builds an egress client for an enrolled organization and never the plain client', async () => {
@@ -180,8 +183,12 @@ describe('GitHub egress routing', () => {
     expect(mockConstructed).toHaveBeenCalledWith({
       auth: 'installation-token',
       request: { fetch: egress },
+      log: expect.any(Object),
     });
-    expect(mockConstructed).not.toHaveBeenCalledWith({ auth: 'installation-token' });
+    expect(mockConstructed).not.toHaveBeenCalledWith({
+      auth: 'installation-token',
+      log: expect.any(Object),
+    });
   });
 
   it('routes the resolve mutation through the egress client', async () => {
@@ -198,6 +205,7 @@ describe('GitHub egress routing', () => {
     expect(mockConstructed).toHaveBeenCalledWith({
       auth: 'installation-token',
       request: { fetch: egress },
+      log: expect.any(Object),
     });
   });
 });

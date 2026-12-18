@@ -629,7 +629,10 @@ describe('fetchPullRequestByNumber', () => {
       signal: controller.signal,
     });
 
-    expect(Octokit).toHaveBeenCalledWith({ request: { signal: controller.signal } });
+    expect(Octokit).toHaveBeenCalledWith({
+      request: { signal: controller.signal },
+      log: expect.any(Object),
+    });
     expect(createAppAuth).toHaveBeenCalledWith(
       expect.objectContaining({ request: mockOctokitRequest })
     );

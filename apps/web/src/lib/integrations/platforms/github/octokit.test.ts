@@ -20,7 +20,10 @@ describe('createGitHubOctokit', () => {
   it('keeps the direct path when no egress is given', () => {
     createGitHubOctokit({ auth: 'installation-token' });
 
-    expect(mockOctokitConstructor).toHaveBeenCalledWith({ auth: 'installation-token' });
+    expect(mockOctokitConstructor).toHaveBeenCalledWith({
+      auth: 'installation-token',
+      log: expect.any(Object),
+    });
   });
 
   it('adds the egress fetch to the request defaults', () => {
@@ -29,6 +32,7 @@ describe('createGitHubOctokit', () => {
     expect(mockOctokitConstructor).toHaveBeenCalledWith({
       auth: 'installation-token',
       request: { fetch: egress },
+      log: expect.any(Object),
     });
   });
 
@@ -39,12 +43,16 @@ describe('createGitHubOctokit', () => {
     expect(mockOctokitConstructor).toHaveBeenCalledWith({
       auth: 'installation-token',
       request: { fetch: egress, signal },
+      log: expect.any(Object),
     });
   });
 
   it('builds an unauthenticated request client for the installation token mint', () => {
     createGitHubOctokit({ egress });
 
-    expect(mockOctokitConstructor).toHaveBeenCalledWith({ request: { fetch: egress } });
+    expect(mockOctokitConstructor).toHaveBeenCalledWith({
+      request: { fetch: egress },
+      log: expect.any(Object),
+    });
   });
 });

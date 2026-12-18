@@ -1,5 +1,6 @@
 import { and, desc, eq, gte, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
+import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
@@ -31,9 +32,10 @@ const MAX_CURSOR_LENGTH = 2048;
 const QUERY_BATCH_SIZE = 64;
 // JSON escaping can expand a preview byte to a six-byte `\u` sequence.
 const OUTPUT_PREVIEW_MAX_BYTES = TOOL_OUTPUT_PREVIEW_BYTES * 6 + 2;
-// Above this JSONB size a completed output cannot fit the preview budget whole.
-const LARGE_OUTPUT_JSONB_BYTES = TOOL_OUTPUT_PREVIEW_BYTES * 6 + 9;
+// Above this JSON-text size a completed output cannot fit the preview budget whole.
+const LARGE_OUTPUT_JSON_BYTES = TOOL_OUTPUT_PREVIEW_BYTES * 6 + 9;
 const encoder = new TextEncoder();
+const sqliteDialect = new SQLiteSyncDialect();
 const nativeInfoSchema = z.object({ id: z.string().min(1).max(256) }).passthrough();
 const messageInfoSchema = nativeInfoSchema.extend({
   sessionID: z.string(),
@@ -156,7 +158,7 @@ export function readSessionMessagesPage(input: {
 }): SessionMessagesPage {
   const source = readConversationSource(input);
   if (source) return readKilo2MessagesPage(input, source);
-  const { db, sessionId, rootKiloSessionId, kiloSessionId } = input;
+  const { db, storage, sessionId, rootKiloSessionId, kiloSessionId } = input;
   const cursor = input.cursor === undefined ? undefined : decodeSessionHistoryCursor(input.cursor);
   if (
     cursor !== undefined &&
@@ -368,20 +370,20 @@ export function readSessionMessagesPage(input: {
     }
   };
   const pageCandidates = candidates.slice(0, limit);
+  const metadataRowsByMessage = new Map<string, PartMetadataRow[]>();
   let stopped = false;
-  for (
-    let chunkStart = 0;
-    chunkStart < pageCandidates.length && !stopped;
-    chunkStart += QUERY_BATCH_SIZE
-  ) {
-    const chunk = pageCandidates.slice(chunkStart, chunkStart + QUERY_BATCH_SIZE);
-    const uniqueMessageIds = [...new Set(chunk.map(candidate => candidate.messageId))];
+  let metadataCursor: Iterator<PartMetadataRow> | undefined;
+  let peekedMetadataRow: PartMetadataRow | undefined;
+  if (pageCandidates.length > 0) {
+    const uniqueMessageIds = [...new Set(pageCandidates.map(candidate => candidate.messageId))];
     const partColumn = sql`meta.part`;
     const partWithoutOutputColumn = sql`meta.partWithoutOutput`;
     const partBytesExpression = preview
       ? previewPartBytes(partColumn, partWithoutOutputColumn)
       : storedPartBytes(partColumn);
-    const metadataRows = db.all<PartMetadataRow>(sql`
+    // Stream rows in page order without sorting so a page that stops at its byte
+    // budget does not parse the parts of later candidates.
+    const metadataStatement = sql`
       SELECT
         meta.messageId AS messageId,
         meta.id AS id,
@@ -435,30 +437,96 @@ export function readSessionMessagesPage(input: {
         ) AS parts
         LIMIT -1
       ) AS meta
-      ORDER BY meta.messageId ASC, meta.entityId ASC, meta.id ASC
-    `);
-    const partsByMessage = new Map<string, PartMetadataRow[]>();
-    for (const row of metadataRows) {
-      const rows = partsByMessage.get(row.messageId);
-      if (rows === undefined) partsByMessage.set(row.messageId, [row]);
-      else rows.push(row);
+    `;
+    const metadataQuery = sqliteDialect.sqlToQuery(metadataStatement);
+    const cursor = storage.sql.exec<PartMetadataRow>(metadataQuery.sql, ...metadataQuery.params);
+    metadataCursor = cursor[Symbol.iterator]();
+  }
+  const nextMetadataRow = () => {
+    if (metadataCursor === undefined) return undefined;
+    if (peekedMetadataRow !== undefined) {
+      const row = peekedMetadataRow;
+      peekedMetadataRow = undefined;
+      return row;
     }
-    const records = chunk.map(candidate => {
-      const removedForMessage = removedParts.get(candidate.messageId);
-      const parts = (partsByMessage.get(candidate.messageId) ?? []).filter(row => {
-        if (removedForMessage === undefined || row.partId === null) return true;
-        const removedAt = removedForMessage.get(row.partId);
-        return removedAt === undefined || removedAt <= row.mutationCursor;
-      });
-      let totalPartBytes = 0;
-      for (const row of parts) totalPartBytes += row.bytes ?? 0;
-      return {
-        candidate,
-        parts,
-        partCount: parts.length,
-        messageBytes: candidate.bytes + totalPartBytes + Math.max(0, parts.length - 1) + 22,
-      };
-    });
+    const next = metadataCursor.next();
+    return next.done ? undefined : next.value;
+  };
+  const partsFor = (candidate: Candidate) => {
+    const cached = metadataRowsByMessage.get(candidate.messageId);
+    if (cached !== undefined) return cached;
+    const rows: PartMetadataRow[] = [];
+    for (;;) {
+      const row = nextMetadataRow();
+      if (row === undefined) break;
+      if (row.messageId !== candidate.messageId) {
+        peekedMetadataRow = row;
+        break;
+      }
+      rows.push(row);
+    }
+    const removedForMessage = removedParts.get(candidate.messageId);
+    const parts =
+      removedForMessage === undefined
+        ? rows
+        : rows.filter(row => {
+            if (row.partId === null) return true;
+            const removedAt = removedForMessage.get(row.partId);
+            return removedAt === undefined || removedAt <= row.mutationCursor;
+          });
+    metadataRowsByMessage.set(candidate.messageId, parts);
+    return parts;
+  };
+  type MessageRecord = {
+    candidate: Candidate;
+    parts: PartMetadataRow[];
+    partCount: number;
+    messageBytes: number;
+  };
+  let nextCandidateIndex = 0;
+  let pendingRecord: MessageRecord | undefined;
+  const nextRecord = (): MessageRecord | undefined => {
+    if (pendingRecord !== undefined) {
+      const record = pendingRecord;
+      pendingRecord = undefined;
+      return record;
+    }
+    const candidate = pageCandidates[nextCandidateIndex];
+    if (candidate === undefined) return undefined;
+    nextCandidateIndex += 1;
+    const parts = partsFor(candidate);
+    let totalPartBytes = 0;
+    for (const row of parts) totalPartBytes += row.bytes ?? 0;
+    return {
+      candidate,
+      parts,
+      partCount: parts.length,
+      messageBytes: candidate.bytes + totalPartBytes + Math.max(0, parts.length - 1) + 22,
+    };
+  };
+  while (!stopped) {
+    const records: MessageRecord[] = [];
+    let projectedBatchBytes = 0;
+    while (records.length < QUERY_BATCH_SIZE) {
+      const record = nextRecord();
+      if (record === undefined) break;
+      if (
+        page.messages.length + records.length > 0 &&
+        bytes + projectedBatchBytes + record.messageBytes + 1 > softBudget
+      ) {
+        if (records.length === 0) {
+          hasMore = true;
+          stopped = true;
+        } else {
+          pendingRecord = record;
+        }
+        break;
+      }
+      records.push(record);
+      projectedBatchBytes += record.messageBytes + 1;
+      if (bytes + projectedBatchBytes >= softBudget) break;
+    }
+    if (records.length === 0) break;
     const prefetchInfoPayloads = (startIndex: number) => {
       const ids: number[] = [];
       let projectedBytes = bytes;
@@ -630,26 +698,28 @@ export function readSessionMessagesPage(input: {
   return page;
 }
 
+/** Stored part size in the JSON-text representation written to the response. */
 function storedPartBytes(part: SQL) {
-  return sql<number>`octet_length(${part})`;
+  return sql<number>`octet_length(json(${part}))`;
 }
 
 /**
- * Estimate of a part's projected size from its parsed JSONB value. Reserve a
- * detail marker only when the output needs shortening. Large outputs are sized
- * without extracting or quoting them; input and metadata can also change, so
- * the page checks the actual projected size.
+ * Estimate of a part's projected JSON-text size from its parsed JSONB value.
+ * Reserve a detail marker only when the output needs shortening. Large outputs
+ * are sized without extracting or quoting them; input and metadata can also
+ * change, so the page checks the actual projected size.
  */
 function previewPartBytes(part: SQL, partWithoutOutput: SQL) {
   const stored = storedPartBytes(part);
+  const withoutOutput = storedPartBytes(partWithoutOutput);
   const output = sql`jsonb_extract(${part}, '$.state.output')`;
   const outputBytes = sql<number>`octet_length(${output})`;
   const quotedOutput = sql<number>`octet_length(json_quote(${output}))`;
   return sql<number>`case
     when ${partWithoutOutput} is not null then
       case
-        when ${stored} - octet_length(${partWithoutOutput}) > ${LARGE_OUTPUT_JSONB_BYTES}
-          then octet_length(${partWithoutOutput}) + ${OUTPUT_PREVIEW_MAX_BYTES} + ${TOOL_DETAIL_MARKER_ALLOWANCE_BYTES}
+        when ${stored} - ${withoutOutput} > ${LARGE_OUTPUT_JSON_BYTES}
+          then ${withoutOutput} + ${OUTPUT_PREVIEW_MAX_BYTES} + ${TOOL_DETAIL_MARKER_ALLOWANCE_BYTES}
         when ${outputBytes} > ${TOOL_OUTPUT_PREVIEW_BYTES}
           then ${stored} - ${quotedOutput} + min(${quotedOutput}, ${OUTPUT_PREVIEW_MAX_BYTES}) + ${TOOL_DETAIL_MARKER_ALLOWANCE_BYTES}
         else ${stored}

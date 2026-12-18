@@ -195,6 +195,7 @@ describe('token endpoint: authorization_code', () => {
     const { claims, kid } = await verifiedClaims(body.access_token, 'gateway');
     expect(Object.keys(claims).sort()).toEqual(
       [
+        'acr',
         'amr',
         'aud',
         'auth_time',

@@ -56,6 +56,7 @@ describe('access-token claims', () => {
         sid: grantId,
         auth_time: NOW - 3600,
         amr: ['passkey'],
+        acr: 'urn:kilocode:acr:aal2',
         env: 'production',
       },
       expect.objectContaining({

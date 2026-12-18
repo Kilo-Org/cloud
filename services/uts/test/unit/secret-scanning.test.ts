@@ -5,6 +5,7 @@ import type { FeedEntry } from '../../src/revocation/entries';
 import {
   FAILURE_BACKOFF_MS,
   GITHUB_SECRET_SCANNING_KEYS_URL,
+  KEYS_FETCH_TIMEOUT_MS,
   KEYS_TTL_MS,
   UNKNOWN_REFRESH_INTERVAL_MS,
   derToP1363,
@@ -127,6 +128,53 @@ describe('the GitHub partner key set', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
+  it('backs off 503 (unavailable) and retries after FAILURE_BACKOFF_MS when an unknown-key refresh fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const rotated = await toPem(otherPair.publicKey);
+    const fetcher = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(keysResponse([{ key_identifier: KEY_ID, key: pem }]))
+      .mockRejectedValueOnce(new Error('github blip'))
+      .mockResolvedValueOnce(
+        keysResponse([
+          { key_identifier: KEY_ID, key: pem },
+          { key_identifier: 'rotated', key: rotated },
+        ])
+      );
+    const cache = githubKeyCache();
+    expect((await githubPublicKey(KEY_ID, cache, fetcher, 0)).status).toBe('key');
+
+    // Rotation arrives once the unknown-refresh interval has elapsed, but GitHub errors out.
+    const tFail = UNKNOWN_REFRESH_INTERVAL_MS;
+    expect(await githubPublicKey('rotated', cache, fetcher, tFail)).toEqual({
+      status: 'unavailable',
+    });
+    // Within FAILURE_BACKOFF_MS, retries must still answer unavailable (503), never unknown (401).
+    expect(await githubPublicKey('rotated', cache, fetcher, tFail + 1_000)).toEqual({
+      status: 'unavailable',
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    // Once FAILURE_BACKOFF_MS elapses, the next request retries instead of waiting 10 minutes.
+    expect((await githubPublicKey('rotated', cache, fetcher, tFail + FAILURE_BACKOFF_MS)).status).toBe(
+      'key'
+    );
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it('prevents concurrent cold requests from issuing multiple outbound GitHub key fetches', async () => {
+    const { promise, resolve } = Promise.withResolvers<Response>();
+    const fetcher = vi.fn(async (_url: string, _init: RequestInit) => await promise);
+    const cache = githubKeyCache();
+
+    const first = githubPublicKey(KEY_ID, cache, fetcher, 1_000);
+    const second = await githubPublicKey('forged-concurrent', cache, fetcher, 1_001);
+    expect(second).toEqual({ status: 'unavailable' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    resolve(keysResponse([{ key_identifier: KEY_ID, key: pem }]));
+    expect((await first).status).toBe('key');
+  });
+
   it('revalidates a stale set with its ETag and keeps it on 304 Not Modified', async () => {
     const fetcher = vi
       .fn<(url: string, init: RequestInit) => Promise<Response>>()
@@ -171,13 +219,23 @@ describe('the GitHub partner key set', () => {
     const cache = githubKeyCache();
     const first = githubPublicKey(KEY_ID, cache, fetcher, 0);
     expect(Object.values(cache).some(value => value instanceof Promise)).toBe(false);
-    // The second request makes its own fetch instead of waiting on the first one's.
-    expect((await githubPublicKey(KEY_ID, cache, fetcher, 1)).status).toBe('key');
+    // While the first fetch's lease is live, a concurrent request returns unavailable instead of
+    // fanning out a second fetch or awaiting the first request's Promise.
+    expect(await githubPublicKey(KEY_ID, cache, fetcher, 1)).toEqual({ status: 'unavailable' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    // Once the fetch timeout lease expires, a later request makes its own fresh fetch rather than
+    // blocking on the stalled request.
+    expect((await githubPublicKey(KEY_ID, cache, fetcher, KEYS_FETCH_TIMEOUT_MS)).status).toBe(
+      'key'
+    );
     expect(fetcher).toHaveBeenCalledTimes(2);
     stalled.reject(new Error('dropped'));
-    // The dropped fetch fails on its own; the key the other request cached still serves.
+    // The dropped fetch fails on its own without clobbering the fresher key set.
     expect((await first).status).toBe('unavailable');
-    expect((await githubPublicKey(KEY_ID, cache, fetcher, 2)).status).toBe('key');
+    expect((await githubPublicKey(KEY_ID, cache, fetcher, KEYS_FETCH_TIMEOUT_MS + 1)).status).toBe(
+      'key'
+    );
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it('fails closed as unavailable when GitHub does not answer and nothing is cached', async () => {
@@ -345,6 +403,28 @@ describe('POST /webhooks/github/secret-scanning', () => {
     expect(await response.json()).toHaveLength(count);
     await Promise.all(background);
     expect(delivered).toHaveLength(MAX_IMMEDIATE_NOTICES);
+  });
+
+  it('answers 503 with Retry-After when reading the request body fails transiently', async () => {
+    const { deps } = harness();
+    const brokenBody = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error('stream interrupted'));
+      },
+    });
+    const request = new Request(URL_HTTPS, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Github-Public-Key-Identifier': KEY_ID,
+        'Github-Public-Key-Signature': 'AAAA',
+      },
+      body: brokenBody,
+      duplex: 'half',
+    } as RequestInit);
+    const response = await handleGithubSecretScanning(request, deps);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).not.toBeNull();
   });
 
   it('answers 200 when the notice delivery fails after the revocation', async () => {

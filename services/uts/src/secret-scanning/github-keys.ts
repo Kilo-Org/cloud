@@ -10,7 +10,7 @@ import { z } from 'zod';
 export const GITHUB_SECRET_SCANNING_KEYS_URL =
   'https://api.github.com/meta/public_keys/secret_scanning';
 
-const KEYS_FETCH_TIMEOUT_MS = 5_000;
+export const KEYS_FETCH_TIMEOUT_MS = 5_000;
 const MAX_KEYS_BYTES = 64 * 1024;
 /** A fetched key set serves this long before the next alert refreshes it. */
 export const KEYS_TTL_MS = 60 * 60 * 1000;
@@ -46,6 +46,12 @@ export type GithubKeyCache = {
   fetchedAt: number;
   failedAt: number;
   unknownRefreshedAt: number;
+  /**
+   * Plain-timestamp lease while another request in this isolate is fetching GitHub keys: prevents
+   * concurrent cold or stale requests from fanning out outbound fetches without sharing a Promise
+   * across Workers requests.
+   */
+  fetchingUntil: number;
 };
 
 export function githubKeyCache(): GithubKeyCache {
@@ -55,6 +61,7 @@ export function githubKeyCache(): GithubKeyCache {
     fetchedAt: Number.NEGATIVE_INFINITY,
     failedAt: Number.NEGATIVE_INFINITY,
     unknownRefreshedAt: Number.NEGATIVE_INFINITY,
+    fetchingUntil: Number.NEGATIVE_INFINITY,
   };
 }
 
@@ -142,20 +149,25 @@ export async function githubPublicKey(
   const cached = cache.keys?.get(identifier);
   const fresh = cache.keys !== null && now - cache.fetchedAt < KEYS_TTL_MS;
   if (cached !== undefined && fresh) return { status: 'key', key: cached };
-  if (fresh && now - cache.unknownRefreshedAt < UNKNOWN_REFRESH_INTERVAL_MS) {
-    return { status: 'unknown' };
-  }
   const withoutGithub: KeyLookup =
     cached === undefined ? { status: 'unavailable' } : { status: 'key', key: cached };
   if (now - cache.failedAt < FAILURE_BACKOFF_MS) return withoutGithub;
-  // Every fetch counts as the refresh, claimed before it starts, so concurrent forged
-  // identifiers do not each fetch.
-  cache.unknownRefreshedAt = now;
+  if (fresh && now - cache.unknownRefreshedAt < UNKNOWN_REFRESH_INTERVAL_MS) {
+    return { status: 'unknown' };
+  }
+  if (now < cache.fetchingUntil) return withoutGithub;
+  // Claim a plain-timestamp lease synchronously before awaiting so concurrent cold/stale requests
+  // in this isolate never fan out outbound fetches to GitHub. Only a completed refresh updates
+  // `unknownRefreshedAt`, so a failed rotation refresh retries after `FAILURE_BACKOFF_MS` (503)
+  // rather than rejecting the new key as `unknown` (401) for 10 minutes.
+  const leaseUntil = now + KEYS_FETCH_TIMEOUT_MS;
+  cache.fetchingUntil = leaseUntil;
   let fetched: KeysFetched;
   try {
     fetched = await fetchKeys(fetcher, cache.keys === null ? null : cache.etag);
   } catch (error) {
-    cache.failedAt = now;
+    if (now >= cache.fetchedAt) cache.failedAt = now;
+    if (cache.fetchingUntil === leaseUntil) cache.fetchingUntil = Number.NEGATIVE_INFINITY;
     console.error(
       JSON.stringify({ event: 'uts.secret_scanning.keys_unavailable', error: String(error) })
     );
@@ -166,7 +178,9 @@ export async function githubPublicKey(
     cache.etag = fetched.etag;
   }
   cache.fetchedAt = now;
+  cache.unknownRefreshedAt = now;
   cache.failedAt = Number.NEGATIVE_INFINITY;
+  if (cache.fetchingUntil === leaseUntil) cache.fetchingUntil = Number.NEGATIVE_INFINITY;
   const key = cache.keys?.get(identifier);
   return key === undefined ? { status: 'unknown' } : { status: 'key', key };
 }

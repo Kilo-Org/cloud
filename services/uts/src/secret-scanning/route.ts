@@ -143,7 +143,7 @@ export async function handleGithubSecretScanning(
   if (!read.ok) {
     return read.reason === 'too_large'
       ? jsonResponse({ error: 'payload_too_large' }, 413)
-      : jsonResponse({ error: 'invalid_request' }, 400);
+      : unavailable();
   }
   const key = await deps.publicKey(keyId);
   if (key.status === 'unavailable') return unavailable();

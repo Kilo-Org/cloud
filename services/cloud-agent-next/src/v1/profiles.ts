@@ -53,12 +53,26 @@ async function requireProfileAccess(
 ): Promise<ProfileOwner> {
   if (!isUuid(profileId)) throw notFound('No such profile');
   const owner = profileOwner(auth);
+  const database = getPgDb(env);
   if (owner.type === 'organization') {
-    const access = await environmentActorAccess(
-      getPgDb(env),
-      { type: 'organization', id: owner.id },
-      auth.principal.userId
-    );
+    // Membership and ownership are independent reads; settle both so the access
+    // verdict keeps precedence over a missing-row or database error.
+    const [accessResult, ownershipResult] = await Promise.all([
+      environmentActorAccess(
+        database,
+        { type: 'organization', id: owner.id },
+        auth.principal.userId
+      ).then(
+        value => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error })
+      ),
+      verifyProfileOwnership(database, profileId, owner).then(
+        value => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error })
+      ),
+    ]);
+    if (!accessResult.ok) throw accessResult.error;
+    const access = accessResult.value;
     if (access === 'none') throw notFound('No such profile');
     if (required === 'manage' && access !== 'manage') {
       throw forbidden(
@@ -66,8 +80,13 @@ async function requireProfileAccess(
         'Managing an organization profile requires an organization owner or admin'
       );
     }
+    if (!ownershipResult.ok) {
+      if (isNotFound(ownershipResult.error)) throw notFound('No such profile');
+      mapConfigServiceFailure(ownershipResult.error);
+    }
+    return owner;
   }
-  await verifyProfileOwnership(getPgDb(env), profileId, owner).catch(error => {
+  await verifyProfileOwnership(database, profileId, owner).catch(error => {
     if (isNotFound(error)) throw notFound('No such profile');
     mapConfigServiceFailure(error);
   });
@@ -76,11 +95,13 @@ async function requireProfileAccess(
 
 /** `verifyProfileOwnership` reports another owner's profile as a missing row. */
 function isNotFound(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    error.name === 'TRPCError' &&
-    (error as { code?: unknown }).code === 'NOT_FOUND'
-  );
+  return isTrpcNotFound(error);
+}
+
+/** `getProfile` checks ownership and reports another owner's profile as missing. */
+function mapProfileReadFailure(error: unknown): never {
+  if (isTrpcNotFound(error)) throw notFound('No such profile');
+  mapConfigServiceFailure(error);
 }
 
 // A profile a webhook trigger still names cannot be deleted.
@@ -148,24 +169,33 @@ export const profileHandlers = {
     if (claim.kind === 'replay') {
       if (claim.status !== 201 || claim.resourceId === null) return replayResponse(claim);
       // A create replay must not advertise a resource that was deleted in between.
-      const existing = await getProfile(getPgDb(c.env), claim.resourceId, owner).catch(error => {
-        if (isTrpcNotFound(error)) return null;
-        throw error;
-      });
-      if (existing == null) throw notFound('No such profile');
+      const exists = await verifyProfileOwnership(getPgDb(c.env), claim.resourceId, owner).then(
+        () => true,
+        error => {
+          if (isTrpcNotFound(error)) return false;
+          throw error;
+        }
+      );
+      if (!exists) throw notFound('No such profile');
       return replayResponse(claim, `/v1/profiles/${claim.resourceId}`);
     }
     try {
       const database = getPgDb(c.env);
-      // A lost acknowledgement leaves the claimed id behind; the same request recovers it.
-      const existing = await getProfile(database, claim.resourceId, owner).catch(error => {
-        if (isTrpcNotFound(error)) return null;
-        throw error;
-      });
-      if (existing != null) {
-        const createdBody = { id: existing.id };
-        await claim.complete({ status: 201, body: createdBody, resourceId: existing.id });
-        return json(createdBody, 201, { location: `/v1/profiles/${existing.id}` });
+      if (!claim.isNew) {
+        // A lost acknowledgement or takeover leaves the claimed id behind; only a claim that
+        // admitted this request may have already created the row. A generated UUID cannot.
+        const exists = await verifyProfileOwnership(database, claim.resourceId, owner).then(
+          () => true,
+          error => {
+            if (isTrpcNotFound(error)) return false;
+            throw error;
+          }
+        );
+        if (exists) {
+          const createdBody = { id: claim.resourceId };
+          await claim.complete({ status: 201, body: createdBody, resourceId: claim.resourceId });
+          return json(createdBody, 201, { location: `/v1/profiles/${claim.resourceId}` });
+        }
       }
       const publicKey = await agentPublicKeyForWrite(
         c.env,
@@ -199,8 +229,33 @@ export const profileHandlers = {
   'GET /v1/profiles/:id': async c => {
     const auth = requireAuth(c);
     const id = c.req.param('id') ?? '';
-    const owner = await requireProfileAccess(c.env, auth, id, 'read');
-    const profile = await getProfile(getPgDb(c.env), id, owner).catch(mapConfigServiceFailure);
+    if (!isUuid(id)) throw notFound('No such profile');
+    const owner = profileOwner(auth);
+    const database = getPgDb(c.env);
+    let profile: Awaited<ReturnType<typeof getProfile>>;
+    if (owner.type === 'organization') {
+      // getProfile checks ownership itself, so membership runs alongside it.
+      const [accessResult, profileResult] = await Promise.all([
+        environmentActorAccess(
+          database,
+          { type: 'organization', id: owner.id },
+          auth.principal.userId
+        ).then(
+          value => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error })
+        ),
+        getProfile(database, id, owner).then(
+          value => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error })
+        ),
+      ]);
+      if (!accessResult.ok) throw accessResult.error;
+      if (accessResult.value === 'none') throw notFound('No such profile');
+      if (!profileResult.ok) mapProfileReadFailure(profileResult.error);
+      profile = profileResult.value;
+    } else {
+      profile = await getProfile(database, id, owner).catch(mapProfileReadFailure);
+    }
     return json(profileResponseSchema.parse(profile));
   },
 

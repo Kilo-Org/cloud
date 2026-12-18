@@ -62,9 +62,10 @@ import type { PepperProof, RuntimeDelegations } from './delegations';
  *    and the time to a renewable session's deadline capped at 24 h), and `invalid_grant` when
  *    under 30 s of subject lifetime are left;
  * 6. the store, after a pre-transaction binding and authority lookup: a PostgreSQL transaction
- *    that takes the shared subject lock, locks the grant or consent family row (`FOR UPDATE`) and
- *    checks its authority, consent, and scope delegation, then runs a separate post-lock subject
- *    and key revocation check and writes the audit row (`token.exchanged` or a throttled refusal);
+ *    that takes the shared subject lock, locks the grant or consent family row (`FOR UPDATE`),
+ *    checks its authority and liveness, runs a separate post-lock subject and key revocation
+ *    check, then checks consent and scope delegation, and writes the audit row (`token.exchanged`
+ *    or a throttled refusal);
  *    a renewable Cloud Agent Next exchange also verifies its pepper and inserts the
  *    `runtime_delegations` lease for later renewal.
  * 7. one signer call for the one token.

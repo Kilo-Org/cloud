@@ -5,6 +5,7 @@ import { parseSessionMetadata } from '../../src/persistence/session-metadata.js'
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import {
   checkUtsSocketRevocation,
+  invalidateUtsSocketLiveness,
   revalidateUtsSocket,
   UTS_SOCKET_RECHECK_INTERVAL_MS,
   UTS_SOCKET_RETRY_CLOSE_CODE,
@@ -93,6 +94,7 @@ async function makeRecheckDue(stub: DurableObjectStub<SandboxSessionV2>): Promis
         ...attachment,
         utsRevocationCheckedAt: Date.now() - UTS_SOCKET_RECHECK_INTERVAL_MS - 1_000,
       });
+      invalidateUtsSocketLiveness(socket);
     }
   });
 }

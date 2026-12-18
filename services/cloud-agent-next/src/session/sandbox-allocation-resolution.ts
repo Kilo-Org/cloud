@@ -9,6 +9,7 @@ import {
   getSandboxAllocationProvider,
   isSelectableSandboxAllocation,
   type SandboxAllocation,
+  type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -114,6 +115,8 @@ export async function resolveSavedSandboxAllocation(args: {
   capability?: SandboxAllocationCapability;
   environmentAllocation?: string;
   runtime?: SessionRuntimeIntent;
+  /** Precomputed or in-flight selection capabilities, so callers do not fetch them twice. */
+  capabilities?: SandboxSelectionCapabilities | Promise<SandboxSelectionCapabilities>;
 }): Promise<SandboxAllocation | undefined> {
   const { db, env, owner, repositoryType, target, capability, environmentAllocation } = args;
   const selectionOptions = {
@@ -129,7 +132,8 @@ export async function resolveSavedSandboxAllocation(args: {
   const allocations = [...selectableAllocations([environmentAllocation]), ...ownerDefaults];
   if (allocations.length === 0) return undefined;
 
-  const capabilities = await getSandboxSelectionCapabilities(env, owner, selectionOptions);
+  const capabilities = await (args.capabilities ??
+    getSandboxSelectionCapabilities(env, owner, selectionOptions));
   if (!capabilities.enabled) return undefined;
 
   for (const allocation of allocations) {

@@ -29,45 +29,191 @@ export type FeatureSignupUser = {
   signed_up_at: string;
 };
 
+export const FEATURE_INTEREST_EVENTS = [
+  'early_access_signup',
+  'early_access_signup_single_feature',
+  'beta_signup',
+  'beta_access_signup',
+] as const;
+
+export const FEATURE_INTEREST_DEFAULT_WINDOW_DAYS = 90;
+export const FEATURE_INTEREST_MAX_WINDOW_DAYS = 365;
+export const FEATURE_INTEREST_DEFAULT_DETAIL_LIMIT = 50;
+export const FEATURE_INTEREST_MAX_DETAIL_LIMIT = 200;
+export const FEATURE_INTEREST_DEFAULT_TIMELINE_WEEKS = 12;
+
+const FEATURE_INTEREST_CACHE_TTL_MS = 5 * 60 * 1000;
+export const FEATURE_INTEREST_CACHE_MAX_ENTRIES = 100;
+
 const TimelineInputSchema = z.object({
-  weeks: z.number().min(1).max(52).default(12),
+  weeks: z.number().int().min(1).max(52).default(12),
+});
+
+const ListInputSchema = z.object({
+  days: z
+    .number()
+    .int()
+    .min(1)
+    .max(FEATURE_INTEREST_MAX_WINDOW_DAYS)
+    .default(FEATURE_INTEREST_DEFAULT_WINDOW_DAYS),
 });
 
 const DetailInputSchema = z.object({
   slug: z.string(),
   name: z.string().nullish(),
-  limit: z.number().min(1).max(10000).default(10000),
-  offset: z.number().min(0).default(0),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(FEATURE_INTEREST_MAX_DETAIL_LIMIT)
+    .default(FEATURE_INTEREST_DEFAULT_DETAIL_LIMIT),
+  offset: z.number().int().min(0).default(0),
+  days: z
+    .number()
+    .int()
+    .min(1)
+    .max(FEATURE_INTEREST_MAX_WINDOW_DAYS)
+    .default(FEATURE_INTEREST_DEFAULT_WINDOW_DAYS),
 });
 
 // Escape backslashes and single quotes so user input cannot alter the SQL literal boundary.
-// Also escape LIKE wildcards (% and _) so they are treated as literals, not pattern wildcards.
-// Wildcard escaping must come after backslash-doubling so the escape characters are correctly doubled.
-const escapeHogQLStringLiteral = (value: string) =>
-  value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/%/g, '\\%').replace(/_/g, '\\_');
+export const escapeHogQLStringLiteral = (value: string) =>
+  value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
-export const adminFeatureInterestRouter = createTRPCRouter({
-  list: adminProcedure.query(async () => {
-    // Match events containing 'early' or 'beta' to include all signup sources
+// Escape LIKE wildcards (% and _) on top of the string literal escaping so they are treated as
+// literals, not pattern wildcards. Backslash doubling must happen before adding escape characters.
+export const escapeHogQLLikePattern = (value: string) =>
+  escapeHogQLStringLiteral(value).replace(/%/g, '\\%').replace(/_/g, '\\_');
+
+const boundedDays = (days: number | undefined) => {
+  if (days === undefined || !Number.isFinite(days)) {
+    return FEATURE_INTEREST_DEFAULT_WINDOW_DAYS;
+  }
+  return Math.min(FEATURE_INTEREST_MAX_WINDOW_DAYS, Math.max(1, Math.trunc(days)));
+};
+
+const boundedWeeks = (weeks: number | undefined) => {
+  if (weeks === undefined || !Number.isFinite(weeks)) {
+    return FEATURE_INTEREST_DEFAULT_TIMELINE_WEEKS;
+  }
+  return Math.min(52, Math.max(1, Math.trunc(weeks)));
+};
+
+const boundedLimit = (limit: number | undefined) => {
+  if (limit === undefined || !Number.isFinite(limit)) {
+    return FEATURE_INTEREST_DEFAULT_DETAIL_LIMIT;
+  }
+  return Math.min(FEATURE_INTEREST_MAX_DETAIL_LIMIT, Math.max(1, Math.trunc(limit)));
+};
+
+const boundedOffset = (offset: number | undefined) => {
+  if (offset === undefined || !Number.isFinite(offset)) return 0;
+  return Math.max(0, Math.trunc(offset));
+};
+
+const featureInterestEventPredicate = () =>
+  `event IN (${FEATURE_INTEREST_EVENTS.map(event => `'${escapeHogQLStringLiteral(event)}'`).join(', ')})`;
+
+type FeatureInterestCacheEntry = {
+  value: unknown;
+  expiresAt: number;
+};
+
+// Bounded in-memory LRU + TTL cache for PostHog responses.
+const responseCache = new Map<string, FeatureInterestCacheEntry>();
+const inFlightRequests = new Map<string, { generation: number; promise: Promise<unknown> }>();
+let cacheGeneration = 0;
+
+export function invalidateFeatureInterestCache() {
+  cacheGeneration += 1;
+  responseCache.clear();
+  inFlightRequests.clear();
+}
+
+function readCachedResponse(key: string): unknown {
+  const entry = responseCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    responseCache.delete(key);
+    return undefined;
+  }
+  // Refresh recency for LRU ordering.
+  responseCache.delete(key);
+  responseCache.set(key, entry);
+  return entry.value;
+}
+
+function writeCachedResponse(key: string, value: unknown) {
+  if (responseCache.has(key)) {
+    responseCache.delete(key);
+  }
+  while (responseCache.size >= FEATURE_INTEREST_CACHE_MAX_ENTRIES) {
+    const oldestKey = responseCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    responseCache.delete(oldestKey);
+  }
+  responseCache.set(key, { value, expiresAt: Date.now() + FEATURE_INTEREST_CACHE_TTL_MS });
+}
+
+async function cachedFeatureInterestQuery<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const cached = readCachedResponse(key);
+  if (cached !== undefined) {
+    return cached as T;
+  }
+
+  const generation = cacheGeneration;
+  const existing = inFlightRequests.get(key);
+  if (existing && existing.generation === generation) {
+    return existing.promise as Promise<T>;
+  }
+
+  let promise: Promise<T> | undefined;
+  promise = (async () => {
+    try {
+      const value = await load();
+      if (generation === cacheGeneration) {
+        writeCachedResponse(key, value);
+      }
+      return value;
+    } finally {
+      const current = inFlightRequests.get(key);
+      if (current?.promise === promise) {
+        inFlightRequests.delete(key);
+      }
+    }
+  })();
+  inFlightRequests.set(key, { generation, promise });
+  return promise;
+}
+
+export async function fetchFeatureInterestList(daysInput?: number) {
+  const days = boundedDays(daysInput);
+  const cacheKey = `list:${days}`;
+
+  return cachedFeatureInterestQuery(cacheKey, async () => {
+    const eventPredicate = featureInterestEventPredicate();
+    const timeWindow = `timestamp >= now() - INTERVAL ${days} DAY`;
+
     const leaderboardQuery = `
       SELECT
         replaceAll(arrayJoin(JSONExtractArrayRaw(properties, 'features')), '"', '') as feature,
         count(DISTINCT properties.email) as unique_signups,
         count(*) as total_signups
       FROM events
-      WHERE (event LIKE '%early%' OR event LIKE '%beta%')
+      WHERE ${eventPredicate}
+        AND ${timeWindow}
       GROUP BY feature
       ORDER BY unique_signups DESC
     `;
 
-    // Match events containing 'early' or 'beta' to include all signup sources
     const bySlugQuery = `
       SELECT
         properties.feature_slug as feature_slug,
         count(DISTINCT properties.email) as unique_signups,
         count(*) as total_signups
       FROM events
-      WHERE (event LIKE '%early%' OR event LIKE '%beta%')
+      WHERE ${eventPredicate}
+        AND ${timeWindow}
         AND properties.feature_slug IS NOT NULL
       GROUP BY feature_slug
       ORDER BY unique_signups DESC
@@ -111,19 +257,22 @@ export const adminFeatureInterestRouter = createTRPCRouter({
     );
 
     return { leaderboard, bySlug, leaderboardQuery, bySlugQuery };
-  }),
+  });
+}
 
-  timeline: adminProcedure.input(TimelineInputSchema).query(async ({ input }) => {
-    const { weeks } = input;
+export async function fetchFeatureInterestTimeline(weeksInput?: number) {
+  const weeks = boundedWeeks(weeksInput);
+  const cacheKey = `timeline:${weeks}`;
 
-    // Match events containing 'early' or 'beta' to include all signup sources
+  return cachedFeatureInterestQuery(cacheKey, async () => {
+    const eventPredicate = featureInterestEventPredicate();
     const timelineQuery = `
       SELECT
         toStartOfWeek(timestamp, 1) as week_start,
         replaceAll(arrayJoin(JSONExtractArrayRaw(properties, 'features')), '"', '') as feature,
         count(DISTINCT properties.email) as signups
       FROM events
-      WHERE (event LIKE '%early%' OR event LIKE '%beta%')
+      WHERE ${eventPredicate}
         AND timestamp >= now() - INTERVAL ${weeks} WEEK
       GROUP BY week_start, feature
       ORDER BY week_start, signups DESC
@@ -148,24 +297,41 @@ export const adminFeatureInterestRouter = createTRPCRouter({
     );
 
     return { timeline, query: timelineQuery };
-  }),
+  });
+}
 
-  detail: adminProcedure.input(DetailInputSchema).query(async ({ input }) => {
-    const { slug, name: nameParam, limit, offset } = input;
+export type FeatureInterestDetailInput = {
+  slug: string;
+  name?: string | null;
+  limit?: number;
+  offset?: number;
+  days?: number;
+};
 
+export async function fetchFeatureInterestDetail(input: FeatureInterestDetailInput) {
+  const { slug, name: nameParam } = input;
+  const limit = boundedLimit(input.limit);
+  const offset = boundedOffset(input.offset);
+  const days = boundedDays(input.days);
+  const cacheKey = `detail:${JSON.stringify([slug, nameParam ?? null, limit, offset, days])}`;
+
+  return cachedFeatureInterestQuery(cacheKey, async () => {
     // When 'name' is provided (from Feature Interest Leaderboard), search by features array
     // When only slug is provided (from Signups by Feature Page), search by feature_slug property
     const featureName = nameParam ?? slug;
 
-    const escapedValue = escapeHogQLStringLiteral(featureName);
+    const escapedLikeValue = escapeHogQLLikePattern(featureName);
     const escapedSlug = escapeHogQLStringLiteral(slug);
 
-    // Use LIKE for partial matching to capture all variations of feature names
+    // Use LIKE for partial matching to capture all variations of feature names, while matching
+    // feature_slug on the exact literal value (underscores must not act as LIKE wildcards there).
     const whereCondition = nameParam
-      ? `properties.features LIKE '%${escapedValue}%'`
-      : `(properties.feature_slug = '${escapedSlug}' OR properties.features LIKE '%${escapedValue}%')`;
+      ? `properties.features LIKE '%${escapedLikeValue}%'`
+      : `(properties.feature_slug = '${escapedSlug}' OR properties.features LIKE '%${escapedLikeValue}%')`;
 
-    // Match events containing 'early' or 'beta' to include all signup sources
+    const eventPredicate = featureInterestEventPredicate();
+    const timeWindow = `timestamp >= now() - INTERVAL ${days} DAY`;
+
     const usersQuery = `
       SELECT
         properties.email as email,
@@ -174,17 +340,19 @@ export const adminFeatureInterestRouter = createTRPCRouter({
         properties.role as role,
         timestamp as signed_up_at
       FROM events
-      WHERE (event LIKE '%early%' OR event LIKE '%beta%')
+      WHERE ${eventPredicate}
+        AND ${timeWindow}
         AND ${whereCondition}
       ORDER BY timestamp DESC
-      LIMIT ${limit}
+      LIMIT ${limit + 1}
       OFFSET ${offset}
     `;
 
     const countQuery = `
       SELECT count(DISTINCT properties.email) as total
       FROM events
-      WHERE (event LIKE '%early%' OR event LIKE '%beta%')
+      WHERE ${eventPredicate}
+        AND ${timeWindow}
         AND ${whereCondition}
     `;
 
@@ -209,7 +377,9 @@ export const adminFeatureInterestRouter = createTRPCRouter({
       });
     }
 
-    const users: FeatureSignupUser[] = (usersResult.body.results ?? []).map((row: unknown[]) => ({
+    const rows = usersResult.body.results ?? [];
+    const hasMore = rows.length > limit;
+    const users: FeatureSignupUser[] = rows.slice(0, limit).map((row: unknown[]) => ({
       email: String(row[0] ?? ''),
       name: String(row[1] ?? ''),
       company: row[2] ? String(row[2]) : null,
@@ -223,8 +393,23 @@ export const adminFeatureInterestRouter = createTRPCRouter({
       feature: featureName,
       users,
       total_count,
+      hasMore,
       usersQuery,
       countQuery,
     };
+  });
+}
+
+export const adminFeatureInterestRouter = createTRPCRouter({
+  list: adminProcedure.input(ListInputSchema.optional()).query(async ({ input }) => {
+    return fetchFeatureInterestList(input?.days);
+  }),
+
+  timeline: adminProcedure.input(TimelineInputSchema).query(async ({ input }) => {
+    return fetchFeatureInterestTimeline(input.weeks);
+  }),
+
+  detail: adminProcedure.input(DetailInputSchema).query(async ({ input }) => {
+    return fetchFeatureInterestDetail(input);
   }),
 });

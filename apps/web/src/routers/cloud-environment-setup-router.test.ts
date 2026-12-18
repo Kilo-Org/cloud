@@ -2,6 +2,8 @@ import { generateKeyPairSync } from 'node:crypto';
 import { canContinueEnvironmentSetup } from '@/components/cloud-agent-next/environment-setup-display';
 import type * as SetupWorker from '@/lib/cloud-agent/environment-setup/worker';
 import type * as PublishValidation from '@/lib/cloud-agent/environment-setup/publish-validation';
+import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
+import type * as EnvironmentRepositoryInput from '@/lib/cloud-agent/environment-repository-input';
 import { beforeAll, beforeEach, afterEach, describe, expect, jest, test } from '@jest/globals';
 import {
   createCallerFactory,
@@ -68,6 +70,20 @@ const mockGetEgressAudit =
       input: unknown
     ) => Promise<{ records: { hostname: string; decision: string }[]; nextCursor: number | null }>
   >();
+const mockGetEnvironment = jest.fn<typeof CloudAgentProfile.getEnvironment>();
+const mockToEnvironmentRepositoryEntries = jest.fn<
+  (
+    repositories: Parameters<typeof EnvironmentRepositoryInput.toEnvironmentRepositoryEntries>[0],
+    userId: string,
+    organizationId: string | undefined
+  ) => ReturnType<typeof EnvironmentRepositoryInput.toEnvironmentRepositoryEntries>
+>();
+const mockResolveGitHubPrepareParams = jest.fn<
+  (input: { githubRepo: string; userId: string; organizationId?: string }) => Promise<{
+    githubRepo: string;
+    platform: 'github';
+  }>
+>();
 const mockClient = {
   prepareSession: mockPrepare,
   getSession: mockGetSession,
@@ -75,6 +91,7 @@ const mockClient = {
   interruptSession: jest.fn<(sessionId: string) => Promise<unknown>>().mockResolvedValue({}),
   getEgressAudit: mockGetEgressAudit,
 };
+const mockUserCloudAgentClient = jest.fn<() => Promise<typeof mockClient>>();
 const mockCapabilities = jest.fn<
   () => Promise<{
     enabled: boolean;
@@ -91,18 +108,38 @@ const mockCapabilities = jest.fn<
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   isReleaseToggleEnabled: mockEnabled,
 }));
+jest.mock('@kilocode/cloud-agent-profile', () => {
+  const actual = jest.requireActual<typeof CloudAgentProfile>('@kilocode/cloud-agent-profile');
+  return {
+    ...actual,
+    getEnvironment: (...args: Parameters<typeof actual.getEnvironment>) =>
+      mockGetEnvironment(...args),
+  };
+});
+jest.mock('@/lib/cloud-agent/environment-repository-input', () => {
+  const actual = jest.requireActual<typeof EnvironmentRepositoryInput>(
+    '@/lib/cloud-agent/environment-repository-input'
+  );
+  return {
+    ...actual,
+    toEnvironmentRepositoryEntries: (
+      ...args: Parameters<typeof actual.toEnvironmentRepositoryEntries>
+    ) => mockToEnvironmentRepositoryEntries(...args),
+  };
+});
 jest.mock('@/lib/cloud-agent/environment-setup/worker', () => ({
   ...jest.requireActual<typeof SetupWorker>('@/lib/cloud-agent/environment-setup/worker'),
-  userCloudAgentClient: jest.fn(async () => mockClient),
+  userCloudAgentClient: () => mockUserCloudAgentClient(),
 }));
 jest.mock('@/lib/cloud-agent-next/sandbox-allocation-offers', () => ({
   loadSandboxCapabilities: mockCapabilities,
 }));
 jest.mock('@/lib/cloud-agent-next/github-prepare-params', () => ({
-  resolveGitHubPrepareParams: jest.fn(async (input: { githubRepo: string }) => ({
-    githubRepo: input.githubRepo,
-    platform: 'github',
-  })),
+  resolveGitHubPrepareParams: (input: {
+    githubRepo: string;
+    userId: string;
+    organizationId?: string;
+  }) => mockResolveGitHubPrepareParams(input),
 }));
 
 async function buildCaller() {
@@ -164,6 +201,9 @@ function authority(
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockGetEnvironment.mockImplementation(
+    jest.requireActual<typeof CloudAgentProfile>('@kilocode/cloud-agent-profile').getEnvironment
+  );
   mockEnabled.mockResolvedValue(true);
   mockCapabilities.mockResolvedValue({
     enabled: true,
@@ -172,6 +212,18 @@ beforeEach(() => {
       { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-4') },
     ],
   });
+  mockToEnvironmentRepositoryEntries.mockImplementation((...args) =>
+    jest
+      .requireActual<typeof EnvironmentRepositoryInput>(
+        '@/lib/cloud-agent/environment-repository-input'
+      )
+      .toEnvironmentRepositoryEntries(...args)
+  );
+  mockUserCloudAgentClient.mockResolvedValue(mockClient);
+  mockResolveGitHubPrepareParams.mockImplementation(async input => ({
+    githubRepo: input.githubRepo,
+    platform: 'github',
+  }));
   mockPrepare.mockResolvedValue({ cloudAgentSessionId: setupSessionId, kiloSessionId });
   mockGetSession.mockResolvedValue({ execution: { status: 'running' } });
   mockSendMessage.mockResolvedValue({});
@@ -248,7 +300,7 @@ describe('environment setup user procedures', () => {
     });
     expect(await api.get({ runId: started.runId })).toMatchObject({ id: started.runId });
   });
-  test('GitLab-first input is rejected before creating or preparing a setup', async () => {
+  test('GitLab-first input is rejected before preflight I/O or creating a setup', async () => {
     const user = await insertTestUser();
     await expect(
       caller(user).start({
@@ -262,8 +314,98 @@ describe('environment setup user procedures', () => {
     });
     expect(await db.select().from(runs)).toEqual([]);
     expect(await db.select().from(environments)).toEqual([]);
+    expect(mockToEnvironmentRepositoryEntries).not.toHaveBeenCalled();
+    expect(mockCapabilities).not.toHaveBeenCalled();
+    expect(mockUserCloudAgentClient).not.toHaveBeenCalled();
+    expect(mockResolveGitHubPrepareParams).not.toHaveBeenCalled();
     expect(mockPrepare).not.toHaveBeenCalled();
   });
+  test('runs preflight I/O concurrently without loading the target environment', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user', id: user.id } as const;
+    const target = await db.transaction(tx =>
+      createEnvironment(tx, '', {
+        owner,
+        createdByUserId: user.id,
+        name: 'Existing environment',
+        repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+      })
+    );
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const track = async <T>(value: T): Promise<T> => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      inFlight -= 1;
+      return value;
+    };
+    mockToEnvironmentRepositoryEntries.mockImplementation(async repositories =>
+      track(
+        repositories.map(repository => ({
+          platform: 'github' as const,
+          repoFullName: repository.platform === 'github' ? repository.fullName : 'unused',
+        }))
+      )
+    );
+    mockCapabilities.mockImplementation(async () =>
+      track({
+        enabled: true,
+        options: [
+          { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3') },
+          { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-4') },
+        ],
+      })
+    );
+    mockUserCloudAgentClient.mockImplementation(async () => track(mockClient));
+    mockResolveGitHubPrepareParams.mockImplementation(async input =>
+      track({ githubRepo: input.githubRepo, platform: 'github' as const })
+    );
+    const created = await caller(user).start({
+      repositories,
+      requirements: 'Run tests',
+      model: 'test/model',
+      targetEnvironmentId: target.id,
+    });
+    expect(maxInFlight).toBe(4);
+    expect(mockGetEnvironment).not.toHaveBeenCalled();
+    expect(mockPrepare).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: expect.stringContaining('refin') })
+    );
+    const run = await getSetupRun(db, created.runId, owner);
+    expect(run.target_environment_id).toBe(target.id);
+  });
+  test.each(['missing', 'unowned'] as const)(
+    'rejects a %s target environment with NOT_FOUND and creates no rows',
+    async kind => {
+      const user = await insertTestUser();
+      let targetEnvironmentId: string;
+      if (kind === 'missing') {
+        targetEnvironmentId = crypto.randomUUID();
+      } else {
+        const other = await insertTestUser();
+        const target = await db.transaction(tx =>
+          createEnvironment(tx, '', {
+            owner: { type: 'user', id: other.id },
+            createdByUserId: other.id,
+            name: 'Other environment',
+            repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+          })
+        );
+        targetEnvironmentId = target.id;
+      }
+      await expect(
+        caller(user).start({
+          repositories,
+          requirements: 'Run tests',
+          model: 'test/model',
+          targetEnvironmentId,
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Environment not found' });
+      expect(await db.select().from(runs)).toEqual([]);
+      expect(await db.select().from(environments)).toHaveLength(kind === 'missing' ? 0 : 1);
+    }
+  );
   test.each([undefined, 'unrestricted', 'allowlist'] as const)(
     'start applies network choice %s and attaches the setup session',
     async egressMode => {

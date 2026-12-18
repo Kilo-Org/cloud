@@ -70,7 +70,10 @@ function post(
   cookie: string | null = SESSION_COOKIE
 ) {
   return handler(
-    new Request(url, { method: 'POST', headers: { ...(cookie === null ? {} : { cookie }), ...headers } })
+    new Request(url, {
+      method: 'POST',
+      headers: { ...(cookie === null ? {} : { cookie }), ...headers },
+    })
   );
 }
 

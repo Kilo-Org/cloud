@@ -801,7 +801,9 @@ export async function readScopedUtsBrowserSession(
 }
 
 /** Checks the exact published UTS generation without letting a DBSC refresh extend its idle life. */
-export async function checkScopedUtsBrowserSession(cookieHeader: string | null): Promise<
+export async function checkScopedUtsBrowserSession(
+  cookieHeader: string | null
+): Promise<
   | { status: 'active'; generation: string }
   | { status: 'unavailable'; retryAfterSeconds: number | null }
   | { status: 'inactive' }
@@ -2519,7 +2521,9 @@ async function resolveBrowserSession(
   { includeVerifiedExpiry, requestHeaders, freshIssuerRead }: SessionReadOptions = {}
 ): Promise<BrowserSessionResolution | null> {
   try {
-    const scoped = await resolveScopedBrowserSession(opts, cookieHeader, false, { freshIssuerRead });
+    const scoped = await resolveScopedBrowserSession(opts, cookieHeader, false, {
+      freshIssuerRead,
+    });
     if (scoped !== null) return scoped;
     const uts = await resolveUtsBrowserSession(opts, cookieHeader, undefined, { freshIssuerRead });
     if (uts !== null) return uts;

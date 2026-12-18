@@ -106,19 +106,20 @@ test('with UTS_BROWSER_DBSC on, sign-in offers DBSC registration for the publish
 
   expect(response.status).toBe(303);
   expect(response.headers.get('location')).toBe(`${APP}/profile`);
-  const match = /^\(ES256 RS256\);path="\/api\/auth\/uts\/dbsc\/register";challenge="([^"]+)"$/.exec(
-    response.headers.get('secure-session-registration') ?? ''
-  );
+  const match =
+    /^\(ES256 RS256\);path="\/api\/auth\/uts\/dbsc\/register";challenge="([^"]+)"$/.exec(
+      response.headers.get('secure-session-registration') ?? ''
+    );
   expect(match).not.toBeNull();
   const challenge = match?.[1] ?? '';
   const published = jest.mocked(publishBrowserAuthority).mock.calls[0]?.[2];
   if (published === undefined) throw new Error('No authority was published');
-  expect(verifyDbscChallenge(SECRET, challenge, dbscRegistrationScope(APP, published.generation))).toBe(
-    true
-  );
-  expect(verifyDbscChallenge(SECRET, challenge, dbscRegistrationScope(APP, initial.generation))).toBe(
-    false
-  );
+  expect(
+    verifyDbscChallenge(SECRET, challenge, dbscRegistrationScope(APP, published.generation))
+  ).toBe(true);
+  expect(
+    verifyDbscChallenge(SECRET, challenge, dbscRegistrationScope(APP, initial.generation))
+  ).toBe(false);
 });
 
 test('with UTS_BROWSER_DBSC unset, the sign-in is unchanged and reads no DBSC key', async () => {

@@ -97,7 +97,12 @@ describe('registration header and challenges', () => {
       verifyDbscChallenge(SECRET, challenge, { audience: REFRESH_URL, binding: GENERATION }, NOW)
     ).toBe(false);
     expect(
-      verifyDbscChallenge(SECRET, challenge, dbscRegistrationScope('https://evil.test', GENERATION), NOW)
+      verifyDbscChallenge(
+        SECRET,
+        challenge,
+        dbscRegistrationScope('https://evil.test', GENERATION),
+        NOW
+      )
     ).toBe(false);
     expect(
       verifyDbscChallenge(SECRET, challenge, dbscRegistrationScope(APP, 'user-other'), NOW)
@@ -141,7 +146,12 @@ describe('registration proofs', () => {
   });
 
   test('a proof without `aud` (Chrome without the audience feature) is accepted', () => {
-    const proof = signProof(ec.privateKey, 'ES256', { jwk: jwkOf(ec.publicKey) }, { jti: challenge });
+    const proof = signProof(
+      ec.privateKey,
+      'ES256',
+      { jwk: jwkOf(ec.publicKey) },
+      { jti: challenge }
+    );
     expect(verifyDbscRegistrationProof(proof, REGISTER_URL)?.challenge).toBe(challenge);
   });
 
@@ -168,7 +178,12 @@ describe('registration proofs', () => {
   });
 
   test('an algorithm that does not match the key type is refused', () => {
-    const proof = signProof(rsa.privateKey, 'RS256', { jwk: jwkOf(ec.publicKey) }, { jti: challenge });
+    const proof = signProof(
+      rsa.privateKey,
+      'RS256',
+      { jwk: jwkOf(ec.publicKey) },
+      { jti: challenge }
+    );
     expect(verifyDbscRegistrationProof(proof, REGISTER_URL)).toBeNull();
   });
 
@@ -180,7 +195,9 @@ describe('registration proofs', () => {
     ['no `jti`', { jwk: jwkOf(ec.publicKey) }, { aud: REGISTER_URL }],
     ['a private `jwk`', { jwk: ec.privateKey.export({ format: 'jwk' }) }, { jti: challenge }],
   ])('a proof with %s is refused', (_case, header, payload) => {
-    expect(verifyDbscRegistrationProof(signProof(ec.privateKey, 'ES256', header, payload), REGISTER_URL)).toBeNull();
+    expect(
+      verifyDbscRegistrationProof(signProof(ec.privateKey, 'ES256', header, payload), REGISTER_URL)
+    ).toBeNull();
   });
 
   test('an RSA key under 2048 bits is refused', () => {
@@ -199,7 +216,12 @@ describe('registration proofs', () => {
     const verified = verifyDbscRegistrationProof(proof, REGISTER_URL);
     expect(verified).not.toBeNull();
     expect(
-      verifyDbscChallenge(SECRET, verified?.challenge ?? '', dbscRegistrationScope(APP, GENERATION), NOW)
+      verifyDbscChallenge(
+        SECRET,
+        verified?.challenge ?? '',
+        dbscRegistrationScope(APP, GENERATION),
+        NOW
+      )
     ).toBe(false);
   });
 
@@ -223,7 +245,9 @@ describe('session identifiers and refresh proofs', () => {
     expect(decoded?.generation).toBe(GENERATION);
     expect(decoded?.publicKey.alg).toBe('ES256');
     expect(decoded?.publicKey.key.export({ format: 'jwk' })).toEqual(jwkOf(ec.publicKey));
-    expect(openDbscSessionIdentifier(SECRET, 'https://other.example.test', ecIdentifier)).toBeNull();
+    expect(
+      openDbscSessionIdentifier(SECRET, 'https://other.example.test', ecIdentifier)
+    ).toBeNull();
     expect(openDbscSessionIdentifier('another-secret', APP, ecIdentifier)).toBeNull();
   });
 
@@ -249,7 +273,12 @@ describe('session identifiers and refresh proofs', () => {
     const binding = openDbscSessionIdentifier(SECRET, APP, ecIdentifier);
     if (binding === null) throw new Error('identifier did not open');
     const { publicKey } = binding;
-    const proof = signProof(ec.privateKey, 'ES256', {}, { aud: REFRESH_URL, jti: refreshChallenge });
+    const proof = signProof(
+      ec.privateKey,
+      'ES256',
+      {},
+      { aud: REFRESH_URL, jti: refreshChallenge }
+    );
     expect(verifyDbscRefreshProof(proof, publicKey, REFRESH_URL)?.challenge).toBe(refreshChallenge);
   });
 
@@ -259,7 +288,11 @@ describe('session identifiers and refresh proofs', () => {
     const { publicKey } = binding;
     const payload = { jti: refreshChallenge };
     expect(
-      verifyDbscRefreshProof(signProof(otherEc.privateKey, 'ES256', {}, payload), publicKey, REFRESH_URL)
+      verifyDbscRefreshProof(
+        signProof(otherEc.privateKey, 'ES256', {}, payload),
+        publicKey,
+        REFRESH_URL
+      )
     ).toBeNull();
     expect(
       verifyDbscRefreshProof(
@@ -279,9 +312,9 @@ describe('session identifiers and refresh proofs', () => {
 
   test('a registration challenge does not pass as a refresh challenge', () => {
     const registration = mintDbscChallenge(SECRET, dbscRegistrationScope(APP, GENERATION), NOW);
-    expect(verifyDbscChallenge(SECRET, registration, dbscRefreshScope(APP, ecIdentifier), NOW)).toBe(
-      false
-    );
+    expect(
+      verifyDbscChallenge(SECRET, registration, dbscRefreshScope(APP, ecIdentifier), NOW)
+    ).toBe(false);
   });
 });
 

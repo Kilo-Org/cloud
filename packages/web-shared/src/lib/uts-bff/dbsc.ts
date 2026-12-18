@@ -127,7 +127,10 @@ export function verifyDbscChallenge(
   if (match === null) return false;
   const [, expires, nonce, received] = match;
   if (Number(expires) * 1000 <= now) return false;
-  return sameMac(received, mac(secret, 'challenge', [scope.audience, scope.binding, expires, nonce]));
+  return sameMac(
+    received,
+    mac(secret, 'challenge', [scope.audience, scope.binding, expires, nonce])
+  );
 }
 
 /** `(ES256 RS256);path="…";challenge="…"`: the header the sign-in response carries. */

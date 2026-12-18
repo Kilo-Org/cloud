@@ -1,11 +1,11 @@
 import { z } from 'zod';
+import { timingSafeEqual } from '@kilocode/encryption';
 import type { EnvironmentBuildGit } from '../shared/environment-build-protocol.js';
 import { builderCredentialScope } from '../network-secrets/builder-scope.js';
-import {
-  admitScopedScmRequest,
-  type ScopedScmAdmissionContext,
-} from '../scm-broker/scoped-admission.js';
-import { encodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
+import { classifyScmAuthorization } from '../scm-broker/authorization.js';
+import { hasManagedScmCapability, managedScmHosts } from '../scm-broker/targets.js';
+import { parseControlPlaneCredential } from '../sandbox-control/managed-credential.js';
+import { grantScmEntries, selectScmEntry } from '../sandbox-control/session-credential-members.js';
 import type { Env } from '../types.js';
 import { BuildInactiveError, BuilderStateInvalidError } from './builder-errors.js';
 import { buildInputMembers } from './build-input.js';
@@ -16,12 +16,8 @@ import {
   type BuildScmCell,
   type BuildScmTarget,
 } from './build-scm.js';
-import {
-  buildScmGrantSchema,
-  resolveBuildScmCredential,
-  type BuildScmGrant,
-} from './scm-credentials.js';
-import { parseBuildInput, type BuildStore } from './store.js';
+import { buildScmGrantSchema, resolveBuildScmCredential } from './scm-credentials.js';
+import { parseBuildInput, type BuildRow, type BuildStore } from './store.js';
 
 const stateSchema = z
   .object({
@@ -36,6 +32,94 @@ type OutboundRequest = {
   url: string;
   method: string;
 };
+
+type ParsedBuildInput = ReturnType<typeof parseBuildInput>;
+
+const CACHE_MAX_ENTRIES = 4;
+const CACHE_TTL_MS = 60_000;
+const MAX_ALIAS_LENGTH = 256;
+
+type CacheEntry<T> = {
+  rawInput: string;
+  rawProviderState: string | null;
+  allocationId: string | null;
+  actorUserId: string;
+  deadlineAt: number;
+  cachedAt: number;
+  value: T;
+};
+
+/** Bounded FIFO cache keyed by build id and fenced by the raw SQLite columns it parsed. */
+function createBoundedCache<T>() {
+  const entries = new Map<string, CacheEntry<T>>();
+  return {
+    get(build: BuildRow, at: number): { value: T } | undefined {
+      const entry = entries.get(build.id);
+      if (!entry) return undefined;
+      if (
+        entry.rawInput !== build.input ||
+        entry.rawProviderState !== build.provider_state ||
+        entry.allocationId !== build.allocation_id ||
+        entry.actorUserId !== build.actor_user_id ||
+        entry.deadlineAt !== build.deadline_at ||
+        at < entry.cachedAt ||
+        at - entry.cachedAt >= CACHE_TTL_MS
+      ) {
+        entries.delete(build.id);
+        return undefined;
+      }
+      return { value: entry.value };
+    },
+    set(build: BuildRow, at: number, value: T): void {
+      entries.delete(build.id);
+      entries.set(build.id, {
+        rawInput: build.input,
+        rawProviderState: build.provider_state,
+        allocationId: build.allocation_id,
+        actorUserId: build.actor_user_id,
+        deadlineAt: build.deadline_at,
+        cachedAt: at,
+        value,
+      });
+      while (entries.size > CACHE_MAX_ENTRIES) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    },
+    invalidate(buildId: string): void {
+      entries.delete(buildId);
+    },
+  };
+}
+
+function parseProviderStateColumn(value: string | null): unknown {
+  if (value == null) return undefined;
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return value;
+  }
+}
+
+function validateCell(raw: unknown, issue: BuildScmTarget['issue']): BuildScmCell {
+  if (raw === undefined) return undefined;
+  const parsed = stateSchema.safeParse(raw);
+  if (!parsed.success) throw new BuilderStateInvalidError();
+  const value = parsed.data.scm;
+  if (value !== 'pending' && value !== 'retired' && !grantMatchesIssue(value, issue))
+    throw new BuilderStateInvalidError();
+  return value;
+}
+
+function sameAlias(presented: string, stored: string | undefined): boolean {
+  return (
+    presented.length > 0 &&
+    presented.length <= MAX_ALIAS_LENGTH &&
+    stored !== undefined &&
+    timingSafeEqual(presented, stored)
+  );
+}
 
 /**
  * Repository aliases of the builders that run in this environment's Cloudflare container. One
@@ -60,23 +144,36 @@ export function createNativeBuildScm(deps: {
     deps.physicalSandboxId
   ).toString();
   const scm = createBuildScm({ env: deps.env, transaction: write => deps.transaction(write), now });
+  const inputCache = createBoundedCache<ParsedBuildInput>();
+  const providerStateCache = createBoundedCache<BuildScmCell>();
 
-  /** The build as this environment's Cloudflare builder; throws when it is not one. */
-  function pinned(buildId: string): BuildScmTarget {
-    const build = deps.store.build(buildId);
-    if (!build || build.allocation_id === null) throw new BuildInactiveError();
-    const input = parseBuildInput(build);
+  function invalidateCaches(buildId: string): void {
+    inputCache.invalidate(buildId);
+    providerStateCache.invalidate(buildId);
+  }
+
+  function parsedBuildInput(build: BuildRow, at: number): ParsedBuildInput {
+    const cached = inputCache.get(build, at);
+    if (cached) return cached.value;
+    const parsed = parseBuildInput(build);
+    inputCache.set(build, at, parsed);
+    return parsed;
+  }
+
+  function buildIssue(build: BuildRow, at: number): BuildScmTarget['issue'] {
+    if (build.allocation_id === null) throw new BuildInactiveError();
+    const input = parsedBuildInput(build, at);
     if (
       (input.target?.provider ?? 'cloudflare-containers') !== 'cloudflare-containers' ||
       input.reference.environmentId !== deps.environmentId
     )
       throw new BuilderStateInvalidError();
     const owner = input.reference.owner;
-    const issue: BuildScmTarget['issue'] = {
+    return {
       provider: 'cloudflare-containers',
       owner: {
         environmentId: deps.environmentId,
-        buildId,
+        buildId: build.id,
         allocationId: build.allocation_id,
         sandboxId: scope,
         userId: build.actor_user_id,
@@ -86,22 +183,33 @@ export function createNativeBuildScm(deps: {
       members: buildInputMembers(input),
       deadlineAt: build.deadline_at,
     };
-    const cell = (raw: unknown): BuildScmCell => {
-      if (raw === undefined) return undefined;
-      const parsed = stateSchema.safeParse(raw);
-      if (!parsed.success) throw new BuilderStateInvalidError();
-      const value = parsed.data.scm;
-      if (value !== 'pending' && value !== 'retired' && !grantMatchesIssue(value, issue))
-        throw new BuilderStateInvalidError();
-      return value;
-    };
+  }
+
+  function providerStateCell(
+    build: BuildRow,
+    issue: BuildScmTarget['issue'],
+    at: number
+  ): BuildScmCell {
+    const cached = providerStateCache.get(build, at);
+    if (cached) return cached.value;
+    const value = validateCell(parseProviderStateColumn(build.provider_state), issue);
+    providerStateCache.set(build, at, value);
+    return value;
+  }
+
+  /** The build as this environment's Cloudflare builder; throws when it is not one. */
+  function pinned(buildId: string): BuildScmTarget {
+    const build = deps.store.build(buildId);
+    if (!build || build.allocation_id === null) throw new BuildInactiveError();
+    const issue = buildIssue(build, now());
     return {
       issue,
       assertActive: () => assertBuildActive({ store: deps.store, now }, build, deps.environmentId),
-      read: () => cell(deps.store.providerState(buildId)),
+      read: () => validateCell(deps.store.providerState(buildId), issue),
       write: value => {
         const next = { format: 1, scm: value };
-        cell(next);
+        validateCell(next, issue);
+        invalidateCaches(buildId);
         deps.store.setProviderState(buildId, next);
       },
     };
@@ -113,67 +221,16 @@ export function createNativeBuildScm(deps: {
     return target;
   }
 
-  const closed: ScopedScmAdmissionContext<BuildScmGrant> = {
-    sandboxId: scope,
-    ownerId: null,
-    provider: 'cloudflare-containers',
-    containmentEnabled: true,
-    allocation: { active: false, allocationId: null, providerRef: null },
-    outboundContainerId,
-    grants: [],
-    liveMemberIds: [],
-    identityBinding: '',
-    available: false,
-  };
-
-  /** Retirement and every build change alter the identity binding, fencing a renewal in flight. */
-  function admissionContext(): typeof closed {
-    const build = deps.store.activeBuild();
-    if (!build?.allocation_id) return closed;
-    let target: BuildScmTarget;
-    let cell: BuildScmCell;
-    try {
-      target = pinned(build.id);
-      target.assertActive();
-      cell = target.read();
-    } catch {
-      return closed;
-    }
-    const { owner } = target.issue;
-    return {
-      ...closed,
-      ownerId: owner.userId,
-      ...(owner.orgId === undefined ? {} : { organizationId: owner.orgId }),
-      available: true,
-      allocation: {
-        active: true,
-        allocationId: build.allocation_id,
-        providerRef: encodeCloudflareProviderRef({
-          sandboxId: deps.physicalSandboxId,
-          containment: false,
-          instanceId: build.allocation_id,
-        }),
-      },
-      grants: cell === undefined || cell === 'pending' || cell === 'retired' ? [] : [cell],
-      liveMemberIds: [build.id],
-      identityBinding: JSON.stringify([
-        build.id,
-        build.revision,
-        build.deadline_at,
-        build.input,
-        cell === 'retired' ? 'retired' : 'active',
-      ]),
-    };
-  }
-
   return {
     /**
      * Records that a build starting to prepare will hold repository authority. Runs in the
      * transaction that admits the build, before its runner can ask for input or report.
      */
     admit(buildId: string): void {
-      if (pinned(buildId).read() === undefined)
+      const target = pinned(buildId);
+      if (target.read() === undefined)
         deps.store.setProviderState(buildId, { format: 1, scm: 'pending' });
+      invalidateCaches(buildId);
     },
     input: (buildId: string): Promise<EnvironmentBuildGit[]> => scm.input(() => active(buildId)),
     retireScm: (buildId: string): void => scm.retire(pinned(buildId)),
@@ -187,28 +244,130 @@ export function createNativeBuildScm(deps: {
     },
     /** The SCM capability behind an alias of the current build, or null. Exactly `{ credential }`. */
     async resolveCredential(request: OutboundRequest): Promise<{ credential: string } | null> {
-      const result = await admitScopedScmRequest<BuildScmGrant, typeof closed>(
-        {
-          target: { url: request.url, method: request.method },
-          authorization: { authorization: `Bearer ${request.credential}` },
-        },
-        {
-          serial: scm.serial,
-          readContext: async () => admissionContext(),
-          // Only the platform outbound handler supplies this container identity.
-          authenticate: async context =>
-            context.outboundContainerId === request.outboundContainerId
-              ? { ok: true, isCurrent: () => true }
-              : { ok: false, status: 403, code: 'invalid_identity' },
-          resolve: input => resolveBuildScmCredential({ ...input, env: deps.env, now: now() }),
-          persist: grant => scm.persist(pinned(grant.buildId), grant),
-          memberIds: grant => [grant.buildId],
-          now,
+      if (request.outboundContainerId !== outboundContainerId) return null;
+      const authorization = classifyScmAuthorization({
+        authorization: `Bearer ${request.credential}`,
+      });
+      if (authorization.type !== 'managed') return null;
+      const provider = authorization.value.provider;
+      const alias = authorization.value.capability;
+      if (alias.length === 0 || alias.length > MAX_ALIAS_LENGTH) return null;
+      const parsedAlias = parseControlPlaneCredential(alias);
+      if (!parsedAlias || parsedAlias.sandboxId !== scope || parsedAlias.purpose !== provider)
+        return null;
+      let url: URL;
+      try {
+        url = new URL(request.url);
+      } catch {
+        return null;
+      }
+      if (url.protocol !== 'https:' || url.username || url.password || url.hash) return null;
+
+      return scm.serial(async () => {
+        const readAt = now();
+        const build = deps.store.activeBuild();
+        if (
+          !build ||
+          build.allocation_id === null ||
+          build.state !== 'preparing' ||
+          build.deadline_at <= readAt
+        )
+          return null;
+        const environment = deps.store.environment();
+        if (
+          !environment ||
+          environment.environmentId !== deps.environmentId ||
+          environment.deletedAt != null
+        )
+          return null;
+
+        let issue: BuildScmTarget['issue'];
+        let cell: BuildScmCell;
+        try {
+          issue = buildIssue(build, readAt);
+          cell = providerStateCell(build, issue, readAt);
+        } catch {
+          return null;
         }
-      );
-      return result.ok && result.authority.type === 'managed'
-        ? { credential: result.authority.capability }
-        : null;
+        if (cell === undefined || cell === 'pending' || cell === 'retired') return null;
+        const grant = cell;
+        if (!hasManagedScmCapability(grant)) return null;
+        const grantNow = now();
+        if (grant.preparedAt > grantNow || grant.expiresAt <= grantNow) return null;
+        const aliasMatches = grantScmEntries(grant).some(
+          entry => entry.scm.purpose === provider && sameAlias(alias, entry.scm.alias)
+        );
+        if (!aliasMatches) return null;
+        if (!managedScmHosts(grant).includes(url.host)) return null;
+        const selected = selectScmEntry(grant, alias, url);
+        if (!selected || selected.scm.purpose !== provider || selected.scm.alias !== alias)
+          return null;
+        const capability = selected.scm.capability;
+        if (!capability) return null;
+
+        const repository = selected.repository;
+        const needsBrokerAuthorization =
+          repository.type === 'github' &&
+          repository.expectedIntegrationId !== undefined &&
+          repository.hostedRepositoryId === undefined &&
+          repository.githubRepositoryId === undefined;
+        const cachedCapability =
+          capability.outboundContainerId === outboundContainerId &&
+          capability.issuedAt <= grantNow &&
+          grantNow < capability.expiresAt &&
+          (repository.type !== 'github' || selected.scm.githubAppType !== undefined) &&
+          !needsBrokerAuthorization;
+        if (cachedCapability) return { credential: capability.credential };
+
+        const resolved = await resolveBuildScmCredential({
+          env: deps.env,
+          grant: structuredClone(grant),
+          credential: alias,
+          url: request.url,
+          outboundContainerId: grant.outboundContainerId,
+          now: now(),
+        });
+        const resolvedSelected = resolved ? selectScmEntry(resolved.grant, alias, url) : null;
+        const resolvedNow = now();
+        if (
+          !resolved ||
+          !resolvedSelected ||
+          !hasManagedScmCapability(resolved.grant) ||
+          resolvedSelected.scm.purpose !== provider ||
+          resolvedSelected.scm.alias !== alias
+        )
+          return null;
+        const resolvedCapability = resolvedSelected.scm.capability;
+        if (
+          !resolvedCapability ||
+          resolved.credential !== resolvedCapability.credential ||
+          resolved.grant.expiresAt <= resolvedNow
+        )
+          return null;
+
+        const currentBuild = deps.store.activeBuild();
+        const currentEnvironment = deps.store.environment();
+        if (
+          !currentBuild ||
+          currentBuild.id !== build.id ||
+          currentBuild.state !== 'preparing' ||
+          currentBuild.allocation_id !== build.allocation_id ||
+          currentBuild.actor_user_id !== build.actor_user_id ||
+          currentBuild.deadline_at !== build.deadline_at ||
+          currentBuild.revision !== build.revision ||
+          currentBuild.input !== build.input ||
+          currentBuild.deadline_at <= resolvedNow ||
+          currentBuild.provider_state !== build.provider_state ||
+          !currentEnvironment ||
+          currentEnvironment.environmentId !== deps.environmentId ||
+          currentEnvironment.deletedAt != null
+        )
+          return null;
+
+        if (JSON.stringify(resolved.grant) !== JSON.stringify(grant))
+          scm.persist(pinned(grant.buildId), resolved.grant);
+        return { credential: resolved.credential };
+      });
     },
   };
 }

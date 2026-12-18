@@ -20,14 +20,14 @@
  * `/api/organizations/:id/user-tokens`, `/api/uploads`) still run the proxy.
  */
 export const PROXY_MATCHER = [
-  '/api/((?!avatars(?:/|$)|gateway(?:/|$)|openrouter(?:/|$)|fim/completions/?$|organizations/[^/]+/models(?:/validate)?/?$|internal(?:/|$)|cron(?:/|$)|webhooks(?:/|$)|stripe/webhook/?$|up/?$).*)',
+  '/api/((?!avatars(?:/[^%]*)?$|gateway(?:/[^%]*)?$|openrouter(?:/[^%]*)?$|fim/completions/?$|organizations/[^/%]+/models(?:/validate)?/?$|internal(?:/[^%]*)?$|cron(?:/[^%]*)?$|webhooks(?:/[^%]*)?$|stripe/webhook/?$|up/?$|chat/webhooks(?:/[^%]*)?$|discord/gateway/?$|kilo-pass/(?:apple|play)/notifications/?$|auth/apple-notifications/?$|code-reviews/up/?$|models/(?:up|live)/?$|cloud-agent/dispatch-health/?$).*)',
   '/admin/:path*',
   // A path carrying a `%` never takes the static-asset exclusion: an encoded
   // spelling of an admin path named with an image extension must still run
   // the proxy (and its admin edge guard) instead of skipping it as an asset.
-  // The AI Gateway / M2M / public-avatar exclusions are repeated here so the
-  // catch-all cannot re-include a path the `/api` entry above excludes.
-  '/((?!_next/static|_next/image|favicon.ico|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/avatars(?:/|$)|api/gateway(?:/|$)|api/openrouter(?:/|$)|api/fim/completions/?$|api/organizations/[^/]+/models(?:/validate)?/?$|api/internal(?:/|$)|api/cron(?:/|$)|api/webhooks(?:/|$)|api/stripe/webhook/?$|api/up/?$).*)',
+  // The AI Gateway / M2M / S2S exclusions are repeated here so the catch-all
+  // cannot re-include a path the `/api` entry above excludes.
+  '/((?!_next/static|_next/image|favicon.ico|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/avatars(?:/[^%]*)?$|api/gateway(?:/[^%]*)?$|api/openrouter(?:/[^%]*)?$|api/fim/completions/?$|api/organizations/[^/%]+/models(?:/validate)?/?$|api/internal(?:/[^%]*)?$|api/cron(?:/[^%]*)?$|api/webhooks(?:/[^%]*)?$|api/stripe/webhook/?$|api/up/?$|api/chat/webhooks(?:/[^%]*)?$|api/discord/gateway/?$|api/kilo-pass/(?:apple|play)/notifications/?$|api/auth/apple-notifications/?$|api/code-reviews/up/?$|api/models/(?:up|live)/?$|api/cloud-agent/dispatch-health/?$|discord/webhook/?$).*)',
 ] as const;
 
 const ASSET_SUFFIX = /\.(?:svg|png|jpg|jpeg|gif|webp)$/;
@@ -39,14 +39,31 @@ const API_PREFIX_EXCLUSIONS = [
   '/api/internal',
   '/api/cron',
   '/api/webhooks',
+  '/api/chat/webhooks',
 ] as const;
 
-const API_EXACT_EXCLUSIONS = new Set(['/api/fim/completions', '/api/stripe/webhook', '/api/up']);
+const API_EXACT_EXCLUSIONS = new Set([
+  '/api/fim/completions',
+  '/api/stripe/webhook',
+  '/api/up',
+  '/api/discord/gateway',
+  '/api/kilo-pass/apple/notifications',
+  '/api/kilo-pass/play/notifications',
+  '/api/auth/apple-notifications',
+  '/api/code-reviews/up',
+  '/api/models/up',
+  '/api/models/live',
+  '/api/cloud-agent/dispatch-health',
+  '/discord/webhook',
+]);
 
-const ORGANIZATIONS_MODELS = /^\/api\/organizations\/[^/]+\/models(?:\/validate)?\/?$/;
+const ORGANIZATIONS_MODELS = /^\/api\/organizations\/[^/%]+\/models(?:\/validate)?\/?$/;
 
-/** Whether `pathname` is an AI Gateway rewrite or M2M route the proxy skips. */
+/** Whether `pathname` is an AI Gateway rewrite or M2M/S2S route the proxy skips. */
 function isProxyExcludedApiPath(pathname: string): boolean {
+  // A percent-encoded path must never take an exclusion: the encoded spelling
+  // could otherwise reach a guarded admin route without running the proxy.
+  if (pathname.includes('%')) return false;
   if (
     API_PREFIX_EXCLUSIONS.some(prefix => pathname === prefix || pathname.startsWith(`${prefix}/`))
   ) {
@@ -60,9 +77,14 @@ function isProxyExcludedApiPath(pathname: string): boolean {
 
 /** Whether the proxy matcher above runs for a request path. */
 export function proxyMatcherMatches(pathname: string): boolean {
-  if (isProxyExcludedApiPath(pathname)) return false;
-  if (pathname === '/api' || pathname.startsWith('/api/')) return true;
-  if (pathname === '/admin' || pathname.startsWith('/admin/')) return true;
-  if (pathname.startsWith('/_next/static') || pathname.startsWith('/_next/image')) return false;
-  return pathname !== '/favicon.ico' && (pathname.includes('%') || !ASSET_SUFFIX.test(pathname));
+  const queryIndex = pathname.indexOf('?');
+  const cleanPath = queryIndex === -1 ? pathname : pathname.slice(0, queryIndex);
+  if (isProxyExcludedApiPath(cleanPath)) return false;
+  if (cleanPath === '/api' || cleanPath.startsWith('/api/')) return true;
+  if (cleanPath === '/admin' || cleanPath.startsWith('/admin/')) return true;
+  if (cleanPath.startsWith('/_next/static') || cleanPath.startsWith('/_next/image')) return false;
+  return (
+    cleanPath !== '/favicon.ico' &&
+    (cleanPath.includes('%') || !ASSET_SUFFIX.test(cleanPath))
+  );
 }

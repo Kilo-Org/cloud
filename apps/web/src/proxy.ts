@@ -120,8 +120,8 @@ export const config = {
    * array to the runtime `proxyMatcherMatches` definition.
    */
   matcher: [
-    '/api/((?!avatars(?:/|$)|gateway(?:/|$)|openrouter(?:/|$)|fim/completions/?$|organizations/[^/]+/models(?:/validate)?/?$|internal(?:/|$)|cron(?:/|$)|webhooks(?:/|$)|stripe/webhook/?$|up/?$).*)',
+    '/api/((?!avatars(?:/[^%]*)?$|gateway(?:/[^%]*)?$|openrouter(?:/[^%]*)?$|fim/completions/?$|organizations/[^/%]+/models(?:/validate)?/?$|internal(?:/[^%]*)?$|cron(?:/[^%]*)?$|webhooks(?:/[^%]*)?$|stripe/webhook/?$|up/?$|chat/webhooks(?:/[^%]*)?$|discord/gateway/?$|kilo-pass/(?:apple|play)/notifications/?$|auth/apple-notifications/?$|code-reviews/up/?$|models/(?:up|live)/?$|cloud-agent/dispatch-health/?$).*)',
     '/admin/:path*',
-    '/((?!_next/static|_next/image|favicon.ico|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/avatars(?:/|$)|api/gateway(?:/|$)|api/openrouter(?:/|$)|api/fim/completions/?$|api/organizations/[^/]+/models(?:/validate)?/?$|api/internal(?:/|$)|api/cron(?:/|$)|api/webhooks(?:/|$)|api/stripe/webhook/?$|api/up/?$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/avatars(?:/[^%]*)?$|api/gateway(?:/[^%]*)?$|api/openrouter(?:/[^%]*)?$|api/fim/completions/?$|api/organizations/[^/%]+/models(?:/validate)?/?$|api/internal(?:/[^%]*)?$|api/cron(?:/[^%]*)?$|api/webhooks(?:/[^%]*)?$|api/stripe/webhook/?$|api/up/?$|api/chat/webhooks(?:/[^%]*)?$|api/discord/gateway/?$|api/kilo-pass/(?:apple|play)/notifications/?$|api/auth/apple-notifications/?$|api/code-reviews/up/?$|api/models/(?:up|live)/?$|api/cloud-agent/dispatch-health/?$|discord/webhook/?$).*)',
   ],
 };

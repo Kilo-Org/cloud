@@ -89,7 +89,7 @@ export function computeRelevantChangesForOrg(
 
     const oldProviders = diff.oldModelProvidersIndex.get(modelId);
     const newProviders = diff.newModelProvidersIndex.get(modelId);
-    // Until reconciliation initializes a legacy pinned list, use its previous catalog baseline.
+    // A missing pin inherits its previous catalog baseline until the next model-id change.
     const approved =
       !pinned || (modelAllowSet === undefined ? oldProviders !== undefined : explicitlyApproved);
     const before = getAdmittingProvider(oldProviders, providerAllowSet);

@@ -1,7 +1,7 @@
 import { createCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, Pool, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
   cli_sessions_v2,
   cloud_agent_session_runs,
@@ -10,7 +10,7 @@ import {
   organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { User } from '@kilocode/db/schema';
 import {
   CLOUD_AGENT_CONNECTION_ID,
@@ -59,6 +59,12 @@ function nextId(label: string): string {
   return `${PREFIX}-${label}-${seq++}`;
 }
 
+type SeedRun = {
+  terminalAt: string | null;
+  status?: 'queued' | 'accepted' | 'completed' | 'failed' | 'interrupted';
+  queuedAt?: string;
+};
+
 type SeedCloudArgs = {
   sessionId: string;
   cloudAgentSessionId: string;
@@ -73,11 +79,13 @@ type SeedCloudArgs = {
   lastActivityAt?: string | null;
   createdOnPlatform?: string;
   createdAt?: string;
-  /** null = no run row; object = insert run */
+  /** null = no run row; object = insert one run */
   run?: {
     terminalAt: string | null;
-    status?: 'queued' | 'accepted' | 'completed' | 'failed';
+    status?: 'queued' | 'accepted' | 'completed' | 'failed' | 'interrupted';
   } | null;
+  /** Multiple run rows for the session; takes precedence over `run`. */
+  runs?: SeedRun[];
 };
 
 const seededCloudAgentIds: string[] = [];
@@ -110,7 +118,17 @@ async function seedCloudSession(args: SeedCloudArgs): Promise<void> {
   });
   seededSessionIds.push(args.sessionId);
 
-  if (args.run !== null && args.run !== undefined) {
+  if (args.runs !== undefined && args.runs.length > 0) {
+    await db.insert(cloud_agent_session_runs).values(
+      args.runs.map((run, index) => ({
+        cloud_agent_session_id: args.cloudAgentSessionId,
+        message_id: `${args.cloudAgentSessionId}-msg-${index}`,
+        status: run.status ?? (run.terminalAt ? 'completed' : 'accepted'),
+        queued_at: run.queuedAt ?? createdAt,
+        terminal_at: run.terminalAt,
+      }))
+    );
+  } else if (args.run !== null && args.run !== undefined) {
     const queuedAt = createdAt;
     await db.insert(cloud_agent_session_runs).values({
       cloud_agent_session_id: args.cloudAgentSessionId,
@@ -120,6 +138,58 @@ async function seedCloudSession(args: SeedCloudArgs): Promise<void> {
       terminal_at: args.run.terminalAt,
     });
   }
+}
+
+type CapturedPoolQuery = { text: string; params: unknown[] };
+
+function capturePoolQueries() {
+  const queries: CapturedPoolQuery[] = [];
+  const original = Pool.prototype.query;
+  const spy = jest.spyOn(Pool.prototype, 'query').mockImplementation(function (
+    this: unknown,
+    ...args: unknown[]
+  ) {
+    const [config, values] = args;
+    let text = '';
+    let params: unknown[] = [];
+    if (typeof config === 'string') {
+      text = config;
+      if (Array.isArray(values)) params = values;
+    } else {
+      const queryConfig = config as { text?: string; values?: unknown[] } | undefined;
+      text = queryConfig?.text ?? '';
+      params = Array.isArray(values) ? values : (queryConfig?.values ?? []);
+    }
+    queries.push({ text, params });
+    return (original as unknown as (...a: unknown[]) => unknown).apply(this, args);
+  } as unknown as typeof Pool.prototype.query);
+  return { queries, restore: () => spy.mockRestore() };
+}
+
+type PlanNode = {
+  'Node Type': string;
+  'Relation Name'?: string;
+  'Index Name'?: string;
+  'Actual Loops'?: number;
+  'Rows Removed by Filter'?: number;
+  Plans?: PlanNode[];
+};
+
+async function explainNodes(query: CapturedPoolQuery): Promise<PlanNode[]> {
+  const result = await pool.query({
+    text: `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${query.text}`,
+    values: query.params,
+  });
+  const raw = (result.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+  const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  const root = (parsed as [{ Plan: PlanNode }])[0].Plan;
+  const nodes: PlanNode[] = [];
+  const visit = (node: PlanNode) => {
+    nodes.push(node);
+    node.Plans?.forEach(visit);
+  };
+  visit(root);
+  return nodes;
 }
 
 async function cleanupSeeds(): Promise<void> {
@@ -259,6 +329,169 @@ describe('active-sessions-router.list cloud merge', () => {
 
     expect(result.sessions.map(s => s.id)).toEqual([sessionId]);
     expect(result.sessions[0]?.status).toBe('busy');
+  });
+
+  it('mixed run histories: one open-run lookup preserves membership, multiplicity and status', async () => {
+    const multipleOpenId = nextId('multi-open');
+    const nullTerminalNonQueuedId = nextId('null-terminal-completed');
+    const freshIdleTerminalAcceptedId = nextId('fresh-idle-terminal-accepted');
+    const staleIdleTerminalAcceptedId = nextId('stale-idle-terminal-accepted');
+
+    await seedCloudSession({
+      sessionId: multipleOpenId,
+      cloudAgentSessionId: nextId('cas'),
+      kiloUserId: regularUser.id,
+      status: 'idle',
+      statusUpdatedAt: minutesAgoIso(30),
+      lastActivityAt: minutesAgoIso(30),
+      createdAt: minutesAgoIso(1),
+      runs: [
+        { status: 'completed', queuedAt: minutesAgoIso(3), terminalAt: minutesAgoIso(2) },
+        { status: 'accepted', queuedAt: minutesAgoIso(10), terminalAt: null },
+        { status: 'completed', queuedAt: minutesAgoIso(11), terminalAt: null },
+      ],
+    });
+    await seedCloudSession({
+      sessionId: nullTerminalNonQueuedId,
+      cloudAgentSessionId: nextId('cas'),
+      kiloUserId: regularUser.id,
+      status: 'idle',
+      statusUpdatedAt: minutesAgoIso(30),
+      lastActivityAt: minutesAgoIso(30),
+      createdAt: minutesAgoIso(2),
+      runs: [{ status: 'completed', queuedAt: minutesAgoIso(4), terminalAt: null }],
+    });
+    await seedCloudSession({
+      sessionId: freshIdleTerminalAcceptedId,
+      cloudAgentSessionId: nextId('cas'),
+      kiloUserId: regularUser.id,
+      status: 'idle',
+      statusUpdatedAt: minutesAgoIso(5),
+      lastActivityAt: minutesAgoIso(30),
+      createdAt: minutesAgoIso(3),
+      runs: [{ status: 'accepted', queuedAt: minutesAgoIso(25), terminalAt: minutesAgoIso(20) }],
+    });
+    await seedCloudSession({
+      sessionId: staleIdleTerminalAcceptedId,
+      cloudAgentSessionId: nextId('cas'),
+      kiloUserId: regularUser.id,
+      status: 'idle',
+      statusUpdatedAt: minutesAgoIso(20),
+      lastActivityAt: minutesAgoIso(30),
+      createdAt: minutesAgoIso(4),
+      runs: [{ status: 'accepted', queuedAt: minutesAgoIso(25), terminalAt: minutesAgoIso(20) }],
+    });
+
+    fetchSpy = mockWorkerSessions([]);
+    const caller = await createCallerForUser(regularUser.id);
+    const result = await caller.activeSessions.list({ includeCloudAgentSessions: true });
+
+    expect(result.sessions).toHaveLength(3);
+    expect(result.sessions.map(session => session.id)).toEqual([
+      multipleOpenId,
+      nullTerminalNonQueuedId,
+      freshIdleTerminalAcceptedId,
+    ]);
+    expect(result.sessions.map(session => session.status)).toEqual(['busy', 'busy', 'idle']);
+  });
+
+  it('executes one bounded run-table lookup on an analyzed mixed-history fixture', async () => {
+    const eligibleOuterSessions = 15;
+    for (let i = 0; i < 12; i++) {
+      await seedCloudSession({
+        sessionId: nextId(`plan-stale-${i}`),
+        cloudAgentSessionId: nextId('cas'),
+        kiloUserId: regularUser.id,
+        status: 'idle',
+        statusUpdatedAt: minutesAgoIso(60),
+        lastActivityAt: minutesAgoIso(60),
+        createdAt: minutesAgoIso(60 + i),
+        runs: Array.from({ length: 200 }, (_value, runIndex) => ({
+          status: 'completed' as const,
+          queuedAt: minutesAgoIso(120 + runIndex),
+          terminalAt: minutesAgoIso(119 + runIndex),
+        })),
+      });
+    }
+    const liveOpenId = nextId('plan-live-open');
+    const multiOpenId = nextId('plan-multi-open');
+    const freshIdleId = nextId('plan-fresh-idle');
+    await seedCloudSession({
+      sessionId: liveOpenId,
+      cloudAgentSessionId: nextId('cas'),
+      kiloUserId: regularUser.id,
+      status: 'idle',
+      statusUpdatedAt: minutesAgoIso(60),
+      lastActivityAt: minutesAgoIso(60),
+      createdAt: minutesAgoIso(1),
+      runs: [
+        ...Array.from({ length: 5 }, (_value, runIndex) => ({
+          status: 'completed' as const,
+          queuedAt: minutesAgoIso(100 + runIndex),
+          terminalAt: minutesAgoIso(99 + runIndex),
+        })),
+        { status: 'accepted' as const, queuedAt: minutesAgoIso(10), terminalAt: null },
+      ],
+    });
+    await seedCloudSession({
+      sessionId: multiOpenId,
+      cloudAgentSessionId: nextId('cas'),
+      kiloUserId: regularUser.id,
+      status: 'idle',
+      statusUpdatedAt: minutesAgoIso(60),
+      lastActivityAt: minutesAgoIso(60),
+      createdAt: minutesAgoIso(2),
+      runs: [
+        { status: 'completed' as const, queuedAt: minutesAgoIso(4), terminalAt: minutesAgoIso(3) },
+        { status: 'accepted' as const, queuedAt: minutesAgoIso(12), terminalAt: null },
+        { status: 'accepted' as const, queuedAt: minutesAgoIso(13), terminalAt: null },
+      ],
+    });
+    await seedCloudSession({
+      sessionId: freshIdleId,
+      cloudAgentSessionId: nextId('cas'),
+      kiloUserId: regularUser.id,
+      status: 'idle',
+      statusUpdatedAt: minutesAgoIso(5),
+      lastActivityAt: minutesAgoIso(60),
+      createdAt: minutesAgoIso(3),
+      runs: [
+        { status: 'accepted' as const, queuedAt: minutesAgoIso(30), terminalAt: minutesAgoIso(25) },
+      ],
+    });
+
+    await db.execute(sql.raw('ANALYZE cli_sessions_v2'));
+    await db.execute(sql.raw('ANALYZE cloud_agent_session_runs'));
+
+    fetchSpy = mockWorkerSessions([]);
+    const capture = capturePoolQueries();
+    let resolvedIds: string[] = [];
+    let resolvedStatuses: string[] = [];
+    try {
+      const caller = await createCallerForUser(regularUser.id);
+      const result = await caller.activeSessions.list({ includeCloudAgentSessions: true });
+      resolvedIds = result.sessions.map(session => session.id);
+      resolvedStatuses = result.sessions.map(session => session.status);
+    } finally {
+      capture.restore();
+    }
+
+    expect(resolvedIds).toEqual([liveOpenId, multiOpenId, freshIdleId]);
+    expect(resolvedStatuses).toEqual(['busy', 'busy', 'idle']);
+
+    const candidateQuery = capture.queries.find(
+      query =>
+        query.text.includes('from "cli_sessions_v2"') &&
+        query.text.includes('"cloud_agent_session_runs"')
+    );
+    expect(candidateQuery).toBeDefined();
+
+    const nodes = await explainNodes(candidateQuery!);
+    const runNodes = nodes.filter(node => node['Relation Name'] === 'cloud_agent_session_runs');
+    expect(runNodes).toHaveLength(1);
+    const runNode = runNodes[0]!;
+    expect(runNode['Actual Loops'] ?? 0).toBeLessThanOrEqual(eligibleOuterSessions);
+    expect(runNode['Rows Removed by Filter'] ?? 0).toBe(0);
   });
 
   it('flag on + terminal run + stale idle → excluded', async () => {

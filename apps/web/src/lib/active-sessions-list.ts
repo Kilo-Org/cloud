@@ -31,6 +31,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cli_sessions_v2, cloud_agent_session_runs } from '@kilocode/db/schema';
 import { sessionAssociatedPr } from '@/lib/session-associated-pr';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { QueryBuilder } from 'drizzle-orm/pg-core';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { associatedPrSchema, formatAssociatedPr } from '@/lib/session-associated-pr';
 import { SESSION_SYNC_LIST_MAX_LIMIT } from '@kilocode/worker-utils/session-sync-internal-contract';
@@ -130,6 +131,27 @@ export const CLOUD_AGENT_CONNECTION_ID = 'cloud-agent';
 const CLOUD_AGENT_LIVE_CUTOFF = sql`now() - interval '15 minutes'`;
 
 /**
+ * One bounded lookup proving a candidate session has an open run. The same
+ * joined key feeds both the liveness predicate and the `run_open` projection,
+ * so a returned session costs one partial-index probe instead of two.
+ *
+ * `IDX_cloud_agent_session_runs_session_active` covers
+ * `terminal_at IS NULL`, and `LIMIT 1` keeps multiple open runs from
+ * multiplying the outer session row or consuming extra candidate slots.
+ */
+const sessionOpenRun = new QueryBuilder()
+  .select({ cloud_agent_session_id: cloud_agent_session_runs.cloud_agent_session_id })
+  .from(cloud_agent_session_runs)
+  .where(
+    and(
+      eq(cloud_agent_session_runs.cloud_agent_session_id, cli_sessions_v2.cloud_agent_session_id),
+      isNull(cloud_agent_session_runs.terminal_at)
+    )
+  )
+  .limit(1)
+  .as('session_open_run');
+
+/**
  * Ceiling on the cloud-candidate rows the tray returns: 5x the product target
  * of 100 live agents, i.e. far above the largest set the app is expected to
  * render. It is a backstop against an unbounded query, NOT a bound that
@@ -201,12 +223,11 @@ type EnrichmentRow = {
 type CloudCandidateRow = EnrichmentRow & {
   git_url: string | null;
   git_branch: string | null;
-  cloud_agent_session_id: string | null;
   /**
-   * The tray's own liveness proof, selected alongside the candidate columns
-   * with the same EXISTS clause the WHERE liveness predicate uses: true when
-   * the session has a run with no `terminal_at` — the agent is working right
-   * now, whatever the asynchronously-synced stored status says.
+   * The tray's own liveness proof, projected from the same joined open-run
+   * lookup as the WHERE liveness predicate: true when the session has a run
+   * with no `terminal_at` — the agent is working right now, whatever the
+   * asynchronously-synced stored status says.
    */
   run_open: boolean;
 };
@@ -914,11 +935,7 @@ export async function listActiveSessions({
     //    until it flips to idle and reappears in the warm-idle window, i.e.
     //    it shows up only "temporarily when finished".
     const livePredicate = or(
-      sql`EXISTS (
-        SELECT 1 FROM ${cloud_agent_session_runs}
-        WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${cli_sessions_v2.cloud_agent_session_id}
-          AND ${cloud_agent_session_runs.terminal_at} IS NULL
-      )`,
+      sql`${sessionOpenRun.cloud_agent_session_id} IS NOT NULL`,
       and(
         eq(cli_sessions_v2.status, 'idle'),
         gt(cli_sessions_v2.status_updated_at, CLOUD_AGENT_LIVE_CUTOFF)
@@ -943,16 +960,11 @@ export async function listActiveSessions({
             last_activity_at: cli_sessions_v2.last_activity_at,
             status_updated_at: cli_sessions_v2.status_updated_at,
             total_cost_microdollars: cli_sessions_v2.total_cost_microdollars,
-            cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
             // The open-run proof alone, carried into the mapping: it is what
             // upgrades a non-attention stored status to `busy`
             // (`resolveCloudCandidateStatus`). The recency branches of
             // `livePredicate` admit rows whose stored status already reads busy.
-            run_open: sql<boolean>`EXISTS (
-            SELECT 1 FROM ${cloud_agent_session_runs}
-            WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${cli_sessions_v2.cloud_agent_session_id}
-              AND ${cloud_agent_session_runs.terminal_at} IS NULL
-          )`,
+            run_open: sql<boolean>`${sessionOpenRun.cloud_agent_session_id} IS NOT NULL`,
             session_pr_platform: cli_sessions_v2.platform,
             session_pr_url: cli_sessions_v2.pr_url,
             session_pr_number: cli_sessions_v2.pr_number,
@@ -969,6 +981,7 @@ export async function listActiveSessions({
             pr_from_workspace: sessionAssociatedPr.pr_from_workspace,
           })
           .from(cli_sessions_v2)
+          .leftJoinLateral(sessionOpenRun, sql`true`)
           .leftJoinLateral(sessionAssociatedPr, sql`true`)
           .where(
             and(

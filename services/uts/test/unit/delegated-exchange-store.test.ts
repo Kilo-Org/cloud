@@ -261,8 +261,7 @@ describe('delegated exchange organization fence', () => {
 
   it('returns invalid_grant rather than invalid_scope when the subject is revoked', async () => {
     const { db, queries } = database(query => {
-      if (isGrantSelect(query))
-        return grantRows({ ...liveGrant, held: false, consented: false });
+      if (isGrantSelect(query)) return grantRows({ ...liveGrant, held: false, consented: false });
       if (isRevocations(query)) return [['revocation-1']];
       if (isClaim(query)) return [[input.grantId]];
       return undefined;

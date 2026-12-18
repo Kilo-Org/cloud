@@ -297,10 +297,7 @@ describe('unifiedSessionsRouter unfiltered SSO policy enforcement', () => {
     });
   }
 
-  async function expectUnfilteredScope(
-    caller: ReturnType<typeof browserCaller>,
-    allowed: Scope[]
-  ) {
+  async function expectUnfilteredScope(caller: ReturnType<typeof browserCaller>, allowed: Scope[]) {
     const expectedIds = idsFor(...allowed);
     const expectedRepositories = allowed.map(scope => gitUrls[scope]);
 
@@ -331,25 +328,28 @@ describe('unifiedSessionsRouter unfiltered SSO policy enforcement', () => {
   });
 
   it('admits matching direct and inherited organizations for an SSO browser session', async () => {
-    await expectUnfilteredScope(
-      browserCaller({ ssoOrganizationId: directSsoOrganization.id }),
-      ['personal', 'nonSso', 'direct']
-    );
+    await expectUnfilteredScope(browserCaller({ ssoOrganizationId: directSsoOrganization.id }), [
+      'personal',
+      'nonSso',
+      'direct',
+    ]);
     await expectUnfilteredScope(
       browserCaller({ workosOrganizationId: directSsoOrganization.external_org_id ?? undefined }),
       ['personal', 'nonSso', 'direct']
     );
-    await expectUnfilteredScope(
-      browserCaller({ ssoOrganizationId: parentSsoOrganization.id }),
-      ['personal', 'nonSso', 'parent', 'child']
-    );
+    await expectUnfilteredScope(browserCaller({ ssoOrganizationId: parentSsoOrganization.id }), [
+      'personal',
+      'nonSso',
+      'parent',
+      'child',
+    ]);
   });
 
   it('excludes SSO-enforced organizations when session SSO provenance does not match', async () => {
-    await expectUnfilteredScope(
-      browserCaller({ ssoOrganizationId: nonSsoOrganization.id }),
-      ['personal', 'nonSso']
-    );
+    await expectUnfilteredScope(browserCaller({ ssoOrganizationId: nonSsoOrganization.id }), [
+      'personal',
+      'nonSso',
+    ]);
   });
 
   it('admits matching organizations for an interactive UTS bearer with SSO', async () => {

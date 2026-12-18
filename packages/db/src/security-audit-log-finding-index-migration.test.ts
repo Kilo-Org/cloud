@@ -165,7 +165,7 @@ describe('security_audit_log finding effective-at index', () => {
     if (!previous) throw new Error('missing previous journal entry');
     expect(entry.idx).toBe(507);
     expect(entry.when).toBeGreaterThan(previous.when);
-    for (const earlier of journal.entries.slice(0, -1)) {
+    for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
       expect(entry.when).toBeGreaterThan(earlier.when);
     }
 

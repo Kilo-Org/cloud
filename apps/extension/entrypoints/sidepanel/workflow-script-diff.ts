@@ -51,6 +51,7 @@ type LexFrame =
       regexAllowed: boolean;
       parenStack: boolean[];
       controlPending: boolean;
+      afterDot: boolean;
     }
   | { kind: 'template' }
   | { kind: 'string'; quote: '"' | "'" }
@@ -145,17 +146,25 @@ const advanceLexer = (script: string, start: number, states: LexFrame[]): LexerS
         }
         const word = script.slice(start, end);
         const startsIdentifier = isIdentifierStart(script.codePointAt(start));
-        frame.regexAllowed = startsIdentifier && REGEX_PRECEDING_KEYWORDS.has(word);
-        frame.controlPending = startsIdentifier && CONTROL_FLOW_KEYWORDS.has(word);
+        const followsDot = frame.afterDot;
+        const previousControlPending = frame.controlPending;
+        frame.afterDot = false;
+        const keywordAllowed = startsIdentifier && !followsDot;
+        frame.regexAllowed = keywordAllowed && REGEX_PRECEDING_KEYWORDS.has(word);
+        frame.controlPending =
+          keywordAllowed &&
+          (CONTROL_FLOW_KEYWORDS.has(word) || (word === 'await' && previousControlPending));
         return { escaped: false, nextIndex: end, text: word };
       }
       if (char === '"' || char === "'") {
+        frame.afterDot = false;
         frame.regexAllowed = false;
         frame.controlPending = false;
         states.push({ kind: 'string', quote: char });
         return { escaped: false, nextIndex: start + 1, text: char };
       }
       if (char === '`') {
+        frame.afterDot = false;
         frame.regexAllowed = false;
         frame.controlPending = false;
         states.push({ kind: 'template' });
@@ -170,16 +179,19 @@ const advanceLexer = (script: string, start: number, states: LexFrame[]): LexerS
         return { escaped: false, nextIndex: start + 2, text: '/*' };
       }
       if (char === '/' && frame.regexAllowed && hasRegexTerminator(script, start + 1)) {
+        frame.afterDot = false;
         frame.regexAllowed = false;
         frame.controlPending = false;
         states.push({ inClass: false, kind: 'regex' });
         return { escaped: false, nextIndex: start + 1, text: char };
       }
       if (char === '{') {
+        frame.afterDot = false;
         frame.braceDepth += 1;
         frame.regexAllowed = true;
         frame.controlPending = false;
       } else if (char === '}') {
+        frame.afterDot = false;
         frame.controlPending = false;
         if (frame.braceDepth > 0) {
           frame.braceDepth -= 1;
@@ -190,16 +202,24 @@ const advanceLexer = (script: string, start: number, states: LexFrame[]): LexerS
           frame.regexAllowed = true;
         }
       } else if (char === '(') {
+        frame.afterDot = false;
         frame.parenStack.push(frame.controlPending);
         frame.controlPending = false;
         frame.regexAllowed = true;
       } else if (char === ')') {
+        frame.afterDot = false;
         frame.regexAllowed = frame.parenStack.pop() === true;
         frame.controlPending = false;
-      } else if (char === ']' || char === '.') {
+      } else if (char === '.') {
+        frame.afterDot = true;
+        frame.regexAllowed = false;
+        frame.controlPending = false;
+      } else if (char === ']') {
+        frame.afterDot = false;
         frame.regexAllowed = false;
         frame.controlPending = false;
       } else if (char !== ' ' && char !== '\t' && char !== '\u000B' && char !== '\u000C') {
+        frame.afterDot = false;
         frame.regexAllowed = true;
         frame.controlPending = false;
       }
@@ -215,6 +235,7 @@ const advanceLexer = (script: string, start: number, states: LexFrame[]): LexerS
       }
       if (char === '$' && script[start + 1] === '{') {
         states.push({
+          afterDot: false,
           braceDepth: 0,
           controlPending: false,
           kind: 'code',
@@ -273,6 +294,7 @@ const splitScriptLines = (script: string): ScriptLines => {
   const keys: string[] = [];
   const states: LexFrame[] = [
     {
+      afterDot: false,
       braceDepth: 0,
       controlPending: false,
       kind: 'code',

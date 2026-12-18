@@ -417,6 +417,44 @@ describe('workflow script unified diff', () => {
     });
   });
 
+  it('tracks raw template terminators after a for await header', () => {
+    const oldScript = 'for await (const x of y) /`/.test(x);\nconst v = String.raw`a\r\nb`;';
+    const newScript = 'for await (const x of y) /`/.test(x);\nconst v = String.raw`a\nb`;';
+    expect(buildUnifiedScriptDiff(oldScript, newScript)).toStrictEqual({
+      kind: 'hunks',
+      hunks: [
+        {
+          header: '@@ -1,3 +1,3 @@',
+          lines: [
+            { kind: 'context', text: 'for await (const x of y) /`/.test(x);' },
+            { kind: 'context', text: 'const v = String.raw`a' },
+            { kind: 'del', text: 'b`;' },
+            { kind: 'add', text: 'b`;' },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('does not treat control-flow keywords used as property names as control heads', () => {
+    const oldScript = 'obj.if(x) / `a/b` / 2;\nconst v = String.raw`a\r\nb`;';
+    const newScript = 'obj.if(x) / `a/b` / 2;\nconst v = String.raw`a\nb`;';
+    expect(buildUnifiedScriptDiff(oldScript, newScript)).toStrictEqual({
+      kind: 'hunks',
+      hunks: [
+        {
+          header: '@@ -1,3 +1,3 @@',
+          lines: [
+            { kind: 'context', text: 'obj.if(x) / `a/b` / 2;' },
+            { kind: 'context', text: 'const v = String.raw`a' },
+            { kind: 'del', text: 'b`;' },
+            { kind: 'add', text: 'b`;' },
+          ],
+        },
+      ],
+    });
+  });
+
   it('keeps U+2028 and U+2029 inside string literals as data characters', () => {
     for (const separator of ['\u2028', '\u2029']) {
       const oldScript = `const s = "a${separator}b"; const v = String.raw\`x\r\ny\`;`;

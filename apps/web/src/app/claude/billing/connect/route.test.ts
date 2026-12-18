@@ -1,4 +1,6 @@
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromSessionForCredentialIssuance: jest.fn(),
+}));
 jest.mock('@/lib/claude-billing/profile', () => ({ ensureClaudeBillingProfile: jest.fn() }));
 jest.mock('@/lib/claude-billing/pending', () => ({ saveClaudeBillingPending: jest.fn() }));
 jest.mock('@/lib/claude-billing/protocol', () => ({
@@ -18,7 +20,8 @@ jest.mock('@/lib/after-response', () => ({ runAfterResponse: jest.fn() }));
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
 import { TRPCError } from '@trpc/server';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { ensureClaudeBillingProfile } from '@/lib/claude-billing/profile';
 import { saveClaudeBillingPending } from '@/lib/claude-billing/pending';
@@ -42,7 +45,7 @@ function connect(query = '') {
 beforeEach(() => {
   jest.clearAllMocks();
   scheduled.length = 0;
-  jest.mocked(getUserFromAuth).mockResolvedValue({
+  jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({
     user: { id: USER_ID },
     authFailedResponse: null,
   } as never);
@@ -87,7 +90,7 @@ describe('GET /claude/billing/connect', () => {
   });
 
   it('does not schedule cleanup for an unauthenticated request', async () => {
-    jest.mocked(getUserFromAuth).mockResolvedValue({
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({
       user: null,
       authFailedResponse: NextResponse.json({ success: false }, { status: 401 }),
     } as never);
@@ -100,7 +103,7 @@ describe('GET /claude/billing/connect', () => {
   });
 
   it('does not schedule cleanup for a refused account', async () => {
-    jest.mocked(getUserFromAuth).mockResolvedValue({
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({
       user: null,
       authFailedResponse: NextResponse.json({ success: false }, { status: 403 }),
       authorizationRefused: true,
@@ -135,7 +138,7 @@ describe('GET /claude/billing/connect', () => {
   });
 
   it('refuses a tenant-scoped credential targeting personal scope', async () => {
-    jest.mocked(getUserFromAuth).mockResolvedValue({
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({
       user: { id: USER_ID },
       authFailedResponse: null,
       signedOrganizationId: ORGANIZATION_ID,
@@ -151,7 +154,7 @@ describe('GET /claude/billing/connect', () => {
   });
 
   it('refuses an organization-scoped credential targeting another organization', async () => {
-    jest.mocked(getUserFromAuth).mockResolvedValue({
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({
       user: { id: USER_ID },
       authFailedResponse: null,
       signedOrganizationId: OTHER_ORGANIZATION_ID,
@@ -166,7 +169,7 @@ describe('GET /claude/billing/connect', () => {
   });
 
   it('refuses a personal-scope-only credential targeting an organization', async () => {
-    jest.mocked(getUserFromAuth).mockResolvedValue({
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({
       user: { id: USER_ID },
       authFailedResponse: null,
       utsPersonalScopeOnly: true,
@@ -180,7 +183,7 @@ describe('GET /claude/billing/connect', () => {
   });
 
   it('canonicalizes the organization UUID and enforces its live SSO policy', async () => {
-    jest.mocked(getUserFromAuth).mockResolvedValue({
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({
       user: { id: USER_ID },
       authFailedResponse: null,
       webSessionId: 'session-1',
@@ -202,23 +205,54 @@ describe('GET /claude/billing/connect', () => {
     );
   });
 
-  it('passes interactive UTS bearer SSO claims to the organization SSO check', async () => {
-    const utsInteractiveSso = { amr: ['sso'], ssoOrganizationId: 'workos_org' };
-    jest.mocked(getUserFromAuth).mockResolvedValue({
+  it('passes UTS browser session SSO provenance to the organization SSO check', async () => {
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({
       user: { id: USER_ID },
       authFailedResponse: null,
-      userBearerFamily: 'uts',
-      utsInteractiveSso,
-      signedOrganizationId: ORGANIZATION_ID,
+      webSessionId: 'session-1',
+      browserSessionFamily: 'uts',
+      browserSessionSsoOrganization: 'workos_org',
     } as never);
 
     const response = await connect(`?owner=${ORGANIZATION_ID}`);
 
     expect(response.headers.get('location')).toBe(AUTHORIZE_URL);
     expect(assertOrganizationSso).toHaveBeenCalledWith(
-      { userBearerFamily: 'uts', utsInteractiveSso, signedOrganizationId: ORGANIZATION_ID },
+      { browserSso: { workosOrganizationId: 'workos_org' } },
       ORGANIZATION_ID
     );
+  });
+
+  it('rejects a request carrying an Authorization header before any side effect', async () => {
+    const response = await GET(
+      new NextRequest(new URL('/claude/billing/connect', APP_URL), {
+        headers: { authorization: 'Bearer personal-token' },
+      })
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
+    expect(ensureClaudeBillingProfile).not.toHaveBeenCalled();
+    expect(pushClaudeAuthorizationRequest).not.toHaveBeenCalled();
+    expect(saveClaudeBillingPending).not.toHaveBeenCalled();
+    expect(runAfterResponse).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the session check is unavailable without redirecting to sign-in', async () => {
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json({ success: false }, { status: 503 }),
+      sessionCheckUnavailable: { retryAfterSeconds: 7 },
+    } as never);
+
+    const response = await connect();
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('location')).toBeNull();
+    expect(ensureClaudeBillingProfile).not.toHaveBeenCalled();
+    expect(pushClaudeAuthorizationRequest).not.toHaveBeenCalled();
+    expect(saveClaudeBillingPending).not.toHaveBeenCalled();
   });
 
   it('refuses a non-SSO session for an SSO-enforced organization without side effects', async () => {

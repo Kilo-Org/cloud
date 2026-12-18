@@ -15,11 +15,8 @@ vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   admitsInteractiveOrganizationCredential: admitsOrganizationCredentialMock,
 }));
 
-const {
-  currentInteractiveSessionSso,
-  requireInteractiveSessionSso,
-  withInteractiveSessionSso,
-} = await import('./interactive-session-sso.js');
+const { currentInteractiveSessionSso, requireInteractiveSessionSso, withInteractiveSessionSso } =
+  await import('./interactive-session-sso.js');
 
 function createEnv(): Pick<Env, 'HYPERDRIVE'> {
   return {
@@ -32,20 +29,17 @@ describe('interactive session SSO request scope', () => {
     vi.clearAllMocks();
   });
 
-  it(
-    'reuses an admission for the same organization within one request regardless of casing',
-    async () => {
-      admitsOrganizationCredentialMock.mockResolvedValue(true);
-      const env = createEnv();
+  it('reuses an admission for the same organization within one request regardless of casing', async () => {
+    admitsOrganizationCredentialMock.mockResolvedValue(true);
+    const env = createEnv();
 
-      await withInteractiveSessionSso({ amr: ['oauth'] }, async () => {
-        await requireInteractiveSessionSso(env, 'org_current');
-        await requireInteractiveSessionSso(env, 'ORG_CURRENT');
-      });
+    await withInteractiveSessionSso({ amr: ['oauth'] }, async () => {
+      await requireInteractiveSessionSso(env, 'org_current');
+      await requireInteractiveSessionSso(env, 'ORG_CURRENT');
+    });
 
-      expect(admitsOrganizationCredentialMock).toHaveBeenCalledTimes(1);
-    }
-  );
+    expect(admitsOrganizationCredentialMock).toHaveBeenCalledTimes(1);
+  });
 
   it('coalesces concurrent checks for the same organization within one request', async () => {
     let resolveAdmission: (admitted: boolean) => void = () => {};

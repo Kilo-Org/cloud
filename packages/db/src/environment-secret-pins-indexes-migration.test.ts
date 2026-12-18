@@ -198,6 +198,7 @@ describe('environment secret pin partial indexes migration', () => {
     expect([...indexDefinitions(schema.cli_sessions_v2).keys()]).toEqual([
       'IDX_cli_sessions_v2_parent_session_id_kilo_user_id',
       'IDX_cli_sessions_v2_profile_id',
+      'IDX_cli_sessions_v2_profile_activity',
       'UQ_cli_sessions_v2_public_id',
       'UQ_cli_sessions_v2_cloud_agent_session_id',
       'IDX_cli_sessions_v2_organization_id',

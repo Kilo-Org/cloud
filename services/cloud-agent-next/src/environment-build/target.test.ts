@@ -167,35 +167,37 @@ describe('resolveEnvironmentBuildTarget', () => {
     expect(fetchAwsConnection).not.toHaveBeenCalled();
   });
 
-  it('skips all lookups for an owner outside BYOC enrollment', async () => {
+  it('refuses an explicit EC2 allocation for an owner outside BYOC enrollment', async () => {
     const env = { ...ENV, BYOC_AWS_IDS: '00000000-0000-4000-8000-000000000000' } as Env;
     getCandidates.mockResolvedValue({
       repositoryAllocation: 'cloudflare-containers-standard-4',
       contextAllocation: 'aws-ec2-8g',
     });
     getBillingPolicy.mockResolvedValue({ policy: 'shadow', admitted: false });
-    await expect(target([], { env, sandboxAllocation: 'aws-ec2-8g' })).resolves.toMatchObject({
-      ok: true,
-      target: { provider: 'cloudflare-containers', instance: 'standard-3' },
+    await expect(target([], { env, sandboxAllocation: 'aws-ec2-8g' })).resolves.toEqual({
+      ok: false,
+      provider: 'aws-ec2',
+      reason: 'AWS compute setup is not ready',
     });
     expect(getCandidates).not.toHaveBeenCalled();
     expect(getBillingPolicy).not.toHaveBeenCalled();
     expect(fetchAwsConnection).not.toHaveBeenCalled();
   });
 
-  it('skips all lookups for an unenrolled owner with saved candidates', async () => {
+  it('refuses a saved EC2 allocation for an unenrolled owner instead of falling back', async () => {
     const env = { ...ENV, BYOC_AWS_IDS: '00000000-0000-4000-8000-000000000000' } as Env;
     getCandidates.mockResolvedValue({
       repositoryAllocation: 'cloudflare-containers-standard-4',
       contextAllocation: 'aws-ec2-8g',
     });
     getBillingPolicy.mockResolvedValue({ policy: 'shadow', admitted: false });
-    await expect(target([], { env })).resolves.toMatchObject({
-      ok: true,
-      target: { provider: 'cloudflare-containers', instance: 'standard-3' },
+    await expect(target([], { env })).resolves.toEqual({
+      ok: false,
+      provider: 'aws-ec2',
+      reason: 'AWS compute setup is not ready',
     });
-    expect(getCandidates).not.toHaveBeenCalled();
-    expect(getBillingPolicy).not.toHaveBeenCalled();
+    expect(getCandidates).toHaveBeenCalledTimes(1);
+    expect(getBillingPolicy).toHaveBeenCalledTimes(1);
     expect(fetchAwsConnection).not.toHaveBeenCalled();
   });
 
@@ -290,23 +292,36 @@ describe('resolveEnvironmentBuildTarget', () => {
     expect(fetchAwsConnection).toHaveBeenCalledTimes(1);
   });
 
-  it('falls back to native when the BYOC connection lookup fails', async () => {
+  it('refuses the EC2 builder when the BYOC connection lookup fails', async () => {
     getCandidates.mockResolvedValue({ repositoryAllocation: 'aws-ec2-8g' });
     fetchAwsConnection.mockRejectedValue(new ByocAwsProviderError('byoc_aws_not_ready'));
-    await expect(target()).resolves.toMatchObject({
-      ok: true,
-      target: { provider: 'cloudflare-containers' },
+    await expect(target()).resolves.toEqual({
+      ok: false,
+      provider: 'aws-ec2',
+      reason: 'AWS compute setup is not ready',
     });
     expect(decryptConnection).not.toHaveBeenCalled();
   });
 
-  it('falls back to native when the BYOC connection is not ready', async () => {
+  it('refuses the EC2 builder when the BYOC connection is not ready', async () => {
     getCandidates.mockResolvedValue({ repositoryAllocation: 'aws-ec2-8g' });
     fetchAwsConnection.mockResolvedValue({ ...CONNECTION, setupStatus: 'building' });
-    await expect(target()).resolves.toMatchObject({
-      ok: true,
-      target: { provider: 'cloudflare-containers' },
+    await expect(target()).resolves.toEqual({
+      ok: false,
+      provider: 'aws-ec2',
+      reason: 'AWS compute setup is not ready',
     });
+    expect(decryptConnection).not.toHaveBeenCalled();
+  });
+
+  it('refuses an explicit EC2 allocation when the connection lookup fails', async () => {
+    fetchAwsConnection.mockRejectedValue(new ByocAwsProviderError('byoc_aws_not_ready'));
+    await expect(target([], { sandboxAllocation: 'aws-ec2-8g' })).resolves.toEqual({
+      ok: false,
+      provider: 'aws-ec2',
+      reason: 'AWS compute setup is not ready',
+    });
+    expect(getCandidates).not.toHaveBeenCalled();
     expect(decryptConnection).not.toHaveBeenCalled();
   });
 

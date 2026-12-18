@@ -22,8 +22,6 @@ import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-
 import { repoFullNameFromGitUrl } from '@kilocode/worker-utils/git-url';
 import { z } from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
-import { enrolledByocOwner, type ByocOwner } from '../byoc/owner.js';
 import {
   containerInstanceBillingAdmitted,
   selectionExemptFromContainerBilling,
@@ -164,8 +162,6 @@ export async function resolveEnvironmentBuildTarget(args: {
     return { ok: false, provider: null, reason: 'The build has no repository' };
   }
   const owner = selectionOwner(reference);
-  const byocOwner = enrolledByocOwner(env.BYOC_AWS_IDS, owner);
-  if (byocOwner === undefined) return nativeBuildTarget(env, args.commands);
 
   const requestedAllocation = args.sandboxAllocation ?? undefined;
   const environmentAllocation = isSelectableSandboxAllocation(requestedAllocation)
@@ -173,7 +169,7 @@ export async function resolveEnvironmentBuildTarget(args: {
     : undefined;
   if (environmentAllocation !== undefined) {
     if (getSandboxAllocationProvider(environmentAllocation) === 'aws-ec2') {
-      return resolveAwsEc2BuildTarget(env, reference, byocOwner, args.ctx, args.commands);
+      return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx);
     }
     if (selectionExemptFromContainerBilling(env, owner)) {
       return nativeBuildTarget(env, args.commands);
@@ -204,7 +200,7 @@ export async function resolveEnvironmentBuildTarget(args: {
     }
     deniedInstances.add(instance);
   }
-  return resolveAwsEc2BuildTarget(env, reference, byocOwner, args.ctx, args.commands);
+  return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx);
 }
 
 function selectionProfileOwner(owner: { userId: string; orgId?: string }): ProfileOwner {
@@ -223,23 +219,6 @@ function defaultAllocations(
     .filter(allocation =>
       egressRequestSupported(getSandboxAllocationProvider(allocation), runtime ?? {})
     );
-}
-
-async function resolveAwsEc2BuildTarget(
-  env: Env,
-  reference: EnvironmentReference,
-  owner: ByocOwner,
-  ctx: SecretsExecutionContext | undefined,
-  commands: readonly string[]
-): Promise<BuildTargetResolution> {
-  let connection: Awaited<ReturnType<typeof fetchAwsByocConnection>>;
-  try {
-    connection = await fetchAwsByocConnection(env, owner, undefined, ctx);
-  } catch {
-    return nativeBuildTarget(env, commands);
-  }
-  if (connection.setupStatus !== 'ready') return nativeBuildTarget(env, commands);
-  return resolveAwsEc2EnvironmentBuildTarget(env, reference, ctx, connection);
 }
 
 function nativeBuildTarget(env: Env, commands: readonly string[]): BuildTargetResolution {

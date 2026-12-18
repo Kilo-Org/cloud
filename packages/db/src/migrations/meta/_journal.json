@@ -3557,6 +3557,13 @@
       "when": 1797580000000,
       "tag": "0507_container_usage_interval_instance_started_index",
       "breakpoints": true
+    },
+    {
+      "idx": 508,
+      "version": "7",
+      "when": 1797590000000,
+      "tag": "0508_profile_activity_and_repo_binding_indexes",
+      "breakpoints": true
     }
   ]
 }

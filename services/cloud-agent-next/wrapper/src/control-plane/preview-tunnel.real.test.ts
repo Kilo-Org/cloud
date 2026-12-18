@@ -6,8 +6,9 @@ import {
   PREVIEW_TUNNEL_WS_ID_BASE,
   type PreviewTunnelFrame,
 } from '../../../src/shared/preview-tunnel-protocol.js';
-import { createPreviewForwarder } from './preview-forwarder.js';
+import { createPreviewForwarder, type PreviewForwarder } from './preview-forwarder.js';
 import { startFakeTunnelWorker, type FakeTunnelWorker } from './preview-tunnel-fixture.js';
+import { WebSocketWrapperStream } from './preview-tunnel-streams.js';
 import {
   createPreviewTunnelClient,
   type PreviewTunnelClient,
@@ -397,6 +398,45 @@ describe('preview tunnel client: WebSocket streams', () => {
     worker.send({ ...wsOpen(wsId), open: { ...wsOpen(wsId).open, port: closedPort } });
     expect((await worker.next(wsId)).type).toBe('credit');
     expect(await worker.next(wsId)).toMatchObject({ type: 'reset', code: 'not_listening' });
+  });
+
+  it('relays a message the upstream sends as it opens', async () => {
+    const frames: PreviewTunnelFrame[] = [];
+    const finished: number[] = [];
+    const socket = Object.assign(new EventTarget(), {
+      protocol: 'vite-hmr',
+      binaryType: 'arraybuffer',
+      send: () => undefined,
+      close: () => undefined,
+    });
+    const forwarder: PreviewForwarder = {
+      fetch: async () => ({ ok: false, reason: 'not_listening' }),
+      async openSocket(_request, onOpen) {
+        onOpen?.(socket as unknown as WebSocket);
+        socket.dispatchEvent(Object.assign(new Event('message'), { data: 'early' }));
+        return { ok: true, value: socket as unknown as WebSocket };
+      },
+    };
+    const stream = new WebSocketWrapperStream(
+      wsId,
+      { port: 3000, path: '/hmr', headers: [], protocols: [] },
+      {
+        send: frame => {
+          frames.push(frame);
+          return true;
+        },
+        finish: id => {
+          finished.push(id);
+        },
+      },
+      forwarder
+    );
+    await stream.start();
+    expect(frames).toEqual([
+      { type: 'ws_accept', stream: wsId, protocol: 'vite-hmr' },
+      { type: 'ws_text', stream: wsId, text: 'early' },
+    ]);
+    expect(finished).toEqual([]);
   });
 });
 

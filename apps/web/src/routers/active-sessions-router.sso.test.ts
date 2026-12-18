@@ -20,6 +20,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
   );
   return {
     ...actual,
+    loadEffectiveMembershipRows: (...args: unknown[]) => mockEffectiveMemberships(...args),
     loadEffectiveMembershipRowsForUser: (...args: unknown[]) => mockEffectiveMemberships(...args),
   };
 });
@@ -32,6 +33,18 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
     ...actual,
     resolveEffectiveOrganizationSsoPolicies: (...args: unknown[]) =>
       mockResolveEffectiveOrganizationSsoPolicies(...args),
+  };
+});
+
+const mockAssertOrganizationSso = jest.fn<(...args: unknown[]) => Promise<void>>();
+
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  return {
+    ...actual,
+    assertOrganizationSso: (...args: unknown[]) => mockAssertOrganizationSso(...args),
   };
 });
 
@@ -165,5 +178,108 @@ describe('active-sessions-router account-wide SSO budget', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('active-sessions-router organization authorization concurrency', () => {
+  beforeAll(async () => {
+    ({ activeSessionsRouter } = await import('./active-sessions-router'));
+  });
+
+  beforeEach(() => {
+    mockEffectiveMemberships.mockReset();
+    mockAssertOrganizationSso.mockReset();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('starts membership and SSO policy checks before either settles', async () => {
+    const membership = deferred<unknown>();
+    const sso = deferred<void>();
+    const membershipLookup = createSsoReadSignal();
+    mockEffectiveMemberships.mockImplementationOnce(() => {
+      membershipLookup.signal();
+      return membership.promise;
+    });
+    mockAssertOrganizationSso.mockImplementationOnce(() => sso.promise);
+    const caller = activeSessionsRouter.createCaller({ user, browserSso: {} });
+    const membershipError = new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have access to this organization',
+    });
+    const request = rejectionOf(caller.widgetSnapshot({ organizationId }));
+
+    try {
+      await membershipLookup.started;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      // If SSO only starts after membership settles, this fails before either
+      // deferred settles and the finally block releases the request.
+      expect(mockAssertOrganizationSso).toHaveBeenCalledTimes(1);
+    } finally {
+      membership.reject(membershipError);
+      sso.resolve();
+    }
+    expect(await request).toBe(membershipError);
+  });
+
+  it('preserves membership-first error precedence when SSO rejects first', async () => {
+    const membership = deferred<unknown>();
+    const sso = deferred<void>();
+    const membershipLookup = createSsoReadSignal();
+    mockEffectiveMemberships.mockImplementationOnce(() => {
+      membershipLookup.signal();
+      return membership.promise;
+    });
+    mockAssertOrganizationSso.mockImplementationOnce(() => sso.promise);
+    const caller = activeSessionsRouter.createCaller({ user, browserSso: {} });
+    const membershipError = new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have access to this organization',
+    });
+    const ssoError = new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
+    const request = rejectionOf(caller.widgetSnapshot({ organizationId }));
+
+    await membershipLookup.started;
+    expect(mockAssertOrganizationSso).toHaveBeenCalledTimes(1);
+    sso.reject(ssoError);
+    // Let Promise.all reject eagerly if the checks are combined with it,
+    // while allSettled still waits for the membership lookup.
+    await Promise.resolve();
+    membership.reject(membershipError);
+
+    expect(await request).toBe(membershipError);
+  });
+
+  it('blocks downstream work when the SSO policy denies an organization member', async () => {
+    mockEffectiveMemberships.mockResolvedValueOnce([{ role: 'owner' }]);
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      })
+    );
+    const fetchSpy = jest.spyOn(global, 'fetch');
+    const caller = activeSessionsRouter.createCaller({ user, browserSso: {} });
+
+    await expect(caller.scopedRoster({ organizationId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

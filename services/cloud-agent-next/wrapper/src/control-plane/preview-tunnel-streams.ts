@@ -179,12 +179,15 @@ export class WebSocketWrapperStream implements WrapperTunnelStream {
   ) {}
 
   async start(): Promise<void> {
-    const result = await this.forwarder.openSocket({
-      port: this.open.port,
-      path: this.open.path,
-      headers: new Headers(this.open.headers),
-      protocols: this.open.protocols,
-    });
+    const result = await this.forwarder.openSocket(
+      {
+        port: this.open.port,
+        path: this.open.path,
+        headers: new Headers(this.open.headers),
+        protocols: this.open.protocols,
+      },
+      socket => this.accept(socket)
+    );
     if (this.done) {
       if (result.ok) closeWebSocketQuietly(result.value, 1001, '');
       return;
@@ -193,7 +196,11 @@ export class WebSocketWrapperStream implements WrapperTunnelStream {
       this.port.send({ type: 'reset', stream: this.id, code: resetCode(result.reason) });
       return this.finish();
     }
-    const socket = result.value;
+    if (this.socket === null) this.accept(result.value);
+  }
+
+  private accept(socket: WebSocket): void {
+    if (this.done) return;
     this.socket = socket;
     socket.addEventListener('message', event => this.relayUp(event.data as string | ArrayBuffer));
     socket.addEventListener('close', event => {

@@ -11,6 +11,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import {
   createEnvironment,
+  createEnvironmentWithLockedOwner,
   getEnvironment,
   loadEnvironmentBuildInput,
   loadEnvironmentForSession,
@@ -384,6 +385,38 @@ describe('environment service statement work', () => {
     const lockIndex = fake.state.events.indexOf('lock:share');
     expect(ssmIndex).toBeGreaterThanOrEqual(0);
     expect(lockIndex).toBeGreaterThan(ssmIndex);
+  });
+
+  test('createEnvironmentWithLockedOwner strips network secrets before SSM I/O', async () => {
+    const fake = createFakeDatabase({
+      insert: ({ table }) => (table === cloud_agent_environments ? [{ id: ENV_ID }] : undefined),
+    });
+
+    const input = {
+      owner: ORG_OWNER,
+      createdByUserId: 'user-1',
+      name: 'locked-aws-env',
+      platform: 'github' as const,
+      repoFullName: 'acme/widgets',
+      networkSecrets: [
+        {
+          key: 'TOKEN',
+          value: 'secret-value',
+          allowedHosts: ['api.example.com'],
+          locations: ['header'],
+        },
+      ],
+      sandboxAllocation: 'aws-ec2-8g',
+    };
+
+    const result = await createEnvironmentWithLockedOwner(fake.db, publicKeyBase64, input);
+
+    expect(result).toEqual({ id: ENV_ID });
+    expect(
+      fake.state.statements.filter(
+        statement => statement.kind === 'insert' && statement.table === cloud_agent_environment_vars
+      )
+    ).toEqual([]);
   });
 
   test('session, sandbox and build loaders each execute one SELECT without a transaction', async () => {

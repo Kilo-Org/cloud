@@ -483,18 +483,35 @@ export async function createEnvironment(
   return createEnvironmentInternal(tx, publicKeyBase64, input, writes, false);
 }
 
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+export type LockedEnvironmentCreateInput = DistributiveOmit<
+  EnvironmentCreateInput,
+  'networkSecrets'
+>;
+
 /**
  * Package-private create for callers that already hold the organization
  * FOR SHARE lock. Not re-exported from the package root so external callers
- * cannot skip organization locking.
+ * cannot skip organization locking. Network secret writes are omitted so no
+ * external SSM I/O runs while the locks are held.
  */
 export async function createEnvironmentWithLockedOwner(
   tx: EnvironmentTransaction,
   publicKeyBase64: string,
-  input: EnvironmentCreateInput,
-  writes?: NetworkSecretWrites
+  input: LockedEnvironmentCreateInput
 ): Promise<{ id: string }> {
-  return createEnvironmentInternal(tx, publicKeyBase64, input, writes, true);
+  // Strip at runtime too, so a caller bypassing the type cannot trigger SSM I/O
+  // while the surrounding locks are held.
+  const fullInput: EnvironmentCreateInput = input;
+  const { networkSecrets: _networkSecrets, ...withoutNetworkSecrets } = fullInput;
+  return createEnvironmentInternal(
+    tx,
+    publicKeyBase64,
+    withoutNetworkSecrets as EnvironmentCreateInput,
+    undefined,
+    true
+  );
 }
 
 type StoredUpdateVarRow = {

@@ -163,6 +163,7 @@ export function createEgressDiagnostics(input: {
   const highStreak = new Map<Protocol, number>();
   const warned = new Set<string>();
   let closed = false;
+  let finalFlushed = false;
 
   function flushInterval(advanceWarning: boolean) {
     const sortedCounts = [...counts.values()].sort((a, b) =>
@@ -187,13 +188,13 @@ export function createEgressDiagnostics(input: {
       const high = isEgressCapacityHigh(peakSockets, state.limit);
       const previousStreak = highStreak.get(protocol) ?? 0;
       const streak = high ? previousStreak + (advanceWarning ? 1 : 0) : 0;
-      if (advanceWarning) highStreak.set(protocol, streak);
+      if (advanceWarning || !high) highStreak.set(protocol, streak);
       capacity.push({
         protocol,
         limit: state.limit,
         activeSockets: state.active,
         peakSockets,
-        peakUtilization: peakSockets / state.limit,
+        peakUtilization: Math.min(1, peakSockets / state.limit),
         rejected: rejectedByProtocol.get(protocol) ?? 0,
         sustainedHighUtilization: streak >= EGRESS_CAPACITY_WARNING_INTERVALS,
       });
@@ -240,7 +241,8 @@ export function createEgressDiagnostics(input: {
   }
 
   function flushFinal() {
-    if (closed) return undefined;
+    if (closed || finalFlushed) return undefined;
+    finalFlushed = true;
     return flushInterval(false);
   }
 
@@ -270,6 +272,7 @@ export function createEgressDiagnostics(input: {
       );
     },
     registerListener(protocol, limit) {
+      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_COUNT) return;
       const existing = listeners.get(protocol);
       if (existing) existing.limit = limit;
       else listeners.set(protocol, { limit, active: 0, peak: 0 });

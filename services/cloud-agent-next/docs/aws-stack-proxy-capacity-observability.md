@@ -40,12 +40,14 @@ records keep their existing `aws_stack_proxy_egress_failures` and
 
 ## Peak utilization and capacity
 
-Both queries are fleet-wide: Worker capacity records intentionally carry no stack, installation
-or instance identity, so each row aggregates every reporting stack with the same protocol and
-listener limit. Use the proxy journal on the stack you operate to inspect one stack.
+Both queries are fleet-wide in scope: Worker capacity records intentionally carry no stack,
+installation or instance identity, so all reporting stacks' records are included. The first query
+does not aggregate across stacks; each row is one stack's listener interval. The summary query
+aggregates rows across stacks by protocol and listener limit. Use the proxy journal on the stack
+you operate to inspect one stack.
 
-Use this query in `cloudflare-logpush` with the time range you want to inspect. It returns one
-row per listener per interval, including idle intervals with zeros.
+Use this query in `cloudflare-logpush` with the time range you want to inspect. It includes idle
+intervals with zeros.
 
 ```apl
 ['cloudflare-logpush']

@@ -358,7 +358,46 @@ describe('egress diagnostics', () => {
     expect(c.logs).toEqual([]);
   });
 
-  it('keeps the final report on abort without advancing the warning streak', () => {
+  it('resets the sustained warning streak on a below-threshold final flush', () => {
+    const c = collector();
+    c.diagnostics.registerListener('https', 5);
+    for (let index = 0; index < 4; index += 1) c.diagnostics.connectionOpened('https');
+    expect(c.diagnostics.flush()?.capacity?.[0].sustainedHighUtilization).toBe(false);
+    expect(c.diagnostics.flush()?.capacity?.[0].sustainedHighUtilization).toBe(true);
+    for (let index = 0; index < 4; index += 1) c.diagnostics.connectionClosed('https');
+    expect(c.diagnostics.flush()?.capacity?.[0].sustainedHighUtilization).toBe(true);
+    expect(c.diagnostics.flushFinal()?.capacity?.[0].sustainedHighUtilization).toBe(false);
+    for (let index = 0; index < 4; index += 1) c.diagnostics.connectionOpened('https');
+    expect(c.diagnostics.flush()?.capacity?.[0].sustainedHighUtilization).toBe(false);
+    c.diagnostics.close();
+  });
+
+  it('ignores invalid listener limits and clamps peak utilization to the reported limit', () => {
+    const c = collector();
+    c.diagnostics.registerListener('https', 0);
+    c.diagnostics.record('listener_max_connections', undefined, 'https');
+    const countsOnly = c.diagnostics.flush();
+    expect(countsOnly?.capacity).toBeUndefined();
+    expect(countsOnly?.counts).toHaveLength(1);
+
+    c.diagnostics.registerListener('http', 2);
+    for (let index = 0; index < 4; index += 1) c.diagnostics.connectionOpened('http');
+    c.diagnostics.registerListener('http', 1);
+    const clamped = c.diagnostics.flush();
+    expect(clamped?.capacity?.[0]).toMatchObject({
+      limit: 1,
+      activeSockets: 4,
+      peakSockets: 4,
+      peakUtilization: 1,
+    });
+    expect(
+      awsStackProxyMessageSchema.safeParse({ type: 'egress_diagnostics', diagnostics: clamped })
+        .success
+    ).toBe(true);
+    c.diagnostics.close();
+  });
+
+  it('keeps one final report across abort and close without advancing the warning streak', () => {
     const controller = new AbortController();
     const c = collector();
     c.diagnostics.registerListener('https', 5);
@@ -370,6 +409,7 @@ describe('egress diagnostics', () => {
     expect(c.reports[1]?.capacity?.[0].sustainedHighUtilization).toBe(false);
     expect(c.logs).toEqual([]);
     c.diagnostics.close();
+    expect(c.reports).toHaveLength(2);
   });
 
   it('caps saturated listener rejections in one valid report for HTTP and TLS', () => {

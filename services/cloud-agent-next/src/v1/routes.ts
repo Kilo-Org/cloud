@@ -902,7 +902,13 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       );
       const chat = await requireChat(c.env, auth, id);
       if (auth.credential === 'workflow') {
-        return answerFactoryInteraction(auth, chat, mutationKey(c.req.raw, auth), {
+        const key = mutationKey(c.req.raw, auth);
+        await assertWorkspaceEntitled(
+          c.env,
+          auth.principal,
+          chat.factorySandbox?.runtime?.workspace ?? null
+        );
+        return answerFactoryInteraction(auth, chat, key, {
           action: 'answer',
           questionId: iid,
           answers: body.answers,

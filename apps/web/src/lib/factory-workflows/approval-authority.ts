@@ -211,8 +211,7 @@ export function approvalCsrf(
       JSON.stringify([
         'factory-workflow-approval-v1',
         setup.browser.appOrigin,
-        approval.idempotencyKey,
-        approval.phase,
+        approval,
         auth.webSessionId,
       ])
     )

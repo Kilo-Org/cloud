@@ -383,6 +383,45 @@ it('keeps revoke unresolved on missing issuer state and fences late receipt publ
   expect((await handoff('begin')).status).toBe(409);
 });
 
+it('revokes the original UTS grant after losing the Redis approval record', async () => {
+  expect((await handoff('begin')).status).toBe(200);
+  expect((await browserSubmit('approve')).status).toBe(303);
+  const issuedKey = createGrant.mock.calls[0]?.[1].idempotency_key;
+  expect(issuedKey).toEqual(expect.any(String));
+  mockRedisData.clear();
+
+  const revoke = jest.mocked(revokeFactoryGrant);
+  revoke.mockResolvedValueOnce(false);
+  revoke.mockImplementation(async (_, record) => record.idempotencyKey === issuedKey);
+  const unresolved = await handoff('revoke');
+  expect(unresolved.status).toBe(202);
+  await expect(unresolved.json()).resolves.toEqual({ status: 'revoking' });
+  expect(revoke).toHaveBeenLastCalledWith(setup, expect.objectContaining({ binding }));
+  expect((await handoff('begin')).status).toBe(409);
+
+  mockRedisData.clear();
+  const confirmed = await handoff('revoke');
+  expect(confirmed.status).toBe(200);
+  await expect(confirmed.json()).resolves.toEqual({ status: 'revoked' });
+  expect(revoke).toHaveBeenCalledTimes(2);
+  expect((await handoff('begin')).status).toBe(409);
+});
+
+it('invalidates a consent form when its Redis approval record is recreated', async () => {
+  expect((await handoff('begin')).status).toBe(200);
+  const key = approvalKey(appOrigin, setup.deployment, binding.factory.activationVersion);
+  const record = await readApproval(key);
+  if (!record) throw new Error('Expected a pending approval');
+  const oldCsrf = approvalCsrf(setup, record, session);
+
+  mockRedisData.clear();
+  jest.spyOn(Date, 'now').mockReturnValue(record.expiresAt);
+  expect((await handoff('begin')).status).toBe(200);
+  expect((await browserSubmit('approve', oldCsrf)).status).toBe(403);
+  expect(createGrant).not.toHaveBeenCalled();
+  expect((await browserSubmit('approve')).status).toBe(303);
+});
+
 it('fails closed when the development handoff is unavailable', async () => {
   expect(
     jest

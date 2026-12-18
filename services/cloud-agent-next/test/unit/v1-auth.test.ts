@@ -845,6 +845,18 @@ it('routes renewed Factory tokens through exact chat claims and the questions-on
   verifier.mockResolvedValueOnce(new Response(null, { status: 403 }));
   expect((await http(fresh, 'POST', replyPath, requestBody, key('reply'))).status).toBe(403);
   expect(answerFactoryQuestion).toHaveBeenCalledTimes(2);
+
+  mocks.billing.mockResolvedValue('shadow');
+  const notEntitled = await http(fresh, 'POST', replyPath, requestBody, key('new-answer'));
+  expect(notEntitled.status).toBe(403);
+  await expect(notEntitled.json()).resolves.toMatchObject({
+    error: { code: 'byoc_or_paid_compute_required' },
+  });
+  expect(answerFactoryQuestion).toHaveBeenCalledTimes(2);
+  const rejected = await http(fresh, 'POST', rejectPath, {}, key('reject'));
+  expect(rejected.status).toBe(200);
+  await expect(rejected.json()).resolves.toMatchObject({ rejected: true });
+  expect(answerFactoryQuestion).toHaveBeenCalledTimes(3);
 });
 
 function http(

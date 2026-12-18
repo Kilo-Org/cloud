@@ -1,11 +1,12 @@
 import 'server-only';
 
-import { randomUUID } from 'node:crypto';
 import { FactoryWorkflowBindingSchema } from '@kilocode/uts-contracts';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import { v5 as uuidv5 } from 'uuid';
 import * as z from 'zod';
 
 export const APPROVAL_WINDOW_MS = 5 * 60 * 1000;
+const FACTORY_CONSENT_NAMESPACE = '01a03776-7db6-45d8-9542-5f406f553c54';
 export const canonicalUuid = z.uuid().refine(id => id === id.toLowerCase());
 export const deploymentId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
 
@@ -90,9 +91,9 @@ export async function insertApproval(
   const record = recordSchema.parse({
     binding,
     repository,
-    idempotencyKey: randomUUID(),
+    idempotencyKey: uuidv5(key, FACTORY_CONSENT_NAMESPACE),
     expiresAt: Date.now() + APPROVAL_WINDOW_MS,
-    phase: repository === null ? 'revoked' : 'pending',
+    phase: repository === null ? 'revoking' : 'pending',
   });
   const redis = await getRedisClient();
   if (await redis.set(key, JSON.stringify(record), { nx: true })) return record;
@@ -129,16 +130,14 @@ export async function revokeApproval(
 ): Promise<'revoked' | 'revoking'> {
   let record: Approval | null = approval;
   for (let attempt = 0; attempt < 3 && record; attempt++) {
-    if (record.phase === 'revoked' || record.phase === 'denied' || record.phase === 'refused')
-      return 'revoked';
+    if (record.phase === 'revoked') return 'revoked';
     if (record.phase === 'revoking') {
       // Only a confirmed UTS revocation or tombstone settles withdrawal.
       if (!(await revokeGrant(record))) return 'revoking';
       await transitionApproval(key, record, 'revoked');
       return 'revoked';
     }
-    const phase = record.phase === 'pending' ? 'revoked' : 'revoking';
-    const changed = await transitionApproval(key, record, phase);
+    const changed = await transitionApproval(key, record, 'revoking');
     record = changed ?? (await readApproval(key));
   }
   return 'revoking';

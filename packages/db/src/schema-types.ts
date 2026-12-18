@@ -4619,6 +4619,9 @@ function uniqueStringArray<T extends z.ZodString>(item: T, label: string) {
   });
 }
 
+/** Admin-only context for a provider rule, never part of routing or model matching. */
+const ProviderRuleNoteSchema = z.string().trim().min(1).max(1000).optional();
+
 /**
  * Matches a model ID that contains at least one `includes` substring and no
  * `excludes` substring.
@@ -4630,6 +4633,7 @@ export const PreferredProviderOrderRuleSchema = z
     providers: uniqueStringArray(PreferredProviderSlugSchema, 'provider')
       .min(1)
       .max(PREFERRED_PROVIDER_ORDER_MAX_PROVIDERS),
+    note: ProviderRuleNoteSchema,
   })
   .superRefine(({ includes, excludes }, ctx) => {
     for (const [index, exclude] of (excludes ?? []).entries()) {
@@ -4675,6 +4679,7 @@ export const ByokOnlyProviderRuleSchema = z
       'provider'
     ).min(1),
     includePaidEnterprise: z.boolean(),
+    note: ProviderRuleNoteSchema,
   })
   .superRefine(({ includes, excludes }, ctx) => {
     for (const [index, exclude] of (excludes ?? []).entries()) {

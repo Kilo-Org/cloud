@@ -95,6 +95,11 @@ function RulesCard({ json, source }: { json: string; source: 'stored' | 'none' |
                     ? 'Applies to every caller, including paid enterprise organizations.'
                     : 'Applies to every caller except paid enterprise organizations.'}
                 </div>
+                {rule.note && (
+                  <p className="text-muted-foreground whitespace-pre-wrap wrap-anywhere">
+                    Note: {rule.note}
+                  </p>
+                )}
               </li>
             ))}
           </ol>
@@ -172,7 +177,8 @@ export function ByokOnlyProvidersContent() {
             A model ID must contain a value from <code>includes</code> and none from{' '}
             <code>excludes</code>. Use OpenRouter provider IDs like <code>amazon-bedrock</code> in{' '}
             <code>providers</code>. Set <code>includePaidEnterprise</code> to <code>false</code> to
-            exempt paid enterprise organizations. Changes take about a minute.
+            exempt paid enterprise organizations. Add an optional <code>note</code> to explain why a
+            rule exists. Changes take about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">

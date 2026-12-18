@@ -253,7 +253,8 @@ async function listCatalogModels(
   models: OpenRouterCatalogModel[],
   inputs: ModelListInputs,
   countryCode: string | null,
-  fromDb?: ModelStatsLoadClient
+  fromDb?: ModelStatsLoadClient,
+  includeBenchmarks = true
 ) {
   const {
     endpointsMetadata,
@@ -299,7 +300,7 @@ async function listCatalogModels(
       listedOpenRouterModels: listedModels,
       openRouterMetadata: endpointsMetadata,
     }),
-    getTerminalBenchSummaries({ fromDb }),
+    includeBenchmarks ? getTerminalBenchSummaries({ fromDb }) : Promise.resolve(null),
   ]);
   const listedGatewayModels = await Promise.all(
     listedModels.map(async (model): Promise<OpenRouterCatalogModel> => {
@@ -310,7 +311,7 @@ async function listCatalogModels(
         vercelPricingMetadata,
         'shortContext'
       );
-      const terminalBench = terminalBenchFor(summaries, model.id);
+      const terminalBench = summaries ? terminalBenchFor(summaries, model.id) : undefined;
       const aliasTarget = model.id.startsWith('~')
         ? endpointsMetadata[model.id]?.alias_target?.slug
         : undefined;
@@ -451,14 +452,16 @@ function sortByPreferredOrder(models: OpenRouterCatalogModel[]) {
 async function enhancedModelList(
   models: OpenRouterCatalogModel[],
   countryCode: string | null,
-  fromDb?: ModelStatsLoadClient
+  fromDb?: ModelStatsLoadClient,
+  includeBenchmarks = true
 ) {
   const inputs = await loadModelListInputs();
   const { catalogModels, publicCustomLlmProviders } = await listCatalogModels(
     models,
     inputs,
     countryCode,
-    fromDb
+    fromDb,
+    includeBenchmarks
   );
   const enhancedModels = await enrichCatalogModels(catalogModels, inputs, publicCustomLlmProviders);
   return sortByPreferredOrder(enhancedModels);
@@ -671,6 +674,7 @@ export async function getRawOpenRouterModels(): Promise<OpenRouterModelsResponse
 export async function getEnhancedOpenRouterModels({
   countryCode,
   fromDb,
+  includeBenchmarks = true,
 }: {
   /** The requester's Vercel IP country; custom LLMs denied there are left out.
    * Null lists every custom LLM, for callers that do not serve a request. */
@@ -679,10 +683,14 @@ export async function getEnhancedOpenRouterModels({
    * pass `readDb`; omitting it loads through the primary, which the web app needs
    * because it invalidates the snapshot right after a write. */
   fromDb?: ModelStatsLoadClient;
+  /** Annotate TerminalBench and Enkrypt benchmarks. Callers that only need model identities
+   * can skip the model-stats reads entirely. */
+  includeBenchmarks?: boolean;
 }): Promise<OpenRouterModelsResponse> {
   const rawResponse = await getRawOpenRouterModels();
 
-  const models = await enhancedModelList(rawResponse.data, countryCode, fromDb);
+  const models = await enhancedModelList(rawResponse.data, countryCode, fromDb, includeBenchmarks);
+  if (!includeBenchmarks) return { data: models };
   const snapshot = await getEnkryptBenchmarks({ fromDb });
   return { data: publishEnkryptModels(models, snapshot) };
 }

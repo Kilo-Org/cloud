@@ -80,6 +80,8 @@ export async function getAvailableModelsForOrganization(
     countryCode,
     organizationBot = false,
     scopeProvidersToMember = false,
+    candidateModelIds,
+    includeEnkryptBenchmarks = true,
   }: {
     fromDb?: typeof db;
     /** Scope inference_provider_ids to the member's policy for the dashboard summary. */
@@ -89,11 +91,16 @@ export async function getAvailableModelsForOrganization(
     /** The requester's Vercel IP country; custom LLMs denied there are left out.
      * Null lists every custom LLM, for callers that do not serve a request. */
     countryCode: string | null;
+    /** Only evaluate and return models these ids can match. */
+    candidateModelIds?: readonly string[];
+    /** Annotate Enkrypt benchmarks. Callers filtering saved preferences only need ids. */
+    includeEnkryptBenchmarks?: boolean;
   }
 ): Promise<OpenRouterModelsResponse> {
   const context = await getOrganizationGroupPolicyContext({ organizationId, subject, fromDb });
   const organization = context.organization;
   const policy = evaluateEffectiveModelAccessPolicy(context);
+  const candidateIds = candidateModelIds ? new Set(candidateModelIds) : null;
 
   // `getEnabledByokProviders` and `getAllowedDirectByokCatalogServing` read the
   // replica on purpose even when the caller injects `fromDb`, so the returned catalog mixes
@@ -103,14 +110,21 @@ export async function getAvailableModelsForOrganization(
   // what a request may use. Threading `fromDb` would instead put both reads on the primary for
   // list data alone.
   const [responseData, byokKeys, directByokCatalogServing] = await Promise.all([
-    getEnhancedOpenRouterModels({ countryCode, fromDb }),
+    getEnhancedOpenRouterModels(
+      includeEnkryptBenchmarks
+        ? { countryCode, fromDb }
+        : { countryCode, fromDb, includeBenchmarks: false }
+    ),
     getEnabledByokProviders(readDb, { type: 'organization', id: organizationId }),
     getAllowedDirectByokCatalogServing(organizationId, policy),
   ]);
   const byokProviderIds = byokKeys.map(key => key.providerId);
+  const catalogModels = candidateIds
+    ? responseData.data.filter(model => candidateIds.has(model.id))
+    : responseData.data;
   const { filteredModels, allowedProvidersByModel } = await applyModelPolicyToCatalog(
     policy,
-    responseData.data,
+    catalogModels,
     byokProviderIds,
     directByokCatalogServing,
     scopeProvidersToMember
@@ -127,17 +141,26 @@ export async function getAvailableModelsForOrganization(
     availableModels = availableModels.filter(model => model.mayTrainOnYourPrompts !== true);
   }
 
-  if (isOrganizationAutoEnabled(organization)) {
+  if (
+    isOrganizationAutoEnabled(organization) &&
+    (!candidateIds || candidateIds.has(ORG_AUTO_MODEL.id))
+  ) {
     availableModels.push(buildAutoModelCatalogEntry(ORG_AUTO_MODEL));
   }
 
-  availableModels.push(...(await getDirectByokModels(byokKeys)));
+  const directByokModels = await getDirectByokModels(byokKeys);
   availableModels.push(
-    ...(await listAvailableCustomLlms(
-      organizationId,
-      context.groups.map(group => group.id),
-      countryCode
-    ))
+    ...(candidateIds
+      ? directByokModels.filter(model => candidateIds.has(model.id))
+      : directByokModels)
+  );
+  const customLlms = await listAvailableCustomLlms(
+    organizationId,
+    context.groups.map(group => group.id),
+    countryCode
+  );
+  availableModels.push(
+    ...(candidateIds ? customLlms.filter(model => candidateIds.has(model.id)) : customLlms)
   );
 
   const chatGptOwner = chatGptByokOwner(organizationId, subject, audience, organizationBot);
@@ -165,14 +188,13 @@ export async function getAvailableModelsForOrganization(
     isNonTrialEnterprise
   );
 
+  const models = appendLocalFakeDeterministicCatalogModels(availableModels);
+  const scopedModels = candidateIds ? models.filter(model => candidateIds.has(model.id)) : models;
+  if (!includeEnkryptBenchmarks) {
+    return { ...responseData, data: scopedModels };
+  }
   const snapshot = await getEnkryptBenchmarks({ fromDb });
-  return {
-    ...responseData,
-    data: publishEnkryptModels(
-      appendLocalFakeDeterministicCatalogModels(availableModels),
-      snapshot
-    ),
-  };
+  return { ...responseData, data: publishEnkryptModels(scopedModels, snapshot) };
 }
 
 /**

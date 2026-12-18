@@ -6,6 +6,7 @@ import { user_model_preferences } from '@kilocode/db/schema';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
+import type { ModelStatsLoadClient } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 
 const lastSelectedInput = z.object({
@@ -28,12 +29,13 @@ const getInput = z
   .optional();
 
 async function getAllowedModelIdsForOrg(
-  organizationId: string | undefined,
-  kiloUserId: string
-): Promise<Set<string> | null> {
-  if (!organizationId) {
-    return null;
+  organizationId: string,
+  kiloUserId: string,
+  options: {
+    candidateModelIds: readonly string[];
+    fromDb: ModelStatsLoadClient | undefined;
   }
+): Promise<Set<string>> {
   const response = await getAvailableModelsForOrganization(
     organizationId,
     {
@@ -44,7 +46,12 @@ async function getAllowedModelIdsForOrg(
       allowNonMember: true,
     },
     'member',
-    { countryCode: null }
+    {
+      countryCode: null,
+      fromDb: options.fromDb,
+      candidateModelIds: options.candidateModelIds,
+      includeEnkryptBenchmarks: false,
+    }
   );
   return new Set(response.data.map(model => model.id));
 }
@@ -66,18 +73,31 @@ export const modelPreferencesRouter = createTRPCRouter({
         await ensureOrganizationAccess(ctx, organizationId);
       }
 
-      const [allowed, row] = await Promise.all([
-        getAllowedModelIdsForOrg(organizationId, ctx.user.id),
-        db.query.user_model_preferences.findFirst({
-          where: eq(user_model_preferences.user_id, ctx.user.id),
-        }),
-      ]);
+      const row = await db.query.user_model_preferences.findFirst({
+        where: eq(user_model_preferences.user_id, ctx.user.id),
+      });
+      const savedFavorites = row?.favorites ?? [];
+      const savedLastSelected = row?.last_selected ?? null;
 
-      const favorites = (row?.favorites ?? []).filter(id => isAllowed(id, allowed));
+      if (!organizationId) {
+        return { favorites: savedFavorites, lastSelected: savedLastSelected };
+      }
+
+      if (savedFavorites.length === 0 && savedLastSelected === null) {
+        return { favorites: [], lastSelected: null };
+      }
+
+      const candidateModelIds = [
+        ...new Set([...savedFavorites, ...(savedLastSelected ? [savedLastSelected.model] : [])]),
+      ];
+      const allowed = await getAllowedModelIdsForOrg(organizationId, ctx.user.id, {
+        candidateModelIds,
+        fromDb: ctx.fromDb,
+      });
+
+      const favorites = savedFavorites.filter(id => isAllowed(id, allowed));
       const lastSelected =
-        row?.last_selected && isAllowed(row.last_selected.model, allowed)
-          ? row.last_selected
-          : null;
+        savedLastSelected && isAllowed(savedLastSelected.model, allowed) ? savedLastSelected : null;
 
       return { favorites, lastSelected };
     }),

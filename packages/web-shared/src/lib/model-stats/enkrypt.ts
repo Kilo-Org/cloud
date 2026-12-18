@@ -4,6 +4,7 @@ import { isEnkryptPublicModel, publishEnkryptBenchmark } from './enkrypt-publica
 import {
   getModelStatsSnapshot,
   isModelStatsSnapshotFresh,
+  type ModelStatsCacheEntry,
   type ModelStatsLoadClient,
   type ModelStatsSnapshot,
 } from './model-stats-cache';
@@ -13,6 +14,27 @@ import { lookupModelWithKiloGatewayFallback } from './model-id-lookup';
 export { ENKRYPT_STALE_AFTER_MS } from '@kilocode/db/schema-types';
 
 export type EnkryptBenchmarks = ModelStatsSnapshot | null;
+
+/**
+ * The snapshot is cached and reused by identity, so one entry per snapshot object keeps the
+ * id index built once per snapshot load rather than once per lookup. First-match semantics are
+ * preserved for duplicate ids, and the WeakMap releases the index with the snapshot.
+ */
+const entriesBySnapshot = new WeakMap<
+  ModelStatsSnapshot,
+  ReadonlyMap<string, ModelStatsCacheEntry>
+>();
+
+function entriesOf(snapshot: ModelStatsSnapshot): ReadonlyMap<string, ModelStatsCacheEntry> {
+  const cached = entriesBySnapshot.get(snapshot);
+  if (cached) return cached;
+  const entries = new Map<string, ModelStatsCacheEntry>();
+  for (const entry of snapshot.entries) {
+    if (!entries.has(entry.stat.openrouterId)) entries.set(entry.stat.openrouterId, entry);
+  }
+  entriesBySnapshot.set(snapshot, entries);
+  return entries;
+}
 
 export function enkryptFor(
   snapshot: EnkryptBenchmarks,
@@ -26,9 +48,8 @@ export function enkryptFor(
   ) {
     return undefined;
   }
-  const entry = lookupModelWithKiloGatewayFallback(id, candidate =>
-    snapshot.entries.find(({ stat }) => stat.openrouterId === candidate)
-  );
+  const entries = entriesOf(snapshot);
+  const entry = lookupModelWithKiloGatewayFallback(id, candidate => entries.get(candidate));
   return entry && isEnkryptPublicModel(entry.stat, snapshot.customLlmIds)
     ? publishEnkryptBenchmark(entry.stat.benchmarks?.enkrypt, Date.now(), entry.verification)
     : undefined;

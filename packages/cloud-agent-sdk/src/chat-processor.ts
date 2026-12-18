@@ -304,7 +304,6 @@ function createChatProcessor(
         synthetic: true,
         ...(createdAt === undefined ? {} : { queuedAt: createdAt }),
       };
-      sessionStorage.upsertMessage(syntheticMessage);
 
       const syntheticPart: TextPart = {
         id: `${messageId}-text`,
@@ -314,7 +313,12 @@ function createChatProcessor(
         text: content,
         synthetic: true,
       };
-      sessionStorage.upsertPart(messageId, syntheticPart);
+      const synthesize = () => {
+        sessionStorage.upsertMessage(syntheticMessage);
+        sessionStorage.upsertPart(messageId, syntheticPart);
+      };
+      if (sessionStorage.batch) sessionStorage.batch(synthesize);
+      else synthesize();
     },
   };
 }

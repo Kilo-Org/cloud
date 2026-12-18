@@ -530,7 +530,10 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           setBounded(sessionInfoVersions, page.info.id, version.cursor, MAX_SESSION_INFO_VERSIONS);
         replaySnapshotPage(sink, page, version);
       } else {
-        replayStoredMessages(page.messages, event => sink.onChatEvent(event), version);
+        const replay = () =>
+          replayStoredMessages(page.messages, event => sink.onChatEvent(event), version);
+        if (sink.batch) sink.batch(replay);
+        else replay();
       }
     }
 
@@ -794,7 +797,11 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           const batch = sources.read(raw);
           if (batch.source.version === 'v2') enableBackgroundActivity();
           liveEventsDelivered = true;
-          for (const event of batch.events) deliverEvent(raw, event, batch.source.version);
+          const deliver = () => {
+            for (const event of batch.events) deliverEvent(raw, event, batch.source.version);
+          };
+          if (sink.batch) sink.batch(deliver);
+          else deliver();
         },
         onConnected: () => {
           if (expectedGeneration !== lifecycleGeneration) return;

@@ -13,6 +13,7 @@ import { forgetMessageVersions, forgetPartVersion, storageVersions } from './ver
 type MessageRows = {
   has(messageId: string): boolean;
   remove(messageId: string): void;
+  removeId(messageId: string): void;
   clear(): void;
   ids(): readonly string[];
   setIds(ids: string[]): void;
@@ -83,7 +84,7 @@ function deleteMessageFromStorage(
   if (hadMessage) {
     containers.messages.remove(messageId);
     containers.publishMessagesRevision();
-    containers.messages.setIds(containers.messages.ids().filter(id => id !== messageId));
+    containers.messages.removeId(messageId);
   }
 
   const hadParts = containers.parts.has(messageId);

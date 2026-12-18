@@ -1,7 +1,7 @@
 import type { Part } from '@kilocode/app-shared/opencode';
 import type { ReadonlyPart } from '../types';
 import type { MessageInfo } from '../types';
-import type { SessionStorage } from './types';
+import type { SessionStorage, SessionSubscriptionKey } from './types';
 import {
   clearStorage,
   deleteMessageFromStorage,
@@ -10,6 +10,7 @@ import {
 } from './lifecycle';
 import type { PartsSnapshot } from './helpers';
 import {
+  applyMessageIdBatch,
   appendPartTextChunks,
   createPartViewCache,
   createReadonlyPartView,
@@ -17,6 +18,7 @@ import {
   insertSortedBy,
   isSupportedDeltaField,
   messageIdKey,
+  messageIdsKey,
   publishPartsChanged,
   readPartsSnapshot,
   upsertPartDroppingStaleSyntheticParts,
@@ -25,6 +27,7 @@ import {
 function createMemoryStorage(): SessionStorage {
   const messages = new Map<string, MessageInfo>();
   let messageIds: string[] = [];
+  let pendingMessageIdOps: Map<string, boolean> | null = null;
 
   const parts = new Map<string, Part[]>();
   const partsSnapshot: PartsSnapshot = new Map<string, readonly ReadonlyPart[] | null>();
@@ -35,7 +38,75 @@ function createMemoryStorage(): SessionStorage {
   // parts it describes (see `upsertPartDroppingStaleSyntheticParts`).
   const partEvidence = new Map<string, number>();
 
-  const subscribers = createSubscriberRegistry();
+  const rawSubscribers = createSubscriberRegistry();
+
+  let batchDepth = 0;
+  let pendingMessageIdsNotification = false;
+  const pendingMessageNotifications = new Set<string>();
+  const pendingPartsNotifications = new Set<string>();
+
+  function visibleMessageIds(): string[] {
+    return pendingMessageIdOps ? applyMessageIdBatch(messageIds, pendingMessageIdOps) : messageIds;
+  }
+
+  function notifyMessageIds(): void {
+    pendingMessageIdsNotification = true;
+  }
+
+  function notifyMessage(messageId: string): void {
+    pendingMessageNotifications.add(messageId);
+  }
+
+  function notifyParts(messageId: string): void {
+    pendingPartsNotifications.add(messageId);
+  }
+
+  const subscribers = {
+    subscribe: (key: SessionSubscriptionKey, callback: () => void) =>
+      rawSubscribers.subscribe(key, callback),
+    notify(key: SessionSubscriptionKey): void {
+      if (key === messageIdsKey) {
+        notifyMessageIds();
+        return;
+      }
+      if (key.startsWith('message:')) {
+        notifyMessage(key.slice('message:'.length));
+        return;
+      }
+      if (key.startsWith('parts:')) notifyParts(key.slice('parts:'.length));
+    },
+    notifyMessageIds,
+    notifyMessage,
+    notifyParts,
+  };
+
+  function recordMessageId(id: string, inserted: boolean): void {
+    if (batchDepth > 0) {
+      if (!pendingMessageIdOps) pendingMessageIdOps = new Map();
+      pendingMessageIdOps.set(id, inserted);
+      return;
+    }
+    messageIds = inserted
+      ? insertSortedBy(messageIds, id, messageIdKey)
+      : messageIds.filter(existing => existing !== id);
+  }
+
+  function flushPending(): void {
+    if (batchDepth > 0) return;
+    if (pendingMessageIdOps) {
+      messageIds = applyMessageIdBatch(messageIds, pendingMessageIdOps);
+      pendingMessageIdOps = null;
+    }
+    const notifyIds = pendingMessageIdsNotification;
+    const messageNotifications = [...pendingMessageNotifications];
+    const partsNotifications = [...pendingPartsNotifications];
+    pendingMessageIdsNotification = false;
+    pendingMessageNotifications.clear();
+    pendingPartsNotifications.clear();
+    for (const messageId of messageNotifications) rawSubscribers.notifyMessage(messageId);
+    for (const messageId of partsNotifications) rawSubscribers.notifyParts(messageId);
+    if (notifyIds) rawSubscribers.notifyMessageIds();
+  }
 
   const containers: StorageContainers = {
     messages: {
@@ -43,10 +114,14 @@ function createMemoryStorage(): SessionStorage {
       remove: messageId => {
         messages.delete(messageId);
       },
+      removeId: messageId => {
+        recordMessageId(messageId, false);
+      },
       clear: () => messages.clear(),
-      ids: () => messageIds,
+      ids: () => visibleMessageIds(),
       setIds: ids => {
-        messageIds = ids;
+        messageIds = [...ids];
+        pendingMessageIdOps = null;
       },
     },
     parts: {
@@ -75,15 +150,17 @@ function createMemoryStorage(): SessionStorage {
       const existing = messages.get(info.id);
       messages.set(info.id, info);
       if (existing) {
-        subscribers.notifyMessage(info.id);
+        notifyMessage(info.id);
       } else {
-        messageIds = insertSortedBy(messageIds, info.id, messageIdKey);
-        subscribers.notifyMessageIds();
+        recordMessageId(info.id, true);
+        notifyMessageIds();
+        notifyMessage(info.id);
       }
+      flushPending();
     },
 
     getMessageIds() {
-      return [...messageIds];
+      return [...visibleMessageIds()];
     },
 
     getMessageInfo(messageId) {
@@ -105,6 +182,7 @@ function createMemoryStorage(): SessionStorage {
       if (nextArr === arr) return;
       parts.set(messageId, nextArr);
       publishPartsChanged(partsSnapshot, subscribers, messageId);
+      flushPending();
     },
 
     applyPartDelta(messageId, partId, field, delta) {
@@ -119,10 +197,12 @@ function createMemoryStorage(): SessionStorage {
       }
       parts.set(messageId, nextArr);
       publishPartsChanged(partsSnapshot, subscribers, messageId);
+      flushPending();
     },
 
     deletePart(messageId, partId) {
       deletePartFromStorage(storage, containers, messageId, partId);
+      flushPending();
     },
 
     getParts(messageId) {
@@ -142,10 +222,22 @@ function createMemoryStorage(): SessionStorage {
 
     clear() {
       clearStorage(storage, containers);
+      flushPending();
     },
 
     deleteMessage(messageId) {
       deleteMessageFromStorage(storage, containers, messageId);
+      flushPending();
+    },
+
+    batch<T>(fn: () => T): T {
+      batchDepth += 1;
+      try {
+        return fn();
+      } finally {
+        batchDepth -= 1;
+        if (batchDepth === 0) flushPending();
+      }
     },
   };
   return storage;

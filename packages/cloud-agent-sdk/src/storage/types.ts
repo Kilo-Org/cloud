@@ -49,6 +49,14 @@ type SessionStorage = {
 
   // Delete a message and all its parts
   deleteMessage(messageId: string): void;
+
+  /**
+   * Run `fn` with storage mutations applied as one batch. Implementations may
+   * defer derived-atom commits, id-list rebuilds, and subscriber notifications
+   * until the outermost batch exits; reads inside the batch observe mutations
+   * already applied. Partial writes still commit if `fn` throws.
+   */
+  batch?<T>(fn: () => T): T;
 };
 
 /** Channel of a granular storage subscription. */

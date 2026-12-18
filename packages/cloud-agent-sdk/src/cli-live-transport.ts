@@ -830,9 +830,13 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         const drainBufferedCliEvents = (): void => {
           const events = bufferedCliEvents;
           bufferedCliEvents = null;
-          for (const msg of events ?? []) {
-            handleEventMessage(msg.sessionId, msg.parentSessionId, msg.event, msg.data);
-          }
+          const drain = () => {
+            for (const msg of events ?? []) {
+              handleEventMessage(msg.sessionId, msg.parentSessionId, msg.event, msg.data);
+            }
+          };
+          if (sink.batch) sink.batch(drain);
+          else drain();
           sink.onReplayComplete?.();
           schedulePendingRefresh();
         };
@@ -997,20 +1001,23 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                 bufferedEventsFromSupersededSnapshot = [];
                 replaySnapshotPage(sink, page);
               } else if (page.info.id === sessionId && touched) {
-                replayStoredMessages(page.messages, event => {
-                  if (event.type === 'message.updated' && touched.messages.has(event.info.id))
-                    return;
-                  if (event.type === 'message.part.updated') {
-                    if (
-                      touched.messages.get(event.part.messageID) === true ||
-                      touched.parts.has(event.part.id)
-                    )
+                const replayChild = () =>
+                  replayStoredMessages(page.messages, event => {
+                    if (event.type === 'message.updated' && touched.messages.has(event.info.id))
                       return;
-                    // CLI deltas carry no offset or sequence, so a stored part might already include them.
-                    touched.deferredDeltas.delete(event.part.id);
-                  }
-                  sink.onChatEvent(event);
-                });
+                    if (event.type === 'message.part.updated') {
+                      if (
+                        touched.messages.get(event.part.messageID) === true ||
+                        touched.parts.has(event.part.id)
+                      )
+                        return;
+                      // CLI deltas carry no offset or sequence, so a stored part might already include them.
+                      touched.deferredDeltas.delete(event.part.id);
+                    }
+                    sink.onChatEvent(event);
+                  });
+                if (sink.batch) sink.batch(replayChild);
+                else replayChild();
               }
               finishRead();
             };

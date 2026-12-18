@@ -44,6 +44,9 @@ function createHarness(): Harness {
         remove: messageId => {
           messages.delete(messageId);
         },
+        removeId: messageId => {
+          harness.messageIds = harness.messageIds.filter(id => id !== messageId);
+        },
         clear: () => messages.clear(),
         ids: () => harness.messageIds,
         setIds: ids => {

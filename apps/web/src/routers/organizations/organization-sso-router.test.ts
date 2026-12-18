@@ -1069,33 +1069,23 @@ describe('organization SSO router', () => {
     test('rejects enabling SSO when an existing non-bot member is outside the new domain, while allowing widening an already-enforced org', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization('Domain Closed SSO Org', null);
-      const externalUserId = `ext-${randomUUID()}`;
-      const botUserId = `bot-${randomUUID()}`;
-      await db.insert(kilocode_users).values([
-        {
-          id: externalUserId,
-          google_user_email: 'contractor@external.test',
-          normalized_email: 'contractor@external.test',
-          email_domain: 'external.test',
-          is_bot: false,
-        },
-        {
-          id: botUserId,
-          google_user_email: 'service@bot.internal',
-          normalized_email: 'service@bot.internal',
-          email_domain: 'bot.internal',
-          is_bot: true,
-        },
-      ]);
+      const externalUser = await insertTestUser({
+        google_user_email: 'contractor@external.test',
+        is_bot: false,
+      });
+      const botUser = await insertTestUser({
+        google_user_email: 'service@bot.internal',
+        is_bot: true,
+      });
       await db.insert(organization_memberships).values([
-        { organization_id: target.id, kilo_user_id: externalUserId, role: 'member' },
-        { organization_id: target.id, kilo_user_id: botUserId, role: 'member' },
+        { organization_id: target.id, kilo_user_id: externalUser.id, role: 'member' },
+        { organization_id: target.id, kilo_user_id: botUser.id, role: 'member' },
       ]);
 
       await expect(
         caller.organizations.sso.addSsoDomain({
           organizationId: target.id,
-          domain: 'corp.test',
+          domain: 'admin.example.com',
         })
       ).rejects.toMatchObject({
         code: 'PRECONDITION_FAILED',
@@ -1108,27 +1098,30 @@ describe('organization SSO router', () => {
         .where(
           and(
             eq(organization_memberships.organization_id, target.id),
-            eq(organization_memberships.kilo_user_id, externalUserId)
+            eq(organization_memberships.kilo_user_id, externalUser.id)
           )
         );
       await caller.organizations.sso.addSsoDomain({
         organizationId: target.id,
-        domain: 'corp.test',
+        domain: 'admin.example.com',
       });
-      await expect(readSsoDomains(target.id)).resolves.toEqual(['corp.test']);
+      await expect(readSsoDomains(target.id)).resolves.toEqual(['admin.example.com']);
 
       // Re-inserting an existing mismatched row (simulating pre-backfill legacy state):
       // adding a second SSO domain widens the allowed set and remains permitted.
       await db
         .insert(organization_memberships)
-        .values({ organization_id: target.id, kilo_user_id: externalUserId, role: 'member' });
+        .values({ organization_id: target.id, kilo_user_id: externalUser.id, role: 'member' });
       await caller.organizations.sso.addSsoDomain({
         organizationId: target.id,
         domain: 'external.test',
       });
-      await expect(readSsoDomains(target.id)).resolves.toEqual(['corp.test', 'external.test']);
+      await expect(readSsoDomains(target.id)).resolves.toEqual([
+        'admin.example.com',
+        'external.test',
+      ]);
 
-      // Narrowing back to corp.test while contractor@external.test is still a member fails.
+      // Narrowing back to admin.example.com while contractor@external.test is still a member fails.
       await expect(
         caller.organizations.sso.removeSsoDomain({
           organizationId: target.id,

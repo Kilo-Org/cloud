@@ -132,7 +132,26 @@ async function postStreamTicketHandler(request: Request) {
     // retryable, never open.
     if (organizationId !== undefined) {
       try {
-        await assertOrganizationSso(auth, organizationId);
+        // Non-UTS credentials carry browser SSO provenance as top-level auth fields; translate
+        // them into the browserSso context so the organization's live policy sees it (or sees an
+        // unproven session when neither provenance is present). UTS bearer credentials keep their
+        // own utsInteractiveSso context and grant-based admission.
+        await assertOrganizationSso(
+          auth.userBearerFamily === 'uts'
+            ? auth
+            : {
+                ...auth,
+                browserSso: {
+                  ...(auth.ssoSourceOrganizationId === undefined
+                    ? {}
+                    : { ssoOrganizationId: auth.ssoSourceOrganizationId }),
+                  ...(auth.browserSessionSsoOrganization === undefined
+                    ? {}
+                    : { workosOrganizationId: auth.browserSessionSsoOrganization }),
+                },
+              },
+          organizationId
+        );
       } catch (error) {
         if (!(error instanceof TRPCError)) throw error;
         const forbidden = error.code === 'FORBIDDEN';

@@ -179,9 +179,7 @@ function indexServiceSources(serviceName: string, serviceDir: string): ServiceSo
     const text = fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8');
 
     // Exact Hono literal route registrations: .get('/path', ...)
-    for (const match of text.matchAll(
-      /\.(get|post|put|patch|delete|all)\(\s*['"]([^'"]+)['"]/g
-    )) {
+    for (const match of text.matchAll(/\.(get|post|put|patch|delete|all)\(\s*['"]([^'"]+)['"]/g)) {
       const method = match[1]?.toUpperCase();
       const routePath = match[2];
       if (method && routePath) {

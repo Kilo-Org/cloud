@@ -395,6 +395,61 @@ export function git(args: string[], opts?: GitOptions): Promise<ExecResult> {
   return runProcess('git', args, opts);
 }
 
+/**
+ * Run `run` over every item with at most `concurrency` operations in flight,
+ * preserving input order in the results, and pass each operation a signal that
+ * aborts when the caller's signal aborts or any operation fails. A failure stops
+ * new work, aborts in-flight operations, waits for every worker to settle, and
+ * rejects with the first error.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  run: (item: T, index: number, signal: AbortSignal) => Promise<R>,
+  signal?: AbortSignal
+): Promise<R[]> {
+  if (items.length === 0) {
+    signal?.throwIfAborted();
+    return [];
+  }
+  const controller = new AbortController();
+  const abortFromParent = (): void => controller.abort(signal?.reason);
+  if (signal !== undefined) {
+    if (signal.aborted) controller.abort(signal.reason);
+    else signal.addEventListener('abort', abortFromParent, { once: true });
+  }
+  const limit = Math.max(1, Math.min(items.length, Math.floor(concurrency) || 1));
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  let firstError: unknown;
+  let failed = false;
+  const worker = async (): Promise<void> => {
+    while (!failed && !controller.signal.aborted) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      try {
+        results[index] = await run(items[index], index, controller.signal);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+          controller.abort(error);
+        }
+        return;
+      }
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: limit }, () => worker()));
+  } finally {
+    signal?.removeEventListener('abort', abortFromParent);
+  }
+  if (failed) throw firstError;
+  signal?.throwIfAborted();
+  return results;
+}
+
 export async function withTimeoutAndAbort<T>(
   promise: Promise<T>,
   opts: TimeoutAbortOptions

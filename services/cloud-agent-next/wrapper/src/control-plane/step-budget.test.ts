@@ -56,4 +56,37 @@ describe('createStepBudget', () => {
   it('returns the result of the operation', async () => {
     expect(await createStepBudget(10).spend(async () => 'done')).toBe('done');
   });
+
+  it('deducts wall-clock busy time when concurrent operations overlap', async () => {
+    const time = clock();
+    const budget = createStepBudget(600, time.now);
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    const seen: number[] = [];
+
+    const first = budget.spend(async remainingMs => {
+      seen.push(remainingMs);
+      await new Promise<void>(resolve => {
+        releaseFirst = resolve;
+      });
+    });
+    time.advance(100);
+    const second = budget.spend(async remainingMs => {
+      seen.push(remainingMs);
+      await new Promise<void>(resolve => {
+        releaseSecond = resolve;
+      });
+    });
+    time.advance(100);
+    releaseFirst();
+    await first;
+    time.advance(100);
+    releaseSecond();
+    await second;
+
+    // Both operations overlapped for 200 ms, so total busy wall time is 300 ms,
+    // not the 400 ms their durations would sum to.
+    expect(seen).toEqual([600, 500]);
+    expect(await budget.spend(async remainingMs => remainingMs)).toBe(300);
+  });
 });

@@ -20,9 +20,9 @@ export const KILO_AUTO_MODEL_PREFIX = 'kilo-auto/';
 
 export { normalizeModelId } from '@kilocode/app-shared/organizations/model-access';
 
-/** OpenRouter's free router and free variants, independent of Kilo's billing rules. */
+/** OpenRouter's free router, free variants, and stealth models. */
 export function isOpenRouterFreeModelId(model: string): boolean {
-  return model === 'openrouter/free' || model.endsWith(':free');
+  return model === 'openrouter/free' || model.endsWith(':free') || model.startsWith('stealth/');
 }
 
 /**

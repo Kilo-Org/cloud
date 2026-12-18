@@ -177,6 +177,7 @@ test('the same snapshot lifts the training warning and restricts only managed Op
   expect((await prepare('other/model')).provider).toEqual({ data_collection: 'deny' });
   expect((await prepare('other/model:free')).provider).toBeUndefined();
   expect((await prepare('openrouter/free')).provider).toBeUndefined();
+  expect((await prepare('stealth/model-alpha')).provider).toBeUndefined();
   expect((await prepare('other/model:free', { data_collection: 'deny' })).provider).toEqual({
     data_collection: 'deny',
   });

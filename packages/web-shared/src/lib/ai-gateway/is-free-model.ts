@@ -15,8 +15,7 @@ function matchesFreeModelIdRules(model: string): boolean {
       isLocalFakeLlmEnabled()) ||
     model === KILO_AUTO_FREE_MODEL.id ||
     isOpenRouterFreeModelId(model) ||
-    model.endsWith('-free') ||
-    model.startsWith('stealth/')
+    model.endsWith('-free')
   );
 }
 

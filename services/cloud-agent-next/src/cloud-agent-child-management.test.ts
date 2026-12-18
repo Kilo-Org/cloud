@@ -507,6 +507,7 @@ describe('assertCloudAgentManagementRequest', () => {
       organizationId: null,
       kiloUserId: USER_ID,
       cloudAgentSessionId: CHILD_ID,
+      sessionMetadata: metadata(),
     });
   });
 

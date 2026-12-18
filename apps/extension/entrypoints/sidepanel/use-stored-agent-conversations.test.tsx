@@ -258,7 +258,13 @@ describe('useStoredAgentConversations persistence', () => {
     });
     await act(async () => {
       hook![1](previous => ({ ...previous, activeConversationId: 'intermediate-1' }));
+    });
+    expect(mockSetItem).toHaveBeenCalledTimes(1);
+    await act(async () => {
       hook![1](previous => ({ ...previous, activeConversationId: 'intermediate-2' }));
+    });
+    expect(mockSetItem).toHaveBeenCalledTimes(1);
+    await act(async () => {
       hook![1](previous => ({ ...previous, activeConversationId: 'latest' }));
     });
     expect(mockSetItem).toHaveBeenCalledTimes(1);

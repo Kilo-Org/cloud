@@ -26,11 +26,17 @@ export const MAX_DIFF_LINES = 1200;
 export const DIFF_CONTEXT_LINES = 3;
 
 /**
- * An empty script is an empty file: zero lines. A script ending in '\n' keeps
- * the trailing empty line, so a trailing-newline-only change still diffs as
- * one changed line instead of being silently swallowed.
+ * ECMA-262 line terminator sequences: CRLF counts as one break, and a script
+ * ending in a terminator keeps the trailing empty line, so a
+ * trailing-newline-only change still diffs as one changed line instead of
+ * being silently swallowed.
  */
-const splitScriptLines = (script: string): string[] => (script === '' ? [] : script.split('\n'));
+const LINE_TERMINATOR_PATTERN = /\r\n|[\r\n\u2028\u2029]/;
+const splitScriptLines = (script: string): string[] =>
+  script === '' ? [] : script.split(LINE_TERMINATOR_PATTERN);
+
+const linesEqual = (left: readonly string[], right: readonly string[]): boolean =>
+  left.length === right.length && left.every((line, index) => line === right[index]);
 
 type EditOp =
   | { kind: 'context'; oldIndex: number; newIndex: number }
@@ -346,6 +352,9 @@ export const buildUnifiedScriptDiff = (oldScript: string, newScript: string): Sc
   }
   const oldLines = splitScriptLines(oldScript);
   const newLines = splitScriptLines(newScript);
+  if (linesEqual(oldLines, newLines)) {
+    return { kind: 'unchanged' };
+  }
   if (oldLines.length > MAX_DIFF_LINES || newLines.length > MAX_DIFF_LINES) {
     return { kind: 'tooLarge' };
   }

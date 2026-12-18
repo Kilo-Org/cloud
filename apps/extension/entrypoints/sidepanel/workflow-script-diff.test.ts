@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ScriptDiff, ScriptDiffHunk } from './workflow-script-diff';
 import { buildUnifiedScriptDiff, MAX_DIFF_LINES } from './workflow-script-diff';
 
-const splitLines = (script: string): string[] => (script === '' ? [] : script.split('\n'));
+const splitLines = (script: string): string[] =>
+  script === '' ? [] : script.split(/\r\n|[\r\n\u2028\u2029]/);
 
 const expectHunks = (diff: ScriptDiff): ScriptDiffHunk[] => {
   if (diff.kind !== 'hunks') {
@@ -335,6 +336,57 @@ describe('workflow script unified diff', () => {
     ).join('\n');
 
     expect(buildUnifiedScriptDiff(bigScript, bigScript)).toStrictEqual({ kind: 'unchanged' });
+  });
+
+  it('treats scripts differing only in ECMA-262 line terminators as unchanged', () => {
+    expect(buildUnifiedScriptDiff('a\r\nb\r\nc', 'a\nb\nc')).toStrictEqual({ kind: 'unchanged' });
+    expect(buildUnifiedScriptDiff('a\r\nb', 'a\u2028b')).toStrictEqual({ kind: 'unchanged' });
+    expect(buildUnifiedScriptDiff('a\rb', 'a\u2029b')).toStrictEqual({ kind: 'unchanged' });
+  });
+
+  it('splits lines on CR, U+2028, and U+2029 without phantom empty lines', () => {
+    for (const terminator of ['\r', '\u2028', '\u2029']) {
+      expect(
+        buildUnifiedScriptDiff(`// note${terminator}alert(1)`, `// note${terminator}alert(2)`)
+      ).toStrictEqual({
+        kind: 'hunks',
+        hunks: [
+          {
+            header: '@@ -1,2 +1,2 @@',
+            lines: [
+              { kind: 'context', text: '// note' },
+              { kind: 'del', text: 'alert(1)' },
+              { kind: 'add', text: 'alert(2)' },
+            ],
+          },
+        ],
+      });
+    }
+    expect(buildUnifiedScriptDiff('a\r\nb\r\nc', 'a\r\nB\r\nc')).toStrictEqual({
+      kind: 'hunks',
+      hunks: [
+        {
+          header: '@@ -1,3 +1,3 @@',
+          lines: [
+            { kind: 'context', text: 'a' },
+            { kind: 'del', text: 'b' },
+            { kind: 'add', text: 'B' },
+            { kind: 'context', text: 'c' },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('enforces the line ceiling across every ECMA-262 line terminator', () => {
+    for (const terminator of ['\r', '\r\n', '\u2028', '\u2029']) {
+      const bigScript = Array.from(
+        { length: MAX_DIFF_LINES + 1 },
+        (_unused, index) => `line ${index}`
+      ).join(terminator);
+
+      expect(buildUnifiedScriptDiff(bigScript, 'small')).toStrictEqual({ kind: 'tooLarge' });
+    }
   });
 
   it('reports a trailing-newline-only difference as exactly one changed line', () => {

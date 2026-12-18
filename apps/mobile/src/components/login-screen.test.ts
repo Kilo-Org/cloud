@@ -624,3 +624,30 @@ describe('login-screen browser sign-in hints', () => {
     renderer.unmount();
   });
 });
+
+describe('login-screen sign-in layout hierarchy', () => {
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    authState.token = undefined;
+    authState.isLoading = false;
+    vi.mocked(restoreLoginDrafts).mockResolvedValue({ email: '', ssoRecovery: null });
+  });
+
+  it('renders no duplicate browser sign-in button and fills the viewport with the form wrapper', async () => {
+    const renderer = await mountLoginScreen();
+
+    expect(findByType(renderer.root, 'Button')).toHaveLength(0);
+
+    const idle = findByType(renderer.root, 'IdleAuth');
+    expect(idle).toHaveLength(1);
+    const formWrapper = idle[0]?.parent;
+    expect(formWrapper?.props.className).toBe('w-full max-w-sm grow gap-3');
+    expect(formWrapper?.parent?.type).toBe('KeyboardAwareScrollView');
+
+    const scroller = findByType(renderer.root, 'KeyboardAwareScrollView')[0];
+    expect(scroller?.props.contentContainerClassName).toContain('flex-grow');
+    expect(scroller?.props.contentContainerClassName).not.toMatch(/\bjustify-/);
+
+    renderer.unmount();
+  });
+});

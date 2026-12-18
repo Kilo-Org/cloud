@@ -226,7 +226,6 @@
   "login": {
     "welcome": "ຍິນດີຕ້ອນຮັບ",
     "logo": "ໂລໂກ້ Kilo",
-    "openSignInPageInBrowser": "ເປີດໜ້າເຂົ້າສູ່ລະບົບໃນບຣາວເຊີ",
     "organizationUsesSso": "ອົງກອນຂອງທ່ານໃຊ້ການເຂົ້າສູ່ລະບົບຄັ້ງດຽວເພື່ອໃຊ້ຫຼາຍບໍລິການ.",
     "continueWithSso": "ສືບຕໍ່ດ້ວຍ SSO",
     "useDifferentEmail": "ໃຊ້ອີເມວອື່ນ",

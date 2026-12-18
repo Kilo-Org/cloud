@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Willkommen",
     "logo": "Kilo-Logo",
-    "openSignInPageInBrowser": "Anmeldeseite im Browser öffnen",
     "organizationUsesSso": "Deine Organisation verwendet eine zentrale Anmeldung (SSO).",
     "continueWithSso": "Mit SSO fortfahren",
     "useDifferentEmail": "Andere E-Mail-Adresse verwenden",

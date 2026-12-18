@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Hoş geldin",
     "logo": "Kilo logosu",
-    "openSignInPageInBrowser": "Oturum açma sayfasını tarayıcıda aç",
     "organizationUsesSso": "Kuruluşun tek oturum açma kullanıyor.",
     "continueWithSso": "SSO ile devam et",
     "useDifferentEmail": "Farklı bir e-posta adresi kullan",

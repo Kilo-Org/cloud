@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Ongi etorri",
     "logo": "Kiloren logoa",
-    "openSignInPageInBrowser": "Ireki saioa hasteko orria nabigatzailean",
     "organizationUsesSso": "Zure erakundeak saio-hasiera bakarra erabiltzen du.",
     "continueWithSso": "Jarraitu SSOrekin",
     "useDifferentEmail": "Erabili beste helbide elektroniko bat",

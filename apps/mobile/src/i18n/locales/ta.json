@@ -227,7 +227,6 @@
   "login": {
     "welcome": "வரவேற்கிறோம்",
     "logo": "Kilo சின்னம்",
-    "openSignInPageInBrowser": "உள்நுழைவுப் பக்கத்தை உலாவியில் திறக்கவும்",
     "organizationUsesSso": "உங்கள் நிறுவனம் ஒற்றை உள்நுழைவைப் பயன்படுத்துகிறது.",
     "continueWithSso": "SSO மூலம் தொடரவும்",
     "useDifferentEmail": "வேறு மின்னஞ்சல் முகவரியைப் பயன்படுத்தவும்",

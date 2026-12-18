@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Բարի գալուստ",
     "logo": "Kilo-ի պատկերանշան",
-    "openSignInPageInBrowser": "Բացել մուտքի էջը դիտարկիչում",
     "organizationUsesSso": "Քո կազմակերպությունն օգտագործում է միասնական մուտք։",
     "continueWithSso": "Շարունակել SSO-ով",
     "useDifferentEmail": "Օգտագործել այլ էլ. փոստի հասցե",

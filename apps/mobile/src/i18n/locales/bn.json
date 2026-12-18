@@ -227,7 +227,6 @@
   "login": {
     "welcome": "স্বাগতম",
     "logo": "Kilo-র লোগো",
-    "openSignInPageInBrowser": "ব্রাউজারে সাইন-ইন পাতা খুলুন",
     "organizationUsesSso": "আপনার সংস্থা সিঙ্গেল সাইন-অন ব্যবহার করে।",
     "continueWithSso": "SSO দিয়ে চালিয়ে যান",
     "useDifferentEmail": "অন্য একটি ইমেইল ব্যবহার করুন",

@@ -228,7 +228,6 @@
   "login": {
     "welcome": "Dobro došao",
     "logo": "Logotip Kilo",
-    "openSignInPageInBrowser": "Otvori stranicu za prijavu u pregledaču",
     "organizationUsesSso": "Tvoja organizacija koristi jedinstvenu prijavu.",
     "continueWithSso": "Nastavi putem SSO",
     "useDifferentEmail": "Koristi drugu adresu e-pošte",

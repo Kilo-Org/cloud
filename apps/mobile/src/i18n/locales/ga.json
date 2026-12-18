@@ -230,7 +230,6 @@
   "login": {
     "welcome": "Fáilte",
     "logo": "Lógó Kilo",
-    "openSignInPageInBrowser": "Oscail an leathanach sínithe isteach sa bhrabhsálaí",
     "organizationUsesSso": "Úsáideann d'eagraíocht síniú aonair.",
     "continueWithSso": "Lean ar aghaidh le SSO",
     "useDifferentEmail": "Úsáid seoladh ríomhphoist eile",

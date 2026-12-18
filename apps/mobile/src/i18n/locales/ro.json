@@ -228,7 +228,6 @@
   "login": {
     "welcome": "Bine ai venit",
     "logo": "Sigla Kilo",
-    "openSignInPageInBrowser": "Deschide pagina de autentificare în browser",
     "organizationUsesSso": "Organizația ta folosește autentificare unică.",
     "continueWithSso": "Continuă cu SSO",
     "useDifferentEmail": "Folosește o altă adresă de e-mail",

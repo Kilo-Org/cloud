@@ -229,7 +229,6 @@
   "login": {
     "welcome": "Добро пожаловать",
     "logo": "Логотип Kilo",
-    "openSignInPageInBrowser": "Открыть страницу входа в браузере",
     "organizationUsesSso": "Ваша организация использует единый вход (SSO).",
     "continueWithSso": "Продолжить через SSO",
     "useDifferentEmail": "Указать другую почту",

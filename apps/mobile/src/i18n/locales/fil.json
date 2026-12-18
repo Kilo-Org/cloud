@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Maligayang pagdating",
     "logo": "Logo ng Kilo",
-    "openSignInPageInBrowser": "Buksan ang pahina ng pag-sign in sa browser",
     "organizationUsesSso": "Gumagamit ng single sign-on ang iyong organisasyon.",
     "continueWithSso": "Magpatuloy gamit ang SSO",
     "useDifferentEmail": "Gumamit ng ibang email",

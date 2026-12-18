@@ -228,7 +228,6 @@
   "login": {
     "welcome": "Te damos la bienvenida",
     "logo": "Logotipo de Kilo",
-    "openSignInPageInBrowser": "Abrir la página de inicio de sesión en el navegador",
     "organizationUsesSso": "Tu organización usa inicio de sesión único.",
     "continueWithSso": "Continuar con SSO",
     "useDifferentEmail": "Usar otro correo electrónico",

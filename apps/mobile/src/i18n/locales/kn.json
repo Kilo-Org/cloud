@@ -227,7 +227,6 @@
   "login": {
     "welcome": "ಸುಸ್ವಾಗತ",
     "logo": "Kilo ಲೋಗೋ",
-    "openSignInPageInBrowser": "ಬ್ರೌಸರ್‌ನಲ್ಲಿ ಸೈನ್ ಇನ್ ಪುಟವನ್ನು ತೆರೆಯಿರಿ",
     "organizationUsesSso": "ನಿಮ್ಮ ಸಂಸ್ಥೆಯು ಸಿಂಗಲ್ ಸೈನ್-ಆನ್ ಬಳಸುತ್ತದೆ.",
     "continueWithSso": "SSO ನೊಂದಿಗೆ ಮುಂದುವರಿಸಿ",
     "useDifferentEmail": "ಬೇರೆ ಇಮೇಲ್ ಬಳಸಿ",

@@ -229,7 +229,6 @@
   "login": {
     "welcome": "Vitajte",
     "logo": "Logo Kilo",
-    "openSignInPageInBrowser": "Otvoriť prihlasovaciu stránku v prehliadači",
     "organizationUsesSso": "Vaša organizácia používa jednotné prihlásenie.",
     "continueWithSso": "Pokračovať cez SSO",
     "useDifferentEmail": "Použiť iný e-mail",

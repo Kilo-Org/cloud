@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Тавтай морилно уу",
     "logo": "Kilo лого",
-    "openSignInPageInBrowser": "Нэвтрэх хуудсыг хөтөч дээр нээх",
     "organizationUsesSso": "Таны байгууллага нэгдсэн нэвтрэлт хэрэглэдэг.",
     "continueWithSso": "SSO-гоор үргэлжлүүлэх",
     "useDifferentEmail": "Өөр имэйл хаяг ашиглах",

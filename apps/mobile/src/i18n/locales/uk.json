@@ -229,7 +229,6 @@
   "login": {
     "welcome": "Ласкаво просимо",
     "logo": "Логотип Kilo",
-    "openSignInPageInBrowser": "Відкрити сторінку входу у браузері",
     "organizationUsesSso": "Ваша організація використовує єдиний вхід.",
     "continueWithSso": "Продовжити через SSO",
     "useDifferentEmail": "Використати іншу адресу електронної пошти",

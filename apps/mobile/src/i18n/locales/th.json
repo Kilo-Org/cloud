@@ -226,7 +226,6 @@
   "login": {
     "welcome": "ยินดีต้อนรับ",
     "logo": "โลโก้ Kilo",
-    "openSignInPageInBrowser": "เปิดหน้าลงชื่อเข้าใช้ในเบราว์เซอร์",
     "organizationUsesSso": "องค์กรของคุณใช้การลงชื่อเข้าใช้ครั้งเดียว",
     "continueWithSso": "ดำเนินการต่อด้วย SSO",
     "useDifferentEmail": "ใช้อีเมลอื่น",

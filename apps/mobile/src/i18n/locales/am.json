@@ -227,7 +227,6 @@
   "login": {
     "welcome": "እንኳን ደህና መጡ",
     "logo": "የKilo አርማ",
-    "openSignInPageInBrowser": "የመግቢያ ገጹን በአሳሽ ውስጥ ይክፈቱ",
     "organizationUsesSso": "ድርጅትዎ ነጠላ መግቢያ ይጠቀማል።",
     "continueWithSso": "በSSO ይቀጥሉ",
     "useDifferentEmail": "ሌላ ኢሜይል ይጠቀሙ",

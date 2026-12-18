@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Tere tulemast",
     "logo": "Kilo logomärk",
-    "openSignInPageInBrowser": "Ava sisselogimisleht brauseris",
     "organizationUsesSso": "Sinu organisatsioon kasutab ühtset sisselogimist.",
     "continueWithSso": "Jätka SSO-ga",
     "useDifferentEmail": "Kasuta teist e-posti aadressi",

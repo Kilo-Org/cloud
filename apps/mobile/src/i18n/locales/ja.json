@@ -226,7 +226,6 @@
   "login": {
     "welcome": "ようこそ",
     "logo": "Kiloのロゴ",
-    "openSignInPageInBrowser": "ブラウザーでサインインページを開く",
     "organizationUsesSso": "組織はシングルサインオンを使用しています。",
     "continueWithSso": "SSOで続行",
     "useDifferentEmail": "別のメールアドレスを使用",

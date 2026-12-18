@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Tervetuloa",
     "logo": "Kilo-logo",
-    "openSignInPageInBrowser": "Avaa kirjautumissivu selaimessa",
     "organizationUsesSso": "Organisaatiosi käyttää kertakirjautumista.",
     "continueWithSso": "Jatka kertakirjautumisella",
     "useDifferentEmail": "Käytä eri sähköpostiosoitetta",

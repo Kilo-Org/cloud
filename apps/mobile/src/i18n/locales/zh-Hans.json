@@ -226,7 +226,6 @@
   "login": {
     "welcome": "欢迎",
     "logo": "Kilo 标志",
-    "openSignInPageInBrowser": "在浏览器中打开登录页面",
     "organizationUsesSso": "你的组织使用单点登录。",
     "continueWithSso": "通过单点登录继续",
     "useDifferentEmail": "使用其他邮箱",

@@ -226,7 +226,6 @@
   "login": {
     "welcome": "歡迎",
     "logo": "Kilo 標誌",
-    "openSignInPageInBrowser": "在瀏覽器中開啟登入頁面",
     "organizationUsesSso": "你的組織使用單一登入。",
     "continueWithSso": "透過 SSO 繼續登入",
     "useDifferentEmail": "改用其他電子郵件地址",

@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Üdvözlünk",
     "logo": "Kilo-logó",
-    "openSignInPageInBrowser": "Bejelentkezési oldal megnyitása böngészőben",
     "organizationUsesSso": "A szervezeted egyszeri bejelentkezést használ.",
     "continueWithSso": "Folytatás SSO-val",
     "useDifferentEmail": "Másik e-mail-cím használata",

@@ -228,7 +228,6 @@
   "login": {
     "welcome": "ברוך הבא",
     "logo": "לוגו Kilo",
-    "openSignInPageInBrowser": "פתיחת דף הכניסה בדפדפן",
     "organizationUsesSso": "הארגון שלך משתמש בכניסה יחידה (SSO).",
     "continueWithSso": "המשך באמצעות SSO",
     "useDifferentEmail": "שימוש בכתובת דוא״ל אחרת",

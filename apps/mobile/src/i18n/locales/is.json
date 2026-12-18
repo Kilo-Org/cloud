@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Velkomið",
     "logo": "Merki Kilo",
-    "openSignInPageInBrowser": "Opna innskráningarsíðu í vafra",
     "organizationUsesSso": "Fyrirtækið þitt notar samræmda innskráningu.",
     "continueWithSso": "Halda áfram með SSO",
     "useDifferentEmail": "Nota annað netfang",

@@ -329,7 +329,6 @@
   "login": {
     "welcome": "Welcome",
     "logo": "Kilo logo",
-    "openSignInPageInBrowser": "Open sign-in page in browser",
     "organizationUsesSso": "Your organization uses single sign-on.",
     "continueWithSso": "Continue with SSO",
     "useDifferentEmail": "Use a different email",

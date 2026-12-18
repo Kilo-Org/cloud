@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Nau mai",
     "logo": "Tohu Kilo",
-    "openSignInPageInBrowser": "Whakatuwheratia te whārangi takiuru i te pūtirotiro",
     "organizationUsesSso": "Ka whakamahi tō rōpū i te takiuru kotahi.",
     "continueWithSso": "Haere tonu mā te SSO",
     "useDifferentEmail": "Whakamahia tētahi wāhitau īmēra kē",

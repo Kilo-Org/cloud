@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Velkommen",
     "logo": "Kilo-logo",
-    "openSignInPageInBrowser": "Åpne innloggingssiden i nettleseren",
     "organizationUsesSso": "Organisasjonen din bruker felles innlogging.",
     "continueWithSso": "Fortsett med SSO",
     "useDifferentEmail": "Bruk en annen e-postadresse",

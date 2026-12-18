@@ -227,7 +227,6 @@
   "login": {
     "welcome": "კეთილი იყოს შენი მობრძანება",
     "logo": "Kilo-ს ლოგო",
-    "openSignInPageInBrowser": "შესვლის გვერდის გახსნა ბრაუზერში",
     "organizationUsesSso": "შენი ორგანიზაცია ერთიან შესვლას იყენებს.",
     "continueWithSso": "SSO-ით გაგრძელება",
     "useDifferentEmail": "სხვა ელფოსტის გამოყენება",

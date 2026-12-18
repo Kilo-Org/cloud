@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Karibu",
     "logo": "Nembo ya Kilo",
-    "openSignInPageInBrowser": "Fungua ukurasa wa kuingia kwenye kivinjari",
     "organizationUsesSso": "Shirika lako linatumia mfumo wa kuingia mara moja kwa huduma zote.",
     "continueWithSso": "Endelea na SSO",
     "useDifferentEmail": "Tumia barua pepe nyingine",

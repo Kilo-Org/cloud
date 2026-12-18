@@ -215,10 +215,7 @@ describe('orderMessageIds', () => {
   });
 
   test('uses array order when a placed row lacks a time even with unplaced synthetic rows', () => {
-    const infos = [
-      { ...timed('sending', 5), synthetic: true } as MessageInfo,
-      message('timeless'),
-    ];
+    const infos = [{ ...timed('sending', 5), synthetic: true } as MessageInfo, message('timeless')];
     const ids = infos.map(info => info.id);
     const messages = new Map(infos.map(info => [info.id, info]));
     expect(orderMessageIds(ids, messages)).toBe(ids);

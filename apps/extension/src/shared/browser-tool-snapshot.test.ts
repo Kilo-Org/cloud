@@ -26,14 +26,20 @@ const evaluateExpression = async (expression: string): Promise<unknown> => {
 
 const createFakeSession = ({
   axNodes = [],
+  axResponse,
   axUnsupported = false,
   boxes = {},
+  domSnapshot,
+  domSnapshotError = false,
   refs = {},
   selectorTargets = {},
 }: {
   axNodes?: readonly BrowserAriaNode[];
+  axResponse?: unknown;
   axUnsupported?: boolean;
   boxes?: Record<number, { content: number[]; height: number; width: number }>;
+  domSnapshot?: unknown;
+  domSnapshotError?: boolean;
   refs?: Record<string, number>;
   selectorTargets?: Record<string, string>;
 } = {}): {
@@ -69,7 +75,10 @@ const createFakeSession = ({
 
       return backendNodeId === undefined ? undefined : { backendNodeId, kind: 'ref', ref: target };
     },
-    send: async (method, params) => {
+    send: async (
+      method: string,
+      params?: Record<string, unknown>
+    ): Promise<Record<string, unknown>> => {
       commands.push({ method, params });
 
       if (method === 'Accessibility.getFullAXTree') {
@@ -77,7 +86,17 @@ const createFakeSession = ({
           throw new Error('Accessibility domain is not supported.');
         }
 
-        return { nodes: axNodes };
+        return axResponse === undefined
+          ? { nodes: axNodes }
+          : (axResponse as Record<string, unknown>);
+      }
+
+      if (method === 'DOMSnapshot.captureSnapshot') {
+        if (domSnapshotError) {
+          throw new Error('DOMSnapshot domain is not supported.');
+        }
+
+        return domSnapshot === undefined ? {} : (domSnapshot as Record<string, unknown>);
       }
 
       if (method === 'DOM.getBoxModel') {
@@ -262,6 +281,47 @@ describe('buildBrowserAriaSnapshot', () => {
     expect(snapshot.lines).toStrictEqual([]);
     expect(snapshot.refs).toStrictEqual([]);
   });
+
+  it('orders AX attributes and keeps the last value for duplicate properties', () => {
+    const snapshot = buildBrowserAriaSnapshot([
+      axNode({
+        backendDOMNodeId: 21,
+        name: 'First',
+        nodeId: '1',
+        properties: [
+          { name: 'level', value: 2 },
+          { name: 'level', value: 4 },
+          { name: 'disabled', value: true },
+          { name: 'checked', value: false },
+          { name: 'checked', value: 'mixed' },
+          { name: 'expanded', value: 'true' },
+          { name: 'pressed', value: true },
+          { name: 'selected', value: 'true' },
+          { name: 'focused', value: true },
+          { name: 'disabled', value: 'true' },
+        ],
+        role: 'checkbox',
+      }),
+      axNode({
+        backendDOMNodeId: 22,
+        name: 'Second',
+        nodeId: '2',
+        properties: [
+          { name: 'level', value: '3' },
+          { name: 'selected', value: true },
+          { name: 'selected', value: false },
+        ],
+        role: 'button',
+      }),
+    ]);
+
+    expect(renderBrowserAriaSnapshot(snapshot)).toBe(
+      [
+        '- checkbox "First" [ref=e21][level=4][disabled][checked][expanded][pressed][selected][active]',
+        '- button "Second" [ref=e22]',
+      ].join('\n')
+    );
+  });
 });
 
 describe('captureBrowserAriaSnapshot', () => {
@@ -291,6 +351,191 @@ describe('captureBrowserAriaSnapshot', () => {
     const capture = await captureBrowserAriaSnapshot(session, { boxes: true });
 
     expect(capture.text).toContain('- button "Submit" [ref=e12] [box=5,10,100,20]');
+  });
+
+  it('resolves every box in one DOMSnapshot call with viewport-relative coordinates', async () => {
+    const { commands, session } = createFakeSession({
+      axNodes: [
+        axNode({ childIds: ['2', '3', '4', '5'], nodeId: '1', role: 'generic' }),
+        axNode({ backendDOMNodeId: 11, name: 'First', nodeId: '2', role: 'button' }),
+        axNode({ backendDOMNodeId: 12, name: 'Second', nodeId: '3', role: 'button' }),
+        axNode({ backendDOMNodeId: 13, name: 'Third', nodeId: '4', role: 'link' }),
+        axNode({ backendDOMNodeId: 14, name: 'Detached', nodeId: '5', role: 'button' }),
+      ],
+      domSnapshot: {
+        documents: [
+          {
+            layout: {
+              bounds: [
+                [30, 50, 100, 20],
+                [60, 90, 25, 15],
+                [100, 120, 40, 10.4],
+              ],
+              nodeIndex: [1, 2, 3],
+            },
+            nodes: { backendNodeId: [1, 11, 12, 13, 14] },
+            scrollOffsetX: 25,
+            scrollOffsetY: 40,
+          },
+        ],
+        strings: [],
+      },
+    });
+
+    const capture = await captureBrowserAriaSnapshot(session, { boxes: true });
+
+    expect(capture.text).toBe(
+      [
+        '- button "First" [ref=e11] [box=30,50,100,20]',
+        '- button "Second" [ref=e12] [box=60,90,25,15]',
+        '- link "Third" [ref=e13] [box=100,120,40,10]',
+        '- button "Detached" [ref=e14]',
+      ].join('\n')
+    );
+    expect(
+      commands.filter(command => command.method === 'DOMSnapshot.captureSnapshot')
+    ).toStrictEqual([
+      {
+        method: 'DOMSnapshot.captureSnapshot',
+        params: { computedStyles: [] },
+      },
+    ]);
+    expect(commands.filter(command => command.method === 'DOM.getBoxModel')).toStrictEqual([]);
+  });
+
+  it('falls back to DOM.getBoxModel when DOMSnapshot throws', async () => {
+    const { commands, session } = createFakeSession({
+      axNodes: SAMPLE_TREE,
+      boxes: { 12: { content: [5, 10, 105, 10, 105, 30, 5, 30], height: 20, width: 100 } },
+      domSnapshotError: true,
+    });
+
+    const capture = await captureBrowserAriaSnapshot(session, { boxes: true });
+
+    expect(capture.text).toContain('- button "Submit" [ref=e12] [box=5,10,100,20]');
+    expect(
+      commands.filter(command => command.method === 'DOMSnapshot.captureSnapshot')
+    ).toHaveLength(1);
+    expect(commands.filter(command => command.method === 'DOM.getBoxModel')).toHaveLength(1);
+  });
+
+  it('falls back to DOM.getBoxModel when DOMSnapshot returns no documents', async () => {
+    const { commands, session } = createFakeSession({
+      axNodes: SAMPLE_TREE,
+      boxes: { 12: { content: [5, 10, 105, 10, 105, 30, 5, 30], height: 20, width: 100 } },
+      domSnapshot: { documents: [], strings: [] },
+    });
+
+    const capture = await captureBrowserAriaSnapshot(session, { boxes: true });
+
+    expect(capture.text).toContain('- button "Submit" [ref=e12] [box=5,10,100,20]');
+    expect(commands.filter(command => command.method === 'DOM.getBoxModel')).toHaveLength(1);
+  });
+
+  it('uses DOMSnapshot boxes only for the main document and falls back for child documents', async () => {
+    const { commands, session } = createFakeSession({
+      axNodes: [
+        axNode({ childIds: ['2', '3'], nodeId: '1', role: 'generic' }),
+        axNode({ backendDOMNodeId: 11, name: 'Main', nodeId: '2', role: 'button' }),
+        axNode({ backendDOMNodeId: 21, name: 'Frame', nodeId: '3', role: 'button' }),
+      ],
+      boxes: {
+        21: { content: [100, 200, 140, 200, 140, 220, 100, 220], height: 20, width: 40 },
+      },
+      domSnapshot: {
+        documents: [
+          {
+            layout: { bounds: [[30, 50, 80, 20]], nodeIndex: [1] },
+            nodes: { backendNodeId: [1, 11] },
+            scrollOffsetX: 10,
+            scrollOffsetY: 20,
+          },
+          {
+            layout: { bounds: [[5, 5, 40, 20]], nodeIndex: [1] },
+            nodes: { backendNodeId: [1, 21] },
+          },
+        ],
+        strings: [],
+      },
+    });
+
+    const capture = await captureBrowserAriaSnapshot(session, { boxes: true });
+
+    expect(capture.text).toBe(
+      [
+        '- button "Main" [ref=e11] [box=30,50,80,20]',
+        '- button "Frame" [ref=e21] [box=100,200,40,20]',
+      ].join('\n')
+    );
+    expect(
+      commands
+        .filter(command => command.method === 'DOM.getBoxModel')
+        .map(command => command.params)
+    ).toStrictEqual([{ backendNodeId: 21 }]);
+  });
+
+  it('falls back for targets in an omitted child document', async () => {
+    const { commands, session } = createFakeSession({
+      axNodes: [
+        axNode({ childIds: ['2', '3'], nodeId: '1', role: 'generic' }),
+        axNode({ backendDOMNodeId: 11, name: 'Main', nodeId: '2', role: 'button' }),
+        axNode({ backendDOMNodeId: 21, name: 'Frame', nodeId: '3', role: 'button' }),
+      ],
+      boxes: {
+        21: { content: [100, 200, 140, 200, 140, 220, 100, 220], height: 20, width: 40 },
+      },
+      domSnapshot: {
+        documents: [
+          {
+            layout: { bounds: [[30, 50, 80, 20]], nodeIndex: [1] },
+            nodes: { backendNodeId: [1, 11] },
+          },
+        ],
+        strings: [],
+      },
+    });
+
+    const capture = await captureBrowserAriaSnapshot(session, { boxes: true });
+
+    expect(capture.text).toBe(
+      [
+        '- button "Main" [ref=e11] [box=30,50,80,20]',
+        '- button "Frame" [ref=e21] [box=100,200,40,20]',
+      ].join('\n')
+    );
+    expect(
+      commands
+        .filter(command => command.method === 'DOM.getBoxModel')
+        .map(command => command.params)
+    ).toStrictEqual([{ backendNodeId: 21 }]);
+  });
+
+  it('falls back to DOM.getBoxModel when DOMSnapshot documents carry no usable layout data', async () => {
+    const scenarios = [
+      { documents: [{ nodes: { backendNodeId: [11, 12] } }] },
+      { documents: [{ layout: { bounds: [[0, 0, 10, 10]], nodeIndex: [0] } }] },
+    ];
+
+    const captures = await Promise.all(
+      scenarios.map(async domSnapshot => {
+        const { commands, session } = createFakeSession({
+          axNodes: SAMPLE_TREE,
+          boxes: { 12: { content: [5, 10, 105, 10, 105, 30, 5, 30], height: 20, width: 100 } },
+          domSnapshot,
+        });
+        const capture = await captureBrowserAriaSnapshot(session, { boxes: true });
+
+        return { capture, commands };
+      })
+    );
+
+    for (const { capture, commands } of captures) {
+      expect(capture.text).toContain('- button "Submit" [ref=e12] [box=5,10,100,20]');
+      expect(
+        commands.filter(command => command.method === 'DOMSnapshot.captureSnapshot')
+      ).toHaveLength(1);
+      expect(commands.filter(command => command.method === 'DOM.getBoxModel')).toHaveLength(1);
+    }
   });
 
   it('renders a target subtree resolved from a snapshot ref', async () => {
@@ -336,6 +581,17 @@ describe('captureBrowserAriaSnapshot', () => {
     expect(capture.text).toContain('- heading "Hello"[level=1]');
     expect(capture.text).toContain('- button "Go" [ref=e1]');
     expect(capture.refs).toStrictEqual([{ ref: 'e1', selector: 'html > body > main > button' }]);
+  });
+
+  it('falls back to the injected DOM walker for malformed accessibility nodes', async () => {
+    document.body.innerHTML = '<button>Go</button>';
+    const { session } = createFakeSession({
+      axResponse: { nodes: [{ nodeId: 7, role: { value: 'button' } }] },
+    });
+
+    const capture = await captureBrowserAriaSnapshot(session, {});
+
+    expect(capture.text).toBe('- button "Go" [ref=e1]');
   });
 
   it('treats page-controlled input types and tag names as unknown roles', async () => {

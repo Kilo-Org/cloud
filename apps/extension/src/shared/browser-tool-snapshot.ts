@@ -78,26 +78,150 @@ export const boundBrowserToolText = (text: string): string =>
     ? `${text.slice(0, MAX_BROWSER_TOOL_RESULT_LENGTH)}\n... (result truncated at ${String(MAX_BROWSER_TOOL_RESULT_LENGTH)} characters)`
     : text;
 
+interface BrowserAriaAxValue {
+  type?: string | undefined;
+  value?: string | number | boolean | undefined;
+}
+
+interface BrowserAriaNodeProperty {
+  name: string;
+  value?: BrowserAriaAxValue | undefined;
+}
+
 /**
  * The raw `Accessibility.getFullAXTree` node shape this module reads. CDP adds
  * many more fields; only the fields the snapshot needs are declared, and the
- * response is decoded with zod rather than cast.
+ * response is decoded structurally at the boundary without eagerly cloning the
+ * whole tree through zod.
  */
-const axValueSchema = z.object({
-  type: z.string().optional(),
-  value: z.union([z.boolean(), z.number(), z.string()]).optional(),
+export interface BrowserAriaNode {
+  backendDOMNodeId?: number | undefined;
+  childIds?: string[] | undefined;
+  ignored?: boolean | undefined;
+  name?: BrowserAriaAxValue | undefined;
+  nodeId: string;
+  properties?: BrowserAriaNodeProperty[] | undefined;
+  role?: BrowserAriaAxValue | undefined;
+}
+
+const isLooseObject = (value: unknown): value is Record<string, unknown> =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural validation at the CDP boundary avoids allocating a full-tree zod parse.
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const isStringValue = (value: unknown): value is string =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural validation at the CDP boundary avoids allocating a schema parse per field.
+  typeof value === 'string';
+const isNumberValue = (value: unknown): value is number =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural validation at the CDP boundary avoids allocating a schema parse per field.
+  typeof value === 'number' && !Number.isNaN(value);
+const isBooleanValue = (value: unknown): value is boolean =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural validation at the CDP boundary avoids allocating a schema parse per field.
+  typeof value === 'boolean';
+
+const isBrowserAriaAxValue = (value: unknown): value is BrowserAriaAxValue => {
+  if (!isLooseObject(value)) {
+    return false;
+  }
+
+  const { type, value: scalar } = value;
+
+  return (
+    (type === undefined || isStringValue(type)) &&
+    (scalar === undefined ||
+      isStringValue(scalar) ||
+      isNumberValue(scalar) ||
+      isBooleanValue(scalar))
+  );
+};
+
+const isBrowserAriaNodeProperty = (value: unknown): value is BrowserAriaNodeProperty => {
+  if (!isLooseObject(value)) {
+    return false;
+  }
+
+  const { name, value: propertyValue } = value;
+
+  return (
+    isStringValue(name) && (propertyValue === undefined || isBrowserAriaAxValue(propertyValue))
+  );
+};
+
+const isOptionalStringArray = (value: unknown): value is string[] | undefined =>
+  value === undefined || (Array.isArray(value) && value.every(item => isStringValue(item)));
+
+const isOptionalPropertyArray = (value: unknown): value is BrowserAriaNodeProperty[] | undefined =>
+  value === undefined ||
+  (Array.isArray(value) && value.every(item => isBrowserAriaNodeProperty(item)));
+
+const isBrowserAriaNode = (value: unknown): value is BrowserAriaNode => {
+  if (!isLooseObject(value)) {
+    return false;
+  }
+
+  const { backendDOMNodeId, childIds, ignored, name, nodeId, properties, role } = value;
+
+  return (
+    isStringValue(nodeId) &&
+    (backendDOMNodeId === undefined || isNumberValue(backendDOMNodeId)) &&
+    (ignored === undefined || isBooleanValue(ignored)) &&
+    (name === undefined || isBrowserAriaAxValue(name)) &&
+    (role === undefined || isBrowserAriaAxValue(role)) &&
+    isOptionalStringArray(childIds) &&
+    isOptionalPropertyArray(properties)
+  );
+};
+
+const isFullAxTreeResult = (
+  value: unknown
+): value is { readonly nodes?: readonly BrowserAriaNode[] | undefined } => {
+  if (!isLooseObject(value)) {
+    return false;
+  }
+
+  const { nodes } = value;
+
+  return (
+    nodes === undefined || (Array.isArray(nodes) && nodes.every(node => isBrowserAriaNode(node)))
+  );
+};
+
+const decodeFullAxTreeNodes = (value: unknown): readonly BrowserAriaNode[] | undefined => {
+  if (!isFullAxTreeResult(value)) {
+    return undefined;
+  }
+
+  return value.nodes ?? [];
+};
+
+const domSnapshotRectangleSchema = z.union([
+  z.array(z.number()),
+  z.object({
+    height: z.number(),
+    width: z.number(),
+    // eslint-disable-next-line eslint/id-length -- keys mirror the CDP DOM.Rect shape.
+    x: z.number(),
+    // eslint-disable-next-line eslint/id-length -- keys mirror the CDP DOM.Rect shape.
+    y: z.number(),
+  }),
+]);
+const domSnapshotResultSchema = z.object({
+  documents: z
+    .array(
+      z.object({
+        layout: z
+          .object({
+            bounds: z.array(domSnapshotRectangleSchema),
+            nodeIndex: z.array(z.number()),
+          })
+          .optional(),
+        nodes: z
+          .object({
+            backendNodeId: z.array(z.number()).optional(),
+          })
+          .optional(),
+      })
+    )
+    .optional(),
 });
-const axPropertySchema = z.object({ name: z.string(), value: axValueSchema.optional() });
-const axNodeSchema = z.object({
-  backendDOMNodeId: z.number().optional(),
-  childIds: z.array(z.string()).optional(),
-  ignored: z.boolean().optional(),
-  name: axValueSchema.optional(),
-  nodeId: z.string(),
-  properties: z.array(axPropertySchema).optional(),
-  role: axValueSchema.optional(),
-});
-const fullAxTreeResultSchema = z.object({ nodes: z.array(axNodeSchema).optional() });
 const domDescribeNodeResultSchema = z.object({
   node: z.object({ backendDOMNodeId: z.number().optional() }).optional(),
 });
@@ -138,8 +262,6 @@ const domSnapshotEnvelopeSchema = z.object({
   ),
   truncated: z.boolean().optional(),
 });
-
-export type BrowserAriaNode = z.infer<typeof axNodeSchema>;
 
 /** One rendered `- role "name" [ref=eN]` line, or a `- text: ...` leaf. */
 export interface BrowserAriaSnapshotLine {
@@ -215,41 +337,97 @@ const normalizeAriaName = (value: string): string =>
 /** `[ref=eN]` targets are encoded from the backend node id, so a ref survives every snapshot of the same document. */
 export const toAriaRef = (backendNodeId: number): string => `e${String(backendNodeId)}`;
 
-const axValueText = (value: z.infer<typeof axValueSchema> | undefined): string =>
+const axValueText = (value: BrowserAriaAxValue | undefined): string =>
   value?.value === undefined ? '' : String(value.value);
 
-const AX_LEVEL = z.number();
-const AX_TRUTHY = z.union([z.literal(true), z.literal('mixed'), z.literal('true')]);
+type AxScalarValue = string | number | boolean | undefined;
+
+const isAxLevel = (value: AxScalarValue): value is number =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- CDP AX `level` is numeric when present; a primitive check avoids a per-node schema parse.
+  typeof value === 'number' && !Number.isNaN(value);
+
+const isAxTruthy = (value: AxScalarValue): boolean =>
+  value === true || value === 'mixed' || value === 'true';
 
 /** CDP accessibility properties rendered the way the scripting backend renders its `[level=..]`/`[disabled]` set. */
 const formatAxAttributes = (node: BrowserAriaNode): string => {
-  const properties = new Map<string, z.infer<typeof axValueSchema> | undefined>();
+  let level: AxScalarValue = undefined;
+  let disabled: AxScalarValue = undefined;
+  let checked: AxScalarValue = undefined;
+  let expanded: AxScalarValue = undefined;
+  let pressed: AxScalarValue = undefined;
+  let selected: AxScalarValue = undefined;
+  let focused: AxScalarValue = undefined;
 
   for (const property of node.properties ?? []) {
-    properties.set(property.name, property.value);
-  }
+    const value = property.value?.value;
 
-  const parts: string[] = [];
-  const level = AX_LEVEL.safeParse(properties.get('level')?.value);
-
-  if (level.success) {
-    parts.push(`[level=${String(level.data)}]`);
-  }
-
-  for (const [propertyName, renderedName] of [
-    ['disabled', 'disabled'],
-    ['checked', 'checked'],
-    ['expanded', 'expanded'],
-    ['pressed', 'pressed'],
-    ['selected', 'selected'],
-    ['focused', 'active'],
-  ] as const) {
-    if (AX_TRUTHY.safeParse(properties.get(propertyName)?.value).success) {
-      parts.push(`[${renderedName}]`);
+    switch (property.name) {
+      case 'level': {
+        level = value;
+        break;
+      }
+      case 'disabled': {
+        disabled = value;
+        break;
+      }
+      case 'checked': {
+        checked = value;
+        break;
+      }
+      case 'expanded': {
+        expanded = value;
+        break;
+      }
+      case 'pressed': {
+        pressed = value;
+        break;
+      }
+      case 'selected': {
+        selected = value;
+        break;
+      }
+      case 'focused': {
+        focused = value;
+        break;
+      }
+      default: {
+        break;
+      }
     }
   }
 
-  return parts.join('');
+  let attributes = '';
+
+  if (isAxLevel(level)) {
+    attributes += `[level=${String(level)}]`;
+  }
+
+  if (isAxTruthy(disabled)) {
+    attributes += '[disabled]';
+  }
+
+  if (isAxTruthy(checked)) {
+    attributes += '[checked]';
+  }
+
+  if (isAxTruthy(expanded)) {
+    attributes += '[expanded]';
+  }
+
+  if (isAxTruthy(pressed)) {
+    attributes += '[pressed]';
+  }
+
+  if (isAxTruthy(selected)) {
+    attributes += '[selected]';
+  }
+
+  if (isAxTruthy(focused)) {
+    attributes += '[active]';
+  }
+
+  return attributes;
 };
 
 const renderSnapshotLine = (line: BrowserAriaSnapshotLine): string => {
@@ -296,37 +474,56 @@ export const buildBrowserAriaSnapshot = (
     byId.set(node.nodeId, node);
   }
 
-  const childIds = new Set<string>();
+  let roots: BrowserAriaNode[] = [];
 
-  for (const node of nodes) {
-    for (const childId of node.childIds ?? []) {
-      childIds.add(childId);
+  if (options.rootBackendNodeId === undefined) {
+    const childIds = new Set<string>();
+
+    for (const node of nodes) {
+      for (const childId of node.childIds ?? []) {
+        childIds.add(childId);
+      }
     }
+
+    roots = nodes.filter(node => !childIds.has(node.nodeId));
+  } else {
+    let rootNode: BrowserAriaNode | undefined = undefined;
+
+    for (const node of nodes) {
+      if (node.backendDOMNodeId === options.rootBackendNodeId) {
+        rootNode = node;
+        break;
+      }
+    }
+
+    /**
+     * A target the tree does not contain (a hidden element a `DOM.querySelector`
+     * still matched) must render nothing, not the whole tree: an empty root list
+     * lets the caller raise its "no node for target" error, while the fallback
+     * belongs to the no-target case only.
+     */
+    roots = rootNode === undefined ? [] : [rootNode];
   }
-
-  const rootNode =
-    options.rootBackendNodeId === undefined
-      ? undefined
-      : nodes.find(node => node.backendDOMNodeId === options.rootBackendNodeId);
-
-  /**
-   * A target the tree does not contain (a hidden element a `DOM.querySelector`
-   * still matched) must render nothing, not the whole tree: an empty root list
-   * lets the caller raise its "no node for target" error, while the fallback
-   * belongs to the no-target case only.
-   */
-  const rootsFor = (): BrowserAriaNode[] => {
-    if (options.rootBackendNodeId === undefined) {
-      return nodes.filter(node => !childIds.has(node.nodeId));
-    }
-
-    return rootNode === undefined ? [] : [rootNode];
-  };
-  const roots = rootsFor();
 
   const lines: BrowserAriaSnapshotLine[] = [];
   const refs: BrowserToolRefEntry[] = [];
   let truncated = false;
+
+  const hasKnownChild = (node: BrowserAriaNode): boolean => {
+    const { childIds } = node;
+
+    if (childIds === undefined) {
+      return false;
+    }
+
+    for (const childId of childIds) {
+      if (byId.has(childId)) {
+        return true;
+      }
+    }
+
+    return false;
+  };
 
   const visit = (node: BrowserAriaNode, depth: number): void => {
     if (lines.length >= (options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)) {
@@ -345,18 +542,13 @@ export const buildBrowserAriaSnapshot = (
       refs.push({ backendNodeId, ref });
     }
 
-    const children = (node.childIds ?? []).flatMap(childId => {
-      const child = byId.get(childId);
-
-      return child === undefined ? [] : [child];
-    });
-    const ignored = node.ignored === true;
+    const { childIds, ignored } = node;
     const textRole = TEXT_ROLES.has(role);
     const linesBefore = lines.length;
 
-    if (!ignored) {
+    if (ignored !== true) {
       if (textRole) {
-        if (name !== '' && children.length === 0) {
+        if (name !== '' && !hasKnownChild(node)) {
           lines.push({ depth, name, role: '', textLeaf: true });
         }
       } else if (role !== '' && (name !== '' || interactive)) {
@@ -376,8 +568,16 @@ export const buildBrowserAriaSnapshot = (
       return;
     }
 
-    for (const child of children) {
-      visit(child, childDepth);
+    if (childIds === undefined) {
+      return;
+    }
+
+    for (const childId of childIds) {
+      const child = byId.get(childId);
+
+      if (child !== undefined) {
+        visit(child, childDepth);
+      }
     }
   };
 
@@ -388,28 +588,142 @@ export const buildBrowserAriaSnapshot = (
   return { lines, refs, truncated };
 };
 
-/**
- * `browser_snapshot` boxes are viewport-relative CSS pixels, matching
- * `Element.getBoundingClientRect`. `DOM.getBoxModel` already reports
- * viewport-relative coordinates, so no scroll conversion is applied.
- */
-const readBoxes = async (
-  session: BrowserToolPageSession,
-  refs: readonly BrowserToolRefEntry[]
-): Promise<Map<string, string>> => {
-  const boxes = new Map<string, string>();
-  const refTargets = refs.flatMap(entry =>
-    entry.backendNodeId === undefined
-      ? []
-      : [{ backendNodeId: entry.backendNodeId, ref: entry.ref }]
-  );
+interface BoxTarget {
+  readonly backendNodeId: number;
+  readonly ref: string;
+}
 
-  if (refTargets.length === 0) {
-    return boxes;
+// eslint-disable-next-line max-params -- the four CDP box values stay explicit instead of allocating a rectangle wrapper per ref.
+const formatBox = (left: number, top: number, width: number, height: number): string =>
+  `box=${String(Math.round(left))},${String(Math.round(top))},${String(Math.round(width))},${String(Math.round(height))}`;
+
+interface SnapshotRectangle {
+  readonly height: number;
+  readonly top: number;
+  readonly width: number;
+  readonly left: number;
+}
+
+const resolveSnapshotRectangle = (
+  rectangle: z.infer<typeof domSnapshotRectangleSchema>
+): SnapshotRectangle | undefined => {
+  if (!Array.isArray(rectangle)) {
+    const { height, width, x: left, y: top } = rectangle;
+
+    return { height, left, top, width };
   }
 
+  const [left, top, width, height] = rectangle;
+
+  return left === undefined || top === undefined || width === undefined || height === undefined
+    ? undefined
+    : { height, left, top, width };
+};
+
+interface SnapshotBoxContext {
+  readonly backendNodeIds: readonly number[];
+  readonly boxesByBackend: Map<number, string>;
+}
+
+const recordSnapshotBox = (
+  context: SnapshotBoxContext,
+  nodeIndex: number | undefined,
+  rectangle: z.infer<typeof domSnapshotRectangleSchema> | undefined
+): void => {
+  if (nodeIndex === undefined || rectangle === undefined) {
+    return;
+  }
+
+  const { backendNodeIds, boxesByBackend } = context;
+  const backendNodeId = backendNodeIds[nodeIndex];
+  const bounds = resolveSnapshotRectangle(rectangle);
+
+  if (backendNodeId !== undefined && bounds !== undefined) {
+    boxesByBackend.set(
+      backendNodeId,
+      formatBox(bounds.left, bounds.top, bounds.width, bounds.height)
+    );
+  }
+};
+
+interface DomSnapshotBoxes {
+  readonly boxes: Map<string, string>;
+  readonly fallbackTargets: readonly BoxTarget[];
+}
+
+/**
+ * One `DOMSnapshot.captureSnapshot` call resolves every main-document layout
+ * box instead of fanning out one `DOM.getBoxModel` round-trip per ref. Layout
+ * bounds are already viewport-relative CSS pixels, matching the snapshot
+ * output. Targets absent from the main document's nodes — including nodes in
+ * child documents, since DOMSnapshot omits cross-origin documents — fall back
+ * to `DOM.getBoxModel`, while main-document nodes without a layout box
+ * (detached or hidden) stay unboxed. Returns undefined when the target does
+ * not support DOMSnapshot or its main document carries no usable layout data,
+ * letting the caller keep the per-ref fallback.
+ */
+const readDomSnapshotBoxes = async (
+  session: BrowserToolPageSession,
+  targets: readonly BoxTarget[]
+): Promise<DomSnapshotBoxes | undefined> => {
+  try {
+    const parsed = domSnapshotResultSchema.safeParse(
+      await session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] })
+    );
+    const documents = parsed.success ? parsed.data.documents : undefined;
+
+    if (documents === undefined || documents.length === 0) {
+      return undefined;
+    }
+
+    const [mainDocument] = documents;
+
+    if (mainDocument === undefined) {
+      return undefined;
+    }
+
+    const { layout, nodes } = mainDocument;
+    const backendNodeIds = nodes?.backendNodeId;
+
+    if (layout === undefined || backendNodeIds === undefined) {
+      return undefined;
+    }
+
+    const boxesByBackend = new Map<number, string>();
+    const context: SnapshotBoxContext = { backendNodeIds, boxesByBackend };
+    const count = Math.min(layout.bounds.length, layout.nodeIndex.length);
+
+    for (let index = 0; index < count; index += 1) {
+      recordSnapshotBox(context, layout.nodeIndex[index], layout.bounds[index]);
+    }
+
+    const mainDocumentBackendNodeIds = new Set(backendNodeIds);
+    const boxes = new Map<string, string>();
+    const fallbackTargets: BoxTarget[] = [];
+
+    for (const target of targets) {
+      const box = boxesByBackend.get(target.backendNodeId);
+
+      if (box !== undefined) {
+        boxes.set(target.ref, box);
+      } else if (!mainDocumentBackendNodeIds.has(target.backendNodeId)) {
+        fallbackTargets.push(target);
+      }
+    }
+
+    return { boxes, fallbackTargets };
+  } catch {
+    return undefined;
+  }
+};
+
+const measureBoxes = async (
+  session: BrowserToolPageSession,
+  targets: readonly BoxTarget[],
+  boxes: Map<string, string>
+): Promise<void> => {
   const measured = await Promise.all(
-    refTargets.map(async ({ backendNodeId, ref }) => {
+    targets.map(async ({ backendNodeId, ref }) => {
       try {
         const parsed = domBoxModelResultSchema.safeParse(
           await session.send('DOM.getBoxModel', { backendNodeId })
@@ -423,7 +737,7 @@ const readBoxes = async (
 
         return [
           ref,
-          `box=${String(Math.round(content[0] ?? 0))},${String(Math.round(content[1] ?? 0))},${String(Math.round(model.width ?? 0))},${String(Math.round(model.height ?? 0))}`,
+          formatBox(content[0] ?? 0, content[1] ?? 0, model.width ?? 0, model.height ?? 0),
         ] as const;
       } catch {
         // A node without a layout box (display:none, detached) simply has no box in the snapshot.
@@ -437,6 +751,42 @@ const readBoxes = async (
       boxes.set(entry[0], entry[1]);
     }
   }
+};
+
+/**
+ * `browser_snapshot` boxes are viewport-relative CSS pixels, matching
+ * `Element.getBoundingClientRect`. Prefer one `DOMSnapshot.captureSnapshot`
+ * round-trip; fall back to `DOM.getBoxModel` per ref when the target does not
+ * support it.
+ */
+const readBoxes = async (
+  session: BrowserToolPageSession,
+  refs: readonly BrowserToolRefEntry[]
+): Promise<Map<string, string>> => {
+  const boxes = new Map<string, string>();
+  const targets: BoxTarget[] = [];
+
+  for (const entry of refs) {
+    if (entry.backendNodeId !== undefined) {
+      targets.push({ backendNodeId: entry.backendNodeId, ref: entry.ref });
+    }
+  }
+
+  if (targets.length === 0) {
+    return boxes;
+  }
+
+  const snapshotBoxes = await readDomSnapshotBoxes(session, targets);
+
+  if (snapshotBoxes !== undefined) {
+    if (snapshotBoxes.fallbackTargets.length > 0) {
+      await measureBoxes(session, snapshotBoxes.fallbackTargets, snapshotBoxes.boxes);
+    }
+
+    return snapshotBoxes.boxes;
+  }
+
+  await measureBoxes(session, targets, boxes);
 
   return boxes;
 };
@@ -765,12 +1115,9 @@ const captureAxTreeSnapshot = async (
   rootBackendNodeId: number | undefined
 ): Promise<BrowserAriaSnapshot | undefined> => {
   try {
-    const parsed = fullAxTreeResultSchema.safeParse(
-      await session.send('Accessibility.getFullAXTree')
-    );
-    const nodes = parsed.success ? (parsed.data.nodes ?? []) : [];
+    const nodes = decodeFullAxTreeNodes(await session.send('Accessibility.getFullAXTree'));
 
-    if (nodes.length === 0) {
+    if (nodes === undefined || nodes.length === 0) {
       return undefined;
     }
 

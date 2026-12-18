@@ -1443,11 +1443,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       // Verify org membership if organizationId provided
       let actorRole: OrganizationRole | undefined;
       if (input.organizationId) {
-        actorRole = await ensureOrganizationAccess(
-          ctx,
-          input.organizationId,
-          TRIGGER_WRITE_ROLES
-        );
+        actorRole = await ensureOrganizationAccess(ctx, input.organizationId, TRIGGER_WRITE_ROLES);
       }
 
       // Verify ownership via PostgreSQL

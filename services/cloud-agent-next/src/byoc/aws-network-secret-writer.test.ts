@@ -73,25 +73,35 @@ describe('AWS network secret writer', () => {
     const missing = `/kilo/${installation}/secrets/7c1e9a3b-5d2f-4e8a-9b1c-2d4f6a8c0e1b`;
     const foreign = `/kilo/${otherInstallation}/secrets/7c1e9a3b-5d2f-4e8a-9b1c-2d4f6a8c0e1c`;
     await ssm.delete([own, missing, foreign, own], AbortSignal.timeout(5_000));
-    expect(calls).toEqual([
-      { target: 'AmazonSSM.DeleteParameter', body: { Name: own } },
-      { target: 'AmazonSSM.DeleteParameter', body: { Name: missing } },
-    ]);
+    expect(calls).toHaveLength(2);
+    expect(calls).toEqual(
+      expect.arrayContaining([
+        { target: 'AmazonSSM.DeleteParameter', body: { Name: own } },
+        { target: 'AmazonSSM.DeleteParameter', body: { Name: missing } },
+      ])
+    );
   });
 
   it('bounds delete concurrency and still deletes every own parameter', async () => {
     let active = 0;
     let peak = 0;
     const deleted: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let waveStarted!: () => void;
+    const concurrent = new Promise<void>(resolve => {
+      waveStarted = resolve;
+    });
     const { ssm } = writer((_target, body) => {
       active++;
       peak = Math.max(peak, active);
       deleted.push(String(body.Name));
-      return new Promise<Response>(resolve => {
-        setTimeout(() => {
-          active--;
-          resolve(Response.json({}));
-        }, 0);
+      if (active === 6) waveStarted();
+      return gate.then(() => {
+        active--;
+        return Response.json({});
       });
     });
     const own = Array.from(
@@ -100,9 +110,12 @@ describe('AWS network secret writer', () => {
         `/kilo/${installation}/secrets/7c1e9a3b-5d2f-4e8a-9b1c-2d4f6a8c${String(index).padStart(4, '0')}`
     );
     const foreign = `/kilo/${otherInstallation}/secrets/7c1e9a3b-5d2f-4e8a-9b1c-2d4f6a8c0e1c`;
-    await ssm.delete([...own, own[0], foreign], AbortSignal.timeout(5_000));
-    expect(peak).toBeGreaterThan(1);
-    expect(peak).toBeLessThanOrEqual(6);
+    const pending = ssm.delete([...own, own[0], foreign], AbortSignal.timeout(30_000));
+    await concurrent;
+    expect(active).toBe(6);
+    release();
+    await pending;
+    expect(peak).toBe(6);
     expect(deleted.sort()).toEqual([...own].sort());
   });
 

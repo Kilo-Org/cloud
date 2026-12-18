@@ -154,6 +154,15 @@ describe('AWS EC2 provider creation', () => {
     const gate = new Promise<void>(resolve => {
       release = resolve;
     });
+    let overlapped!: () => void;
+    const bothStarted = new Promise<void>(resolve => {
+      overlapped = resolve;
+    });
+    let started = 0;
+    const markStarted = () => {
+      started++;
+      if (started === 2) overlapped();
+    };
     const f = fixture({
       verifyLaunch: async () => {
         events.push('verify:start');
@@ -166,17 +175,19 @@ describe('AWS EC2 provider creation', () => {
       },
       read: async () => {
         events.push('read');
+        markStarted();
         return undefined;
       },
       findImage: async () => {
         events.push('findImage');
+        markStarted();
         return image();
       },
     });
     const pending = f.adapter.create(
       intent(environmentSnapshot(awsEc2FilesystemBase(SOURCE.credentialId, f.live)))
     );
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await bothStarted;
     const beforeRelease = [...events];
     release();
     await expect(pending).resolves.toEqual({ providerRef: 'aws-ref' });
@@ -211,7 +222,6 @@ describe('AWS EC2 provider creation', () => {
         intent(environmentSnapshot(awsEc2FilesystemBase(SOURCE.credentialId, f.live)))
       )
     ).rejects.toBe(verifyError);
-    await new Promise(resolve => setTimeout(resolve, 0));
     expect(events.sort()).toEqual(['findImage', 'read', 'verify']);
     expect(f.reserve).not.toHaveBeenCalled();
   });

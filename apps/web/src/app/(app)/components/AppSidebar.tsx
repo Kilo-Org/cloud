@@ -19,6 +19,7 @@ const FOOTER_MENU_ROUTES = [
   '/connected-accounts',
   '/data-exports',
   '/factory',
+  '/profile',
 ];
 
 function isKiloClawNewPath(pathname: string): boolean {

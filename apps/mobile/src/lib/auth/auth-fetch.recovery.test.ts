@@ -99,6 +99,53 @@ describe('postAuth unknown-key recovery', () => {
     expect(retryBody).toEqual({ ...tokenBodyWithProof, admission: freshAttestation });
   });
 
+  it.each<[string, AuthTerminalRoute, unknown]>([
+    [
+      'passkey management authorize',
+      '/api/auth/passkey/management/authorize',
+      {
+        proof: 'email',
+        operation: 'enroll',
+        email: 'person@example.com',
+        code: '123456',
+        challengeId: '5e0d2c9e-1c1a-4b6e-9f0e-1d2c3b4a5e6f',
+        admission: storedKeyAdmission,
+      },
+    ],
+    [
+      'passkey management SSO start',
+      '/api/auth/passkey/management/sso/start',
+      { operation: 'enroll', admission: storedKeyAdmission },
+    ],
+  ])(
+    'retries the %s route once with a fresh attestation, body fields and headers',
+    async (_label, path, body) => {
+      const events: TelemetryEvent[] = [];
+      setTelemetrySink(event => {
+        events.push(event);
+      });
+      mockGetAdmission.mockResolvedValue(freshAttestation);
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(unknownKeyRefusal())
+        .mockResolvedValueOnce(Response.json({ authorization: 'grant-1', expiresIn: 300 }));
+      const extraHeaders = { Authorization: 'Bearer session-token' };
+
+      const result = await postAuth(path, body, extraHeaders);
+
+      expect(result).toEqual({
+        ok: true,
+        data: { authorization: 'grant-1', expiresIn: 300 },
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      const retryInit = fetchSpy.mock.calls[1]?.[1];
+      const retryBody: unknown = JSON.parse(z.string().parse(retryInit?.body));
+      expect(retryBody).toEqual({ ...(body as object), admission: freshAttestation });
+      expect(retryInit?.headers).toMatchObject(extraHeaders);
+      expect(events).toEqual([]);
+    }
+  );
+
   it('retries at most once: a second refusal is final', async () => {
     mockGetAdmission.mockResolvedValue(freshAttestation);
     const fetchSpy = vi

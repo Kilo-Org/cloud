@@ -639,9 +639,15 @@ const EXCEPTIONS = {
   },
   'services/uts/src/oidc-exchange/verify-jwt.ts': {
     reason:
-      'Third party: UTS workload OIDC token exchange verifies an external IdP OIDC JWT under that issuer JWKS before minting a Kilo bot token',
+      'Third party: UTS workload OIDC token exchange and ID-JAG JWT bearer grant verify an external IdP JWT under that issuer JWKS before minting a Kilo bot token',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['createLocalJWKSet(jwks as unknown as JSONWebKeySet)', 'algorithms: SUPPORTED_ALGS'],
+  },
+  'services/uts/src/ssf/set.ts': {
+    reason:
+      'Third party: the UTS OpenID Shared Signals receiver verifies a transmitter Security Event Token (RFC 8417) under the key set of an issuer SSF_TRANSMITTERS lists, before a CAEP event ends that subject sessions; it admits no Kilo API credential',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['jwtVerify(token, createLocalJWKSet(jwks), {', 'typ: SET_TYP'],
   },
   'services/uts/src/signin/cli-org-continuation.ts': {
     reason:

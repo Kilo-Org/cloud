@@ -32,7 +32,15 @@ export const UTS_GRANT_TYPES = {
   deviceCode: 'urn:ietf:params:oauth:grant-type:device_code',
   /** RFC 8693: the broker exchange of design 5.9 (`src/exchange/` in `services/uts`). */
   tokenExchange: 'urn:ietf:params:oauth:grant-type:token-exchange',
+  /**
+   * RFC 7523 JWT bearer grant, served for Identity Assertion JWT Authorization Grants (ID-JAG,
+   * draft-ietf-oauth-identity-assertion-authz-grant) in `src/oidc-exchange/` of `services/uts`.
+   */
+  jwtBearer: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
 } as const;
+
+/** The `typ` header of an Identity Assertion JWT Authorization Grant (ID-JAG). */
+export const UTS_ID_JAG_JWT_TYPE = 'oauth-id-jag+jwt';
 
 /** The DPoP proof algorithms UTS accepts (RFC 9449): asymmetric only. */
 export const UTS_DPOP_ALGORITHMS = ['EdDSA', 'ES256'] as const;

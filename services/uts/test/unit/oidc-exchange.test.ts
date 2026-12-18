@@ -657,6 +657,38 @@ describe('External OIDC JWT verification (ES256)', () => {
   });
 });
 
+describe('workload OIDC exchange of an ID-JAG', () => {
+  it('refuses an ID-JAG subject token with invalid_grant before any store access', async () => {
+    const header = jsonToBase64Url({ alg: 'ES256', kid: 'k1', typ: 'oauth-id-jag+jwt' });
+    const payload = jsonToBase64Url({
+      iss: 'https://idp.example.com',
+      sub: 'repo:acme/app:main',
+      aud: 'https://uts.kiloapps.io',
+      exp: 1_800_000_300,
+    });
+    const idJag = `${header}.${payload}.sig`;
+    let storeCalls = 0;
+    const result = await exchangeWorkloadOidcToken({
+      store: {
+        drizzle: async () => {
+          storeCalls++;
+          throw new Error('unexpected store access');
+        },
+      } as never,
+      utsIssuer: 'https://uts.kiloapps.io',
+      request: {
+        subjectToken: idJag,
+        subjectTokenType: 'urn:ietf:params:oauth:token-type:jwt',
+        serviceAccountId: 'bot-sa-22222222-2222-4222-8222-222222222222',
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => 'minted-jwt',
+    });
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    expect(storeCalls).toBe(0);
+  });
+});
+
 describe('workload OIDC grant form (RFC 8693)', () => {
   const baseForm = [
     ['subject_token', 'header.payload.signature'],

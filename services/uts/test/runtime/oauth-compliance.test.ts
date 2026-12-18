@@ -805,4 +805,27 @@ describe('OAuth 2.1 standards compliance', () => {
     expect(await errorOf(dual)).toBe('invalid_client');
     expect(dualGrants.calls).toEqual([]);
   });
+
+  it('refuses client credentials on the ID-JAG jwt-bearer grant, which authenticates by its DPoP proof', async () => {
+    const fields = {
+      grant_type: UTS_GRANT_TYPES.jwtBearer,
+      assertion: 'a.b.c',
+      client_id: 'bot-sa-22222222-2222-4222-8222-222222222222',
+    };
+    const basic = await call(
+      formRequest('/token', fields, {
+        Authorization: `Basic ${Buffer.from('bot:secret').toString('base64')}`,
+      }),
+      oauthDeps(fakeGrants().access)
+    );
+    expect(basic.status).toBe(401);
+    expect(await errorOf(basic)).toBe('invalid_client');
+
+    const secret = await call(
+      formRequest('/token', { ...fields, client_secret: 'secret' }),
+      oauthDeps(fakeGrants().access)
+    );
+    expect(secret.status).toBe(400);
+    expect(await errorOf(secret)).toBe('invalid_client');
+  });
 });

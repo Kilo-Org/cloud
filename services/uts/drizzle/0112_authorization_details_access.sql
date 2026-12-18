@@ -1,5 +1,5 @@
--- Validate the NOT VALID RFC 9396 `authorization_details` checks added by 0110 under SHARE UPDATE
--- EXCLUSIVE and grant uts_app INSERT on the columns 0110 added.
+-- Validate the NOT VALID RFC 9396 `authorization_details` checks added by 0111 under SHARE UPDATE
+-- EXCLUSIVE and grant uts_app INSERT on the columns 0111 added.
 SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 ALTER TABLE uts.authorization_codes VALIDATE CONSTRAINT authorization_codes_authorization_details_check;

@@ -1,6 +1,6 @@
 -- Add the nullable RFC 9396 `authorization_details` column to `uts.authorization_codes` and
 -- `uts.third_party_grant_families` without rewriting either heap (plain `jsonb` + NOT VALID
--- checks; 0111 validates the checks and grants INSERT to uts_app), and `requires_review` to
+-- checks; 0112 validates the checks and grants INSERT to uts_app), and `requires_review` to
 -- `uts.third_party_consents` (a constant default is metadata-only): a consent written for a
 -- request with details never approves a later request silently.
 SET LOCAL ROLE uts_owner;

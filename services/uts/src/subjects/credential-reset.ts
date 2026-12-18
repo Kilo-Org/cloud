@@ -101,8 +101,6 @@ export async function syncCredentialReset(
   const [account] = await tx
     .select({
       primaryEmail: a.primaryEmail,
-      statusVersion: a.statusVersion,
-      emailVersion: a.emailVersion,
       importVersion: a.credentialImportVersion,
       importedAt: a.importedAt,
       recovery: a.credentialRecoveryRequired,
@@ -143,9 +141,9 @@ export async function syncCredentialReset(
     return result;
   }
 
-  const stale = [account.statusVersion, account.emailVersion, account.importVersion ?? '0'].some(
-    current => BigInt(current) > BigInt(version)
-  );
+  // Only a newer copy of the account's methods supersedes the reset. A block, unblock or mailbox
+  // effect carries no methods, and Web sends an access block ahead of an older pending reset.
+  const stale = account.importVersion !== null && BigInt(account.importVersion) > BigInt(version);
   const managed = account.importedAt !== null;
   const conflicts = await mailboxConflicts(tx, subject, mailbox);
   // The reset keeps or adds the mailbox method only for the account's own, unclaimed address;

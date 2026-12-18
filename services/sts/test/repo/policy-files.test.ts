@@ -195,6 +195,7 @@ describe('policy files', () => {
   it('grants only the assigned bundle secrets to each KWF workload', () => {
     const policies = loadPolicies(shippedPolicySources());
     const slackOnly = ['KWF_SLACK_ALERT_WEBHOOK_URL'];
+    const scannerOnly = ['KWF_ORCAROUTER_API_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'];
     const secretsOf = (workload: string) => {
       const policy = policies.get('production', workload);
       if (policy === null) throw new Error(`${workload}: missing production policy`);
@@ -271,7 +272,8 @@ describe('policy files', () => {
       'KWF_EVGENY_REVIEW_SECRET',
       'KWF_SLACK_ALERT_WEBHOOK_URL',
     ]);
-    for (const workload of ['kwf-scanner', 'kwf-fixer', 'ci-kwf-infra-drift']) {
+    expect(secretsOf('kwf-scanner')).toEqual(scannerOnly);
+    for (const workload of ['kwf-fixer', 'ci-kwf-infra-drift']) {
       expect(secretsOf(workload)).toEqual(slackOnly);
       for (const forbidden of [
         'KWF_GITHUB_PAT',

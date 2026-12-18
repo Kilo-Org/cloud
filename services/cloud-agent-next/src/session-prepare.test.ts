@@ -9,7 +9,7 @@ import {
   getSandboxAllocationRequest,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { INTERNAL_PROCEDURES } from './internal-service-auth.js';
 import { serviceToken, stubKeySet, testSigner } from './internal-service-auth.test-fixture.js';
@@ -254,6 +254,12 @@ function createInternalApiContext(options: {
   } as unknown as TRPCContext;
 }
 
+// One STS key for the file: the module-scope verifier caches the first key set it fetches.
+let serviceSigner: Awaited<ReturnType<typeof testSigner>>;
+beforeAll(async () => {
+  serviceSigner = await testSigner();
+});
+
 describe('sandbox selection Worker API', () => {
   const orgId = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
   const prepareInput = {
@@ -479,10 +485,9 @@ describe('sandbox selection Worker API', () => {
   );
 
   it('admits a code-review prepare from the verified code-review workload', async () => {
-    const signer = await testSigner();
-    stubKeySet(signer);
+    stubKeySet(serviceSigner);
     try {
-      const service = await serviceToken(signer, {
+      const service = await serviceToken(serviceSigner, {
         scope: INTERNAL_PROCEDURES.prepareSession.scope,
         workload: 'kilo-code-review-worker',
       });
@@ -2584,5 +2589,161 @@ describe('prepareSession code-review allocation provenance', () => {
       message: 'Sandbox allocation cannot be combined with code review',
     });
     expect(createCliSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a code-review-replay allocation from a public caller', async () => {
+    const caller = appRouter.createCaller(createInternalApiContext({ skipBalanceCheck: true }));
+
+    await expect(
+      caller.prepareSession({
+        prompt: 'Test prompt',
+        mode: 'code',
+        model: 'claude-3',
+        gitUrl: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+        kilocodeOrganizationId: orgId,
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+        createdOnPlatform: 'code-review-replay',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Sandbox allocation cannot be combined with code review',
+    });
+    expect(createCliSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a code-review-replay prepare from a public caller before ownership work', async () => {
+    const caller = appRouter.createCaller(createInternalApiContext({ skipBalanceCheck: true }));
+
+    await expect(
+      caller.prepareSession({
+        prompt: 'Test prompt',
+        mode: 'code',
+        model: 'claude-3',
+        gitUrl: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+        kilocodeOrganizationId: orgId,
+        createdOnPlatform: 'code-review-replay',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Code-review replay requires the internal eval workload',
+    });
+    expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
+    expect(createCliSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('admits a code-review-replay prepare from the verified internal eval workload', async () => {
+    stubKeySet(serviceSigner);
+    try {
+      const service = await serviceToken(serviceSigner, {
+        scope: INTERNAL_PROCEDURES.prepareSession.scope,
+        workload: 'kilo-code-review-eval',
+      });
+      const doStub = createMockDOStub();
+      const ctx = createInternalApiContext({
+        doStub,
+        skipBalanceCheck: true,
+        requestInternalApiKey: null,
+      });
+      ctx.request = new Request('https://worker.test/trpc/prepareSession', {
+        headers: { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: service },
+      });
+      Object.assign(ctx.env, {
+        INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+        STS_ENVIRONMENT: 'production',
+        SANDBOX_SELECTION_IDS: orgId,
+        CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: 'https://sealed-snapshots.example.com',
+      });
+      generateSessionIdMock.mockReturnValue('workspace_12345678-1234-1234-1234-123456789abc');
+
+      await appRouter.createCaller(ctx).prepareSession({
+        prompt: 'Test prompt',
+        mode: 'code',
+        model: 'claude-3',
+        gitUrl: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+        kilocodeOrganizationId: orgId,
+        egressMode: 'allowlist',
+        egressAudit: true,
+        createdOnPlatform: 'code-review-replay',
+      });
+
+      expect(doStub.registerSessionFromMetadata).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metadata: expect.objectContaining({
+            identity: expect.objectContaining({ createdOnPlatform: 'code-review-replay' }),
+            workspace: expect.objectContaining({
+              sandboxKind: 'code-review',
+              sandboxProvider: 'cloudflare-containers',
+            }),
+          }),
+        })
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('rejects a code-review-replay prepare with missing audit, caller hosts, or invalid snapshot origin before registration', async () => {
+    stubKeySet(serviceSigner);
+    try {
+      const service = await serviceToken(serviceSigner, {
+        scope: INTERNAL_PROCEDURES.prepareSession.scope,
+        workload: 'kilo-code-review-eval',
+      });
+      const doStub = createMockDOStub();
+      const ctx = createInternalApiContext({
+        doStub,
+        skipBalanceCheck: true,
+        requestInternalApiKey: null,
+      });
+      ctx.request = new Request('https://worker.test/trpc/prepareSession', {
+        headers: { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: service },
+      });
+      Object.assign(ctx.env, {
+        INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+        STS_ENVIRONMENT: 'production',
+        SANDBOX_SELECTION_IDS: orgId,
+        CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: 'https://sealed-snapshots.example.com',
+      });
+      generateSessionIdMock.mockReturnValue('workspace_12345678-1234-1234-1234-123456789abc');
+      const base = {
+        prompt: 'Test prompt',
+        mode: 'code',
+        model: 'claude-3',
+        gitUrl: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+        kilocodeOrganizationId: orgId,
+        createdOnPlatform: 'code-review-replay',
+      };
+      for (const runtime of [
+        { egressMode: 'allowlist' as const },
+        {
+          egressMode: 'allowlist' as const,
+          egressAllowlist: ['caller.example.com'],
+          egressAudit: true,
+        },
+      ]) {
+        await expect(
+          appRouter.createCaller(ctx).prepareSession({ ...base, ...runtime })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+      await expect(
+        appRouter.createCaller(ctx).prepareSession({
+          ...base,
+          gitUrl: 'https://other-snapshots.example.com/s/capability/repo.git',
+          egressMode: 'allowlist',
+          egressAudit: true,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      ctx.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN = undefined;
+      await expect(
+        appRouter.createCaller(ctx).prepareSession({
+          ...base,
+          egressMode: 'allowlist',
+          egressAudit: true,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

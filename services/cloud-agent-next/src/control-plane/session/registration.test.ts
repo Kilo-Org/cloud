@@ -326,6 +326,46 @@ describe('egress policy registration', () => {
     ).toBe(true);
   });
 
+  it('allows a code-review kind egress policy only with replay audited allowlist mode and no caller hosts', () => {
+    const replay = {
+      provider: 'cloudflare-containers' as const,
+      sandboxKind: 'code-review' as const,
+      egressMode: 'allowlist' as const,
+      egressAllowlist: [],
+      egressAudit: true,
+    };
+    expect(
+      controlPlaneSandboxSelectionSchema.safeParse({
+        ...replay,
+        includeStandardGitDomains: false,
+      }).success
+    ).toBe(true);
+    expect(controlPlaneSandboxSelectionSchema.safeParse(replay).success).toBe(false);
+    expect(
+      controlPlaneSandboxSelectionSchema.safeParse({
+        ...replay,
+        includeStandardGitDomains: true,
+      }).success
+    ).toBe(false);
+    for (const invalid of [
+      { ...replay, egressAudit: false, includeStandardGitDomains: false },
+      { ...replay, egressAudit: undefined, includeStandardGitDomains: false },
+      {
+        ...replay,
+        egressMode: undefined,
+        egressAllowlist: undefined,
+        includeStandardGitDomains: false,
+      },
+      {
+        ...replay,
+        egressAllowlist: ['snapshot.example.com'],
+        includeStandardGitDomains: false,
+      },
+    ]) {
+      expect(controlPlaneSandboxSelectionSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
   it('accepts an allowlist on an isolated Vercel sandbox, but no audit without one', () => {
     const vercel = {
       provider: 'vercel',
@@ -471,6 +511,41 @@ describe('migrated origin permissions', () => {
       ).toBe(true);
     }
   );
+
+  it('keeps the replay command guard, question denial and no publisher on the route', () => {
+    const input = metadata({
+      repository: {
+        type: 'github',
+        repo: 'acme/widgets',
+        githubAppType: 'standard',
+        pullRequestNumber: 42,
+      },
+    });
+    input.identity.createdOnPlatform = 'code-review-replay';
+    const { spec } = buildControlPlaneSessionRegistration(input, selection);
+    expect(spec.permission).toMatchObject({
+      external_directory: 'deny',
+      question: 'deny',
+      edit: 'deny',
+      webfetch: 'deny',
+      websearch: 'deny',
+      codesearch: 'deny',
+      bash: {
+        '*': 'deny',
+        'git diff': 'allow',
+        'git fetch': 'deny',
+        gh: 'deny',
+        'rg *--pre*': 'deny',
+      },
+    });
+    expect(spec.githubReviewTarget).toBeUndefined();
+    expect(spec.reviewPublicationTarget).toBeUndefined();
+    expect(spec.env).toMatchObject({
+      CI: 'true',
+      GIT_TERMINAL_PROMPT: '0',
+      GH_PROMPT_DISABLED: '1',
+    });
+  });
 
   it('narrows a profile agent permission map to the code-review command guard', () => {
     const input = metadata({ profile: { runtimeAgents: [unrestrictedAgent] } });

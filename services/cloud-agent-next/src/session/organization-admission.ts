@@ -10,6 +10,7 @@ import {
 import { classifyOrganizationEntitlement } from '@kilocode/organization-entitlement';
 import { TRPCError } from '@trpc/server';
 import { and, eq, isNull } from 'drizzle-orm';
+import { CODE_REVIEW_REPLAY_ORIGIN, CODE_REVIEW_REPLAY_WORKLOAD } from '../session-identity.js';
 
 /**
  * One countable line per automation session creation the Worker refuses before
@@ -32,6 +33,7 @@ export const AUTOMATION_ADMISSION_CHECK_FAILED_MESSAGE = 'Could not verify organ
 export type AutomationAdmissionOrigin =
   | 'webhook'
   | 'code-review'
+  | 'code-review-replay'
   | 'security-analysis'
   | 'automation';
 
@@ -58,6 +60,7 @@ export function automationAdmissionOrigin(input: {
 
   const workload = input.internalServiceWorkload;
   if (workload === 'kilo-code-review-worker') return 'code-review';
+  if (workload === CODE_REVIEW_REPLAY_WORKLOAD) return 'code-review-replay';
   if (workload === 'security-auto-analysis') return 'security-analysis';
   if (workload === 'cloudflare-webhook-agent-ingest') return 'webhook';
   // `web` is the app's interactive caller (and a bot grant was handled above).
@@ -72,6 +75,7 @@ export function automationAdmissionOrigin(input: {
   // map; a web or CLI create keeps its existing path.
   const platform = input.createdOnPlatform;
   if (platform === 'code-review') return 'code-review';
+  if (platform === CODE_REVIEW_REPLAY_ORIGIN) return 'code-review-replay';
   if (platform === 'security-agent') return 'security-analysis';
   if (platform === 'webhook' || platform === 'scheduled') return 'webhook';
   return null;

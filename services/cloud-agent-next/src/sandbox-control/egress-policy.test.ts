@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { buildNativeEgressAllowlist, matchesActiveEgressPolicy } from './egress-policy.js';
 
 const env = { WORKER_URL: 'https://agent.example.com' };
+const snapshotOrigin = 'https://sealed-snapshots.example.com';
+const replayEnv = { ...env, CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: snapshotOrigin };
 
 describe('buildNativeEgressAllowlist', () => {
   it('includes validated provider routing targets through the canonical builder', () => {
@@ -82,6 +84,79 @@ describe('buildNativeEgressAllowlist', () => {
     for (const host of ['backend.example.com', 'provider.example.com', 'ingest.example.com'])
       expect(policy).not.toContain(host);
   });
+
+  it('derives the replay allowlist from the facade, session sync and validated snapshot host only', () => {
+    const policy = buildNativeEgressAllowlist({
+      allowlist: ['caller.example.com'],
+      env: { ...replayEnv, R2_ENDPOINT: 'https://account.r2.cloudflarestorage.com' },
+      networkSecretHosts: ['secret.example.com'],
+      cloudAgentMcp: true,
+      providerRoutingTargets: ['https://route.example.com'],
+      repositoryUrl: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+      includeStandardGitDomains: false,
+    });
+    expect(policy).toEqual([
+      'agent.example.com',
+      'sealed-snapshots.example.com',
+      'session-sync.kiloapps.io',
+    ]);
+    for (const extra of [
+      'caller.example.com',
+      'secret.example.com',
+      'route.example.com',
+      'account.r2.cloudflarestorage.com',
+      'mcp.kiloapps.io',
+    ]) {
+      expect(policy).not.toContain(extra);
+    }
+    for (const forgeHost of [
+      'github.com',
+      'api.github.com',
+      'uploads.github.com',
+      'codeload.github.com',
+      'raw.githubusercontent.com',
+      'objects.githubusercontent.com',
+      'media.githubusercontent.com',
+      'gitlab.com',
+      'bitbucket.org',
+      'api.bitbucket.org',
+    ]) {
+      expect(policy, forgeHost).not.toContain(forgeHost);
+    }
+  });
+
+  it.each([
+    'https://github.com/Kilo-Org/kilocode.git',
+    'https://github.com/s/capability/repo.git',
+    'https://sealed-snapshots.example.com/repo.git',
+    'http://sealed-snapshots.example.com/s/capability/repo.git',
+    'https://sealed-snapshots.example.com:8443/s/capability/repo.git',
+    'https://other-snapshots.example.com/s/capability/repo.git',
+    undefined,
+  ])('rejects a non-snapshot replay repository source: %s', repositoryUrl => {
+    expect(() =>
+      buildNativeEgressAllowlist({
+        allowlist: [],
+        env: replayEnv,
+        ...(repositoryUrl === undefined ? {} : { repositoryUrl }),
+        includeStandardGitDomains: false,
+      })
+    ).toThrow('Sandbox configuration is invalid or unsupported');
+  });
+
+  it.each([undefined, '', 'http://sealed-snapshots.example.com', snapshotOrigin + '/path'])(
+    'rejects replay when the configured eval snapshot origin is invalid: %s',
+    configuredOrigin => {
+      expect(() =>
+        buildNativeEgressAllowlist({
+          allowlist: [],
+          env: { ...env, CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: configuredOrigin },
+          repositoryUrl: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+          includeStandardGitDomains: false,
+        })
+      ).toThrow('Sandbox configuration is invalid or unsupported');
+    }
+  );
 
   it('allows the MCP and R2 hosts only for MCP-enabled workspaces', () => {
     const config = {
@@ -220,5 +295,51 @@ describe('active deployed egress pins', () => {
   it('rejects an old baseline after a Worker upstream URL changes', () => {
     const changedEnv = { ...env, KILOCODE_BACKEND_BASE_URL: 'https://backend.example.com' };
     expect(matchesActiveEgressPolicy({ stored, selected, request, env: changedEnv })).toBe(false);
+  });
+
+  it('accepts only the exact server-derived code-review-replay baseline', () => {
+    const replayRequest = {
+      egressMode: 'allowlist' as const,
+      egressAllowlist: [],
+      egressAudit: true,
+      includeStandardGitDomains: false,
+    };
+    const replaySelected = {
+      egressAllowlist: buildNativeEgressAllowlist({
+        allowlist: [],
+        env: replayEnv,
+        repositoryUrl: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+        includeStandardGitDomains: false,
+      }),
+      egressAudit: true,
+    };
+    expect(
+      matchesActiveEgressPolicy({
+        stored: replaySelected,
+        selected: replaySelected,
+        request: replayRequest,
+        env: replayEnv,
+      })
+    ).toBe(true);
+    // A stored baseline with extra hosts (old upstream or forge) never matches replay.
+    for (const extra of [
+      'api.kilo.ai',
+      'ingest.kilosessions.ai',
+      'github.com',
+      'snapshot-capability.example.com',
+    ]) {
+      const extraStored = {
+        egressAllowlist: [...replaySelected.egressAllowlist, extra].sort(),
+        egressAudit: true,
+      };
+      expect(
+        matchesActiveEgressPolicy({
+          stored: extraStored,
+          selected: replaySelected,
+          request: replayRequest,
+          env,
+        })
+      ).toBe(false);
+    }
   });
 });

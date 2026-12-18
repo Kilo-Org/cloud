@@ -22,6 +22,8 @@ import {
  */
 export const controlPlaneSandboxSelectionSchema = egressPolicySchema
   .safeExtend({
+    // The replay flag is the server-side marker that standard forge hosts are
+    // omitted; it is valid only with audited allowlist mode and no caller hosts.
     provider: agentSandboxProviderSchema,
     allocationName: z.string().min(1).max(256).optional(),
     configuration: sandboxProviderConfigurationSchema.optional(),
@@ -29,14 +31,32 @@ export const controlPlaneSandboxSelectionSchema = egressPolicySchema
     containment: credentialContainmentSchema.optional(),
     /** The stored kind of a placed (`sbx-`) key; absent for a legacy prefixed key. */
     sandboxKind: sandboxKindSchema.optional(),
+    /**
+     * Code Review Eval replay omits the standard forge hosts from the compiled
+     * allowlist. Only that mode may combine a `code-review` sandbox kind with
+     * an egress policy.
+     */
+    includeStandardGitDomains: z.boolean().optional(),
     byoc: z.object({ credentialId: z.uuid() }).and(byocOwnerSchema).optional(),
   })
   .strict()
   .refine(
     selection =>
+      selection.includeStandardGitDomains !== false ||
+      (selection.sandboxKind === 'code-review' &&
+        selection.egressMode === 'allowlist' &&
+        selection.egressAudit === true &&
+        (selection.egressAllowlist ?? []).length === 0),
+    'Code-review replay requires audited allowlist mode with a server-derived host set'
+  )
+  .refine(
+    selection =>
       (selection.egressMode !== 'allowlist' && selection.egressAudit !== true) ||
       (egressRequestSupported(selection.provider, selection) &&
-        (selection.sandboxKind === undefined || selection.sandboxKind === 'isolated')),
+        (selection.sandboxKind === undefined ||
+          selection.sandboxKind === 'isolated' ||
+          (selection.sandboxKind === 'code-review' &&
+            selection.includeStandardGitDomains === false))),
     'Egress policy requires an isolated sandbox whose provider enforces it'
   )
   .refine(

@@ -3901,7 +3901,7 @@ describe('automatic permissions', () => {
   });
 
   it.each(
-    ['code-review', 'security-remediation'].flatMap(origin =>
+    ['code-review', 'code-review-replay', 'security-remediation'].flatMap(origin =>
       [KILO_SESSION, 'ses_child'].map(id => [origin, id])
     )
   )(
@@ -3938,6 +3938,7 @@ describe('automatic permissions', () => {
 
   it.each([
     ['code-review', {}],
+    ['code-review-replay', {}],
     ['security-remediation', {}],
     ...['slack', 'github', 'security-agent', 'webhook', 'scheduled', undefined].flatMap(origin =>
       ['skillShell', 'sandboxEscalation'].map(flag => [origin, { [flag]: true }] as const)
@@ -3983,6 +3984,7 @@ describe('automatic permissions', () => {
 
   it.each([
     ['code-review', {}, 'Code-review permission rejection failed'],
+    ['code-review-replay', {}, 'Code-review-replay permission rejection failed'],
     ['security-remediation', {}, 'Security-remediation permission rejection failed'],
     ['webhook', { skillShell: true }, 'Webhook permission rejection failed'],
   ] as const)(
@@ -5743,11 +5745,16 @@ describe('non-interactive review questions', () => {
     ]);
   });
 
-  it.each([KILO_SESSION, 'ses_child'])(
-    'rejects questions from %s instead of pausing or forwarding them',
-    async kiloSessionId => {
+  it.each([
+    ['code-review', KILO_SESSION],
+    ['code-review', 'ses_child'],
+    ['code-review-replay', KILO_SESSION],
+    ['code-review-replay', 'ses_child'],
+  ] as const)(
+    'rejects questions for %s from %s instead of pausing or forwarding them',
+    async (createdOnPlatform, kiloSessionId) => {
       const h = createHarness();
-      const spec = routeSpec({ createdOnPlatform: 'code-review' });
+      const spec = routeSpec({ createdOnPlatform });
       h.registerRoute(spec);
       h.manager.submit(SESSION_ID, promptPayload('m1'));
       await settle();
@@ -5778,20 +5785,46 @@ describe('non-interactive review questions', () => {
     }
   );
 
-  it('retries transient rejection failures, then fails closed instead of leaving a review waiting', async () => {
+  it.each([
+    ['code-review', 'Code-review question rejection failed'],
+    ['code-review-replay', 'Code-review-replay question rejection failed'],
+  ] as const)(
+    'retries transient %s rejection failures, then fails closed instead of leaving a review waiting',
+    async (createdOnPlatform, reason) => {
+      const h = createHarness();
+      const spec = routeSpec({ createdOnPlatform });
+      h.registerRoute(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      h.client(spec).setRejectQuestionImpl(async () => false);
+      h.manager.observeKiloEvent(
+        kiloEvent('question.asked', { sessionID: KILO_SESSION, id: 'q1' })
+      );
+      await settle();
+      expect(h.client(spec).questionRejections).toHaveLength(2);
+      expect(h.client(spec).aborts).toEqual([KILO_SESSION]);
+      expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed', reason }]);
+    }
+  );
+
+  it('does not install the live review publisher for a replay session', async () => {
     const h = createHarness();
-    const spec = routeSpec({ createdOnPlatform: 'code-review' });
+    const spec = routeSpec({
+      createdOnPlatform: 'code-review-replay',
+      githubReviewTarget: {
+        repo: 'acme/widgets',
+        pullRequestNumber: 42,
+        appType: 'standard',
+        botUserId: '123',
+      },
+    });
     h.registerRoute(spec);
     h.manager.submit(SESSION_ID, promptPayload('m1'));
     await settle();
-    h.client(spec).setRejectQuestionImpl(async () => false);
-    h.manager.observeKiloEvent(kiloEvent('question.asked', { sessionID: KILO_SESSION, id: 'q1' }));
+    h.manager.observeKiloEvent(completedKiloTurn());
     await settle();
-    expect(h.client(spec).questionRejections).toHaveLength(2);
-    expect(h.client(spec).aborts).toEqual([KILO_SESSION]);
-    expect(outcomeFrames(h.frames)).toMatchObject([
-      { status: 'failed', reason: 'Code-review question rejection failed' },
-    ]);
+    expect(h.client(spec).prompts).toHaveLength(1);
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
   });
 
   it('does not fail a newer turn when an older question rejection finishes late', async () => {

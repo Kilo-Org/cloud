@@ -1,6 +1,10 @@
 import { relative } from 'node:path';
 
 import { matchesKiloPermissionPattern } from '../shared/profile-permission-policy.js';
+import {
+  isCodeReviewReplayOrigin,
+  isUnattendedReadOnlyReviewOrigin,
+} from '../shared/review-origin.js';
 
 const DEFAULT_DENIED_COMMAND_PATTERNS = ['rm -rf', 'sudo rm', 'mkfs', 'dd if='];
 
@@ -328,6 +332,194 @@ const CODE_REVIEW_GIT_DIR_REDIRECT_DENIED_PATTERNS = [
 const CODE_REVIEW_WRITE_REDIRECT_DENIED_PATTERNS = [
   ...CODE_REVIEW_ALLOWED_COMMANDS.filter(command => !CODE_REVIEW_PUBLICATION_COMMANDS.has(command)),
   ...CODE_REVIEW_GIT_READ_SUBCOMMANDS.map(subcommand => `git ${subcommand}`),
+].map(command => `${command} *>*`);
+
+/**
+ * Code Review Eval replay runs inside a sealed snapshot with no forge or remote
+ * access. This default-deny policy admits only local read-only inspection: no
+ * network tools, no forge CLIs, no remote git transport and no file creation.
+ * The existing dangerous-option and output-redirect denials stay in force.
+ */
+const CODE_REVIEW_REPLAY_ALLOWED_COMMANDS = [
+  'ls',
+  'cat',
+  'pwd',
+  'echo',
+  'date',
+  'stat',
+  'file',
+  'head',
+  'tail',
+  'wc',
+  'nl',
+  'cut',
+  'tr',
+  'jq',
+  'cd',
+  'find',
+  'grep',
+  'rg',
+  'sort',
+  'uniq',
+];
+
+const CODE_REVIEW_REPLAY_GIT_READ_SUBCOMMANDS = ['diff', 'log', 'show', 'status', 'rev-parse'];
+
+// `/proc` carries the process environment, and shell expansion can build any
+// path spelling before execution. Replay reads only workspace-relative paths:
+// deny absolute paths for the read commands, every `/proc` path spelling, the
+// shell-expanded forms that still contain the literal `self/environ` suffix,
+// and backslash splits of `proc` (the matcher normalizes them to slashes).
+function splitWordSlashPatterns(word: string): string[] {
+  const patterns: string[] = [];
+  for (let mask = 1; mask < 1 << (word.length - 1); mask += 1) {
+    let spelling = word.slice(0, 1);
+    for (let index = 1; index < word.length; index += 1) {
+      if ((mask & (1 << (index - 1))) !== 0) spelling += '/';
+      spelling += word.slice(index, index + 1);
+    }
+    patterns.push(`*${spelling}/*`);
+  }
+  return patterns;
+}
+
+const CODE_REVIEW_REPLAY_READ_COMMANDS = [
+  'ls',
+  'cat',
+  'stat',
+  'file',
+  'head',
+  'tail',
+  'wc',
+  'nl',
+  'cut',
+  'sort',
+  'uniq',
+];
+
+const CODE_REVIEW_REPLAY_ABSOLUTE_PATH_DENIED_PATTERNS = CODE_REVIEW_REPLAY_READ_COMMANDS.flatMap(
+  command => [`${command} /*`, `${command} * /*`]
+);
+
+const CODE_REVIEW_REPLAY_PATH_DENIED_PATTERNS = [
+  ...CODE_REVIEW_REPLAY_ABSOLUTE_PATH_DENIED_PATTERNS,
+  '*/proc/*',
+  '* proc/*',
+  '* "proc/*',
+  "* 'proc/*",
+  '* */environ *',
+  '* */environ?',
+  ...splitWordSlashPatterns('proc'),
+];
+
+// `uniq` writes its second positional operand. A pattern cannot count operands
+// after a free-form option list, so enumerate the read-only flag tokens and
+// allow one operand for each while a matching deny requires two operands.
+function uniqFlagBases(): { single: string[]; multi: string[] } {
+  const short = ['c', 'd', 'u', 'i'];
+  const single = new Set<string>();
+  const walk = (prefix: string, remaining: string[]) => {
+    if (prefix.length > 0) single.add(`uniq -${prefix}`);
+    for (const [index, letter] of remaining.entries()) {
+      walk(
+        prefix + letter,
+        remaining.filter((_, candidate) => candidate !== index)
+      );
+    }
+  };
+  walk('', short);
+  for (const flag of ['--count', '--repeated', '--unique', '--ignore-case']) {
+    single.add(`uniq ${flag}`);
+  }
+  const multi: string[] = [];
+  for (const first of short) {
+    for (const second of short) {
+      if (first !== second) multi.push(`uniq -${first} -${second}`);
+    }
+  }
+  return { single: [...single], multi };
+}
+
+const CODE_REVIEW_REPLAY_UNIQ_BASES = uniqFlagBases();
+const CODE_REVIEW_REPLAY_UNIQ_SINGLE_FILE_ALLOWED_PATTERNS =
+  CODE_REVIEW_REPLAY_UNIQ_BASES.single.map(base => `${base} *`);
+const CODE_REVIEW_REPLAY_UNIQ_TWO_OPERAND_DENIED_PATTERNS =
+  CODE_REVIEW_REPLAY_UNIQ_BASES.single.map(base => `${base} * *?`);
+const CODE_REVIEW_REPLAY_UNIQ_MULTI_SINGLE_FILE_ALLOWED_PATTERNS =
+  CODE_REVIEW_REPLAY_UNIQ_BASES.multi.map(base => `${base} *`);
+const CODE_REVIEW_REPLAY_UNIQ_MULTI_TWO_OPERAND_DENIED_PATTERNS =
+  CODE_REVIEW_REPLAY_UNIQ_BASES.multi.map(base => `${base} * *?`);
+
+const CODE_REVIEW_REPLAY_DENIED_COMMAND_PATTERNS = [
+  // `find`, `sort`, `uniq` and the git reads keep the live review option denials.
+  'sort -o *',
+  'sort * -o *',
+  'sort -o\t*',
+  'sort * -o\t*',
+  'sort -o?*',
+  'sort * -o?*',
+  'sort --output*',
+  'sort * --output*',
+  'sort --o*',
+  'sort * --o*',
+  'find *-exec*',
+  'find *-ok*',
+  'find *-delete*',
+  'find *-fprint*',
+  'find *-fls*',
+  'sort -o',
+  'sort -o*',
+  'sort -*o',
+  'sort --output',
+  'sort --output*',
+  'sort * -o',
+  'sort * -o*',
+  'sort * -*o',
+  'sort * --output',
+  'sort * --output*',
+  'sort *--compress-program*',
+  'sort *--co*',
+  // A trailing ` *` is compiled as an optional group that matches one operand,
+  // so the `?` on the last wildcard keeps `uniq README.md` allowed while
+  // refusing the two-operand form that writes its second path.
+  'uniq * *?',
+  'rg *--pre*',
+  'rg *--pre-glob*',
+  ...CODE_REVIEW_REPLAY_PATH_DENIED_PATTERNS,
+  'gh',
+  'glab',
+  'bb',
+  'git fetch',
+  'git pull',
+  'git remote',
+  'git ls-remote',
+  'git clone',
+  'git submodule',
+  'git credential',
+  'git config',
+  'mkdir',
+  'touch',
+  'curl',
+  'wget',
+];
+
+const CODE_REVIEW_REPLAY_GIT_READ_DENIED_OPTION_PATTERNS = [
+  'git diff *--output*',
+  'git log *--output*',
+  'git show *--output*',
+  'git diff *--ext-diff*',
+  'git log *--ext-diff*',
+  'git show *--ext-diff*',
+  'git diff *--text*',
+  'git log *--text*',
+  'git show *--text*',
+  'git log *--all*',
+  ...CODE_REVIEW_REPLAY_PATH_DENIED_PATTERNS,
+];
+
+const CODE_REVIEW_REPLAY_WRITE_REDIRECT_DENIED_PATTERNS = [
+  ...CODE_REVIEW_REPLAY_ALLOWED_COMMANDS,
+  ...CODE_REVIEW_REPLAY_GIT_READ_SUBCOMMANDS.map(subcommand => `git ${subcommand}`),
 ].map(command => `${command} *>*`);
 
 const SECURITY_REMEDIATION_ALLOWED_COMMANDS = [
@@ -757,6 +949,7 @@ export type CommandGuardPolicy = {
   denied: string[];
   allowedAfterDenied?: string[];
   deniedAfterAllowedOverrides?: string[];
+  allowedAfterOverrides?: string[];
   terminalDenied?: string[];
   defaultDeny?: boolean;
 };
@@ -782,7 +975,38 @@ export function getCommandGuardPolicy(
     };
   }
 
-  if (createdOnPlatform === 'code-review') {
+  if (isCodeReviewReplayOrigin(createdOnPlatform)) {
+    return {
+      policyName: 'code-review-replay-read-only',
+      allowed: CODE_REVIEW_REPLAY_ALLOWED_COMMANDS,
+      denied: [
+        ...DEFAULT_DENIED_COMMAND_PATTERNS,
+        ...CODE_REVIEW_REPLAY_DENIED_COMMAND_PATTERNS,
+        'git',
+      ],
+      allowedAfterDenied: [
+        ...CODE_REVIEW_REPLAY_GIT_READ_SUBCOMMANDS.flatMap(subcommand => [
+          `git ${subcommand}`,
+          `git ${subcommand} *`,
+        ]),
+        ...CODE_REVIEW_REPLAY_UNIQ_SINGLE_FILE_ALLOWED_PATTERNS,
+      ],
+      deniedAfterAllowedOverrides: [
+        ...CODE_REVIEW_REPLAY_GIT_READ_DENIED_OPTION_PATTERNS,
+        ...CODE_REVIEW_REPLAY_PATH_DENIED_PATTERNS,
+        ...CODE_REVIEW_REPLAY_UNIQ_TWO_OPERAND_DENIED_PATTERNS,
+        ...CODE_REVIEW_REPLAY_WRITE_REDIRECT_DENIED_PATTERNS,
+        ...CODE_REVIEW_GIT_DIR_REDIRECT_DENIED_PATTERNS,
+      ],
+      allowedAfterOverrides: CODE_REVIEW_REPLAY_UNIQ_MULTI_SINGLE_FILE_ALLOWED_PATTERNS,
+      // A shell expands `$` and a backtick before a command runs. The replay
+      // wrapper shell carries session credentials, so reject both characters.
+      terminalDenied: ['*$*', '*`*', ...CODE_REVIEW_REPLAY_UNIQ_MULTI_TWO_OPERAND_DENIED_PATTERNS],
+      defaultDeny: true,
+    };
+  }
+
+  if (isUnattendedReadOnlyReviewOrigin(createdOnPlatform)) {
     if (platform === 'bitbucket') {
       const exactAllowed = bitbucketReviewId
         ? bitbucketCodeReviewAllowedCommands(bitbucketReviewId)
@@ -856,6 +1080,9 @@ export function buildCommandGuardBashPermissions(
     bashPermissions[cmd] = 'deny';
     bashPermissions[`${cmd} *`] = 'deny';
   }
+  for (const cmd of commandGuardPolicy.allowedAfterOverrides ?? []) {
+    bashPermissions[cmd] = 'allow';
+  }
   for (const cmd of commandGuardPolicy.terminalDenied ?? []) {
     bashPermissions[cmd] = 'deny';
     bashPermissions[`${cmd} *`] = 'deny';
@@ -872,7 +1099,9 @@ export function getCommandGuardPermissions(
 ): Record<string, CommandGuardPermission> {
   const bitbucketReviewPolicy = policy.policyName === 'bitbucket-code-review-read-only';
   const securityRemediationPolicy = policy.policyName === 'security-remediation-pr';
+  const replayReviewPolicy = policy.policyName === 'code-review-replay-read-only';
   return {
+    ...(replayReviewPolicy ? { external_directory: 'deny' } : {}),
     edit: securityRemediationPolicy
       ? // The edit tool writes any path without a shell command, and git reads
         // its configuration from both the repository's own file and the user's

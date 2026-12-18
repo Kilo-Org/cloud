@@ -154,9 +154,12 @@ function parentMetadata(workspace?: Record<string, unknown>, identity?: Record<s
   };
 }
 
+const snapshotOrigin = 'https://sealed-snapshots.example.com';
+
 const context = {
   env: {
     HYPERDRIVE: { connectionString: 'postgres://preflight-test' },
+    CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: snapshotOrigin,
   } as TRPCContext['env'],
   userId: 'user-123',
   authToken: 'test-auth-token',
@@ -191,6 +194,180 @@ describe('session creation preflight', () => {
     parentMetadataMock.mockResolvedValue(parentMetadata());
     balanceMock.mockResolvedValue({ success: true });
   });
+
+  it.each([
+    ['a public caller', {}],
+    ['the web workload', { internalServiceWorkload: 'web' }],
+    ['the code-review workload', { internalServiceWorkload: 'kilo-code-review-worker' }],
+    ['the local dev-stack workload', { internalServiceWorkload: 'dev-stack' }],
+  ])(
+    'refuses a code-review-replay create from %s before ownership work',
+    async (_label, caller) => {
+      const creation = request({
+        repository: { type: 'git', url: 'https://snapshots.example.com/repo.git' },
+        options: { createdOnPlatform: 'code-review-replay' },
+      });
+      await expect(
+        preflightSessionCreation(creation, { ...context, ...caller }, 'prepareSession')
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Code-review replay requires the internal eval workload',
+      });
+      expect(assertOrganizationMembershipMock).not.toHaveBeenCalled();
+      expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it('admits a code-review-replay create from the internal eval workload with explicit-profile-only resolution', async () => {
+    const creation = request({
+      repository: {
+        type: 'git',
+        url: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+      },
+      options: { createdOnPlatform: 'code-review-replay' },
+      runtime: { egressMode: 'allowlist', egressAudit: true },
+    });
+    const resolved = await preflightSessionCreation(
+      creation,
+      { ...context, internalServiceWorkload: 'kilo-code-review-eval' },
+      'prepareSession'
+    );
+    expect(resolved.options?.createdOnPlatform).toBe('code-review-replay');
+    expect(resolved.runtime).toEqual({
+      egressMode: 'allowlist',
+      egressAudit: true,
+    });
+    expect(profileResolutionPolicyForSessionCreateOrigin('code-review-replay')).toEqual({
+      defaultProfileResolution: 'explicit-profile-only',
+    });
+  });
+
+  it.each([
+    ['omitted mode', { egressAudit: true }],
+    ['omitted audit', { egressMode: 'allowlist' as const }],
+    ['audit false', { egressMode: 'allowlist' as const, egressAudit: false }],
+    ['unrestricted with audit', { egressMode: 'unrestricted' as const, egressAudit: true }],
+  ])('rejects a code-review-replay create with %s egress policy', async (_label, runtime) => {
+    const creation = request({
+      repository: {
+        type: 'git',
+        url: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+      },
+      options: { createdOnPlatform: 'code-review-replay' },
+      runtime,
+    });
+    await expect(
+      preflightSessionCreation(
+        creation,
+        { ...context, internalServiceWorkload: 'kilo-code-review-eval' },
+        'prepareSession'
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects extra caller and profile hosts on a code-review-replay create', async () => {
+    const base = {
+      repository: {
+        type: 'git' as const,
+        url: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+      },
+      options: { createdOnPlatform: 'code-review-replay' },
+    };
+    await expect(
+      preflightSessionCreation(
+        request({
+          ...base,
+          runtime: {
+            egressMode: 'allowlist',
+            egressAllowlist: ['caller.example.com'],
+            egressAudit: true,
+          },
+        }),
+        { ...context, internalServiceWorkload: 'kilo-code-review-eval' },
+        'prepareSession'
+      )
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Code-review replay derives its egress allowlist on the server',
+    });
+
+    mergeProfileConfigurationMock.mockResolvedValueOnce({
+      networkSecrets: {
+        TOKEN: {
+          allowedHosts: ['profile.example.com'],
+          locations: ['header'],
+          envelope: {
+            encryptedData: 'synthetic',
+            encryptedDEK: 'synthetic',
+            algorithm: 'rsa-aes-256-gcm',
+            version: 1,
+          },
+        },
+      },
+    });
+    await expect(
+      preflightSessionCreation(
+        request({
+          ...base,
+          profile: { id: '00000000-0000-4000-8000-000000000001' },
+          runtime: { egressMode: 'allowlist', egressAudit: true },
+        }),
+        { ...context, internalServiceWorkload: 'kilo-code-review-eval' },
+        'prepareSession'
+      )
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Code-review replay profiles cannot add egress hosts',
+    });
+  });
+
+  it.each([
+    'https://github.com/Kilo-Org/kilocode.git',
+    'https://github.com/s/capability/repo.git',
+    'https://snapshots.example.com/repo.git',
+    'https://other-snapshots.example.com/s/capability/repo.git',
+  ])('rejects a non-snapshot replay repository host: %s', async url => {
+    await expect(
+      preflightSessionCreation(
+        request({
+          repository: { type: 'git', url },
+          options: { createdOnPlatform: 'code-review-replay' },
+          runtime: { egressMode: 'allowlist', egressAudit: true },
+        }),
+        { ...context, internalServiceWorkload: 'kilo-code-review-eval' },
+        'prepareSession'
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it.each([undefined, '', 'http://sealed-snapshots.example.com', snapshotOrigin + '/path'])(
+    'rejects a code-review-replay create when the configured eval snapshot origin is invalid: %s',
+    async configuredOrigin => {
+      await expect(
+        preflightSessionCreation(
+          request({
+            repository: {
+              type: 'git',
+              url: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+            },
+            options: { createdOnPlatform: 'code-review-replay' },
+            runtime: { egressMode: 'allowlist', egressAudit: true },
+          }),
+          {
+            ...context,
+            env: {
+              ...context.env,
+              ...(configuredOrigin === undefined
+                ? { CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: undefined }
+                : { CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: configuredOrigin }),
+            },
+            internalServiceWorkload: 'kilo-code-review-eval',
+          },
+          'prepareSession'
+        )
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+  );
 
   it('checks organization access for an automation caller and not for an interactive create', async () => {
     const creation = request({

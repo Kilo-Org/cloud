@@ -3785,6 +3785,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       (existing.workspace?.egressAudit ?? false) === (metadata.workspace?.egressAudit ?? false) &&
       (this.registration.sandboxSelection?.egressAudit ?? false) ===
         (sandboxSelection.egressAudit ?? false) &&
+      (this.registration.sandboxSelection?.includeStandardGitDomains ?? true) ===
+        (sandboxSelection.includeStandardGitDomains ?? true) &&
       (existing.initialMessage?.id ?? null) === (messageId ?? null) &&
       (existing.clone?.cloneUpToMessageId ?? null) === (metadata.clone?.cloneUpToMessageId ?? null)
     );

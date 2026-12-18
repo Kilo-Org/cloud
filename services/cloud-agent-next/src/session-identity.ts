@@ -1,17 +1,30 @@
 import { CONTROL_PLANE_SESSION_PREFIX } from '@kilocode/session-ingest-contracts';
+import {
+  CODE_REVIEW_ORIGIN,
+  CODE_REVIEW_REPLAY_ORIGIN,
+  isUnattendedReadOnlyReviewOrigin,
+} from './shared/review-origin.js';
 import type { SessionId } from './types.js';
 
 export {
   CONTROL_PLANE_SESSION_PREFIX,
   isControlPlaneSessionId as isControlSession,
 } from '@kilocode/session-ingest-contracts';
+export {
+  CODE_REVIEW_ORIGIN,
+  CODE_REVIEW_REPLAY_ORIGIN,
+  isCodeReviewReplayOrigin,
+  isUnattendedReadOnlyReviewOrigin,
+} from './shared/review-origin.js';
 
 export function generateSessionId(): SessionId {
   return `${CONTROL_PLANE_SESSION_PREFIX}${crypto.randomUUID()}`;
 }
 
 /** `billingOrigin` value that identifies a Code Reviewer session. */
-export const CODE_REVIEW_PLATFORM = 'code-review';
+export const CODE_REVIEW_PLATFORM = CODE_REVIEW_ORIGIN;
+/** `billingOrigin` value that identifies a Code Review Eval replay session. */
+export const CODE_REVIEW_REPLAY_PLATFORM = CODE_REVIEW_REPLAY_ORIGIN;
 
 /**
  * The STS workload of `services/code-review-infra`. Only this caller (or a
@@ -19,6 +32,9 @@ export const CODE_REVIEW_PLATFORM = 'code-review';
  * code-review origin; a public request keeps the rejection.
  */
 export const CODE_REVIEW_WORKLOAD = 'kilo-code-review-worker';
+
+/** The STS workload of the trusted internal Code Review Eval worker. */
+export const CODE_REVIEW_REPLAY_WORKLOAD = 'kilo-code-review-eval';
 
 export function isTrustedCodeReviewAllocationOrigin(input: {
   internalServiceWorkload?: string;
@@ -28,6 +44,16 @@ export function isTrustedCodeReviewAllocationOrigin(input: {
     input.internalServiceWorkload === CODE_REVIEW_WORKLOAD ||
     input.botGrantPlatform === CODE_REVIEW_PLATFORM
   );
+}
+
+/**
+ * Only the trusted internal eval worker may create a `code-review-replay`
+ * session. Public callers and every other service workload are refused.
+ */
+export function isTrustedCodeReviewReplayOrigin(input: {
+  internalServiceWorkload?: string;
+}): boolean {
+  return input.internalServiceWorkload === CODE_REVIEW_REPLAY_WORKLOAD;
 }
 
 /**
@@ -71,8 +97,8 @@ export function requiredProviderCapability(
 ): 'review' | 'remediation' | undefined {
   if (origin?.createdOnPlatform === 'security-remediation') return 'remediation';
   if (
-    origin?.billingOrigin === CODE_REVIEW_PLATFORM ||
-    origin?.createdOnPlatform === CODE_REVIEW_PLATFORM
+    isUnattendedReadOnlyReviewOrigin(origin?.billingOrigin) ||
+    isUnattendedReadOnlyReviewOrigin(origin?.createdOnPlatform)
   ) {
     return 'review';
   }

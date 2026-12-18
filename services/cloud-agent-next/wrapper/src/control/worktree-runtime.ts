@@ -32,6 +32,18 @@ import {
   type GitSigningEnvironment,
 } from '../../../src/shared/runtime-environment.js';
 import { kiloServerEnvForOrigin } from '../../../src/shared/kilo-server-env.js';
+import { isCodeReviewReplayOrigin } from '../../../src/shared/review-origin.js';
+import {
+  REPLAY_SANDBOX_SHELL_ENV,
+  REPLAY_SANDBOX_WORKSPACE_ENV,
+} from '../../../src/shared/replay-sandbox.js';
+import { REPLAY_SANDBOX_SHELL_PATH } from '../../../src/shared/runtime-distribution.js';
+import {
+  EVAL_REVIEW_MCP_BINARY,
+  EVAL_REVIEW_MCP_SERVER_NAME,
+  EVAL_REVIEW_MCP_TIMEOUT_MS,
+  EVAL_REVIEW_TOOL_PERMISSION_KEY,
+} from '../../../src/shared/eval-review-capture.js';
 import { type WrapperKiloClient } from '../kilo-api.js';
 
 export type WorktreeKiloAuth = NonNullable<SessionAttachPayload['kilo']>;
@@ -149,13 +161,46 @@ export function buildWorktreeKiloEnvironment(
   }
 
   const modelLimitEntries = buildModelContextLimitEntries(runtimeConfig?.modelContextLimits);
+  const replayReview = isCodeReviewReplayOrigin(runtimeConfig?.createdOnPlatform);
+  // The eval capture server is wrapper-owned and replay-only. It validates a
+  // structured review submission and makes no network call or token read.
+  const mcpServers: Record<string, unknown> = {
+    ...Object.fromEntries(
+      Object.entries(mcp ?? {}).filter(
+        ([name]) => name !== GITHUB_REVIEW_MCP_SERVER_NAME && name !== WORKSPACE_MCP_SERVER_NAME
+      )
+    ),
+    ...(runtimeConfig?.cloudAgentMcp
+      ? {
+          [WORKSPACE_MCP_SERVER_NAME]: {
+            type: 'remote',
+            url: runtimeConfig.cloudAgentMcp.url,
+            oauth: false,
+            headers: { Authorization: `Bearer ${runtimeConfig.cloudAgentMcp.token}` },
+          },
+        }
+      : {}),
+    ...(replayReview
+      ? {
+          [EVAL_REVIEW_MCP_SERVER_NAME]: {
+            type: 'local',
+            command: [EVAL_REVIEW_MCP_BINARY],
+            timeout: EVAL_REVIEW_MCP_TIMEOUT_MS,
+            // Keep the capture tool in the model's direct tool list.
+            codemode: false,
+          },
+        }
+      : {}),
+  };
   let config = JSON.stringify({
     autoupdate: false,
     snapshot: false,
+    ...(replayReview ? { shell: REPLAY_SANDBOX_SHELL_PATH } : {}),
     permission: {
       ...CONTROL_PLANE_SANDBOX_PERMISSION,
       ...runtimeConfig?.permission,
       ...NATIVE_WAKEUP_DENIALS,
+      ...(replayReview ? { [EVAL_REVIEW_TOOL_PERMISSION_KEY]: 'allow' } : {}),
     },
     provider: {
       kilo: {
@@ -168,27 +213,8 @@ export function buildWorktreeKiloEnvironment(
         ...(modelLimitEntries ? { models: modelLimitEntries } : {}),
       },
     },
-    ...(mcp || runtimeConfig?.cloudAgentMcp
-      ? {
-          mcp: {
-            ...Object.fromEntries(
-              Object.entries(mcp ?? {}).filter(
-                ([name]) =>
-                  name !== GITHUB_REVIEW_MCP_SERVER_NAME && name !== WORKSPACE_MCP_SERVER_NAME
-              )
-            ),
-            ...(runtimeConfig?.cloudAgentMcp
-              ? {
-                  [WORKSPACE_MCP_SERVER_NAME]: {
-                    type: 'remote',
-                    url: runtimeConfig.cloudAgentMcp.url,
-                    oauth: false,
-                    headers: { Authorization: `Bearer ${runtimeConfig.cloudAgentMcp.token}` },
-                  },
-                }
-              : {}),
-          },
-        }
+    ...(mcp !== undefined || runtimeConfig?.cloudAgentMcp !== undefined || replayReview
+      ? { mcp: mcpServers }
       : {}),
   });
   if (runtimeConfig?.githubReviewTarget) {
@@ -246,6 +272,17 @@ export function buildWorktreeKiloEnvironment(
     KILO_SESSION_INGEST_URL: kilo.targets.sessionIngestBaseUrl,
     KILO_CONFIG_CONTENT: config,
     OPENCODE_CONFIG_CONTENT: config,
+    // Replay sessions run bash only through the wrapper-owned launcher, which
+    // enforces the workspace boundary and scrubs credentials. The wrapper also
+    // verifies this launcher before starting the runtime; it never falls back
+    // to an unrestricted shell.
+    ...(replayReview
+      ? {
+          [REPLAY_SANDBOX_WORKSPACE_ENV]: directory,
+          [REPLAY_SANDBOX_SHELL_ENV]: REPLAY_SANDBOX_SHELL_PATH,
+          SHELL: REPLAY_SANDBOX_SHELL_PATH,
+        }
+      : {}),
     // Every process in the sandbox authenticates git through the platform's
     // read-only helper: the wrapper's own clone/fetch, the Kilo CLI and the
     // workspace terminal. The credential itself lives in the per-session record,

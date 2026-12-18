@@ -594,6 +594,36 @@ describe('personal scoped session reads', () => {
   });
 });
 
+describe('getSession repository metadata', () => {
+  const snapshotUrl = 'https://sealed-snapshots.example.com/s/synthetic-capability-496/repo.git';
+
+  it('omits gitUrl from replay responses while keeping the preparation URL in metadata', async () => {
+    const harness = setup('code-review-replay');
+    const metadata = await harness.stub.getMetadata();
+    metadata.repository = { type: 'git', url: snapshotUrl };
+
+    const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
+
+    expect(result.createdOnPlatform).toBe('code-review-replay');
+    expect(result).not.toHaveProperty('gitUrl');
+    const json = JSON.stringify(result);
+    expect(json).not.toContain(snapshotUrl);
+    expect(json).not.toContain('synthetic-capability-496');
+    expect(metadata.repository).toEqual({ type: 'git', url: snapshotUrl });
+  });
+
+  it('keeps gitUrl for a non-replay generic git session', async () => {
+    const harness = setup('cloud-agent-web');
+    const metadata = await harness.stub.getMetadata();
+    const gitUrl = 'https://git.example.com/acme/repo.git';
+    metadata.repository = { type: 'git', url: gitUrl };
+
+    const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
+
+    expect(result.gitUrl).toBe(gitUrl);
+  });
+});
+
 describe('getSession runtime agents', () => {
   it('projects stored mode, hidden and disable while retaining subagents', async () => {
     const harness = setup();

@@ -572,6 +572,249 @@ describe('code-review command guard policy', () => {
   });
 });
 
+describe('code-review-replay command guard policy', () => {
+  function replayPolicy() {
+    const policy = getCommandGuardPolicy('code-review-replay');
+    if (!policy) throw new Error('Expected code-review-replay command guard policy');
+    return policy;
+  }
+
+  it('is a default-deny read-only policy with explicit forge, remote and staging denials', () => {
+    const policy = replayPolicy();
+    expect(policy.policyName).toBe('code-review-replay-read-only');
+    expect(policy.defaultDeny).toBe(true);
+    expect(policy.allowed).toEqual([
+      'ls',
+      'cat',
+      'pwd',
+      'echo',
+      'date',
+      'stat',
+      'file',
+      'head',
+      'tail',
+      'wc',
+      'nl',
+      'cut',
+      'tr',
+      'jq',
+      'cd',
+      'find',
+      'grep',
+      'rg',
+      'sort',
+      'uniq',
+    ]);
+    const permissions = buildCommandGuardBashPermissions(policy);
+    expect(permissions['*']).toBe('deny');
+    for (const denied of [
+      'gh',
+      'gh *',
+      'glab',
+      'glab *',
+      'bb',
+      'bb *',
+      'git',
+      'git *',
+      'git fetch',
+      'git fetch *',
+      'git pull',
+      'git pull *',
+      'git remote',
+      'git ls-remote',
+      'git clone',
+      'git submodule',
+      'git credential',
+      'git config',
+      'rg *--pre*',
+      'rg *--pre-glob*',
+      'mkdir',
+      'touch',
+      'curl',
+      'wget',
+    ]) {
+      expect(permissions[denied], denied).toBe('deny');
+    }
+    for (const retained of [
+      'find *-exec*',
+      'find *-ok*',
+      'find *-delete*',
+      'find *-fprint*',
+      'find *-fls*',
+      'sort -o *',
+      'sort * -o *',
+      'sort * --output*',
+      'sort --output*',
+      'sort *--compress-program*',
+      'sort *--co*',
+      'uniq * *?',
+      'git diff *--output*',
+      'git log *--ext-diff*',
+      'git show *--text*',
+      'echo *>*',
+      'cat *>*',
+      'git diff *>*',
+      '*>.git/*',
+      'cat /*',
+      'cat * /*',
+      '*/proc/*',
+      '* proc/*',
+      '* "proc/*',
+      "* 'proc/*",
+      '* */environ *',
+      '* */environ?',
+      '*pr/oc/*',
+      'uniq -c * *?',
+      'uniq -ci * *?',
+      'uniq -c -d * *?',
+      '*$*',
+      '*`*',
+      'git log *--all*',
+    ]) {
+      expect(permissions[retained], retained).toBe('deny');
+    }
+  });
+
+  it.each([
+    'ls -la',
+    'cat src/app.ts',
+    'pwd',
+    'echo hello',
+    'date -u',
+    'stat src/app.ts',
+    'file README.md',
+    'head -20 src/app.ts',
+    'tail -n 40 src/app.ts',
+    'wc -l src/app.ts',
+    'nl src/app.ts',
+    'cut -d, -f1 data.csv',
+    'tr a-z A-Z',
+    'jq . package.json',
+    'cd src',
+    'find . -name "*.ts" -type f',
+    'grep -rn "createSession" src',
+    'rg -n "createSession" src',
+    'sort -u src/app.ts',
+    'sort proc',
+    'uniq',
+    'uniq README.md',
+    'uniq -c README.md',
+    'uniq -d README.md',
+    'uniq -c -d README.md',
+    'uniq -ci README.md',
+    'uniq --count README.md',
+    'rg -n proc README.md',
+    'grep -n proc README.md',
+    'rg -n "/api" README.md',
+    'rg -n "foo /bar" README.md',
+    'grep -n "see /etc/hosts" README.md',
+    "jq '.a / .b' package.json",
+    'cat README.md',
+    'git diff',
+    'git diff HEAD~1..HEAD',
+    'git log --oneline -5',
+    'git show HEAD:src/app.ts',
+    'git status --porcelain',
+    'git rev-parse HEAD',
+  ])('allows the read-only command %s', command => {
+    expect(
+      resolveCommandGuardBashPermission(buildCommandGuardBashPermissions(replayPolicy()), command)
+    ).toBe('allow');
+  });
+
+  it.each([
+    'gh pr view 42',
+    'gh pr diff 42',
+    'gh api repos/o/r/pulls/7/reviews --input -',
+    'glab mr view 42',
+    'glab api --method POST projects/o%2Fr/merge_requests/7/notes --input -',
+    'bb pr view 42',
+    'bb comments list 42',
+    'git fetch origin',
+    'git pull',
+    'git remote -v',
+    'git ls-remote origin',
+    'git clone https://example.com/repo.git',
+    'git submodule update --init',
+    'git credential fill',
+    'git config --list',
+    'git push',
+    'git commit -m note',
+    'git -C . diff',
+    'git diff --output=out.patch HEAD',
+    'git log --ext-diff -1',
+    'git log --all',
+    'git show --text HEAD',
+    'cat /proc/*/environ',
+    'cat /proc/self/environ',
+    'cat /proc',
+    'cat /./proc/self/environ',
+    'cat //proc/self/environ',
+    'cat /tmp/../proc/self/environ',
+    'cat proc/self/environ',
+    'cat "proc/self/environ"',
+    "cat 'proc/self/environ'",
+    'cd / && cat proc/self/environ',
+    'head -c 200 /./proc/self/environ',
+    'ls /proc',
+    'cat /pr\\oc/self/environ',
+    'cat /pro"c"/self/environ',
+    "cat /pro''c/self/environ",
+    'cat /{proc,}/self/environ',
+    'cat /p*/self/environ',
+    'cat /pro?/self/environ',
+    'head -c 200 /p*/self/environ',
+    'cd / && cat pro"c"/self/environ',
+    'cat $HOME/../../p*/s*/environ',
+    'cd src/rootlink && cat p*/s*/environ',
+    'cat src/rootlink/p*/s*/environ',
+    'cat src/rootlink/p*/s*/environ*',
+    'cat src/rootlink/p*/1/environ',
+    'echo $KILOCODE_TOKEN',
+    'echo "$KILOCODE_TOKEN"',
+    'echo ${#KILOCODE_TOKEN}',
+    'echo $KILO_AUTH_CONTENT',
+    'echo `printenv`',
+    'cat /tmp/repo/README.md',
+    'uniq -c README.md /tmp/uniq.txt',
+    'uniq -d README.md /tmp/uniq.txt',
+    'uniq -c -d README.md /tmp/uniq.txt',
+    'uniq -ci README.md /tmp/uniq.txt',
+    'rg --pre=sh foo src',
+    'rg --pre sh foo src',
+    'rg --pre-glob "*.ts" foo src',
+    'mkdir staging',
+    'touch marker',
+    'curl https://github.com',
+    'wget https://github.com/file',
+    'find . -exec sh -c id +',
+    'find . -delete',
+    'sort -o out.txt src/app.ts',
+    'sort --compress-program=/bin/sh src/app.ts',
+    'uniq in.txt out.txt',
+    'cat src/app.ts > copy.ts',
+    'echo hi >> .git/config',
+    'git diff > .git/config',
+    'python3 -c "print(1)"',
+    'node -e "console.log(1)"',
+    'env',
+  ])('denies the command %s', command => {
+    expect(
+      resolveCommandGuardBashPermission(buildCommandGuardBashPermissions(replayPolicy()), command)
+    ).toBe('deny');
+  });
+
+  it('denies edit, webfetch, websearch and codesearch tool permissions', () => {
+    const permissions = getCommandGuardPermissions(replayPolicy(), '/workspace/app');
+    expect(permissions.external_directory).toBe('deny');
+    expect(permissions.edit).toBe('deny');
+    expect(permissions.webfetch).toBe('deny');
+    expect(permissions.websearch).toBe('deny');
+    expect(permissions.codesearch).toBe('deny');
+    expect(permissions.bash).toMatchObject({ '*': 'deny', rg: 'allow', 'git diff': 'allow' });
+  });
+});
+
 describe('security-remediation push command guard policy', () => {
   it('requires a push that carries an option or a forcing refspec to be denied', () => {
     const policy = getCommandGuardPolicy('security-remediation', 'github');

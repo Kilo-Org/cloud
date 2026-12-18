@@ -13,7 +13,14 @@ describe('isInteractiveSessionOrigin', () => {
   });
 
   it('keeps unattended origins non-interactive', () => {
-    for (const origin of ['code-review', 'security-remediation', 'slack', 'api', undefined]) {
+    for (const origin of [
+      'code-review',
+      'code-review-replay',
+      'security-remediation',
+      'slack',
+      'api',
+      undefined,
+    ]) {
       expect(isInteractiveSessionOrigin(origin)).toBe(false);
     }
   });

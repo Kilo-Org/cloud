@@ -127,6 +127,46 @@ describe('Bitbucket review target projection', () => {
   );
 });
 
+describe('code-review-replay credential isolation', () => {
+  it('prepares the sealed generic git source without an SCM capability or review target', async () => {
+    const input = localPreparation();
+    input.source.createdOnPlatform = 'code-review-replay';
+    input.source.repository = {
+      type: 'git',
+      url: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+    };
+    const { grant, payload } = await prepareCredentialGrant(input);
+    expect(grant.scm).toBeUndefined();
+    expect(payload.git).toEqual({
+      url: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+    });
+    expect(payload.githubReviewTarget).toBeUndefined();
+    expect(payload.reviewPublicationTarget).toBeUndefined();
+    expect(payload.env).not.toHaveProperty('GH_TOKEN');
+    expect(payload.env).not.toHaveProperty('GITLAB_TOKEN');
+    expect(payload.env).not.toHaveProperty('BITBUCKET_TOKEN');
+  });
+
+  it.each([
+    { type: 'github' as const, repo: 'acme/widgets' },
+    { type: 'gitlab' as const, url: 'https://gitlab.com/acme/widgets.git' },
+    {
+      type: 'bitbucket' as const,
+      url: 'https://bitbucket.org/acme/widgets.git',
+      workspaceUuid: '33333333-3333-4333-8333-333333333333',
+      repositoryUuid: '44444444-4444-4444-8444-444444444444',
+    },
+  ])('refuses a %s repository for code-review-replay', async repository => {
+    const input = localPreparation();
+    input.source.createdOnPlatform = 'code-review-replay';
+    input.source.orgId = 'org-1';
+    input.source.repository = repository;
+    await expect(prepareCredentialGrant(input)).rejects.toThrow(
+      'Invalid contained worktree credentials'
+    );
+  });
+});
+
 describe('credentials with private control-plane upstreams', () => {
   it('keeps loopback upstreams behind the HTTPS runtime facade', async () => {
     const input = localPreparation();

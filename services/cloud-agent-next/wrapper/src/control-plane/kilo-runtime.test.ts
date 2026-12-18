@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -271,6 +272,67 @@ function createRuntime(options: {
     runtime,
   };
 }
+
+describe('replay sandbox boundary launch check', () => {
+  it('refuses to start a replay runtime without the verified shell launcher', async () => {
+    const spawner = createSpawner();
+    const feed = createFeedFactory();
+    const probe = createProbe(true);
+    const scheduler = createScheduler();
+    const shell = '/nonexistent/kilo-replay-shell';
+    const { runtime } = createRuntime({
+      spawner,
+      feed,
+      probe,
+      scheduler,
+      env: {
+        KILO_REPLAY_WORKSPACE: '/workspace/repo',
+        KILO_REPLAY_SHELL: shell,
+        SHELL: shell,
+        KILO_CONFIG_CONTENT: JSON.stringify({ shell }),
+      },
+    });
+    let thrown: unknown;
+    try {
+      await runtime.ensure();
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toBe('Replay sandbox boundary unavailable');
+    expect(spawner.spawnCount()).toBe(0);
+  });
+
+  it('starts a replay runtime when the verified shell launcher is wired into the config', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'replay-runtime-shell-'));
+    try {
+      const shell = path.join(root, 'kilo-replay-shell');
+      writeFileSync(shell, '#!/bin/sh\nexit 126\n');
+      chmodSync(shell, 0o755);
+      const spawner = createSpawner();
+      const feed = createFeedFactory();
+      const probe = createProbe(true);
+      const scheduler = createScheduler();
+      const { runtime } = createRuntime({
+        spawner,
+        feed,
+        probe,
+        scheduler,
+        env: {
+          KILO_REPLAY_WORKSPACE: '/workspace/repo',
+          KILO_REPLAY_SHELL: shell,
+          SHELL: shell,
+          KILO_CONFIG_CONTENT: JSON.stringify({ shell }),
+        },
+      });
+      await runtime.ensure();
+      expect(spawner.spawnCount()).toBe(1);
+      await runtime.shutdown();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('prepareKiloFilesystem', () => {
   it('writes auth.json and the Cloud Agent rules with the reserved port of the provider', async () => {

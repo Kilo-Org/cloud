@@ -45,6 +45,7 @@ export const GRANT_VALIDATION_REASONS = [
   'invalid_directory',
   'invalid_scope_id',
   'github_repo_shape',
+  'code_review_replay_repository',
   'explicit_repository_token',
   'vercel_contained_repository',
   'unmanaged_gitlab_token',

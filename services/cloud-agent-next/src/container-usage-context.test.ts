@@ -347,6 +347,29 @@ describe('container usage context', () => {
     expect(input.metadata?.origin).toBe('cloud-agent');
   });
 
+  it('keeps the trusted code-review-replay billing origin on the review container class', () => {
+    const sandboxId = `sbx-${'b'.repeat(48)}` as SandboxId;
+    const input = buildSandboxBillingInput(
+      {
+        ...metadata({
+          sessionId: 'workspace_replay',
+          userId: 'user_replay',
+          billingOrigin: 'code-review-replay',
+        }),
+        workspace: {
+          sandboxId,
+          sandboxProvider: 'cloudflare-containers',
+          sandboxKind: 'code-review',
+        },
+      },
+      sandboxId
+    );
+    expect(input.metadata?.origin).toBe('code-review-replay');
+    expect(() =>
+      assertSandboxBillingAllocation('SandboxContainersCodeReview', input)
+    ).not.toThrow();
+  });
+
   it('rejects session attribution and extra metadata for shared sandboxes', () => {
     expect(() =>
       assertSandboxBillingAllocation('SandboxContainment', {

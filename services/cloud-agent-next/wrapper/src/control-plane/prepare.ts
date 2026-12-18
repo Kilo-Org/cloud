@@ -90,6 +90,8 @@ import {
   type RunSetupCommand,
 } from './repository-preparation.js';
 import { createStepBudget, type StepBudget } from './step-budget.js';
+import { scrubReplaySnapshotCheckout } from './replay-checkout.js';
+import { isCodeReviewReplayOrigin } from '../../../src/shared/review-origin.js';
 import { defaultHomeRoots, routeHome, type HomeRoots } from './workspace-home.js';
 import { workspaceConfigRuntimeKey } from '../../../src/shared/workspace-config.js';
 import { restoreRootRecoveries } from './root-recovery.js';
@@ -1915,6 +1917,32 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         const installsSkills = spec.runtimeSkills?.some(skill => skill.source !== undefined);
         currentStep = installsSkills ? 'setup' : 'kilo_runtime';
         signal.throwIfAborted();
+        if (isCodeReviewReplayOrigin(spec.createdOnPlatform)) {
+          const snapshotUrls = [spec.git?.url, ...roots.map(root => root.spec.git?.url)].filter(
+            (value): value is string => value !== undefined
+          );
+          const snapshotUrl = [...new Set(snapshotUrls)];
+          const [snapshot] = snapshotUrl;
+          if (snapshot === undefined || snapshotUrl.length !== 1) {
+            throw new WrapperBootstrapError({
+              code: 'WORKSPACE_SETUP_FAILED',
+              message: 'Replay checkout has no single snapshot source',
+              retryable: false,
+            });
+          }
+          try {
+            await scrubReplaySnapshotCheckout({
+              roots: roots.map(root => root.directory),
+              snapshotUrl: snapshot,
+            });
+          } catch (error) {
+            throw new WrapperBootstrapError({
+              code: 'WORKSPACE_SETUP_FAILED',
+              message: error instanceof Error ? error.message : 'Replay checkout scrub failed',
+              retryable: false,
+            });
+          }
+        }
         await profileMaterializer.materialize(home, spec, {
           run: (command, args, options) =>
             (deps.runSkillInstall ?? runProcess)(command, args, {

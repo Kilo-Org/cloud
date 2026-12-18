@@ -158,7 +158,10 @@ import {
   ja4FromHeaders,
 } from '@kilocode/web-shared/lib/bouncer/credit-events';
 import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gate';
-import { retrievePaymentMethodInfo } from '@/lib/stripePaymentMethodInfo';
+import {
+  invalidatePaymentMethodInfoCache,
+  retrievePaymentMethodInfo,
+} from '@/lib/stripePaymentMethodInfo';
 import type { AutoTopUpAmountCents } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import {
   AutoTopUpAmountCentsSchema,
@@ -2087,6 +2090,10 @@ export const userRouter = createTRPCRouter({
     }),
 
   removeAutoTopUpPaymentMethod: baseProcedure.mutation(async ({ ctx }) => {
+    const config = await db.query.auto_top_up_configs.findFirst({
+      columns: { stripe_payment_method_id: true },
+      where: eq(auto_top_up_configs.owned_by_user_id, ctx.user.id),
+    });
     await db
       .delete(auto_top_up_configs)
       .where(eq(auto_top_up_configs.owned_by_user_id, ctx.user.id));
@@ -2094,6 +2101,9 @@ export const userRouter = createTRPCRouter({
       .update(kilocode_users)
       .set({ auto_top_up_enabled: false })
       .where(eq(kilocode_users.id, ctx.user.id));
+    if (config?.stripe_payment_method_id) {
+      invalidatePaymentMethodInfoCache(config.stripe_payment_method_id);
+    }
     return successResult();
   }),
 

@@ -5,6 +5,7 @@ import {
   getStripeClient,
   invalidateStripePaymentMethodCache,
 } from '@kilocode/web-shared/lib/stripe-client';
+import { invalidatePaymentMethodInfoCache } from '@/lib/stripePaymentMethodInfo';
 import {
   getStripeChargeInvoice,
   getStripeInvoiceChargeId,
@@ -884,6 +885,7 @@ async function handleAutoTopUpSetup(
       // Include the predicate so Postgres can match the conflict target.
       targetWhere: sql`${auto_top_up_configs.owned_by_user_id} IS NOT NULL`,
     });
+  invalidatePaymentMethodInfoCache(paymentMethodId);
 
   // Enable auto-top-up for the user
   await db
@@ -964,6 +966,7 @@ async function handleOrgAutoTopUpSetup(
       },
       targetWhere: sql`${auto_top_up_configs.owned_by_organization_id} IS NOT NULL`,
     });
+  invalidatePaymentMethodInfoCache(paymentMethodId);
 
   await db
     .update(organizations)
@@ -1274,6 +1277,9 @@ async function handlePaymentMethodEvent(
     | Stripe.PaymentMethodUpdatedEvent
 ) {
   const paymentMethod = event.data.object;
+  // Any payment method change invalidates the cached card details (and marks stale in-flight
+  // lookups so they cannot repopulate the cache).
+  invalidatePaymentMethodInfoCache(paymentMethod.id);
   if (event.type === 'payment_method.detached') {
     await db
       .update(payment_methods)

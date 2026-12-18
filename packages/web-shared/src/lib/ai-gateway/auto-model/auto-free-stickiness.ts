@@ -1,4 +1,6 @@
 import { autoFreeStickyModelRedisKey, type RedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
+import type { StreamObserver } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import {
   readSessionCache,
   sessionCacheDigest,
@@ -7,13 +9,10 @@ import {
 
 const CACHE = 'auto-free-stickiness';
 
-/**
- * How long a session keeps its kilo-auto/free model after its last 2xx answer. A stream that fails
- * after its 2xx headers still counts; stickiness is best effort.
- */
+/** How long a session keeps its kilo-auto/free model after its last successful answer. */
 export const AUTO_FREE_STICKY_TTL_SECONDS = 60 * 60;
 
-/** The session's sticky-model key and the model that served it, remembered on a 2xx answer. */
+/** The session's sticky-model key and the model that served it. */
 export type AutoFreeStickiness = { key: RedisKey; model: string };
 
 /**
@@ -36,11 +35,37 @@ export async function readAutoFreeStickyModel(key: RedisKey): Promise<string | n
   );
 }
 
-/** Keeps the session on `model` for another TTL. */
-export function rememberAutoFreeStickyModel({ key, model }: AutoFreeStickiness): void {
-  writeSessionCacheAfterResponse(CACHE, redis =>
-    redis.set(key, model, { ex: AUTO_FREE_STICKY_TTL_SECONDS })
+function isStreamRateLimit(error: unknown): boolean {
+  if (!isRecord(error)) return false;
+  return [error.code, error.type, error.status, error.error_type].some(
+    code =>
+      code === 429 ||
+      code === '429' ||
+      code === 'rate_limit_exceeded' ||
+      code === 'rate_limit_error' ||
+      code === 'RESOURCE_EXHAUSTED'
   );
+}
+
+type AutoFreeStreamObserver = StreamObserver & { readonly action: 'refresh' | 'forget' | 'keep' };
+
+export function createAutoFreeStreamObserver(signal: AbortSignal): AutoFreeStreamObserver {
+  // The first failure wins: cancelling a reader after an error frame must not mask that error.
+  let action: 'forget' | 'keep' | undefined;
+  return {
+    get action() {
+      return action ?? 'refresh';
+    },
+    onError(error) {
+      action ??= isStreamRateLimit(error) ? 'keep' : 'forget';
+    },
+    onReadError() {
+      action ??= signal.aborted ? 'keep' : 'forget';
+    },
+    onCancel() {
+      action ??= 'keep';
+    },
+  };
 }
 
 // A concurrent request may already have pinned a different model by the time this failure arrives.
@@ -53,4 +78,16 @@ const FORGET_FAILED_MODEL = `
 
 export function forgetAutoFreeStickyModel({ key, model }: AutoFreeStickiness): void {
   writeSessionCacheAfterResponse(CACHE, redis => redis.eval(FORGET_FAILED_MODEL, [key], [model]));
+}
+
+/** Register at 2xx headers, but decide only after the client stream has finished. */
+export function recordAutoFreeAnswer(
+  { key, model }: AutoFreeStickiness,
+  observer: AutoFreeStreamObserver
+): void {
+  writeSessionCacheAfterResponse(CACHE, async redis => {
+    if (observer.action === 'keep') return;
+    if (observer.action === 'forget') return redis.eval(FORGET_FAILED_MODEL, [key], [model]);
+    return redis.set(key, model, { ex: AUTO_FREE_STICKY_TTL_SECONDS });
+  });
 }

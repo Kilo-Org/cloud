@@ -67,6 +67,7 @@ export async function rewriteModelResponse_GenerateContent({
   capture,
   reasoningEffort,
   vercelRequestId,
+  streamObserver,
   keepAliveUntilFirstByte,
 }: RewriteResponseParams) {
   const headers = getOutputHeaders(response);
@@ -119,6 +120,7 @@ export async function rewriteModelResponse_GenerateContent({
           }
           progress.eventProcessed();
           const json = JSON.parse(event.data) as GenerateContentBody;
+          if (json.error != null) streamObserver?.onError(json.error);
 
           if (
             generationId === undefined &&
@@ -170,10 +172,12 @@ export async function rewriteModelResponse_GenerateContent({
         capture,
         capturedChunks,
         reasoningEffort,
-        keepAlive
+        keepAlive,
+        streamObserver
       );
     },
     cancel() {
+      streamObserver?.onCancel();
       keepAlive?.stop();
       capture?.setReadError(
         new Error('response stream was cancelled'),

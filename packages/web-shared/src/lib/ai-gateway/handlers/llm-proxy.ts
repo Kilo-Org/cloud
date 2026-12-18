@@ -8,8 +8,9 @@ import {
 import { extractPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/extractPromptInfo';
 import { resolveRequestPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
 import {
+  createAutoFreeStreamObserver,
   forgetAutoFreeStickyModel,
-  rememberAutoFreeStickyModel,
+  recordAutoFreeAnswer,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { determineFallbackFeature } from '@kilocode/web-shared/lib/ai-gateway/determineFallbackFeature';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
@@ -718,14 +719,15 @@ export async function handleLlmProxyRequest(
   }
   const stickiness =
     modelResolution.kind === 'routed' ? modelResolution.autoFreeStickiness : undefined;
+  const streamObserver = stickiness ? createAutoFreeStreamObserver(request.signal) : undefined;
   const finishAttempt = (response: NextResponseType<unknown>) => {
     // Leave the pin and its expiry alone so the client can retry a 429 on the same model.
     if (!stickiness || response.status === 429) return response;
     const upstream = attempt.type === 'success' ? attempt.response : undefined;
     if (response.status >= 400 || (upstream && upstream.status >= 400 && upstream.status !== 429)) {
       forgetAutoFreeStickyModel(stickiness);
-    } else if (upstream?.ok && response.ok) {
-      rememberAutoFreeStickyModel(stickiness);
+    } else if (upstream?.ok && response.ok && streamObserver) {
+      recordAutoFreeAnswer(stickiness, streamObserver);
     }
     return response;
   };
@@ -742,6 +744,7 @@ export async function handleLlmProxyRequest(
     : null;
 
   const response = await respondToUpstream({
+    streamObserver,
     upstream: attempt,
     request: sentRequest,
     model: effectiveModelIdLowerCased,

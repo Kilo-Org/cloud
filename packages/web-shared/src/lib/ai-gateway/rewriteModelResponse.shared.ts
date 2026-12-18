@@ -112,7 +112,15 @@ export function rewriteErrorBodyIds(body: ErrorBodyIds, ids: ResponseIdRewrite) 
   delete body.providerMetadata;
 }
 
+/** Reports failures on the stream sent to the client, after HTTP headers are committed. */
+export type StreamObserver = {
+  onError(error: unknown): void;
+  onReadError(): void;
+  onCancel(): void;
+};
+
 export type RewriteResponseParams = {
+  streamObserver?: StreamObserver;
   response: Response;
   usageContext: ResponseUsageContext;
   responseIds: ResponseIdRewrite;
@@ -464,7 +472,8 @@ export async function rewriteSseStream(
   capturedChunks: string[] | null,
   reasoningEffort: string | null,
   /** Stopped when the stream ends for any reason. */
-  keepAlive: FirstByteKeepAlive | null
+  keepAlive: FirstByteKeepAlive | null,
+  streamObserver?: StreamObserver
 ) {
   const decoder = new TextDecoder();
   const settleReadError = (error: unknown) =>
@@ -511,6 +520,7 @@ export async function rewriteSseStream(
       }
     }
   } catch (error) {
+    streamObserver?.onReadError();
     const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
     if (!responseReadError) {
       settleReadError(error);

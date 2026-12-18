@@ -21,6 +21,7 @@ import type {
   RequestLogCapture,
   ResponseIdRewrite,
   ResponseUsageContext,
+  StreamObserver,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import type { ChatGptSharingLimitCode } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
@@ -49,6 +50,7 @@ export type LogUnrewrittenResponseParams = {
 };
 
 export type RewriteModelResponseParams = {
+  streamObserver?: StreamObserver;
   response: Response;
   model: string;
   providerId: ProviderType;
@@ -212,6 +214,7 @@ export async function rewriteModelResponse({
   responseTransforms,
   providerMetadataCapture,
   onUsageLimit,
+  streamObserver,
   keepAliveUntilFirstByte,
 }: RewriteModelResponseParams): Promise<NextResponse> {
   const capture = await createRequestLogCapture(response, model, logging, null);
@@ -233,6 +236,7 @@ export async function rewriteModelResponse({
   const reasoningEffort = getReasoningEffort(logging.request);
   if (kind === 'chat_completions') {
     return rewriteModelResponse_ChatCompletions({
+      streamObserver,
       response,
       usageContext,
       responseIds,
@@ -245,6 +249,7 @@ export async function rewriteModelResponse({
   }
   if (kind === 'responses') {
     return rewriteModelResponse_Responses({
+      streamObserver,
       onUpstreamErrorCode: code => {
         onUsageLimit?.(code);
         providerMetadataCapture?.captureUpstreamErrorCode(code);
@@ -261,6 +266,7 @@ export async function rewriteModelResponse({
   }
   if (kind === 'generate_content') {
     return rewriteModelResponse_GenerateContent({
+      streamObserver,
       response,
       usageContext,
       responseIds,
@@ -272,6 +278,7 @@ export async function rewriteModelResponse({
   }
   if (kind === 'messages') {
     return rewriteModelResponse_Messages({
+      streamObserver,
       response,
       usageContext,
       responseIds,

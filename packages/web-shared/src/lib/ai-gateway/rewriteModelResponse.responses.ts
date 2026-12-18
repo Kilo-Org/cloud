@@ -31,6 +31,7 @@ type ResponsesApiEvent = {
   type: string;
   sequence_number?: number;
   code?: OpenAI.Responses.ResponseErrorEvent['code'];
+  message?: OpenAI.Responses.ResponseErrorEvent['message'];
   error?: UpstreamStreamError | null;
   response?: OpenAI.Responses.Response & ResponseMetadata & { usage?: OpenRouterUsage | null };
   item?: unknown;
@@ -51,6 +52,7 @@ export async function rewriteModelResponse_Responses({
   capture,
   reasoningEffort,
   vercelRequestId,
+  streamObserver,
   keepAliveUntilFirstByte,
   onUpstreamErrorCode,
 }: RewriteResponseParams & { onUpstreamErrorCode?: (code: ChatGptSharingLimitCode) => void }) {
@@ -124,8 +126,16 @@ export async function rewriteModelResponse_Responses({
           }
           const json = JSON.parse(event.data) as ResponsesApiEvent;
           // The rewrite stops at the first terminal event, which can precede response.failed.
-          if (json.type === 'error') captureErrorCode(json.error?.code ?? json.code);
-          if (json.type === 'response.failed') captureErrorCode(json.response?.error?.code);
+          if (json.type === 'error') {
+            if (json.error != null || json.code != null || json.message != null) {
+              streamObserver?.onError(json.error ?? json);
+            }
+            captureErrorCode(json.error?.code ?? json.code);
+          }
+          if (json.type === 'response.failed') {
+            streamObserver?.onError(json.response?.error);
+            captureErrorCode(json.response?.error?.code);
+          }
           if (json.sequence_number !== undefined) {
             nextSequenceNumber = Math.max(nextSequenceNumber, json.sequence_number + 1);
           }
@@ -195,10 +205,12 @@ export async function rewriteModelResponse_Responses({
         capture,
         capturedChunks,
         reasoningEffort,
-        keepAlive
+        keepAlive,
+        streamObserver
       );
     },
     cancel() {
+      streamObserver?.onCancel();
       keepAlive?.stop();
       capture?.setReadError(
         new Error('response stream was cancelled'),

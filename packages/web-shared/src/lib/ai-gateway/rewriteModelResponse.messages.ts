@@ -46,6 +46,7 @@ export async function rewriteModelResponse_Messages({
   capture,
   reasoningEffort,
   vercelRequestId,
+  streamObserver,
   keepAliveUntilFirstByte,
 }: RewriteResponseParams) {
   const headers = getOutputHeaders(response);
@@ -115,6 +116,7 @@ export async function rewriteModelResponse_Messages({
           ) &
             ResponseMetadata;
 
+          if (json.type === 'error' && json.error != null) streamObserver?.onError(json.error);
           if (json.type === 'message_start') {
             const e = json as MessagesApiMessageStart;
             providerMetadata =
@@ -183,10 +185,12 @@ export async function rewriteModelResponse_Messages({
         capture,
         capturedChunks,
         reasoningEffort,
-        keepAlive
+        keepAlive,
+        streamObserver
       );
     },
     cancel() {
+      streamObserver?.onCancel();
       keepAlive?.stop();
       capture?.setReadError(
         new Error('response stream was cancelled'),

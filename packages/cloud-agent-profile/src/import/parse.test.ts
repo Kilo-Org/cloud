@@ -7,6 +7,7 @@ import { collectImportItems, parseLocalConfigArchive, type ImportPreview } from 
 import { RUNTIME_AGENT_CONFIG_KEYS, RUNTIME_KILO_COMMAND_KEYS } from './runtime-contract';
 import { buildRepresentativeImportArchive, buildStoredZip, buildZip } from './test-fixtures';
 import {
+  MAX_IMPORT_CONFIG_DUPLICATE_ISSUES,
   MAX_IMPORT_CONFIG_NESTING_DEPTH,
   MAX_IMPORT_ENTRY_EXPANDED_BYTES,
   MAX_IMPORT_INSTRUCTION_GLOB_LENGTH,
@@ -674,6 +675,57 @@ describe('parseLocalConfigArchive', () => {
       expect(issue.message.length).toBeLessThan(400);
     }
     expect(issues[0]?.message).toContain('...');
+  });
+
+  test('caps duplicate-property issues and summarizes the omitted ones', () => {
+    const ancestor = 'a'.repeat(2000);
+    const repeats = Array.from({ length: 500 }, () => '"dup":1').join(',');
+    const preview = parseFiles({ 'kilo.json': `{"${ancestor}":{${repeats}}}` });
+
+    const issues = preview.issues.filter(issue => issue.code === 'duplicate-definition');
+    expect(issues).toHaveLength(MAX_IMPORT_CONFIG_DUPLICATE_ISSUES + 1);
+    for (const issue of issues.slice(0, MAX_IMPORT_CONFIG_DUPLICATE_ISSUES)) {
+      expect(issue.path?.startsWith('kilo.json#')).toBe(true);
+      expect(issue.path?.length ?? 0).toBeLessThan(250);
+      expect(issue.message.length).toBeLessThan(400);
+    }
+    const summary = issues.at(-1);
+    expect(summary?.path).toBe('kilo.json');
+    expect(summary?.field).toBeNull();
+    expect(summary?.message).toContain('Additional duplicate properties');
+    expect(summary?.message).toContain(`first ${MAX_IMPORT_CONFIG_DUPLICATE_ISSUES}`);
+    expect(preview.config.agents).toEqual([]);
+    expect(preview.hasErrors).toBe(true);
+  });
+
+  test('reports every duplicate when the count is exactly at the cap', () => {
+    const entries = Array.from(
+      { length: MAX_IMPORT_CONFIG_DUPLICATE_ISSUES + 1 },
+      () => '"dup":1'
+    ).join(',');
+    const preview = parseFiles({ 'kilo.json': `{${entries}}` });
+
+    const issues = preview.issues.filter(issue => issue.code === 'duplicate-definition');
+    expect(issues).toHaveLength(MAX_IMPORT_CONFIG_DUPLICATE_ISSUES);
+    expect(issues.every(issue => issue.path === 'kilo.json#dup')).toBe(true);
+  });
+
+  test('reports a later syntax error instead of duplicates after the cap', () => {
+    const entries = Array.from({ length: 250 }, () => '"dup":1').join(',');
+    const preview = parseFiles({ 'kilo.json': `{${entries} "broken"}` });
+
+    expect(issueCodes(preview)).toEqual(['invalid-config-json']);
+  });
+
+  test('keeps nesting-depth precedence when duplicates exceed the cap', () => {
+    const entries = Array.from({ length: 250 }, () => '"dup":1').join(',');
+    const deepDepth = MAX_IMPORT_CONFIG_NESTING_DEPTH + 2;
+    const deep = `${'['.repeat(deepDepth)}${']'.repeat(deepDepth)}`;
+    const preview = parseFiles({
+      'kilo.json': `{${entries},"deep":${deep}}`,
+    });
+
+    expect(issueCodes(preview)).toEqual(['invalid-config-json']);
   });
 
   test('keeps the duplicate property name when an ancestor key ends with dots', () => {

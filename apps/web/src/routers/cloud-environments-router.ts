@@ -42,7 +42,7 @@ import {
   canonicalGitLabProjectUrl,
   createRepositorySchema,
   environmentRepositoryListSchema,
-  toEnvironmentRepositoryEntry,
+  toEnvironmentRepositoryEntries,
 } from '@/lib/cloud-agent/environment-repository-input';
 import { getOwner } from '@/lib/cloud-agent/environment-owner';
 import { awsNetworkSecretStore } from '@/lib/byoc/aws-connection';
@@ -340,10 +340,10 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
       if (input.repositories) {
         assertAllocationSupportsMultiRepository(input.sandboxAllocation);
       }
-      const entries = await Promise.all(
-        submitted.map(repository =>
-          toEnvironmentRepositoryEntry(repository, ctx.user.id, input.organizationId)
-        )
+      const entries = await toEnvironmentRepositoryEntries(
+        submitted,
+        ctx.user.id,
+        input.organizationId
       );
       if (input.sandboxAllocation) {
         await assertEnvironmentAllocationOffered(
@@ -411,10 +411,10 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
       }
       const owner = getOwner(input.organizationId, ctx.user.id);
       const repositories = input.repositories
-        ? await Promise.all(
-            input.repositories.map(repository =>
-              toEnvironmentRepositoryEntry(repository, ctx.user.id, input.organizationId)
-            )
+        ? await toEnvironmentRepositoryEntries(
+            input.repositories,
+            ctx.user.id,
+            input.organizationId
           )
         : undefined;
       if (input.sandboxAllocation || repositories) {

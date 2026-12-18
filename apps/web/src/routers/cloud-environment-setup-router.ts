@@ -32,7 +32,7 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import {
   environmentRepositoryListSchema,
-  toEnvironmentRepositoryEntry,
+  toEnvironmentRepositoryEntries,
 } from '@/lib/cloud-agent/environment-repository-input';
 import { assertAllocationSupportsMultiRepository } from '@/lib/cloud-agent/multi-repository-environments';
 import { loadSandboxCapabilities } from '@/lib/cloud-agent-next/sandbox-allocation-offers';
@@ -91,10 +91,10 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const owner = await requireManageOwner(ctx, input.organizationId);
-      const entries = await Promise.all(
-        input.repositories.map(repository =>
-          toEnvironmentRepositoryEntry(repository, ctx.user.id, input.organizationId)
-        )
+      const entries = await toEnvironmentRepositoryEntries(
+        input.repositories,
+        ctx.user.id,
+        input.organizationId
       );
       const first = entries[0];
       if (!first || first.platform !== 'github')

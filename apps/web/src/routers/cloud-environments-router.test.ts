@@ -21,6 +21,7 @@ import {
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import type { GetSandboxSelectionOptionsInput } from '@/lib/cloud-agent-next/cloud-agent-client';
+import type * as GitLabHelpers from '@/lib/cloud-agent/gitlab-integration-helpers';
 
 // The Worker offers every allocation.
 function offerAll(): SandboxSelectionCapabilities {
@@ -51,6 +52,21 @@ const mockGetEnvironmentBuildStatus = jest.fn(async (input: { environmentId: str
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: jest.fn(async () => ({ token: 'cloud-agent-token' })),
 }));
+
+jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => {
+  const actual = jest.requireActual<typeof GitLabHelpers>(
+    '@/lib/cloud-agent/gitlab-integration-helpers'
+  );
+  return {
+    ...actual,
+    getGitLabInstanceUrlForUser: jest.fn((userId: string) =>
+      actual.getGitLabInstanceUrlForUser(userId)
+    ),
+    getGitLabInstanceUrlForOrganization: jest.fn((organizationId: string) =>
+      actual.getGitLabInstanceUrlForOrganization(organizationId)
+    ),
+  };
+});
 
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: jest.fn(() => ({
@@ -86,6 +102,10 @@ describe('cloudEnvironmentsRouter', () => {
 
   afterEach(async () => {
     mockGetSandboxSelectionOptions.mockImplementation(async () => offerAll());
+    const { getGitLabInstanceUrlForUser, getGitLabInstanceUrlForOrganization } =
+      await import('@/lib/cloud-agent/gitlab-integration-helpers');
+    jest.mocked(getGitLabInstanceUrlForUser).mockClear();
+    jest.mocked(getGitLabInstanceUrlForOrganization).mockClear();
     await cleanupDbForTest();
   });
 
@@ -907,6 +927,28 @@ describe('cloudEnvironmentsRouter', () => {
       await expect(caller.cloudEnvironments.create({ name: 'neither' })).rejects.toMatchObject({
         code: 'BAD_REQUEST',
       });
+    });
+
+    test('create resolves the GitLab instance URL once for a multi-repository batch', async () => {
+      const owner = await insertTestUser();
+      const caller = await createCallerForUser(owner.id);
+      const { getGitLabInstanceUrlForUser } =
+        await import('@/lib/cloud-agent/gitlab-integration-helpers');
+      const getUserInstanceUrl = jest.mocked(getGitLabInstanceUrlForUser);
+      getUserInstanceUrl.mockClear();
+
+      await caller.cloudEnvironments.create({
+        name: 'multi-gitlab',
+        repositories: [
+          widgets,
+          { platform: 'gitlab', projectPath: 'group/one' },
+          { platform: 'gitlab', projectPath: 'group/two' },
+          { platform: 'gitlab', projectPath: 'group/three' },
+        ],
+      });
+
+      expect(getUserInstanceUrl).toHaveBeenCalledTimes(1);
+      expect(getUserInstanceUrl).toHaveBeenCalledWith(owner.id);
     });
 
     test('create stores repositories, builds the GitLab clone URL, and lists by containment', async () => {

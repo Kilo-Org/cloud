@@ -84,8 +84,9 @@ async function fixture() {
     partId: string;
     created: number;
     mutationCursor: number;
+    part?: Record<string, unknown>;
   }) => {
-    const { messageId, partId, created, mutationCursor } = input;
+    const { messageId, partId, created, mutationCursor, part } = input;
     db.insert(events)
       .values({
         execution_id: '',
@@ -95,7 +96,7 @@ async function fixture() {
           type: 'message.part.updated',
           event: 'message.part.updated',
           properties: {
-            part: {
+            part: part ?? {
               id: partId,
               sessionID: kiloSessionId,
               messageID: messageId,
@@ -160,7 +161,11 @@ async function fixture() {
       })
       .run();
   };
-  const readPage = (input: { limit?: number; cursor?: string }) => {
+  const readPage = (input: {
+    limit?: number;
+    cursor?: string;
+    toolDisplay?: 'full' | 'preview';
+  }) => {
     recorded.length = 0;
     const page = readSessionMessagesPage({
       db,
@@ -328,4 +333,161 @@ it('ignores malformed payloads, entity tombstones, and other-session removals', 
 
   const page = readPage({ limit: 10 });
   expect(page.messages.map(item => item.info.id)).toEqual(['msg_keep']);
+});
+
+it('batches part metadata, info, and payload reads across messages', async () => {
+  const { insertMessage, insertPart, readPage, recorded, sqlite } = await fixture();
+  for (let message = 0; message < 5; message++) {
+    insertMessage({
+      id: `msg_batch_${message}`,
+      created: message + 1,
+      mutationCursor: message + 1,
+    });
+    for (let part = 0; part < 16; part++) {
+      insertPart({
+        messageId: `msg_batch_${message}`,
+        partId: `prt_${part}`,
+        created: message + 2,
+        mutationCursor: message + 2,
+      });
+    }
+  }
+
+  const page = readPage({ limit: 50 });
+  expect(page.messages.map(item => item.info.id)).toEqual(
+    Array.from({ length: 5 }, (_, index) => `msg_batch_${index}`)
+  );
+  expect(page.messages.map(item => item.parts.length)).toEqual([16, 16, 16, 16, 16]);
+  expect(page.omittedItemCount).toBe(0);
+  assertIndexedPlans(recorded, sqlite);
+
+  const selects = recorded.filter(({ query }) => /^\s*select\b/i.test(query));
+  const metadataQueries = selects.filter(({ query }) => query.includes('json_each('));
+  const infoQueries = selects.filter(
+    ({ query }) =>
+      query.includes(`json_extract("payload", '$.properties.info')`) && !query.includes('length(')
+  );
+  const partPayloadQueries = selects.filter(
+    ({ query }) =>
+      query.includes(`json_extract("payload", '$.properties.part')`) && !query.includes('length(')
+  );
+  expect(metadataQueries).toHaveLength(1);
+  expect(metadataQueries[0]!.query).toContain('jsonb(');
+  expect(metadataQueries[0]!.query).toContain('LIMIT -1');
+  expect(infoQueries).toHaveLength(1);
+  expect(partPayloadQueries).toHaveLength(2);
+  for (const { params } of partPayloadQueries) expect(params.length).toBeLessThanOrEqual(64);
+});
+
+it('reads 130 part payloads in three bounded primary-key batches', async () => {
+  const { insertMessage, insertPart, readPage, recorded } = await fixture();
+  insertMessage({ id: 'msg_many', created: 1, mutationCursor: 1 });
+  for (let index = 0; index < 130; index++) {
+    insertPart({
+      messageId: 'msg_many',
+      partId: `prt_${String(index).padStart(3, '0')}`,
+      created: 2,
+      mutationCursor: 2,
+    });
+  }
+
+  const page = readPage({ limit: 10 });
+  expect(page.messages[0]!.parts.map(item => item.id)).toEqual(
+    Array.from({ length: 130 }, (_, index) => `prt_${String(index).padStart(3, '0')}`)
+  );
+  const partPayloadQueries = recorded.filter(
+    ({ query }) =>
+      /^\s*select\b/i.test(query) &&
+      query.includes(`json_extract("payload", '$.properties.part')`) &&
+      !query.includes('length(')
+  );
+  expect(partPayloadQueries).toHaveLength(3);
+  for (const { params } of partPayloadQueries) expect(params.length).toBeLessThanOrEqual(64);
+});
+
+it('re-prefetches later parts when skipped parts free room', async () => {
+  const { insertMessage, insertPart, readPage } = await fixture();
+  insertMessage({ id: 'msg_skip', created: 1, mutationCursor: 1 });
+  const large = 'x'.repeat(1_500_000);
+  for (const partId of ['prt_a', 'prt_b']) {
+    insertPart({
+      messageId: 'msg_skip',
+      partId,
+      created: 2,
+      mutationCursor: 2,
+      part: { id: partId, sessionID: kiloSessionId, messageID: 'msg_skip', text: large },
+    });
+  }
+  insertPart({
+    messageId: 'msg_skip',
+    partId: 'prt_c',
+    created: 2,
+    mutationCursor: 2,
+    part: {
+      id: 'prt_c',
+      sessionID: kiloSessionId,
+      messageID: 'msg_skip',
+      type: 'text',
+      text: large,
+    },
+  });
+
+  const page = readPage({ limit: 10 });
+  expect(page.messages).toHaveLength(1);
+  expect(page.messages[0]!.parts.map(item => item.id)).toEqual(['prt_c']);
+  expect(page.omittedItemCount).toBe(2);
+});
+
+it('isolates parts across prefix-overlapping message ids', async () => {
+  const { insertMessage, insertPart, readPage, recorded, sqlite } = await fixture();
+  insertMessage({ id: 'msg_overlap', created: 1, mutationCursor: 1 });
+  insertMessage({ id: 'msg_overlap/nested', created: 2, mutationCursor: 2 });
+  insertPart({ messageId: 'msg_overlap', partId: 'prt_own', created: 3, mutationCursor: 3 });
+  insertPart({
+    messageId: 'msg_overlap/nested',
+    partId: 'prt_nested',
+    created: 4,
+    mutationCursor: 4,
+  });
+
+  const page = readPage({ limit: 10 });
+  expect(page.messages.map(item => item.info.id)).toEqual(['msg_overlap', 'msg_overlap/nested']);
+  expect(page.messages[0]!.parts.map(item => item.id)).toEqual(['prt_own']);
+  expect(page.messages[1]!.parts.map(item => item.id)).toEqual(['prt_nested']);
+  assertIndexedPlans(recorded, sqlite);
+});
+
+it('fits a large completed tool preview from its JSONB size estimate', async () => {
+  const { insertMessage, insertPart, readPage } = await fixture();
+  insertMessage({ id: 'msg_tool', created: 1, mutationCursor: 1 });
+  insertPart({
+    messageId: 'msg_tool',
+    partId: 'prt_tool',
+    created: 2,
+    mutationCursor: 7,
+    part: {
+      id: 'prt_tool',
+      sessionID: kiloSessionId,
+      messageID: 'msg_tool',
+      type: 'tool',
+      callID: 'call_tool',
+      tool: 'write',
+      state: {
+        status: 'completed',
+        input: { filePath: '/repo/a.ts' },
+        output: 'x'.repeat(10_000),
+        metadata: {},
+      },
+    },
+  });
+
+  const page = readPage({ limit: 10, toolDisplay: 'preview' });
+  expect(page.messages).toHaveLength(1);
+  const part = page.messages[0]!.parts[0] as unknown as {
+    state: { output: string };
+    cloudDetail?: { revision: number };
+  };
+  expect(part.state.output).toHaveLength(1024);
+  expect(part.cloudDetail?.revision).toBe(7);
+  expect(page.omittedItemCount).toBe(0);
 });

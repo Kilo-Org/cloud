@@ -12,6 +12,7 @@ const mockReadAuthority = jest.fn();
 const mockLegacyMint = jest.fn();
 const mockLegacyGetSession = jest.fn();
 const mockLegacyGetAttempts = jest.fn();
+const mockCreateClient = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'http://localhost:3000',
@@ -28,10 +29,10 @@ jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: (...args: unknown[]) => mockLegacyMint(...args),
 }));
 jest.mock('./cloud-agent-client', () => ({
-  createCloudAgentNextClient: () => ({
-    getSession: mockLegacyGetSession,
-    getPreparationAttempts: mockLegacyGetAttempts,
-  }),
+  createCloudAgentNextClient: (...args: unknown[]) => {
+    mockCreateClient(...args);
+    return { getSession: mockLegacyGetSession, getPreparationAttempts: mockLegacyGetAttempts };
+  },
 }));
 
 const issuer = 'http://localhost:8800';
@@ -182,6 +183,31 @@ it.each([
     tokenSource: 'cloud-agent',
   });
   expect(mockSetup).not.toHaveBeenCalled();
+});
+
+it('reads an organization session for a native UTS bearer through its forwarded bearer and organization', async () => {
+  const organizationId = 'synthetic-org';
+  const native = {
+    user,
+    userBearerFamily: 'uts' as const,
+    headersList: new Headers(),
+  };
+  mockLegacyMint.mockResolvedValue({ token: 'forwarded-uts-fixture' });
+
+  await expect(readFirstPageStreamState(native, organizationId, sessionId)).resolves.toEqual(
+    result
+  );
+
+  expect(mockLegacyMint).toHaveBeenCalledWith(user, 'cloud-agent-next', {
+    headers: native.headersList,
+    organizationId,
+    tokenSource: 'cloud-agent',
+  });
+  expect(mockCreateClient).toHaveBeenCalledWith('forwarded-uts-fixture', {
+    forwardedUtsBearer: true,
+  });
+  expect(mockLegacyGetSession).toHaveBeenCalledWith(sessionId, organizationId);
+  expect(mockLegacyGetAttempts).toHaveBeenCalledWith(sessionId, organizationId);
 });
 
 it.each([

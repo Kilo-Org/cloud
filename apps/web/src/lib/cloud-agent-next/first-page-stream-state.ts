@@ -48,14 +48,19 @@ export async function readFirstPageStreamState(
       organizationId: organizationId ?? undefined,
       tokenSource: 'cloud-agent',
     });
-    client = createCloudAgentNextClient(token);
+    // A forwarded UTS bearer goes only to the canonical Worker, with no internal key.
+    client =
+      ctx.userBearerFamily === 'uts'
+        ? createCloudAgentNextClient(token, { forwardedUtsBearer: true })
+        : createCloudAgentNextClient(token);
   } catch (error) {
     warn('control token', cloudAgentSessionId, error);
     return { watermarkEventId: null, preparationAttempts: [] };
   }
 
+  const scopedOrganizationId = organizationId ?? undefined;
   const [watermarkEventId, preparationAttempts] = await Promise.all([
-    client.getSession(cloudAgentSessionId).then(
+    client.getSession(cloudAgentSessionId, scopedOrganizationId).then(
       session => session.latestEventId ?? null,
       (error: unknown) => {
         warn('watermark', cloudAgentSessionId, error);
@@ -63,10 +68,12 @@ export async function readFirstPageStreamState(
       }
     ),
     // A worker without this read rejects it; the stream still sends the rows.
-    client.getPreparationAttempts(cloudAgentSessionId).catch((error: unknown) => {
-      warn('preparation attempts', cloudAgentSessionId, error);
-      return [];
-    }),
+    client
+      .getPreparationAttempts(cloudAgentSessionId, scopedOrganizationId)
+      .catch((error: unknown) => {
+        warn('preparation attempts', cloudAgentSessionId, error);
+        return [];
+      }),
   ]);
   return { watermarkEventId, preparationAttempts };
 }

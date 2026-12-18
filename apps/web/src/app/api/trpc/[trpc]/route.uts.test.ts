@@ -722,6 +722,11 @@ describe('/api/trpc managed personal history', () => {
           runtimeState: { sessionId: cloud },
         });
         expect(forwardedPaths(token)).toEqual([`${origin}/trpc/getSession`]);
+        for (const [input, init] of upstream.mock.calls) {
+          const request = new Request(input, init);
+          expect(request.headers.has('x-internal-api-key')).toBe(false);
+          expect(request.headers.get('x-kilocode-organizationid')).toBe(organization.id);
+        }
       } finally {
         await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
       }

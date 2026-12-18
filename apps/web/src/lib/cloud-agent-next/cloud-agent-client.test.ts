@@ -18,6 +18,8 @@ import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { UNCONFIRMED_MESSAGE_SEND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
 import { currentWorkerCallScope } from './worker-call-scope';
+import { CLOUD_AGENT_NEXT_CANONICAL_URL } from './sender-auth';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { NETWORK_SECRET_STORE_REJECTION_MESSAGES } from '@kilocode/worker-utils/network-secrets';
 import type {
   GetWorktreeFileOutput,
@@ -899,6 +901,36 @@ it('places the validated organization on the Worker session-read request', async
     })
   ).resolves.toMatchObject({
     Authorization: 'Bearer synthetic-token',
+    'x-kilocode-organizationid': organizationId,
+  });
+});
+
+it('sends a forwarded UTS preparation read to the canonical Worker for its organization, without an internal key', async () => {
+  const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const cloudAgentSessionId = `workspace_${organizationId}`;
+  const getPreparationAttempts = jest.fn<
+    (input: { cloudAgentSessionId: string }, options?: unknown) => Promise<unknown[]>
+  >(async () => []);
+  mockCreateTRPCClient.mockReturnValueOnce({
+    getPreparationAttempts: { query: getPreparationAttempts },
+  });
+  jest.mocked(getEnvVariable).mockReturnValueOnce(CLOUD_AGENT_NEXT_CANONICAL_URL);
+  const { CloudAgentNextClient } =
+    jest.requireActual<typeof CloudAgentClientModule>('./cloud-agent-client');
+  const client = new CloudAgentNextClient('synthetic-uts-token', { forwardedUtsBearer: true });
+
+  await client.getPreparationAttempts(cloudAgentSessionId, organizationId);
+
+  expect(getPreparationAttempts).toHaveBeenCalledWith(
+    { cloudAgentSessionId },
+    { context: { organizationId } }
+  );
+  const link = mockHttpLink.mock.lastCall?.[0];
+  expect(link?.url).toBe(`${CLOUD_AGENT_NEXT_CANONICAL_URL}/trpc`);
+  await expect(
+    link?.headers({ op: { path: 'getPreparationAttempts', context: { organizationId } } })
+  ).resolves.toEqual({
+    Authorization: 'Bearer synthetic-uts-token',
     'x-kilocode-organizationid': organizationId,
   });
 });

@@ -161,7 +161,9 @@ async function expectOrganizationRuntimeRead(
     'cloud-agent-next',
     expect.objectContaining({ organizationId, tokenSource: 'cloud-agent' })
   );
-  expect(createCloudAgentNextClient).toHaveBeenCalledWith(FORWARDED_CONTROL_TOKEN);
+  expect(createCloudAgentNextClient).toHaveBeenCalledWith(FORWARDED_CONTROL_TOKEN, {
+    forwardedUtsBearer: true,
+  });
   expect(getSessionIfPresent).toHaveBeenCalledWith(cloudAgentSessionId, organizationId);
 }
 
@@ -378,6 +380,16 @@ describe('UTS personal-only Agent history guards', () => {
 
   it("renames an owned member organization session with the mobile app's personal token", async () => {
     await expectOrganizationRenameAdmitted(await mobileCaller({ amr: ['email'] }), ORG_ID);
+  });
+
+  it("refuses to delete an organization session with the mobile app's personal token", async () => {
+    fetchSpy = jest.spyOn(global, 'fetch');
+    const uts = await mobileCaller({ amr: ['sso'] });
+    await expect(uts.cliSessionsV2.delete({ session_id: ORG_ID })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(await storedTitle(ORG_ID)).toBe(TITLE);
   });
 
   it('leaves the legacy bearer able to read an owned organization row', async () => {

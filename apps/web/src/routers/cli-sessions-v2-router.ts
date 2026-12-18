@@ -212,7 +212,11 @@ async function prepareRuntimeSessionRead(
     organizationId: organizationId ?? undefined,
     tokenSource: 'cloud-agent',
   });
-  const client = createCloudAgentNextClient(token);
+  // A forwarded UTS bearer goes only to the canonical Worker, with no internal key.
+  const client =
+    ctx.userBearerFamily === 'uts'
+      ? createCloudAgentNextClient(token, { forwardedUtsBearer: true })
+      : createCloudAgentNextClient(token);
   return () =>
     organizationId === null
       ? client.getSessionIfPresent(cloudAgentSessionId)
@@ -3173,14 +3177,16 @@ export const cliSessionsV2Router = createTRPCRouter({
     }),
 
   delete: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(DeleteSessionInputSchema)
     .mutation(async ({ ctx, input }) => {
       const { session_id } = input;
       const session = await findSessionWithAccessCheck(session_id, ctx);
-      // A credential bound to an organization never deletes in the personal namespace a missing
-      // row falls back to.
-      if (!session) assertSignedOrganizationScope(ctx, null);
+      // Cloud Agent accepts a forwarded UTS bearer only for a personal delete, so a UTS bearer
+      // deletes no organization session, the mobile app's included.
+      if (ctx.userBearerFamily === 'uts' && session && session.organization_id !== null) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+      }
       let cleanup: 'complete' | 'pending' = 'complete';
       let scopedManagedCloudId: string | undefined;
 

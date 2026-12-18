@@ -1,0 +1,143 @@
+import { Buffer } from 'node:buffer';
+import { secretReference } from '@kilocode/verify';
+import type pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { IdentityStore } from '../../src/db/client';
+import { createSecret, secretHash } from '../../src/pat/format';
+import { type Leak, revokeLeak } from '../../src/secret-scanning/store';
+import { TestDatabase, insertAccount, insertGatePass } from './harness';
+
+/**
+ * The secret scanning revocation, run as the app login: `uts_app` holds table SELECT and the
+ * `status`/`revoked_at`/`revoke_reason`/`revoked_by` UPDATE grants on both credential tables, and
+ * the deferred lifecycle trigger accepts the revocation only with its audit event and feed entry
+ * in the same transaction.
+ */
+
+let db: TestDatabase;
+let owner: pg.Client;
+let app: IdentityStore;
+
+beforeAll(async () => {
+  db = await TestDatabase.create();
+  owner = await db.connectAsOwner();
+  app = new IdentityStore(await db.connect('uts_app_a'));
+});
+afterAll(() => db.drop());
+
+async function insertPat(secret: string): Promise<string> {
+  const accountId = await insertAccount(owner);
+  const gatePassId = await insertGatePass(owner, accountId, 'pat_create');
+  const { rows } = await owner.query<{ id: string }>(
+    `INSERT INTO uts.personal_access_tokens
+       (account_id, name, token_hash, last_four, audience, scope, gate_pass_id, expires_at)
+     VALUES ($1, 'ci', $2, 'abcd', 'gateway', 'gateway:models.read', $3, now() + interval '90 days')
+     RETURNING id`,
+    [accountId, Buffer.from(await secretHash(secret)), gatePassId]
+  );
+  return rows[0].id;
+}
+
+async function insertBotKey(secret: string): Promise<string> {
+  const accountId = await insertAccount(owner);
+  const gatePassId = await insertGatePass(owner, accountId, 'bot_key_create');
+  const { rows } = await owner.query<{ id: string }>(
+    `INSERT INTO uts.org_bot_keys
+       (org_id, created_by, name, token_hash, last_four, audience, scope, gate_pass_id, expires_at)
+     VALUES (gen_random_uuid(), $1, 'bot', $2, 'wxyz', 'gateway', 'gateway:models.read', $3,
+             now() + interval '90 days')
+     RETURNING id`,
+    [accountId, Buffer.from(await secretHash(secret)), gatePassId]
+  );
+  return rows[0].id;
+}
+
+async function leakOf(kind: Leak['kind'], secret: string): Promise<Leak> {
+  return {
+    kind,
+    hash: await secretHash(secret),
+    reference: await secretReference(secret),
+    source: 'commit',
+  };
+}
+
+const revoke = (leak: Leak) => app.transaction(tx => revokeLeak(tx, 'development', leak));
+
+async function auditEvents(type: string, idField: string, id: string) {
+  const { rows } = await owner.query<{ event: unknown }>(
+    `SELECT event FROM uts.audit_events
+     WHERE event_type = $1 AND event #>> ARRAY['data', 'attributes', $2] = $3`,
+    [type, idField, id]
+  );
+  return rows.map(row => JSON.stringify(row.event));
+}
+
+describe('the secret scanning revocation', () => {
+  it('revokes a leaked PAT with its feed entry and audit row, then repeats idempotently', async () => {
+    const secret = createSecret('pat');
+    const patId = await insertPat(secret);
+    const leak = await leakOf('pat', secret);
+
+    const first = await revoke(leak);
+    expect(first.status).toBe('revoked');
+    expect(first.feedEntries).toEqual([
+      expect.objectContaining({ kind: 'pat', id: patId, revokedBefore: null }),
+    ]);
+    const { rows } = await owner.query<{ status: string; revoke_reason: string }>(
+      'SELECT status, revoke_reason FROM uts.personal_access_tokens WHERE id = $1',
+      [patId]
+    );
+    expect(rows[0]).toEqual({ status: 'revoked', revoke_reason: 'admin_revoke' });
+    const events = await auditEvents('ai.kilo.uts.pat.revoked', 'patId', patId);
+    expect(events).toHaveLength(1);
+    expect(JSON.parse(events[0] ?? '{}')).toMatchObject({
+      data: {
+        attributes: {
+          patRef: leak.reference,
+          reason: 'github_secret_scanning',
+          source: 'commit',
+        },
+      },
+    });
+    expect(events[0]).not.toContain(secret);
+
+    const again = await revoke(leak);
+    expect(again.status).toBe('already_revoked');
+    expect(again.feedEntries).toEqual(first.feedEntries);
+    expect(await auditEvents('ai.kilo.uts.pat.revoked', 'patId', patId)).toHaveLength(1);
+  });
+
+  it('revokes a leaked org bot key with its feed entry and audit row, then repeats idempotently', async () => {
+    const secret = createSecret('bot_key');
+    const keyId = await insertBotKey(secret);
+    const leak = await leakOf('bot_key', secret);
+
+    const first = await revoke(leak);
+    expect(first.status).toBe('revoked');
+    expect(first.feedEntries).toEqual([
+      expect.objectContaining({ kind: 'bot_key', id: keyId, revokedBefore: null }),
+    ]);
+    const { rows } = await owner.query<{ status: string; revoked_by: string | null }>(
+      'SELECT status, revoked_by FROM uts.org_bot_keys WHERE id = $1',
+      [keyId]
+    );
+    expect(rows[0]).toEqual({ status: 'revoked', revoked_by: null });
+    const events = await auditEvents('ai.kilo.uts.bot_key.revoked', 'botKeyId', keyId);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toContain(leak.reference);
+    expect(events[0]).not.toContain(secret);
+
+    expect((await revoke(leak)).status).toBe('already_revoked');
+  });
+
+  it('finds nothing for a valid-format credential that was never stored', async () => {
+    expect(await revoke(await leakOf('pat', createSecret('pat')))).toEqual({
+      status: 'not_found',
+      feedEntries: [],
+    });
+    expect(await revoke(await leakOf('bot_key', createSecret('bot_key')))).toEqual({
+      status: 'not_found',
+      feedEntries: [],
+    });
+  });
+});

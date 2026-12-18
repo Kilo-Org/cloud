@@ -121,6 +121,8 @@ import {
 import type { PatLookupTarget } from './db/lookups';
 import { jsonResponse } from './responses';
 import { feedPublisher } from './revocation/publish';
+import { GITHUB_SECRET_SCANNING_PATH, handleGithubSecretScanning } from './secret-scanning/route';
+import { secretScanningDeps } from './secret-scanning/store';
 import { ssfTransmitters } from './ssf/config';
 import {
   SSF_CONFIGURATION_PATH,
@@ -678,6 +680,7 @@ function isMachinePath(pathname: string): boolean {
     pathname.startsWith('/.well-known/') ||
     pathname.startsWith('/internal/') ||
     pathname.startsWith('/ssf/') ||
+    pathname.startsWith('/webhooks/') ||
     pathname.startsWith('/account/') ||
     pathname.startsWith('/pat/')
   );
@@ -882,6 +885,9 @@ async function handleMintRequest(
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, HEAD' });
     }
     return answerHead(request, await managerKeySet(env, config, ctx));
+  }
+  if (pathname === GITHUB_SECRET_SCANNING_PATH) {
+    return await handleGithubSecretScanning(request, secretScanningDeps(env, ctx, config));
   }
   if (pathname === SSF_EVENTS_PATH || pathname === SSF_CONFIGURATION_PATH) {
     // The SSF receiver (src/ssf/) is served only once `SSF_TRANSMITTERS` names a transmitter.

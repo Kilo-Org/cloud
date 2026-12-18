@@ -1,0 +1,407 @@
+import { Buffer } from 'node:buffer';
+import { createBotKeyString, createPatString, hashSecret } from '@kilocode/verify';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { IdentityStoreError } from '../../src/db/client';
+import type { FeedEntry } from '../../src/revocation/entries';
+import {
+  GITHUB_SECRET_SCANNING_KEYS_URL,
+  derToP1363,
+  githubKeyCache,
+  githubPublicKey,
+  verifyGithubSignature,
+} from '../../src/secret-scanning/github-keys';
+import {
+  ALERT_REQUESTS_PER_MINUTE,
+  GITHUB_SECRET_SCANNING_PATH,
+  MAX_ALERT_BODY_BYTES,
+  type SecretScanningDeps,
+  handleGithubSecretScanning,
+} from '../../src/secret-scanning/route';
+import type { Leak, LeakOutcome } from '../../src/secret-scanning/store';
+
+const KEY_ID = 'bcb53661c06b4728e59d897fb6165d5c9cda0fd9cdf9d09ead458168deb7518c';
+const URL_HTTPS = `https://uts.example.test${GITHUB_SECRET_SCANNING_PATH}`;
+
+let keyPair: CryptoKeyPair;
+let otherPair: CryptoKeyPair;
+let pem: string;
+
+async function generate(): Promise<CryptoKeyPair> {
+  return await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+    'sign',
+    'verify',
+  ]);
+}
+
+async function toPem(key: CryptoKey): Promise<string> {
+  const spki = new Uint8Array(await crypto.subtle.exportKey('spki', key));
+  const body = btoa(String.fromCharCode(...spki)).replace(/(.{64})/g, '$1\n');
+  return `-----BEGIN PUBLIC KEY-----\n${body}\n-----END PUBLIC KEY-----\n`;
+}
+
+/** One DER INTEGER of a 32-byte big-endian value, minimal and non-negative as GitHub sends it. */
+function derInteger(bytes: Uint8Array): number[] {
+  let start = 0;
+  while (start < bytes.length - 1 && bytes[start] === 0) start++;
+  const value = [...bytes.subarray(start)];
+  if ((value[0] ?? 0) & 0x80) value.unshift(0);
+  return [0x02, value.length, ...value];
+}
+
+/** GitHub's signature form: base64 DER `SEQUENCE { r, s }` of ECDSA P-256 SHA-256. */
+async function githubSign(key: CryptoKey, body: string): Promise<string> {
+  const raw = new Uint8Array(
+    await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(body))
+  );
+  const content = [...derInteger(raw.subarray(0, 32)), ...derInteger(raw.subarray(32))];
+  return btoa(String.fromCharCode(0x30, content.length, ...content));
+}
+
+beforeAll(async () => {
+  keyPair = await generate();
+  otherPair = await generate();
+  pem = await toPem(keyPair.publicKey);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+function keysResponse(entries: { key_identifier: string; key: string }[]): Response {
+  return Response.json({ public_keys: entries.map(entry => ({ ...entry, is_current: true })) });
+}
+
+describe('the GitHub partner key set', () => {
+  it('fetches the keys once with a User-Agent and serves them from the isolate cache', async () => {
+    const fetcher = vi.fn(async (_url: string, _init: RequestInit) =>
+      keysResponse([{ key_identifier: KEY_ID, key: pem }])
+    );
+    const cache = githubKeyCache();
+    expect((await githubPublicKey(KEY_ID, cache, fetcher, 1_000)).status).toBe('key');
+    expect((await githubPublicKey(KEY_ID, cache, fetcher, 2_000)).status).toBe('key');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [url, init] = fetcher.mock.calls[0] ?? [];
+    expect(url).toBe(GITHUB_SECRET_SCANNING_KEYS_URL);
+    expect(new Headers(init?.headers).get('user-agent')).toBe('kilo-uts');
+    expect(init?.redirect).toBe('manual');
+  });
+
+  it('refreshes once for an unknown key identifier and finds a rotated key', async () => {
+    const rotated = await toPem(otherPair.publicKey);
+    const fetcher = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(keysResponse([{ key_identifier: KEY_ID, key: pem }]))
+      .mockResolvedValueOnce(
+        keysResponse([
+          { key_identifier: KEY_ID, key: pem },
+          { key_identifier: 'rotated', key: rotated },
+        ])
+      );
+    const cache = githubKeyCache();
+    await githubPublicKey(KEY_ID, cache, fetcher, 0);
+    // Inside the refresh interval an unknown identifier answers unknown without a fetch.
+    expect(await githubPublicKey('rotated', cache, fetcher, 30_000)).toEqual({ status: 'unknown' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect((await githubPublicKey('rotated', cache, fetcher, 61_000)).status).toBe('key');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(await githubPublicKey('forged', cache, fetcher, 62_000)).toEqual({ status: 'unknown' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails closed as unavailable when GitHub does not answer and nothing is cached', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const fetcher = vi.fn(async () => new Response('nope', { status: 500 }));
+    expect(await githubPublicKey(KEY_ID, githubKeyCache(), fetcher, 0)).toEqual({
+      status: 'unavailable',
+    });
+  });
+
+  it('verifies a GitHub DER signature over the raw bytes and refuses any other bytes or key', async () => {
+    const body = '[{"source":"commit","token":"some_token","type":"some_type","url":""}]';
+    const signature = await githubSign(keyPair.privateKey, body);
+    const bytes = new TextEncoder().encode(body);
+    expect(await verifyGithubSignature(keyPair.publicKey, signature, bytes)).toBe(true);
+    expect(
+      await verifyGithubSignature(keyPair.publicKey, signature, new TextEncoder().encode(`${body} `))
+    ).toBe(false);
+    expect(await verifyGithubSignature(otherPair.publicKey, signature, bytes)).toBe(false);
+    expect(await verifyGithubSignature(keyPair.publicKey, 'not base64!', bytes)).toBe(false);
+    expect(derToP1363(new Uint8Array([0x30, 0x02, 0x02, 0x00]))).toBeNull();
+  });
+});
+
+type Harness = {
+  deps: SecretScanningDeps;
+  revoked: Leak[][];
+  published: FeedEntry[][];
+};
+
+function feedEntry(kind: 'pat' | 'bot_key', id: string): FeedEntry {
+  return { kind, id, revokedBefore: null, revokedAt: Date.now(), expiresAt: Date.now() + 900_000 };
+}
+
+function harness(
+  options: {
+    outcome?: (leak: Leak) => LeakOutcome;
+    revoke?: () => Promise<LeakOutcome[]>;
+    publish?: 'published' | 'unpublished';
+    key?: 'known' | 'unknown' | 'unavailable';
+  } = {}
+): Harness {
+  const revoked: Leak[][] = [];
+  const published: FeedEntry[][] = [];
+  const outcome =
+    options.outcome ??
+    ((leak: Leak): LeakOutcome => ({
+      status: 'revoked',
+      feedEntries: [feedEntry(leak.kind, crypto.randomUUID())],
+    }));
+  return {
+    revoked,
+    published,
+    deps: {
+      environment: 'production',
+      publicKey: async identifier => {
+        if (options.key === 'unavailable') return { status: 'unavailable' };
+        if (options.key === 'unknown' || identifier !== KEY_ID) return { status: 'unknown' };
+        return { status: 'key', key: keyPair.publicKey };
+      },
+      store: {
+        revoke: async leaks => {
+          revoked.push([...leaks]);
+          return options.revoke ? await options.revoke() : leaks.map(outcome);
+        },
+        publish: async entries => {
+          published.push([...entries]);
+          return options.publish ?? 'published';
+        },
+      },
+      windows: new Map(),
+    },
+  };
+}
+
+type Alert = { token: string; type: string; url: string; source: string };
+
+function alert(token: string, type = 'kilo_personal_access_token'): Alert {
+  return {
+    token,
+    type,
+    url: 'https://github.com/octocat/Hello-World/blob/main/foo.txt',
+    source: 'content',
+  };
+}
+
+async function signedRequest(
+  body: string,
+  options: { url?: string; signer?: CryptoKey; keyId?: string | null; signature?: string | null } = {}
+): Promise<Request> {
+  const headers = new Headers({ 'Content-Type': 'application/json' });
+  const keyId = options.keyId === undefined ? KEY_ID : options.keyId;
+  const signature =
+    options.signature === undefined
+      ? await githubSign(options.signer ?? keyPair.privateKey, body)
+      : options.signature;
+  if (keyId !== null) headers.set('Github-Public-Key-Identifier', keyId);
+  if (signature !== null) headers.set('Github-Public-Key-Signature', signature);
+  return new Request(options.url ?? URL_HTTPS, { method: 'POST', headers, body });
+}
+
+/** A valid-format credential with one checksum character changed: offline-invalid. */
+function breakChecksum(token: string): string {
+  const last = token.at(-1) === 'A' ? 'B' : 'A';
+  return `${token.slice(0, -1)}${last}`;
+}
+
+describe('POST /webhooks/github/secret-scanning', () => {
+  it('revokes leaked PATs and bot keys, publishes their feed entries, and labels them true_positive', async () => {
+    const pat = createPatString();
+    const bot = createBotKeyString();
+    const { deps, revoked, published } = harness();
+    const body = JSON.stringify([alert(pat), alert(bot, 'kilo_org_bot_key')]);
+    const response = await handleGithubSecretScanning(await signedRequest(body), deps);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual([
+      {
+        token_hash: await hashSecret(pat),
+        token_type: 'kilo_personal_access_token',
+        label: 'true_positive',
+      },
+      { token_hash: await hashSecret(bot), token_type: 'kilo_org_bot_key', label: 'true_positive' },
+    ]);
+    expect(revoked).toHaveLength(1);
+    expect(revoked[0]?.map(leak => leak.kind)).toEqual(['pat', 'bot_key']);
+    expect(Buffer.from(revoked[0]?.[0]?.hash ?? []).toString('hex')).toBe(await hashSecret(pat));
+    expect(revoked[0]?.[0]?.source).toBe('content');
+    expect(published).toHaveLength(1);
+    expect(published[0]?.map(entry => entry.kind)).toEqual(['pat', 'bot_key']);
+  });
+
+  it('labels an already revoked credential true_positive and republishes its live entry', async () => {
+    const entry = feedEntry('pat', crypto.randomUUID());
+    const { deps, published } = harness({
+      outcome: () => ({ status: 'already_revoked', feedEntries: [entry] }),
+    });
+    const pat = createPatString();
+    const response = await handleGithubSecretScanning(
+      await signedRequest(JSON.stringify([alert(pat)])),
+      deps
+    );
+    expect(await response.json()).toEqual([
+      expect.objectContaining({ token_hash: await hashSecret(pat), label: 'true_positive' }),
+    ]);
+    expect(published).toEqual([[entry]]);
+  });
+
+  it('labels a valid-format credential with no stored hash false_positive', async () => {
+    const { deps } = harness({ outcome: () => ({ status: 'not_found', feedEntries: [] }) });
+    const response = await handleGithubSecretScanning(
+      await signedRequest(JSON.stringify([alert(createBotKeyString())])),
+      deps
+    );
+    expect(await response.json()).toEqual([
+      expect.objectContaining({ label: 'false_positive' }),
+    ]);
+  });
+
+  it('labels a bad checksum or foreign value false_positive without any identity-store work', async () => {
+    const broken = breakChecksum(createPatString());
+    const { deps, revoked, published } = harness();
+    const response = await handleGithubSecretScanning(
+      await signedRequest(JSON.stringify([alert(broken), alert('kilo_pat_short')])),
+      deps
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([
+      {
+        token_hash: await hashSecret(broken),
+        token_type: 'kilo_personal_access_token',
+        label: 'false_positive',
+      },
+      {
+        token_hash: await hashSecret('kilo_pat_short'),
+        token_type: 'kilo_personal_access_token',
+        label: 'false_positive',
+      },
+    ]);
+    expect(revoked).toEqual([]);
+    expect(published).toEqual([]);
+  });
+
+  it('refuses a bad signature with 401 before it parses or looks anything up', async () => {
+    const { deps, revoked } = harness();
+    const forged = await signedRequest('not json at all', { signer: otherPair.privateKey });
+    expect((await handleGithubSecretScanning(forged, deps)).status).toBe(401);
+    const tampered = await signedRequest(JSON.stringify([alert(createPatString())]), {
+      signature: await githubSign(keyPair.privateKey, '[]'),
+    });
+    expect((await handleGithubSecretScanning(tampered, deps)).status).toBe(401);
+    expect(revoked).toEqual([]);
+  });
+
+  it('refuses missing signature headers and unknown key identifiers with 401', async () => {
+    const { deps, revoked } = harness();
+    const body = JSON.stringify([alert(createPatString())]);
+    for (const request of [
+      await signedRequest(body, { keyId: null }),
+      await signedRequest(body, { signature: null }),
+      await signedRequest(body, { keyId: 'unknown-key' }),
+    ]) {
+      expect((await handleGithubSecretScanning(request, deps)).status).toBe(401);
+    }
+    expect(revoked).toEqual([]);
+  });
+
+  it('answers 503 while the GitHub key set is unavailable', async () => {
+    const { deps } = harness({ key: 'unavailable' });
+    const response = await handleGithubSecretScanning(
+      await signedRequest(JSON.stringify([alert(createPatString())])),
+      deps
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).not.toBeNull();
+  });
+
+  it('refuses an oversized body with 413', async () => {
+    const { deps, revoked } = harness();
+    const body = JSON.stringify([
+      { ...alert(createPatString()), url: 'x'.repeat(MAX_ALERT_BODY_BYTES) },
+    ]);
+    expect((await handleGithubSecretScanning(await signedRequest(body), deps)).status).toBe(413);
+    expect(revoked).toEqual([]);
+  });
+
+  it('refuses plain HTTP outside local development', async () => {
+    const { deps } = harness();
+    const body = JSON.stringify([alert(createPatString())]);
+    const request = await signedRequest(body, {
+      url: `http://uts.example.test${GITHUB_SECRET_SCANNING_PATH}`,
+    });
+    expect((await handleGithubSecretScanning(request, deps)).status).toBe(400);
+    const local = await signedRequest(body, {
+      url: `http://127.0.0.1:8787${GITHUB_SECRET_SCANNING_PATH}`,
+    });
+    expect(
+      (await handleGithubSecretScanning(local, { ...deps, environment: 'development' })).status
+    ).toBe(200);
+  });
+
+  it('rate limits one network per isolate', async () => {
+    const { deps } = harness();
+    const body = '[]';
+    for (let i = 0; i < ALERT_REQUESTS_PER_MINUTE; i++) {
+      await handleGithubSecretScanning(await signedRequest(body), deps);
+    }
+    const response = await handleGithubSecretScanning(await signedRequest(body), deps);
+    expect(response.status).toBe(429);
+    expect(response.headers.get('retry-after')).not.toBeNull();
+  });
+
+  it('answers 503 so GitHub retries when the feed or the identity store fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const body = JSON.stringify([alert(createPatString())]);
+    const unpublished = harness({ publish: 'unpublished' });
+    expect((await handleGithubSecretScanning(await signedRequest(body), unpublished.deps)).status).toBe(
+      503
+    );
+    const failing = harness({
+      revoke: async () => {
+        throw new IdentityStoreError('retryable', {
+          sqlState: '08006',
+          constraint: undefined,
+          table: undefined,
+          systemCode: undefined,
+        });
+      },
+    });
+    expect((await handleGithubSecretScanning(await signedRequest(body), failing.deps)).status).toBe(
+      503
+    );
+    expect(failing.published).toEqual([]);
+  });
+
+  it('never writes a raw credential to a log, a store call or the answer', async () => {
+    const lines: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...args) => lines.push(args.map(String).join(' ')));
+    vi.spyOn(console, 'error').mockImplementation((...args) =>
+      lines.push(args.map(String).join(' '))
+    );
+    const pat = createPatString();
+    const bot = createBotKeyString();
+    const broken = breakChecksum(createPatString());
+    const { deps, revoked, published } = harness();
+    const response = await handleGithubSecretScanning(
+      await signedRequest(JSON.stringify([alert(pat), alert(bot), alert(broken)])),
+      deps
+    );
+    const answer = await response.text();
+    const seen = [answer, ...lines, JSON.stringify(revoked), JSON.stringify(published)].join('\n');
+    expect(lines.length).toBeGreaterThan(0);
+    for (const token of [pat, bot, broken]) {
+      expect(seen).not.toContain(token);
+      // Nor the body without its prefix, which would still be the secret.
+      expect(seen).not.toContain(token.slice(9));
+    }
+  });
+});

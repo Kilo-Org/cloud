@@ -58,6 +58,8 @@ export type ModelOption = {
   pricing?: ModelPricing;
   /** The catalog lists image input for this model. */
   supportsImages?: boolean;
+  /** The catalog lists the `tools` parameter for this model; absent when it omits the list. */
+  supportsTools?: boolean;
   /** The `yyyy-MM-dd` the model retires, when the catalog entry dates it. */
   retires_on?: string;
 };
@@ -72,6 +74,7 @@ type ModelResponse = {
     context_length?: number | null;
     preferredIndex?: number;
     pricing?: ModelPricing;
+    supported_parameters?: string[];
     architecture?: { input_modalities?: string[] };
     opencode?: {
       variants?: Record<string, unknown>;
@@ -134,6 +137,7 @@ export function toModelOptions(data: ModelResponse | undefined, language: string
         pricing: model.pricing,
         context_length: model.context_length ?? null,
         supportsImages: model.architecture?.input_modalities?.includes('image') === true,
+        supportsTools: model.supported_parameters?.includes('tools'),
         retires_on: retirementDay(model.retires_on),
         ...(model.preferredIndex === undefined ? {} : { preferredIndex: model.preferredIndex }),
       };
@@ -178,6 +182,7 @@ export const OpenRouterModelsResponseSchema = z.object({
           input_cache_write: z.string().optional(),
         })
         .optional(),
+      supported_parameters: z.array(z.string()).optional(),
       opencode: z
         .object({
           variants: z.record(z.string(), z.unknown()).optional(),

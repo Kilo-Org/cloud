@@ -271,12 +271,7 @@ describe('OIDC Discovery: /.well-known/openid-configuration', () => {
     expect(document.claims_supported).toEqual(
       expect.arrayContaining(['sub', 'nonce', 'at_hash', 'auth_time', 'email', 'email_verified'])
     );
-    // The `acr` claim is listed only while UTS emits it (`UTS_EMIT_ACR_CLAIM`).
-    expect(document.claims_supported).not.toContain('acr');
-    const emitting = OpenIdProviderMetadataSchema.parse(
-      await (await fetchMint(discoveryRequest(), { ...env, UTS_EMIT_ACR_CLAIM: 'on' })).json()
-    );
-    expect(emitting.claims_supported).toContain('acr');
+    expect(document.claims_supported).toContain('acr');
     const scopes = document.scopes_supported ?? [];
     expect(scopes).toContain('openid');
     expect(scopes).toContain('email');
@@ -375,6 +370,7 @@ describe('OIDC authorization code flow', () => {
       exp: expect.any(Number),
       auth_time: Math.floor(authTime.getTime() / 1000),
       amr: ['passkey'],
+      acr: UTS_ACR_AAL2,
       nonce: 'n1',
       at_hash: Buffer.from(digest.subarray(0, 32)).toString('base64url'),
       email: EMAIL,
@@ -906,8 +902,8 @@ describe('RFC 9470 acr_values at /authorize', () => {
     }
   });
 
-  it('states the sign-in level as acr in the access and ID tokens once the switch is on', async () => {
-    const { body } = await oidcSignIn({ ...config, emitAcrClaim: true });
+  it('states the sign-in level as acr in the access and ID tokens', async () => {
+    const { body } = await oidcSignIn();
     expect(decodeJwt(body.access_token).acr).toBe(UTS_ACR_AAL2);
     const { payload } = await jwtVerify(body.id_token ?? '', createLocalJWKSet(await keySet()), {
       issuer: ISSUER,

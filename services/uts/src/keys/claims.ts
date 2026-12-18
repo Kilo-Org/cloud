@@ -102,8 +102,8 @@ const ClientAudienceSchema = z
 
 /**
  * The claims of a UTS ID token, exactly (OIDC Core 2 and 3.1.3.6): `iss sub aud iat exp auth_time
- * amr acr nonce at_hash email email_verified`. `acr` is the sign-in's level, present only while UTS
- * emits it (`UTS_EMIT_ACR_CLAIM`). `aud` is the client's URL `client_id`, never a UTS
+ * amr acr nonce at_hash email email_verified`. `acr` is the sign-in's level, optional so a token
+ * minted before UTS emitted it still verifies. `aud` is the client's URL `client_id`, never a UTS
  * service name, so no access-token verifier accepts an ID token and no ID-token claim set passes
  * `SignableClaimsSchema`. `at_hash` is the base64url left half of the access token's SHA-512 digest
  * (the Ed25519 hash, OpenID Connect Token Hash Algorithm Implementer's Guide, table 1): 32 bytes.

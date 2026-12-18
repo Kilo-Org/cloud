@@ -36,6 +36,7 @@ jobs:
       session_sync: ${{ steps.filters.outputs.session_sync }}
       uts: ${{ steps.filters.outputs.uts }}
       sts_db_lease: ${{ steps.filters.outputs.sts_db_lease }}
+      auto_routing_postgres: ${{ steps.filters.outputs.auto_routing_postgres }}
       wiring: ${{ steps.filters.outputs.wiring }}
       test_scripts: ${{ steps.filters.outputs.test_scripts }}
       test_scripts_db: ${{ steps.filters.outputs.test_scripts_db }}
@@ -1216,6 +1217,7 @@ jobs:
       - harness-sdk
       - mobile-diagram-host
       - session-sync-postgres
+      - auto-routing-postgres
       - webhook-execution-callbacks
       - uts-postgres
       - sts-db-lease-postgres
@@ -1722,6 +1724,55 @@ jobs:
       # suffix that computeDatabaseUrl adds whenever NODE_ENV=test.
       - name: Run session-sync account database tests
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres
+
+  auto-routing-postgres:
+    needs: changes
+    if: needs.changes.outputs.auto_routing_postgres == 'true'
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f # pgvector/pgvector:pg16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --tmpfs /var/lib/postgresql/data
+          --health-cmd pg_isready
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 25
+        ports:
+          - 5432:5432
+
+    env:
+      POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
+
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Mount pnpm store
+        uses: ./.github/actions/pnpm-store
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      # Only the auto-routing closure, the database closure the root `drizzle`
+      # script executes in packages/db, and the root project are installed.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --filter 'auto-routing...' --filter '@kilocode/db...' --filter kilocode-monorepo
+
+      # NODE_ENV=development avoids the Jest worker suffix that
+      # computeDatabaseUrl adds whenever NODE_ENV=test.
+      - name: Run auto-routing Postgres tests
+        run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter auto-routing test:postgres
 
   # Applies every pending UTS identity-store migration on each push to main, before CI can report
   # success. The production deploy starts only from a successful main CI run, so a Worker or web

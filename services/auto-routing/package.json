@@ -10,7 +10,8 @@
     "types": "wrangler types --include-runtime=false",
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/auto-routing/src",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:postgres": "vitest run --config vitest.postgres.config.ts"
   },
   "dependencies": {
     "@kilocode/auto-routing-contracts": "workspace:*",

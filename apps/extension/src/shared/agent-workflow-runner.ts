@@ -168,40 +168,52 @@ const normalizedIncludes = (raw, wanted) => {
   if (wanted === '') { return true; }
   return normalizedIncludesLower(raw.toLowerCase(), wanted);
 };
-const TEXT_NODE_FILTER = (node) => {
-  const parent = node.parentElement;
-  if (parent && (parent.tagName === 'SCRIPT' || parent.tagName === 'STYLE' || parent.tagName === 'NOSCRIPT' || parent.tagName === 'TEMPLATE')) {
-    return NodeFilter.FILTER_REJECT;
-  }
-  return NodeFilter.FILTER_ACCEPT;
+// Case-fold a single UTF-16 code unit to a stable uppercase code unit, or
+// return -1 when the mapping could expand or differ under CSS text-transform
+// (sharp s, ligatures, dotless i, astral pairs). The precheck bails out to the
+// real innerText check for those rather than assuming equivalence.
+const foldTextCode = (code) => {
+  if (code >= 65 && code <= 90) { return code; }
+  if (code >= 97 && code <= 122) { return code - 32; }
+  if (code < 128) { return code; }
+  if (code >= 0xd800 && code <= 0xdfff) { return -1; }
+  const ch = String.fromCharCode(code);
+  const up = ch.toUpperCase();
+  const low = ch.toLowerCase();
+  if (up.length !== 1 || low.length !== 1 || low.toUpperCase() !== up) { return -1; }
+  return up.charCodeAt(0);
 };
-// Zero-reflow necessary-condition precheck: rendered innerText is always a
-// subsequence of visible-DOM text nodes (hidden/unrendered nodes only add
-// characters, and block boundaries add whitespace), so a non-whitespace
-// subsequence check over non-script text nodes can never rule out a real match.
+// Zero-reflow conservative precheck: rendered innerText can drop hidden text,
+// add block whitespace, or change characters via CSS text-transform, but it
+// cannot reorder text nodes. A non-whitespace case-insensitive subsequence
+// check over every DOM text node (including script/style, which CSS can make
+// visible) only rules out matches that are impossible; ambiguous case mapping
+// characters pass through to innerText.
 const textPrecheck = (wanted) => {
   const body = document.body;
   if (!body) { return false; }
-  const m = wanted.length;
-  if (m === 0) { return true; }
-  let target = '';
-  for (let i = 0; i < m; i += 1) {
-    const wc = wanted.charCodeAt(i);
-    if (!isTextSpace(wc)) { target += wanted[i]; }
+  const target = [];
+  for (let i = 0; i < wanted.length; i += 1) {
+    const code = wanted.charCodeAt(i);
+    if (isTextSpace(code)) { continue; }
+    const folded = foldTextCode(code);
+    if (folded < 0) { return true; }
+    target.push(folded);
   }
   const targetLen = target.length;
   if (targetLen === 0) { return true; }
   let matched = 0;
-  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, TEXT_NODE_FILTER);
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
   let node = walker.nextNode();
   while (node) {
     const raw = node.nodeValue;
     if (raw) {
-      const low = raw.toLowerCase();
-      for (let i = 0; i < low.length; i += 1) {
-        const code = low.charCodeAt(i);
+      for (let i = 0; i < raw.length; i += 1) {
+        const code = raw.charCodeAt(i);
         if (isTextSpace(code)) { continue; }
-        if (code === target.charCodeAt(matched)) {
+        const folded = foldTextCode(code);
+        if (folded < 0) { return true; }
+        if (folded === target[matched]) {
           matched += 1;
           if (matched === targetLen) { return true; }
         }
@@ -411,11 +423,13 @@ const page = {
     await new Promise((resolve, reject) => {
       let done = false;
       let checkTimer = null;
+      let fallbackTimer = null;
       let timeoutTimer = null;
       let observer = null;
       const cleanup = () => {
         if (observer !== null) { observer.disconnect(); observer = null; }
         if (checkTimer !== null) { clearTimeout(checkTimer); checkTimer = null; }
+        if (fallbackTimer !== null) { clearTimeout(fallbackTimer); fallbackTimer = null; }
         if (timeoutTimer !== null) { clearTimeout(timeoutTimer); timeoutTimer = null; }
       };
       const finish = (error) => {
@@ -430,13 +444,30 @@ const page = {
       };
       const scheduleCheck = () => {
         if (done || checkTimer !== null) { return; }
-        checkTimer = setTimeout(() => { checkTimer = null; check(); }, 50);
+        checkTimer = setTimeout(() => { checkTimer = null; check(); }, 100);
       };
-      const target = document.documentElement ?? document.body;
-      if (target && typeof MutationObserver !== 'undefined') {
+      const scheduleFallback = () => {
+        if (done) { return; }
+        fallbackTimer = setTimeout(() => {
+          fallbackTimer = null;
+          check();
+          scheduleFallback();
+        }, 500);
+      };
+      if (typeof MutationObserver !== 'undefined') {
         observer = new MutationObserver(scheduleCheck);
-        observer.observe(target, { childList: true, subtree: true, characterData: true, attributes: true });
+        observer.observe(document, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ['style', 'class', 'hidden', 'open', 'aria-hidden'],
+        });
       }
+      // CSS-only changes (checked transitions, animations, media queries,
+      // late stylesheets) and mutations on unfiltered attributes do not wake
+      // the observer, so keep a slower safety-net check alongside it.
+      scheduleFallback();
       timeoutTimer = setTimeout(() => {
         timeoutTimer = null;
         if (hasNormalizedText(wanted)) { finish(); }

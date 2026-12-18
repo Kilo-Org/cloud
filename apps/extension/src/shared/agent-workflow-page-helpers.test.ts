@@ -309,9 +309,10 @@ describe('findByText work bounds', () => {
     document.body.innerHTML =
       '<button id="a">Other</button><button id="b">Another</button><button id="c">Target</button>';
     let clicked = '';
-    document.body.addEventListener('click', event => {
+    const onClick = (event: MouseEvent) => {
       clicked = (event.target as HTMLElement).id;
-    });
+    };
+    document.body.addEventListener('click', onClick);
     let rectCalls = 0;
     // eslint-disable-next-line typescript-eslint/unbound-method -- test spy wraps the prototype method
     const original = Element.prototype.getBoundingClientRect;
@@ -323,6 +324,7 @@ describe('findByText work bounds', () => {
     try {
       await runPageCode('await page.clickText("Target"); return { done: true, result: null };');
     } finally {
+      document.body.removeEventListener('click', onClick);
       Element.prototype.getBoundingClientRect = original;
     }
 
@@ -400,11 +402,16 @@ describe('findByText work bounds', () => {
     document.body.innerHTML =
       '<button id="long">search flights now</button><button id="short">search flights</button>';
     let clicked = '';
-    document.body.addEventListener('click', event => {
+    const onClick = (event: MouseEvent) => {
       clicked = (event.target as HTMLElement).id;
-    });
+    };
+    document.body.addEventListener('click', onClick);
 
-    await runPageCode('await page.clickText("search"); return { done: true, result: null };');
+    try {
+      await runPageCode('await page.clickText("search"); return { done: true, result: null };');
+    } finally {
+      document.body.removeEventListener('click', onClick);
+    }
 
     expect(clicked).toBe('short');
   });
@@ -476,6 +483,40 @@ describe('text precheck correctness', () => {
     // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- test-only shape
     expect((result.value as { result: boolean }).result).toBe(true);
   });
+
+  it('does not reject Greek text whose final sigma becomes medial when concatenated', async () => {
+    document.body.innerHTML = '<p><b>ΟΔΟΣ</b><span>Υ</span></p>';
+
+    const result = await runPageCode('return { done: true, result: page.hasText("ΟΔΟΣΥ") };');
+
+    expect(result.ok).toBe(true);
+    // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- test-only shape
+    expect((result.value as { result: boolean }).result).toBe(true);
+  });
+
+  it('falls back to innerText when text-transform can expand case-mapped characters', async () => {
+    document.body.innerHTML = '<p>straße</p>';
+    const bodyDesc = Object.getOwnPropertyDescriptor(document.body, 'innerText');
+    Object.defineProperty(document.body, 'innerText', {
+      configurable: true,
+      get: () => 'STRASSE',
+    });
+
+    let result: WorkflowScriptEnvelope | null = null;
+    try {
+      result = await runPageCode('return { done: true, result: page.hasText("strasse") };');
+    } finally {
+      if (bodyDesc) {
+        Object.defineProperty(document.body, 'innerText', bodyDesc);
+      } else {
+        Reflect.deleteProperty(document.body, 'innerText');
+      }
+    }
+
+    expect(result?.ok).toBe(true);
+    // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- test-only shape
+    expect((result?.value as { result: boolean } | undefined)?.result).toBe(true);
+  });
 });
 
 describe('waitForText mutation-driven waiting', () => {
@@ -515,12 +556,15 @@ describe('waitForText mutation-driven waiting', () => {
       document.querySelector('#root')?.append(p);
     }, 20);
 
+    const start = Date.now();
     try {
       const result = await runPageCode(
         'await page.waitForText("loaded results", 800); return { done: true, result: "ok" };'
       );
 
       expect(result.ok).toBe(true);
+      // The observer's 100ms check resolves well before the 500ms periodic fallback.
+      expect(Date.now() - start).toBeLessThan(350);
     } finally {
       clearTimeout(timer);
     }
@@ -550,17 +594,17 @@ describe('waitForText mutation-driven waiting', () => {
     expect(result?.ok).toBe(true);
   });
 
-  it('observes the document root so attribute and style mutations wake the wait', async () => {
+  it('observes the document root with mutation options, plus a periodic fallback', async () => {
     document.body.innerHTML = '<p>waiting</p>';
     // eslint-disable-next-line typescript-eslint/unbound-method -- test spy wraps the prototype method
     const originalObserve = MutationObserver.prototype.observe;
-    const observed: Node[] = [];
+    const calls: { options: MutationObserverInit | undefined; target: Node }[] = [];
     MutationObserver.prototype.observe = function observe(
       this: MutationObserver,
       target: Node,
       options?: MutationObserverInit
     ) {
-      observed.push(target);
+      calls.push({ options, target });
       originalObserve.call(this, target, options);
     };
 
@@ -574,18 +618,74 @@ describe('waitForText mutation-driven waiting', () => {
     }
 
     expect(result?.ok).toBe(false);
-    expect(observed).toContain(document.documentElement);
+    const observed = calls.find(call => call.target === document);
+    expect(observed).toBeDefined();
+    expect(observed?.options).toMatchObject({
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    expect(observed?.options?.attributeFilter).toStrictEqual(
+      expect.arrayContaining(['class', 'style'])
+    );
+  });
+
+  it('wakes on a non-mutating rendered text change via the periodic fallback', async () => {
+    document.body.innerHTML = '<p>r e a d y</p>';
+    let ready = false;
+    const bodyDesc = Object.getOwnPropertyDescriptor(document.body, 'innerText');
+    Object.defineProperty(document.body, 'innerText', {
+      configurable: true,
+      get: () => (ready ? 'ready' : 'waiting'),
+    });
+    const timer = setTimeout(() => {
+      ready = true;
+    }, 20);
+    const start = Date.now();
+
+    let result: WorkflowScriptEnvelope | null = null;
+    try {
+      result = await runPageCode(
+        'await page.waitForText("ready", 1500); return { done: true, result: "ok" };'
+      );
+    } finally {
+      clearTimeout(timer);
+      if (bodyDesc) {
+        Object.defineProperty(document.body, 'innerText', bodyDesc);
+      } else {
+        Reflect.deleteProperty(document.body, 'innerText');
+      }
+    }
+
+    expect(result?.ok).toBe(true);
+    // Resolves via the 500ms periodic fallback, not the 1500ms timeout.
+    expect(Date.now() - start).toBeLessThan(1000);
   });
 
   it('ignores text inside script elements', async () => {
     document.body.innerHTML = '<script>secret-token</script><p>visible</p>';
+    const bodyDesc = Object.getOwnPropertyDescriptor(document.body, 'innerText');
+    Object.defineProperty(document.body, 'innerText', {
+      configurable: true,
+      get: () => 'visible',
+    });
 
-    const result = await runPageCode(
-      'await page.waitForText("secret-token", 80); return { done: true, result: "ok" };'
-    );
+    let result: WorkflowScriptEnvelope | null = null;
+    try {
+      result = await runPageCode(
+        'await page.waitForText("secret-token", 80); return { done: true, result: "ok" };'
+      );
+    } finally {
+      if (bodyDesc) {
+        Object.defineProperty(document.body, 'innerText', bodyDesc);
+      } else {
+        Reflect.deleteProperty(document.body, 'innerText');
+      }
+    }
 
-    expect(result.ok).toBe(false);
-    expect(result.error).toContain('Timed out waiting for text: secret-token (80ms)');
+    expect(result?.ok).toBe(false);
+    expect(result?.error).toContain('Timed out waiting for text: secret-token (80ms)');
   });
 });
 

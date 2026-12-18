@@ -2715,7 +2715,7 @@ describe('the shipped KWF security workload policies', () => {
       '100757197578204354553',
       [STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope],
       launcherGrants,
-      ['KWF_EVGENY_REVIEW_SECRET', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
+      ['KWF_EVGENY_REVIEW_SECRET', 'KWF_SLACK_ALERT_WEBHOOK_URL', 'KWF_SLACK_FEED_WEBHOOK_URL'],
     ],
     [
       'kwf-scanner',

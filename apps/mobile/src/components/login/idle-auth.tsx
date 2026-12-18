@@ -526,9 +526,9 @@ export function IdleAuth({
         </View>
         <Button
           // A text action that opens the browser sign-in options. It wears the
-          // same underlined primary link treatment as the legal links below, so
+          // same muted underlined link treatment as the legal links below, so
           // it reads as tappable rather than as plain bold text with no
-          // affordance, and it stays grouped with the sign-in controls.
+          // affordance, while staying secondary to the primary Continue action.
           variant="link"
           className="active:opacity-60"
           disabled={authBusy}
@@ -537,7 +537,7 @@ export function IdleAuth({
           }}
           accessibilityLabel={t('login.moreSignInOptions')}
         >
-          <Text className="underline">{t('login.moreSignInOptions')}</Text>
+          <Text className="text-ink2 underline">{t('login.moreSignInOptions')}</Text>
         </Button>
       </View>
       {/* The legal notice is its own trailing group anchored at the bottom of
@@ -567,7 +567,7 @@ export function IdleAuth({
               openLegalDocument('terms');
             }}
           >
-            <Text className="text-sm text-primary underline">{t('common.termsOfService')}</Text>
+            <Text className="text-sm text-ink2 underline">{t('common.termsOfService')}</Text>
           </Pressable>
           <Pressable
             accessibilityRole="link"
@@ -577,7 +577,7 @@ export function IdleAuth({
               openLegalDocument('privacy');
             }}
           >
-            <Text className="text-sm text-primary underline">{t('common.privacyPolicy')}</Text>
+            <Text className="text-sm text-ink2 underline">{t('common.privacyPolicy')}</Text>
           </Pressable>
         </View>
       </View>

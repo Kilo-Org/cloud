@@ -209,17 +209,15 @@ export async function syncWorkosRelink(
         (await tx.delete(k).where(eq(k.accountId, subject))).rowCount ?? 0;
     attributes.removedMethods =
       (
-        await tx
-          .delete(m)
-          .where(
-            and(
-              eq(m.accountId, subject),
-              retainWorkos
-                ? sql`NOT (${m.provider} = 'workos' AND ${m.providerSubject} = ${providerSubject}
+        await tx.delete(m).where(
+          and(
+            eq(m.accountId, subject),
+            retainWorkos
+              ? sql`NOT (${m.provider} = 'workos' AND ${m.providerSubject} = ${providerSubject}
                   AND ${m.workosConnectionId} = ${connectionId})`
-                : undefined
-            )
+              : undefined
           )
+        )
       ).rowCount ?? 0;
     attributes.workosAdded = workosKept && !retainWorkos;
     if (attributes.workosAdded)

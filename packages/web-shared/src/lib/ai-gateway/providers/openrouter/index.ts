@@ -190,6 +190,8 @@ export async function pickerModelPricing(
   const openRouterModel = endpointsMetadata[model.id];
   const endpoints = openRouterModel?.endpoints ?? [];
   if (mode === 'shortContext') {
+    // Vercel may only quote token rates. Keep the catalog's prices for omitted fields.
+    const catalogPricing = getEndpointPricing(model.pricing, mode) ?? model.pricing;
     const [routing, ignored] = await Promise.all([
       getRuntimeGatewayRoutingConfig(),
       getByokOnlyProviders(model.id, false),
@@ -213,11 +215,14 @@ export async function pickerModelPricing(
       if (!servingEndpoint.pricing) break;
       const pricing =
         getProviderDisplayPricing(endpoint?.tag, endpoint?.pricing, defaultVercel, mode) ??
-        getEndpointPricing(servingEndpoint.pricing, mode);
-      return pricing ?? servingEndpoint.pricing;
+        getEndpointPricing(servingEndpoint.pricing, mode) ??
+        servingEndpoint.pricing;
+      return defaultVercel ? { ...catalogPricing, ...pricing } : pricing;
     }
-    if (defaultVercel?.pricing) return vercelCatalogPricing(defaultVercel.pricing);
-    return getEndpointPricing(model.pricing, mode) ?? model.pricing;
+    if (defaultVercel?.pricing) {
+      return { ...catalogPricing, ...vercelCatalogPricing(defaultVercel.pricing) };
+    }
+    return catalogPricing;
   }
 
   // Bounded requests use OpenRouter and need the original route's long-context rates, not

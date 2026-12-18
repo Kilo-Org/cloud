@@ -1,5 +1,6 @@
 import { Deferred, Duration, Effect, Fiber, Layer, Stream } from 'effect';
 import { expect, it } from 'vitest';
+import type { SessionHandle } from './handle.js';
 import type { ModelEvent } from './model.js';
 import { recordingStore, runWith } from './session-fixture.js';
 import { type Tool, ToolFailure, ToolRegistry } from './tool.js';
@@ -40,6 +41,21 @@ const resultsIn = (events: readonly ModelEvent[]) =>
 /** The text of every request, so a test can see what the model was told. */
 const askedWith = (parts: readonly { readonly kind: string }[]): readonly string[] =>
   parts.filter(part => part.kind === 'text').map(part => String(Reflect.get(part, 'text')));
+
+/** Watches `continued` until it has seen `count` rounds end. */
+const watchingDone = (session: SessionHandle, count: number) => {
+  let ended = 0;
+  return Effect.forkChild(
+    Stream.runDrain(
+      Stream.takeUntil(session.continued, one => {
+        if (!('failed' in one) && one.event.kind === 'done') {
+          ended += 1;
+        }
+        return ended === count;
+      })
+    )
+  );
+};
 
 it('tells the model a call is still running rather than holding the request open', async () => {
   const { value, calls } = await runWith({
@@ -181,6 +197,92 @@ it('waits for the question in flight rather than asking over it', async () => {
      question, rather than running beside it and missing the cache. */
   expect(calls).toHaveLength(3);
   expect(askedWith(calls[2]?.prompt.messages.at(-1)?.parts ?? []).join('')).toContain('exit 0');
+});
+
+it('does not offer tools to a background result once the round ceiling is reached', async () => {
+  const { calls } = await runWith({
+    options: { ...options, maxRounds: 2 },
+    replies: [
+      { deltas: [], calls: [call], stop: 'tools' },
+      { deltas: ['I will wait'] },
+      { deltas: ['the build passed'] },
+    ],
+    tools: registry(tool('slow', () => Effect.succeed('exit 0'))),
+    use: session =>
+      Effect.gen(function* () {
+        const watching = yield* watchingDone(session, 1);
+        yield* Stream.runDrain(session.ask('start the build'));
+        yield* Fiber.join(watching);
+      }),
+  });
+
+  expect(calls).toHaveLength(3);
+  expect(calls.map(request => request.tools?.length)).toEqual([1, 1, undefined]);
+});
+
+it('keeps offering tools to a background result while the budget remains', async () => {
+  const { calls } = await runWith({
+    options: { ...options, maxRounds: 3 },
+    replies: [
+      { deltas: [], calls: [call], stop: 'tools' },
+      { deltas: ['I will wait'] },
+      { deltas: ['the build passed'] },
+    ],
+    tools: registry(tool('slow', () => Effect.succeed('exit 0'))),
+    use: session =>
+      Effect.gen(function* () {
+        const watching = yield* watchingDone(session, 1);
+        yield* Stream.runDrain(session.ask('start the build'));
+        yield* Fiber.join(watching);
+      }),
+  });
+
+  expect(calls).toHaveLength(3);
+  expect(calls.map(request => request.tools?.length)).toEqual([1, 1, 1]);
+});
+
+it('gives a later caller question a fresh round budget', async () => {
+  const { calls } = await runWith({
+    options: { ...options, maxRounds: 1, inlineFor: Duration.minutes(1) },
+    replies: [
+      { deltas: ['first'] },
+      { deltas: [], calls: [call], stop: 'tools' },
+      { deltas: ['second'] },
+    ],
+    tools: registry(tool('slow', () => Effect.succeed('exit 0'))),
+    use: session =>
+      Effect.gen(function* () {
+        yield* Stream.runDrain(session.ask('one'));
+        yield* Stream.runDrain(session.ask('two'));
+      }),
+  });
+
+  expect(calls).toHaveLength(3);
+  expect(calls[1]?.tools).toHaveLength(1);
+  expect(calls[2]?.tools).toBeUndefined();
+});
+
+it('gives a queued message a fresh round budget', async () => {
+  const { calls } = await runWith({
+    options: { ...options, maxRounds: 1, inlineFor: Duration.minutes(1) },
+    replies: [
+      { deltas: ['first'] },
+      { deltas: [], calls: [call], stop: 'tools' },
+      { deltas: ['queued answer'] },
+    ],
+    tools: registry(tool('slow', () => Effect.succeed('exit 0'))),
+    use: session =>
+      Effect.gen(function* () {
+        const watching = yield* watchingDone(session, 2);
+        yield* Stream.runDrain(session.ask('one'));
+        yield* session.queue('two');
+        yield* Fiber.join(watching);
+      }),
+  });
+
+  expect(calls).toHaveLength(3);
+  expect(calls[1]?.tools).toHaveLength(1);
+  expect(calls[2]?.tools).toBeUndefined();
 });
 
 it('continues nothing on its own when nothing is waiting', async () => {

@@ -1,7 +1,7 @@
 import { Data, Effect, Ref, Stream } from 'effect';
 import { compactIfFull } from './compact.js';
 import { exchangeFor, remember, rollback } from './exchange.js';
-import { type Answer, roundsFrom } from './loop.js';
+import { type Answer, defaultMaxRounds, roundsFrom } from './loop.js';
 import type { ModelError, ModelEvent } from './model.js';
 import type { StoreError } from './storage.js';
 import type { PartDraft } from './turn.js';
@@ -46,8 +46,10 @@ const answerOf = (
     yield* compactIfFull(wiring);
     const exchange = yield* exchangeFor(wiring, input);
     yield* remember(wiring, exchange.question);
-    const rounds = roundsFrom({ wiring, exchange, options }, wiring.tools.length > 0);
-    return Stream.ensuring(rounds, rollback(wiring, exchange));
+    const rounds = yield* Ref.get(wiring.rounds);
+    const offered = wiring.tools.length > 0 && rounds < (wiring.maxRounds ?? defaultMaxRounds);
+    const answer = roundsFrom({ wiring, exchange, options }, offered);
+    return Stream.ensuring(answer, rollback(wiring, exchange));
   });
 
 /**
@@ -89,7 +91,7 @@ const askWith =
         (held): Effect.Effect<Answer, ModelError | StoreError | SessionBusyError> =>
           held
             ? Effect.fail(new SessionBusyError({ sessionId: wiring.id }))
-            : answerOf(wiring, input, options).pipe(
+            : Effect.andThen(Ref.set(wiring.rounds, 0), answerOf(wiring, input, options)).pipe(
                 Effect.map(answer => Stream.ensuring(answer, Ref.set(wiring.busy, false))),
                 Effect.onError(() => Ref.set(wiring.busy, false))
               )

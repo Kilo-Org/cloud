@@ -180,7 +180,7 @@ const answering = (round: Round, calls: ReturnType<typeof callsIn>): Effect.Effe
   Effect.gen(function* () {
     const results = yield* runCalls(round.wiring, calls);
     yield* collect(round.wiring, round.exchange, yield* resultsTurn(round.wiring, results));
-    const rounds = yield* Ref.get(round.exchange.rounds);
+    const rounds = yield* Ref.get(round.wiring.rounds);
     const again = yield* mayContinue(round.wiring, rounds);
     const events = results.map((result): ModelEvent => ({ kind: 'toolResult', result }));
     return Stream.concat(Stream.fromIterable(events), roundsFrom(round, again));

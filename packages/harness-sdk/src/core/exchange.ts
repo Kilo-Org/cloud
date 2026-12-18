@@ -71,8 +71,6 @@ interface Exchange {
   readonly written: Ref.Ref<readonly Turn[]>;
   /** Why the model stopped the round that just ended. `tools` means ask again. */
   readonly stop: Ref.Ref<StopReason>;
-  /** How many times the model has been asked. See `maxRounds`. */
-  readonly rounds: Ref.Ref<number>;
   /** True once the store has it. See `rollback`. */
   readonly answered: Ref.Ref<boolean>;
   /** The session as it stood before the question, to go back to. */
@@ -129,7 +127,7 @@ const endRound = (
     ),
     Effect.tap(answer => collect(wiring, exchange, answer)),
     Effect.tap(() => Ref.set(exchange.stop, ended.stop)),
-    Effect.tap(() => Ref.update(exchange.rounds, held => held + 1)),
+    Effect.tap(() => Ref.update(wiring.rounds, held => held + 1)),
     Effect.tap(() => Ref.set(wiring.prompted, promptedOf(ended.usage))),
     Effect.tap(() => countUsage(wiring, ended))
   );
@@ -212,7 +210,6 @@ const exchangeFor = (
     spoken: Ref.make(nothingSaid),
     written: Ref.make<readonly Turn[]>([]),
     stop: Ref.make<StopReason>('unknown'),
-    rounds: Ref.make(0),
     answered: Ref.make(false),
   });
 

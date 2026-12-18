@@ -254,9 +254,9 @@ describe('the GitHub partner key set', () => {
 
     const first = githubPublicKey(KEY_ID, cache, fetcher, 0);
     // Lease expires and a newer request fetches the rotated key set.
-    expect(
-      (await githubPublicKey('rotated', cache, fetcher, KEYS_FETCH_TIMEOUT_MS)).status
-    ).toBe('key');
+    expect((await githubPublicKey('rotated', cache, fetcher, KEYS_FETCH_TIMEOUT_MS)).status).toBe(
+      'key'
+    );
     // The slow older fetch finally resolves with the stale key set; it must not clobber 'rotated'.
     slowOld.resolve(keysResponse([{ key_identifier: KEY_ID, key: pem }]));
     expect((await first).status).toBe('key');

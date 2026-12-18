@@ -686,10 +686,10 @@ describe('ContainersOutbound runtime proxy origin', () => {
 
   it('strips sandbox client-IP headers before forwarding to Session Sync', async () => {
     const sessionSync = vi.fn(async (_request: Request) => new Response('synced'));
-    const worker = outbound(
-      { containerId: 'container-1' },
-      { ...env, SESSION_SYNC: { fetch: sessionSync } } as unknown as Partial<ContainersOutboundEnv>
-    );
+    const worker = outbound({ containerId: 'container-1' }, {
+      ...env,
+      SESSION_SYNC: { fetch: sessionSync },
+    } as unknown as Partial<ContainersOutboundEnv>);
     await worker.fetch(
       new Request('https://session-sync.kiloapps.io/v1/auth/exchange', {
         method: 'POST',

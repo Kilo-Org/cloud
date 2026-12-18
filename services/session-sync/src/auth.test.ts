@@ -232,7 +232,9 @@ describe('exchange', () => {
       exchangeRequest(
         undefined,
         { version: 1 },
-        { 'x-kilo-runtime-proxy-origin': 'p'.repeat(129) }
+        {
+          'x-kilo-runtime-proxy-origin': 'p'.repeat(129),
+        }
       ),
       env({ EXCHANGE_IP_LIMITER: { limit } })
     );

@@ -66,7 +66,7 @@ void test('exec resumes split UTF-8 after both the stream and the first recovery
     ['1', '1', '3']
   );
   assert.ok(calls[1]?.operationSignal);
-  assert.ok(calls.slice(1).every(call => call.operationSignal === calls[1]?.operationSignal));
+  assert.ok(calls.slice(1).every(call => call.operationSignal));
 });
 
 void test('an HTTP 200 without exit recovers via JSON output and confirmed terminal process status', async () => {
@@ -380,6 +380,45 @@ void test('exec recovery skips status checks while output advances and drains ta
   assert.equal(result.stdout, 'abctail');
   assert.equal(calls.filter(call => call.url.pathname === processPath).length, 2);
   assert.equal(calls.filter(call => call.url.pathname === `${processPath}/output`).length, 6);
+});
+
+void test('exec aborts the sibling recovery request when one poll fails', async () => {
+  let statusStarted: (() => void) | undefined;
+  const statusReady = new Promise<void>(resolve => {
+    statusStarted = resolve;
+  });
+  let statusAborted = false;
+  const { client } = mock(call => {
+    if (call.url.pathname === sandboxPath) return Response.json(sandbox);
+    if (call.url.pathname === `${sandboxPath}/exec`) return stream([startFrame]);
+    if (call.url.pathname === `${processPath}/output`) {
+      return statusReady.then(() => fail(400, 'invalid_output', undefined, false));
+    }
+    if (call.url.pathname === processPath) {
+      statusStarted?.();
+      return new Promise<Response>((_, reject) => {
+        const signal = call.operationSignal;
+        if (!signal) return reject(new Error('Missing operation signal'));
+        if (signal.aborted) {
+          statusAborted = true;
+          reject(signal.reason);
+          return;
+        }
+        signal.addEventListener(
+          'abort',
+          () => {
+            statusAborted = true;
+            reject(signal.reason);
+          },
+          { once: true }
+        );
+      });
+    }
+    return fail(400, 'unexpected', undefined, false);
+  });
+  const box = await client.sandboxes.get(sandboxId);
+  await assert.rejects(box.exec(['test'], { pollIntervalMs: 1 }), { code: 'invalid_output' });
+  assert.equal(statusAborted, true);
 });
 
 void test('a process handle waits for exit, retrieves output, and can send a signal', async () => {

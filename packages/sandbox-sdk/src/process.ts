@@ -1,6 +1,7 @@
 import { routes } from './endpoints.js';
 import {
   SandboxError,
+  childOperation,
   invalidResponse,
   parseResponse,
   pollInterval,
@@ -458,6 +459,20 @@ export async function execute(
         });
         for (const chunk of page.chunks) await op.run(() => result.chunk(chunk));
       }
+      async function pollRecovery(from: number) {
+        const poll = childOperation(op);
+        try {
+          return await Promise.all([
+            transport.json(poll, routes.processOutput, wire.processOutput, {
+              params,
+              query: { from },
+            }),
+            transport.json(poll, routes.process, wire.process, { params }),
+          ]);
+        } finally {
+          poll.dispose();
+        }
+      }
       let terminal: ProcessExit | undefined;
       for (;;) {
         if (terminal) {
@@ -470,13 +485,7 @@ export async function execute(
           }
         }
         const previous = result.next();
-        const [page, info] = await Promise.all([
-          transport.json(op, routes.processOutput, wire.processOutput, {
-            params,
-            query: { from: previous },
-          }),
-          transport.json(op, routes.process, wire.process, { params }),
-        ]);
+        const [page, info] = await pollRecovery(previous);
         for (const chunk of page.chunks) await op.run(() => result.chunk(chunk));
         if (isTerminal(info)) {
           if (info.pid !== processId || info.status === 'lost') {

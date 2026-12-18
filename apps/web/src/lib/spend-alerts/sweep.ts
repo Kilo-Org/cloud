@@ -15,7 +15,8 @@ import {
   type SpendAlertRuleView,
 } from './settings';
 import { readSpendTotals } from './spend';
-import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { logExceptInTest, sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 
 // Limit each spend query and rotate the selection if enabled accounts outgrow one tick.
@@ -493,66 +494,117 @@ export async function runSpendAlertSweep(
   const { now } = options;
 
   const startedAt = Date.now();
-  const { rows } = await database.execute<{ scope_key: string }>(sql`
-    SELECT scope_key FROM spend_alert_settings WHERE enabled
-    UNION
-    SELECT s.scope_key FROM spend_alert_rule_state state
-    JOIN spend_alert_rules r ON r.id = state.rule_id
-    JOIN spend_alert_settings s ON s.id = r.settings_id
-    WHERE state.firing
-    ORDER BY scope_key
-  `);
-  const decided = rotatedSlice(
-    rows.map(row => row.scope_key),
-    now,
-    MAX_SCOPE_DECISIONS_PER_RUN
-  );
+  const stats = {
+    type: 'spend_alert_sweep',
+    asOf: now.toISOString(),
+    eligibleScopes: 0,
+    cappedScopes: 0,
+    budgetSkippedScopes: 0,
+    batches: 0,
+    failedBatches: 0,
+    failedReadScopes: 0,
+    lastReadErrorCode: null as string | null,
+    candidateMs: 0,
+    readMs: 0,
+    slowestBatchReadMs: 0,
+    persistMs: 0,
+  };
   const result: SpendAlertSweepResult = {
     candidateScopes: 0,
     fired: 0,
     cleared: 0,
     deliveriesEnqueued: 0,
   };
-
-  let failedBatches = 0;
-  for (let offset = 0; offset < decided.length; offset += SCOPE_BATCH_SIZE) {
-    if (Date.now() - startedAt >= BATCH_START_BUDGET_MS) break;
-    const batch = decided.slice(offset, offset + SCOPE_BATCH_SIZE);
-    let snapshots: Map<string, SpendAlertScopeSnapshot>;
-    try {
-      snapshots = await deps.store.loadScopeSnapshots(batch, now);
-    } catch {
-      // Drizzle errors include bound parameters. Report counts, never payer IDs.
-      failedBatches++;
-      continue;
-    }
-    result.candidateScopes += batch.length;
-
-    for (const scopeKey of batch) {
-      const snapshot = snapshots.get(scopeKey);
-      if (snapshot === undefined) continue;
-
-      const evaluation = evaluateSnapshot(snapshot, now);
-      if (evaluation.transitions.length === 0 && evaluation.deliveries.length === 0) continue;
-
-      for (const transition of evaluation.transitions) {
-        if (transition.action === 'fire') result.fired += 1;
-        else result.cleared += 1;
+  let stage = 'candidates';
+  try {
+    const { rows } = await database.execute<{ scope_key: string }>(sql`
+      SELECT scope_key FROM spend_alert_settings WHERE enabled
+      UNION
+      SELECT s.scope_key FROM spend_alert_rule_state state
+      JOIN spend_alert_rules r ON r.id = state.rule_id
+      JOIN spend_alert_settings s ON s.id = r.settings_id
+      WHERE state.firing
+      ORDER BY scope_key
+    `);
+    const decided = rotatedSlice(
+      rows.map(row => row.scope_key),
+      now,
+      MAX_SCOPE_DECISIONS_PER_RUN
+    );
+    stats.candidateMs = Date.now() - startedAt;
+    stats.eligibleScopes = rows.length;
+    stats.cappedScopes = rows.length - decided.length;
+    for (let offset = 0; offset < decided.length; offset += SCOPE_BATCH_SIZE) {
+      if (Date.now() - startedAt >= BATCH_START_BUDGET_MS) {
+        stats.budgetSkippedScopes = decided.length - offset;
+        break;
       }
-      result.deliveriesEnqueued += await persistEvaluation(database, evaluation);
+      const batch = decided.slice(offset, offset + SCOPE_BATCH_SIZE);
+      stats.batches++;
+      const readStart = Date.now();
+      let snapshots: Map<string, SpendAlertScopeSnapshot>;
+      try {
+        snapshots = await deps.store.loadScopeSnapshots(batch, now);
+      } catch (error) {
+        // Drizzle errors include bound parameters. Report counts, never payer IDs.
+        stats.failedBatches++;
+        stats.failedReadScopes += batch.length;
+        stats.lastReadErrorCode = getPostgresErrorCode(error);
+        continue;
+      } finally {
+        const elapsed = Date.now() - readStart;
+        stats.readMs += elapsed;
+        stats.slowestBatchReadMs = Math.max(stats.slowestBatchReadMs, elapsed);
+      }
+
+      for (const scopeKey of batch) {
+        stage = 'decision';
+        const snapshot = snapshots.get(scopeKey);
+        result.candidateScopes++;
+        if (snapshot === undefined) continue;
+
+        const evaluation = evaluateSnapshot(snapshot, now);
+        if (evaluation.transitions.length === 0 && evaluation.deliveries.length === 0) continue;
+
+        stage = 'persist';
+        const persistStart = Date.now();
+        try {
+          result.deliveriesEnqueued += await persistEvaluation(database, evaluation);
+        } finally {
+          stats.persistMs += Date.now() - persistStart;
+        }
+        for (const transition of evaluation.transitions) {
+          if (transition.action === 'fire') result.fired += 1;
+          else result.cleared += 1;
+        }
+      }
     }
+  } catch (error) {
+    const failure = {
+      ...stats,
+      ...result,
+      outcome: 'failed',
+      stage,
+      postgresCode: getPostgresErrorCode(error),
+      durationMs: Date.now() - startedAt,
+    };
+    logExceptInTest(JSON.stringify(failure));
+    sentryLogger('cron', 'error')('Spend alert sweep failed', failure);
+    throw new Error(`Spend alert sweep failed during ${stage}`);
   }
 
-  const incomplete = result.candidateScopes < decided.length;
-  sentryLogger('cron', incomplete ? 'error' : 'info')('Spend alert sweep phases completed', {
+  const skipped = stats.failedReadScopes + stats.budgetSkippedScopes;
+  const summary = {
+    ...stats,
     ...result,
-    failedBatches,
-    deferredScopes: rows.length - result.candidateScopes,
+    outcome: skipped ? 'incomplete' : 'ok',
     durationMs: Date.now() - startedAt,
-  });
-  if (incomplete) {
+  };
+  logExceptInTest(JSON.stringify(summary));
+  if (skipped) {
+    sentryLogger('cron', 'error')('Spend alert sweep incomplete', summary);
     throw new Error(
-      `Spend alert sweep incomplete: ${failedBatches} failed batches, ${decided.length - result.candidateScopes} scopes not evaluated`
+      `Spend alert sweep incomplete: ${stats.failedBatches} failed batches, ${skipped} scopes not evaluated`
     );
   }
   return result;

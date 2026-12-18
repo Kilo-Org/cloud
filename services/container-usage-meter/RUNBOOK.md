@@ -50,6 +50,49 @@ Do not run a parent partitioned index build concurrently.
 Spend alerts read `compute_usage_charge` directly for the requested payer and window.
 Settled charges, including historical ones, are included on the next read without a backfill.
 
+### When to roll up compute spend
+
+Use the work per read, not total ledger size. In Axiom's `vercel` dataset, filter
+`vercel.projectName` to `kilocode-app` and `vercel.environment` to `production`.
+Parse `message` as JSON and match `type`:
+
+- `spend_alert_sweep`: one summary per completed run. Check `outcome` first. `cappedScopes`
+  rotate to another tick; `budgetSkippedScopes` ran out of time; `failedReadScopes` belong
+  to failed batches. Compare `candidateMs`, `readMs`, `slowestBatchReadMs` and `persistMs`.
+  A failure before the run finishes includes `stage` and, when available, `postgresCode`.
+- `spend_alert_read`: one combined spend query. Group `source = sweep` by `asOf` to match a
+  run; keep `source = settings` separate. `computeRows`, `liveRows` and `hourlyRows` count
+  contributing ledger charges, raw model requests and rollup rows, not physical pages scanned.
+  A rise in `liveRows` can mean missing hourly coverage or pending repairs. Failed queries
+  have no row counts; check `postgresCode` (`57014` includes statement timeouts).
+
+For example, to spot high-volume sweeps:
+
+```kusto
+['vercel']
+| where ['vercel.projectName'] == 'kilocode-app' and ['vercel.environment'] == 'production'
+| where message contains 'spend_alert_read'
+| extend r = parse_json(message)
+| where r.type == 'spend_alert_read' and r.source == 'sweep' and r.outcome == 'ok'
+| extend run = tostring(r.asOf)
+| summarize charges = sum(tolong(r.computeRows)), largestPayer = max(tolong(r.maxComputeRowsPerPayer)), combinedReadMs = sum(tolong(r.durationMs)) by run
+| sort by run desc
+```
+
+Treat these as investigation triggers, not capacity limits:
+
+1. Recheck query plans around 100,000 charges for one payer in a 30-day read, or
+   500,000–1,000,000 charges across a sweep. The standard read covers the 14-day
+   baseline; only monthly rules request 30 days.
+2. `durationMs` includes both model and compute spend. Isolate the compute branch of
+   `apps/web/src/lib/spend-alerts/spend.ts` with read-only `EXPLAIN (ANALYZE, BUFFERS)`
+   using representative payer batches and time bounds. Check partition pruning, payer/time
+   indexes, and cache reads before attributing latency to compute.
+3. Consider an hourly compute rollup if compute alone consistently costs more than a second
+   per sweep, adds over 250 ms to a single settings read, or causes sustained database I/O.
+   Aggregate by payer and UTC hour. Preserve live reads for open hours and repair late
+   settlements before relying on completed totals.
+
 ## Rollback
 
 Roll back consumers before the meter: #8274, #8401, then #8273. Preserve strict input compatibility.

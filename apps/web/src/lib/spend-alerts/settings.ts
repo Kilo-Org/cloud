@@ -291,7 +291,9 @@ async function readRules(
 }
 
 async function readSpend(tx: DrizzleTransaction, scopeKey: string): Promise<SpendAlertSpend> {
-  const totals = (await readSpendTotals(tx, [scopeKey], new Date())).get(scopeKey);
+  const totals = (await readSpendTotals(tx, [scopeKey], new Date(), { source: 'settings' })).get(
+    scopeKey
+  );
   return {
     spend24hMicrodollars: totals?.windowMicrodollars[24] ?? 0,
     spend7dMicrodollars: totals?.windowMicrodollars[168] ?? 0,

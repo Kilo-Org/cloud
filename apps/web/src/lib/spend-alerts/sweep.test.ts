@@ -1,6 +1,9 @@
 const mockSweepLog = jest.fn();
+const mockEvent = jest.fn();
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: jest.fn(() => mockSweepLog),
+  logExceptInTest: (event: string) => mockEvent(JSON.parse(event)),
+  warnExceptInTest: (event: string) => mockEvent(JSON.parse(event)),
 }));
 
 import { describe, expect, it } from '@jest/globals';
@@ -461,13 +464,44 @@ describe('runSpendAlertSweep candidate set and batching', () => {
     const { store, requestedBatches } = recordingStore();
     const load = jest
       .spyOn(store, 'loadScopeSnapshots')
-      .mockRejectedValueOnce(new Error('sensitive query'));
+      .mockRejectedValueOnce(new Error('sensitive query', { cause: { code: '57014' } }));
     await expect(
       runSpendAlertSweep(candidates(SCOPE_BATCH_SIZE + 1), { store }, { now: NOW })
     ).rejects.toThrow('Spend alert sweep incomplete');
     expect(load).toHaveBeenCalledTimes(2);
     expect(requestedBatches).toHaveLength(1);
     expect(requestedBatches[0]).toHaveLength(1);
+    expect(mockEvent).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: 'spend_alert_sweep',
+        outcome: 'incomplete',
+        failedBatches: 1,
+        failedReadScopes: SCOPE_BATCH_SIZE,
+        budgetSkippedScopes: 0,
+        lastReadErrorCode: '57014',
+        candidateScopes: 1,
+      })
+    );
+    expect(JSON.stringify(mockSweepLog.mock.calls)).not.toContain('sensitive query');
+  });
+
+  it('reports candidate query failures without logging the query or payer keys', async () => {
+    const database = candidates(0);
+    jest
+      .spyOn(database, 'execute')
+      .mockRejectedValueOnce(new Error('private query and user:secret'));
+    await expect(
+      runSpendAlertSweep(database, { store: recordingStore().store }, { now: NOW })
+    ).rejects.toThrow('failed during candidates');
+    expect(mockEvent).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: 'spend_alert_sweep',
+        outcome: 'failed',
+        stage: 'candidates',
+        batches: 0,
+      })
+    );
+    expect(JSON.stringify(mockEvent.mock.calls)).not.toContain('user:secret');
   });
 
   it('only reads decision batches for configured candidates', async () => {
@@ -506,6 +540,13 @@ describe('runSpendAlertSweep candidate set and batching', () => {
       }
       expect(requestedBatches).toHaveLength(2);
       expect(new Set(requestedBatches.flat()).size).toBe(SCOPE_BATCH_SIZE * 2);
+      expect(mockEvent).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          budgetSkippedScopes: SCOPE_BATCH_SIZE,
+          failedBatches: 0,
+          slowestBatchReadMs: 250_000,
+        })
+      );
     } finally {
       clock.mockRestore();
     }
@@ -518,9 +559,8 @@ describe('runSpendAlertSweep candidate set and batching', () => {
     const first = await runSpendAlertSweep(database, { store }, { now: NOW });
     expect(first.candidateScopes).toBe(MAX_SCOPE_DECISIONS_PER_RUN);
     expect(new Set(requestedBatches.flat()).size).toBe(MAX_SCOPE_DECISIONS_PER_RUN);
-    expect(mockSweepLog).toHaveBeenCalledWith(
-      'Spend alert sweep phases completed',
-      expect.objectContaining({ deferredScopes: 25 })
+    expect(mockEvent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: 'ok', cappedScopes: 25, budgetSkippedScopes: 0 })
     );
     await runSpendAlertSweep(database, { store }, { now: new Date(NOW.getTime() + 5 * 60_000) });
     expect(new Set(requestedBatches.flat()).size).toBe(count);
@@ -554,6 +594,9 @@ describe('createSpendAlertSweepStore batched reads', () => {
   function totalsRow(scopeKey: string, overrides: Record<string, unknown> = {}) {
     return {
       scope_key: scopeKey,
+      hourly_rows: 0,
+      live_rows: 0,
+      compute_rows: 0,
       current_hour: 0,
       baseline_buckets: 0,
       baseline: null,

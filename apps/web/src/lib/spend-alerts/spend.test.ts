@@ -1,3 +1,9 @@
+const mockReadLog = jest.fn();
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
+  logExceptInTest: (event: string) => mockReadLog(event),
+}));
+
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { eq } from 'drizzle-orm';
 import {
@@ -131,14 +137,14 @@ describe('scoped spend across historical and live usage', () => {
       });
     }
     await db.insert(compute_usage_charge).values(
-      [1, 2, 3].map(n => ({
+      [1, 2, 3, 3].map(n => ({
         usage_source: 'test',
         usage_source_id: crypto.randomUUID(),
         user_id: user.id,
         cloud_billing_sku_id: skuId,
         quantity: '1',
         rate_cents_per_unit: '1',
-        amount_microdollars: 200,
+        amount_microdollars: n === 3 ? 100 : 200,
         created_at: ago(n),
       }))
     );
@@ -150,6 +156,21 @@ describe('scoped spend across historical and live usage', () => {
       currentHourMicrodollars: 999,
       baselineHourlyMicrodollars: 300,
       windowMicrodollars: { 24: 3899, 168: 3899, 720: 3908 },
+    });
+    const [message] = mockReadLog.mock.calls.at(-1) as [string];
+    expect(JSON.parse(message)).toEqual({
+      type: 'spend_alert_read',
+      source: 'sweep',
+      outcome: 'ok',
+      windowHours: 720,
+      asOf: now.toISOString(),
+      users: 1,
+      organizations: 0,
+      durationMs: expect.any(Number),
+      hourlyRows: 24,
+      liveRows: 2,
+      computeRows: 4,
+      maxComputeRowsPerPayer: 4,
     });
   });
 });

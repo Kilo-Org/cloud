@@ -2,6 +2,8 @@ import 'server-only';
 
 import { sql, type SQL } from 'drizzle-orm';
 import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { ORGANIZATION_SCOPE_PREFIX, PERSONAL_SCOPE_PREFIX, parseSpendAlertScopeKey } from './scope';
 
@@ -18,6 +20,9 @@ type SpendTotals = {
 
 type SpendRow = {
   scope_key: string;
+  compute_rows: string;
+  live_rows: string;
+  hourly_rows: string;
   current_hour: string;
   baseline_buckets: string;
   baseline: number | null;
@@ -50,17 +55,17 @@ function payerSpend(kind: 'personal' | 'organization', ids: string[], start: Dat
     : sql`c.organization_id = ANY(${sql.param(ids)}::uuid[])`;
 
   return sql`
-    SELECT p.scope_key, charges.hour, charges.cost
+    SELECT p.scope_key, charges.hour, charges.cost, charges.hourly_rows, charges.live_rows, 0 AS compute_rows
     FROM (${payers}) p
     CROSS JOIN LATERAL (
-      SELECT rolled.hour, rolled.cost FROM (
-        SELECT h.hour, sum(h.cost_microdollars) AS cost
+      SELECT rolled.hour, rolled.cost, rolled.hourly_rows, 0 AS live_rows FROM (
+        SELECT h.hour, sum(h.cost_microdollars) AS cost, count(*) AS hourly_rows
         FROM usage_hourly h
         WHERE ${hourlyPayer} AND h.hour >= ${start} AND h.hour < ${now}
         GROUP BY h.hour
       ) rolled JOIN built USING (hour)
       UNION ALL
-      SELECT raw.hour, raw.cost
+      SELECT raw.hour, raw.cost, 0, raw.live_rows
       FROM (
         SELECT lo, hi FROM gaps WHERE p.numeric_id IS NOT NULL
         UNION ALL
@@ -68,7 +73,7 @@ function payerSpend(kind: 'personal' | 'organization', ids: string[], start: Dat
         SELECT ${start}::timestamptz, NULL::timestamptz WHERE p.numeric_id IS NULL
       ) live
       CROSS JOIN LATERAL (
-        SELECT date_trunc('hour', mu.created_at, 'UTC') AS hour, sum(mu.cost) AS cost
+        SELECT date_trunc('hour', mu.created_at, 'UTC') AS hour, sum(mu.cost) AS cost, count(*) AS live_rows
         FROM microdollar_usage mu
         WHERE ${rawPayer} AND mu.created_at >= live.lo
           AND mu.created_at < coalesce(live.hi, 'infinity'::timestamptz)
@@ -77,7 +82,7 @@ function payerSpend(kind: 'personal' | 'organization', ids: string[], start: Dat
       ) raw
     ) charges
     UNION ALL
-    SELECT ${computeKey}, date_trunc('hour', c.created_at, 'UTC'), sum(c.amount_microdollars)
+    SELECT ${computeKey}, date_trunc('hour', c.created_at, 'UTC'), sum(c.amount_microdollars), 0, 0, count(*)
     FROM compute_usage_charge c
     WHERE ${computePayer} AND c.created_at >= ${start} AND c.created_at <= ${now}
     GROUP BY 1, 2`;
@@ -92,7 +97,10 @@ export async function readSpendTotals(
   db: Pick<DrizzleConnection, 'execute'>,
   scopeKeys: string[],
   now: Date,
-  { includeMonthly = false }: { includeMonthly?: boolean } = {}
+  {
+    includeMonthly = false,
+    source = 'sweep',
+  }: { includeMonthly?: boolean; source?: 'sweep' | 'settings' } = {}
 ): Promise<Map<string, SpendTotals>> {
   const users: string[] = [];
   const orgs: string[] = [];
@@ -111,7 +119,7 @@ export async function readSpendTotals(
   const totals = new Map<string, SpendTotals>();
   if (!sources.length) return totals;
 
-  const { rows } = await db.execute<SpendRow>(sql`
+  const statement = sql`
     WITH built AS MATERIALIZED (
       SELECT h.hour FROM usage_hourly_hours h
       WHERE h.hour >= ${start} AND h.hour < ${hour}
@@ -125,11 +133,13 @@ export async function readSpendTotals(
         FROM (SELECT hour FROM built UNION ALL SELECT NULL::timestamptz) boundaries
       ) ranges WHERE lo < hi OR hi IS NULL
     ), buckets AS (
-      SELECT scope_key, hour, sum(cost) AS cost
+      SELECT scope_key, hour, sum(cost) AS cost, sum(hourly_rows) AS hourly_rows,
+        sum(live_rows) AS live_rows, sum(compute_rows) AS compute_rows
       FROM (${sql.join(sources, sql` UNION ALL `)}) spend
       GROUP BY scope_key, hour
     )
     SELECT scope_key,
+      sum(hourly_rows) AS hourly_rows, sum(live_rows) AS live_rows, sum(compute_rows) AS compute_rows,
       coalesce(sum(cost) FILTER (WHERE hour = ${hour}), 0) AS current_hour,
       coalesce(sum(cost) FILTER (WHERE hour > ${since(24)}), 0) AS window_24,
       coalesce(sum(cost) FILTER (WHERE hour > ${since(168)}), 0) AS window_168,
@@ -138,8 +148,41 @@ export async function readSpendTotals(
       percentile_cont(0.95) WITHIN GROUP (ORDER BY cost)
         FILTER (WHERE hour >= ${since(BASELINE_HOURS)} AND hour < ${hour}) AS baseline
     FROM buckets GROUP BY scope_key
-  `);
+  `;
+  const event = {
+    type: 'spend_alert_read',
+    source,
+    asOf: now.toISOString(),
+    windowHours: includeMonthly ? 720 : BASELINE_HOURS,
+    users: users.length,
+    organizations: orgs.length,
+  };
+  const startedAt = performance.now();
+  let rows: SpendRow[];
+  try {
+    rows = (await db.execute<SpendRow>(statement)).rows;
+  } catch (error) {
+    warnExceptInTest(
+      JSON.stringify({
+        ...event,
+        outcome: 'failed',
+        durationMs: Math.round(performance.now() - startedAt),
+        postgresCode: getPostgresErrorCode(error),
+      })
+    );
+    throw error;
+  }
+  const durationMs = Math.round(performance.now() - startedAt);
+  let hourlyRows = 0;
+  let liveRows = 0;
+  let computeRows = 0;
+  let maxComputeRowsPerPayer = 0;
   for (const row of rows) {
+    hourlyRows += Number(row.hourly_rows);
+    liveRows += Number(row.live_rows);
+    const charges = Number(row.compute_rows);
+    computeRows += charges;
+    maxComputeRowsPerPayer = Math.max(maxComputeRowsPerPayer, charges);
     const windows: Record<number, number> = {
       24: Number(row.window_24),
       168: Number(row.window_168),
@@ -154,5 +197,18 @@ export async function readSpendTotals(
       windowMicrodollars: windows,
     });
   }
+  // The counters come from the same scans. Duration covers the combined query,
+  // not the compute branch alone. Never include scope keys or spend values.
+  logExceptInTest(
+    JSON.stringify({
+      ...event,
+      outcome: 'ok',
+      durationMs,
+      hourlyRows,
+      liveRows,
+      computeRows,
+      maxComputeRowsPerPayer,
+    })
+  );
   return totals;
 }

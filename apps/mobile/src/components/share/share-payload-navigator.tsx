@@ -21,7 +21,7 @@ import { useRootNavigationReady } from '@/lib/navigation-ready';
  * Invisible mount: when a pending share navigation exists and the gate route
  * is absent from the navigation state, take it and route to the destination.
  * - Target not focused → router.push(href)
- * - Target already focused → router.setParams({ shareId, organizationId }) only
+ * - Target already focused → router.setParams({ shareId, organizationId, autoSend: undefined }) only
  * Never cross-presentation replace; back stack stays intact.
  *
  * Both `push` and `setParams` reach the readiness assert (queued ROUTER_LINK
@@ -77,9 +77,12 @@ function deliver(
     }
     // Committed href's org is the destination identity; path-only focus is
     // about the screen, not its params. undefined clears a stale org param.
+    // A share-gate delivery never auto-sends, so clear any stale autoSend from
+    // an older share in the same param update that names the newer share.
     router.setParams({
       shareId: pending.shareId,
       organizationId: parseShareHrefParams(pending.href).organizationId,
+      autoSend: undefined,
     });
     return;
   }

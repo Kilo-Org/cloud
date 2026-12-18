@@ -1,5 +1,5 @@
-import { constants } from 'fs';
-import { lstat, mkdir, mkdtemp, open, readlink, realpath, rm, writeFile } from 'fs/promises';
+import { fstatSync, type Stats } from 'fs';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, dirname, join } from 'path';
 import {
@@ -35,13 +35,21 @@ import {
   inspectWorktreeFile,
   isBinary,
   lineCount,
+  pinWorktreeParent,
   readWorktreeFile,
   sameFile,
+  verifyPinnedParents,
   verifyWorktreeFile,
   withStableWorktreeFile,
   type FileOmissionReason,
   type WorktreeFileState,
 } from './worktree-file-capture.js';
+import {
+  closePinnedDescriptor,
+  openPinnedFileAt,
+  openPinnedProbeAt,
+  readPinnedSymlinkAt,
+} from '../control-plane/sandbox-files.js';
 
 const CAPTURE_TIMEOUT_MS = 20_000;
 const FINAL_CHECK_RESERVE_MS = 2_000;
@@ -147,77 +155,107 @@ async function readUntracked(
   captured?: Map<string, CapturedUntrackedFile>
 ): Promise<WorktreeChangesFile> {
   checkDeadline();
-  const fullPath = join(directory, path);
-  if ((await realpath(dirname(fullPath))) !== dirname(fullPath)) {
-    throw new WorktreeFileCaptureError('unsupported');
-  }
-  const before = await lstat(fullPath);
-  const file: WorktreeChangesFile = {
-    path,
-    status: 'added',
-    additions: 0,
-    deletions: 0,
-    tracked: false,
-    binary: false,
-    countsComplete: false,
-  };
-
-  if (before.isSymbolicLink()) {
-    const target = await readlink(fullPath, { encoding: 'buffer' });
-    budget.remaining -= target.length;
-    if (budget.remaining < 0 || !sameFile(before, await lstat(fullPath))) {
-      throw new Error(CAPTURE_FAILED);
-    }
-    checkDeadline();
-    return { ...file, additions: lineCount(target), countsComplete: true };
-  }
-  if (!before.isFile()) throw new WorktreeFileCaptureError('unsupported');
-  const state = captured ? await inspectWorktreeFile(directory, path) : undefined;
-
-  const handle = await open(
-    fullPath,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-  );
+  const pinned = pinWorktreeParent(directory, path);
   try {
-    if (!sameFile(before, await handle.stat())) throw new Error(CAPTURE_FAILED);
-    const sampleBytes = Math.min(before.size, BINARY_SAMPLE_BYTES);
-    const complete =
-      before.size <= MAX_UNTRACKED_FILE_BYTES &&
-      before.size <= budget.remaining - reservedSampleBytes;
-    const bytes = Buffer.alloc(complete ? before.size : sampleBytes);
-
-    async function readUntil(start: number, end: number): Promise<void> {
-      let offset = start;
-      while (offset < end) {
-        checkDeadline();
-        if (end - offset > budget.remaining) throw new Error(CAPTURE_FAILED);
-        const { bytesRead } = await handle.read(bytes, offset, end - offset, offset);
-        if (bytesRead === 0) throw new Error(CAPTURE_FAILED);
-        budget.remaining -= bytesRead;
-        offset += bytesRead;
+    const file: WorktreeChangesFile = {
+      path,
+      status: 'added',
+      additions: 0,
+      deletions: 0,
+      tracked: false,
+      binary: false,
+      countsComplete: false,
+    };
+    const leafFd = openPinnedFileAt(pinned.parentFd, pinned.leaf);
+    if (leafFd === null) {
+      const probeFd = openPinnedProbeAt(pinned.parentFd, pinned.leaf);
+      if (probeFd === null) throw new WorktreeFileCaptureError('inconsistent');
+      let before: Stats;
+      try {
+        before = fstatSync(probeFd);
+        if (!before.isSymbolicLink()) {
+          throw new WorktreeFileCaptureError(before.isFile() ? 'inconsistent' : 'unsupported');
+        }
+      } finally {
+        closePinnedDescriptor(probeFd);
       }
-    }
-
-    await readUntil(0, sampleBytes);
-    file.binary = isBinary(bytes.subarray(0, sampleBytes));
-    if (!file.binary && complete) {
-      await readUntil(sampleBytes, bytes.length);
-      file.additions = lineCount(bytes);
-      file.countsComplete = true;
-    }
-    if (!sameFile(before, await handle.stat()) || !sameFile(before, await lstat(fullPath))) {
-      throw new Error(CAPTURE_FAILED);
-    }
-    if (state) {
-      await verifyWorktreeFile(state);
-      if (complete && !file.binary && bytes.length <= MAX_WORKTREE_FILE_BYTES) {
-        captured?.set(path, { bytes, state });
+      const target = readPinnedSymlinkAt(pinned.parentFd, pinned.leaf);
+      if (target === null) throw new WorktreeFileCaptureError('inconsistent');
+      budget.remaining -= target.length;
+      if (budget.remaining < 0) throw new Error(CAPTURE_FAILED);
+      const recheckFd = verifyPinnedParents(pinned.parents);
+      if (recheckFd === null) throw new WorktreeFileCaptureError('inconsistent');
+      try {
+        const afterFd = openPinnedProbeAt(recheckFd, pinned.leaf);
+        if (afterFd === null) throw new WorktreeFileCaptureError('inconsistent');
+        try {
+          if (!sameFile(before, fstatSync(afterFd))) {
+            throw new WorktreeFileCaptureError('inconsistent');
+          }
+        } finally {
+          closePinnedDescriptor(afterFd);
+        }
+      } finally {
+        closePinnedDescriptor(recheckFd);
       }
+      checkDeadline();
+      return { ...file, additions: lineCount(target), countsComplete: true };
     }
+    let leafStat: Stats;
+    try {
+      leafStat = fstatSync(leafFd);
+    } finally {
+      closePinnedDescriptor(leafFd);
+    }
+    if (!leafStat.isFile()) throw new WorktreeFileCaptureError('unsupported');
+    const state: WorktreeFileState = {
+      path: pinned.path,
+      parents: pinned.parents,
+      stat: leafStat,
+      deleted: false,
+    };
+    let capturedBytes: Buffer | undefined;
+    await withStableWorktreeFile(
+      state,
+      checkDeadline,
+      async handle => {
+        const before = leafStat;
+        const sampleBytes = Math.min(before.size, BINARY_SAMPLE_BYTES);
+        const complete =
+          before.size <= MAX_UNTRACKED_FILE_BYTES &&
+          before.size <= budget.remaining - reservedSampleBytes;
+        const bytes = Buffer.alloc(complete ? before.size : sampleBytes);
+
+        async function readUntil(start: number, end: number): Promise<void> {
+          let offset = start;
+          while (offset < end) {
+            checkDeadline();
+            if (end - offset > budget.remaining) throw new Error(CAPTURE_FAILED);
+            const { bytesRead } = await handle.read(bytes, offset, end - offset, offset);
+            if (bytesRead === 0) throw new Error(CAPTURE_FAILED);
+            budget.remaining -= bytesRead;
+            offset += bytesRead;
+          }
+        }
+
+        await readUntil(0, sampleBytes);
+        file.binary = isBinary(bytes.subarray(0, sampleBytes));
+        if (!file.binary && complete) {
+          await readUntil(sampleBytes, bytes.length);
+          file.additions = lineCount(bytes);
+          file.countsComplete = true;
+        }
+        if (complete && !file.binary && bytes.length <= MAX_WORKTREE_FILE_BYTES) {
+          capturedBytes = bytes;
+        }
+      },
+      { preVerified: true }
+    );
+    if (captured && capturedBytes) captured.set(path, { bytes: capturedBytes, state });
     checkDeadline();
     return file;
   } finally {
-    await handle.close();
+    closePinnedDescriptor(pinned.parentFd);
   }
 }
 

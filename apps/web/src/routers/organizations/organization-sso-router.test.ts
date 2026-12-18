@@ -86,7 +86,7 @@ describe('organization SSO router', () => {
       api_token_pepper: 'old-api-pepper',
       web_session_pepper: 'old-web-pepper',
     });
-    organization = await createOrganization('SSO Router Organization', admin.id);
+    organization = await createOrganization('SSO Router Organization', admin.id, false);
   });
 
   afterAll(async () => {
@@ -95,8 +95,12 @@ describe('organization SSO router', () => {
 
   const createdOrganizationIds: string[] = [];
 
-  async function createSsoOrganization(name: string, ssoDomain: string | null) {
-    const created = await createOrganization(name, admin.id, false);
+  async function createSsoOrganization(
+    name: string,
+    ssoDomain: string | null,
+    addCreator = true
+  ) {
+    const created = await createOrganization(name, admin.id, addCreator);
     createdOrganizationIds.push(created.id);
     if (ssoDomain) {
       await db.insert(organization_sso_domains).values({
@@ -614,7 +618,7 @@ describe('organization SSO router', () => {
         externalId: released.id,
         domains: [],
       });
-      const claimant = await createSsoOrganization('Claiming Organization', null);
+      const claimant = await createSsoOrganization('Claiming Organization', null, false);
 
       await caller.organizations.sso.deleteConfig({ organizationId: released.id });
       await caller.organizations.sso.addSsoDomain({
@@ -834,7 +838,7 @@ describe('organization SSO router', () => {
         google_user_email: `sso-domain-staff-${crypto.randomUUID()}@admin.example.com`,
         is_admin: true,
       });
-      const target = await createSsoOrganization('Staff Domain Organization', null);
+      const target = await createSsoOrganization('Staff Domain Organization', null, false);
       const domain = `staff-${crypto.randomUUID()}.example.com`;
       try {
         const caller = await createSessionCallerForUser(staff.id);
@@ -913,7 +917,7 @@ describe('organization SSO router', () => {
 
   describe('addSsoDomain on a bound WorkOS organization', () => {
     async function bindWorkosDomain(domain: string, state: string) {
-      const target = await createSsoOrganization('Bound Domain Organization', null);
+      const target = await createSsoOrganization('Bound Domain Organization', null, false);
       const workosOrganizationId = `workos_org_${crypto.randomUUID()}`;
       await db
         .update(organizations)
@@ -989,7 +993,7 @@ describe('organization SSO router', () => {
   describe('removeSsoDomain', () => {
     test('advances the organization authority version on a domain add and again on remove', async () => {
       const caller = await createSessionCallerForUser(admin.id);
-      const target = await createSsoOrganization('Authority Version Organization', null);
+      const target = await createSsoOrganization('Authority Version Organization', null, false);
       await expect(readOrganizationAuthorityVersion(target.id)).resolves.toBeNull();
 
       await caller.organizations.sso.addSsoDomain({

@@ -4,6 +4,8 @@ import {
   OrganizationIdInputSchema,
   organizationMemberProcedure,
   organizationMemberMutationProcedure,
+  effectiveMembershipRole,
+  assertOrganizationSso,
   resolveOrganizationAccessWithRoles,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
@@ -17,6 +19,7 @@ import {
   deleteOrganizationMode,
   getAllOrganizationModes,
   getOrganizationModeById,
+  getOrganizationModeBySlug,
   type OrganizationMode,
   updateOrganizationMode,
 } from '@/lib/organizations/organization-modes';
@@ -37,7 +40,12 @@ import {
   mutateOrganizationSettings,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import {
+  canonicalSettingsFrom,
+  readOrganizationGroupPolicySettingsRow,
+} from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
 import { eq } from 'drizzle-orm';
 import { organizations, type Organization } from '@kilocode/db/schema';
 import {
@@ -163,10 +171,17 @@ function requireModeMutationResult(
   return mode;
 }
 
-function organizationAutoPolicyFingerprint(
-  organization: Pick<Organization, 'plan' | 'settings'>
-): string {
+type OrganizationManageAccess = Awaited<ReturnType<typeof resolveOrganizationAccessWithRoles>>;
+
+async function organizationAutoPolicyFingerprint(
+  organization: Pick<Organization, 'id' | 'plan' | 'settings'>,
+  client: typeof db | DrizzleTransaction = db
+): Promise<string> {
   const { settings } = organization;
+  const { defaultPolicies, policyRevision } = canonicalSettingsFrom(
+    await readOrganizationGroupPolicySettingsRow(client, organization.id),
+    organization.id
+  );
   return JSON.stringify({
     plan: organization.plan,
     provider_allow_list: settings.provider_allow_list ?? null,
@@ -174,7 +189,45 @@ function organizationAutoPolicyFingerprint(
     model_allow_list: settings.model_allow_list ?? null,
     disable_new_models: settings.disable_new_models ?? null,
     data_collection: settings.data_collection ?? null,
+    group_default_policies: defaultPolicies,
+    group_policy_revision: policyRevision,
   });
+}
+
+/**
+ * Re-checks that the caller still holds the route-management admission while
+ * holding the organizations row lock. Real members are verified against the
+ * locked transaction's membership rows; staff and support admissions are
+ * re-resolved so a revoked grant cannot reuse the preflight authorization.
+ */
+async function revalidateOrganizationManageAccess(
+  ctx: OrganizationAccessContext,
+  organizationId: string,
+  prefetchedAccess: OrganizationManageAccess,
+  tx: DrizzleTransaction
+): Promise<OrganizationManageAccess> {
+  if (prefetchedAccess.kind === 'member') {
+    const membershipRows = await loadEffectiveMembershipRows(ctx.user.id, organizationId, tx);
+    if (effectiveMembershipRole(membershipRows, ORGANIZATION_MANAGE_ROLES)) {
+      await assertOrganizationSso(ctx, organizationId);
+      return prefetchedAccess;
+    }
+  }
+  return resolveOrganizationAccessWithRoles(ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
+}
+
+async function assertModeSlugAvailable(
+  organizationId: string,
+  slug: string,
+  excludeModeId?: string
+): Promise<void> {
+  const existing = await getOrganizationModeBySlug(organizationId, slug);
+  if (existing && existing.id !== excludeModeId) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: `A mode with slug "${slug}" already exists in this organization`,
+    });
+  }
 }
 
 async function validateOrganizationAutoRouteModel(
@@ -359,23 +412,11 @@ export const organizationModesRouter = createTRPCRouter({
       const { organizationId, name, slug, config, route_model } = input;
       let elevated = false;
       let autoWriteEnabledChecked = false;
-      let manageAccess: Awaited<ReturnType<typeof resolveOrganizationAccessWithRoles>> | undefined;
 
       const ensureAutoWriteEnabled = async () => {
         if (autoWriteEnabledChecked) return;
         await assertOrganizationAutoWriteEnabled(ctx.user.id);
         autoWriteEnabledChecked = true;
-      };
-      const ensureManageAccess = async () => {
-        if (!manageAccess) {
-          manageAccess = await resolveOrganizationAccessWithRoles(
-            ctx,
-            organizationId,
-            ORGANIZATION_MANAGE_ROLES
-          );
-        }
-        if (manageAccess.kind !== 'member') elevated = true;
-        return manageAccess;
       };
 
       let createdMode: OrganizationMode | null | undefined;
@@ -384,6 +425,7 @@ export const organizationModesRouter = createTRPCRouter({
         let routeAuditMessage: string | undefined;
         let validatedRouteModel: string | null = null;
         let policyFingerprint: string | undefined;
+        let manageAccess: OrganizationManageAccess | undefined;
 
         try {
           const organization = await getOrganizationById(organizationId);
@@ -397,12 +439,26 @@ export const organizationModesRouter = createTRPCRouter({
           if (route_model !== undefined) {
             await ensureAutoWriteEnabled();
             assertOrganizationAutoEligible(organization);
-            await ensureManageAccess();
-            policyFingerprint = organizationAutoPolicyFingerprint(organization);
-            validatedRouteModel = await validateOrganizationAutoRouteModel(
-              organization,
-              route_model
+            manageAccess = await resolveOrganizationAccessWithRoles(
+              ctx,
+              organizationId,
+              ORGANIZATION_MANAGE_ROLES
             );
+            if (manageAccess.kind !== 'member') elevated = true;
+            if (route_model !== null) {
+              policyFingerprint = await organizationAutoPolicyFingerprint(organization);
+            }
+            try {
+              validatedRouteModel = await validateOrganizationAutoRouteModel(
+                organization,
+                route_model
+              );
+            } catch (error) {
+              if (error instanceof TRPCError && error.code === 'BAD_REQUEST') {
+                await assertModeSlugAvailable(organizationId, slug);
+              }
+              throw error;
+            }
           }
 
           await db.transaction(async tx => {
@@ -426,9 +482,24 @@ export const organizationModesRouter = createTRPCRouter({
               await mutateOrganizationSettings(
                 organizationId,
                 async lockedOrganization => {
-                  if (organizationAutoPolicyFingerprint(lockedOrganization) !== policyFingerprint) {
+                  if (
+                    policyFingerprint !== undefined &&
+                    (await organizationAutoPolicyFingerprint(lockedOrganization, tx)) !==
+                      policyFingerprint
+                  ) {
                     throw new RetryModeMutationError();
                   }
+
+                  if (!manageAccess) {
+                    throw new RetryModeMutationError();
+                  }
+                  const currentAccess = await revalidateOrganizationManageAccess(
+                    ctx,
+                    organizationId,
+                    manageAccess,
+                    tx
+                  );
+                  if (currentAccess.kind !== 'member') elevated = true;
 
                   createdMode = await createOrganizationMode(
                     organizationId,
@@ -554,23 +625,11 @@ export const organizationModesRouter = createTRPCRouter({
       const { modeId, organizationId, route_model, ...updates } = input;
       let elevated = false;
       let autoWriteEnabledChecked = false;
-      let manageAccess: Awaited<ReturnType<typeof resolveOrganizationAccessWithRoles>> | undefined;
 
       const ensureAutoWriteEnabled = async () => {
         if (autoWriteEnabledChecked) return;
         await assertOrganizationAutoWriteEnabled(ctx.user.id);
         autoWriteEnabledChecked = true;
-      };
-      const ensureManageAccess = async () => {
-        if (!manageAccess) {
-          manageAccess = await resolveOrganizationAccessWithRoles(
-            ctx,
-            organizationId,
-            ORGANIZATION_MANAGE_ROLES
-          );
-        }
-        if (manageAccess.kind !== 'member') elevated = true;
-        return manageAccess;
       };
 
       const hasModeUpdates =
@@ -585,7 +644,9 @@ export const organizationModesRouter = createTRPCRouter({
         let validatedRouteModel: string | null = null;
         let policyFingerprint: string | undefined;
         let useOrganizationLock: boolean;
-        let manageAccessChecked = false;
+        let manageAccess: OrganizationManageAccess | undefined;
+        let pendingManageAccessError: TRPCError | undefined;
+        let prefetchedRouteAccessRequested = false;
 
         try {
           const organization = await getOrganizationById(organizationId);
@@ -596,20 +657,70 @@ export const organizationModesRouter = createTRPCRouter({
             });
           }
 
+          const prefetchRouteManageAccess = async () => {
+            prefetchedRouteAccessRequested = true;
+            try {
+              manageAccess = await resolveOrganizationAccessWithRoles(
+                ctx,
+                organizationId,
+                ORGANIZATION_MANAGE_ROLES
+              );
+            } catch (error) {
+              if (error instanceof TRPCError && error.code === 'UNAUTHORIZED') {
+                pendingManageAccessError = error;
+                return;
+              }
+              throw error;
+            }
+          };
+
           if (route_model !== undefined) {
             await ensureAutoWriteEnabled();
             assertOrganizationAutoEligible(organization);
-            await ensureManageAccess();
-            manageAccessChecked = true;
+            manageAccess = await resolveOrganizationAccessWithRoles(
+              ctx,
+              organizationId,
+              ORGANIZATION_MANAGE_ROLES
+            );
+            prefetchedRouteAccessRequested = true;
+            if (manageAccess.kind !== 'member') elevated = true;
             const prefetchedMode = await getOrganizationModeById(organizationId, modeId);
             if (!prefetchedMode) {
               throw new TRPCError({ code: 'NOT_FOUND', message: 'Mode not found' });
             }
-            policyFingerprint = organizationAutoPolicyFingerprint(organization);
-            validatedRouteModel = await validateOrganizationAutoRouteModel(
-              organization,
-              route_model
-            );
+            if (route_model !== null) {
+              policyFingerprint = await organizationAutoPolicyFingerprint(organization);
+            }
+            try {
+              validatedRouteModel = await validateOrganizationAutoRouteModel(
+                organization,
+                route_model
+              );
+            } catch (error) {
+              if (error instanceof TRPCError && error.code === 'BAD_REQUEST') {
+                const prefetchedRoutes = getOrganizationAutoSettings(organization.settings).routes;
+                const prefetchedSourceHasRoute = hasOrganizationAutoRoute(
+                  prefetchedRoutes,
+                  prefetchedMode.slug
+                );
+                if (
+                  prefetchedSourceHasRoute &&
+                  updates.slug !== undefined &&
+                  updates.slug !== prefetchedMode.slug
+                ) {
+                  if (hasOrganizationAutoRoute(prefetchedRoutes, updates.slug)) {
+                    throw new TRPCError({
+                      code: 'CONFLICT',
+                      message: `Organization Auto route already exists for mode "${updates.slug}"`,
+                    });
+                  }
+                }
+                if (updates.slug !== undefined && updates.slug !== prefetchedMode.slug) {
+                  await assertModeSlugAvailable(organizationId, updates.slug, modeId);
+                }
+              }
+              throw error;
+            }
             useOrganizationLock = true;
           } else if (updates.slug === undefined) {
             useOrganizationLock = false;
@@ -626,8 +737,7 @@ export const organizationModesRouter = createTRPCRouter({
                   prefetchedMode.slug
                 );
               if (prefetchedSourceHasRoute && updates.slug !== prefetchedMode.slug) {
-                await ensureManageAccess();
-                manageAccessChecked = true;
+                await prefetchRouteManageAccess();
               }
             }
           }
@@ -665,7 +775,8 @@ export const organizationModesRouter = createTRPCRouter({
                 async lockedOrganization => {
                   if (
                     policyFingerprint !== undefined &&
-                    organizationAutoPolicyFingerprint(lockedOrganization) !== policyFingerprint
+                    (await organizationAutoPolicyFingerprint(lockedOrganization, tx)) !==
+                      policyFingerprint
                   ) {
                     throw new RetryModeMutationError();
                   }
@@ -692,11 +803,30 @@ export const organizationModesRouter = createTRPCRouter({
                   const initialRoute = routes[lockedMode.slug];
 
                   let nextSettings = lockedOrganization.settings;
-
-                  if (sourceHasRoute && slugChanged) {
-                    if (!manageAccessChecked) {
+                  let routeAccessChecked = false;
+                  const ensureRouteAccess = async () => {
+                    if (routeAccessChecked) return;
+                    if (!prefetchedRouteAccessRequested) {
                       throw new RetryModeMutationError();
                     }
+                    if (pendingManageAccessError) {
+                      throw pendingManageAccessError;
+                    }
+                    if (!manageAccess) {
+                      throw new RetryModeMutationError();
+                    }
+                    const currentAccess = await revalidateOrganizationManageAccess(
+                      ctx,
+                      organizationId,
+                      manageAccess,
+                      tx
+                    );
+                    if (currentAccess.kind !== 'member') elevated = true;
+                    routeAccessChecked = true;
+                  };
+
+                  if (sourceHasRoute && slugChanged) {
+                    await ensureRouteAccess();
                     if (hasOrganizationAutoRoute(routes, nextSlug)) {
                       throw new TRPCError({
                         code: 'CONFLICT',
@@ -718,6 +848,10 @@ export const organizationModesRouter = createTRPCRouter({
                         routes,
                       },
                     };
+                  }
+
+                  if (route_model !== undefined) {
+                    await ensureRouteAccess();
                   }
 
                   if (hasModeUpdates) {
@@ -847,23 +981,11 @@ export const organizationModesRouter = createTRPCRouter({
       const { modeId, organizationId, preserve_route = false, route_model } = input;
       let elevated = false;
       let autoWriteEnabledChecked = false;
-      let manageAccess: Awaited<ReturnType<typeof resolveOrganizationAccessWithRoles>> | undefined;
 
       const ensureAutoWriteEnabled = async () => {
         if (autoWriteEnabledChecked) return;
         await assertOrganizationAutoWriteEnabled(ctx.user.id);
         autoWriteEnabledChecked = true;
-      };
-      const ensureManageAccess = async () => {
-        if (!manageAccess) {
-          manageAccess = await resolveOrganizationAccessWithRoles(
-            ctx,
-            organizationId,
-            ORGANIZATION_MANAGE_ROLES
-          );
-        }
-        if (manageAccess.kind !== 'member') elevated = true;
-        return manageAccess;
       };
 
       for (let attempt = 0; ; attempt++) {
@@ -871,7 +993,9 @@ export const organizationModesRouter = createTRPCRouter({
         let validatedRouteModel: string | null = null;
         let policyFingerprint: string | undefined;
         let useOrganizationLock: boolean;
-        let manageAccessChecked = false;
+        let manageAccess: OrganizationManageAccess | undefined;
+        let pendingManageAccessError: TRPCError | undefined;
+        let prefetchedRouteAccessRequested = false;
 
         try {
           const organization = await getOrganizationById(organizationId);
@@ -882,13 +1006,35 @@ export const organizationModesRouter = createTRPCRouter({
             });
           }
 
+          const prefetchRouteManageAccess = async () => {
+            prefetchedRouteAccessRequested = true;
+            try {
+              manageAccess = await resolveOrganizationAccessWithRoles(
+                ctx,
+                organizationId,
+                ORGANIZATION_MANAGE_ROLES
+              );
+            } catch (error) {
+              if (error instanceof TRPCError && error.code === 'UNAUTHORIZED') {
+                pendingManageAccessError = error;
+                return;
+              }
+              throw error;
+            }
+          };
+
           let prefetchedMode: OrganizationMode | null | undefined;
 
           if (route_model !== undefined) {
             await ensureAutoWriteEnabled();
             assertOrganizationAutoEligible(organization);
-            await ensureManageAccess();
-            manageAccessChecked = true;
+            manageAccess = await resolveOrganizationAccessWithRoles(
+              ctx,
+              organizationId,
+              ORGANIZATION_MANAGE_ROLES
+            );
+            prefetchedRouteAccessRequested = true;
+            if (manageAccess.kind !== 'member') elevated = true;
             prefetchedMode = await getOrganizationModeById(organizationId, modeId);
             if (!prefetchedMode) {
               throw new TRPCError({ code: 'NOT_FOUND', message: 'Mode not found' });
@@ -899,7 +1045,9 @@ export const organizationModesRouter = createTRPCRouter({
                 message: 'Route updates can only be preserved when reverting a built-in mode.',
               });
             }
-            policyFingerprint = organizationAutoPolicyFingerprint(organization);
+            if (route_model !== null) {
+              policyFingerprint = await organizationAutoPolicyFingerprint(organization);
+            }
             validatedRouteModel = await validateOrganizationAutoRouteModel(
               organization,
               route_model
@@ -914,8 +1062,7 @@ export const organizationModesRouter = createTRPCRouter({
                 prefetchedMode.slug
               );
             if (prefetchedHasRoute) {
-              await ensureManageAccess();
-              manageAccessChecked = true;
+              await prefetchRouteManageAccess();
               useOrganizationLock = true;
             } else {
               useOrganizationLock = false;
@@ -973,7 +1120,8 @@ export const organizationModesRouter = createTRPCRouter({
               async lockedOrganization => {
                 if (
                   policyFingerprint !== undefined &&
-                  organizationAutoPolicyFingerprint(lockedOrganization) !== policyFingerprint
+                  (await organizationAutoPolicyFingerprint(lockedOrganization, tx)) !==
+                    policyFingerprint
                 ) {
                   throw new RetryModeMutationError();
                 }
@@ -1003,7 +1151,27 @@ export const organizationModesRouter = createTRPCRouter({
                   });
                 }
 
+                const ensureRouteAccess = async () => {
+                  if (!prefetchedRouteAccessRequested) {
+                    throw new RetryModeMutationError();
+                  }
+                  if (pendingManageAccessError) {
+                    throw pendingManageAccessError;
+                  }
+                  if (!manageAccess) {
+                    throw new RetryModeMutationError();
+                  }
+                  const currentAccess = await revalidateOrganizationManageAccess(
+                    ctx,
+                    organizationId,
+                    manageAccess,
+                    tx
+                  );
+                  if (currentAccess.kind !== 'member') elevated = true;
+                };
+
                 if (route_model !== undefined) {
+                  await ensureRouteAccess();
                   const previousRoute =
                     lockedOrganization.settings.org_auto_model?.routes[lockedMode.slug];
                   nextSettings = applyOrganizationAutoRouteChange(
@@ -1020,9 +1188,7 @@ export const organizationModesRouter = createTRPCRouter({
                     );
                   }
                 } else if (hasExistingRoute) {
-                  if (!manageAccessChecked) {
-                    throw new RetryModeMutationError();
-                  }
+                  await ensureRouteAccess();
 
                   if (!preserveBuiltInRoute) {
                     routeAuditChanges.push(

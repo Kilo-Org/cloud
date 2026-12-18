@@ -16,6 +16,8 @@ import type { User, Organization } from '@kilocode/db/schema';
 import {
   admin_action_audit_logs,
   organization_audit_logs,
+  organization_group_policy_settings,
+  organization_memberships,
   organizations,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -132,6 +134,14 @@ function setModeLookupHook(hook?: () => Promise<void>) {
       __setModeLookupHook: (hook?: () => Promise<void>) => void;
     }
   ).__setModeLookupHook(hook);
+}
+
+function modePrefetchCallCount(): number {
+  const mockedModes = jest.requireMock('@/lib/organizations/organization-modes') as {
+    getOrganizationModeById: jest.Mock;
+  };
+  return mockedModes.getOrganizationModeById.mock.calls.filter(args => args[2] === undefined)
+    .length;
 }
 
 const mockedIsReleaseToggleEnabled = jest.mocked(
@@ -1530,13 +1540,316 @@ describe('organization modes tRPC router', () => {
 
       expect(recorder.validateCalls).toBe(2);
       expect(recorder.writeEnabledCalls).toBe(1);
-      expect(recorder.resolveAccessCalls).toBe(1);
+      expect(recorder.resolveAccessCalls).toBe(2);
       expect(recorder.validateInsideLock).toBe(false);
       expect(recorder.writeEnabledInsideLock).toBe(false);
       expect(recorder.resolveAccessInsideLock).toBe(false);
 
       const modes = await getAllOrganizationModes(freshOrg.id);
       expect(modes.find(mode => mode.slug === 'concurrent-policy-mode')).toBeUndefined();
+    });
+
+    it('retries when the default group model policy changes before lock acquisition', async () => {
+      let policyChanged = false;
+      const recorder = recordModeMutationScope(async (organization, insideOrganizationLock) => {
+        if (policyChanged || insideOrganizationLock) return;
+        policyChanged = true;
+        await db
+          .update(organization_group_policy_settings)
+          .set({
+            default_policies: [{ type: 'model_access', data: { mode: 'none' } }],
+            policy_revision: 2,
+          })
+          .where(eq(organization_group_policy_settings.organization_id, organization.id));
+      });
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization(
+        `Concurrent Group Policy Org ${randomUUID()}`,
+        owner.id,
+        0,
+        { provider_allow_list: ['anthropic'] },
+        false
+      );
+      await db.insert(organization_group_policy_settings).values({
+        organization_id: freshOrg.id,
+        default_policies: [
+          {
+            type: 'model_access',
+            data: {
+              mode: 'selected',
+              model_allow_list: ['openai/gpt-4o'],
+              provider_allow_list: [],
+            },
+          },
+        ],
+        policy_revision: 1,
+      });
+
+      recorder.resetCounters();
+      await expect(
+        caller.organizations.modes.create({
+          organizationId: freshOrg.id,
+          name: 'Concurrent Group Policy Mode',
+          slug: 'concurrent-group-policy-mode',
+          route_model: 'openai/gpt-4o',
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      expect(recorder.validateCalls).toBe(2);
+      expect(recorder.resolveAccessCalls).toBe(2);
+      expect(recorder.validateInsideLock).toBe(false);
+      const modes = await getAllOrganizationModes(freshOrg.id);
+      expect(modes.find(mode => mode.slug === 'concurrent-group-policy-mode')).toBeUndefined();
+    });
+
+    it('rejects a route mutation when the caller loses management access before lock acquisition', async () => {
+      const orgOwner = await insertTestUser({ is_admin: false });
+      const actor = await insertTestUser({ is_admin: false });
+      const freshOrg = await createTestOrganization(
+        `Demoted Manager Org ${randomUUID()}`,
+        orgOwner.id,
+        0,
+        {},
+        false
+      );
+      await addUserToOrganization(freshOrg.id, actor.id, 'admin');
+
+      recordModeMutationScope(async organization => {
+        await db
+          .update(organization_memberships)
+          .set({ role: 'member' })
+          .where(
+            and(
+              eq(organization_memberships.organization_id, organization.id),
+              eq(organization_memberships.kilo_user_id, actor.id)
+            )
+          );
+      });
+      const caller = await createCallerForUser(actor.id);
+
+      await expect(
+        caller.organizations.modes.create({
+          organizationId: freshOrg.id,
+          name: 'Demoted Route Mode',
+          slug: 'demoted-route-mode',
+          route_model: 'kilo-auto/balanced',
+        })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+      const modes = await getAllOrganizationModes(freshOrg.id);
+      expect(modes.find(mode => mode.slug === 'demoted-route-mode')).toBeUndefined();
+      const updatedOrganization = await getOrganizationById(freshOrg.id);
+      expect(updatedOrganization?.settings.org_auto_model?.routes['demoted-route-mode']).toBe(
+        undefined
+      );
+    });
+
+    it('returns CONFLICT for a duplicate slug before validating an invalid route_model on create', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization(
+        `Duplicate Slug Route Create Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+      await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Existing Mode',
+        slug: 'duplicate-route-slug',
+      });
+
+      await expect(
+        caller.organizations.modes.create({
+          organizationId: freshOrg.id,
+          name: 'Duplicate Mode',
+          slug: 'duplicate-route-slug',
+          route_model: 'kilo-auto/does-not-exist',
+        })
+      ).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: expect.stringContaining('already exists'),
+      });
+    });
+
+    it('returns CONFLICT for a duplicate slug before validating an invalid route_model on update', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization(
+        `Duplicate Slug Route Update Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+      await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Existing Collision Mode',
+        slug: 'existing-slug-target',
+      });
+      const moving = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Moving Mode',
+        slug: 'moving-slug-mode',
+      });
+
+      await expect(
+        caller.organizations.modes.update({
+          organizationId: freshOrg.id,
+          modeId: moving.mode.id,
+          slug: 'existing-slug-target',
+          route_model: 'kilo-auto/does-not-exist',
+        })
+      ).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: expect.stringContaining('already exists'),
+      });
+    });
+
+    it('does not retry a route clear when unrelated organization policy changes before lock acquisition', async () => {
+      const recorder = recordModeMutationScope();
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization(
+        `Route Clear Policy Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Route Clear Policy Mode',
+        slug: 'route-clear-policy-mode',
+      });
+      await caller.organizations.settings.setOrganizationAutoRoute({
+        organizationId: freshOrg.id,
+        mode_slug: 'route-clear-policy-mode',
+        model_id: 'kilo-auto/balanced',
+      });
+
+      setModeLookupHook(async () => {
+        const current = await getOrganizationById(freshOrg.id);
+        await db
+          .update(organizations)
+          .set({
+            settings: {
+              ...(current?.settings ?? {}),
+              model_deny_list: ['openai/gpt-4o'],
+            },
+          })
+          .where(eq(organizations.id, freshOrg.id));
+      });
+
+      recorder.resetCounters();
+      await caller.organizations.modes.update({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+        route_model: null,
+      });
+
+      expect(recorder.lockCalls).toBe(1);
+      const updatedOrganization = await getOrganizationById(freshOrg.id);
+      expect(
+        updatedOrganization?.settings.org_auto_model?.routes['route-clear-policy-mode']
+      ).toBeUndefined();
+    });
+
+    it('allows a member to rename a mode when its route is removed after the prefetch', async () => {
+      const ownerCaller = await createCallerForUser(owner.id);
+      const memberCaller = await createCallerForUser(member.id);
+      const freshOrg = await createTestOrganization(
+        `Disappeared Update Route Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+      await addUserToOrganization(freshOrg.id, member.id, 'member');
+      const created = await ownerCaller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Disappeared Route Mode',
+        slug: 'disappeared-route-mode',
+      });
+      await ownerCaller.organizations.settings.setOrganizationAutoRoute({
+        organizationId: freshOrg.id,
+        mode_slug: 'disappeared-route-mode',
+        model_id: 'kilo-auto/balanced',
+      });
+
+      let hookRan = false;
+      setModeLookupHook(async () => {
+        hookRan = true;
+        await ownerCaller.organizations.modes.update({
+          organizationId: freshOrg.id,
+          modeId: created.mode.id,
+          route_model: null,
+        });
+      });
+
+      await expect(
+        memberCaller.organizations.modes.update({
+          organizationId: freshOrg.id,
+          modeId: created.mode.id,
+          slug: 'disappeared-route-renamed',
+        })
+      ).resolves.toMatchObject({ mode: { slug: 'disappeared-route-renamed' } });
+
+      expect(hookRan).toBe(true);
+      const updatedOrganization = await getOrganizationById(freshOrg.id);
+      expect(updatedOrganization?.settings.org_auto_model?.routes['disappeared-route-mode']).toBe(
+        undefined
+      );
+      expect(
+        updatedOrganization?.settings.org_auto_model?.routes['disappeared-route-renamed']
+      ).toBeUndefined();
+    });
+
+    it('allows a member to delete a mode when its route is removed after the prefetch', async () => {
+      const ownerCaller = await createCallerForUser(owner.id);
+      const memberCaller = await createCallerForUser(member.id);
+      const freshOrg = await createTestOrganization(
+        `Disappeared Delete Route Org ${randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+      await addUserToOrganization(freshOrg.id, member.id, 'member');
+      const created = await ownerCaller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Disappeared Delete Mode',
+        slug: 'disappeared-delete-mode',
+      });
+      await ownerCaller.organizations.settings.setOrganizationAutoRoute({
+        organizationId: freshOrg.id,
+        mode_slug: 'disappeared-delete-mode',
+        model_id: 'kilo-auto/balanced',
+      });
+
+      let hookRan = false;
+      setModeLookupHook(async () => {
+        hookRan = true;
+        await ownerCaller.organizations.modes.update({
+          organizationId: freshOrg.id,
+          modeId: created.mode.id,
+          route_model: null,
+        });
+      });
+
+      await expect(
+        memberCaller.organizations.modes.delete({
+          organizationId: freshOrg.id,
+          modeId: created.mode.id,
+        })
+      ).resolves.toEqual({ success: true });
+
+      expect(hookRan).toBe(true);
+      expect(
+        (await getAllOrganizationModes(freshOrg.id)).find(mode => mode.id === created.mode.id)
+      ).toBeUndefined();
+      const updatedOrganization = await getOrganizationById(freshOrg.id);
+      expect(updatedOrganization?.settings.org_auto_model?.routes['disappeared-delete-mode']).toBe(
+        undefined
+      );
     });
 
     it('refuses a member delete when an Organization Auto route is added after the mode prefetch', async () => {
@@ -1566,6 +1879,7 @@ describe('organization modes tRPC router', () => {
         });
       });
 
+      const prefetchesBefore = modePrefetchCallCount();
       await expect(
         memberCaller.organizations.modes.delete({
           organizationId: freshOrg.id,
@@ -1574,6 +1888,7 @@ describe('organization modes tRPC router', () => {
       ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
 
       expect(hookRan).toBe(true);
+      expect(modePrefetchCallCount() - prefetchesBefore).toBeGreaterThanOrEqual(2);
       expect(
         (await getAllOrganizationModes(freshOrg.id)).find(mode => mode.id === created.mode.id)
       ).toBeDefined();

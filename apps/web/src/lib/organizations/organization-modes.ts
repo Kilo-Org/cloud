@@ -61,6 +61,21 @@ export async function getAllOrganizationModes(
   return modes.map(mode => ({ ...mode, config: mergeToSatisfy(mode.config) }));
 }
 
+export async function getOrganizationModeBySlug(
+  organizationId: string,
+  slug: string,
+  txn?: DrizzleTransaction
+): Promise<OrganizationMode | null> {
+  const [mode] = await (txn ?? db)
+    .select()
+    .from(orgnaization_modes)
+    .where(
+      and(eq(orgnaization_modes.organization_id, organizationId), eq(orgnaization_modes.slug, slug))
+    );
+
+  return mode ? { ...mode, config: mergeToSatisfy(mode.config) } : null;
+}
+
 export async function getOrganizationModeById(
   organizationId: string,
   modeId: string,

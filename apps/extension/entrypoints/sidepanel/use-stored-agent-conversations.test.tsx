@@ -1,4 +1,4 @@
-/* eslint-disable import/first, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, no-non-null-assertion, promise/avoid-new, react/globals, require-await, unicorn/no-useless-undefined, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-called-once, vitest/prefer-called-with, vitest/prefer-import-in-mock -- test fixture constraints */
+/* eslint-disable import/first, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, max-lines, no-non-null-assertion, promise/avoid-new, react/globals, require-await, unicorn/no-useless-undefined, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-called-once, vitest/prefer-called-with, vitest/prefer-import-in-mock -- test fixture constraints */
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -279,6 +279,57 @@ describe('useStoredAgentConversations persistence', () => {
     expect(mockSetItem).toHaveBeenLastCalledWith(
       conversationKey,
       expect.objectContaining({ activeConversationId: 'latest' })
+    );
+  });
+
+  it('coalesces a rapid burst of store updates into one trailing write', async () => {
+    let resolveFirstWrite: (() => void) | undefined;
+    let setCalls = 0;
+    mockGetItem.mockResolvedValue(undefined);
+    mockSetItem.mockImplementation(() => {
+      setCalls += 1;
+      if (setCalls === 1) {
+        return new Promise<void>(resolve => {
+          resolveFirstWrite = resolve;
+        });
+      }
+      return Promise.resolve();
+    });
+    mockRemoveItem.mockResolvedValue(undefined);
+
+    renderHook();
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(1);
+    });
+    await act(async () => {
+      resolveFirstWrite?.();
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    await act(async () => {
+      hook![1](previous => ({ ...previous, activeConversationId: 'burst-1' }));
+      await new Promise(resolve => {
+        setTimeout(resolve, 10);
+      });
+      hook![1](previous => ({ ...previous, activeConversationId: 'burst-2' }));
+      await new Promise(resolve => {
+        setTimeout(resolve, 10);
+      });
+      hook![1](previous => ({ ...previous, activeConversationId: 'burst-3' }));
+      await new Promise(resolve => {
+        setTimeout(resolve, 10);
+      });
+    });
+
+    expect(mockSetItem).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(2);
+    });
+    expect(mockSetItem).toHaveBeenLastCalledWith(
+      conversationKey,
+      expect.objectContaining({ activeConversationId: 'burst-3' })
     );
   });
 });

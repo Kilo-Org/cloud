@@ -561,6 +561,38 @@ describe('kilo gateway chat stream client', () => {
     expect(completion).toMatchObject({ content: 'Hello' });
   });
 
+  it('consumes chunked SSE without resplitting the accumulated buffer per chunk', async () => {
+    const fetch: FetchLike = () =>
+      streamResponse([
+        'data: {"choices":[{"delta":{"content":"Hel"}}]}\r\n\r',
+        '\ndata: {"choices":[{"delta":{"content":"lo"}}]}\r\n\r\n',
+        'data: [DONE]\r\n\r\n',
+      ]);
+    const splitSpy = vi.spyOn(String.prototype, 'split');
+    const completion = await (async () => {
+      try {
+        return await fetchKiloGatewayChatCompletionStream({
+          apiBaseUrl: 'https://app.kilo.ai',
+          fetch,
+          messages: [{ content: 'Hi', role: 'user' }],
+          model: 'anthropic/claude-sonnet-4',
+          onContentDelta: () => {},
+          token: 'token-1',
+          tools: [],
+        });
+      } finally {
+        splitSpy.mockRestore();
+      }
+    })();
+
+    expect(completion).toMatchObject({ content: 'Hello' });
+    const recordSplits = splitSpy.mock.calls.filter(
+      ([separator]) =>
+        separator instanceof RegExp && separator.source.includes(String.raw`\r\n\r\n`)
+    );
+    expect(recordSplits).toHaveLength(0);
+  });
+
   it('sends selected thinking effort as gateway reasoning', async () => {
     let seenBody: unknown = null;
     const fetch: FetchLike = (_input, init) => {

@@ -377,16 +377,17 @@ export const groupConversationEvents = (
 ): GroupedConversationItem[] => {
   const groupedItems: GroupedConversationItem[] = [];
   const consumedEventIds = new Set<string>();
+  const firstResultByToolCallId = new Map<string, ToolResultEvent>();
+  for (const event of events) {
+    if (event.type === 'tool-result' && !firstResultByToolCallId.has(event.toolCallId)) {
+      firstResultByToolCallId.set(event.toolCallId, event);
+    }
+  }
 
   for (const event of events) {
     if (!consumedEventIds.has(event.id)) {
       if (event.type === 'tool-call') {
-        const result = events.find(
-          (
-            candidate
-          ): candidate is Extract<AgentConversationEvent, { readonly type: 'tool-result' }> =>
-            candidate.type === 'tool-result' && candidate.toolCallId === event.id
-        );
+        const result = firstResultByToolCallId.get(event.id);
 
         if (result === undefined) {
           // A call with no result yet is in flight: render it as a running row, not a bare block.

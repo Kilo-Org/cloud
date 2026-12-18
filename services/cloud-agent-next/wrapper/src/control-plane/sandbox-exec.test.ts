@@ -9,6 +9,7 @@ import {
   SandboxExec,
   isReservedWorkloadEnvVar,
   workloadEnvironment,
+  type SandboxProcessCgroup,
   type SandboxProcessExit,
 } from './sandbox-exec.js';
 import {
@@ -16,6 +17,7 @@ import {
   controlPlaneWrapperFrameSchema,
   type ControlPlaneSandboxProcessOutputFrame,
 } from '../../../src/shared/control-plane-protocol.js';
+import { pinWorkspaceDirectory } from './sandbox-files.js';
 
 let root: string;
 let workspace: string;
@@ -43,6 +45,10 @@ function harness(
     perProcessRingBytes?: number;
     aggregateRingBytes?: number;
     send?: (frame: ControlPlaneSandboxProcessOutputFrame) => boolean;
+    forceSpawnGateForTest?: boolean;
+    allowUncontainedForTest?: boolean;
+    createCgroupForTest?: () => SandboxProcessCgroup | undefined;
+    resolveCwd?: (input: string | undefined) => { cwd: string; close: () => void } | null;
   } = {}
 ): Harness {
   const output: ControlPlaneSandboxProcessOutputFrame[] = [];
@@ -56,6 +62,10 @@ function harness(
       home: path.join(root, 'workload-home'),
     },
     allowUnseparatedIdentityForTest: true,
+    forceSpawnGateForTest: options.forceSpawnGateForTest,
+    allowUncontainedForTest: options.allowUncontainedForTest ?? true,
+    createCgroupForTest: options.createCgroupForTest,
+    resolveCwd: options.resolveCwd,
     initialCreditBytes: options.initialCreditBytes ?? 1024 * 1024,
     perProcessRingBytes: options.perProcessRingBytes,
     aggregateRingBytes: options.aggregateRingBytes,
@@ -90,6 +100,7 @@ function loggedHarness(home: string): Harness & { logs: string[] } {
       home: path.join(root, 'workload-home'),
     },
     allowUnseparatedIdentityForTest: true,
+    allowUncontainedForTest: true,
     home,
     initialCreditBytes: 1024 * 1024,
     log: message => {
@@ -134,6 +145,37 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
     if (Date.now() > deadline) throw new Error('timed out waiting for the process');
     await new Promise(resolve => setTimeout(resolve, 10));
   }
+}
+
+const linuxSetsid = process.platform === 'linux' && Bun.which('setsid') !== null;
+
+function pidAlive(pid: number): boolean {
+  try {
+    const stat = fsSync.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const state = stat.slice(stat.lastIndexOf(')') + 2).charAt(0);
+    return state !== 'Z' && state !== 'X' && state !== 'x';
+  } catch {
+    return false;
+  }
+}
+
+function newSessionCommand(
+  pidFile: string,
+  marker: string,
+  rootTail: string,
+  extraArgs: string[] = []
+): string[] {
+  return [
+    'sh',
+    '-c',
+    `setsid sh -c 'printf %s "$$" > "$1"; sleep 30; touch "$2"' sh "$1" "$2" </dev/null >/dev/null 2>&1 &
+while [ ! -s "$1" ]; do sleep 0.01; done
+${rootTail}`,
+    'sh',
+    pidFile,
+    marker,
+    ...extraArgs,
+  ];
 }
 
 describe('workload environment', () => {
@@ -315,6 +357,244 @@ describe('processes', () => {
       await test.exec.abortAll();
     }
   });
+  it.skipIf(!linuxSetsid)(
+    'terminates a new-session descendant when the root process exits',
+    async () => {
+      const test = harness();
+      const pidFile = path.join(workspace, 'exit-descendant.pid');
+      const marker = path.join(workspace, 'exit-descendant-marker');
+      const release = path.join(workspace, 'exit-release');
+      try {
+        expect(
+          start(
+            test,
+            newSessionCommand(pidFile, marker, 'while [ ! -e "$3" ]; do sleep 0.01; done\nexit 0', [
+              release,
+            ])
+          ).ok
+        ).toBe(true);
+        await waitFor(() => fsSync.existsSync(pidFile) && fsSync.statSync(pidFile).size > 0);
+        const pid = Number(fsSync.readFileSync(pidFile, 'utf8'));
+        expect(pidAlive(pid)).toBe(true);
+        fsSync.writeFileSync(release, 'go');
+        await waitFor(() => test.exits.length === 1);
+        await waitFor(() => !pidAlive(pid), 2_000);
+        expect(pidAlive(pid)).toBe(false);
+        expect(fsSync.existsSync(marker)).toBe(false);
+      } finally {
+        await test.exec.abortAll();
+      }
+    }
+  );
+
+  it.skipIf(!linuxSetsid)('terminates a new-session descendant on signal', async () => {
+    const test = harness();
+    const pidFile = path.join(workspace, 'signal-descendant.pid');
+    const marker = path.join(workspace, 'signal-descendant-marker');
+    try {
+      expect(start(test, newSessionCommand(pidFile, marker, 'sleep 30')).ok).toBe(true);
+      await waitFor(() => fsSync.existsSync(pidFile) && fsSync.statSync(pidFile).size > 0);
+      const pid = Number(fsSync.readFileSync(pidFile, 'utf8'));
+      expect(pidAlive(pid)).toBe(true);
+      expect(
+        test.exec.signal({
+          type: 'sandbox.process.signal',
+          requestId: 'stop-descendant',
+          processId: 'p1',
+          signal: 'TERM',
+        }).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      await waitFor(() => !pidAlive(pid), 2_000);
+      expect(pidAlive(pid)).toBe(false);
+      expect(fsSync.existsSync(marker)).toBe(false);
+    } finally {
+      await test.exec.abortAll();
+    }
+  });
+
+  it.skipIf(!linuxSetsid)('terminates a new-session descendant during abortAll', async () => {
+    const test = harness();
+    const pidFile = path.join(workspace, 'abort-descendant.pid');
+    const marker = path.join(workspace, 'abort-descendant-marker');
+    try {
+      expect(start(test, newSessionCommand(pidFile, marker, 'sleep 30')).ok).toBe(true);
+      await waitFor(() => fsSync.existsSync(pidFile) && fsSync.statSync(pidFile).size > 0);
+      const pid = Number(fsSync.readFileSync(pidFile, 'utf8'));
+      expect(pidAlive(pid)).toBe(true);
+      await test.exec.abortAll();
+      await waitFor(() => !pidAlive(pid), 2_000);
+      expect(pidAlive(pid)).toBe(false);
+      expect(fsSync.existsSync(marker)).toBe(false);
+    } finally {
+      await test.exec.abortAll();
+    }
+  });
+
+  it.skipIf(!linuxSetsid)(
+    'terminates a detached descendant that clears its environment',
+    async () => {
+      const test = harness();
+      const pidFile = path.join(workspace, 'clearenv-descendant.pid');
+      const marker = path.join(workspace, 'clearenv-descendant-marker');
+      const setsid = Bun.which('setsid');
+      const sh = Bun.which('sh') ?? 'sh';
+      const sleep = Bun.which('sleep') ?? 'sleep';
+      const touch = Bun.which('touch') ?? 'touch';
+      try {
+        expect(
+          start(test, [
+            'sh',
+            '-c',
+            `env -i ${setsid} ${sh} -c 'printf %s "$$" > "$1"; ${sleep} 30; ${touch} "$2"' sh "$1" "$2" </dev/null >/dev/null 2>&1 &
+while [ ! -s "$1" ]; do sleep 0.01; done
+exit 0`,
+            'sh',
+            pidFile,
+            marker,
+          ]).ok
+        ).toBe(true);
+        await waitFor(() => test.exits.length === 1);
+        const pid = Number(fsSync.readFileSync(pidFile, 'utf8'));
+        await waitFor(() => !pidAlive(pid), 2_000);
+        expect(pidAlive(pid)).toBe(false);
+        expect(fsSync.existsSync(marker)).toBe(false);
+      } finally {
+        await test.exec.abortAll();
+      }
+    }
+  );
+
+  it.skipIf(!linuxSetsid)(
+    'leaves a sibling process running when terminating a process tree',
+    async () => {
+      const test = harness();
+      const pidFile = path.join(workspace, 'sibling-descendant.pid');
+      const descendantMarker = path.join(workspace, 'sibling-descendant-marker');
+      const siblingMarker = path.join(workspace, 'sibling-marker');
+      const siblingPidFile = path.join(workspace, 'sibling.pid');
+      const barrier = path.join(workspace, 'sibling-barrier');
+      try {
+        expect(
+          start(test, newSessionCommand(pidFile, descendantMarker, 'sleep 30'), {
+            processId: 'p-tree',
+          }).ok
+        ).toBe(true);
+        expect(
+          start(
+            test,
+            [
+              'sh',
+              '-c',
+              'printf %s "$$" > "$1"; while [ ! -e "$2" ]; do sleep 0.01; done; touch "$3"',
+              'sh',
+              siblingPidFile,
+              barrier,
+              siblingMarker,
+            ],
+            { processId: 'p-sibling' }
+          ).ok
+        ).toBe(true);
+        await waitFor(
+          () =>
+            fsSync.existsSync(pidFile) &&
+            fsSync.statSync(pidFile).size > 0 &&
+            fsSync.existsSync(siblingPidFile) &&
+            fsSync.statSync(siblingPidFile).size > 0
+        );
+        const descendantPid = Number(fsSync.readFileSync(pidFile, 'utf8'));
+        const siblingPid = Number(fsSync.readFileSync(siblingPidFile, 'utf8'));
+        expect(pidAlive(descendantPid)).toBe(true);
+        expect(pidAlive(siblingPid)).toBe(true);
+        expect(
+          test.exec.signal({
+            type: 'sandbox.process.signal',
+            requestId: 'stop-tree',
+            processId: 'p-tree',
+            signal: 'KILL',
+          }).ok
+        ).toBe(true);
+        await waitFor(() => test.exits.some(entry => entry.processId === 'p-tree'));
+        expect(pidAlive(siblingPid)).toBe(true);
+        expect(test.exits.some(entry => entry.processId === 'p-sibling')).toBe(false);
+        fsSync.writeFileSync(barrier, 'go');
+        await waitFor(() => test.exits.some(entry => entry.processId === 'p-sibling'));
+        expect(fsSync.existsSync(siblingMarker)).toBe(true);
+        await waitFor(() => !pidAlive(descendantPid), 2_000);
+        expect(pidAlive(descendantPid)).toBe(false);
+        expect(fsSync.existsSync(descendantMarker)).toBe(false);
+      } finally {
+        await test.exec.abortAll();
+      }
+    }
+  );
+
+  it('does not signal a reaped root process group after exit', async () => {
+    const test = harness();
+    const kill = spyOn(process, 'kill');
+    try {
+      expect(start(test, ['sh', '-c', 'printf done']).ok).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      const groupSignals = kill.mock.calls.filter(([pid]) => typeof pid === 'number' && pid < 0);
+      expect(groupSignals).toHaveLength(0);
+    } finally {
+      kill.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+  it.skipIf(!linuxSetsid)(
+    'delivers each graceful signal at most once per owned process',
+    async () => {
+      for (const signal of ['TERM', 'INT'] as const) {
+        const test = harness();
+        const pidFile = path.join(workspace, `single-${signal}.pid`);
+        const marker = path.join(workspace, `single-${signal}-marker`);
+        const rootPidFile = path.join(workspace, `single-${signal}-root.pid`);
+        const kill = spyOn(process, 'kill');
+        try {
+          expect(
+            start(
+              test,
+              newSessionCommand(pidFile, marker, 'printf %s "$$" > "$3"\nsleep 30', [rootPidFile])
+            ).ok
+          ).toBe(true);
+          await waitFor(
+            () =>
+              fsSync.existsSync(pidFile) &&
+              fsSync.statSync(pidFile).size > 0 &&
+              fsSync.existsSync(rootPidFile) &&
+              fsSync.statSync(rootPidFile).size > 0
+          );
+          const rootPid = Number(fsSync.readFileSync(rootPidFile, 'utf8'));
+          const descendantPid = Number(fsSync.readFileSync(pidFile, 'utf8'));
+          expect(pidAlive(descendantPid)).toBe(true);
+          expect(
+            test.exec.signal({
+              type: 'sandbox.process.signal',
+              requestId: `stop-${signal}`,
+              processId: 'p1',
+              signal,
+            }).ok
+          ).toBe(true);
+          await waitFor(() => test.exits.length === 1);
+          await waitFor(() => !pidAlive(descendantPid), 2_000);
+          const nodeSignal = signal === 'TERM' ? 'SIGTERM' : 'SIGINT';
+          const targets = kill.mock.calls
+            .filter(([, sent]) => sent === nodeSignal)
+            .map(([target]) => target)
+            .filter((target): target is number => typeof target === 'number');
+          expect(new Set(targets).size).toBe(targets.length);
+          expect(targets.filter(target => target === -rootPid)).toHaveLength(1);
+          expect(targets.filter(target => target === descendantPid)).toHaveLength(1);
+          expect(targets).not.toContain(rootPid);
+          expect(fsSync.existsSync(marker)).toBe(false);
+        } finally {
+          kill.mockRestore();
+          await test.exec.abortAll();
+        }
+      }
+    }
+  );
 
   it('leaves a reused descriptor open when cleaning up a finished ring', async () => {
     const test = harness();
@@ -372,6 +652,125 @@ describe('processes', () => {
     ).toBe('replay');
     await test.exec.abortAll();
   });
+
+  it('delivers full stdin input through the spawn gate', async () => {
+    const test = harness({ forceSpawnGateForTest: true });
+    const input = 'x'.repeat(64 * 1024);
+    expect(start(test, ['cat'], { stdin: input }).ok).toBe(true);
+    await waitFor(() => test.exits.length === 1, 10_000);
+    expect(test.text()).toBe(input);
+    expect(test.exits[0]?.exit.exitCode).toBe(0);
+    await test.exec.abortAll();
+  });
+
+  it('keeps a closed gate pipe from failing a short-lived process', async () => {
+    const test = harness({ forceSpawnGateForTest: true });
+    expect(start(test, ['true'], { stdin: 'x'.repeat(64 * 1024) }).ok).toBe(true);
+    await waitFor(() => test.exits.length === 1);
+    expect(test.exits[0]?.exit.exitCode).toBe(0);
+    await test.exec.abortAll();
+  });
+
+  it('refuses a start when a process cgroup is unavailable', async () => {
+    const test = harness({
+      allowUncontainedForTest: false,
+      createCgroupForTest: () => undefined,
+    });
+    try {
+      expect(start(test, ['sh', '-c', 'printf uncontained'])).toEqual({
+        ok: false,
+        code: 'unavailable',
+        message: 'Process containment is unavailable in this sandbox image',
+      });
+      expect(test.exec.liveProcesses).toBe(0);
+      expect(test.exits).toHaveLength(0);
+    } finally {
+      await test.exec.abortAll();
+    }
+  });
+
+  it('refuses a start and closes streams when cgroup placement fails', async () => {
+    const leafDir = path.join(root, 'failed-cgroup-leaf');
+    await fs.mkdir(leafDir);
+    const sentinel = path.join(workspace, 'placement-failure-ran');
+    const cancel = spyOn(ReadableStream.prototype, 'cancel');
+    const test = harness({
+      allowUncontainedForTest: false,
+      createCgroupForTest: () => ({
+        directory: leafDir,
+        relative: '/test-placement-failure',
+        procs: '/dev/null',
+        kill: path.join(leafDir, 'cgroup.kill'),
+      }),
+    });
+    try {
+      expect(start(test, ['sh', '-c', 'touch "$1"', 'sh', sentinel])).toEqual({
+        ok: false,
+        code: 'unavailable',
+        message: 'Process containment is unavailable in this sandbox image',
+      });
+      expect(test.exec.liveProcesses).toBe(0);
+      expect(test.exits).toHaveLength(0);
+      expect(cancel.mock.calls.length).toBeGreaterThanOrEqual(2);
+      await waitFor(() => !fsSync.existsSync(leafDir));
+      await Bun.sleep(100);
+      expect(fsSync.existsSync(sentinel)).toBe(false);
+    } finally {
+      cancel.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+
+  it('keeps loader variables out of the gate shell and restores them for the workload', async () => {
+    const test = harness({ forceSpawnGateForTest: true });
+    expect(
+      start(test, ['sh', '-c', 'printf "|%s|%s|%s" "$LD_LIBRARY_PATH" "$LD_PRELOAD" "$LD_AUDIT"'], {
+        env: {
+          LD_LIBRARY_PATH: '/sandbox/lib',
+          LD_PRELOAD: '/nonexistent-preload.so',
+          LD_AUDIT: '/nonexistent-audit.so',
+        },
+      }).ok
+    ).toBe(true);
+    await waitFor(() => test.exits.length === 1);
+    expect(test.exits[0]?.exit.exitCode).toBe(0);
+    const stdout = test.output
+      .filter(frame => frame.stream === 'stdout')
+      .map(frame => Buffer.from(frame.data, 'base64').toString('utf8'))
+      .join('');
+    expect(stdout).toBe('|/sandbox/lib|/nonexistent-preload.so|/nonexistent-audit.so');
+    const stderr = test.output
+      .filter(frame => frame.stream === 'stderr')
+      .map(frame => Buffer.from(frame.data, 'base64').toString('utf8'))
+      .join('');
+    expect(stderr.split('from LD_PRELOAD cannot be preloaded').length - 1).toBeLessThanOrEqual(1);
+    expect(stderr.split('cannot be loaded as audit interface').length - 1).toBeLessThanOrEqual(1);
+    await test.exec.abortAll();
+  });
+
+  it.skipIf(process.platform !== 'linux')(
+    'resolves relative programs from a pinned cwd through the spawn gate',
+    async () => {
+      await fs.mkdir(path.join(workspace, 'sub'), { recursive: true });
+      await fs.mkdir(path.join(workspace, 'bin'), { recursive: true });
+      await fs.writeFile(path.join(workspace, 'bin', 'tool'), '#!/bin/sh\nprintf resolved\n', {
+        mode: 0o755,
+      });
+      const test = harness({
+        forceSpawnGateForTest: true,
+        resolveCwd: () => pinWorkspaceDirectory(workspace, 'sub'),
+      });
+      expect(start(test, ['../bin/tool']).ok).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      expect(test.text()).toBe('resolved');
+      expect(test.exits[0]?.exit.exitCode).toBe(0);
+      expect(start(test, ['tool'], { processId: 'p-path', env: { PATH: '../bin' } }).ok).toBe(true);
+      await waitFor(() => test.exits.length === 2);
+      expect(test.text()).toBe('resolvedresolved');
+      expect(test.exits[1]?.exit.exitCode).toBe(0);
+      await test.exec.abortAll();
+    }
+  );
 });
 
 describe('process capacity and inventory', () => {

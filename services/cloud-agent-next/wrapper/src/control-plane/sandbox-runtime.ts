@@ -104,7 +104,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
         workload: options.workload,
         ...(options.workload === null ? {} : { home: options.workload.home }),
         ...(options.allowUnseparatedIdentityForTest
-          ? { allowUnseparatedIdentityForTest: true }
+          ? { allowUnseparatedIdentityForTest: true, allowUncontainedForTest: true }
           : {}),
         resolveCwd: input => pinWorkspaceDirectory(directoryValue, input),
         send: frame => {

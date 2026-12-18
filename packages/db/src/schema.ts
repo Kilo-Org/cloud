@@ -7993,6 +7993,17 @@ export const cloud_agent_worktrees = pgTable(
   },
   table => [
     index('IDX_cloud_agent_worktrees_owner_scope').on(table.kilo_user_id, table.organization_id),
+    // Supports live-workspace lookups for environment secret pin collection, which filters by
+    // owner and tenant while excluding started/completed deletions. Partial indexes keep
+    // tombstoned workspaces out of the scan. Built concurrently because the table is large.
+    index('IDX_cloud_agent_worktrees_live_organization')
+      .on(table.organization_id)
+      .where(sql`${table.deletion_started_at} IS NULL AND ${table.deletion_completed_at} IS NULL`)
+      .concurrently(),
+    index('IDX_cloud_agent_worktrees_live_user')
+      .on(table.kilo_user_id, table.organization_id)
+      .where(sql`${table.deletion_started_at} IS NULL AND ${table.deletion_completed_at} IS NULL`)
+      .concurrently(),
     index('IDX_cloud_agent_worktrees_folder_id')
       .on(table.folder_id)
       .where(isNotNull(table.folder_id)),
@@ -8211,6 +8222,22 @@ export const cli_sessions_v2 = pgTable(
     index('IDX_cli_sessions_v2_live_roster_active')
       .on(table.kilo_user_id, table.organization_id, table.live_roster_lease_expires_at)
       .where(sql`${table.live_roster_claim_incarnation} is not null`)
+      .concurrently(),
+    // Supports standalone-session existence checks during environment secret pin collection,
+    // which filter by owner and tenant over rows without a worktree or parent but with a Cloud
+    // Agent session. Partial indexes keep the rest of the session history out. Built
+    // concurrently because `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_standalone_organization')
+      .on(table.organization_id)
+      .where(
+        sql`${table.cloud_agent_worktree_id} IS NULL AND ${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
+      )
+      .concurrently(),
+    index('IDX_cli_sessions_v2_standalone_user')
+      .on(table.kilo_user_id, table.organization_id)
+      .where(
+        sql`${table.cloud_agent_worktree_id} IS NULL AND ${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
+      )
       .concurrently(),
   ]
 );

@@ -149,6 +149,8 @@ describe('cli_sessions_v2 live roster active index', () => {
       'cli_sessions_v2_git_url_branch_idx',
       'IDX_cli_sessions_v2_git_url_pr_number',
       INDEX_NAME,
+      'IDX_cli_sessions_v2_standalone_organization',
+      'IDX_cli_sessions_v2_standalone_user',
     ]);
     expect(indexes.get('IDX_cli_sessions_v2_profile_id')).toEqual({
       columns: [{ name: 'profile_id', order: 'asc', nulls: 'last' }],

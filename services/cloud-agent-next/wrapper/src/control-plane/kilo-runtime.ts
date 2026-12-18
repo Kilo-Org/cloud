@@ -55,6 +55,7 @@ import type { AgentSandboxProvider } from '../../../src/shared/sandbox-provider.
 import {
   createKiloServerCredential,
   kiloClientConfig,
+  prepareKiloServerSpawnEnv,
   type KiloServer,
 } from '../kilo-server-auth.js';
 
@@ -246,6 +247,46 @@ export type KiloProcessSpawnInput = {
 
 export type KiloProcessSpawner = (input: KiloProcessSpawnInput) => Promise<KiloProcess>;
 
+type KiloExitWatcher = {
+  readonly pid?: number;
+  once(event: 'exit', listener: () => void): unknown;
+  once(event: 'error', listener: () => void): unknown;
+};
+
+export function watchKiloProcessExit(watcher: KiloExitWatcher, cleanup: () => void): Promise<void> {
+  return new Promise(resolve => {
+    const settle = (): void => {
+      try {
+        cleanup();
+      } catch {
+        // Cleanup must never keep a dead process from resolving its exit.
+      } finally {
+        resolve();
+      }
+    };
+    watcher.once('exit', settle);
+    watcher.once('error', () => {
+      if (watcher.pid === undefined) settle();
+    });
+  });
+}
+
+export function cleanupFailedKiloStartup(
+  stop: Promise<boolean>,
+  cleanup: () => void
+): Promise<void> {
+  return stop
+    .catch(() => false)
+    .then(stopped => {
+      if (!stopped) return;
+      try {
+        cleanup();
+      } catch {
+        // A failed startup still reports its original error.
+      }
+    });
+}
+
 async function defaultSpawnKiloProcess(input: KiloProcessSpawnInput): Promise<KiloProcess> {
   const backend = runtimeHarness();
   const env =
@@ -255,21 +296,23 @@ async function defaultSpawnKiloProcess(input: KiloProcessSpawnInput): Promise<Ki
   const processes = createOwnedProcessScope(placement);
   input.onProcessScope?.(processes);
   const credential = createKiloServerCredential(backend.username);
+  const preparedEnv = prepareKiloServerSpawnEnv(env);
   // Own process group via the owned-process scope's detached spawn.
-  const proc = processes.spawn(backend.cli, ['serve', '--hostname=127.0.0.1', '--port=0'], {
-    cwd: input.directory,
-    env: {
-      ...env,
-      ...credential.env,
-    },
-  });
-  proc.stderr.resume();
-  const exited = new Promise<void>(resolve => {
-    proc.once('exit', () => resolve());
-    proc.once('error', () => {
-      if (proc.pid === undefined) resolve();
+  let proc: ReturnType<typeof processes.spawn>;
+  try {
+    proc = processes.spawn(backend.cli, ['serve', '--hostname=127.0.0.1', '--port=0'], {
+      cwd: input.directory,
+      env: {
+        ...preparedEnv.env,
+        ...credential.env,
+      },
     });
-  });
+  } catch (error) {
+    preparedEnv.cleanup();
+    throw error;
+  }
+  proc.stderr.resume();
+  const exited = watchKiloProcessExit(proc, () => preparedEnv.cleanup());
   try {
     const url = await new Promise<string>((resolve, reject) => {
       let output = '';
@@ -310,7 +353,9 @@ async function defaultSpawnKiloProcess(input: KiloProcessSpawnInput): Promise<Ki
       stop: deadlineAt => processes.stop(deadlineAt),
     };
   } catch (error) {
-    void processes.stop(Date.now() + KILO_STOP_TIMEOUT_MS);
+    void cleanupFailedKiloStartup(processes.stop(Date.now() + KILO_STOP_TIMEOUT_MS), () =>
+      preparedEnv.cleanup()
+    );
     throw error;
   }
 }

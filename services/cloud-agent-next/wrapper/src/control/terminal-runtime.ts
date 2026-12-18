@@ -13,6 +13,7 @@ import {
   type SessionTerminalResizeResult,
 } from '../../../src/shared/sandbox-control-protocol.js';
 import { PNPM_STORE_DIR, PNPM_STORE_ENV_VAR } from '../../../src/shared/runtime-environment.js';
+import { KILO_SERVER_CHILD_ENV_SCRUB } from '../kilo-server-auth.js';
 import { isKiloServerUnreachableError } from '../kilo-api.js';
 import { directoryForSession, forgetAttachedRoot, rootForSession } from './session-directories.js';
 import type { HarnessTerminals } from '../control-plane/harness.js';
@@ -303,7 +304,16 @@ export function createControlTerminalRuntime(options: {
         sessionId: attached.kiloSessionId,
         cwd: attached.directory,
         title: 'Workspace terminal',
-        env: { ...env, ...WORKSPACE_TERMINAL_ENV },
+        env: {
+          ...env,
+          ...WORKSPACE_TERMINAL_ENV,
+          ...KILO_SERVER_CHILD_ENV_SCRUB,
+          // kilo serve's own environment points BASH_ENV and ENV at the
+          // wrapper's runtime-directory scrub scripts; clear those paths unless
+          // the runtime itself configured startup files.
+          BASH_ENV: env.BASH_ENV ?? '',
+          ENV: env.ENV ?? '',
+        },
       });
       createdPtyId = created.id;
       if (attachedSessions.get(attached.sessionId) !== attached) {

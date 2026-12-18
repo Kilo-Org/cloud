@@ -16,6 +16,7 @@ const session = {
 };
 const ptyId = 'pty_1';
 const KILO_AUTHORIZATION = 'Basic a2lsbzp0ZXN0';
+const ptyCreateEnvs: Array<Record<string, string>> = [];
 
 async function waitFor(assertion: () => boolean): Promise<void> {
   const deadline = Date.now() + 2_000;
@@ -35,15 +36,21 @@ function fakeClient(serverUrl: string): Harness {
     ...harness,
     terminals: {
       ...harness.terminals,
-      createPty: async (input: { cwd: string }): Promise<WrapperPty> => ({
-        id: ptyId,
-        title: 'Terminal',
-        command: '/bin/sh',
-        args: [],
-        cwd: input.cwd,
-        status: 'running',
-        pid: 73,
-      }),
+      createPty: async (input: {
+        cwd: string;
+        env: Record<string, string>;
+      }): Promise<WrapperPty> => {
+        ptyCreateEnvs.push(input.env);
+        return {
+          id: ptyId,
+          title: 'Terminal',
+          command: '/bin/sh',
+          args: [],
+          cwd: input.cwd,
+          status: 'running',
+          pid: 73,
+        };
+      },
       resizePty: async (
         id: string,
         _size: WrapperPtySize,
@@ -62,11 +69,14 @@ function fakeClient(serverUrl: string): Harness {
   };
 }
 
-function fakeRuntime(client: Harness): KiloRuntime {
+function fakeRuntime(
+  client: Harness,
+  env: Record<string, string> = { TERMINAL: '1' }
+): KiloRuntime {
   return {
     nativeRuntimeId: 'rt',
     directory: session.directory,
-    env: { TERMINAL: '1' },
+    env,
     client,
     ensure: async () => client,
     installCredentials: async () => undefined,
@@ -145,17 +155,73 @@ afterAll(async () => {
   await server.stop(true);
 });
 
-function attachedTerminals(client: Harness) {
+function attachedTerminals(client: Harness, env?: Record<string, string>) {
   const terminals = createControlPlaneTerminals({
     controlUrl: serverUrl,
     wrapperId: 'wrapper_test',
-    runtimes: fakeRuntimes(fakeRuntime(client)),
+    runtimes: fakeRuntimes(fakeRuntime(client, env)),
   });
   terminals.rememberAttachedSession(session, session.sessionId);
   return terminals;
 }
 
 describe('control-plane terminal adapter (B10)', () => {
+  it('scrubs Kilo server credentials from workspace terminal environments', async () => {
+    ptyCreateEnvs.length = 0;
+    const terminals = attachedTerminals(fakeClient(serverUrl), {
+      TERMINAL: '1',
+      KILO_SERVER_USERNAME: 'inherited',
+      KILO_SERVER_PASSWORD: 'inherited',
+      OPENCODE_SERVER_USERNAME: 'inherited',
+      OPENCODE_SERVER_PASSWORD: 'inherited',
+    });
+    try {
+      const created = await terminals.handle({
+        type: 'terminal.create',
+        requestId: 'scrub_auth_env',
+        session,
+        payload: { operationId: crypto.randomUUID() },
+      });
+      expect(created).toMatchObject({ ok: true, result: { pty: { id: ptyId } } });
+      expect(ptyCreateEnvs).toHaveLength(1);
+      expect(ptyCreateEnvs[0]).toMatchObject({
+        TERMINAL: '1',
+        KILO_SERVER_USERNAME: '',
+        KILO_SERVER_PASSWORD: '',
+        OPENCODE_SERVER_USERNAME: '',
+        OPENCODE_SERVER_PASSWORD: '',
+        BASH_ENV: '',
+        ENV: '',
+      });
+    } finally {
+      terminals.shutdown();
+    }
+  });
+
+  it('preserves runtime-configured shell startup files in workspace terminals', async () => {
+    ptyCreateEnvs.length = 0;
+    const terminals = attachedTerminals(fakeClient(serverUrl), {
+      TERMINAL: '1',
+      BASH_ENV: '/workspace/bash-env.sh',
+      ENV: '/workspace/env.sh',
+    });
+    try {
+      const created = await terminals.handle({
+        type: 'terminal.create',
+        requestId: 'preserve_shell_startup_env',
+        session,
+        payload: { operationId: crypto.randomUUID() },
+      });
+      expect(created).toMatchObject({ ok: true, result: { pty: { id: ptyId } } });
+      expect(ptyCreateEnvs[0]).toMatchObject({
+        BASH_ENV: '/workspace/bash-env.sh',
+        ENV: '/workspace/env.sh',
+      });
+    } finally {
+      terminals.shutdown();
+    }
+  });
+
   it('rolls back the global root when attachment reads a restarting runtime client', () => {
     const runtime = fakeRuntime(fakeClient(serverUrl));
     Object.defineProperty(runtime, 'client', {

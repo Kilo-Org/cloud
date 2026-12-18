@@ -160,6 +160,12 @@ class PreviewDeadlineError extends Error {
   }
 }
 
+class PreviewOpenCallbackError extends Error {
+  constructor(readonly thrown: unknown) {
+    super('Preview open callback failed');
+  }
+}
+
 /** Races `work` against a deadline; the timer never outlives `work`. */
 async function withDeadline<T>(
   timeoutMs: number,
@@ -207,7 +213,13 @@ function openUpstreamSocket(
     };
     const opened = (): void => {
       cleanup();
-      onOpen?.(socket);
+      try {
+        onOpen?.(socket);
+      } catch (error) {
+        closeQuietly(socket, 1011, '');
+        reject(new PreviewOpenCallbackError(error));
+        return;
+      }
       resolve(socket);
     };
     const onFailure = (): void => {
@@ -294,6 +306,7 @@ export function createPreviewForwarder(deps: PreviewForwarderDeps): PreviewForwa
       });
       return socket === null ? { ok: false, reason: 'not_listening' } : { ok: true, value: socket };
     } catch (error) {
+      if (error instanceof PreviewOpenCallbackError) throw error.thrown;
       return { ok: false, reason: failureOf(error) };
     }
   }

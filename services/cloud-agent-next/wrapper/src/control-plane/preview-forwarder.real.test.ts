@@ -343,6 +343,46 @@ describe('preview forwarder WebSocket', () => {
     result.value.close();
   });
 
+  it('closes the socket and propagates the onOpen error without retrying another host', async () => {
+    const port = portOf(ipv4);
+    // Dual-stack: both loopback hosts accept, so a retry would open a second socket.
+    const twin = Bun.serve({
+      hostname: '::1',
+      port,
+      fetch: (request, server) => websocketFetch(request, server) ?? appFetch(request),
+      websocket: echoSocket,
+    });
+    try {
+      let calls = 0;
+      let captured: WebSocket | undefined;
+      const opening = forwarder.openSocket(
+        {
+          port,
+          path: '/hmr',
+          headers: new Headers(),
+          protocols: [],
+        },
+        socket => {
+          calls += 1;
+          captured = socket;
+          throw new Error('accept failed');
+        }
+      );
+      await expect(opening).rejects.toThrow('accept failed');
+      expect(calls).toBe(1);
+      const socket = captured as WebSocket | undefined;
+      if (socket === undefined) throw new Error('onOpen did not receive the socket');
+      if (socket.readyState !== WebSocket.CLOSED) {
+        await new Promise<void>(resolve => {
+          socket.addEventListener('close', () => resolve(), { once: true });
+        });
+      }
+      expect(socket.readyState).toBe(WebSocket.CLOSED);
+    } finally {
+      void twin.stop(true);
+    }
+  });
+
   it('reports a port with nothing listening', async () => {
     const result = await forwarder.openSocket({
       port: closedPort,

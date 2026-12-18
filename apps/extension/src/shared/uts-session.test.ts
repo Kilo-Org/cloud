@@ -161,15 +161,21 @@ function expectSignedIn(status: UtsSessionStatus, email: string): void {
   expect(status.recheckAt).toBeGreaterThan(Date.now());
 }
 
+type LockMode = 'exclusive' | 'shared';
+interface LockOptions {
+  readonly mode?: LockMode;
+  readonly signal?: AbortSignal;
+}
+
 function lockRequest(
   _name: string,
-  input: { signal: AbortSignal } | (() => Promise<unknown>),
+  input: LockOptions | (() => Promise<unknown>),
   work?: () => Promise<unknown>
 ): Promise<unknown> {
   if (typeof input === 'function') {
     return input();
   }
-  input.signal.throwIfAborted();
+  input.signal?.throwIfAborted();
   if (work === undefined) {
     throw new Error('Expected a lock function');
   }
@@ -178,6 +184,7 @@ function lockRequest(
 
 interface LockEntry {
   readonly cleanup: () => void;
+  readonly mode: LockMode;
   readonly reject: (reason: AbortSignal['reason']) => void;
   readonly resolve: (value: unknown) => void;
   readonly signal: AbortSignal;
@@ -186,47 +193,82 @@ interface LockEntry {
 
 function installLockQueue(): void {
   const queues = new Map<string, LockEntry[]>();
-  const active = new Set<string>();
+  const active = new Map<string, { readers: number; writer: boolean }>();
   const scheduled = new Set<string>();
 
-  const flushNow = (name: string): void => {
-    if (active.has(name)) {
+  const canGrant = (name: string, mode: LockMode): boolean => {
+    const state = active.get(name);
+    if (state === undefined) {
+      return true;
+    }
+    return mode === 'shared' ? !state.writer : !state.writer && state.readers === 0;
+  };
+
+  const release = (name: string, mode: LockMode): void => {
+    const state = active.get(name);
+    if (state === undefined) {
       return;
     }
+    if (mode === 'shared') {
+      state.readers -= 1;
+    } else {
+      state.writer = false;
+    }
+    if (state.readers === 0 && !state.writer) {
+      active.delete(name);
+    }
+  };
+
+  const flushNow = (name: string): void => {
     const queue = queues.get(name);
+    if (queue === undefined) {
+      return;
+    }
     // eslint-disable-next-line no-unmodified-loop-condition -- entries are shifted from the queue in the loop body.
-    while (queue !== undefined && queue.length > 0) {
-      const entry = queue.shift();
+    while (queue.length > 0) {
+      const [entry] = queue;
       if (entry === undefined) {
         break;
       }
       if (entry.signal.aborted) {
+        queue.shift();
         entry.reject(entry.signal.reason);
         // eslint-disable-next-line no-continue -- next queued lock holder.
         continue;
       }
-      active.add(name);
+      if (!canGrant(name, entry.mode)) {
+        break;
+      }
+      queue.shift();
       entry.cleanup();
+      const state = active.get(name) ?? { readers: 0, writer: false };
+      if (entry.mode === 'shared') {
+        state.readers += 1;
+      } else {
+        state.writer = true;
+      }
+      active.set(name, state);
       let result: Promise<unknown> = Promise.resolve();
       try {
         result = Promise.resolve(entry.work());
       } catch (error) {
-        active.delete(name);
+        release(name, entry.mode);
         entry.reject(error);
         // eslint-disable-next-line no-continue -- next queued lock holder.
         continue;
       }
       void result.then(entry.resolve, entry.reject).finally(() => {
-        active.delete(name);
+        release(name, entry.mode);
         flush(name);
       });
-      return;
     }
-    queues.delete(name);
+    if (queue.length === 0) {
+      queues.delete(name);
+    }
   };
 
   const flush = (name: string): void => {
-    if (active.has(name) || scheduled.has(name)) {
+    if (scheduled.has(name)) {
       return;
     }
     const queue = queues.get(name);
@@ -243,14 +285,18 @@ function installLockQueue(): void {
 
   const request = (
     name: string,
-    input: { signal: AbortSignal } | (() => Promise<unknown>),
+    input: LockOptions | (() => Promise<unknown>),
     work?: () => Promise<unknown>
   ): Promise<unknown> => {
     const callback = typeof input === 'function' ? input : work;
     if (callback === undefined) {
       throw new Error('Expected a lock function');
     }
-    const signal = typeof input === 'function' ? new AbortController().signal : input.signal;
+    const mode: LockMode = typeof input === 'function' ? 'exclusive' : (input.mode ?? 'exclusive');
+    const signal =
+      typeof input === 'function'
+        ? new AbortController().signal
+        : (input.signal ?? new AbortController().signal);
     return new Promise((resolve, reject) => {
       if (signal.aborted) {
         reject(signal.reason);
@@ -271,6 +317,7 @@ function installLockQueue(): void {
       };
       const entry: LockEntry = {
         cleanup,
+        mode,
         reject: reason => {
           cleanup();
           reject(reason);
@@ -1484,6 +1531,67 @@ describe('session operation lock scope', () => {
       refreshToken: canonical,
     });
   }
+
+  const flushLocks = async (): Promise<void> => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+
+  it('overlaps read-only session reads instead of serializing them behind each other', async context => {
+    setup(context);
+    installLockQueue();
+    const reads: PromiseWithResolvers<Awaited<ReturnType<typeof readSession>>>[] = [];
+    store.readSession.mockImplementation(() => {
+      const read = Promise.withResolvers<Awaited<ReturnType<typeof readSession>>>();
+      reads.push(read);
+      return read.promise;
+    });
+    const account = { grantId: crypto.randomUUID(), subject };
+    const token = utsAccessToken(dev, scope, {
+      account,
+      signal: new AbortController().signal,
+    });
+    await flushLocks();
+    expect(reads).toHaveLength(1);
+    const check = checkUtsSession(dev, new AbortController().signal);
+    await flushLocks();
+    expect(reads).toHaveLength(2);
+    reads[0]?.resolve(void 0);
+    reads[1]?.resolve(void 0);
+    await expect(token).rejects.toMatchObject({ reason: 'expired' });
+    await expect(check).resolves.toStrictEqual({ kind: 'signedOut' });
+  });
+
+  it('keeps an exclusive session transition waiting for active shared readers', async context => {
+    setup(context);
+    installLockQueue();
+    const reads: PromiseWithResolvers<Awaited<ReturnType<typeof readSession>>>[] = [];
+    store.readSession.mockImplementation(() => {
+      const read = Promise.withResolvers<Awaited<ReturnType<typeof readSession>>>();
+      reads.push(read);
+      return read.promise;
+    });
+    const firstReader = checkUtsSession(dev, new AbortController().signal);
+    await flushLocks();
+    expect(reads).toHaveLength(1);
+    const signOut = signOutUts(dev, null);
+    const secondReader = checkUtsSession(dev, new AbortController().signal);
+    await flushLocks();
+    expect(reads).toHaveLength(1);
+    reads[0]?.resolve(void 0);
+    await expect(firstReader).resolves.toStrictEqual({ kind: 'signedOut' });
+    await flushLocks();
+    expect(reads).toHaveLength(2);
+    await flushLocks();
+    expect(reads).toHaveLength(2);
+    reads[1]?.resolve(void 0);
+    await expect(signOut).resolves.toStrictEqual({ kind: 'signedOut' });
+    await flushLocks();
+    expect(reads).toHaveLength(3);
+    reads[2]?.resolve(void 0);
+    await expect(secondReader).resolves.toStrictEqual({ kind: 'signedOut' });
+  });
 
   it('serializes callback-only lock requests', async context => {
     setup(context);

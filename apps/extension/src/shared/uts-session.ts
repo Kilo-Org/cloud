@@ -183,7 +183,7 @@ async function readStoredSession(target: UtsTarget): Promise<StoredSessionRead> 
 }
 
 function readCurrentStoredSession(target: UtsTarget): Promise<StoredSessionRead> {
-  return navigator.locks.request(utsSessionStore(target.environment), () =>
+  return navigator.locks.request(utsSessionStore(target.environment), { mode: 'shared' }, () =>
     readStoredSession(target)
   );
 }
@@ -328,8 +328,10 @@ export async function checkUtsSession(
   target: UtsTarget,
   signal: AbortSignal
 ): Promise<UtsSessionStatus> {
-  const read = await navigator.locks.request(utsSessionStore(target.environment), { signal }, () =>
-    readStoredSession(target)
+  const read = await navigator.locks.request(
+    utsSessionStore(target.environment),
+    { mode: 'shared', signal },
+    () => readStoredSession(target)
   );
   return checkStoredSession(target, read);
 }
@@ -413,7 +415,9 @@ export async function signInUts(
       } catch {
         // Best effort: the record that already landed remains the winner.
       }
-      const read = await navigator.locks.request(store, () => readStoredSession(target));
+      const read = await navigator.locks.request(store, { mode: 'shared' }, () =>
+        readStoredSession(target)
+      );
       return await checkStoredSession(target, read);
     }
     if (commit.kind === 'unreadable') {
@@ -654,38 +658,42 @@ async function mintBatch(plan: BatchPlan): Promise<void> {
       throw new UtsAuthError('issuer');
     }
     // eslint-disable-next-line no-await-in-loop -- each chunk commits before the next mint request.
-    const issued = await navigator.locks.request(utsSessionStore(target.environment), async () => {
-      const latest = await readStoredSession(target);
-      try {
-        if (!latest.ok) {
-          throw new UtsAuthError('issuer');
-        }
-        if (
-          !isActiveAccount(latest.record, expected) ||
-          cacheEpoch(target.environment, expected) !== epoch
-        ) {
-          return;
-        }
-        const tokens: { entry: ScopeMint; token: AccessToken }[] = [];
-        for (const entry of chunk) {
-          const token = minted.tokens.get(entry.scope);
-          if (token === undefined) {
+    const issued = await navigator.locks.request(
+      utsSessionStore(target.environment),
+      { mode: 'shared' },
+      async () => {
+        const latest = await readStoredSession(target);
+        try {
+          if (!latest.ok) {
             throw new UtsAuthError('issuer');
           }
-          accessTokens.set(cacheKey(target, entry.scope), {
-            ...token,
-            grantId: expected.grantId,
-            subject: expected.subject,
-          });
-          tokens.push({ entry, token });
-        }
-        return tokens;
-      } finally {
-        if (latest.ok) {
-          latest.release?.();
+          if (
+            !isActiveAccount(latest.record, expected) ||
+            cacheEpoch(target.environment, expected) !== epoch
+          ) {
+            return;
+          }
+          const tokens: { entry: ScopeMint; token: AccessToken }[] = [];
+          for (const entry of chunk) {
+            const token = minted.tokens.get(entry.scope);
+            if (token === undefined) {
+              throw new UtsAuthError('issuer');
+            }
+            accessTokens.set(cacheKey(target, entry.scope), {
+              ...token,
+              grantId: expected.grantId,
+              subject: expected.subject,
+            });
+            tokens.push({ entry, token });
+          }
+          return tokens;
+        } finally {
+          if (latest.ok) {
+            latest.release?.();
+          }
         }
       }
-    });
+    );
     if (issued === undefined) {
       failScopeMints(remaining, new UtsAuthError('expired'));
       return;
@@ -705,7 +713,7 @@ async function startBatch(batch: PendingBatch): Promise<void> {
     plan =
       (await navigator.locks.request(
         utsSessionStore(batch.target.environment),
-        { signal: batch.controller.signal },
+        { mode: 'shared', signal: batch.controller.signal },
         () => claimBatch(batch)
       )) ?? null;
     if (plan !== null) {

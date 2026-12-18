@@ -3337,6 +3337,96 @@ describe('organization admin router', () => {
       }
     });
 
+    it('clears directory group bindings when a bound child is reparented', async () => {
+      const { parent, child, directoryId } = await createDirectoryChild();
+      const newParent = await createTestOrganization(
+        `New directory parent ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const directoryGroupId = `directory_group_${crypto.randomUUID()}`;
+      getWorkOsGroup.mockResolvedValue({
+        id: directoryGroupId,
+        idpId: `idp_group_${crypto.randomUUID()}`,
+        directoryId,
+        name: 'Kilo users',
+      });
+      const caller = await createSessionCallerForUser(adminUser.id);
+
+      try {
+        await caller.organizations.admin.bindDirectoryGroup({
+          organizationId: child.id,
+          directoryGroupId,
+        });
+
+        await caller.organizations.admin.setParent({
+          organizationId: child.id,
+          parentOrganizationId: newParent.id,
+        });
+
+        const [row] = await db
+          .select({
+            parent_organization_id: organizations.parent_organization_id,
+            directory_id: organizations.directory_id,
+            directory_group_id: organizations.directory_group_id,
+            directory_idp_id: organizations.directory_idp_id,
+            directory_adopted_at: organizations.directory_adopted_at,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, child.id));
+        expect(row).toEqual({
+          parent_organization_id: newParent.id,
+          directory_id: null,
+          directory_group_id: null,
+          directory_idp_id: null,
+          directory_adopted_at: null,
+        });
+      } finally {
+        await cleanupDirectoryChild([child.id, newParent.id, parent.id]);
+      }
+    });
+
+    it('keeps directory group bindings when the parent is unchanged', async () => {
+      const { parent, child, directoryId } = await createDirectoryChild();
+      const directoryGroupId = `directory_group_${crypto.randomUUID()}`;
+      const directoryIdpId = `idp_group_${crypto.randomUUID()}`;
+      getWorkOsGroup.mockResolvedValue({
+        id: directoryGroupId,
+        idpId: directoryIdpId,
+        directoryId,
+        name: 'Kilo users',
+      });
+      const caller = await createSessionCallerForUser(adminUser.id);
+
+      try {
+        await caller.organizations.admin.bindDirectoryGroup({
+          organizationId: child.id,
+          directoryGroupId,
+        });
+
+        await caller.organizations.admin.setParent({
+          organizationId: child.id,
+          parentOrganizationId: parent.id,
+        });
+
+        const [row] = await db
+          .select({
+            directory_id: organizations.directory_id,
+            directory_group_id: organizations.directory_group_id,
+            directory_idp_id: organizations.directory_idp_id,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, child.id));
+        expect(row).toEqual({
+          directory_id: directoryId,
+          directory_group_id: directoryGroupId,
+          directory_idp_id: directoryIdpId,
+        });
+      } finally {
+        await cleanupDirectoryChild([child.id, parent.id]);
+      }
+    });
+
     it('rejects non-admin users', async () => {
       const { parent, child } = await createDirectoryChild();
       const caller = await createSessionCallerForUser(nonAdminUser.id);

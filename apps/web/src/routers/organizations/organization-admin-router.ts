@@ -435,6 +435,7 @@ export const organizationAdminRouter = createTRPCRouter({
             .select({
               id: organizations.id,
               parent_organization_id: organizations.parent_organization_id,
+              directory_group_id: organizations.directory_group_id,
               require_seats: organizations.require_seats,
               free_trial_end_at: organizations.free_trial_end_at,
             })
@@ -469,18 +470,30 @@ export const organizationAdminRouter = createTRPCRouter({
             ? await getParentAnthropicUserProfileId(tx, input.parentOrganizationId)
             : null;
 
+          const clearDirectoryBinding =
+            before !== undefined &&
+            before.directory_group_id !== null &&
+            currentParentId !== input.parentOrganizationId;
           await tx
             .update(organizations)
-            .set(
-              input.parentOrganizationId
+            .set({
+              ...(input.parentOrganizationId
                 ? {
                     parent_organization_id: input.parentOrganizationId,
                     anthropic_user_profile_id: parentAnthropicUserProfileId,
                     require_seats: false,
                     free_trial_end_at: null,
                   }
-                : { parent_organization_id: null, anthropic_user_profile_id: null }
-            )
+                : { parent_organization_id: null, anthropic_user_profile_id: null }),
+              ...(clearDirectoryBinding
+                ? {
+                    directory_id: null,
+                    directory_group_id: null,
+                    directory_idp_id: null,
+                    directory_adopted_at: null,
+                  }
+                : {}),
+            })
             .where(eq(organizations.id, input.organizationId));
           // The move changes the effective SSO policy of the moved organization and of the
           // families it leaves and joins, so every candidate's authority version advances here.

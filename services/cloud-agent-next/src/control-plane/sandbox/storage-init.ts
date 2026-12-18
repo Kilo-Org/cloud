@@ -10,11 +10,15 @@ import {
 import { agentSandboxProviderSchema, type AgentSandboxProvider } from '../../types.js';
 import migrations from './drizzle/migrations';
 import { initialAllocationState, reduceAllocation, type AllocationState } from './allocation.js';
-import { readStoredRoutes, failStoredRoutesOnRestart, storedRouteGrantLost } from './routes.js';
+import {
+  readStoredRoutes,
+  failStoredRoutesOnRestart,
+  storedRouteRequiresRetirementWithoutGrants,
+} from './routes.js';
 import { readAllocationRow, rowToState, updateAllocationState } from './allocation-store.js';
 import { cutoverPin, type LegacyCutover } from './provider-pin.js';
 import type { Platform } from './platform.js';
-import { listScopeGrants, retireScopeGrants } from './scope-grants.js';
+import { retireScopeGrants, scopeGrantsRequireColdStartRetirement } from './scope-grants.js';
 import { type SessionPeers } from './session-peers.js';
 import { armSandboxAlarmOnColdStart, type SandboxAlarmOwners } from './sandbox-alarm.js';
 import { type StoredProviderPin } from './provider-adapters.js';
@@ -87,18 +91,19 @@ export async function initializeStorage(
     return;
   }
   await migrate(db, migrations);
-  storage.kv.delete('session_disk_snapshot:v1');
-  storage.kv.delete('session_disk_allocation:v1');
+  for (const key of ['session_disk_snapshot:v1', 'session_disk_allocation:v1']) {
+    if (storage.kv.get(key) !== undefined) storage.kv.delete(key);
+  }
   const row = await readAllocationRow(db);
   if (row === null) return;
   const pin = await owners.provider.restore();
   let state = rowToState(row);
   const routes = readStoredRoutes(db);
-  if (
+  const needsColdStartRetirement =
     (pin.containment && (!pin.containment.kilocode || !pin.containment.github)) ||
-    listScopeGrants(db).some(grant => grant.containmentEnabled === false) ||
-    routes.some(route => storedRouteGrantLost(db, route))
-  ) {
+    routes.some(storedRouteRequiresRetirementWithoutGrants) ||
+    scopeGrantsRequireColdStartRetirement(db, routes);
+  if (needsColdStartRetirement) {
     // Per-route snapshots do not identify which sibling's aliases the runtime installed.
     const now = Date.now();
     const stopped = reduceAllocation(

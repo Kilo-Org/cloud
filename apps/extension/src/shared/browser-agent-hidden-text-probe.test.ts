@@ -1,7 +1,11 @@
 /* eslint-disable eslint/max-lines, no-new-func, typescript/no-implied-eval, typescript/no-unsafe-call, typescript/no-unsafe-type-assertion, typescript/unbound-method -- the probe is page-side source; running that exact string against a test DOM is the point */
 import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
-import { hiddenTextProbeExpression, readFrameHiddenText } from './browser-agent-probes';
+import {
+  MAX_HIDDEN_TEXT_NODES,
+  hiddenTextProbeExpression,
+  readFrameHiddenText,
+} from './browser-agent-probes';
 
 /*
  * The hidden-text probe is page-side source: it runs in the tab's isolated
@@ -425,6 +429,82 @@ describe('candidate-scoped hidden text probe', () => {
 
     expect([...result.hidden]).toStrictEqual(['Gamma']);
     expect(result.whitespaceReplacements).toBe(0);
+  });
+
+  it('skips text inside non-rendered element subtrees', () => {
+    const page = probePage(`
+      <script style="display: none">Script secret</script>
+      <style style="display: none">Style secret</style>
+      <noscript style="display: none">Noscript secret</noscript>
+      <template style="display: none"><p>Template secret</p></template>
+      <p style="display: none">Rendered hidden</p>
+    `);
+    const result = page.run(
+      hiddenTextProbeExpression([
+        'Script secret',
+        'Style secret',
+        'Noscript secret',
+        'Template secret',
+        'Rendered hidden',
+      ])
+    );
+
+    expect([...result.hidden]).toStrictEqual(['Rendered hidden']);
+    expect(result.getComputedStyleCalls).toBeLessThanOrEqual(3);
+  });
+
+  it('fails closed and reports unresolved candidates when the text-node scan cap is reached', () => {
+    const filler = `<i>${'x'.repeat(11)}</i>`.repeat(MAX_HIDDEN_TEXT_NODES);
+    const page = probePage(`${filler}<p style="display: none">Late hidden</p>`);
+    const result = page.run(hiddenTextProbeExpression(['Late hidden', 'Absent name']));
+
+    expect([...result.hidden].toSorted()).toStrictEqual(['Absent name', 'Late hidden']);
+
+    const early = probePage(
+      `<p style="display: none">Early hidden</p>${'<i>xxxxxxxxxxx</i>'.repeat(MAX_HIDDEN_TEXT_NODES)}`
+    );
+
+    expect([...early.run(hiddenTextProbeExpression(['Early hidden'])).hidden]).toStrictEqual([
+      'Early hidden',
+    ]);
+  });
+
+  it('does not count short or whitespace-only text nodes toward the scan cap', () => {
+    const page = probePage(
+      `${'<i>x</i>'.repeat(MAX_HIDDEN_TEXT_NODES + 1)}<p style="display: none">Late hidden</p>`
+    );
+    const result = page.run(hiddenTextProbeExpression(['Late hidden', 'Absent name']));
+
+    expect([...result.hidden]).toStrictEqual(['Late hidden']);
+  });
+
+  it('does not report a visibility-visible descendant of a hidden body as hidden', () => {
+    const page = probePage('<p style="visibility: visible">Visible child</p>', {
+      style: 'visibility: hidden',
+    });
+    const result = page.run(hiddenTextProbeExpression(['Visible child']));
+
+    expect([...result.hidden]).toStrictEqual([]);
+  });
+
+  it('bounds normalization of oversized and whitespace-only text nodes without replacements', () => {
+    const page = probePage(
+      `<p style="display: none">${'A'.repeat(200_000)}</p><p style="display: none">${' '.repeat(200_000)}</p><p style="display: none">Short</p>`
+    );
+    const result = page.run(hiddenTextProbeExpression(['Short', 'Absent']));
+
+    expect([...result.hidden]).toStrictEqual(['Short']);
+    expect(result.whitespaceReplacements).toBe(0);
+  });
+
+  it('stops after every non-empty candidate is found', () => {
+    const page = probePage(
+      `<p style="display: none">First</p><p style="display: none">Second</p>${'<i>later</i>'.repeat(20)}`
+    );
+    const result = page.run(hiddenTextProbeExpression(['First', '']));
+
+    expect([...result.hidden]).toStrictEqual(['First']);
+    expect(result.getComputedStyleCalls).toBeLessThanOrEqual(3);
   });
 });
 

@@ -598,6 +598,109 @@ describe('isolated-world caching', () => {
     expect(sends.filter(entry => entry.method === 'Page.createIsolatedWorld')).toHaveLength(1);
   });
 
+  it('deduplicates concurrent main-frame lookups across target probes', async () => {
+    const gate = Promise.withResolvers<Record<string, unknown>>();
+    const sends: RecordedSend[] = [];
+    const session = {
+      resolveTarget: (target: string) =>
+        Promise.resolve(
+          target === 'e12' ? { backendNodeId: 12, kind: 'ref' as const, ref: 'e12' } : undefined
+        ),
+      send: async (method: string, params: Record<string, unknown> | undefined) => {
+        sends.push({ method, params });
+
+        if (method === 'Page.getFrameTree') {
+          return gate.promise;
+        }
+
+        if (method === 'Page.createIsolatedWorld') {
+          return { executionContextId: 9 };
+        }
+
+        if (method === 'DOM.resolveNode') {
+          return { object: { objectId: 'obj-9' } };
+        }
+
+        if (method === 'Runtime.callFunctionOn') {
+          return { result: { value: PASSWORD } };
+        }
+
+        throw new Error(`unexpected CDP method ${method}`);
+      },
+    };
+
+    const first = classifyTargetElement(session, 'e12');
+    const second = classifyTargetElement(session, 'e12');
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sends.filter(entry => entry.method === 'Page.getFrameTree')).toHaveLength(1);
+    gate.resolve({ frameTree: { frame: { id: 'main' } } });
+
+    await expect(first).resolves.toMatchObject({ kind: 'sensitive' });
+    await expect(second).resolves.toMatchObject({ kind: 'sensitive' });
+    expect(sends.filter(entry => entry.method === 'Page.getFrameTree')).toHaveLength(1);
+    expect(sends.filter(entry => entry.method === 'Page.createIsolatedWorld')).toHaveLength(1);
+  });
+
+  it('does not cache a main frame id invalidated while its lookup is in flight', async () => {
+    const gate = Promise.withResolvers<Record<string, unknown>>();
+    let frameTreeCalls = 0;
+    const session = {
+      probeWorlds: undefined,
+      resolveTarget: (target: string) =>
+        Promise.resolve(
+          target === 'e12' ? { backendNodeId: 12, kind: 'ref' as const, ref: 'e12' } : undefined
+        ),
+      send: async (method: string) => {
+        if (method === 'Page.getFrameTree') {
+          frameTreeCalls += 1;
+          return frameTreeCalls === 1 ? gate.promise : { frameTree: { frame: { id: 'main' } } };
+        }
+
+        if (method === 'Page.createIsolatedWorld') {
+          return { executionContextId: 9 + frameTreeCalls };
+        }
+
+        if (method === 'DOM.resolveNode') {
+          return { object: { objectId: 'obj-9' } };
+        }
+
+        if (method === 'Runtime.callFunctionOn') {
+          return { result: { value: PASSWORD } };
+        }
+
+        throw new Error(`unexpected CDP method ${method}`);
+      },
+    };
+
+    const pending = classifyTargetElement(session, 'e12');
+
+    await Promise.resolve();
+    await Promise.resolve();
+    invalidateIsolatedWorldCache(session);
+    gate.resolve({ frameTree: { frame: { id: 'main' } } });
+    await expect(pending).resolves.toMatchObject({ kind: 'sensitive' });
+
+    await expect(classifyTargetElement(session, 'e12')).resolves.toMatchObject({
+      kind: 'sensitive',
+    });
+    expect(frameTreeCalls).toBe(2);
+  });
+
+  it('classifies the focused element inline in one evaluation on a warm cache', async () => {
+    const { sends, session } = createSession(focusedHandlers());
+
+    await expect(classifyFocusedElement(session, 'main')).resolves.toMatchObject({
+      kind: 'sensitive',
+    });
+    const warmStart = sends.length;
+    await expect(classifyFocusedElement(session, 'main')).resolves.toMatchObject({
+      kind: 'sensitive',
+    });
+    expect(sends.slice(warmStart).map(entry => entry.method)).toStrictEqual(['Runtime.evaluate']);
+  });
+
   it('caches the main frame id across target probes and forgets it when the cache is invalidated', async () => {
     const { sends, session } = createSession(targetHandlers());
 

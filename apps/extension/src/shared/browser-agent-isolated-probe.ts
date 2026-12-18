@@ -332,7 +332,7 @@ export const readIsolatedScreenshotMask = async (
   const walk = (
     id: string,
     offset: { readonly left: number; readonly top: number },
-    clip: MaskRect | undefined
+    clip?: MaskRect
   ): FrameMask | { readonly error: string } => {
     const report = reports.get(id);
 
@@ -344,20 +344,26 @@ export const readIsolatedScreenshotMask = async (
     const directBoxes: ScreenshotBox[] = [];
     const childBoxes: ScreenshotBox[] = [];
     let hasHidden = report.fields.length > 0;
-
-    for (const field of report.fields) {
-      const clipped = clipBox(translate(field, offset), clip);
+    const pushClipped = (box: ScreenshotBox, target: ScreenshotBox[]): void => {
+      const clipped = clipBox(box, clip);
 
       if (clipped !== undefined) {
-        fieldBoxes.push(clipped);
+        target.push(clipped);
       }
+    };
+
+    for (const field of report.fields) {
+      pushClipped(translate(field, offset), fieldBoxes);
     }
 
     for (const owner of report.owners) {
       const childId = owner.frameId === null ? undefined : String(owner.frameId);
       const ownerBox = translate(owner.box, offset);
 
-      if (childId !== undefined && readable.has(childId)) {
+      if (childId === undefined || !readable.has(childId)) {
+        hasHidden = true;
+        pushClipped(ownerBox, directBoxes);
+      } else {
         const contentBox = translate(owner.contentBox, offset);
         const child = walk(
           childId,
@@ -372,27 +378,12 @@ export const readIsolatedScreenshotMask = async (
           return child;
         }
 
-        if (child.hasHidden) {
-          hasHidden = true;
-        }
+        hasHidden ||= child.hasHidden;
 
-        if (owner.transformed) {
-          if (child.hasHidden) {
-            const clipped = clipBox(ownerBox, clip);
-
-            if (clipped !== undefined) {
-              directBoxes.push(clipped);
-            }
-          }
-        } else {
+        if (!owner.transformed) {
           childBoxes.push(...child.boxes);
-        }
-      } else {
-        hasHidden = true;
-        const clipped = clipBox(ownerBox, clip);
-
-        if (clipped !== undefined) {
-          directBoxes.push(clipped);
+        } else if (child.hasHidden) {
+          pushClipped(ownerBox, directBoxes);
         }
       }
     }
@@ -400,7 +391,7 @@ export const readIsolatedScreenshotMask = async (
     return { boxes: [...fieldBoxes, ...directBoxes, ...childBoxes], hasHidden };
   };
 
-  const masked = walk(String(MAIN_FRAME_ID), { left: 0, top: 0 }, undefined);
+  const masked = walk(String(MAIN_FRAME_ID), { left: 0, top: 0 });
 
   return 'error' in masked ? masked : { boxes: masked.boxes };
 };

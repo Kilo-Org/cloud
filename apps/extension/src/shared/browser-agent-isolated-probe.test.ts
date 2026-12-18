@@ -206,6 +206,49 @@ describe('isolated agent probe in the page', () => {
         return { height: 20, left: this.id.length, top: 10, width: 30 } as DOMRect;
       };
     };
+    const withComputedStyle = (
+      window: JSDOM['window'],
+      overrides: Record<string, string>,
+      targetId = 'frame'
+    ): void => {
+      const original = window.getComputedStyle.bind(window);
+
+      window.getComputedStyle = (element: Element) => {
+        const style = original(element);
+
+        if (element.id !== targetId) {
+          return style;
+        }
+
+        return new Proxy(style, {
+          get(target, property, receiver) {
+            if (property === 'getPropertyValue') {
+              return (name: string) => overrides[name] ?? target.getPropertyValue(name);
+            }
+
+            if (typeof property === 'string') {
+              const key = property.replaceAll(/[A-Z]/gu, letter => `-${letter.toLowerCase()}`);
+
+              if (key in overrides) {
+                return overrides[key];
+              }
+            }
+
+            return Reflect.get(target, property, receiver) as unknown;
+          },
+        }) as CSSStyleDeclaration;
+      };
+    };
+    const zeroInsets = {
+      'border-bottom-width': '0px',
+      'border-left-width': '0px',
+      'border-right-width': '0px',
+      'border-top-width': '0px',
+      'padding-bottom': '0px',
+      'padding-left': '0px',
+      'padding-right': '0px',
+      'padding-top': '0px',
+    };
     const shadowPage = '<div id="host-a"></div><x-pay id="host-bb"></x-pay>';
     const attach =
       (mode: 'closed' | 'open') =>
@@ -224,6 +267,7 @@ describe('isolated agent probe in the page', () => {
         });
 
         laidOut(window);
+        withComputedStyle(window, zeroInsets);
         return roots;
       };
 
@@ -299,7 +343,10 @@ describe('isolated agent probe in the page', () => {
         runInPage(xhtml, 'boxes', {
           contentType: 'application/xhtml+xml',
           frameIdOf: () => 8,
-          setup: laidOut,
+          setup: window => {
+            laidOut(window);
+            withComputedStyle(window, zeroInsets);
+          },
         })
       ).toStrictEqual({
         fields: [{ height: 20, left: 2, top: 10, width: 30 }],
@@ -319,9 +366,21 @@ describe('isolated agent probe in the page', () => {
 
     it('reports content boxes and transforms inherited through shadow hosts', () => {
       expect(
-        runInPage('<iframe id="frame" style="border:2px solid;padding:3px"></iframe>', 'boxes', {
+        runInPage('<iframe id="frame"></iframe>', 'boxes', {
           frameIdOf: () => 11,
-          setup: laidOut,
+          setup: window => {
+            laidOut(window);
+            withComputedStyle(window, {
+              'border-bottom-width': '2px',
+              'border-left-width': '2px',
+              'border-right-width': '2px',
+              'border-top-width': '2px',
+              'padding-bottom': '3px',
+              'padding-left': '3px',
+              'padding-right': '3px',
+              'padding-top': '3px',
+            });
+          },
         })
       ).toMatchObject({
         owners: [
@@ -339,12 +398,11 @@ describe('isolated agent probe in the page', () => {
         frameIdOf: () => 11,
         setup: window => {
           const host = window.document.querySelector<HTMLElement>('#host')!;
-
-          host.style.transform = 'matrix(1, 0, 0, 1, 10, 20)';
           const root = host.attachShadow({ mode: 'open' });
 
           root.innerHTML = '<iframe id="frame"></iframe>';
           laidOut(window);
+          withComputedStyle(window, { transform: 'matrix(1, 0, 0, 1, 10, 20)' }, 'host');
         },
       });
 
@@ -354,12 +412,11 @@ describe('isolated agent probe in the page', () => {
         frameIdOf: () => 11,
         setup: window => {
           const host = window.document.querySelector<HTMLElement>('#host')!;
-
-          host.style.transform = 'matrix(2, 0, 0, 2, 0, 0)';
           const root = host.attachShadow({ mode: 'open' });
 
           root.innerHTML = '<iframe id="frame"></iframe>';
           laidOut(window);
+          withComputedStyle(window, { transform: 'matrix(2, 0, 0, 2, 0, 0)' }, 'host');
         },
       });
 
@@ -373,12 +430,41 @@ describe('isolated agent probe in the page', () => {
           const host = window.document.querySelector<HTMLElement>('#host')!;
           const root = host.attachShadow({ mode: 'open' });
 
-          root.innerHTML = '<div style="transform: scale(0.5)"><slot></slot></div>';
+          root.innerHTML = '<div id="wrap"><slot></slot></div>';
           const frame = window.document.querySelector<HTMLElement>('#frame')!;
           const slot = root.querySelector('slot')!;
 
           Object.defineProperty(frame, 'assignedSlot', { configurable: true, value: slot });
           laidOut(window);
+          withComputedStyle(window, { transform: 'scale(0.5)' }, 'wrap');
+        },
+      });
+
+      expect(slotted).toMatchObject({ owners: [{ transformed: true }] });
+    });
+
+    it('counts transforms on a slot wrapper inside a closed shadow root', () => {
+      const slotted = runInPage('<div id="host"><iframe id="frame"></iframe></div>', 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'closed' });
+
+          root.innerHTML = '<div id="wrap"><slot></slot></div>';
+          const frame = window.document.querySelector<HTMLElement>('#frame')!;
+          const slot = root.querySelector('slot')!;
+
+          Object.defineProperty(frame, 'assignedSlot', { configurable: true, value: null });
+          Object.defineProperty(slot, 'assignedNodes', {
+            configurable: true,
+            value: () => [frame],
+          });
+          Object.defineProperty(host, 'openOrClosedShadowRoot', {
+            configurable: true,
+            value: root,
+          });
+          laidOut(window);
+          withComputedStyle(window, { transform: 'scale(0.5)' }, 'wrap');
         },
       });
 
@@ -386,27 +472,35 @@ describe('isolated agent probe in the page', () => {
     });
 
     it('fails closed on 3D perspective and translation offsets', () => {
-      const projected = runInPage(
-        '<div id="host" style="perspective: 500px"><iframe id="frame"></iframe></div>',
-        'boxes',
-        {
-          frameIdOf: () => 11,
-          setup: window => {
-            const frame = window.document.querySelector<HTMLElement>('#frame')!;
+      const projected = runInPage('<div id="host"></div>', 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'open' });
 
-            frame.style.transform = 'matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 200, 1)';
-            laidOut(window);
-          },
-        }
-      );
+          root.innerHTML = '<iframe id="frame"></iframe>';
+          laidOut(window);
+          withComputedStyle(window, { perspective: '500px' }, 'host');
+          withComputedStyle(window, {
+            transform: 'matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 200, 1)',
+          });
+        },
+      });
 
       expect(projected).toMatchObject({ owners: [{ transformed: true }] });
 
-      const translated = runInPage(
-        '<div id="host" style="perspective: 500px"><iframe id="frame" style="translate: 0 0 200px"></iframe></div>',
-        'boxes',
-        { frameIdOf: () => 11, setup: laidOut }
-      );
+      const translated = runInPage('<div id="host"></div>', 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'open' });
+
+          root.innerHTML = '<iframe id="frame"></iframe>';
+          laidOut(window);
+          withComputedStyle(window, { perspective: '500px' }, 'host');
+          withComputedStyle(window, { translate: '0 0 200px' });
+        },
+      });
 
       expect(translated).toMatchObject({ owners: [{ transformed: true }] });
     });
@@ -415,19 +509,44 @@ describe('isolated agent probe in the page', () => {
       const scientific = runInPage('<iframe id="frame"></iframe>', 'boxes', {
         frameIdOf: () => 11,
         setup: window => {
-          window.document.querySelector<HTMLElement>('#frame')!.style.rotate = '1e0deg';
+          withComputedStyle(window, { rotate: '1e0deg' });
           laidOut(window);
         },
       });
 
       expect(scientific).toMatchObject({ owners: [{ transformed: true }] });
 
-      const zoom = runInPage('<iframe id="frame" style="zoom: 2"></iframe>', 'boxes', {
+      const zoom = runInPage('<iframe id="frame"></iframe>', 'boxes', {
         frameIdOf: () => 11,
-        setup: laidOut,
+        setup: window => {
+          withComputedStyle(window, { zoom: '2' });
+          laidOut(window);
+        },
       });
 
       expect(zoom).toMatchObject({ owners: [{ transformed: true }] });
+    });
+
+    it('treats motion-path offsets and rotations as transformed', () => {
+      const onPath = runInPage('<iframe id="frame"></iframe>', 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          withComputedStyle(window, { 'offset-path': 'path("M 0 0 L 10 10")' });
+          laidOut(window);
+        },
+      });
+
+      expect(onPath).toMatchObject({ owners: [{ transformed: true }] });
+
+      const rotated = runInPage('<iframe id="frame"></iframe>', 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          withComputedStyle(window, { 'offset-rotate': 'auto 45deg' });
+          laidOut(window);
+        },
+      });
+
+      expect(rotated).toMatchObject({ owners: [{ transformed: true }] });
     });
   });
 

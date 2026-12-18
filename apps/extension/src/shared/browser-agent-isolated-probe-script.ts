@@ -41,6 +41,14 @@ export const runIsolatedAgentProbe = (
   // `tagName` is upper case only for HTML documents; an XHTML page reports `iframe`, so names come from the namespace.
   const htmlNameOf = (element: Element): string =>
     element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
+  // Firefox gives content scripts `openOrClosedShadowRoot`, so a closed root is read like an open one, as the debugger's pierced DOM is.
+  const shadowRootOf = (element: Element): ShadowRoot | null =>
+    (element as Element & { readonly openOrClosedShadowRoot?: ShadowRoot | null })
+      .openOrClosedShadowRoot ?? element.shadowRoot;
+  // The serialized probe receives the page window as `window`, not as `globalThis`.
+  const computedStyleOf = (element: Element): CSSStyleDeclaration =>
+    // oxlint-disable-next-line unicorn/prefer-global-this -- `window` is the page window passed into the probe
+    window.getComputedStyle(element);
   // Playwright's `follow-label` retarget: a node inside a button-like control acts on that control, and a label, or a node inside one, acts on the control the label names.
   const retarget = (node: Node): Element | null => {
     // eslint-disable-next-line typescript/no-unsafe-type-assertion -- nodeType 1 is an Element
@@ -144,7 +152,7 @@ export const runIsolatedAgentProbe = (
     return Number.isFinite(parsed) ? parsed : 0;
   };
   const contentBoxOf = (element: Element, rect: DOMRect): ProbeBox => {
-    const style = window.getComputedStyle(element);
+    const style = computedStyleOf(element);
     const leftInset = pxOf(style.borderLeftWidth) + pxOf(style.paddingLeft);
     const rightInset = pxOf(style.borderRightWidth) + pxOf(style.paddingRight);
     const topInset = pxOf(style.borderTopWidth) + pxOf(style.paddingTop);
@@ -166,7 +174,7 @@ export const runIsolatedAgentProbe = (
 
     const values = (match[2] ?? '').split(',').map(Number);
 
-    if (!values.every(Number.isFinite)) {
+    if (!values.every(value => Number.isFinite(value))) {
       return false;
     }
 
@@ -207,26 +215,24 @@ export const runIsolatedAgentProbe = (
       return null;
     }
 
-    switch (match[2]?.toLowerCase()) {
-      case 'deg': {
-        return number;
-      }
-      case 'grad': {
-        return number * 0.9;
-      }
-      case 'rad': {
-        return (number * 180) / Math.PI;
-      }
-      case 'turn': {
-        return number * 360;
-      }
-      default: {
-        return null;
-      }
+    const unit = match[2]?.toLowerCase();
+
+    if (unit === 'deg') {
+      return number;
     }
+
+    if (unit === 'grad') {
+      return number * 0.9;
+    }
+
+    if (unit === 'rad') {
+      return (number * 180) / Math.PI;
+    }
+
+    return unit === 'turn' ? number * 360 : null;
   };
   const elementIsTransformed = (element: Element): boolean => {
-    const style = window.getComputedStyle(element);
+    const style = computedStyleOf(element);
     const transform = style.getPropertyValue('transform');
 
     if (transform !== '' && transform !== 'none' && !matrixIsTranslation(transform)) {
@@ -237,6 +243,33 @@ export const runIsolatedAgentProbe = (
 
     if (perspective !== '' && perspective !== 'none') {
       return true;
+    }
+
+    const offsetPath = style.getPropertyValue('offset-path');
+
+    if (offsetPath !== '' && offsetPath !== 'none') {
+      return true;
+    }
+
+    const offsetRotate = style.getPropertyValue('offset-rotate');
+
+    if (offsetRotate !== '' && offsetRotate !== 'none') {
+      const rotates = offsetRotate
+        .trim()
+        .split(/\s+/u)
+        .some(part => {
+          if (part === 'auto' || part === 'reverse') {
+            return false;
+          }
+
+          const angle = angleOf(part);
+
+          return angle === null || Math.abs(angle) > 1e-6;
+        });
+
+      if (rotates) {
+        return true;
+      }
     }
 
     const translate = style.getPropertyValue('translate');
@@ -283,6 +316,41 @@ export const runIsolatedAgentProbe = (
 
     return false;
   };
+  const composedParentOf = (element: Element): Element | null => {
+    // A slotted element renders in its slot, so its composed ancestors start at the slot, not the light-DOM host.
+    const slot = (element as Element & { readonly assignedSlot?: Element | null }).assignedSlot;
+
+    if (slot !== undefined && slot !== null) {
+      return slot;
+    }
+
+    const parent = element.parentElement;
+
+    if (parent !== null) {
+      const root = shadowRootOf(parent);
+
+      // A slot inside a closed shadow root is hidden from `assignedSlot`; the host's root still names its slot.
+      if (root !== null) {
+        for (const candidate of root.querySelectorAll('slot')) {
+          if (candidate.assignedNodes().includes(element)) {
+            return candidate;
+          }
+        }
+      }
+
+      return parent;
+    }
+
+    const root = element.getRootNode();
+
+    // A shadow root is the only parentless parent a frame element can have; its host carries the outer transforms.
+    // oxlint-disable-next-line unicorn/prefer-global-this -- `window` is the page window passed into the probe
+    if ('host' in root && root.host instanceof window.Element) {
+      return root.host;
+    }
+
+    return null;
+  };
   const transformedOf = (element: Element): boolean => {
     let current: Element | null = element;
 
@@ -291,23 +359,7 @@ export const runIsolatedAgentProbe = (
         return true;
       }
 
-      // A slotted element renders in its slot, so its composed ancestors start at the slot, not the light-DOM host.
-      const slot = (current as Element & { readonly assignedSlot?: Element | null }).assignedSlot;
-
-      if (slot !== undefined && slot !== null) {
-        current = slot;
-        continue;
-      }
-
-      if (current.parentElement !== null) {
-        current = current.parentElement;
-        continue;
-      }
-
-      const root = current.getRootNode();
-      // A shadow root is the only parentless parent a frame element can have; its host carries the outer transforms.
-      const host = (root as { readonly host?: Element }).host;
-      current = host ?? null;
+      current = composedParentOf(current);
     }
 
     return false;
@@ -452,11 +504,7 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'boxes') {
-    // Firefox gives content scripts `openOrClosedShadowRoot`, so a closed root is read like an open one, as the debugger's pierced DOM is.
     const readsClosedRoots = 'openOrClosedShadowRoot' in document.documentElement;
-    const shadowOf = (element: Element): ShadowRoot | null =>
-      (element as Element & { readonly openOrClosedShadowRoot?: ShadowRoot | null })
-        .openOrClosedShadowRoot ?? element.shadowRoot;
     const fields: ProbeBox[] = [];
     const owners: {
       readonly box: ProbeBox;
@@ -481,7 +529,7 @@ export const runIsolatedAgentProbe = (
           });
         }
 
-        const shadow = shadowOf(element);
+        const shadow = shadowRootOf(element);
 
         if (shadow !== null) {
           scan(shadow);

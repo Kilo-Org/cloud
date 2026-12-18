@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-headers';
 import { egressDomainSchema, egressModeSchema } from '@kilocode/worker-utils/egress-allowlist';
@@ -64,6 +65,7 @@ const runInput = ownerInput.extend({ runId: z.uuid() });
 const keySchema = z.string().max(ENVIRONMENT_LIMITS.MAX_KEY_LENGTH).regex(ENVIRONMENT_KEY_PATTERN);
 export const cloudEnvironmentSetupRouter = createTRPCRouter({
   isEnabled: baseProcedure.input(ownerInput).query(async ({ ctx, input }) => {
+    assertSignedOrganizationScope(ctx, input.organizationId);
     try {
       await requireManageOwner(ctx, input.organizationId);
       return { enabled: true, canStart: true };

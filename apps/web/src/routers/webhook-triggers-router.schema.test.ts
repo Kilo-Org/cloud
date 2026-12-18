@@ -18,6 +18,7 @@ import type {
   createWorkerTrigger as createWorkerTriggerType,
   getWorkerTrigger as getWorkerTriggerType,
   updateWorkerTrigger as updateWorkerTriggerType,
+  deleteWorkerTrigger as deleteWorkerTriggerType,
   invokeWorkerScheduledTrigger as invokeWorkerScheduledTriggerType,
   listWorkerRequests as listWorkerRequestsType,
   TriggerConfigResponse,
@@ -69,6 +70,7 @@ jest.mock('@/lib/auth/cloud-agent-workflow-user', () => ({
 const mockCreateWorkerTrigger = jest.fn<typeof createWorkerTriggerType>();
 const mockGetWorkerTrigger = jest.fn<typeof getWorkerTriggerType>();
 const mockUpdateWorkerTrigger = jest.fn<typeof updateWorkerTriggerType>();
+const mockDeleteWorkerTrigger = jest.fn<typeof deleteWorkerTriggerType>();
 const mockInvokeWorkerScheduledTrigger = jest.fn<typeof invokeWorkerScheduledTriggerType>();
 const mockListWorkerRequests = jest.fn<typeof listWorkerRequestsType>();
 const mockIsWebhookAgentConfigured = jest.fn(() => true);
@@ -149,6 +151,7 @@ jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   createWorkerTrigger: mockCreateWorkerTrigger,
   getWorkerTrigger: mockGetWorkerTrigger,
   updateWorkerTrigger: mockUpdateWorkerTrigger,
+  deleteWorkerTrigger: mockDeleteWorkerTrigger,
   invokeWorkerScheduledTrigger: mockInvokeWorkerScheduledTrigger,
   listWorkerRequests: mockListWorkerRequests,
 }));
@@ -2090,6 +2093,109 @@ describe('scheduled trigger invocation', () => {
       code: 'CONFLICT',
       message: 'A previous run is still in progress',
     });
+  });
+});
+
+describe('webhook trigger deletion authorization', () => {
+  const organizationId = '00000000-0000-4000-8000-000000000003';
+  const dbTriggerRow = {
+    id: '00000000-0000-4000-8000-000000000002',
+    activation_mode: 'webhook',
+    target_type: 'cloud_agent',
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSelectWhere.mockResolvedValue([dbTriggerRow]);
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockGetWorkerTrigger.mockResolvedValue({ found: true, config: triggerConfig });
+    mockDeleteWorkerTrigger.mockResolvedValue({ success: true });
+  });
+
+  it("rejects a regular member deleting another user's creator-run trigger", async () => {
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: 'another-user' },
+    });
+
+    await expect(
+      createCaller({ user }).delete({ triggerId: 'trigger-id', organizationId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockDbDelete).not.toHaveBeenCalled();
+  });
+
+  it('allows the creator and organization owners/admins to delete a creator-run trigger', async () => {
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: 'another-user' },
+    });
+
+    for (const role of ['owner', 'admin'] as const) {
+      mockEnsureOrganizationAccess.mockResolvedValueOnce(role);
+      await expect(
+        createCaller({ user }).delete({ triggerId: 'trigger-id', organizationId })
+      ).resolves.toEqual({ success: true });
+    }
+
+    mockEnsureOrganizationAccess.mockResolvedValueOnce('member');
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: user.id },
+    });
+    await expect(
+      createCaller({ user }).delete({ triggerId: 'trigger-id', organizationId })
+    ).resolves.toEqual({ success: true });
+
+    expect(mockDeleteWorkerTrigger).toHaveBeenCalledTimes(3);
+    expect(mockDbDelete).toHaveBeenCalledTimes(3);
+  });
+
+  it('allows members to delete bot-run organization triggers and owners to delete personal triggers', async () => {
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: null },
+    });
+
+    await expect(
+      createCaller({ user }).delete({ triggerId: 'trigger-id', organizationId })
+    ).resolves.toEqual({ success: true });
+    expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(undefined, organizationId, 'trigger-id');
+
+    jest.clearAllMocks();
+    mockSelectWhere.mockResolvedValue([dbTriggerRow]);
+    mockDeleteWorkerTrigger.mockResolvedValue({ success: true });
+
+    await expect(createCaller({ user }).delete({ triggerId: 'trigger-id' })).resolves.toEqual({
+      success: true,
+    });
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith('user-1', undefined, 'trigger-id');
+    expect(mockDbDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed when the execution identity lookup errors', async () => {
+    mockGetWorkerTrigger.mockResolvedValue({ found: 'error', error: 'Unavailable', status: 503 });
+
+    await expect(
+      createCaller({ user }).delete({ triggerId: 'trigger-id', organizationId })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+    expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockDbDelete).not.toHaveBeenCalled();
+  });
+
+  it('cleans up the orphan database row without calling the worker when the trigger is missing', async () => {
+    mockGetWorkerTrigger.mockResolvedValue({ found: false });
+
+    await expect(
+      createCaller({ user }).delete({ triggerId: 'trigger-id', organizationId })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockDbDelete).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -1660,17 +1660,26 @@ async function lockDirectoryGroupAndParent(
   };
 }
 
+type DirectoryRootState = Pick<LockedDirectoryOrganization, 'parent' | 'directoryId' | 'deletedAt'>;
+
+function isOwnedDirectoryRoot(
+  organization: DirectoryRootState | undefined,
+  directoryId: string | null
+): boolean {
+  return (
+    directoryId !== null &&
+    organization !== undefined &&
+    organization.deletedAt === null &&
+    organization.parent === null &&
+    organization.directoryId === directoryId
+  );
+}
+
 function parentOwnsDirectory(
   group: LockedDirectoryOrganization,
   parent: LockedDirectoryOrganization | undefined
 ): parent is LockedDirectoryOrganization {
-  return (
-    group.directoryId !== null &&
-    parent !== undefined &&
-    parent.deletedAt === null &&
-    parent.parent === null &&
-    parent.directoryId === group.directoryId
-  );
+  return isOwnedDirectoryRoot(parent, group.directoryId);
 }
 
 /**
@@ -2305,12 +2314,17 @@ export async function revokeAllDirectoryMemberships(
     if (ids.length === 0) return { current: [], groups: [], parents: [] };
     await lockOrganizationHierarchyMutations(tx, ids);
     const lockedRows = await tx
-      .select({ id: organizations.id, directoryId: organizations.directory_id })
+      .select({
+        id: organizations.id,
+        parent: organizations.parent_organization_id,
+        directoryId: organizations.directory_id,
+        deletedAt: organizations.deleted_at,
+      })
       .from(organizations)
       .where(inArray(organizations.id, ids))
       .orderBy(organizations.id)
       .for('update');
-    const lockedDirectoryIds = new Map(lockedRows.map(row => [row.id, row.directoryId]));
+    const lockedById = new Map(lockedRows.map(row => [row.id, row]));
     for (const id of ids) await lockOrganizationMembershipMutation(tx, id, user.id);
 
     const current = await readMemberships(tx);
@@ -2323,11 +2337,11 @@ export async function revokeAllDirectoryMemberships(
     for (const row of current) {
       if (row.directoryGroupId !== null) {
         groups.add(row.id);
-        if (row.parent !== null) {
-          const parentDirectoryId = lockedDirectoryIds.get(row.parent);
-          if (parentDirectoryId === null || parentDirectoryId === input.directoryId) {
-            candidateParents.add(row.parent);
-          }
+        if (
+          row.parent !== null &&
+          isOwnedDirectoryRoot(lockedById.get(row.parent), input.directoryId)
+        ) {
+          candidateParents.add(row.parent);
         }
       }
       if (row.parent === null) candidateParents.add(row.id);

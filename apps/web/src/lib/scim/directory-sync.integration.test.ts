@@ -3003,7 +3003,7 @@ describe('revokeAllDirectoryMemberships', () => {
   });
 
   test.each([true, false])(
-    'revokes a group whose parent directory is unbound (parent member: %s)',
+    'does not revoke a group parent whose directory binding was cleared (parent member: %s)',
     async parentMember => {
       const parentId = await seedOrganization();
       const childId = await seedSubOrganization();
@@ -3026,15 +3026,48 @@ describe('revokeAllDirectoryMemberships', () => {
 
       await expect(revokeAllDirectoryMemberships(externalId, { directoryId })).resolves.toEqual({
         kiloUserId: userId,
-        revokedOrganizationIds: parentMember ? [childId, parentId] : [childId],
+        revokedOrganizationIds: [childId],
       });
       const remaining = await db
         .select({ id: organization_memberships.organization_id })
         .from(organization_memberships)
         .where(eq(organization_memberships.kilo_user_id, userId));
-      expect(remaining).toEqual([]);
+      expect(remaining).toEqual(parentMember ? [{ id: parentId }] : []);
+      const tombstones = await db
+        .select({ organizationId: organization_membership_removals.organization_id })
+        .from(organization_membership_removals)
+        .where(eq(organization_membership_removals.kilo_user_id, userId));
+      expect(tombstones.map(row => row.organizationId)).not.toContain(parentId);
     }
   );
+
+  test('does not revoke a reparented group parent no directory manages', async () => {
+    await seedOrganization();
+    const childId = await seedSubOrganization();
+    const userId = await seedUser();
+    const foreignParent = await createOrganization(`Foreign ${suffix}`, null);
+    trackOrganization(foreignParent.id);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: foreignParent.id })
+      .where(eq(organizations.id, childId));
+    await addUserToOrganization(childId, userId, 'member');
+    await addUserToOrganization(foreignParent.id, userId, 'member');
+
+    const result = await revokeAllDirectoryMemberships(externalId, { directoryId });
+
+    expect(result).toEqual({ kiloUserId: userId, revokedOrganizationIds: [childId] });
+    const remaining = await db
+      .select({ organizationId: organization_memberships.organization_id })
+      .from(organization_memberships)
+      .where(eq(organization_memberships.kilo_user_id, userId));
+    expect(remaining).toEqual([{ organizationId: foreignParent.id }]);
+    const tombstones = await db
+      .select({ organizationId: organization_membership_removals.organization_id })
+      .from(organization_membership_removals)
+      .where(eq(organization_membership_removals.kilo_user_id, userId));
+    expect(tombstones.map(row => row.organizationId)).not.toContain(foreignParent.id);
+  });
 
   test('a user holding only the parent membership of a directory organization loses it', async () => {
     const parentId = await seedOrganization();

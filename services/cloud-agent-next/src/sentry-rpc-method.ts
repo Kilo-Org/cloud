@@ -32,12 +32,9 @@ const RESERVED_METHOD_NAMES = new Set<string>([
   ...BUILT_IN_HANDLER_NAMES,
 ]);
 
-type CallPath = {
-  depth: number;
-  builtIn: boolean;
-};
-
-const callPath = new AsyncLocalStorage<CallPath>();
+// Once any outer RPC method or built-in handler enters `callPath`, no nested
+// call can be the RPC entry point, so a boolean sentinel is all that is needed.
+const callPath = new AsyncLocalStorage<true>();
 
 export function rpcMethodForError(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null) return undefined;
@@ -67,20 +64,6 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 }
 
 /**
- * The call context for one instrumented method call, and whether that call is
- * the RPC entry point of its invocation. A call made by the runtime, or by test
- * code that drives the instance directly, has no enclosing call. A call made by
- * another method is nested and keeps the outer method's record.
- */
-function enterCall(): { store: CallPath; recordable: boolean } {
-  const enclosing = callPath.getStore();
-  return {
-    store: { depth: (enclosing?.depth ?? 0) + 1, builtIn: enclosing?.builtIn ?? false },
-    recordable: enclosing === undefined || (enclosing.depth === 0 && !enclosing.builtIn),
-  };
-}
-
-/**
  * Wraps the RPC methods reachable from `prototype` so a thrown error remembers
  * the method that produced it. Run this before the SDK wraps the same prototype:
  * the SDK wrapper then sits above this one, so its capture sees the record.
@@ -102,18 +85,21 @@ export function recordRpcMethodFailures(prototype: object): void {
       const method = descriptor.value as (...args: unknown[]) => unknown;
       const wrapped = new Proxy(method, {
         apply(target, thisArg, args) {
-          const { store, recordable } = enterCall();
-          return callPath.run(store, () => {
+          // A nested helper keeps the enclosing call path and its promise. It
+          // cannot be the RPC entry point, so entering another scope and
+          // wrapping its result would only add overhead.
+          if (callPath.getStore() === true) return Reflect.apply(target, thisArg, args);
+          return callPath.run(true, () => {
             let result: unknown;
             try {
               result = Reflect.apply(target, thisArg, args);
             } catch (error) {
-              if (recordable) recordRpcMethod(error, name);
+              recordRpcMethod(error, name);
               throw error;
             }
             if (!isThenable(result)) return result;
             return Promise.resolve(result).catch((error: unknown) => {
-              if (recordable) recordRpcMethod(error, name);
+              recordRpcMethod(error, name);
               throw error;
             });
           });
@@ -143,9 +129,8 @@ export function markBuiltInHandlers(instance: object): void {
       Object.defineProperty(instance, name, {
         ...descriptor,
         value: function (this: unknown, ...args: unknown[]) {
-          return callPath.run({ depth: 0, builtIn: true }, () =>
-            Reflect.apply(handler, this, args)
-          );
+          if (callPath.getStore() === true) return Reflect.apply(handler, this, args);
+          return callPath.run(true, () => Reflect.apply(handler, this, args));
         },
       });
     } catch {

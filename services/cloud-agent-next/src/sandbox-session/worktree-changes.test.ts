@@ -49,6 +49,12 @@ function record(summary: WorktreeChangesFile, revision: number, text: string): W
 
 function fixture() {
   const values = new Map<string, unknown>();
+  const calls = {
+    get: [] as string[],
+    put: [] as string[],
+    delete: [] as string[],
+    list: [] as string[],
+  };
   let summaries = [file('uncommitted'), file('against-base-branch')];
   let texts = ['working', 'committed'];
   let invalidRecords = false;
@@ -57,12 +63,22 @@ function fixture() {
   const manager = createWorktreeChanges({
     storage: {
       kv: {
-        get: key => values.get(key),
+        get: key => {
+          calls.get.push(key);
+          return values.get(key);
+        },
         put: (key, value) => {
+          calls.put.push(key);
           values.set(key, value);
         },
-        delete: key => values.delete(key),
-        list: ({ prefix }) => [...values].filter(([key]) => key.startsWith(prefix)),
+        delete: key => {
+          calls.delete.push(key);
+          return values.delete(key);
+        },
+        list: ({ prefix }) => {
+          calls.list.push(prefix);
+          return [...values].filter(([key]) => key.startsWith(prefix));
+        },
       },
       transactionSync: callback => callback(),
     },
@@ -93,6 +109,13 @@ function fixture() {
   return {
     manager,
     values,
+    calls,
+    resetCalls: () => {
+      calls.get.length = 0;
+      calls.put.length = 0;
+      calls.delete.length = 0;
+      calls.list.length = 0;
+    },
     setRecovery: (next: WorktreeRecovery | undefined) => {
       recovery = next;
     },
@@ -279,6 +302,52 @@ describe('scoped worktree snapshot persistence', () => {
       manager.getFile({ path: scoped.path, scope: scoped.scope, expectedRevision: 1 })
     ).toMatchObject({ file: { content: { text: 'scoped' } } });
     expect(values.has(WORKTREE_CHANGES_KEY)).toBe(true);
+  });
+});
+
+describe('batched worktree record storage access', () => {
+  it('scans stored records once and skips rewriting unchanged file records during capture', async () => {
+    const { manager, values, calls, resetCalls } = fixture();
+    await manager.refresh();
+    resetCalls();
+
+    const refreshed = await manager.refresh();
+
+    expect(refreshed.snapshot?.files.map(file => file.revision)).toEqual([1, 1]);
+    expect(calls.get.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toEqual([]);
+    expect(calls.list.filter(prefix => prefix === WORKTREE_FILE_PREFIX)).toHaveLength(1);
+    expect(calls.put.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toEqual([]);
+    expect(values.size).toBe(3);
+  });
+
+  it('loads bulk read paths with one prefix scan and no per-file gets', async () => {
+    const { manager, calls, resetCalls } = fixture();
+    await manager.refresh();
+    resetCalls();
+
+    manager.savedStates();
+    expect(calls.get.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toEqual([]);
+    expect(calls.list.filter(prefix => prefix === WORKTREE_FILE_PREFIX)).toHaveLength(1);
+
+    resetCalls();
+    manager.saved();
+    expect(calls.get.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toEqual([]);
+    expect(calls.list.filter(prefix => prefix === WORKTREE_FILE_PREFIX)).toHaveLength(1);
+  });
+
+  it('reuses validated records when saved() computes fallback recovery with one prefix scan', async () => {
+    const { manager, calls, resetCalls, update } = fixture();
+    update([file()], ['combined']);
+    await manager.refresh();
+    resetCalls();
+
+    const saved = manager.saved();
+
+    expect(saved?.recovery?.files).toEqual([
+      { path: 'same.txt', status: 'modified', patch: 'combined' },
+    ]);
+    expect(calls.get.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toEqual([]);
+    expect(calls.list.filter(prefix => prefix === WORKTREE_FILE_PREFIX)).toHaveLength(1);
   });
 });
 

@@ -14,7 +14,6 @@ import {
   type WorktreeChangesCaptureRequest,
   type WorktreeChangesSnapshot,
   type WorktreeFileRecord,
-  type WorktreeFileQuery,
   type WorktreeSnapshotCapture,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
@@ -34,6 +33,12 @@ import {
 export const WORKTREE_CHANGES_KEY = 'worktree_changes';
 export const WORKTREE_FILE_PREFIX = 'worktree_file:';
 export const WORKTREE_RECOVERY_KEY = 'worktree_recovery';
+
+const worktreeTextEncoder = new TextEncoder();
+
+function utf8ByteLength(value: string): number {
+  return worktreeTextEncoder.encode(value).byteLength;
+}
 
 const worktreeRecoverySnapshotSchema = z
   .object({
@@ -153,35 +158,51 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
     return parsed.success ? parsed.data : null;
   }
 
-  function readRecordAgainstManifest(
-    snapshot: WorktreeChangesSnapshot,
-    identity: Pick<WorktreeFileQuery, 'path' | 'scope'>
-  ) {
-    const listed = snapshot.files.find(
-      file => worktreeFileIdentity(file) === worktreeFileIdentity(identity)
-    );
-    if (!listed) return null;
-    const parsed = worktreeFileRecordSchema.safeParse(
-      deps.storage.kv.get(`${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(identity)}`)
-    );
+  function listStoredRecords(): Map<string, unknown> {
+    const stored = new Map<string, unknown>();
+    for (const [key, value] of deps.storage.kv.list({ prefix: WORKTREE_FILE_PREFIX })) {
+      stored.set(key, value);
+    }
+    return stored;
+  }
+
+  function indexManifest(
+    snapshot: WorktreeChangesSnapshot
+  ): Map<string, WorktreeChangesSnapshot['files'][number]> {
+    const listed = new Map<string, WorktreeChangesSnapshot['files'][number]>();
+    for (const file of snapshot.files) listed.set(worktreeFileIdentity(file), file);
+    return listed;
+  }
+
+  function validateRecord(
+    listed: WorktreeChangesSnapshot['files'][number],
+    value: unknown
+  ): WorktreeFileRecord | null {
+    const parsed = worktreeFileRecordSchema.safeParse(value);
+    if (!parsed.success) return null;
+    const record = parsed.data;
     if (
-      !parsed.success ||
-      parsed.data.revision !== listed.revision ||
-      parsed.data.path !== listed.path ||
-      parsed.data.scope !== listed.scope ||
-      (parsed.data.content.status === 'available' &&
-        parsed.data.content.source !==
-          (listed.status === 'deleted' ? 'deleted-original' : 'current'))
+      record.revision !== listed.revision ||
+      record.path !== listed.path ||
+      record.scope !== listed.scope ||
+      (record.content.status === 'available' &&
+        record.content.source !== (listed.status === 'deleted' ? 'deleted-original' : 'current'))
     ) {
       return null;
     }
-    return { listed, record: parsed.data };
+    return record;
   }
 
-  function readStates(snapshot: WorktreeChangesSnapshot): HostedWorkspaceChangeState[] {
+  function readStates(
+    snapshot: WorktreeChangesSnapshot,
+    stored: Map<string, unknown>
+  ): HostedWorkspaceChangeState[] {
     return snapshot.files.map(listed => {
-      const selected = readRecordAgainstManifest(snapshot, listed);
-      if (!selected) {
+      const record = validateRecord(
+        listed,
+        stored.get(`${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`)
+      );
+      if (!record) {
         return {
           path: listed.path,
           ...(listed.scope === undefined ? {} : { scope: listed.scope }),
@@ -190,7 +211,6 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
           content: { status: 'unavailable', reason: 'inconsistent' },
         };
       }
-      const { record } = selected;
       return {
         path: record.path,
         ...(record.scope === undefined ? {} : { scope: record.scope }),
@@ -207,8 +227,11 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
     });
   }
 
-  function readRecovery(): WorktreeRecovery | undefined {
-    const snapshot = readSnapshot();
+  function readRecovery(loaded?: {
+    snapshot: WorktreeChangesSnapshot;
+    validated: Map<string, WorktreeFileRecord>;
+  }): WorktreeRecovery | undefined {
+    const snapshot = loaded?.snapshot ?? readSnapshot();
     if (!snapshot) return undefined;
     const savedRecovery = deps.storage.kv.get(WORKTREE_RECOVERY_KEY);
     if (savedRecovery !== undefined) {
@@ -221,16 +244,29 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
     }
     if (snapshot.files.length === 0 || snapshot.files.some(file => file.scope !== undefined))
       return undefined;
+    let validated = loaded?.validated;
+    if (!validated) {
+      const stored = listStoredRecords();
+      validated = new Map<string, WorktreeFileRecord>();
+      for (const listed of snapshot.files) {
+        const record = validateRecord(
+          listed,
+          stored.get(`${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`)
+        );
+        if (record) validated.set(worktreeFileIdentity(listed), record);
+      }
+    }
     const files: WorktreeRecovery['files'] = snapshot.files.map(file => ({
       path: file.path,
       status: file.status,
     }));
-    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
-    let remaining = MAX_WORKTREE_CHANGES_BYTES - bytes({ files });
-    for (const [index, file] of files.entries()) {
-      const record = readRecordAgainstManifest(snapshot, snapshot.files[index])?.record;
+    let remaining = MAX_WORKTREE_CHANGES_BYTES - utf8ByteLength(JSON.stringify({ files }));
+    for (const [index, listed] of snapshot.files.entries()) {
+      const file = files[index];
+      if (!file) continue;
+      const record = validated.get(worktreeFileIdentity(listed));
       if (record?.diff.status === 'available') {
-        const extra = bytes({ ...file, patch: record.diff.patch }) - bytes(file);
+        const extra = 9 + utf8ByteLength(JSON.stringify(record.diff.patch));
         if (extra <= remaining) {
           file.patch = record.diff.patch;
           remaining -= extra;
@@ -241,35 +277,59 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
     return parsed.success ? parsed.data : undefined;
   }
 
+  function sameDiff(left: WorktreeFileRecord['diff'], right: WorktreeFileRecord['diff']): boolean {
+    if (left.status !== right.status) return false;
+    if (left.status === 'available' && right.status === 'available') {
+      return left.patch === right.patch;
+    }
+    if (left.status === 'omitted' && right.status === 'omitted') {
+      return left.reason === right.reason;
+    }
+    return false;
+  }
+
+  function sameContent(
+    left: WorktreeFileRecord['content'],
+    right: WorktreeFileRecord['content']
+  ): boolean {
+    if (left.status !== right.status) return false;
+    if (left.status === 'available' && right.status === 'available') {
+      return left.source === right.source && left.text === right.text;
+    }
+    if (left.status === 'unavailable' && right.status === 'unavailable') {
+      return left.reason === right.reason;
+    }
+    return false;
+  }
+
   function canReuseFileRevision(previous: WorktreeFileRecord, next: WorktreeFileRecord): boolean {
     return (
       (next.diff.status === 'available' || next.content.status === 'available') &&
-      JSON.stringify(previous.diff) === JSON.stringify(next.diff) &&
-      JSON.stringify(previous.content) === JSON.stringify(next.content)
+      sameDiff(previous.diff, next.diff) &&
+      sameContent(previous.content, next.content)
     );
   }
 
-  function replaceSnapshot(
-    snapshot: WorktreeChangesSnapshot,
-    files: WorktreeFileRecord[],
-    recovery?: WorktreeRecovery
-  ): void {
-    const broadcast = deps.storage.transactionSync(() => {
-      const keys = new Set(
-        files.map(file => `${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(file)}`)
-      );
-      for (const [key] of deps.storage.kv.list({ prefix: WORKTREE_FILE_PREFIX })) {
-        if (!keys.has(key)) deps.storage.kv.delete(key);
-      }
-      for (const file of files) {
-        deps.storage.kv.put(`${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(file)}`, file);
-      }
-      deps.storage.kv.put(WORKTREE_CHANGES_KEY, snapshot);
-      if (recovery === undefined) deps.storage.kv.delete(WORKTREE_RECOVERY_KEY);
-      else deps.storage.kv.put(WORKTREE_RECOVERY_KEY, { revision: snapshot.revision, recovery });
-      return deps.saveSnapshotEvent?.(snapshot);
-    });
-    broadcast?.();
+  function canSkipFileRecordWrite(
+    existingValue: unknown,
+    next: WorktreeFileRecord,
+    previous: WorktreeChangesSnapshot['files'][number] | undefined
+  ): boolean {
+    if (!previous) return false;
+    const parsed = worktreeFileRecordSchema.safeParse(existingValue);
+    if (!parsed.success) return false;
+    const existing = parsed.data;
+    const expectedSource = previous.status === 'deleted' ? 'deleted-original' : 'current';
+    return (
+      existing.path === previous.path &&
+      existing.scope === previous.scope &&
+      existing.revision === previous.revision &&
+      (existing.content.status !== 'available' || existing.content.source === expectedSource) &&
+      next.path === existing.path &&
+      next.scope === existing.scope &&
+      next.revision === existing.revision &&
+      canReuseFileRevision(existing, next)
+    );
   }
 
   async function capture(trigger: CaptureTrigger): Promise<RefreshWorktreeChangesOutput> {
@@ -354,33 +414,67 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
       const capturedRecords = new Map(
         captured.files.map(file => [worktreeFileIdentity(file), file])
       );
-      const selectedFiles = captured.summary.files.map(file => {
-        const capturedRecord = capturedRecords.get(worktreeFileIdentity(file));
-        const previous =
-          capturedRecord && snapshot ? readRecordAgainstManifest(snapshot, file) : null;
-        const selectedRevision =
-          previous && capturedRecord && canReuseFileRevision(previous.record, capturedRecord)
-            ? previous.listed.revision
-            : requestedRevision;
-        return { ...file, revision: selectedRevision };
+      const persisted = deps.storage.transactionSync(() => {
+        const stored = listStoredRecords();
+        const previousListed = snapshot ? indexManifest(snapshot) : undefined;
+        const selectedFiles = captured.summary.files.map(file => {
+          const identity = worktreeFileIdentity(file);
+          const capturedRecord = capturedRecords.get(identity);
+          const previous = previousListed?.get(identity);
+          const previousRecord =
+            previous && capturedRecord
+              ? validateRecord(previous, stored.get(`${WORKTREE_FILE_PREFIX}${identity}`))
+              : null;
+          const selectedRevision =
+            previous &&
+            previousRecord &&
+            capturedRecord &&
+            canReuseFileRevision(previousRecord, capturedRecord)
+              ? previous.revision
+              : requestedRevision;
+          return { ...file, revision: selectedRevision };
+        });
+        const saved = finalizeWorktreeChangesSnapshot({
+          ...captured.summary,
+          schemaVersion: WORKTREE_CHANGES_SCHEMA_VERSION,
+          capturedAt: new Date().toISOString(),
+          files: selectedFiles,
+          ...(repositories === undefined ? {} : { repositories }),
+        });
+        if (!saved) return null;
+        const retainedRevisions = new Map(
+          saved.files.map(file => [worktreeFileIdentity(file), file.revision])
+        );
+        const records = captured.files.flatMap(file => {
+          const selectedRevision = retainedRevisions.get(worktreeFileIdentity(file));
+          return selectedRevision === undefined ? [] : [{ ...file, revision: selectedRevision }];
+        });
+        const keys = new Set(
+          records.map(file => `${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(file)}`)
+        );
+        for (const key of stored.keys()) {
+          if (!keys.has(key)) deps.storage.kv.delete(key);
+        }
+        for (const file of records) {
+          const identity = worktreeFileIdentity(file);
+          const key = `${WORKTREE_FILE_PREFIX}${identity}`;
+          if (canSkipFileRecordWrite(stored.get(key), file, previousListed?.get(identity))) {
+            continue;
+          }
+          deps.storage.kv.put(key, file);
+        }
+        deps.storage.kv.put(WORKTREE_CHANGES_KEY, saved);
+        if (captured.recovery === undefined) deps.storage.kv.delete(WORKTREE_RECOVERY_KEY);
+        else
+          deps.storage.kv.put(WORKTREE_RECOVERY_KEY, {
+            revision: saved.revision,
+            recovery: captured.recovery,
+          });
+        return { saved, broadcast: deps.saveSnapshotEvent?.(saved) };
       });
-      const saved = finalizeWorktreeChangesSnapshot({
-        ...captured.summary,
-        schemaVersion: WORKTREE_CHANGES_SCHEMA_VERSION,
-        capturedAt: new Date().toISOString(),
-        files: selectedFiles,
-        ...(repositories === undefined ? {} : { repositories }),
-      });
-      if (!saved) return { status: 'failed', snapshot };
-      const retainedRevisions = new Map(
-        saved.files.map(file => [worktreeFileIdentity(file), file.revision])
-      );
-      const records = captured.files.flatMap(file => {
-        const selectedRevision = retainedRevisions.get(worktreeFileIdentity(file));
-        return selectedRevision === undefined ? [] : [{ ...file, revision: selectedRevision }];
-      });
-      replaceSnapshot(saved, records, captured.recovery);
-      return { status: 'refreshed', snapshot: saved };
+      if (!persisted) return { status: 'failed', snapshot };
+      persisted.broadcast?.();
+      return { status: 'refreshed', snapshot: persisted.saved };
     } catch {
       return { status: 'failed', snapshot };
     }
@@ -428,13 +522,21 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
       | undefined {
       const snapshot = readSnapshot();
       if (!snapshot) return undefined;
-      const recovery = readRecovery();
+      const stored = listStoredRecords();
+      const validated = new Map<string, WorktreeFileRecord>();
+      const files: WorktreeFileRecord[] = [];
+      for (const listed of snapshot.files) {
+        const identity = worktreeFileIdentity(listed);
+        const record = validateRecord(listed, stored.get(`${WORKTREE_FILE_PREFIX}${identity}`));
+        if (record) {
+          validated.set(identity, record);
+          files.push(record);
+        }
+      }
+      const recovery = readRecovery({ snapshot, validated });
       return {
         snapshot,
-        files: snapshot.files.flatMap(file => {
-          const selected = readRecordAgainstManifest(snapshot, file);
-          return selected ? [selected.record] : [];
-        }),
+        files,
         ...(recovery === undefined ? {} : { recovery }),
       };
     },
@@ -447,7 +549,10 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
       states: HostedWorkspaceChangeState[];
     } {
       const snapshot = readSnapshot();
-      return { snapshot, states: snapshot === null ? [] : readStates(snapshot) };
+      return {
+        snapshot,
+        states: snapshot === null ? [] : readStates(snapshot, listStoredRecords()),
+      };
     },
     async get(): Promise<GetWorktreeChangesOutput> {
       return { snapshot: readSnapshot() };
@@ -460,17 +565,19 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
       return deps.storage.transactionSync((): GetWorktreeFileOutput => {
         const snapshot = readSnapshot();
         if (!snapshot) return { status: 'not_captured' };
-        const listed = snapshot.files.find(
-          file => worktreeFileIdentity(file) === worktreeFileIdentity(query.data)
-        );
+        const identity = worktreeFileIdentity(query.data);
+        const listed = snapshot.files.find(file => worktreeFileIdentity(file) === identity);
         if (!listed) return { status: 'no_longer_listed', currentRevision: snapshot.revision };
         if (listed.revision !== query.data.expectedRevision)
           return { status: 'stale', currentRevision: listed.revision };
-        const selected = readRecordAgainstManifest(snapshot, query.data);
-        if (!selected) return { status: 'not_captured' };
+        const record = validateRecord(
+          listed,
+          deps.storage.kv.get(`${WORKTREE_FILE_PREFIX}${identity}`)
+        );
+        if (!record) return { status: 'not_captured' };
         return {
-          status: selected.record.diff.status,
-          file: selected.record,
+          status: record.diff.status,
+          file: record,
           capturedAt: snapshot.capturedAt,
           comparison: snapshot.comparison,
         };

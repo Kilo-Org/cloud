@@ -25,16 +25,35 @@ function isGitSigningDenial(stderr: string): boolean {
   return stderr.includes(GIT_SIGN_SHIM_DENIAL_MARKER);
 }
 
+const INVALID_BRANCH_NAME_CHARACTERS = /[\x00-\x20\x7f~^:?*\[\\]/;
+
 /**
- * The push Git runs for a personally signed commit. The remote, the branch and
- * the non-force mode are explicit: a checkout can carry a push remote, a push
+ * Rejects branch names that git would treat as an option or that would inject
+ * a second refspec (or otherwise fail check-ref-format). Branch names are used
+ * as git arguments and as refspec components, so they must never be trusted
+ * from repository state alone.
+ */
+function isValidBranchName(name: string): boolean {
+  if (name.length === 0 || name.startsWith('-') || name === '@' || name === 'HEAD') return false;
+  if (INVALID_BRANCH_NAME_CHARACTERS.test(name)) return false;
+  if (name.includes('..') || name.includes('@{')) return false;
+  if (name.startsWith('/') || name.endsWith('/') || name.includes('//')) return false;
+  if (name.endsWith('.')) return false;
+  return !name.split('/').some(part => part.endsWith('.lock'));
+}
+
+function isProtectedBranchName(name: string): boolean {
+  return name === 'main' || name === 'master';
+}
+
+/**
+ * The push Git runs for an auto-commit. The remote, the refspec and the
+ * non-force mode are explicit: a checkout can carry a push remote, a push
  * refspec or a force setting that the origin check does not see.
  */
-function personalSigningPushArgs(branch: string, upstreamBranch: string | undefined): string[] {
-  const refspec = `refs/heads/${branch}:refs/heads/${upstreamBranch ?? branch}`;
-  return upstreamBranch === undefined
-    ? ['push', '--no-force', '-u', 'origin', refspec]
-    : ['push', '--no-force', 'origin', refspec];
+function pinnedPushArgs(branch: string, targetBranch: string, setUpstream: boolean): string[] {
+  const refspec = `refs/heads/${branch}:refs/heads/${targetBranch}`;
+  return ['push', '--no-force', ...(setUpstream ? ['-u'] : []), '--', 'origin', refspec];
 }
 
 type CommitEvidence = {
@@ -299,9 +318,23 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       return { success: true, skipped: true };
     }
 
+    if (!isValidBranchName(branch)) {
+      logToFile('auto-commit: skipping - invalid branch name');
+      emitCompleted(
+        onEvent,
+        {
+          success: true,
+          message: 'Skipped: invalid branch name',
+          skipped: true,
+        },
+        messageId
+      );
+      return { success: true, skipped: true };
+    }
+
     // Branch protection: block auto-commit to main/master unless the user
     // explicitly targeted this exact branch via the upstreamBranch API param.
-    if (branch === 'main' || branch === 'master') {
+    if (isProtectedBranchName(branch)) {
       if (opts.upstreamBranch !== branch) {
         logToFile(`auto-commit: skipping - protected branch ${branch}`);
         emitCompleted(
@@ -323,6 +356,52 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     // Check actual git upstream (not stale config) to decide push strategy
     const trackingUpstream = await hasGitUpstream(workspacePath, GIT_LOCAL_TIMEOUT_MS, signal, env);
     logToFile(`auto-commit: hasGitUpstream=${trackingUpstream}`);
+
+    const resolveUpstreamBranch = async (): Promise<string | undefined> => {
+      const upstream = await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], {
+        cwd: workspacePath,
+        ...(env ? { env, inheritEnv: false } : {}),
+        timeoutMs: GIT_LOCAL_TIMEOUT_MS,
+        signal,
+      });
+      if (upstream.exitCode !== 0) return undefined;
+      return upstream.stdout.trim() || undefined;
+    };
+
+    if (trackingUpstream) {
+      const upstreamName = await resolveUpstreamBranch();
+      if (upstreamName === undefined) {
+        logToFile('auto-commit: could not resolve upstream tracking branch');
+      } else if (upstreamName.startsWith('origin/')) {
+        const upstreamBranch = upstreamName.slice('origin/'.length);
+        if (!isValidBranchName(upstreamBranch)) {
+          logToFile('auto-commit: skipping - invalid upstream branch name');
+          emitCompleted(
+            onEvent,
+            {
+              success: true,
+              message: 'Skipped: invalid upstream branch name',
+              skipped: true,
+            },
+            messageId
+          );
+          return { success: true, skipped: true };
+        }
+        if (isProtectedBranchName(upstreamBranch) && opts.upstreamBranch !== upstreamBranch) {
+          logToFile(`auto-commit: skipping - protected upstream branch ${upstreamName}`);
+          emitCompleted(
+            onEvent,
+            {
+              success: true,
+              message: `Skipped: cannot commit to ${upstreamName}`,
+              skipped: true,
+            },
+            messageId
+          );
+          return { success: true, skipped: true };
+        }
+      }
+    }
 
     // Check for uncommitted changes
     const status = await git(['status', '--porcelain'], {
@@ -440,25 +519,45 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     // whole push when one of them is unsigned; the failure is reported and the
     // local history is never rewritten.
     pushStatus = 'unknown';
-    let personalUpstream: string | undefined;
-    if (personalSigning) {
-      if (trackingUpstream) {
-        const upstream = await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], {
-          cwd: workspacePath,
-          ...(env ? { env, inheritEnv: false } : {}),
-          timeoutMs: GIT_LOCAL_TIMEOUT_MS,
-          signal,
-        });
-        const upstreamName = upstream.exitCode === 0 ? upstream.stdout.trim() : '';
-        if (!upstreamName.startsWith('origin/')) {
-          const msg =
-            'Changes committed (push failed: the branch tracks a remote other than origin)';
-          logToFile(`auto-commit: ${msg}`);
-          pushStatus = 'failed';
-          return completeLocalCommit(msg);
-        }
-        personalUpstream = upstreamName.slice('origin/'.length);
+    // Re-check the branch and its tracking target after the commit: local git
+    // config may have changed while the commit was being created.
+    if (isProtectedBranchName(branch) && opts.upstreamBranch !== branch) {
+      const msg = `Changes committed (push failed: protected branch ${branch})`;
+      logToFile(`auto-commit: ${msg}`);
+      pushStatus = 'failed';
+      return completeLocalCommit(msg);
+    }
+    let pushTarget = branch;
+    if (trackingUpstream) {
+      const upstreamName = await resolveUpstreamBranch();
+      if (upstreamName === undefined) {
+        const msg = 'Changes committed (push failed: could not resolve upstream branch on origin)';
+        logToFile(`auto-commit: ${msg}`);
+        pushStatus = 'failed';
+        return completeLocalCommit(msg);
       }
+      if (!upstreamName.startsWith('origin/')) {
+        const msg = 'Changes committed (push failed: the branch tracks a remote other than origin)';
+        logToFile(`auto-commit: ${msg}`);
+        pushStatus = 'failed';
+        return completeLocalCommit(msg);
+      }
+      const upstreamBranch = upstreamName.slice('origin/'.length);
+      if (!isValidBranchName(upstreamBranch)) {
+        const msg = 'Changes committed (push failed: invalid upstream branch name)';
+        logToFile(`auto-commit: ${msg}`);
+        pushStatus = 'failed';
+        return completeLocalCommit(msg);
+      }
+      if (isProtectedBranchName(upstreamBranch) && opts.upstreamBranch !== upstreamBranch) {
+        const msg = `Changes committed (push failed: protected branch ${upstreamBranch})`;
+        logToFile(`auto-commit: ${msg}`);
+        pushStatus = 'failed';
+        return completeLocalCommit(msg);
+      }
+      pushTarget = upstreamBranch;
+    }
+    if (personalSigning) {
       logToFile('auto-commit: personal signing is active; pushing the signed commit');
     } else {
       const publication = await publishSignedCommit({
@@ -494,14 +593,10 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       }
     }
 
-    // Push. A personally signed commit is pushed to the destination that was
-    // just checked, with an explicit refspec and without force, so local push
-    // settings cannot redirect it or overwrite another branch.
-    const pushArgs = personalSigning
-      ? personalSigningPushArgs(branch, personalUpstream)
-      : trackingUpstream
-        ? ['push']
-        : ['push', '-u', 'origin', branch];
+    // Push. Every push uses the destination that was just checked, with an
+    // explicit refspec and without force, so local push settings cannot
+    // redirect it or overwrite another branch.
+    const pushArgs = pinnedPushArgs(branch, pushTarget, !trackingUpstream);
     logToFile(`auto-commit: pushing with args: git ${pushArgs.join(' ')}`);
     const pushResult = await git(pushArgs, {
       cwd: workspacePath,

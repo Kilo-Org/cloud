@@ -10,9 +10,15 @@ import {
   loadMigrations,
   type Migration,
 } from '../../scripts/migrator';
-import { authorizationCodes, refreshGrants, thirdPartyGrantFamilies } from '../../src/db/tables';
+import {
+  authorizationCodes,
+  deviceCodes,
+  refreshGrants,
+  thirdPartyGrantFamilies,
+} from '../../src/db/tables';
 
 const ACCOUNT_EXPIRES = 'authorization_codes_account_expires_idx';
+const DEVICE_APPROVED = 'device_codes_account_approved_idx';
 const REFRESH_REVOKED = 'refresh_grants_account_revoked_idx';
 const THIRD_PARTY_REVOKED = 'third_party_grant_families_account_revoked_idx';
 
@@ -21,12 +27,16 @@ const STATEMENTS = [
   `CREATE INDEX CONCURRENTLY "${REFRESH_REVOKED}" ON "uts"."refresh_grants" USING btree ("account_id","revoked_at" DESC NULLS FIRST) WHERE (revoked_at IS NOT NULL);`,
   `CREATE INDEX CONCURRENTLY "${THIRD_PARTY_REVOKED}" ON "uts"."third_party_grant_families" USING btree ("account_id","revoked_at" DESC NULLS FIRST) WHERE (revoked_at IS NOT NULL);`,
 ];
+const DEVICE_STATEMENT = `CREATE INDEX CONCURRENTLY "${DEVICE_APPROVED}" ON "uts"."device_codes" USING btree ("account_id","approved_at" DESC NULLS FIRST) WHERE (approved_at IS NOT NULL);`;
+const DEVICE_QUALIFIED = `"uts"."${DEVICE_APPROVED}"`;
 const QUALIFIED: Record<string, string> = {
   [ACCOUNT_EXPIRES]: `"uts"."${ACCOUNT_EXPIRES}"`,
   [REFRESH_REVOKED]: `"uts"."${REFRESH_REVOKED}"`,
   [THIRD_PARTY_REVOKED]: `"uts"."${THIRD_PARTY_REVOKED}"`,
 };
-const isBuild = (text: string) => STATEMENTS.some(statement => text.trim() === statement);
+const isBuild = (text: string) =>
+  text.trim() === DEVICE_STATEMENT ||
+  STATEMENTS.some(statement => text.trim() === statement);
 
 type RecordedQuery = { text: string; values?: unknown[] };
 
@@ -74,6 +84,15 @@ async function migration0099(): Promise<Migration> {
     name.startsWith('drizzle/0099_issuance_limit_indexes.sql')
   );
   if (!migration) throw new Error('0099 migration is missing from the Drizzle manifest');
+  return migration;
+}
+
+async function migration0117(): Promise<Migration> {
+  const migrations = await loadMigrations();
+  const migration = migrations.find(({ name }) =>
+    name.startsWith('drizzle/0117_device_codes_account_approved_idx.sql')
+  );
+  if (!migration) throw new Error('0117 migration is missing from the Drizzle manifest');
   return migration;
 }
 
@@ -235,5 +254,88 @@ describe('issuance limit indexes', () => {
     }
     expect(queries.some(query => query.text.startsWith('INSERT INTO uts_migrations'))).toBe(false);
     expect(applied).toEqual([]);
+  });
+
+  it('declares the partial account/approved index on device_codes', () => {
+    const config = indexConfig(deviceCodes, DEVICE_APPROVED);
+    expect(config.unique).toBe(false);
+    expect(config.method).toBe('btree');
+    expect(columns(config)).toEqual([
+      { name: 'account_id', option: 0 },
+      { name: 'approved_at', option: 3 },
+    ]);
+    expect(config.where).toBeDefined();
+    expect(new PgDialect().sqlToQuery(config.where!).sql).toBe('(approved_at IS NOT NULL)');
+  });
+
+  it('ships the device_codes index migration in the Drizzle journal', async () => {
+    const journal = JSON.parse(
+      await readFile(path.join(DRIZZLE_DIR, 'meta', '_journal.json'), 'utf8')
+    ) as {
+      entries: { idx: number; version: string; when: number; tag: string; breakpoints: boolean }[];
+    };
+    const entry = journal.entries.find(({ idx }) => idx === 117);
+    expect(entry).toMatchObject({
+      idx: 117,
+      version: '7',
+      tag: '0117_device_codes_account_approved_idx',
+      breakpoints: true,
+    });
+    const previous = journal.entries.find(({ idx }) => idx === 116);
+    expect(entry!.when).toBeGreaterThan(previous!.when);
+    const sql = await readFile(path.join(DRIZZLE_DIR, `${entry!.tag}.sql`), 'utf8');
+    expect(sql.split('--> statement-breakpoint').map(statement => statement.trim())).toEqual([
+      DEVICE_STATEMENT,
+    ]);
+    const migration = await migration0117();
+    expect(migration.checksum).toMatch(/^[0-9a-f]+$/);
+  });
+
+  it('builds the device_codes index concurrently with retry recovery', async () => {
+    const migration = await migration0117();
+
+    const fresh = fakeClient();
+    await applyMigrations(fresh.client, [migration]);
+    expect(fresh.queries.some(query => query.text === 'BEGIN')).toBe(false);
+    const setRole = fresh.queries.findIndex(query => query.text === 'SET ROLE uts_owner');
+    const statementTimeout = fresh.queries.findIndex(
+      query => query.text === 'SET statement_timeout = 0'
+    );
+    const lockTimeout = fresh.queries.findIndex(query => query.text === 'SET lock_timeout = 0');
+    const create = fresh.queries.findIndex(query => query.text.trim() === DEVICE_STATEMENT);
+    const insert = fresh.queries.findIndex(query =>
+      query.text.startsWith('INSERT INTO uts_migrations.applied')
+    );
+    expect(statementTimeout).toBeGreaterThan(setRole);
+    expect(lockTimeout).toBeGreaterThan(statementTimeout);
+    expect(create).toBeGreaterThan(lockTimeout);
+    expect(insert).toBeGreaterThan(create);
+    expect(fresh.applied).toEqual([{ name: migration.name, checksum: migration.checksum }]);
+
+    const valid = fakeClient({ valid: { [DEVICE_QUALIFIED]: true } });
+    await applyMigrations(valid.client, [migration]);
+    expect(valid.queries.some(query => query.text.trim() === DEVICE_STATEMENT)).toBe(false);
+    expect(
+      valid.queries.some(query => query.text.startsWith('DROP INDEX CONCURRENTLY IF EXISTS'))
+    ).toBe(false);
+
+    const invalid = fakeClient({ valid: { [DEVICE_QUALIFIED]: false } });
+    await applyMigrations(invalid.client, [migration]);
+    const drop = invalid.queries.findIndex(
+      query => query.text === `DROP INDEX CONCURRENTLY IF EXISTS ${DEVICE_QUALIFIED}`
+    );
+    const rebuild = invalid.queries.findIndex(query => query.text.trim() === DEVICE_STATEMENT);
+    expect(drop).toBeGreaterThan(-1);
+    expect(rebuild).toBeGreaterThan(drop);
+
+    const failed = fakeClient({ failOnCreate: true });
+    await expect(applyMigrations(failed.client, [migration])).rejects.toThrow(
+      'interrupted index build'
+    );
+    const failedCreate = failed.queries.findIndex(query => query.text.trim() === DEVICE_STATEMENT);
+    for (const text of ['RESET lock_timeout', 'RESET statement_timeout', 'RESET ROLE']) {
+      expect(failed.queries.findIndex(query => query.text === text)).toBeGreaterThan(failedCreate);
+    }
+    expect(failed.applied).toEqual([]);
   });
 });

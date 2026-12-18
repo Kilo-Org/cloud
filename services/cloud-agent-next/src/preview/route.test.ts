@@ -205,7 +205,7 @@ it('refuses selected preview entry and cookies over non-loopback HTTP', async ()
   expect(resolvePreviewTarget).not.toHaveBeenCalled();
 });
 
-it('forwards only the verified preview parent on WebSocket upgrades', async () => {
+it('forwards only the verified preview parent on WebSocket upgrades and HTTP requests', async () => {
   const { deps } = fixture();
   const now = Math.floor(Date.now() / 1000);
   const parentSession = {
@@ -253,12 +253,53 @@ it('forwards only the verified preview parent on WebSocket upgrades', async () =
     expect(upgrade?.headers.get('x-kilo-preview-parent-issued-at')).toBe(
       String(parentSession.issuedAt)
     );
-    expect(
-      (await handlePreviewRequest(new Request(origin, { headers }), selected, deps)).status
-    ).toBe(200);
-    expect(upstream.mock.calls[1]?.[2].headers.has('x-kilo-preview-parent-sid')).toBe(false);
+    const http = await handlePreviewRequest(new Request(origin, { headers }), selected, deps);
+    expect(http.status).toBe(200);
+    const proxied = upstream.mock.calls[1]?.[2];
+    expect(proxied?.headers.get('x-kilo-preview-parent-sid')).toBe(parentSession.sid);
+    expect(proxied?.headers.get('x-kilo-preview-parent-sub')).toBe(parentSession.sub);
+    expect(proxied?.headers.get('x-kilo-preview-parent-issued-at')).toBe(
+      String(parentSession.issuedAt)
+    );
   } finally {
     verify.mockRestore();
+  }
+});
+
+it('forwards the verified parent markers with kid for an access_token HTTP preview', async () => {
+  const { deps, fetchUpstream } = fixture();
+  const now = Math.floor(Date.now() / 1000);
+  const credential = {
+    kind: 'access_token' as const,
+    sid: '22222222-2222-4222-8222-222222222222',
+    issuedAt: now - 60,
+    kid: 'access-token-key-1',
+    exp: now + 60,
+  };
+  const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+  try {
+    const response = await handlePreviewRequest(
+      proxyRequest(sessionToken({ credential }), {
+        headers: {
+          'x-kilo-preview-parent-sub': 'untrusted',
+          'x-kilo-preview-parent-sid': 'untrusted',
+          'x-kilo-preview-parent-issued-at': '1',
+          'x-kilo-preview-parent-kid': 'untrusted',
+        },
+      }),
+      env,
+      deps
+    );
+    expect(response.status).toBe(200);
+    const proxied = upstreamRequestOf(fetchUpstream);
+    expect(proxied.headers.get('x-kilo-preview-parent-sub')).toBe('user-1');
+    expect(proxied.headers.get('x-kilo-preview-parent-sid')).toBe(credential.sid);
+    expect(proxied.headers.get('x-kilo-preview-parent-issued-at')).toBe(
+      String(credential.issuedAt)
+    );
+    expect(proxied.headers.get('x-kilo-preview-parent-kid')).toBe(credential.kid);
+  } finally {
+    proof.mockRestore();
   }
 });
 

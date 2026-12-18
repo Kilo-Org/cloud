@@ -943,7 +943,7 @@ async function handleProxy(
     if (result.status !== 'ok') return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     claims = result.value;
     expiresAtMs = result.value.expiresAt * 1000;
-    if (websocket) parentSession = result.value.parentSession;
+    parentSession = result.value.parentSession;
   } else {
     const [secret, previewSessionSecret] = await Promise.all([
       readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null),
@@ -964,7 +964,7 @@ async function handleProxy(
         return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
       }
       expiresAtMs = boundExpiresAtMs;
-      if (websocket && claims.credential.kind === 'access_token') {
+      if (claims.credential.kind === 'access_token') {
         parentSession = {
           sub: claims.userId,
           sid: claims.credential.sid,

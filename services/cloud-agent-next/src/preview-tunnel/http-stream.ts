@@ -70,6 +70,16 @@ export class HttpTunnelStream implements TunnelStream {
     else this.releaseSlot = release;
   }
 
+  /** Resets the stream and frees its slot when the browser never receives a response. */
+  discard(): void {
+    if (this.done) return;
+    this.tunnel.send({ type: 'reset', stream: this.id, code: 'cancelled' });
+    this.ack.fail();
+    this.body?.fail(streamClosed());
+    this.settleHead({ ok: false, failure: 'unavailable' });
+    this.finish();
+  }
+
   startHeadBackstop(ms: number): void {
     if (this.done || this.headSeen) return;
     this.backstop = setTimeout(() => {

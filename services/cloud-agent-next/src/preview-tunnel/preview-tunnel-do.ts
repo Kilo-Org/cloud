@@ -1,7 +1,9 @@
 import { DurableObject } from 'cloudflare:workers';
 import { logger } from '../logger.js';
 import { isValidPreviewPort } from '../preview/host.js';
+import { guardPreviewHttpResponse } from '../preview/container-port-fetch.js';
 import { readPreviewParentMarkers } from '../preview/socket-auth.js';
+import { utsSocketGate } from '../preview/websocket-bridge.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import {
   PREVIEW_MARKER_ALLOCATION_HEADER,
@@ -60,7 +62,7 @@ import {
   type BrowserSocketAttachment,
 } from './browser-sockets.js';
 import { previewTunnelFailureResponse, type PreviewTunnelFailure } from './failures.js';
-import { HttpTunnelStream, RequestBodyPipeline } from './http-stream.js';
+import { HttpTunnelStream, RequestBodyPipeline, type HttpStreamHead } from './http-stream.js';
 import { StreamSlots, type StreamSlotLimits } from './stream-slots.js';
 import { TunnelDemand, type PreviewTunnelDemandResult, type TunnelWait } from './tunnel-demand.js';
 import { TunnelState, type TunnelStream } from './tunnel-state.js';
@@ -94,6 +96,8 @@ export const PREVIEW_TUNNEL_LIMITS: PreviewTunnelLimits = {
 
 const TUNNEL_CLOSED_REASON = 'Preview tunnel closed';
 const UNFORWARDED_HEADERS = new Set(['host', 'upgrade', 'connection']);
+const MAX_TIMER_MS = 2_147_483_647;
+type HeadWait = HttpStreamHead | { ok: false; failure: 'expired' };
 
 type CloseFrame = { code: number; reason: string };
 type OpenTarget = { port: number; path: string; headers: [string, string][] };
@@ -373,6 +377,26 @@ export class PreviewTunnel extends DurableObject<Env> {
 
   private async proxyHttp(request: Request, target: OpenTarget): Promise<Response> {
     const method = request.method;
+    const expiryHeader = request.headers.get(PREVIEW_MARKER_EXPIRES_HEADER);
+    const expiresAtMs = expiryHeader === null ? undefined : Number(expiryHeader);
+    const parent = readPreviewParentMarkers(request.headers);
+    if (
+      expiresAtMs !== undefined &&
+      (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now())
+    ) {
+      return new Response('Preview session expired', { status: 401 });
+    }
+    const gate =
+      parent === null
+        ? undefined
+        : utsSocketGate({
+            record: {
+              ...parent,
+              expiresAt: expiresAtMs === undefined ? undefined : expiresAtMs / 1000,
+            },
+            check: record =>
+              checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record),
+          });
     const prepared = prepareOpenFrame({ type: 'open', stream: 0, open: { ...target, method } });
     if (!prepared.ok) return previewTunnelFailureResponse(prepared.failure);
     if (!(await this.httpSlots.acquire())) return previewTunnelFailureResponse('busy');
@@ -394,11 +418,52 @@ export class PreviewTunnel extends DurableObject<Env> {
       stream.adoptSlot(release);
       release = null;
       stream.startHeadBackstop(this.limits.headBackstopMs);
-      const head = await stream.headResult();
-      return head.ok ? head.response : previewTunnelFailureResponse(head.failure);
+      const head = await this.waitForHead(stream, expiresAtMs);
+      if (!head.ok) {
+        if (head.failure === 'expired') {
+          stream.discard();
+          return new Response('Preview session expired', { status: 401 });
+        }
+        return previewTunnelFailureResponse(head.failure);
+      }
+      return guardPreviewHttpResponse(head.response, expiresAtMs, gate);
     } finally {
       release?.();
     }
+  }
+
+  /** Bounds the wait for response headers by the preview credential deadline. */
+  private waitForHead(
+    stream: HttpTunnelStream,
+    expiresAtMs: number | undefined
+  ): Promise<HeadWait> {
+    if (expiresAtMs === undefined) return stream.headResult();
+    return new Promise(resolve => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let settled = false;
+      const finish = (result: HeadWait) => {
+        if (settled) {
+          if (result.ok) {
+            const body = result.response.body;
+            if (body !== null) void body.cancel().catch(() => undefined);
+          }
+          return;
+        }
+        settled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        resolve(result);
+      };
+      const arm = () => {
+        const remaining = expiresAtMs - Date.now();
+        if (remaining <= 0) {
+          finish({ ok: false, failure: 'expired' });
+          return;
+        }
+        timer = setTimeout(arm, Math.min(MAX_TIMER_MS, remaining));
+      };
+      arm();
+      void stream.headResult().then(finish);
+    });
   }
 
   private async proxyWebSocket(request: Request, target: OpenTarget): Promise<Response> {

@@ -1,5 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as PreviewTunnelProtocol from '../shared/preview-tunnel-protocol.js';
+import type * as UtsSocketRevocation from '../uts-socket-revocation.js';
+
+const revocationCheck = vi.hoisted(() =>
+  vi.fn(async () => 'live' as 'live' | 'revoked' | 'unavailable')
+);
+
+vi.mock('../uts-socket-revocation.js', async importOriginal => {
+  const actual = await importOriginal<typeof UtsSocketRevocation>();
+  return {
+    ...actual,
+    checkUtsSocketRevocation: revocationCheck,
+  };
+});
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class {
@@ -41,6 +54,7 @@ import {
   PREVIEW_TUNNEL_JSON_MAX_BYTES,
   type PreviewTunnelFrame,
 } from '../shared/preview-tunnel-protocol.js';
+import { UTS_SOCKET_RECHECK_INTERVAL_MS } from '../uts-socket-revocation.js';
 import { BROWSER_TAG, TUNNEL_TAG } from './browser-sockets.js';
 import { PreviewTunnel } from './preview-tunnel-do.js';
 
@@ -138,6 +152,8 @@ beforeEach(() => {
   vi.stubGlobal('WebSocket', FakeSocket);
   protocolSpies.encodeCalls.length = 0;
   protocolSpies.decodeCalls = 0;
+  revocationCheck.mockReset();
+  revocationCheck.mockResolvedValue('live');
 });
 
 async function waitFor(predicate: () => boolean): Promise<void> {
@@ -159,6 +175,74 @@ function previewRequest(body: string | null): Request {
     ...(body === null ? {} : { body }),
     headers,
   });
+}
+
+function httpRequest(headers: Record<string, string> = {}): Request {
+  return new Request('https://preview.test/api', {
+    method: 'GET',
+    headers: {
+      'x-kilo-preview-port': '3000',
+      'x-kilo-preview-allocation': 'alloc_test',
+      ...headers,
+    },
+  });
+}
+
+function openedStreamId(tunnel: FakeSocket): number {
+  const open = tunnel.sent[0] as Uint8Array;
+  return new DataView(open.buffer, open.byteOffset).getUint32(1);
+}
+
+function sentFrames(tunnel: FakeSocket): PreviewTunnelFrame[] {
+  const frames: PreviewTunnelFrame[] = [];
+  for (const sent of tunnel.sent.slice(1)) {
+    if (!(sent instanceof Uint8Array)) continue;
+    const decoded = decodeWrapperTunnelFrame(sent);
+    if (!decoded.ok) throw new Error('expected a valid wrapper frame');
+    frames.push(decoded.frame);
+  }
+  return frames;
+}
+
+function httpSlotsInUse(instance: PreviewTunnel): number {
+  return (instance as unknown as { httpSlots: { readonly inUse: number } }).httpSlots.inUse;
+}
+
+async function settle(predicate: () => boolean = () => true): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (predicate()) return;
+    await Promise.resolve();
+  }
+  throw new Error('microtasks did not settle the condition');
+}
+
+async function sendTunnelFrame(
+  instance: PreviewTunnel,
+  tunnel: FakeSocket,
+  frame: PreviewTunnelFrame
+): Promise<void> {
+  await instance.webSocketMessage(
+    tunnel as unknown as WebSocket,
+    encodePreviewTunnelFrame(frame).buffer as ArrayBuffer
+  );
+}
+
+async function openHttpResponse(
+  instance: PreviewTunnel,
+  tunnel: FakeSocket,
+  request: Request
+): Promise<{ response: Response; stream: number }> {
+  const pending = instance.fetch(request);
+  await settle(() => tunnel.sent.length > 0);
+  const stream = openedStreamId(tunnel);
+  await sendTunnelFrame(instance, tunnel, { type: 'credit', stream, bytes: 0 });
+  await settle();
+  await sendTunnelFrame(instance, tunnel, {
+    type: 'head',
+    stream,
+    head: { status: 200, headers: [] },
+  });
+  return { response: await pending, stream };
 }
 
 afterEach(() => {
@@ -328,6 +412,23 @@ describe('PreviewTunnel open preparation', () => {
     expect(await response.text()).toBe('');
   });
 
+  it('rejects an expired HTTP preview with 401 before opening a tunnel stream', async () => {
+    const { instance, tunnel } = setup();
+    const request = new Request('https://preview.test/api', {
+      headers: {
+        'x-kilo-preview-port': '3000',
+        'x-kilo-preview-allocation': 'alloc_test',
+        'x-kilo-preview-expires-at': String(Date.now() - 1),
+      },
+    });
+
+    const response = await instance.fetch(request);
+
+    expect(response.status).toBe(401);
+    expect(await response.text()).toBe('Preview session expired');
+    expect(tunnel.sent).toHaveLength(0);
+  });
+
   it('reports request_too_large before an invalid open payload', async () => {
     const { instance, tunnel } = setup();
     const request = new Request('https://preview.test/', {
@@ -344,5 +445,112 @@ describe('PreviewTunnel open preparation', () => {
     expect(response.status).toBe(431);
     expect(await response.text()).toBe(PREVIEW_REQUEST_TOO_LARGE_TEXT);
     expect(tunnel.sent).toHaveLength(0);
+  });
+});
+
+describe('PreviewTunnel HTTP preview authorization', () => {
+  it('returns 401, resets the stream, and frees the slot when headers miss the deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const { instance, tunnel } = setup();
+      const expiresAtMs = Date.now() + 50;
+      const pending = instance.fetch(
+        httpRequest({ 'x-kilo-preview-expires-at': String(expiresAtMs) })
+      );
+      await settle(() => tunnel.sent.length > 0);
+      const stream = openedStreamId(tunnel);
+      await sendTunnelFrame(instance, tunnel, { type: 'credit', stream, bytes: 0 });
+      await settle();
+      await vi.advanceTimersByTimeAsync(50);
+      const response = await pending;
+      expect(response.status).toBe(401);
+      await expect(response.text()).resolves.toBe('Preview session expired');
+      expect(sentFrames(tunnel)).toContainEqual({ type: 'reset', stream, code: 'cancelled' });
+      expect(httpSlotsInUse(instance)).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('errors an open HTTP body, resets the stream, and frees the slot on expiry', async () => {
+    vi.useFakeTimers();
+    try {
+      const { instance, tunnel } = setup();
+      const { response, stream } = await openHttpResponse(
+        instance,
+        tunnel,
+        httpRequest({ 'x-kilo-preview-expires-at': String(Date.now() + 1000) })
+      );
+      expect(response.status).toBe(200);
+      const read = response.body!.getReader().read();
+      const rejected = expect(read).rejects.toThrow('Preview session expired');
+      await settle();
+      await vi.advanceTimersByTimeAsync(1000);
+      await rejected;
+      expect(sentFrames(tunnel)).toContainEqual({ type: 'reset', stream, code: 'cancelled' });
+      expect(httpSlotsInUse(instance)).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('terminates an open HTTP stream and frees the slot when the parent session is revoked', async () => {
+    vi.useFakeTimers();
+    try {
+      revocationCheck.mockResolvedValueOnce('revoked');
+      const now = Date.now();
+      const { instance, tunnel } = setup();
+      const { response, stream } = await openHttpResponse(
+        instance,
+        tunnel,
+        httpRequest({
+          'x-kilo-preview-expires-at': String(now + 60_000),
+          'x-kilo-preview-parent-sub': 'user-1',
+          'x-kilo-preview-parent-sid': 'abcdefab-0000-4000-8000-000000000001',
+          'x-kilo-preview-parent-issued-at': String(Math.floor(now / 1000)),
+        })
+      );
+      expect(response.status).toBe(200);
+      expect(revocationCheck).not.toHaveBeenCalled();
+      const read = response.body!.getReader().read();
+      const rejected = expect(read).rejects.toThrow('Session revoked');
+      await settle();
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      await rejected;
+      expect(revocationCheck).toHaveBeenCalledTimes(1);
+      expect(sentFrames(tunnel)).toContainEqual({ type: 'reset', stream, code: 'cancelled' });
+      expect(httpSlotsInUse(instance)).toBe(0);
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      expect(revocationCheck).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resets the tunnel stream, frees the slot, and stops checks when the client cancels', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      revocationCheck.mockResolvedValue('revoked');
+      const { instance, tunnel } = setup();
+      const { response, stream } = await openHttpResponse(
+        instance,
+        tunnel,
+        httpRequest({
+          'x-kilo-preview-expires-at': String(now + 60_000),
+          'x-kilo-preview-parent-sub': 'user-1',
+          'x-kilo-preview-parent-sid': 'abcdefab-0000-4000-8000-000000000001',
+          'x-kilo-preview-parent-issued-at': String(Math.floor(now / 1000)),
+        })
+      );
+      const reader = response.body!.getReader();
+      await reader.cancel();
+      expect(sentFrames(tunnel)).toContainEqual({ type: 'reset', stream, code: 'cancelled' });
+      expect(httpSlotsInUse(instance)).toBe(0);
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS * 2);
+      expect(revocationCheck).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

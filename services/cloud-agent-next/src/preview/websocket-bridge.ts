@@ -205,7 +205,7 @@ export function relaySockets(
 }
 
 /** The preview's UTS parent-authorization gate. */
-function utsSocketGate({ record, check }: PreviewSocketAuthorization): SocketRelayGate {
+export function utsSocketGate({ record, check }: PreviewSocketAuthorization): SocketRelayGate {
   const state = utsSocketLiveness(record);
   let pending: Promise<UtsSocketRevocationOutcome> | undefined;
   return {
@@ -233,12 +233,15 @@ export function bridgeSockets(
   browser: WebSocket,
   container: WebSocket,
   expiresAtMs?: number,
-  authorization?: PreviewSocketAuthorization
+  authorization?: PreviewSocketAuthorization,
+  gate?: SocketRelayGate
 ): void {
+  const relayGate =
+    gate ?? (authorization === undefined ? undefined : utsSocketGate(authorization));
   relaySockets(browser, container, {
     ...(expiresAtMs === undefined
       ? {}
       : { deadline: { atMs: expiresAtMs, closeCode: 1008, reason: 'Preview session expired' } }),
-    ...(authorization === undefined ? {} : { gate: utsSocketGate(authorization) }),
+    ...(relayGate === undefined ? {} : { gate: relayGate }),
   });
 }

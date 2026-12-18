@@ -461,8 +461,14 @@ export function buildReviewThreadsResult(args: {
    * the shape it always had.
    */
   conversationTruncated?: boolean;
+  /**
+   * Whether any part of the listing was cut short (thread comment pagination,
+   * byte budget, or conversation comments). Only `true` reaches the result.
+   */
+  truncated?: boolean;
 }): GitHubPrReviewReviewThreadsResult {
-  const { threads, conversation, page, hasNextPage, endCursor, conversationTruncated } = args;
+  const { threads, conversation, page, hasNextPage, endCursor, conversationTruncated, truncated } =
+    args;
   const dtos: GitHubPrReviewReviewThread[] = threads.map(t => {
     const subjectType: 'LINE' | 'FILE' = t.subjectType === 'FILE' ? 'FILE' : 'LINE';
     const diffSide = t.diffSide === 'LEFT' || t.diffSide === 'RIGHT' ? t.diffSide : null;
@@ -491,7 +497,7 @@ export function buildReviewThreadsResult(args: {
     nextCursor,
   };
   return GitHubPrReviewReviewThreadsResultSchema.parse(
-    conversationTruncated ? { ...base, truncated: true } : base
+    conversationTruncated || truncated ? { ...base, truncated: true } : base
   );
 }
 

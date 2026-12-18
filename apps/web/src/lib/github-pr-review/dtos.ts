@@ -249,3 +249,15 @@ export const REVIEW_THREAD_COMMENTS_PAGE_SIZE = 50;
 // `truncated: true` instead of the remaining pages.
 export const CONVERSATION_COMMENTS_PAGE_SIZE = 100;
 export const CONVERSATION_COMMENTS_MAX_PAGES = 5;
+// One review thread reads at most REVIEW_THREAD_COMMENTS_MAX_PAGES pages of
+// comments including the initial connection page (1 initial + 4 follow-ups).
+export const REVIEW_THREAD_COMMENTS_MAX_PAGES = 5;
+// At most this many threads may fetch follow-up comment pages at once.
+export const REVIEW_THREAD_COMMENTS_CONCURRENCY = 5;
+// Shared cumulative UTF-8 byte ceiling for the data retained by one
+// listReviewThreads call: conversation comments, thread diffHunks, and initial
+// plus follow-up thread comments.
+export const REVIEW_THREADS_MAX_BYTES = 4 * 1024 * 1024;
+// Hard deadline for one listReviewThreads call. Mobile callers are additionally
+// bounded by the shared control-plane read budget.
+export const REVIEW_THREADS_TIMEOUT_MS = 30_000;

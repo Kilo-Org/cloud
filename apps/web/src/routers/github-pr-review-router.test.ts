@@ -4,7 +4,14 @@
 import { TRPCError } from '@trpc/server';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import type { User } from '@kilocode/db/schema';
-import { CHECKS_MAX_PAGES, CHECKS_PAGE_SIZE } from '@/lib/github-pr-review/dtos';
+import {
+  CHECKS_MAX_PAGES,
+  CHECKS_PAGE_SIZE,
+  REVIEW_THREADS_MAX_BYTES,
+  REVIEW_THREADS_TIMEOUT_MS,
+  REVIEW_THREAD_COMMENTS_CONCURRENCY,
+  REVIEW_THREAD_COMMENTS_MAX_PAGES,
+} from '@/lib/github-pr-review/dtos';
 import {
   INBOX_SEARCH_QUERY,
   githubPrReviewRouter,
@@ -1124,6 +1131,333 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
     });
 
     expect(result).toEqual({ threads: [], conversation: [], nextCursor: null });
+  });
+});
+
+describe('githubPrReviewRouter.listReviewThreads resource bounds', () => {
+  function threadCommentNode(commentId: number, body = `comment ${commentId}`) {
+    return {
+      databaseId: commentId,
+      id: `PRRC_${commentId}`,
+      body,
+      createdAt: '2026-01-01T00:00:00Z',
+      author: { login: 'alice', avatarUrl: 'https://avatars.example/alice' },
+      reactionGroups: [],
+    };
+  }
+
+  function threadNode(id: string, overrides?: { hasNextPage?: boolean; nodes?: unknown[] }) {
+    return {
+      id,
+      isResolved: false,
+      isOutdated: false,
+      subjectType: 'LINE',
+      path: 'src/file.ts',
+      line: 1,
+      startLine: null,
+      originalLine: 1,
+      originalStartLine: null,
+      diffSide: 'RIGHT',
+      comments: {
+        pageInfo: {
+          hasNextPage: overrides?.hasNextPage ?? true,
+          endCursor: (overrides?.hasNextPage ?? true) ? `cursor-${id}` : null,
+        },
+        nodes: overrides?.nodes ?? [threadCommentNode(1)],
+      },
+    };
+  }
+
+  const emptyConversation = () => ({
+    nodes: [],
+    pageInfo: { hasNextPage: false, endCursor: null },
+  });
+
+  it('caps thread comment follow-up pages and marks the result truncated', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const octokit = buildOctokit('t1');
+    let followUpCalls = 0;
+
+    octokit.request.mockImplementation(async (_path: string, body: { query: string }) => {
+      if (body.query.includes('PrReviewConversationComments')) {
+        return {
+          data: { data: { repository: { pullRequest: { comments: emptyConversation() } } } },
+        };
+      }
+      if (body.query.includes('query PrReviewThreads')) {
+        return {
+          data: {
+            data: {
+              repository: {
+                pullRequest: {
+                  reviewThreads: {
+                    nodes: [threadNode('PRRT_1')],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                },
+              },
+            },
+          },
+        };
+      }
+      if (body.query.includes('PrReviewThreadComments')) {
+        followUpCalls += 1;
+        return {
+          data: {
+            data: {
+              node: {
+                comments: {
+                  pageInfo: { hasNextPage: true, endCursor: `cursor-${followUpCalls}` },
+                  nodes: [threadCommentNode(followUpCalls + 1)],
+                },
+              },
+            },
+          },
+        };
+      }
+      throw new Error(`unexpected GraphQL operation: ${body.query.slice(0, 80)}`);
+    });
+
+    const result = await caller.listReviewThreads({
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+    });
+
+    expect(followUpCalls).toBe(REVIEW_THREAD_COMMENTS_MAX_PAGES - 1);
+    expect(result.threads[0]?.comments).toHaveLength(REVIEW_THREAD_COMMENTS_MAX_PAGES);
+    expect(result.truncated).toBe(true);
+  });
+
+  it('bounds concurrent follow-up comment fetches', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const octokit = buildOctokit('t1');
+    const threadCount = REVIEW_THREAD_COMMENTS_CONCURRENCY + 4;
+    const threads = Array.from({ length: threadCount }, (_, index) => threadNode(`PRRT_${index}`));
+    let active = 0;
+    let maxActive = 0;
+
+    octokit.request.mockImplementation(async (_path: string, body: { query: string }) => {
+      if (body.query.includes('PrReviewConversationComments')) {
+        return {
+          data: { data: { repository: { pullRequest: { comments: emptyConversation() } } } },
+        };
+      }
+      if (body.query.includes('query PrReviewThreads')) {
+        return {
+          data: {
+            data: {
+              repository: {
+                pullRequest: {
+                  reviewThreads: {
+                    nodes: threads,
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                },
+              },
+            },
+          },
+        };
+      }
+      if (body.query.includes('PrReviewThreadComments')) {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        active -= 1;
+        return {
+          data: {
+            data: {
+              node: {
+                comments: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [threadCommentNode(2)],
+                },
+              },
+            },
+          },
+        };
+      }
+      throw new Error(`unexpected GraphQL operation: ${body.query.slice(0, 80)}`);
+    });
+
+    const result = await caller.listReviewThreads({
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+    });
+
+    expect(result.threads).toHaveLength(threadCount);
+    expect(maxActive).toBe(REVIEW_THREAD_COMMENTS_CONCURRENCY);
+    expect(maxActive).toBeLessThanOrEqual(REVIEW_THREAD_COMMENTS_CONCURRENCY);
+  });
+
+  it('drops overflow data and stops follow-up pagination at the shared byte cap', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const octokit = buildOctokit('t1');
+    let followUpCalls = 0;
+    const hugeBody = 'x'.repeat(REVIEW_THREADS_MAX_BYTES + 1);
+
+    octokit.request.mockImplementation(async (_path: string, body: { query: string }) => {
+      if (body.query.includes('PrReviewConversationComments')) {
+        return {
+          data: { data: { repository: { pullRequest: { comments: emptyConversation() } } } },
+        };
+      }
+      if (body.query.includes('query PrReviewThreads')) {
+        return {
+          data: {
+            data: {
+              repository: {
+                pullRequest: {
+                  reviewThreads: {
+                    nodes: [
+                      threadNode('PRRT_1', {
+                        hasNextPage: true,
+                        nodes: [threadCommentNode(1, hugeBody)],
+                      }),
+                    ],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                },
+              },
+            },
+          },
+        };
+      }
+      if (body.query.includes('PrReviewThreadComments')) {
+        followUpCalls += 1;
+        return {
+          data: {
+            data: {
+              node: {
+                comments: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [threadCommentNode(2)],
+                },
+              },
+            },
+          },
+        };
+      }
+      throw new Error(`unexpected GraphQL operation: ${body.query.slice(0, 80)}`);
+    });
+
+    const result = await caller.listReviewThreads({
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+    });
+
+    expect(result.truncated).toBe(true);
+    expect(result.threads[0]?.comments).toEqual([]);
+    expect(followUpCalls).toBe(0);
+  });
+
+  it('aborts a stalled request and rejects retryably at the hard deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+      const caller = createCaller({ user: { id: 'user-1' } as User });
+      const octokit = buildOctokit('t1');
+      octokit.request.mockImplementation(() => new Promise(() => {}));
+
+      const pending = caller.listReviewThreads({
+        owner: 'octocat',
+        repo: 'hello',
+        number: 1,
+      });
+
+      for (let i = 0; i < 20 && octokit.request.mock.calls.length < 2; i += 1) {
+        await Promise.resolve();
+      }
+      expect(octokit.request).toHaveBeenCalledTimes(2);
+
+      jest.advanceTimersByTime(REVIEW_THREADS_TIMEOUT_MS);
+      await expect(pending).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+      const signal = (
+        octokit.request.mock.calls[0] as unknown[] as [
+          string,
+          { request: { signal: AbortSignal } },
+        ]
+      )[1].request.signal;
+      expect(signal.aborted).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('rotates credentials and retries after a follow-up 401', async () => {
+    getGitHubUserAccessToken
+      .mockResolvedValueOnce(connected('t1', 'auth_1', 1))
+      .mockResolvedValueOnce(connected('t2', 'auth_1', 2));
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const t1Octokit = buildOctokit('t1');
+    const t2Octokit = buildOctokit('t2');
+    let t1FollowUpSignal: AbortSignal | undefined;
+
+    t1Octokit.request.mockImplementation(
+      async (_path: string, body: { query: string; request?: { signal: AbortSignal } }) => {
+        if (body.query.includes('PrReviewConversationComments')) {
+          return {
+            data: { data: { repository: { pullRequest: { comments: emptyConversation() } } } },
+          };
+        }
+        if (body.query.includes('query PrReviewThreads')) {
+          return {
+            data: {
+              data: {
+                repository: {
+                  pullRequest: {
+                    reviewThreads: {
+                      nodes: [threadNode('PRRT_1')],
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                  },
+                },
+              },
+            },
+          };
+        }
+        t1FollowUpSignal = body.request?.signal;
+        throw { status: 401, message: 'gone' };
+      }
+    );
+    t2Octokit.request.mockImplementation(async (_path: string, body: { query: string }) => {
+      if (body.query.includes('PrReviewConversationComments')) {
+        return {
+          data: { data: { repository: { pullRequest: { comments: emptyConversation() } } } },
+        };
+      }
+      return {
+        data: {
+          data: {
+            repository: {
+              pullRequest: {
+                reviewThreads: {
+                  nodes: [threadNode('PRRT_1', { hasNextPage: false })],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          },
+        },
+      };
+    });
+
+    const result = await caller.listReviewThreads({
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+    });
+
+    expect(result.threads).toHaveLength(1);
+    expect(result.threads[0]?.comments).toHaveLength(1);
+    expect(t1FollowUpSignal?.aborted).toBe(true);
+    expect(t2Octokit.__token).toBe('t2');
   });
 });
 

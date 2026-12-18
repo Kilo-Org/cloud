@@ -697,11 +697,13 @@ describe('buildReviewThreadsResult', () => {
 
     const truncated = buildReviewThreadsResult({ ...args, conversationTruncated: true });
     expect(truncated.truncated).toBe(true);
+    expect(buildReviewThreadsResult({ ...args, truncated: true }).truncated).toBe(true);
 
     // A complete listing keeps the shape it has always had: no key at all.
     expect(Object.hasOwn(buildReviewThreadsResult(args), 'truncated')).toBe(false);
     expect(buildReviewThreadsResult({ ...args, conversationTruncated: false })).not.toHaveProperty(
       'truncated'
     );
+    expect(buildReviewThreadsResult({ ...args, truncated: false })).not.toHaveProperty('truncated');
   });
 });

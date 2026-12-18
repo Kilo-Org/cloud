@@ -94,7 +94,7 @@ The preferred flow is the unified `start` / `send` API. The split prepare/initia
 - `start` - Create a session and admit its initial turn
 - `send` - Queue a follow-up message
 - `prepareSession` - Create a fully prepared session with workspace, git clone, and configuration
-- `updateSession` - Update a prepared (not yet initiated) session
+- `updateSession` - Update a session's callback target
 - `getSession` - Query session metadata (no secrets)
 - `getSessionHealth` - Get sandbox health for a session
 - `getMessageResult` - Poll lifecycle state and terminal assistant text for one submitted turn
@@ -225,15 +225,15 @@ const prepared = await client.prepareSession.mutate({
   // Setup commands - run during init and on cold starts (after reclone)
   setupCommands: ['npm install', 'npm install -g some-tool'],
 
-  // MCP servers - supports stdio (local), sse, and streamable-http transports
+  // MCP servers - supports local (command) and remote (URL) transports
   mcpServers: {
     github: {
-      type: 'streamable-http',
+      type: 'remote',
       url: 'https://api.githubcopilot.com/mcp/',
       headers: {
         Authorization: 'Bearer ${env:GITHUB_PAT}',
       },
-      timeout: 120,
+      timeout: 120000,
     },
   },
 });
@@ -262,15 +262,17 @@ await client.initiateFromKilocodeSessionV2.mutate({
   - Behavior: Fail-fast on `initiate` (returns 422 with `sessionId`), lenient on `resume`
   - Execution: Only re-run on cold starts (when repo is recloned)
   - Limits: Max 20 commands (500 chars each), 2-minute timeout per command
-- **mcpServers**: Written to `.kilocode/cli/global/settings/mcp_settings.json`
-  - Types: `stdio` (local process), `sse` (Server-Sent Events), `streamable-http`
-  - Limits: Max 20 servers
+- **mcpServers**: Materialized into `KILO_CONFIG_CONTENT.mcp` for the sandbox session
+  - Types: `local` (`command` array plus optional `environment`) and `remote` (`url` plus optional `headers`), matching `MCPServerConfigSchema`
+  - Values: `environment`/`headers` accept plain strings or encrypted envelopes; envelopes are decrypted when materializing the config
+  - Timeout: `timeout` is in milliseconds (`1`–`3600000`)
+  - Limits: Max 20 servers; max 50 environment variables or headers per server
 
 **Lifecycle:**
 
 1. Session initiation → Config stored in Durable Object
 2. Session resume (warm) → Workspace intact, execution session reattached
-3. Session resume (cold start) → Sandbox was recycled: restore Kilo CLI session snapshot, reclone repo, checkout branch, re-run setup commands, re-write MCP settings
+3. Session resume (cold start) → Sandbox was recycled: restore Kilo CLI session snapshot, reclone repo, checkout branch, re-run setup commands, re-materialize MCP settings into `KILO_CONFIG_CONTENT.mcp`
 4. Environment variables → Always injected into every execution
 
 ### Encrypted Secrets (Backend-to-Backend)
@@ -391,44 +393,50 @@ console.log('Session prepared:', result.cloudAgentSessionId);
 
 #### `updateSession`
 
-Updates a prepared (but not yet initiated) session.
+Updates a session's callback target.
 
 **Example:**
 
 ```typescript
 await client.updateSession.mutate({
   cloudAgentSessionId: 'workspace_123e4567-e89b-12d3-a456-426614174000',
-  mode: 'architect', // Update mode
-  envVars: { NEW_VAR: 'value' }, // Add/update env vars
-  // Or clear fields:
-  githubToken: null, // Clear token
-  setupCommands: [], // Clear all setup commands
+  callbackTarget: {
+    url: 'https://example.com/callbacks/cloud-agent',
+  }, // Set or update
+});
+
+// Or clear the callback target:
+await client.updateSession.mutate({
+  cloudAgentSessionId: 'workspace_123e4567-e89b-12d3-a456-426614174000',
+  callbackTarget: null,
 });
 ```
 
 **Input:**
 
-- `cloudAgentSessionId` (required): Session ID from `prepareSession`
-- `mode` (optional): Update mode (`null` to clear, `undefined` to skip)
-- `model` (optional): Update model (`null` to clear, `undefined` to skip)
-- `githubToken` (optional): Update GitHub token (`null` to clear)
-- `gitToken` (optional): Update git token (`null` to clear)
-- `autoCommit` (optional): Update auto-commit setting (`null` to clear)
-- `envVars` (optional): Update environment variables (`{}` to clear all)
-- `setupCommands` (optional): Update setup commands (`[]` to clear all)
-- `mcpServers` (optional): Update MCP servers (`{}` to clear all)
+- `cloudAgentSessionId` (required): Session ID to update
+- `callbackTarget` (optional, nullable): Callback target (`null` to clear, value to set, `undefined` to skip)
 
 **Update semantics:**
 
-- `undefined`: Field is not changed
-- `null`: Scalar field is cleared
-- `{}` or `[]`: Collection is cleared
-- Non-empty value: Field is updated
+- `undefined`: `callbackTarget` is not changed
+- `null`: Clears the stored callback target
+- Non-null value: Sets or replaces the callback target
 
-**State machine:**
+**Output:**
 
-- Only works on prepared sessions (after `prepareSession`, before initiation)
-- Returns error if session hasn't been prepared or has already been initiated
+- `success`: Whether the update was successful
+
+**Callback target restrictions:**
+
+- Targets whose URL starts with `session:` are rejected with `BAD_REQUEST` ("Unsupported callback target")
+- Targets whose URL starts with `workspace:` are rejected with `BAD_REQUEST`; a workspace callback can only be set when a Cloud Agent parent launches a session
+
+**Lifecycle:**
+
+- Works on any session with stored metadata, including session continuations
+- The underlying `tryUpdate` writes the callback target onto the session's persisted metadata
+- Returns `BAD_REQUEST` when the session has no stored metadata to update
 
 ### V2 Endpoints
 
@@ -468,7 +476,21 @@ WebSocket for live updates and replay.
 
 ### Stream Event Types
 
-All streaming events use the `streamEventType` discriminator field for type-safe event handling. The API emits:
+All streaming events use the `StreamEvent` envelope. The `streamEventType` discriminator selects the payload shape inside `data`:
+
+```typescript
+interface StreamEvent {
+  eventId: number; // Auto-incrementing event ID
+  cursor?: number; // Optional replay/mutation cursor
+  executionId?: string; // Optional execution binding (absent for message-based events)
+  sessionId: string; // Session this event belongs to
+  streamEventType: StreamEventType; // Discriminator
+  timestamp: string; // ISO 8601 timestamp
+  data: unknown; // Payload; structure depends on streamEventType
+}
+```
+
+The API emits:
 
 **1. `streamEventType: 'kilocode'` - Kilocode CLI Events**
 
@@ -476,21 +498,23 @@ Wraps JSON events from the Kilocode CLI, preserving all original fields:
 
 ```typescript
 {
+  eventId: 42,
+  executionId: 'exc_01J...', // Optional: absent for message-based events
+  sessionId: 'workspace_123e4567-e89b-12d3-a456-426614174000',
   streamEventType: 'kilocode',
-  payload: {
-    type: 'tool_use',           // CLI event type
-    tool: 'read_file',           // Tool name
-    input: { path: 'test.ts' }   // Tool arguments
-  },
-  sessionId?: 'workspace_123e4567-e89b-12d3-a456-426614174000'  // Optional session binding
+  timestamp: '2025-11-03T22:00:00.000Z',
+  data: {
+    event: 'session_created',
+    sessionId: 'kilo-session-uuid',
+    // Other CLI event fields are preserved verbatim
+  }
 }
 ```
 
-Common `payload.type` values:
+Common `data.event` values:
 
-- `'tool_use'` - Tool execution (read_file, write_to_file, execute_command, etc.)
-- `'progress'` - Step-by-step progress updates
-- `'status'` - Status messages from Kilocode
+- `'session_created'` - Kilo CLI session created
+- `'token_usage'` - Token usage update
 - See [Kilocode CLI documentation](https://github.com/kilocode/kilocode) for complete event types
 
 **2. `streamEventType: 'status'` - System Status**
@@ -499,10 +523,14 @@ Infrastructure status messages (initialization, branch operations, configuration
 
 ```typescript
 {
+  eventId: 43,
+  executionId: 'exc_01J...',
+  sessionId: 'workspace_123e4567-e89b-12d3-a456-426614174000',
   streamEventType: 'status',
-  message: 'Cloning repository facebook/react...',
   timestamp: '2025-11-03T22:00:00.000Z',
-  sessionId?: 'workspace_123e4567-e89b-12d3-a456-426614174000'
+  data: {
+    message: 'Cloning repository facebook/react...'
+  }
 }
 ```
 
@@ -512,11 +540,15 @@ Non-JSON stdout/stderr from CLI execution (ANSI escape sequences automatically s
 
 ```typescript
 {
+  eventId: 44,
+  executionId: 'exc_01J...',
+  sessionId: 'workspace_123e4567-e89b-12d3-a456-426614174000',
   streamEventType: 'output',
-  content: 'Installing dependencies...',
-  source: 'stdout' | 'stderr',
   timestamp: '2025-11-03T22:00:00.000Z',
-  sessionId?: 'workspace_123e4567-e89b-12d3-a456-426614174000'
+  data: {
+    content: 'Installing dependencies...',
+    source: 'stdout' | 'stderr'
+  }
 }
 ```
 
@@ -526,11 +558,18 @@ System-level error events (exit codes, stream failures):
 
 ```typescript
 {
+  eventId: 45,
+  executionId: 'exc_01J...',
+  sessionId: 'workspace_123e4567-e89b-12d3-a456-426614174000',
   streamEventType: 'error',
-  error: 'CLI exited with code 1',
-  details?: any,                         // Optional error context
   timestamp: '2025-11-03T22:00:00.000Z',
-  sessionId?: 'workspace_123e4567-e89b-12d3-a456-426614174000'
+  data: {
+    error: 'CLI exited with code 1',
+    fatal: false,
+    errorSource: 'assistant', // Optional
+    failureCode: 'payment_required' | 'model_missing', // Optional
+    modelNotFoundRuntimeDiagnostics: undefined // Optional
+  }
 }
 ```
 
@@ -540,16 +579,16 @@ Final event with execution results (no task history included in streaming):
 
 ```typescript
 {
+  eventId: 46,
+  executionId: 'exc_01J...',
+  sessionId: 'workspace_123e4567-e89b-12d3-a456-426614174000',
   streamEventType: 'complete',
-  taskId: 'task_abc123',
-  sessionId: 'workspace_123e4567-e89b-12d3-a456-426614174000',  // Always present
-  exitCode: 0,
-  metadata: {
-    executionTimeMs: 45230,
-    workspace: '/workspace/app',
-    userId: 'user-id',
-    startedAt: '2025-11-03T22:00:00.000Z',
-    completedAt: '2025-11-03T22:00:45.230Z'
+  timestamp: '2025-11-03T22:00:45.230Z',
+  data: {
+    exitCode: 0,
+    currentBranch: 'session/workspace_123e4567-e89b-12d3-a456-426614174000', // Optional: omitted on detached HEAD
+    gateResult: 'pass',
+    messageIds: ['msg_abc123']
   }
 }
 ```
@@ -640,7 +679,7 @@ if (session.initiatedAt) {
 
 #### `interruptSession`
 
-Kills all running Kilocode processes associated with a session. The session remains active and can be used for subsequent tasks.
+Requests interruption of the session's current accepted work and pending queued messages through the owning Session Durable Object. The session remains active and can be used for subsequent tasks.
 
 **Example:**
 
@@ -653,9 +692,8 @@ const result = await client.interruptSession.mutate({
 console.log('Interrupt result:', result);
 // {
 //   success: true,
-//   killedProcessIds: ['proc_123', 'proc_456'],
-//   failedProcessIds: [],
-//   message: 'Interrupted execution: killed 2 process(es)'
+//   message: 'Session interruption accepted',
+//   processesFound: false
 // }
 ```
 
@@ -664,19 +702,20 @@ console.log('Interrupt result:', result);
 ```typescript
 interface InterruptResult {
   success: boolean;
-  killedProcessIds: string[]; // IDs of successfully killed processes
-  failedProcessIds: string[]; // IDs of processes that failed to kill
   message: string; // Human-readable summary
+  processesFound: boolean; // Whether matching processes were found
 }
 ```
 
 **Notes:**
 
-- Idempotent: Safe to call multiple times; returns success even if no processes are running
+- Coordinates interruption through the owning Session Durable Object's `stop()` path; the DO handles signal coordination and physical cleanup, and this route does not tear down provider resources directly
+- Returns `{ success: false, message: 'Session not found', processesFound: false }` when the session is missing
+- Returns `{ success: false, message: 'No session work to interrupt', processesFound: false }` when there are no accepted current messages or pending queued messages
+- Returns `{ success: true, message: 'Session interruption accepted', processesFound: false }` when the DO accepts the interrupt
 - Non-destructive: Session remains active and can continue to be used
-- Process identification: Only kills processes with `kilocode` in their command and matching workspace path
 - Use case: Cancel stuck operations, stop unintended long-running tasks, or reset session state
-- Streaming behavior: Interrupts emit `streamEventType: 'interrupted'` and short-circuit post-exec steps (auto-commit, task discovery). A `complete` event with `taskId` is not sent when an execution is interrupted.
+- Streaming behavior: Interrupts emit `streamEventType: 'interrupted'` and short-circuit post-exec steps (auto-commit, task discovery). A `complete` event is not sent when an execution is interrupted.
 
 ## Development
 

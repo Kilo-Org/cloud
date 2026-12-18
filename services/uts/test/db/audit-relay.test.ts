@@ -29,10 +29,6 @@ beforeAll(async () => {
   app = await db.connect('uts_app_a');
   owner = await db.connectAsOwner();
   outbox = identityStoreOutbox(new IdentityStore(app));
-  for (;;) {
-    const steps = await withStore(store => maintainAuditPartitions(store));
-    if (!steps.some(step => step.action === 'created')) break;
-  }
 });
 afterAll(() => db.drop());
 

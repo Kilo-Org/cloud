@@ -9,7 +9,10 @@ import { fetchNativeSnapshot, type NativeSnapshot } from './native-sync-snapshot
 import type * as NativeSnapshotModule from './native-sync-snapshot';
 import { kilo2AssetKey, kilo2MessageFileId } from './kilo2-source-messages';
 import { NATIVE_SYNC_REQUEST_DEADLINE_MS, NATIVE_SYNC_TICKET_MINT_DEADLINE_MS } from './limits';
-import { readNativeConversation } from './native-conversation-source';
+import {
+  clearNativeConversationProjectionCache,
+  readNativeConversation,
+} from './native-conversation-source';
 import { z } from 'zod';
 
 jest.mock('./native-sync-snapshot', () => ({
@@ -4121,4 +4124,51 @@ test('a delta skips an unresolved snapshot entry exactly as the whole-transcript
   expect(state?.pendingSnapshotMessageIDs).toBeUndefined();
   expect(state?.assetURLs?.[key]).toBeUndefined();
   connection.close();
+});
+
+test('clearing or closing a session drops its cached message projections', async () => {
+  clearNativeConversationProjectionCache();
+  const restored = {
+    seq: 1,
+    message: {
+      id: 'msg_cache_clear_session',
+      type: 'user' as const,
+      time: { created: 1 },
+      text: 'restored',
+    },
+  };
+  snapshot.mockResolvedValueOnce({
+    position: 1,
+    revision: 1,
+    session: sessionMetadata,
+    entities: [],
+    messages: [restored],
+  });
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  try {
+    await flush();
+    connectedSocket().frame('hello', hello(), 2);
+    await flush();
+    if (!state) throw new Error('Missing native state');
+    const published = state;
+    const before = readNativeConversation(published);
+    expect(before.messages).toHaveLength(1);
+
+    connection.clear();
+    const afterClear = readNativeConversation(published);
+    expect(afterClear.messages[0]).not.toBe(before.messages[0]);
+    const warmed = readNativeConversation(published);
+    expect(warmed.messages[0]).toBe(afterClear.messages[0]);
+
+    connection.close();
+    const afterClose = readNativeConversation(published);
+    expect(afterClose.messages[0]).not.toBe(warmed.messages[0]);
+  } finally {
+    clearNativeConversationProjectionCache();
+    connection.close();
+  }
 });

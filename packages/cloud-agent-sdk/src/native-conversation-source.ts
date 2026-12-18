@@ -258,8 +258,8 @@ export function retryableGapCount(
   ]).size;
 }
 
-const NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES = 1024;
 const NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS = 60_000;
+const NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_SESSIONS = 64;
 
 type CachedMessageProjection = {
   references: Kilo2FileReference[];
@@ -267,8 +267,6 @@ type CachedMessageProjection = {
   unresolved: boolean;
   incomplete: boolean;
   expiresAt: number;
-  /** Last session that read this message; explicit invalidation keys off it. */
-  sessionID: string | undefined;
   hasProjection: boolean;
   projected: ProjectedKilo2Message | undefined;
   projectedSessionID: string;
@@ -280,20 +278,56 @@ type CachedMessageProjection = {
   projectedParentID: string;
 };
 
+type SessionProjectionCache = {
+  /** Weak keys discard replaced streaming messages once no state references them. */
+  entries: WeakMap<Kilo2Message, CachedMessageProjection>;
+  lastAccess: number;
+};
+
 /**
- * Per-message projections keyed by immutable `Kilo2Message` identity. Bounded by entry
- * count, expires on a fixed TTL, and can be dropped per session.
+ * Per-session message projections keyed by immutable `Kilo2Message` identity. Weak keys
+ * bound memory to live messages, sessions are bounded and expire on a fixed TTL, and each
+ * session can be dropped independently without affecting shared messages in other sessions.
  */
-const messageProjectionCache = new Map<Kilo2Message, CachedMessageProjection>();
+const sessionMessageProjectionCaches = new Map<string | undefined, SessionProjectionCache>();
 
 /** Drop cached message projections, optionally only those read for one session. */
 export function clearNativeConversationProjectionCache(sessionID?: string): void {
   if (sessionID === undefined) {
-    messageProjectionCache.clear();
+    sessionMessageProjectionCaches.clear();
     return;
   }
-  for (const [message, entry] of messageProjectionCache)
-    if (entry.sessionID === sessionID) messageProjectionCache.delete(message);
+  sessionMessageProjectionCaches.delete(sessionID);
+}
+
+function sweepExpiredSessionProjectionCaches(now: number): void {
+  // Map insertion order is LRU order, so the oldest entries expire first.
+  for (const [sessionID, cache] of sessionMessageProjectionCaches) {
+    if (now - cache.lastAccess < NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS) break;
+    sessionMessageProjectionCaches.delete(sessionID);
+  }
+}
+
+function messageProjectionCacheForSession(
+  sessionID: string | undefined,
+  now: number
+): WeakMap<Kilo2Message, CachedMessageProjection> {
+  sweepExpiredSessionProjectionCaches(now);
+  let cache = sessionMessageProjectionCaches.get(sessionID);
+  if (cache) {
+    // Refresh insertion order so eviction drops the least recently used session.
+    sessionMessageProjectionCaches.delete(sessionID);
+  } else {
+    cache = { entries: new WeakMap<Kilo2Message, CachedMessageProjection>(), lastAccess: now };
+  }
+  cache.lastAccess = now;
+  sessionMessageProjectionCaches.set(sessionID, cache);
+  while (sessionMessageProjectionCaches.size > NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_SESSIONS) {
+    const oldest = sessionMessageProjectionCaches.keys().next();
+    if (oldest.done) break;
+    sessionMessageProjectionCaches.delete(oldest.value);
+  }
+  return cache.entries;
 }
 
 function refreshCachedAssetState(
@@ -323,15 +357,15 @@ function assetDependenciesMatch(
 }
 
 function readCachedMessageProjection(
+  cache: WeakMap<Kilo2Message, CachedMessageProjection>,
   message: Kilo2Message,
-  sessionID: string | undefined,
   assetURLs: Readonly<Record<string, string>> | undefined,
   unavailable: ReadonlySet<string> | undefined,
   now: number
 ): CachedMessageProjection {
-  let entry = messageProjectionCache.get(message);
+  let entry = cache.get(message);
   if (entry && now >= entry.expiresAt) {
-    messageProjectionCache.delete(message);
+    cache.delete(message);
     entry = undefined;
   }
   if (entry) {
@@ -346,7 +380,6 @@ function readCachedMessageProjection(
       unresolved: classification.unresolved,
       incomplete: classification.incomplete,
       expiresAt: now + NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS,
-      sessionID,
       hasProjection: false,
       projected: undefined,
       projectedSessionID: '',
@@ -357,14 +390,8 @@ function readCachedMessageProjection(
       projectedModelVariant: undefined,
       projectedParentID: '',
     };
-    messageProjectionCache.set(message, entry);
-    while (messageProjectionCache.size > NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES) {
-      const oldest = messageProjectionCache.keys().next().value;
-      if (oldest === undefined) break;
-      messageProjectionCache.delete(oldest);
-    }
+    cache.set(message, entry);
   }
-  if (sessionID !== undefined) entry.sessionID = sessionID;
   return entry;
 }
 
@@ -412,6 +439,7 @@ export function readNativeConversation(state: NativeSessionState): NativeConvers
   const session = state.session && withDisplayLocation(state.session);
   const unavailable = new Set(state.unavailableAssetKeys ?? []);
   const now = Date.now();
+  const projectionCache = messageProjectionCacheForSession(session?.id, now);
   const incompleteIDs: string[] = [];
   const blockedMessageIDs: string[] = [];
   const blockedIDSet = new Set<string>();
@@ -431,8 +459,8 @@ export function readNativeConversation(state: NativeSessionState): NativeConvers
     // withheld from the display without being reported as missing content, unless the
     // snapshot declared that key unavailable.
     const entry = readCachedMessageProjection(
+      projectionCache,
       item.message,
-      session?.id,
       state.assetURLs,
       unavailable,
       now

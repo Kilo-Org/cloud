@@ -1340,6 +1340,7 @@ test('cached message projections validate session, parent, asset, incomplete, cl
   const nextURL = 'data:image/png;base64,BAUG';
   const remapped = readNativeConversation({
     ...state,
+    session: changedModel,
     messages: [media],
     assetURLs: { [key]: nextURL },
   });
@@ -1399,6 +1400,144 @@ test('cached message projections validate session, parent, asset, incomplete, cl
       messages: [userB, { seq: 3, message: assistant }],
     });
     expect(afterExpiry.messages[1]).not.toBe(beforeExpiry.messages[1]);
+  } finally {
+    now.mockRestore();
+    clearNativeConversationProjectionCache();
+  }
+});
+
+test('projection caching stays warm across large transcripts without retaining replaced streams', () => {
+  clearNativeConversationProjectionCache();
+  const messages: NativeSnapshotMessage[] = Array.from(
+    { length: 1100 },
+    (_, index): NativeSnapshotMessage => ({
+      seq: index + 1,
+      message: {
+        id: `msg_cache_large_${index}`,
+        type: 'assistant',
+        time: { created: index + 1, completed: index + 1 },
+        content: [{ type: 'text', text: `part ${index}` }],
+      },
+    })
+  );
+  const first = readNativeConversation({ ...state, messages });
+  const repeated = readNativeConversation({ ...state, messages });
+  expect(repeated.messages[0]).toBe(first.messages[0]);
+  expect(repeated.messages.at(-1)).toBe(first.messages.at(-1));
+  expect(repeated.messages.every((message, index) => message === first.messages[index])).toBe(true);
+
+  const streamed = (text: string): NativeSnapshotMessage => ({
+    seq: 1101,
+    message: {
+      id: 'msg_cache_large_stream',
+      type: 'assistant',
+      time: { created: 1 },
+      content: [{ type: 'text', text }],
+    },
+  });
+  const beforeDelta = readNativeConversation({ ...state, messages: [streamed('first')] });
+  const afterDelta = readNativeConversation({ ...state, messages: [streamed('second')] });
+  expect(afterDelta.messages[0]).not.toBe(beforeDelta.messages[0]);
+  expect(afterDelta.messages[0]?.parts[0]).toMatchObject({ type: 'text', text: 'second' });
+  clearNativeConversationProjectionCache();
+});
+
+test('clearing one session projection cache preserves another session sharing the message', () => {
+  clearNativeConversationProjectionCache();
+  const message: NativeSnapshotMessage = {
+    seq: 1,
+    message: {
+      id: 'msg_cache_shared',
+      type: 'user',
+      time: { created: 1 },
+      text: 'Shared',
+    },
+  };
+  const otherSession = { ...session, id: 'ses_native_other' };
+  const firstSession = readNativeConversation({ ...state, session, messages: [message] });
+  const firstOther = readNativeConversation({
+    ...state,
+    session: otherSession,
+    messages: [message],
+  });
+  expect(firstOther.messages[0]).not.toBe(firstSession.messages[0]);
+
+  clearNativeConversationProjectionCache(session.id);
+  const afterClearSession = readNativeConversation({ ...state, session, messages: [message] });
+  expect(afterClearSession.messages[0]).not.toBe(firstSession.messages[0]);
+  const afterClearOther = readNativeConversation({
+    ...state,
+    session: otherSession,
+    messages: [message],
+  });
+  expect(afterClearOther.messages[0]).toBe(firstOther.messages[0]);
+  clearNativeConversationProjectionCache();
+});
+
+test('projection cache bounds sessions, evicts least recently used and handles unset sessions', () => {
+  clearNativeConversationProjectionCache();
+  const snapshot = (id: string): NativeSnapshotMessage => ({
+    seq: 1,
+    message: { id, type: 'user', time: { created: 1 }, text: id },
+  });
+  const read = (sessionID: string | undefined, message: NativeSnapshotMessage) =>
+    readNativeConversation({
+      ...state,
+      session: sessionID === undefined ? undefined : { ...session, id: sessionID },
+      messages: [message],
+    });
+  try {
+    // Seed the unset-session cache first; its key precedes every session key.
+    read(undefined, snapshot('msg_cache_unset'));
+    const firstMessage = snapshot('msg_cache_lru_0');
+    const first = read('ses_cache_lru_0', firstMessage);
+    const secondMessage = snapshot('msg_cache_lru_1');
+    const second = read('ses_cache_lru_1', secondMessage);
+    for (let index = 2; index < 63; index += 1) {
+      read(`ses_cache_lru_${index}`, snapshot(`msg_cache_lru_${index}`));
+    }
+    // 1 unset session + 63 sessions fill the cache; refresh the first session to MRU.
+    expect(read('ses_cache_lru_0', firstMessage).messages[0]).toBe(first.messages[0]);
+    read('ses_cache_lru_63', snapshot('msg_cache_lru_63'));
+    read('ses_cache_lru_64', snapshot('msg_cache_lru_64'));
+    expect(read('ses_cache_lru_0', firstMessage).messages[0]).toBe(first.messages[0]);
+    expect(read('ses_cache_lru_1', secondMessage).messages[0]).not.toBe(second.messages[0]);
+  } finally {
+    clearNativeConversationProjectionCache();
+  }
+});
+
+test('projection cache sweeps idle expired sessions on TTL', () => {
+  clearNativeConversationProjectionCache();
+  const baseline = 2_000_000;
+  const now = jest.spyOn(Date, 'now').mockReturnValue(baseline);
+  const snapshot = (id: string): NativeSnapshotMessage => ({
+    seq: 1,
+    message: { id, type: 'user', time: { created: 1 }, text: id },
+  });
+  const read = (sessionID: string, message: NativeSnapshotMessage) =>
+    readNativeConversation({
+      ...state,
+      session: { ...session, id: sessionID },
+      messages: [message],
+    });
+  try {
+    const expiredMessage = snapshot('msg_cache_ttl_expired');
+    const expired = read('ses_cache_ttl_expired', expiredMessage);
+
+    now.mockReturnValue(baseline + 30_000);
+    const activeMessage = snapshot('msg_cache_ttl_active');
+    const active = read('ses_cache_ttl_active', activeMessage);
+
+    now.mockReturnValue(baseline + 60_000);
+    // A read at the expired session's deadline eagerly sweeps it from the session map.
+    read('ses_cache_ttl_probe', snapshot('msg_cache_ttl_probe'));
+    expect(read('ses_cache_ttl_active', activeMessage).messages[0]).toBe(active.messages[0]);
+
+    // Step back before the expired entry's own deadline so a lazy per-entry hit would
+    // still succeed unless the idle session was eagerly swept.
+    now.mockReturnValue(baseline + 30_000);
+    expect(read('ses_cache_ttl_expired', expiredMessage).messages[0]).not.toBe(expired.messages[0]);
   } finally {
     now.mockRestore();
     clearNativeConversationProjectionCache();

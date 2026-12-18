@@ -306,7 +306,11 @@ function stopPath(
 export class SandboxContainers extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
-    markRetryable(this.prototype.getEgressAudit, this.prototype.currentImage);
+    markRetryable(
+      this.prototype.getEgressAudit,
+      this.prototype.currentImage,
+      this.prototype.outboundCredentialTarget
+    );
     /* oxlint-enable typescript/unbound-method */
   }
 
@@ -462,14 +466,17 @@ export class SandboxContainers extends DurableObject<Env> {
         return { started: false, startSource: recordedStartSource(stored) };
       }
       await this.installLaunchInstance(stored, input.instance);
+      await this.fillCredentialTarget(ref, 'sandbox');
       return { started: false, startSource: recordedStartSource(stored) };
     }
     if (stored.state === 'launching' && sameRef) {
       if (phase === 'not_started') {
         const record = await this.installLaunchInstance(stored, input.instance);
+        await this.fillCredentialTarget(ref, 'sandbox');
         return this.resumePreExecLaunch(record, ref, input, signal);
       }
       if (phase === 'exec_pending' || phase === 'missing') {
+        await this.fillCredentialTarget(ref, 'sandbox');
         return this.adoptUncertainWrapper(stored, ref, input, phase === 'missing');
       }
       throw new Error('Container wrapper attempt phase is unknown');
@@ -537,6 +544,7 @@ export class SandboxContainers extends DurableObject<Env> {
       }
       const container = this.requiredContainer();
       if (stored.allocationRef === ref && stored.state === 'running') {
+        await this.fillCredentialTarget(ref, 'environment-build');
         await this.installOutboundProxy(container, { allocationRef: ref }, 'environment-build');
         await this.deliverBuilderRunner(this.requiredContainer(), input.runner, input.deadlineAt);
         return { started: false, startSource: 'image' };
@@ -555,6 +563,7 @@ export class SandboxContainers extends DurableObject<Env> {
         ) {
           throw new Error('Builder container main process is not the environment builder');
         }
+        await this.fillCredentialTarget(ref, 'environment-build');
         await this.installOutboundProxy(container, { allocationRef: ref }, 'environment-build');
         await this.deliverBuilderRunner(container, input.runner, input.deadlineAt);
         return { started: true, startSource: 'image' };
@@ -1000,9 +1009,16 @@ export class SandboxContainers extends DurableObject<Env> {
     return this.finishStop(stopping);
   }
 
-  async ensureLeaseAtLeast(allocationRef: string, ms: number): Promise<void> {
+  async ensureLeaseAtLeast(
+    allocationRef: string,
+    ms: number,
+    credentialTarget?: OutboundCredentialTarget
+  ): Promise<void> {
     const record = await this.readRecord();
     if (record.allocationRef !== allocationRef) return;
+    if (credentialTarget === 'sandbox' || credentialTarget === 'environment-build') {
+      await this.fillCredentialTarget(allocationRef, credentialTarget);
+    }
     const container = this.ctx.container;
     if (!container) return;
     await this.applyContainerLease(container, ms);
@@ -1019,6 +1035,7 @@ export class SandboxContainers extends DurableObject<Env> {
     if (record.allocationRef !== allocationRef) return 'not_owner';
     const container = this.ctx.container;
     if (!container || container.running !== true) return 'not_running';
+    await this.fillCredentialTarget(allocationRef, 'sandbox');
     await this.applyContainerLease(container, ms);
     return 'renewed';
   }
@@ -2160,6 +2177,20 @@ export class SandboxContainers extends DurableObject<Env> {
 
   private async writeRecord(record: ContainersRecord): Promise<void> {
     await this.ctx.storage.put(RECORD_KEY, record);
+  }
+
+  /**
+   * Fill a missing launch role only from the platform-owned path that owns the
+   * allocation. A recorded role is never overwritten, and no container state is
+   * read to decide it.
+   */
+  private async fillCredentialTarget(
+    allocationRef: string,
+    credentialTarget: OutboundCredentialTarget
+  ): Promise<void> {
+    const latest = await this.readRecord();
+    if (latest.allocationRef !== allocationRef || latest.credentialTarget !== undefined) return;
+    await this.writeRecord({ ...latest, credentialTarget });
   }
 
   private async markWrapperAttempt(wrapperAttempt: WrapperAttempt): Promise<void> {

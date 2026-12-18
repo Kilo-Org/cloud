@@ -35,6 +35,7 @@ import {
 import type { Env } from '../types.js';
 import type { ContainersOutboundProps } from './containers-outbound.js';
 import { encodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
+import { retryableMethodNames } from '../utils/retryable-registry.js';
 
 // The fake proves coordinator ordering only. It does not prove that exec behaves as assumed, and it
 // fails any attempt to snapshot the container so a stop that snapshots cannot pass silently.
@@ -2649,6 +2650,75 @@ describe('SandboxContainers outbound credential target', () => {
     });
     await expect(invalid.instance.outboundCredentialTarget()).resolves.toBeNull();
     expect(invalid.container.execCalls).toHaveLength(0);
+  });
+
+  it('marks the target lookup retryable', () => {
+    expect(retryableMethodNames(SandboxContainers.prototype)).toContain('outboundCredentialTarget');
+  });
+
+  it('records the sandbox role for a legacy record on same-allocation launch and lease renewal', async () => {
+    const ref = allocationRef(SANDBOX_ID, false);
+    const launched = setup({
+      running: true,
+      record: { ...idleRecord, state: 'running', allocationRef: ref },
+    });
+    await launched.instance.launchWrapper({
+      command: supervisorStartup(),
+      allocationRef: ref,
+      env: {},
+      instance: 'standard-3',
+    });
+    expect(launched.readRecord().credentialTarget).toBe('sandbox');
+    await expect(launched.instance.outboundCredentialTarget()).resolves.toBe('sandbox');
+    expect(launched.container.execCalls).toHaveLength(0);
+
+    const renewed = setup({
+      running: true,
+      record: { ...idleRecord, state: 'running', allocationRef: ref },
+    });
+    await expect(renewed.instance.renewConnectedLease(ref, 60_000)).resolves.toBe('renewed');
+    expect(renewed.readRecord().credentialTarget).toBe('sandbox');
+
+    const leased = setup({
+      running: true,
+      record: { ...idleRecord, state: 'running', allocationRef: ref },
+    });
+    await leased.instance.ensureLeaseAtLeast(ref, 60_000, 'sandbox');
+    expect(leased.readRecord().credentialTarget).toBe('sandbox');
+  });
+
+  it('records the builder role for a legacy running builder on same-allocation launch', async () => {
+    const ref = allocationRef(SANDBOX_ID, false);
+    const builder = setup({
+      running: true,
+      record: { ...idleRecord, state: 'running', allocationRef: ref },
+    });
+    await launchBuilder(builder.instance, ref);
+    expect(builder.readRecord().credentialTarget).toBe('environment-build');
+    await expect(builder.instance.outboundCredentialTarget()).resolves.toBe('environment-build');
+    expect(builder.container.execCalls).toHaveLength(1);
+  });
+
+  it('does not overwrite a recorded target or accept an invalid lease role', async () => {
+    const ref = allocationRef(SANDBOX_ID, false);
+    const recorded = setup({
+      running: true,
+      record: {
+        ...idleRecord,
+        state: 'running',
+        allocationRef: ref,
+        credentialTarget: 'environment-build',
+      },
+    });
+    await recorded.instance.ensureLeaseAtLeast(ref, 60_000, 'sandbox');
+    expect(recorded.readRecord().credentialTarget).toBe('environment-build');
+
+    const invalid = setup({
+      running: true,
+      record: { ...idleRecord, state: 'running', allocationRef: ref },
+    });
+    await invalid.instance.ensureLeaseAtLeast(ref, 60_000, 'unexpected' as never);
+    expect(invalid.readRecord().credentialTarget).toBeUndefined();
   });
 });
 

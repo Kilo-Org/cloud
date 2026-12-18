@@ -144,6 +144,7 @@ export function createBuilderProvider(deps: {
       logicalSandboxId: allocation.sandboxId,
       allocationName: allocation.sandboxId,
       instance: allocation.instance,
+      credentialTarget: 'environment-build',
       getContainer: id => deps.containers.getByName(id),
     });
   }
@@ -192,7 +193,7 @@ export function createBuilderProvider(deps: {
               deadlineAt: launch.deadlineAt,
               command: await startup(allocation, launch, descriptor),
             });
-            await stub().ensureLeaseAtLeast(ref, leaseAtLeastMs());
+            await stub().ensureLeaseAtLeast(ref, leaseAtLeastMs(), 'environment-build');
           },
           capture: captureId => stub().captureSnapshot(ref, captureId),
           stop: () => adapter.stop(ref),

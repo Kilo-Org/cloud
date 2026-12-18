@@ -87,6 +87,7 @@ export function createProviderAdapter(
       return createCloudflareContainersProviderAdapter({
         logicalSandboxId: deps.sandboxId,
         allocationName,
+        credentialTarget: 'sandbox',
         ...(instance === undefined ? {} : { instance }),
         ...(pin.egressAllowlist === undefined ? {} : { egressAllowlist: pin.egressAllowlist }),
         ...(pin.egressAudit === true ? { egressAudit: true } : {}),

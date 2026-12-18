@@ -73,7 +73,8 @@ export async function resolveOutboundCredential(
   if (target !== undefined && target !== 'sandbox') return null;
   if (!matchesContainer(parsed.sandboxId)) return null;
   // A stale sandbox interception carries no target; use the platform-recorded
-  // launch target and return null when a legacy record has none.
+  // launch target, which same-allocation launch and lease paths fill for legacy
+  // records, and fail closed while it is absent.
   if (target === undefined && (await recordedContainerTarget()) !== 'sandbox') return null;
   if (!env.SANDBOX_CONTROL) throw sanitize(undefined);
   try {

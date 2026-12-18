@@ -198,7 +198,42 @@ function extractFileHttpRegistrations(code: string): Set<string> {
       registrations.add(`GET ${routePath}`);
     }
   }
+  // OAuthProvider `apiRoute: '/mcp'` paired with explicit POST-only enforcement in the handler.
+  for (const match of code.matchAll(/\bapiRoute\s*:\s*['"]([^'"]+)['"]/g)) {
+    const routePath = match[1];
+    if (routePath && /request\.method\s*!==\s*['"]POST['"]/.test(code)) {
+      registrations.add(`POST ${routePath}`);
+    }
+  }
   return registrations;
+}
+
+function followBarrelReexport(
+  filePath: string,
+  symbolName: string,
+  fileCodeMap: ReadonlyMap<string, string>
+): string {
+  const code = fileCodeMap.get(filePath);
+  if (!code) return filePath;
+  for (const match of code.matchAll(
+    /export\s*\{([\s\S]*?)\}\s*from\s*['"]([^'"]+)['"]/g
+  )) {
+    const names = match[1];
+    const spec = match[2];
+    if (!names || !spec) continue;
+    const exported = names
+      .split(',')
+      .map(part => {
+        const cleaned = part.trim().replace(/^type\s+/, '');
+        const asParts = cleaned.split(/\s+as\s+/);
+        return (asParts[1] ?? asParts[0])?.trim();
+      })
+      .filter(Boolean);
+    if (exported.includes(symbolName)) {
+      return resolveLocalModule(filePath, spec) ?? filePath;
+    }
+  }
+  return filePath;
 }
 
 function parseRelativeImports(filePath: string, code: string): Map<string, string> {
@@ -311,8 +346,9 @@ function indexServiceSources(serviceName: string, serviceDir: string): ServiceSo
       const mountPrefix = match[1];
       const routerSym = match[2];
       if (!mountPrefix || !routerSym) continue;
-      const targetFile = imports.get(routerSym);
-      if (!targetFile) continue;
+      const importedFile = imports.get(routerSym);
+      if (!importedFile) continue;
+      const targetFile = followBarrelReexport(importedFile, routerSym, fileCodeMap);
       mountedFiles.add(targetFile);
       const subRegs = fileRegsMap.get(targetFile);
       if (!subRegs) continue;

@@ -23,6 +23,7 @@ import {
   type StripeSubscriptionSnapshot,
 } from '@/lib/service-fees/kilo-pass-classification-audit';
 import { assertServiceFeeAuditReadOnly } from '@/lib/service-fees/read-only';
+import type { ScriptOutcome } from '@/scripts/lib/script-outcome';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 
 export function createDatabaseKiloPassClassificationStore(): KiloPassClassificationAuditStore {
@@ -107,7 +108,7 @@ export async function retrieveStripeSubscriptionSnapshot(
   }
 }
 
-export async function run(...args: string[]): Promise<void> {
+export async function run(...args: string[]): Promise<ScriptOutcome | void> {
   assertServiceFeeAuditReadOnly(args);
   const report = await auditKiloPassClassifications({
     knownKiloPassPriceIds: new Set(getKnownStripePriceIdsForKiloPass()),
@@ -116,7 +117,7 @@ export async function run(...args: string[]): Promise<void> {
     retrieveSubscription: retrieveStripeSubscriptionSnapshot,
   });
   if (report.unclassifiableCount > 0) {
-    process.exitCode = 1;
+    return { exitCode: 1 };
   }
 }
 

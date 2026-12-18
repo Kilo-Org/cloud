@@ -20,6 +20,7 @@ import {
   type RestrictedCouponAlertPayload,
   type StripeCouponSnapshot,
 } from '@/lib/service-fees/restricted-coupon-audit';
+import type { ScriptOutcome } from '@/scripts/lib/script-outcome';
 import { sendAdminSlackNotification } from '@kilocode/web-shared/lib/slack/admin-notifications';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 
@@ -58,7 +59,7 @@ export async function listFeeBearingStripeProductIds(): Promise<string[]> {
   return [...productIds].sort((left, right) => left.localeCompare(right));
 }
 
-export async function run(...args: string[]): Promise<void> {
+export async function run(...args: string[]): Promise<ScriptOutcome | void> {
   const parsed = parseRestrictedCouponAuditArgs(args);
   const report = await auditRestrictedCoupons({
     listCoupons: listStripeCouponSnapshots,
@@ -67,7 +68,7 @@ export async function run(...args: string[]): Promise<void> {
     capture: parsed.alert ? captureRestrictedCouponDetection : undefined,
   });
   if (report.findings.length > 0) {
-    process.exitCode = 1;
+    return { exitCode: 1 };
   }
 }
 

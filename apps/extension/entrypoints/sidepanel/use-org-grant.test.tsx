@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-/* eslint-disable jest/no-hooks, jest/no-untyped-mock-factory, max-expects, max-lines, max-params, promise/prefer-await-to-callbacks, vitest/no-hooks, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title, vitest/require-top-level-describe -- the hook tests share mutable fixtures for the session boundary */
+/* eslint-disable init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, max-expects, max-lines, max-params, no-useless-undefined, promise/prefer-await-to-callbacks, react/globals, sort-keys, vitest/no-hooks, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title, vitest/require-top-level-describe -- the hook tests share mutable fixtures for the session boundary */
 import { act, render, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { UTS_TARGETS } from '@/src/shared/uts-target';

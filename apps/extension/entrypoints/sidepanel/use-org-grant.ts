@@ -189,16 +189,21 @@ export const useOrgGrant = (
         if (capture.signal.aborted) {
           return;
         }
-        setResult(previous => ({
-          grant:
-            status.kind === 'signedIn'
-              ? { grantId: status.grantId, subject: status.subject }
-              : previous.key === identityKey
-                ? previous.grant
-                : null,
-          key: identityKey,
-          state: stateAfterSignIn(status),
-        }));
+        setResult(previous => {
+          const { grant: previousGrant, key } = previous;
+          if (status.kind === 'signedIn') {
+            return {
+              grant: { grantId: status.grantId, subject: status.subject },
+              key: identityKey,
+              state: stateAfterSignIn(status),
+            };
+          }
+          return {
+            grant: key === identityKey ? previousGrant : null,
+            key: identityKey,
+            state: stateAfterSignIn(status),
+          };
+        });
       } catch {
         if (!capture.signal.aborted) {
           setResult(previous => ({

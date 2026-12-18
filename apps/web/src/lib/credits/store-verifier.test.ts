@@ -390,15 +390,57 @@ describe('verifyGooglePlayCreditPurchase', () => {
     });
   });
 
-  it('rejects an unknown product id', async () => {
+  it('rejects an unknown product id without calling Google Play', async () => {
     const { verifyGooglePlayCreditPurchase } = loadVerifier();
-    mockGetGooglePlayProductPurchase.mockResolvedValueOnce(
-      productPurchase({ productId: 'unknown_sku' })
-    );
 
     await expect(
-      verifyGooglePlayCreditPurchase({ productId: 'unknown_sku', purchaseToken: 'purchase-token' })
+      verifyGooglePlayCreditPurchase({
+        productId: 'unknown_sku',
+        purchaseToken: 'purchase-token',
+      })
     ).rejects.toThrow('Google Play purchase product is not a credit pack');
+    expect(mockGetGooglePlayProductPurchase).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'gaxios response status', error: { response: { status: 400 } }, status: 400 },
+    { label: 'top-level status', error: { status: 404 }, status: 404 },
+    { label: 'numeric code', error: { code: 410 }, status: 410 },
+  ])('maps a terminal $label rejection without leaking the token', async ({ error, status }) => {
+    const { verifyGooglePlayCreditPurchase } = loadVerifier();
+    mockGetGooglePlayProductPurchase.mockRejectedValueOnce({
+      ...error,
+      message: 'provider failure for purchase-token: raw upstream detail',
+    });
+
+    const rejection = verifyGooglePlayCreditPurchase({
+      productId: 'credits_usd10',
+      purchaseToken: 'purchase-token',
+    });
+
+    await expect(rejection).rejects.toBeInstanceOf(StoreVerificationError);
+    await expect(rejection).rejects.toThrow(`Google Play rejected the purchase (HTTP ${status})`);
+    const message = await rejection.catch((caught: Error) => caught.message);
+    expect(message).not.toContain('purchase-token');
+    expect(message).not.toContain('raw upstream detail');
+  });
+
+  it.each([
+    { label: 'auth', error: { response: { status: 401 } } },
+    { label: 'forbidden', error: { status: 403 } },
+    { label: 'rate limit', error: { code: 429 } },
+    { label: 'server', error: { response: { status: 503 } } },
+    { label: 'untyped', error: new Error('network unavailable') },
+  ])('propagates a retryable $label failure unchanged', async ({ error }) => {
+    const { verifyGooglePlayCreditPurchase } = loadVerifier();
+    mockGetGooglePlayProductPurchase.mockRejectedValueOnce(error);
+
+    await expect(
+      verifyGooglePlayCreditPurchase({
+        productId: 'credits_usd10',
+        purchaseToken: 'purchase-token',
+      })
+    ).rejects.toBe(error);
   });
 
   // The live API omits `productId` for a one-time product purchase, so a response

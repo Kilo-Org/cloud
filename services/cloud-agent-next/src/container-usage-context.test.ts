@@ -491,6 +491,7 @@ it.each([
   'sku_unit_mismatch',
   'sku_not_accepting_new_usage',
   'invalid_billing_attribution',
+  'shadow_not_admitted',
 ] as const)('classifies permanent billing rejection %s without retrying', code => {
   expect(
     billingAdmissionFailureFromError(new ContainerUsageAdmissionError(code, 'Rejected'))

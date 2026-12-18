@@ -207,7 +207,10 @@ function createInternalApiContext(options: {
     authToken: effectiveAuthToken,
     request: { headers } as Request,
     env: {
-      CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('shadow') },
+      CONTAINER_USAGE_METER: {
+        getBillingMode: vi.fn().mockResolvedValue('shadow'),
+        getBillingPolicy: vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false }),
+      },
       SANDBOX_SESSION: {
         idFromName: vi.fn((id: string) => ({ id })),
         get: options.getSessionStub ?? vi.fn(() => doStub),

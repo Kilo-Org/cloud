@@ -105,15 +105,113 @@ describe('a transient BYOC entitlement lookup', () => {
   });
 });
 
+describe('managed workspace admission', () => {
+  const binding = { kind: 'cloudflare-containers' as const };
+
+  function managedEnv(getBillingPolicy: ReturnType<typeof vi.fn>) {
+    return {
+      ...env,
+      CONTAINER_USAGE_METER: { getBillingPolicy },
+    } as unknown as Env;
+  }
+
+  it.each([
+    { policy: 'charged', admitted: true },
+    { policy: 'exempt', admitted: true },
+    { policy: 'shadow', admitted: true },
+  ])('records a fresh admitted policy for %j', async admission => {
+    const getBillingPolicy = vi.fn().mockResolvedValue(admission);
+    await expect(
+      admitWorkspaceCompute({
+        env: managedEnv(getBillingPolicy),
+        owner: { userId: 'user-managed', orgId: null },
+        providerBinding: binding,
+        allocation: 'cloudflare-containers-standard-3',
+      })
+    ).resolves.toEqual({
+      ok: true,
+      freshAdmission: { policy: admission.policy, admitted: true },
+    });
+    expect(getBillingPolicy).toHaveBeenCalledWith({
+      service: 'cloud-agent-next-sandbox-containers-standard3',
+      subject: { type: 'user', id: 'user-managed' },
+    });
+  });
+
+  it('denies a fresh shadow policy that is not admitted', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false });
+    await expect(
+      admitWorkspaceCompute({
+        env: managedEnv(getBillingPolicy),
+        owner: { userId: 'user-shadow', orgId: null },
+        providerBinding: binding,
+        allocation: 'cloudflare-containers-standard-3',
+      })
+    ).resolves.toEqual({ ok: false, reason: 'managed_compute_not_paid' });
+  });
+
+  it('reuses a recorded admission without re-evaluating policy but keeps live checks', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false });
+    const input = {
+      env: managedEnv(getBillingPolicy),
+      owner: { userId: 'user-recorded', orgId: null },
+      providerBinding: binding,
+      allocation: 'cloudflare-containers-standard-3',
+      recordedAdmission: {
+        admitted: true as const,
+        policy: 'shadow' as const,
+        billingGeneration: 'gen-1',
+      },
+    };
+    await expect(admitWorkspaceCompute(input)).resolves.toEqual({ ok: true });
+    expect(getBillingPolicy).not.toHaveBeenCalled();
+
+    vi.mocked(findKiloUserPepper).mockResolvedValueOnce({ pepper: null, blocked: true });
+    await expect(admitWorkspaceCompute(input)).resolves.toEqual({
+      ok: false,
+      reason: 'account_blocked',
+    });
+
+    await expect(
+      admitWorkspaceCompute({
+        ...input,
+        env: { ...managedEnv(getBillingPolicy), SANDBOX_V1_ENABLED_IDS: '' },
+      })
+    ).resolves.toEqual({ ok: false, reason: 'rollout_not_enabled' });
+  });
+
+  it('keeps the live BYOC check when a recorded admission exists', async () => {
+    const owner = { userId: 'user-recorded-aws', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready')
+    );
+    await expect(
+      admitWorkspaceCompute({
+        env,
+        owner,
+        providerBinding: awsBinding(owner.userId),
+        allocation: 'aws-ec2-4g',
+        recordedAdmission: { admitted: true, billingGeneration: 'gen-1' },
+      })
+    ).resolves.toEqual({ ok: false, reason: 'byoc_not_ready' });
+  });
+});
+
 describe('the default provider of a new create', () => {
   const managedEnv = {
     ...env,
     SANDBOX_V1_MANAGED_COMPUTE_IDS: '*',
-    CONTAINER_USAGE_METER: { getBillingMode: vi.fn(async () => 'paid') },
+    CONTAINER_USAGE_METER: {
+      getBillingMode: vi.fn(async () => 'paid'),
+      getBillingPolicy: vi.fn(async () => ({ policy: 'charged', admitted: true })),
+    },
   } as unknown as Env;
   const unmanagedEnv = {
     ...env,
-    CONTAINER_USAGE_METER: { getBillingMode: vi.fn(async () => 'shadow') },
+    CONTAINER_USAGE_METER: {
+      getBillingMode: vi.fn(async () => 'shadow'),
+      getBillingPolicy: vi.fn(async () => ({ policy: 'shadow', admitted: false })),
+    },
   } as unknown as Env;
 
   it('falls through an unknown AWS lookup to paid managed compute', async () => {

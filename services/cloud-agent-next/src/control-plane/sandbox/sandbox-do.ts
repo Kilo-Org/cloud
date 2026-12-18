@@ -207,7 +207,7 @@ import {
   createAllocation,
   type AllocationEventOwners,
 } from './allocation-events.js';
-import { createWorkspaceLeaseState, workspaceComputeAdmission } from './workspace-lease.js';
+import { createWorkspaceLeaseState, previewWorkspaceComputeAdmission } from './workspace-lease.js';
 import { createWorkspaceStopState, stopWorkspace } from './workspace-stop.js';
 import { createProviderRuntime } from './provider-runtime.js';
 
@@ -1285,31 +1285,39 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if ((await this.owners.sessions.owner()) !== scope.ownerId) return { status: 'not_running' };
     const workspace = readWorkspaceSpec(this.db);
     const workspaceOwned = workspace !== null && isSandboxV1Workspace(workspace);
+    const allocation = await this.owners.allocation.read();
     if (workspaceOwned) {
       if (
         workspace.workspaceId !== scope.scopeId ||
         workspace.spec.owner.userId !== scope.ownerId ||
         workspace.spec.owner.orgId !== scope.organizationId ||
         workspace.desiredState !== 'ready' ||
-        !(await workspaceComputeAdmission(this.platform, this.db, this.owners)).ok
+        !(
+          await previewWorkspaceComputeAdmission(
+            this.platform,
+            this.db,
+            this.owners,
+            allocation.allocationId
+          )
+        ).ok
       )
         return { status: 'not_running' };
     } else if (!hasPreviewWorkspaceBinding(await listRoutes(this.db), scope)) {
       return { status: 'not_running' };
     }
-    const allocation = await this.owners.allocation.read();
-    if (workspaceOwned && (allocation.kind !== 'connected' || allocation.allocationId === null)) {
+    const current = workspaceOwned ? await this.owners.allocation.read() : allocation;
+    if (workspaceOwned && (current.kind !== 'connected' || current.allocationId === null)) {
       return { status: 'not_running' };
     }
     const target = resolvePreviewTarget({
-      allocationKind: allocation.kind,
-      allocationId: allocation.allocationId,
-      providerRef: allocation.providerRef,
+      allocationKind: current.kind,
+      allocationId: current.allocationId,
+      providerRef: current.providerRef,
       provider: this.owners.provider.kind(),
       logicalSandboxId: this.sandboxId,
     });
-    return workspaceOwned && target.status === 'ok' && allocation.allocationId !== null
-      ? { ...target, allocationGeneration: allocation.allocationId }
+    return workspaceOwned && target.status === 'ok' && current.allocationId !== null
+      ? { ...target, allocationGeneration: current.allocationId }
       : target;
   }
 

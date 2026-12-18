@@ -25,7 +25,9 @@ vi.mock('./router/handlers/organization-membership.js', () => ({
 }));
 
 const configured = Object.assign({} as Env, {
-  CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('shadow') },
+  CONTAINER_USAGE_METER: {
+    getBillingPolicy: vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false }),
+  },
   SANDBOX_SELECTION_IDS: 'org-id',
 });
 const owner = { userId: 'oauth/user', orgId: 'org-id' };
@@ -339,12 +341,12 @@ describe('review offer eligibility', () => {
   });
 
   it('keeps the policy refusal when billing fails for an organization with no selection', async () => {
-    const getBillingMode = vi.fn().mockRejectedValue(new Error('unavailable'));
+    const getBillingPolicy = vi.fn().mockRejectedValue(new Error('unavailable'));
     const env = {
       ...configured,
       SANDBOX_SELECTION_IDS: '',
       BYOC_AWS_IDS: '',
-      CONTAINER_USAGE_METER: { getBillingMode },
+      CONTAINER_USAGE_METER: { getBillingPolicy },
     } as unknown as Env;
 
     await expect(
@@ -362,15 +364,15 @@ describe('review offer eligibility', () => {
       code: 'FORBIDDEN',
       message: 'Sandbox selection is not enabled for this owner',
     });
-    expect(getBillingMode).not.toHaveBeenCalled();
+    expect(getBillingPolicy).toHaveBeenCalledTimes(4);
   });
 
   it('keeps the hosted-size policy reason for a review when billing fails', async () => {
-    const getBillingMode = vi.fn().mockRejectedValue(new Error('unavailable'));
+    const getBillingPolicy = vi.fn().mockRejectedValue(new Error('unavailable'));
     const env = {
       ...configured,
       SANDBOX_SELECTION_IDS: orgId,
-      CONTAINER_USAGE_METER: { getBillingMode },
+      CONTAINER_USAGE_METER: { getBillingPolicy },
     } as unknown as Env;
 
     const capabilities = await getSandboxSelectionCapabilities(env, admin, {
@@ -386,18 +388,37 @@ describe('review offer eligibility', () => {
       );
       expect(option?.unavailableReason).toBe(KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE);
     }
-    expect(getBillingMode).not.toHaveBeenCalled();
+    expect(getBillingPolicy).not.toHaveBeenCalled();
 
     // General Cloud Agent offers keep the billing check.
     const generalEnv = {
       ...configured,
       SANDBOX_SELECTION_IDS: '',
-      CONTAINER_USAGE_METER: { getBillingMode },
+      CONTAINER_USAGE_METER: { getBillingPolicy },
     } as unknown as Env;
     await expect(getSandboxSelectionCapabilities(generalEnv, admin)).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
     });
-    expect(getBillingMode).toHaveBeenCalledTimes(4);
+    expect(getBillingPolicy).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps the dedicated review container policy for a review offer', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+    const env = {
+      ...configured,
+      SANDBOX_SELECTION_IDS: '',
+      BYOC_AWS_IDS: '',
+      CONTAINER_USAGE_METER: { getBillingPolicy },
+    } as unknown as Env;
+
+    const capabilities = await getSandboxSelectionCapabilities(env, admin, {
+      capability: 'review',
+    });
+    expect(capabilities.enabled).toBe(true);
+    expect(getBillingPolicy).toHaveBeenCalledWith({
+      service: 'cloud-agent-next-sandbox-containers-code-review',
+      subject: { type: 'org', id: orgId },
+    });
   });
 
   it('never grants a review to a personal owner', async () => {
@@ -409,24 +430,24 @@ describe('review offer eligibility', () => {
   });
 
   it('returns no review offer to a paid personal owner, before any billing lookup', async () => {
-    const getBillingMode = vi.fn().mockResolvedValue('paid');
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
     const env = {
       ...configured,
       SANDBOX_SELECTION_IDS: '',
-      CONTAINER_USAGE_METER: { getBillingMode },
+      CONTAINER_USAGE_METER: { getBillingPolicy },
     } as unknown as Env;
     const personal = { userId: 'oauth/personal' };
 
     await expect(
       getSandboxSelectionCapabilities(env, personal, { capability: 'review' })
     ).resolves.toMatchObject({ enabled: false, options: [] });
-    expect(getBillingMode).not.toHaveBeenCalled();
+    expect(getBillingPolicy).not.toHaveBeenCalled();
 
     // The same personal account keeps its general paid Cloud Agent offers.
     const general = await getSandboxSelectionCapabilities(env, personal);
     expect(general.enabled).toBe(true);
     expect(isSandboxAllocationAvailable(general, 'cloudflare-containers-standard-3')).toBe(true);
-    expect(getBillingMode).toHaveBeenCalled();
+    expect(getBillingPolicy).toHaveBeenCalled();
   });
 });
 

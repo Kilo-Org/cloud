@@ -110,7 +110,15 @@ let changesSession: ChangesSessionStub;
 const env = {
   ENVIRONMENT: 'development',
   SANDBOX_V1_ENABLED_IDS: USER,
-  CONTAINER_USAGE_METER: { getBillingMode: mocks.billing },
+  CONTAINER_USAGE_METER: {
+    getBillingMode: mocks.billing,
+    getBillingPolicy: async () => {
+      const mode = await mocks.billing();
+      return mode === 'paid'
+        ? { policy: 'charged', admitted: true }
+        : { policy: 'shadow', admitted: false };
+    },
+  },
   HYPERDRIVE: { connectionString: 'postgres://fixture' },
   UTS_FEED: fixture.feed,
   STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
@@ -906,7 +914,10 @@ it('rechecks a downgrade, preserves the managed allowlist, and treats billing fa
     providerBinding: BINDING,
     allocation: 'cloudflare-containers-standard-3',
   };
-  await expect(admitWorkspaceCompute(options)).resolves.toEqual({ ok: true });
+  await expect(admitWorkspaceCompute(options)).resolves.toEqual({
+    ok: true,
+    freshAdmission: { policy: 'charged', admitted: true },
+  });
   mocks.billing.mockResolvedValue('shadow');
   await expect(admitWorkspaceCompute(options)).resolves.toEqual({
     ok: false,
@@ -917,7 +928,10 @@ it('rechecks a downgrade, preserves the managed allowlist, and treats billing fa
       ...options,
       env: { ...env, SANDBOX_V1_MANAGED_COMPUTE_IDS: USER },
     })
-  ).resolves.toEqual({ ok: true });
+  ).resolves.toEqual({
+    ok: true,
+    freshAdmission: { policy: 'shadow', admitted: true },
+  });
   mocks.billing.mockRejectedValue(new Error('Billing unavailable'));
   await expect(admitWorkspaceCompute(options)).resolves.toEqual({
     ok: false,

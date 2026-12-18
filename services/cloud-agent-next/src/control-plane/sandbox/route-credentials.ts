@@ -690,7 +690,7 @@ async function renewDueRouteGrants(
     if (route?.state !== 'ready' || route.grant === null) continue;
     const { scopeId, expiresAt } = route.grant;
     if (requiresSandboxV1(db)) {
-      admission ??= await workspaceComputeAdmission(platform, db, owners);
+      admission ??= await workspaceComputeAdmission(platform, db, owners, state.allocationId);
       if (!admission.ok) {
         if (admission.retryable && Date.now() < expiresAt) {
           retries.set(scopeId, Date.now() + platform.timers().credentialGrantRenewalRetryMs);

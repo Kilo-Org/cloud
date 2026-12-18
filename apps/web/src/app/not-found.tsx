@@ -1,4 +1,3 @@
-import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { Card, CardHeader, CardTitle, CardDescription, CardFooter } from '@/components/ui/card';
 
@@ -19,7 +18,8 @@ export default function NotFound() {
         </CardHeader>
         <CardFooter className="justify-end">
           <Button asChild>
-            <Link href="/">Back to dashboard</Link>
+            {/* oxlint-disable-next-line @next/next/no-html-link-for-pages -- Full document navigation keeps the 404 page in its own history entry so browser Back restores it. */}
+            <a href="/">Back to dashboard</a>
           </Button>
         </CardFooter>
       </Card>

@@ -677,6 +677,23 @@ describe('error retry scope', () => {
     expect(kept[0]).toBe(historical);
   });
 
+  it('keeps the same stripped reference for a superseded retryable error across calls', () => {
+    const moved = createConversationErrorEvent({ retry: 'turn', title: 'Old failure.' });
+    const events = [createUserMessage('first question'), moved, createUserMessage('second')];
+
+    const first = withRetryOnlyOnLatestError(events);
+    const second = withRetryOnlyOnLatestError(events);
+
+    expect(first[1]).not.toBe(moved);
+    expect(second[1]).toBe(first[1]);
+    expect(
+      isSameConversationItem(
+        { event: first[1]!, type: 'event' },
+        { event: second[1]!, type: 'event' }
+      )
+    ).toBe(true);
+  });
+
   it('drops the retry affordance only from an error the transcript moved past', () => {
     const moved = createConversationErrorEvent({ retry: 'turn', title: 'Old failure.' });
     const latest = createConversationErrorEvent({ retry: 'turn', title: 'New failure.' });

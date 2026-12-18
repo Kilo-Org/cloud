@@ -437,6 +437,25 @@ export const retryStartEvents = (
   return userIndex === -1 ? events.slice(0, errorIndex) : events.slice(0, userIndex + 1);
 };
 
+/*
+ * Events are immutable, so a superseded copy can be cached per original event
+ * and stays stable across streaming renders. The WeakMap releases entries once
+ * the original event is discarded.
+ */
+const supersededErrorCache = new WeakMap<ConversationErrorEvent, ConversationErrorEvent>();
+
+const stripErrorRetry = (event: ConversationErrorEvent): ConversationErrorEvent => {
+  const cached = supersededErrorCache.get(event);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const { retry: _retry, ...superseded } = event;
+  supersededErrorCache.set(event, superseded);
+  return superseded;
+};
+
 /** Drops the retry affordance from every error a later user message moved past. */
 export const withRetryOnlyOnLatestError = (
   events: readonly AgentConversationEvent[]
@@ -446,16 +465,11 @@ export const withRetryOnlyOnLatestError = (
   );
 
   return events.map((event, index) => {
-    if (event.type !== 'error' || index > lastUserIndex) {
+    if (event.type !== 'error' || index > lastUserIndex || event.retry === undefined) {
       return event;
     }
 
-    if (event.retry === undefined) {
-      return event;
-    }
-
-    const { retry: _retry, ...superseded } = event;
-    return superseded;
+    return stripErrorRetry(event);
   });
 };
 

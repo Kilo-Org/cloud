@@ -96,3 +96,12 @@ test('the release bundle carries the unit files it installs', () => {
   ])
     assert.ok(bundle.includes(`'${name}'`), name);
 });
+
+test('the sandbox unit delegates a runtime subgroup inside its own limits', () => {
+  const service = section(read('kilo-sandbox.service'), 'Service');
+  assert.deepEqual(values(service, 'Delegate'), ['yes']);
+  assert.deepEqual(values(service, 'DelegateSubgroup'), ['kilo-runtime']);
+  assert.deepEqual(values(service, 'MemoryMax'), ['90%']);
+  assert.deepEqual(values(service, 'TasksMax'), ['4096']);
+  assert.deepEqual(values(service, 'KillMode'), ['mixed']);
+});

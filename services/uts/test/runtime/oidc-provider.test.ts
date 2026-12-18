@@ -168,9 +168,7 @@ async function authorizeUrl(fields: Record<string, string>): Promise<string> {
  * grant store that keeps the code's nonce and answers the account's verified primary email. `amr`
  * is the UTS methods of the sign-in the code carries; the token endpoint runs under `tokenConfig`.
  */
-async function oidcSignIn(
-  options: { amr?: readonly string[]; tokenConfig?: UtsConfig } = {}
-) {
+async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsConfig } = {}) {
   const { amr = ['passkey'], tokenConfig = config } = options;
   const authTime = new Date(Date.now() - 30_000);
   // The code row keeps the nonce `/authorize` stored; the exchange returns it, as the store does.
@@ -662,7 +660,9 @@ describe('OIDC authorization code flow', () => {
     const createUrl = await authorizeUrl({ scope: 'openid', prompt: 'create' });
     const first = await call(
       new Request(loginUrl),
-      withReauthKey(oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: interacting([]) }))
+      withReauthKey(
+        oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: interacting([]) })
+      )
     );
     const loginCookie = first.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
     expect(loginCookie).toContain('__Host-uts_oidc_reauth=');

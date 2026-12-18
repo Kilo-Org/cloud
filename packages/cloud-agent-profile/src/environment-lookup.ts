@@ -5,7 +5,7 @@ import {
   organizations,
   type CloudAgentEnvironment,
 } from '@kilocode/db/schema';
-import { and, asc, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import {
   normalizeBitbucketUuid,
   normalizeGitlabCloneUrl,
@@ -14,6 +14,7 @@ import {
   type EnvironmentPlatform,
   type EnvironmentRepositoryIdentity,
 } from './environment-contracts';
+import { OPEN_SETUP_RUN_STATUSES } from './environment-setup-contracts';
 
 /**
  * Finding environments. A V1 environment holds one repository in its identity
@@ -33,6 +34,26 @@ export function setupRunOwnershipCondition(owner: EnvironmentOwner) {
   return owner.type === 'user'
     ? eq(cloud_agent_environment_setup_runs.owned_by_user_id, owner.id)
     : eq(cloud_agent_environment_setup_runs.owned_by_organization_id, owner.id);
+}
+
+/**
+ * Whether a draft environment is visible to a session because a setup run
+ * owned by the same owner, still open and not failed, names it as its draft.
+ */
+export function allowedDraftRunCondition(input: {
+  owner: EnvironmentOwner;
+  environmentId: string;
+  setupRunId: string;
+}): SQL {
+  const visibleStatuses = OPEN_SETUP_RUN_STATUSES.filter(status => status !== 'failed');
+  return sql`exists (
+    select 1
+    from ${cloud_agent_environment_setup_runs}
+    where ${cloud_agent_environment_setup_runs.id} = ${input.setupRunId}
+      and ${setupRunOwnershipCondition(input.owner)}
+      and ${cloud_agent_environment_setup_runs.draft_environment_id} = ${input.environmentId}
+      and ${inArray(cloud_agent_environment_setup_runs.status, visibleStatuses)}
+  )`;
 }
 
 type IdentityColumn =
@@ -165,56 +186,3 @@ export type EnvironmentSelection =
   | { status: 'requested-not-found' }
   /** The requested environment exists for this owner but lacks the repository. */
   | { status: 'requested-without-repository' };
-
-/**
- * Choose the environment of a session's launch repository.
- *
- * With `environmentId`, only that environment is considered: it must belong to
- * the owner and contain the repository. Without one, the owner's environments
- * that contain the repository are listed: none gives `none`, one gives `match`,
- * and several give `conflict`. It never picks an arbitrary one of several.
- */
-export async function selectEnvironmentForSession(
-  db: Pick<WorkerDb, 'select'>,
-  input: {
-    owner: EnvironmentOwner;
-    repository: EnvironmentRepositoryIdentity;
-    environmentId?: string;
-    draftEnvironmentId?: string;
-  }
-): Promise<EnvironmentSelection> {
-  if (input.environmentId !== undefined) {
-    const owned = and(
-      eq(cloud_agent_environments.id, input.environmentId),
-      buildEnvironmentOwnershipCondition(input.owner)
-    );
-    const options =
-      input.draftEnvironmentId === undefined
-        ? undefined
-        : { includeDraftId: input.draftEnvironmentId };
-    const [environment] = await selectActiveEnvironments(db, owned, options);
-    if (!environment) return { status: 'requested-not-found' };
-    const [containing] = await selectActiveEnvironments(
-      db,
-      and(owned, environmentContainsRepository(input.repository)),
-      options
-    );
-    return containing
-      ? { status: 'match', environment: containing }
-      : { status: 'requested-without-repository' };
-  }
-
-  const candidates = await selectEnvironmentsContainingRepository(
-    db,
-    input.owner,
-    input.repository
-  );
-  if (candidates.length === 0) return { status: 'none' };
-  if (candidates.length > 1) {
-    return {
-      status: 'conflict',
-      environments: candidates.map(({ id, name }) => ({ id, name })),
-    };
-  }
-  return { status: 'match', environment: candidates[0] };
-}

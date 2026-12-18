@@ -233,10 +233,45 @@ function checkUtsSocketAttachment(
   return check({ sub, sid, issuedAt, kid });
 }
 
+/** Maximum number of WebSockets whose parsed liveness state stays cached. */
+export const UTS_SOCKET_LIVENESS_CACHE_MAX = 1024;
+
+type CachedUtsSocketLiveness = {
+  state: UtsSocketLivenessState | undefined;
+  cachedAt: number;
+};
+
+const socketLivenessCache = new Map<WebSocket, CachedUtsSocketLiveness>();
+
+export function invalidateUtsSocketLiveness(socket: WebSocket): void {
+  socketLivenessCache.delete(socket);
+}
+
+function cacheUtsSocketLiveness(socket: WebSocket, entry: CachedUtsSocketLiveness): void {
+  if (socketLivenessCache.has(socket)) {
+    socketLivenessCache.delete(socket);
+  } else if (socketLivenessCache.size >= UTS_SOCKET_LIVENESS_CACHE_MAX) {
+    const oldest = socketLivenessCache.keys().next().value;
+    if (oldest !== undefined) socketLivenessCache.delete(oldest);
+  }
+  socketLivenessCache.set(socket, entry);
+}
+
 export function readUtsSocketLiveness(socket: WebSocket): UtsSocketLivenessState | undefined {
+  const now = Date.now();
+  const cached = socketLivenessCache.get(socket);
+  if (cached !== undefined) {
+    const age = now - cached.cachedAt;
+    if (age >= 0 && age < UTS_SOCKET_RECHECK_INTERVAL_MS) return cached.state;
+    socketLivenessCache.delete(socket);
+  }
   const value: unknown = socket.deserializeAttachment();
-  if (typeof value !== 'object' || value === null || !('utsSid' in value)) return;
-  return utsSocketLivenessSchema.safeParse(value).data;
+  const state =
+    typeof value === 'object' && value !== null && 'utsSid' in value
+      ? utsSocketLivenessSchema.safeParse(value).data
+      : undefined;
+  cacheUtsSocketLiveness(socket, { state, cachedAt: now });
+  return state;
 }
 
 export function nextUtsSocketAlarm(sockets: Iterable<WebSocket>): number | null {
@@ -266,10 +301,12 @@ export async function revalidateUtsSocket(
   if (state.utsSid === undefined) return true;
   const now = Date.now();
   if (utsSocketAuthorizationExpired(state, now)) {
+    invalidateUtsSocketLiveness(socket);
     close(1008, 'Session expired');
     return false;
   }
   if (utsSocketUncheckedGap(state, now)) {
+    invalidateUtsSocketLiveness(socket);
     close(UTS_SOCKET_RETRY_CLOSE_CODE, 'Session revalidation required');
     return false;
   }
@@ -279,13 +316,18 @@ export async function revalidateUtsSocket(
   const pending = gateUtsSocketFrame(state, () => checkUtsSocketAttachment(state, check), now)
     .then(result => {
       if (result.action === 'close') {
+        invalidateUtsSocketLiveness(socket);
         close(result.closeCode, result.reason);
         return false;
       }
-      if (socket.readyState !== WebSocket.OPEN) return false;
+      if (socket.readyState !== WebSocket.OPEN) {
+        invalidateUtsSocketLiveness(socket);
+        return false;
+      }
       const attachment: unknown = socket.deserializeAttachment();
       if (typeof attachment === 'object' && attachment !== null) {
         socket.serializeAttachment({ ...attachment, ...result.patch });
+        invalidateUtsSocketLiveness(socket);
       }
       return true;
     })

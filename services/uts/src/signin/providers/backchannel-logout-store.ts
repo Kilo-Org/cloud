@@ -19,7 +19,7 @@ import {
 import type { Env, UtsConfig } from '../../env';
 import { identityStoreBinding } from '../../grants/binding';
 import { endGrant } from '../../grants/end';
-import { StoredFeedEntrySchema } from '../../revocation/entries';
+import { FeedEntriesSchema } from '../../revocation/entries';
 import { feedPublisher } from '../../revocation/publish';
 import { feedEntriesOfTransaction } from '../../revocation/store';
 import type { Window } from '../../windows';
@@ -82,7 +82,7 @@ export async function applyBackchannelLogout(
   if (existing !== undefined) {
     return {
       outcome: 'replayed',
-      feedEntries: StoredFeedEntrySchema.array().parse(existing.feedEntries),
+      feedEntries: FeedEntriesSchema.parse(existing.feedEntries),
     };
   }
 

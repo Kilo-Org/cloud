@@ -288,10 +288,11 @@ function artifactObjectPath(relativePath: string, expectedHash?: string): string
 }
 
 function resolveTransferConcurrency(value: number | undefined): number {
+  const maxConcurrency = Math.max(1, WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS - 1);
   if (value === undefined || !Number.isFinite(value)) {
-    return WORKSPACE_ARTIFACT_TRANSFER_CONCURRENCY;
+    return Math.min(WORKSPACE_ARTIFACT_TRANSFER_CONCURRENCY, maxConcurrency);
   }
-  return Math.min(WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS, Math.max(1, Math.floor(value)));
+  return Math.min(maxConcurrency, Math.max(1, Math.floor(value)));
 }
 
 export function createWorkspaceArtifactSync(
@@ -505,9 +506,9 @@ export function createWorkspaceArtifactSync(
     return { files, present, unreadableDirectories };
   }
 
-  function pauseForAuth(relativePath: string): void {
+  function pauseForAuth(relativePath: string, rejectedGrant: string | undefined): void {
     batchPauseSeen = true;
-    const grant = options.client.currentGrant()?.grant;
+    const grant = rejectedGrant ?? options.client.currentGrant()?.grant;
     if (grant === undefined || pausedGrant === grant) return;
     pausedGrant = grant;
     diagnose(`workspace artifact transfer paused after rejection: ${relativePath}`);
@@ -614,7 +615,7 @@ export function createWorkspaceArtifactSync(
         return 'halt';
       }
       if (outcome.statusCode === 401) {
-        pauseForAuth(relativePath);
+        pauseForAuth(relativePath, outcome.grant);
         return 'pause';
       }
       if (outcome.statusCode === 413) {
@@ -679,7 +680,7 @@ export function createWorkspaceArtifactSync(
         return 'halt';
       }
       if (outcome.statusCode === 401) {
-        pauseForAuth(relativePath);
+        pauseForAuth(relativePath, outcome.grant);
         return 'pause';
       }
       log(`workspace artifact delete rejected: ${relativePath} status=${outcome.statusCode}`);
@@ -747,13 +748,15 @@ export function createWorkspaceArtifactSync(
     };
     try {
       let nextIndex = 0;
-      if (!transferHealthy) {
-        await runOne(items[0]);
+      // Probe serially until a transfer actually succeeds so an unverified
+      // transport never fans out parallel attempts.
+      while (!transferHealthy && nextIndex < items.length) {
+        await runOne(items[nextIndex]);
+        nextIndex += 1;
         if (stopped || batchController.signal.aborted) {
           if (firstError !== undefined) throw firstError;
           return scanSignal.aborted ? 'aborted' : 'stopped';
         }
-        nextIndex = 1;
       }
       const worker = async (): Promise<void> => {
         for (;;) {

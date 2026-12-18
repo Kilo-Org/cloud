@@ -77,7 +77,7 @@ describe('sandbox transfer client', () => {
     const result = await client({
       fetch: () => Promise.resolve(new Response(null, { status: 409 })),
     }).put('artifacts/objects', { body: new Uint8Array() });
-    expect(result).toEqual({ status: 'rejected', statusCode: 409 });
+    expect(result).toEqual({ status: 'rejected', statusCode: 409, grant: 'grant-one' });
   });
 
   it('retries 5xx with a fresh body and gives up after the attempt bound', async () => {
@@ -165,6 +165,7 @@ describe('sandbox transfer client', () => {
       expect(await subject.put('logs/files.tar.gz', { body: new Uint8Array([1]) })).toEqual({
         status: 'rejected',
         statusCode: 401,
+        grant: 'grant-two',
       });
       expect(renewGrant).toHaveBeenCalledTimes(1);
     } finally {
@@ -182,6 +183,7 @@ describe('sandbox transfer client', () => {
     expect(await subject.put('logs/files.tar.gz', { body: new Uint8Array([1]) })).toEqual({
       status: 'rejected',
       statusCode: 401,
+      grant: 'grant-one',
     });
     expect(renewGrant).not.toHaveBeenCalled();
   });

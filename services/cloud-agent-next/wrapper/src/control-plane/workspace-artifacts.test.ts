@@ -6,6 +6,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS,
   WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
   WORKSPACE_ARTIFACT_MAX_FILES,
   validateWorkspaceArtifactPath,
@@ -207,7 +208,8 @@ async function createFixture(
   files: Record<string, string> = {},
   client: FakeClient = fakeClient(),
   scanIntervalMs = 3_600_000,
-  stopBudgetMs?: number
+  stopBudgetMs?: number,
+  transferConcurrency?: number
 ) {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'workspace-artifacts-'));
   const artifacts = path.join(root, 'artifacts');
@@ -235,6 +237,7 @@ async function createFixture(
       onDiagnostic: message => diagnostics.push(message),
       scanIntervalMs,
       ...(stopBudgetMs === undefined ? {} : { stopBudgetMs }),
+      ...(transferConcurrency === undefined ? {} : { transferConcurrency }),
     });
     return sync;
   };
@@ -1119,19 +1122,121 @@ describe('workspace artifact synchronizer concurrency', () => {
       const sync = await fixture.startBaseline();
       await sync.flush(5_000);
       const baselineWrites = writes.writes();
-      await Promise.all(
-        ['a.txt', 'b.txt', 'c.txt'].map(name =>
-          fsp.writeFile(path.join(fixture.artifacts, name), name)
-        )
+      const names = Array.from(
+        { length: WORKSPACE_ARTIFACT_TRANSFER_CONCURRENCY + 4 },
+        (_, index) => `artifact-${index}.txt`
       );
+      await Promise.all(names.map(name => fsp.writeFile(path.join(fixture.artifacts, name), name)));
 
       await sync.flush(5_000);
       const state = await fixture.state();
       expect(Object.keys(state.files)).toHaveLength(1);
       expect(Object.values(state.files)[0]).toMatchObject({ publishedHash: expect.any(String) });
       expect(writes.writes() - baselineWrites).toBe(1);
+      expect(client.puts.length).toBeGreaterThanOrEqual(2);
+      expect(client.puts.length).toBeLessThan(names.length);
     } finally {
       writes.restore();
+      await fixture.cleanup();
+    }
+  });
+
+  it('clamps transfer concurrency below the reservation cap', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const client = fakeClient({
+      put: async () => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await Bun.sleep(25);
+        inFlight -= 1;
+        return { status: 'ok', statusCode: 200 };
+      },
+    });
+    const fixture = await createFixture({}, client, 3_600_000, undefined, 100);
+    try {
+      const sync = await fixture.startBaseline();
+      await sync.flush(5_000);
+      const names = Array.from({ length: 12 }, (_, index) => `artifact-${index}.txt`);
+      await Promise.all(names.map(name => fsp.writeFile(path.join(fixture.artifacts, name), name)));
+
+      await sync.flush(5_000);
+      expect(client.puts).toHaveLength(names.length);
+      expect(peak).toBe(WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS - 1);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it('keeps transfers serial until a probe establishes transfer health', async () => {
+    for (const statusCode of [422, 413] as const) {
+      let inFlight = 0;
+      let peak = 0;
+      const client = fakeClient({
+        put: async () => {
+          inFlight += 1;
+          peak = Math.max(peak, inFlight);
+          await Bun.sleep(5);
+          inFlight -= 1;
+          return { status: 'rejected', statusCode };
+        },
+      });
+      const fixture = await createFixture({}, client);
+      try {
+        const sync = await fixture.startBaseline();
+        await sync.flush(5_000);
+        const names = Array.from({ length: 6 }, (_, index) => `artifact-${index}.txt`);
+        await Promise.all(names.map(name => fsp.writeFile(path.join(fixture.artifacts, name), name)));
+
+        await sync.flush(5_000);
+        expect(client.puts).toHaveLength(names.length);
+        expect(peak).toBe(1);
+      } finally {
+        await fixture.cleanup();
+      }
+    }
+  });
+
+  it('pauses on the rejected grant so a concurrent renewal does not latch the pause', async () => {
+    let settled = false;
+    let putCalls = 0;
+    let releaseGate: (() => void) | undefined;
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve;
+    });
+    let client!: FakeClient;
+    client = fakeClient({
+      put: async () => {
+        if (settled) return { status: 'ok', statusCode: 200 };
+        putCalls += 1;
+        if (putCalls === 1) return { status: 'ok', statusCode: 200 };
+        if (putCalls === 2) {
+          await gate;
+          return { status: 'rejected', statusCode: 401, grant: 'grant-1' };
+        }
+        client.setGrant('grant-2');
+        releaseGate?.();
+        return { status: 'ok', statusCode: 200 };
+      },
+    });
+    const fixture = await createFixture({}, client);
+    try {
+      const sync = await fixture.startBaseline();
+      await sync.flush(5_000);
+      const names = ['a.txt', 'b.txt', 'c.txt'];
+      await Promise.all(names.map(name => fsp.writeFile(path.join(fixture.artifacts, name), name)));
+      await sync.flush(5_000);
+      expect(client.puts).toHaveLength(3);
+      expect(fixture.diagnostics.join('\n')).toContain('paused after rejection');
+
+      settled = true;
+      await sync.flush(5_000);
+      const state = await fixture.state();
+      expect(Object.keys(state.files)).toHaveLength(names.length);
+      for (const name of names) {
+        expect(state.files[name]?.publishedHash).toBe(sha256(name));
+      }
+    } finally {
       await fixture.cleanup();
     }
   });

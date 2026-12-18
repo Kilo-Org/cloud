@@ -41,6 +41,7 @@ import { Limits } from './schema.js';
 import { SESSION_ID_RE } from './shared/protocol.js';
 import { findReservedEnvVarName, RESERVED_ENV_VARS_MESSAGE } from './shared/runtime-environment.js';
 import type { HostedTenant } from './hosted-tenant.js';
+import type { SessionMetadata } from './persistence/session-metadata.js';
 
 export const sessionIdSchema = z.string().regex(SESSION_ID_RE, 'Invalid session ID format');
 
@@ -809,6 +810,8 @@ export type Env = {
 export type ValidatedSessionAccess = AccessibleCloudAgentSession & {
   kiloUserId: string;
   cloudAgentSessionId: string;
+  /** Session DO metadata already verified while authorizing the request, when available. */
+  sessionMetadata?: SessionMetadata | null;
 };
 
 /** tRPC context passed to all procedures */

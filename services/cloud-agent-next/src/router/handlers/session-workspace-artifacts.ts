@@ -27,7 +27,9 @@ import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import type { Env, ValidatedSessionAccess } from '../../types.js';
 import {
   readCloudAgentNextAttachmentsR2Credentials,
+  secretsSource,
   type CloudAgentNextSecretsEnv,
+  type SecretsSource,
 } from '../../secrets.js';
 import { createDOReplayBudget, type DOReplayBudget } from '../../utils/do-replay-budget.js';
 import { readSessionDO } from '../../session/session-read-rpc.js';
@@ -89,16 +91,25 @@ async function resolveWorkspaceArtifactSandbox(
     validatedSessionAccess,
   });
 
-  const metadata = budget
-    ? await readSessionDO(
-        env,
-        userId,
-        cloudAgentSessionId,
-        'getMetadata',
-        async (stub): Promise<SessionMetadata | null> => stub.getMetadata(),
-        budget
-      )
-    : await getSandboxSessionStub(env, userId, cloudAgentSessionId).getMetadata();
+  const reusableMetadata =
+    validatedSessionAccess?.kiloUserId === userId &&
+    validatedSessionAccess.cloudAgentSessionId === cloudAgentSessionId &&
+    validatedSessionAccess.organizationId === access.organizationId
+      ? validatedSessionAccess.sessionMetadata
+      : undefined;
+  const metadata =
+    reusableMetadata !== undefined && reusableMetadata !== null
+      ? reusableMetadata
+      : budget
+        ? await readSessionDO(
+            env,
+            userId,
+            cloudAgentSessionId,
+            'getMetadata',
+            async (stub): Promise<SessionMetadata | null> => stub.getMetadata(),
+            budget
+          )
+        : await getSandboxSessionStub(env, userId, cloudAgentSessionId).getMetadata();
   if (!metadata) {
     // Access came from the database, so this session exists. Its Durable
     // Object has no metadata until preparation registers it, which a later
@@ -160,6 +171,50 @@ function workspaceArtifactsFor<T>(
   operation: (stub: SandboxControlStub) => Promise<T>
 ): Promise<T> {
   return operation(getSandboxControlStub(env, sandboxId));
+}
+
+function hasLegacySecretBinding(value: unknown): boolean {
+  if (typeof value === 'string') return value.length > 0;
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { get?: unknown }).get === 'function'
+  );
+}
+
+function requireStaticDownloadConfig(env: SandboxTransferEnv): void {
+  const bucketName = env.WORKSPACE_ARTIFACTS_BUCKET_NAME;
+  const endpoint = env.R2_ENDPOINT;
+  let source: SecretsSource | undefined;
+  try {
+    source = secretsSource(env);
+  } catch {
+    source = undefined;
+  }
+  const credentialsConfigured =
+    source === 'sts'
+      ? env.STS !== undefined
+      : source === 'secrets-store' &&
+        hasLegacySecretBinding(env.R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID) &&
+        hasLegacySecretBinding(env.R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY);
+  if (!bucketName || !endpoint || !credentialsConfigured) {
+    logger.warn('Workspace artifact downloads are not configured', {
+      hasBucketName: Boolean(bucketName),
+      hasAccessKeyId:
+        source === 'secrets-store'
+          ? hasLegacySecretBinding(env.R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID)
+          : credentialsConfigured,
+      hasSecretAccessKey:
+        source === 'secrets-store'
+          ? hasLegacySecretBinding(env.R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY)
+          : credentialsConfigured,
+      hasEndpoint: Boolean(endpoint),
+    });
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: 'Workspace artifact downloads are not configured',
+    });
+  }
 }
 
 function requireDownloadConfig(
@@ -285,21 +340,28 @@ export function createSessionWorkspaceArtifactsHandlers() {
             sandboxId,
           });
 
+          // Fail statically unconfigured deployments before any SandboxControl RPC.
+          requireStaticDownloadConfig(ctx.env);
           // Both key halves come from one bundle snapshot, so a rotation takes effect without a
           // redeploy and never pairs the old id with the new secret. A missing or unreadable
-          // secret keeps the explicit configuration error.
-          const credentials = await readCloudAgentNextAttachmentsR2Credentials(
-            ctx.env,
-            ctx.executionCtx
-          );
+          // secret keeps the explicit configuration error. The credential read and the
+          // independent artifact lookup run together; configuration is checked before the
+          // artifact result so a missing credential still wins over a not-found answer.
+          const [credentialsResult, artifactResult] = await Promise.allSettled([
+            readCloudAgentNextAttachmentsR2Credentials(ctx.env, ctx.executionCtx),
+            workspaceArtifactsFor(ctx.env, sandboxId, stub =>
+              stub.getWorkspaceArtifact(input.relativePath)
+            ),
+          ]);
+          const credentials =
+            credentialsResult.status === 'fulfilled' ? credentialsResult.value : undefined;
           const config = requireDownloadConfig(
             ctx.env,
             credentials?.accessKeyId,
             credentials?.secretAccessKey
           );
-          const artifact = await workspaceArtifactsFor(ctx.env, sandboxId, stub =>
-            stub.getWorkspaceArtifact(input.relativePath)
-          );
+          if (artifactResult.status === 'rejected') throw artifactResult.reason;
+          const artifact = artifactResult.value;
           if (artifact === null) {
             throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace artifact not found' });
           }

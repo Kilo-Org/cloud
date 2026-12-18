@@ -184,6 +184,7 @@ async function verifyChildTarget(input: {
       kiloUserId: input.authority.ownerId,
       cloudAgentSessionId: input.childSessionId,
       organizationId: input.authority.organizationId,
+      sessionMetadata: metadata,
     },
   };
 }

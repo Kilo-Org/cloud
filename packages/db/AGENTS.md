@@ -128,6 +128,13 @@ Account for autovacuum freeze passes on large append-heavy partitions. Pace
 cleanup across runs: small transactions back to back can still overwhelm
 cross-region replicas.
 
+### `organizations.settings`
+
+Store organization choices, not catalog copies, caches or sync markers. Update
+affected rows when inputs change instead of sweeping every organization on a
+timer. In `mutateOrganizationSettings`, return the original `organization.settings`
+object for a no-op. Test that unchanged inputs issue no settings `UPDATE`.
+
 ## Partitioned tables
 
 Autovacuum analyzes partitions but never a partitioned parent, so joins and

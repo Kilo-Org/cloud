@@ -13,6 +13,7 @@
 - Logic bugs (wrong conditions, off-by-one)
 - Typos that cause runtime errors
 - Breaking API changes
+- `organizations.settings` write amplification: flag copied catalogs, periodic full sweeps and updates that rewrite unchanged settings (see `packages/db/AGENTS.md`).
 - MCP write exposure: a mutation newly published to the Kilo MCP catalog (`services/kilo-mcp/catalog.json`, generated from `apps/web/src/scripts/mcp-catalog/`) that issues or rotates credentials or tokens, reads or writes secrets, changes organization membership or authorization, deploys, charges or purchases, or deletes data - flag the path unless the PR explains why an MCP agent may call it
 
 **Skip these:**

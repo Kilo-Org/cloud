@@ -1,8 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import {
+  RuntimeHandleClaimsSchema,
+  UTS_RUNTIME_HANDLE_AUDIENCE,
+  type RuntimeHandleClaims,
+} from '@kilocode/uts-contracts';
+import * as localCredentials from './uts-local-credentials.js';
+import {
   backingTokenGrantScope,
   createRuntimeProxyGrant,
+  invalidateUtsRuntimeHandleVerification,
   issueRuntimeCredentialProxyHandle,
   matchesRuntimeProxyGrant,
   sameRuntimeProxyGrantFence,
@@ -11,6 +18,9 @@ import {
   runtimeCredentialProxyFacadeBaseUrl,
   runtimeCredentialProxyUpstream,
   verifyRuntimeCredentialProxyHandle,
+  verifyRuntimeCredentialProxyHandleExpiresAt,
+  verifyRuntimeCredentialProxyHandleWithProof,
+  verifyUtsRuntimeHandleProof,
   type RuntimeProxyFence,
 } from './runtime-credential-proxy.js';
 import {
@@ -724,5 +734,394 @@ describe('runtime credential proxy', () => {
         kiloSessionId: 'kilo_1',
       })
     ).toBeNull();
+  });
+});
+
+function utsRuntimeFixture(overrides: Partial<RuntimeHandleClaims> = {}): {
+  handle: string;
+  claims: RuntimeHandleClaims;
+} {
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const claims = RuntimeHandleClaimsSchema.parse({
+    aud: UTS_RUNTIME_HANDLE_AUDIENCE,
+    grantId: crypto.randomUUID(),
+    sessionId: 'agent_uts',
+    authorizationId: crypto.randomUUID(),
+    allocationId: 'allocation_uts',
+    kiloSessionId: 'kilo_uts',
+    nonce: 'a'.repeat(43),
+    mode: 'contained',
+    fence: { plane: 'legacy', instanceGeneration: 1 },
+    iat: nowSeconds,
+    exp: nowSeconds + 300,
+    userId: 'user_uts',
+    ...overrides,
+  });
+  const header = Buffer.from(
+    JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })
+  ).toString('base64url');
+  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  return { handle: `${header}.${payload}.fixture`, claims };
+}
+
+describe('UTS runtime handle verification cache', () => {
+  it('coalesces concurrent verifications and reuses a bounded positive cache entry', async () => {
+    const env = {} as never;
+    const { handle, claims } = utsRuntimeFixture();
+    const release = Promise.withResolvers<void>();
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockImplementation(async () => {
+        await release.promise;
+        return { status: 'ok', body: claims };
+      });
+    try {
+      const concurrent = Array.from({ length: 8 }, () =>
+        verifyRuntimeCredentialProxyHandle(env, handle)
+      );
+      await Promise.resolve();
+      release.resolve();
+      const results = await Promise.all(concurrent);
+      expect(results.every(result => result?.exp === claims.exp)).toBe(true);
+      expect(request).toHaveBeenCalledTimes(1);
+
+      await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toMatchObject({
+        exp: claims.exp,
+      });
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it('wakes a coalesced waiter promptly once the owning verification settles', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-01T00:00:00.000Z'));
+    const env = {} as never;
+    const { handle, claims } = utsRuntimeFixture();
+    const release = Promise.withResolvers<void>();
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockImplementationOnce(async () => {
+        await release.promise;
+        return { status: 'ok', body: claims };
+      });
+    try {
+      const owner = verifyRuntimeCredentialProxyHandle(env, handle);
+      await Promise.resolve();
+      let waiterResolved = false;
+      const waiter = verifyRuntimeCredentialProxyHandle(env, handle).then(result => {
+        waiterResolved = true;
+        return result;
+      });
+      await Promise.resolve();
+      expect(request).toHaveBeenCalledTimes(1);
+
+      release.resolve();
+      for (let index = 0; index < 10; index += 1) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(waiterResolved).toBe(true);
+
+      await expect(owner).resolves.toMatchObject({ exp: claims.exp });
+      await expect(waiter).resolves.toMatchObject({ exp: claims.exp });
+    } finally {
+      release.resolve();
+      request.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('never reuses an expiry-only result for full verification but lets full satisfy expiry-only', async () => {
+    const env = {} as never;
+    const { handle, claims } = utsRuntimeFixture();
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValue({ status: 'ok', body: claims });
+    try {
+      await expect(verifyRuntimeCredentialProxyHandleExpiresAt(env, handle)).resolves.toBe(
+        claims.exp * 1000
+      );
+      expect(request).toHaveBeenCalledTimes(1);
+
+      await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.not.toBeNull();
+      expect(request).toHaveBeenCalledTimes(2);
+
+      await expect(verifyRuntimeCredentialProxyHandleExpiresAt(env, handle)).resolves.toBe(
+        claims.exp * 1000
+      );
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it('clamps a full verification cache entry to the handle expiry', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-01T00:00:00.000Z'));
+    const env = {} as never;
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const { handle, claims } = utsRuntimeFixture({ iat: nowSeconds, exp: nowSeconds + 2 });
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValue({ status: 'ok', body: claims });
+    try {
+      await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.not.toBeNull();
+      expect(request).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(3_000);
+      await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toBeNull();
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      request.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not cache denied or unavailable results', async () => {
+    const env = {} as never;
+    const { handle, claims } = utsRuntimeFixture();
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValueOnce({ status: 'denied', error: null, description: null })
+      .mockResolvedValueOnce({ status: 'unavailable', dispatched: true })
+      .mockResolvedValueOnce({ status: 'ok', body: claims });
+    try {
+      await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toBeNull();
+      await expect(verifyRuntimeCredentialProxyHandle(env, handle)).rejects.toThrow(
+        'Runtime handle verification unavailable'
+      );
+      await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.not.toBeNull();
+      expect(request).toHaveBeenCalledTimes(3);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it('evicts on invalidation, blocks in-flight cache fill, and rejects stale proofs', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-01T00:00:00.000Z'));
+    const env = {} as never;
+    const { handle, claims } = utsRuntimeFixture();
+    const release = Promise.withResolvers<void>();
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockImplementationOnce(async () => {
+        await release.promise;
+        return { status: 'ok', body: claims };
+      })
+      .mockResolvedValue({ status: 'ok', body: claims });
+    try {
+      const inFlight = verifyRuntimeCredentialProxyHandleWithProof(env, handle);
+      await Promise.resolve();
+      invalidateUtsRuntimeHandleVerification({ grantId: claims.grantId });
+      release.resolve();
+      const verified = await inFlight;
+      expect(verified?.claims).toMatchObject({ exp: claims.exp });
+      expect(verified?.proof).toBeDefined();
+
+      vi.advanceTimersByTime(1);
+      await verifyRuntimeCredentialProxyHandle(env, handle);
+      expect(request).toHaveBeenCalledTimes(2);
+
+      const fresh = await verifyRuntimeCredentialProxyHandleWithProof(env, handle);
+      expect(fresh?.proof).toBeDefined();
+      expect(
+        verifyUtsRuntimeHandleProof({ handle, proof: fresh?.proof, issuer: 'uts' })
+      ).toMatchObject({ exp: claims.exp });
+
+      vi.advanceTimersByTime(1);
+      invalidateUtsRuntimeHandleVerification({ handle });
+      expect(
+        verifyUtsRuntimeHandleProof({ handle, proof: fresh?.proof, issuer: 'uts' })
+      ).toBeNull();
+
+      vi.advanceTimersByTime(1);
+      const afterInvalidation = await verifyRuntimeCredentialProxyHandleWithProof(env, handle);
+      expect(afterInvalidation?.proof).toBeDefined();
+      expect(
+        verifyUtsRuntimeHandleProof({ handle, proof: afterInvalidation?.proof, issuer: 'uts' })
+      ).toMatchObject({ exp: claims.exp });
+      expect(request).toHaveBeenCalledTimes(3);
+    } finally {
+      request.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('evicts the least recently used verification beyond the 1,024-entry bound', async () => {
+    const env = {} as never;
+    const handles = Array.from({ length: 1_025 }, () => utsRuntimeFixture());
+    const claimsByHandle = new Map(handles.map(entry => [entry.handle, entry.claims]));
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockImplementation(async (_env, _path, _scope, body) => ({
+        status: 'ok' as const,
+        body: claimsByHandle.get((body as { credential: string }).credential),
+      }));
+    try {
+      for (const entry of handles) {
+        await verifyRuntimeCredentialProxyHandle(env, entry.handle);
+      }
+      expect(request).toHaveBeenCalledTimes(1_025);
+      await verifyRuntimeCredentialProxyHandle(env, handles[0].handle);
+      expect(request).toHaveBeenCalledTimes(1_026);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it('shares verification cache across distinct env instances for the same UTS origin', async () => {
+    const envA = {} as never;
+    const envB = {} as never;
+    const { handle, claims } = utsRuntimeFixture();
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValue({ status: 'ok', body: claims });
+    try {
+      await expect(verifyRuntimeCredentialProxyHandle(envA, handle)).resolves.not.toBeNull();
+      await expect(verifyRuntimeCredentialProxyHandle(envB, handle)).resolves.not.toBeNull();
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it('starts a fresh flight after invalidation and stamps the proof at dispatch', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-01T12:00:00.000Z'));
+    const env = {} as never;
+    const { handle, claims } = utsRuntimeFixture();
+    const firstRelease = Promise.withResolvers<void>();
+    const startedAt = Date.now();
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockImplementationOnce(async () => {
+        await firstRelease.promise;
+        return { status: 'ok', body: claims };
+      })
+      .mockResolvedValue({ status: 'ok', body: claims });
+    try {
+      const inFlight = verifyRuntimeCredentialProxyHandleWithProof(env, handle);
+      await Promise.resolve();
+      vi.advanceTimersByTime(5);
+      invalidateUtsRuntimeHandleVerification({ handle });
+      const postInvalidation = verifyRuntimeCredentialProxyHandle(env, handle);
+      // The post-invalidation caller must not join the pre-invalidation flight.
+      expect(request).toHaveBeenCalledTimes(2);
+      await expect(postInvalidation).resolves.not.toBeNull();
+
+      vi.advanceTimersByTime(15);
+      firstRelease.resolve();
+      const verified = await inFlight;
+      expect(verified?.proof?.verifiedAt).toBe(startedAt);
+
+      // Across isolates the proof is rejected because the invalidation happened after dispatch.
+      const staleProof = verified?.proof
+        ? { ...verified.proof, isolateId: undefined, invalidationSeq: undefined }
+        : undefined;
+      expect(verifyUtsRuntimeHandleProof({ handle, proof: staleProof, issuer: 'uts' })).toBeNull();
+    } finally {
+      firstRelease.resolve();
+      request.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails closed when invalidation capacity evicts a recent record', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-02T00:00:00.000Z'));
+    const env = {} as never;
+    const { handle, claims } = utsRuntimeFixture();
+    const release = Promise.withResolvers<void>();
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockImplementationOnce(async () => {
+        await release.promise;
+        return { status: 'ok', body: claims };
+      })
+      .mockResolvedValue({ status: 'ok', body: claims });
+    try {
+      const inFlight = verifyRuntimeCredentialProxyHandleWithProof(env, handle);
+      await Promise.resolve();
+      for (let index = 0; index < 1_026; index += 1) {
+        invalidateUtsRuntimeHandleVerification({ handle: `other-${index}` });
+      }
+      release.resolve();
+      const verified = await inFlight;
+
+      const staleProof = verified?.proof
+        ? { ...verified.proof, isolateId: undefined, invalidationSeq: undefined }
+        : undefined;
+      expect(verifyUtsRuntimeHandleProof({ handle, proof: staleProof, issuer: 'uts' })).toBeNull();
+
+      await verifyRuntimeCredentialProxyHandle(env, handle);
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      release.resolve();
+      request.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('takes over an abandoned in-flight owner after its heartbeat stops', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-03T00:00:00.000Z'));
+    const env = {} as never;
+    const { handle, claims } = utsRuntimeFixture();
+    const first =
+      Promise.withResolvers<
+        Awaited<ReturnType<typeof localCredentials.requestUtsLocalCredential>>
+      >();
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValue({ status: 'ok', body: claims });
+    const interval = vi.spyOn(globalThis, 'setInterval').mockImplementation((() => 0) as never);
+    try {
+      const owner = verifyRuntimeCredentialProxyHandle(env, handle);
+      await Promise.resolve();
+      const waiter = verifyRuntimeCredentialProxyHandle(env, handle);
+      await Promise.resolve();
+      expect(request).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1_550);
+      await expect(waiter).resolves.toMatchObject({ exp: claims.exp });
+      expect(request).toHaveBeenCalledTimes(2);
+
+      first.resolve({ status: 'ok', body: claims });
+      await expect(owner).resolves.toMatchObject({ exp: claims.exp });
+    } finally {
+      interval.mockRestore();
+      request.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects a waiter after the maximum verification wait', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-04T00:00:00.000Z'));
+    const env = {} as never;
+    const { handle, claims } = utsRuntimeFixture();
+    const first =
+      Promise.withResolvers<
+        Awaited<ReturnType<typeof localCredentials.requestUtsLocalCredential>>
+      >();
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValue({ status: 'ok', body: claims });
+    try {
+      const owner = verifyRuntimeCredentialProxyHandle(env, handle);
+      await Promise.resolve();
+      const waiter = verifyRuntimeCredentialProxyHandle(env, handle);
+      const rejection = expect(waiter).rejects.toThrow('Runtime handle verification timed out');
+      await vi.advanceTimersByTimeAsync(10_100);
+      await rejection;
+
+      first.resolve({ status: 'ok', body: claims });
+      await expect(owner).resolves.toMatchObject({ exp: claims.exp });
+    } finally {
+      request.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

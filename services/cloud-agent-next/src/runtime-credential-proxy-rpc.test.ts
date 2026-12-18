@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import type { RuntimeDelegationCustody } from './uts/runtime-delegation.js';
 import {
   RuntimeHandleBindingSchema,
+  RuntimeHandleClaimsSchema,
   RuntimeHandleIssueSchema,
   UTS_RUNTIME_HANDLE_AUDIENCE,
 } from '@kilocode/uts-contracts';
@@ -1158,5 +1159,96 @@ describe('persisted runtime credential proxy RPC', () => {
     const serialized = JSON.stringify(fields);
     expect(serialized.length).toBeLessThan(1024);
     expect(serialized).not.toMatch(/token|secret|bearer|https?:|@/i);
+  });
+
+  it('accepts a fresh ingress proof without a second UTS round trip and falls back when stale', async () => {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const sessionId = 'workspace_proof_test';
+    const proofAuthorizationId = crypto.randomUUID();
+    const claims = RuntimeHandleClaimsSchema.parse({
+      aud: UTS_RUNTIME_HANDLE_AUDIENCE,
+      grantId: crypto.randomUUID(),
+      sessionId,
+      authorizationId: proofAuthorizationId,
+      allocationId: 'allocation_proof_test',
+      kiloSessionId: 'kilo_1',
+      nonce: 'b'.repeat(43),
+      mode: 'contained',
+      fence: { plane: 'legacy', instanceGeneration: 1 },
+      iat: nowSeconds,
+      exp: nowSeconds + 300,
+      userId: 'user_1',
+      orgId,
+    });
+    const header = Buffer.from(
+      JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })
+    ).toString('base64url');
+    const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+    const handle = `${header}.${payload}.fixture`;
+    const store = storage();
+    await store.put(
+      RUNTIME_PROXY_GRANT_KEY,
+      runtimeProxyGrantSchema.parse({
+        version: 3,
+        plane: 'legacy',
+        grantId: claims.grantId,
+        authorizationId: claims.authorizationId,
+        sessionId: claims.sessionId,
+        kiloSessionId: claims.kiloSessionId,
+        userId: claims.userId,
+        orgId: claims.orgId,
+        nonce: claims.nonce,
+        mode: claims.mode,
+        allocationId: claims.allocationId,
+        issuedAt: claims.iat * 1000,
+        leaseExpiresAt: claims.exp * 1000,
+        state: 'active',
+        instanceGeneration: 1,
+      })
+    );
+    const token = signedToken(Date.now() + 10 * 60_000);
+    const input = {
+      issuer: 'uts' as const,
+      env: { NEXTAUTH_SECRET: secret },
+      storage: store,
+      handle,
+      metadata: async () => ({
+        ...metadata(),
+        identity: { ...metadata().identity, sessionId, orgId },
+      }),
+      authorization: async () => ({
+        ...authorization(),
+        id: proofAuthorizationId,
+        resourceId: sessionId,
+      }),
+      fence: async () => ({
+        plane: 'legacy' as const,
+        allocationId: 'allocation_proof_test',
+        instanceGeneration: 1,
+      }),
+      token: async () => token,
+    };
+    const request = vi.spyOn(localCredentials, 'requestUtsLocalCredential');
+    try {
+      await expect(
+        resolvePersistedRuntimeProxyCredential({
+          ...input,
+          verified: { handle, claims, verifiedAt: Date.now() },
+        })
+      ).resolves.toMatchObject({ token });
+      expect(request).not.toHaveBeenCalled();
+
+      request.mockResolvedValueOnce({ status: 'ok', body: claims });
+      await expect(
+        resolvePersistedRuntimeProxyCredential({
+          ...input,
+          verified: { handle, claims, verifiedAt: Date.now() - 60_000 },
+        })
+      ).resolves.toMatchObject({ token });
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally {
+      request.mockRestore();
+    }
   });
 });

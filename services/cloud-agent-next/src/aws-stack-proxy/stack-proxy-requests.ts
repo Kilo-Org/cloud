@@ -13,7 +13,7 @@ import type {
   AwsNetworkSecretRequest,
 } from '../egress/aws-network-secret-admission.js';
 import { logger } from '../logger.js';
-import { verifyRuntimeCredentialProxyHandle } from '../runtime-credential-proxy.js';
+import { verifyRuntimeCredentialProxyHandleWithProof } from '../runtime-credential-proxy.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { redeemScmCapabilityHeaders } from '../scm-broker/managed-forwarding.js';
 import { gitTokenRpcAuth } from '../services/git-token-rpc-auth.js';
@@ -193,14 +193,19 @@ async function answerGitSign(
   // A malformed commit or a tag object must cost no session read and no quota.
   const validation = validateGitCommitForSigning(commitBytes);
   if (!validation.ok) return deny(400, validation.reason);
-  let claims;
+  let verified;
   try {
-    claims = await verifyRuntimeCredentialProxyHandle(env, message.handle, ctx);
+    verified = await verifyRuntimeCredentialProxyHandleWithProof(env, message.handle, ctx);
   } catch {
     return deny(503, 'session_authorization_unavailable');
   }
-  if (claims === null || !('userId' in claims) || !isControlSession(claims.sessionId))
+  if (
+    verified === null ||
+    !('userId' in verified.claims) ||
+    !isControlSession(verified.claims.sessionId)
+  )
     return deny(401, 'handle_invalid');
+  const claims = verified.claims;
   const proof: AwsEgressProof = { instanceId: grant.instanceId, allocationId: grant.allocationId };
   let authorization;
   try {
@@ -208,7 +213,12 @@ async function answerGitSign(
       env,
       claims.userId,
       claims.sessionId
-    ).authorizeAwsGitCommitSigning(message.handle, proof, grant.sandboxId);
+    ).authorizeAwsGitCommitSigning(
+      message.handle,
+      proof,
+      grant.sandboxId,
+      ...(verified.proof === undefined ? [] : ([verified.proof] as const))
+    );
   } catch {
     return deny(503, 'session_authorization_unavailable', claims.sessionId);
   }

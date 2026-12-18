@@ -112,9 +112,12 @@ import {
   RuntimeHandleVerificationUnavailable,
   sameRuntimeProxyControlBinding,
   runtimeProxyClaimsMatchFence,
+  verifyUtsRuntimeHandleProof,
   verifyRuntimeCredentialProxyHandle,
   verifyRuntimeCredentialProxyHandleWithSecret,
+  type VerifiedUtsRuntimeHandle,
 } from '../../runtime-credential-proxy.js';
+import { localCredentialIssuer } from '../../uts-local-credentials.js';
 import {
   acceptedHandleIssuerLocator,
   lookupAcceptedHandle,
@@ -2029,6 +2032,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     purpose?: 'presence-runner';
     /** The service that receives the backing token. Only an earlier Worker version omits it. */
     destination?: RuntimeTokenDestination;
+    /** A fresh Session DO proof for the same UTS handle, if one was presented. */
+    verified?: VerifiedUtsRuntimeHandle;
   }): Promise<ScopeHandleResolution> {
     await this.initialized;
     if (
@@ -2048,7 +2053,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
       throw new RuntimeHandleVerificationUnavailable('Runtime handle verification unavailable');
     }
     const claims = utsHandle
-      ? await verifyRuntimeCredentialProxyHandle(this.env, input.handle, this.ctx)
+      ? (verifyUtsRuntimeHandleProof({
+          handle: input.handle,
+          proof: input.verified,
+          issuer: localCredentialIssuer(this.env.RUNTIME_HANDLE_ISSUER),
+        }) ?? (await verifyRuntimeCredentialProxyHandle(this.env, input.handle, this.ctx)))
       : verifyRuntimeCredentialProxyHandleWithSecret(workerSecret, input.handle);
     if (!claims) return { type: 'denied' };
     const admittedIssuer = utsHandle ? 'uts' : 'legacy';

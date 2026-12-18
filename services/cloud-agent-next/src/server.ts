@@ -83,7 +83,8 @@ import {
   runtimeCredentialProxyFacadeBaseUrl,
   runtimeCredentialProxyUpstream,
   type RuntimeProxyHandleClaims,
-  verifyRuntimeCredentialProxyHandle,
+  type VerifiedUtsRuntimeHandle,
+  verifyRuntimeCredentialProxyHandleWithProof,
   isUtsRuntimeHandle,
   RuntimeHandleVerificationUnavailable,
 } from './runtime-credential-proxy.js';
@@ -296,17 +297,17 @@ app.use('*', async (c: Context<HonoContext>, next: Next) => {
   if (path.startsWith('/api/runtime-credential-proxy/')) return next();
   const handle = runtimeProxyAuthorization(c.req.raw);
   if (!handle) return next();
-  const claims = await verifyRuntimeProxyIngress(c, handle, facadeBase);
-  if (claims instanceof Response) return claims;
-  if (!claims) return next();
+  const verified = await verifyRuntimeProxyIngress(c, handle, facadeBase);
+  if (verified instanceof Response) return verified;
+  if (!verified) return next();
   // Personal commit signing is served here, before any generic facade rewrite.
   if (path === GIT_SIGN_PATH) {
     if (c.req.method !== 'POST') return c.text('Method not allowed', 405);
-    return handleGitCommitSigning(c, handle, claims);
+    return handleGitCommitSigning(c, handle, verified.claims, verified.proof);
   }
   const route = inferRuntimeCredentialProxyRoute(path);
   if (!route) return c.text('Not found', 404);
-  return forwardRuntimeCredentialProxy(c, handle, claims, route, path);
+  return forwardRuntimeCredentialProxy(c, handle, verified.claims, route, path, verified.proof);
 });
 
 registerAwsStackProxyRoute(app);
@@ -565,7 +566,8 @@ function logGitSign(fields: GitSignLogFields): void {
 async function handleGitCommitSigning(
   c: Context<HonoContext>,
   handle: string,
-  claims: RuntimeProxyHandleClaims
+  claims: RuntimeProxyHandleClaims,
+  verified?: VerifiedUtsRuntimeHandle
 ): Promise<Response> {
   if (!isControlSession(claims.sessionId)) return c.text('Unauthorized', 401);
   const commitBytes = await consumeBoundedRequestBodyBytes(
@@ -598,7 +600,11 @@ async function handleGitCommitSigning(
       c.env,
       claims.userId,
       claims.sessionId
-    ).authorizeGitCommitSigning(handle, originProof);
+    ).authorizeGitCommitSigning(
+      handle,
+      originProof,
+      ...(verified === undefined ? [] : ([verified] as const))
+    );
   } catch {
     logGitSign({
       logTag: 'cloud_agent_git_commit_sign_failed',
@@ -673,7 +679,9 @@ async function verifyRuntimeProxyIngress(
   c: Context<HonoContext>,
   handle: string,
   facadeBase: string | null
-) {
+): Promise<
+  { claims: RuntimeProxyHandleClaims; proof?: VerifiedUtsRuntimeHandle } | Response | null
+> {
   if (
     c.env.RUNTIME_HANDLE_ISSUER === 'uts' &&
     isUtsRuntimeHandle(handle) &&
@@ -682,7 +690,7 @@ async function verifyRuntimeProxyIngress(
     return c.text('Unauthorized', 401);
   }
   try {
-    return await verifyRuntimeCredentialProxyHandle(c.env, handle, requestContext(c));
+    return await verifyRuntimeCredentialProxyHandleWithProof(c.env, handle, requestContext(c));
   } catch (error) {
     if (!(error instanceof RuntimeHandleVerificationUnavailable)) throw error;
     return c.text('Runtime credential proxy unavailable', 503, { 'Retry-After': '1' });
@@ -692,13 +700,13 @@ async function verifyRuntimeProxyIngress(
 async function routeRuntimeCredentialProxy(c: Context<HonoContext>): Promise<Response> {
   const handle = runtimeProxyAuthorization(c.req.raw);
   if (!handle) return c.text('Unauthorized', 401);
-  const claims = await verifyRuntimeProxyIngress(
+  const verified = await verifyRuntimeProxyIngress(
     c,
     handle,
     c.env.WORKER_URL ? runtimeCredentialProxyFacadeBaseUrl(c.env.WORKER_URL) : null
   );
-  if (claims instanceof Response) return claims;
-  if (!claims) return c.text('Unauthorized', 401);
+  if (verified instanceof Response) return verified;
+  if (!verified) return c.text('Unauthorized', 401);
   const route = c.req.param('route');
   const prefix = `/api/runtime-credential-proxy/${route}/`;
   const requestPath = new URL(c.req.url).pathname;
@@ -706,7 +714,7 @@ async function routeRuntimeCredentialProxy(c: Context<HonoContext>): Promise<Res
   const path = `/${requestPath.slice(prefix.length).replace(/^\/+/, '')}`;
   if (route !== 'backend' && route !== 'provider' && route !== 'ingest' && route !== 'exa')
     return c.text('Not found', 404);
-  return forwardRuntimeCredentialProxy(c, handle, claims, route, path);
+  return forwardRuntimeCredentialProxy(c, handle, verified.claims, route, path, verified.proof);
 }
 
 async function forwardRuntimeCredentialProxy(
@@ -714,7 +722,8 @@ async function forwardRuntimeCredentialProxy(
   handle: string,
   claims: RuntimeProxyHandleClaims,
   route: RuntimeCredentialProxyRoute,
-  pathname: string
+  pathname: string,
+  verified?: VerifiedUtsRuntimeHandle
 ): Promise<Response> {
   if (!claims || !isControlSession(claims.sessionId)) return c.text('Unauthorized', 401);
   const correlation = { sessionId: claims.sessionId, kiloSessionId: claims.kiloSessionId };
@@ -764,7 +773,10 @@ async function forwardRuntimeCredentialProxy(
       handle,
       parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER)),
       rootExport ? 'ingest-binding' : destination,
-      ...(inferencePath === null ? [] : ([true] as const))
+      inferencePath !== null,
+      undefined,
+      undefined,
+      ...(verified === undefined ? [] : ([verified] as const))
     );
   } catch {
     return c.text('Credential unavailable', 503);

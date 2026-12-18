@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { getPgDb } from './db/pg.js';
 import { readRuntimeCredentialProxyGrant } from './sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
-import { verifyRuntimeCredentialProxyHandle } from './runtime-credential-proxy.js';
+import { verifyRuntimeCredentialProxyHandleWithProof } from './runtime-credential-proxy.js';
 import { parseRuntimeProxyOriginProof } from './runtime-credential-proxy-origin.js';
 import type { Env } from './types.js';
 
@@ -160,13 +160,22 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
     try {
       return await withTimeout(
         (async () => {
-          const claims = await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx);
-          if (!claims) return deny('invalid_handle');
+          const verified = await verifyRuntimeCredentialProxyHandleWithProof(
+            this.env,
+            handle,
+            this.ctx
+          );
+          if (!verified) return deny('invalid_handle');
+          const claims = verified.claims;
           const deadlineAt = Date.now() + 4_000;
           const credential = await withCallScope({ deadlineAt }, () =>
             getSandboxSessionStub(this.env, claims.userId, claims.sessionId, {
               retry: stubRetryForDeadline(deadlineAt),
-            }).resolvePresenceRunnerGrant(handle, originProof)
+            }).resolvePresenceRunnerGrant(
+              handle,
+              originProof,
+              ...(verified.proof === undefined ? [] : ([verified.proof] as const))
+            )
           );
           if (
             !credential ||
@@ -222,10 +231,11 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
     if (!parsed.success) return null;
     const { handle, sessionID } = parsed.data;
     const originProof = parseRuntimeProxyOriginProof(parsed.data.originProof);
-    const claims = await trace.run('credential_verification', () =>
-      verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx)
+    const verified = await trace.run('credential_verification', () =>
+      verifyRuntimeCredentialProxyHandleWithProof(this.env, handle, this.ctx)
     );
-    if (!claims) return null;
+    if (!verified) return null;
+    const claims = verified.claims;
     const credential = await trace.run('grant_resolution', () =>
       withCallScope({ deadlineAt }, () =>
         // The token is not forwarded: this reads only the grant's identity.
@@ -242,7 +252,8 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
           // carries the upload intent: an identity exchange has no transcript to write and must
           // not depend on the lease, just as legacy ingest and root export do not.
           sessionID,
-          ...(sessionID === undefined ? [] : (['session-sync'] as const))
+          sessionID === undefined ? undefined : 'session-sync',
+          ...(verified.proof === undefined ? [] : ([verified.proof] as const))
         )
       )
     );

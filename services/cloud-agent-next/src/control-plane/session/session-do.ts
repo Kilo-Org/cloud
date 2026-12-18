@@ -177,14 +177,17 @@ import {
 } from '../../runtime-credential-proxy-rpc.js';
 import {
   backingTokenGrantScope,
+  invalidateUtsRuntimeHandleVerification,
   isUtsRuntimeHandle,
   matchesRuntimeProxyGrantHandle,
   RUNTIME_PROXY_GRANT_KEY,
   runtimeProxyClaimsMatchFence,
   runtimeProxyGrantSchema,
   sameRuntimeProxyGrantFence,
+  verifyUtsRuntimeHandleProof,
   verifyRuntimeCredentialProxyHandle,
   verifyRuntimeCredentialProxyHandleWithSecret,
+  type VerifiedUtsRuntimeHandle,
 } from '../../runtime-credential-proxy.js';
 import {
   admitSandboxGrant,
@@ -895,6 +898,8 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
     purpose?: 'presence-runner';
     /** The service that receives the backing token. */
     destination?: RuntimeTokenDestination;
+    /** A fresh proof for the same UTS handle, when ingress already verified it. */
+    verified?: VerifiedUtsRuntimeHandle;
   }): Promise<ScopeHandleResolution>;
   /**
    * Binds one chat's Session Sync lease to the Sandbox DO's own current active incarnation and
@@ -2665,7 +2670,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     /** The kilo session being uploaded, which may belong to a sibling root of the same scope. */
     uploadSessionID?: string,
     /** Set only by the Session Sync upload authorization; legacy ingest and export omit it. */
-    uploadIntent?: 'session-sync'
+    uploadIntent?: 'session-sync',
+    /** A fresh ingress proof for the same UTS handle, if one was presented. */
+    verified?: VerifiedUtsRuntimeHandle
   ): Promise<RuntimeProxyGrantResolution> {
     // A receipt records the decision, never the handle, the origin proof or the credential.
     const startedAt = Date.now();
@@ -2691,7 +2698,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         allowUtsInference,
         undefined,
         uploadSessionID,
-        uploadIntent
+        uploadIntent,
+        verified
       );
       const denied = resolution === null || ('type' in resolution && resolution.type === 'denied');
       await receipt(denied ? 'denied' : 'allowed', denied ? 'grant_denied' : 'grant_returned');
@@ -2702,13 +2710,20 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   }
 
-  async resolvePresenceRunnerGrant(handle: string, originProof: string) {
+  async resolvePresenceRunnerGrant(
+    handle: string,
+    originProof: string,
+    verified?: VerifiedUtsRuntimeHandle
+  ) {
     const credential = await this.resolveRuntimeProxyGrant(
       handle,
       originProof,
       'ingest-binding',
       false,
-      'presence-runner'
+      'presence-runner',
+      undefined,
+      undefined,
+      verified
     );
     if (!credential || 'type' in credential || !credential.verifiedAllocationId) return null;
     return {
@@ -2727,12 +2742,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    */
   async authorizeGitCommitSigning(
     handle: string,
-    originProof?: string
+    originProof?: string,
+    verified?: VerifiedUtsRuntimeHandle
   ): Promise<SessionGitCommitSigningAuthorization> {
-    return this.authorizeGitCommitSigningFor(handle, {
-      proof: 'runtime-proxy-origin',
-      ...(originProof === undefined ? {} : { originProof }),
-    });
+    return this.authorizeGitCommitSigningFor(
+      handle,
+      {
+        proof: 'runtime-proxy-origin',
+        ...(originProof === undefined ? {} : { originProof }),
+      },
+      verified
+    );
   }
 
   /**
@@ -2744,13 +2764,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async authorizeAwsGitCommitSigning(
     handle: string,
     proof: { instanceId: string; allocationId: string },
-    sandboxId: string
+    sandboxId: string,
+    verified?: VerifiedUtsRuntimeHandle
   ): Promise<SessionGitCommitSigningAuthorization> {
-    return this.authorizeGitCommitSigningFor(handle, {
-      proof: 'aws-stack-proxy',
-      awsProof: proof,
-      sandboxId,
-    });
+    return this.authorizeGitCommitSigningFor(
+      handle,
+      {
+        proof: 'aws-stack-proxy',
+        awsProof: proof,
+        sandboxId,
+      },
+      verified
+    );
   }
 
   private async authorizeGitCommitSigningFor(
@@ -2761,7 +2786,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           proof: 'aws-stack-proxy';
           awsProof: { instanceId: string; allocationId: string };
           sandboxId: string;
-        }
+        },
+    verified?: VerifiedUtsRuntimeHandle
   ): Promise<SessionGitCommitSigningAuthorization> {
     await this.initialized;
     const metadata = await this.getMetadata();
@@ -2792,7 +2818,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const claims =
       issuer === 'uts'
         ? isUtsRuntimeHandle(handle)
-          ? await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx)
+          ? (verifyUtsRuntimeHandleProof({ handle, proof: verified, issuer }) ??
+            (await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx)))
           : verifyRuntimeCredentialProxyHandleWithSecret(secret, handle)
         : verifyRuntimeCredentialProxyHandleWithSecret(secret, handle);
     const [storedGrant, authorization, delegation] = await Promise.all([
@@ -3202,7 +3229,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     allowUtsInference: boolean,
     purpose?: 'presence-runner',
     uploadSessionID?: string,
-    uploadIntent?: 'session-sync'
+    uploadIntent?: 'session-sync',
+    verified?: VerifiedUtsRuntimeHandle
   ): Promise<RuntimeProxyGrantResolution> {
     await this.initialized;
     const botRuntime = await this.isReservedBot();
@@ -3230,6 +3258,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     try {
       local = await resolvePersistedRuntimeProxyCredential({
         ...readers,
+        ...(verified === undefined ? {} : { verified }),
         delegation: () => this.readUtsRuntimeDelegation(),
         allowUtsInference: target === 'kilo-gateway' && allowUtsInference,
         inferenceToken: custody => this.readUtsInferenceToken(custody),
@@ -3313,7 +3342,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         handle,
         originProof,
         target,
-        purpose
+        purpose,
+        verified
       );
       if (fromScope === undefined && localDenial !== null) {
         throw new Error('Runtime credential proxy scope resolution unavailable');
@@ -3338,6 +3368,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (!localDenial) return null;
     return confirmRuntimeProxyAuthorizationDenial({
       ...readers,
+      ...(verified === undefined ? {} : { verified }),
       issuer: await this.runtimeHandleIssuer(),
       denial: localDenial,
       admittedSandboxId,
@@ -3385,7 +3416,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     handle: string,
     originProof: string | undefined,
     destination: RuntimeTokenDestination | undefined,
-    purpose?: 'presence-runner'
+    purpose?: 'presence-runner',
+    verified?: VerifiedUtsRuntimeHandle
   ): Promise<RuntimeProxyCredential | null | undefined> {
     const peer = this.scopeResolutionPeer();
     if (peer === null) return undefined;
@@ -3397,6 +3429,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           originProof,
           ...(purpose === undefined ? {} : { purpose }),
           ...(destination === undefined ? {} : { destination }),
+          ...(verified === undefined ? {} : { verified }),
         }),
         this.sessionTimers().scopeResolutionMs,
         'Scope handle resolution timed out'
@@ -4211,6 +4244,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     retiredAttemptId?: string,
     survivingAttemptId?: string
   ): Promise<boolean> {
+    invalidateUtsRuntimeHandleVerification({ sessionId: this.sessionId });
     if (stopEpoch <= this.workspaceStop.epoch) {
       // A replay, or a later notice naming the attempt, finishes whatever is still open. Only a
       // named attempt is closed here: an unnamed replay must not close a newer attempt.
@@ -6584,6 +6618,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   private async revokeUtsRuntimeDelegation(custody: RuntimeDelegationCustody): Promise<void> {
     if (custody.deadlineSeconds * 1000 <= Date.now()) return;
+    invalidateUtsRuntimeHandleVerification({ sessionId: custody.sessionId });
     if (!custody.revoked)
       await this.ctx.storage.put(RUNTIME_DELEGATION_KEY, { ...custody, revoked: true });
     this.utsInference = undefined;
@@ -6603,6 +6638,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * runs under the serial queue.
    */
   private async tearDownSession(receipt?: PersonalSessionDeletionReceipt): Promise<void> {
+    invalidateUtsRuntimeHandleVerification({ sessionId: this.sessionId });
     const custody = await this.readUtsRuntimeDelegation();
     if (custody) await this.revokeUtsRuntimeDelegation(custody);
     // The grant must be ended before the storage that records it is gone; a failure retries the

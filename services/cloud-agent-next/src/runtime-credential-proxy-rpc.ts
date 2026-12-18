@@ -29,11 +29,14 @@ import {
   runtimeProxyClaimsMatchFence,
   sameRuntimeProxyControlBinding,
   sameRuntimeProxyGrantFence,
+  invalidateUtsRuntimeHandleVerification,
   isUtsRuntimeHandle,
+  verifyUtsRuntimeHandleProof,
   verifyRuntimeCredentialProxyHandle,
   verifyRuntimeCredentialProxyHandleWithSecret,
   type RuntimeProxyFence,
   type RuntimeProxyGrant,
+  type VerifiedUtsRuntimeHandle,
 } from './runtime-credential-proxy.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import type { ScopeGrantView } from './control-plane/sandbox/scope-view.js';
@@ -117,6 +120,8 @@ export async function confirmRuntimeProxyAuthorizationDenial(input: {
   route: (sandboxId: string) => Promise<ControlPlaneRouteView['state']>;
   /** The session's handle issuer, chosen by its runtime kind; defaults to the selected one. */
   issuer?: 'legacy' | 'uts' | null;
+  /** A fresh ingress proof for the same UTS handle, if one was presented. */
+  verified?: VerifiedUtsRuntimeHandle;
 }): Promise<RuntimeProxyAuthorizationDenial | null> {
   const issuer =
     input.issuer === undefined
@@ -124,7 +129,12 @@ export async function confirmRuntimeProxyAuthorizationDenial(input: {
       : input.issuer;
   let claims;
   if (issuer === 'uts' && isUtsRuntimeHandle(input.handle)) {
-    claims = await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx);
+    claims =
+      verifyUtsRuntimeHandleProof({
+        handle: input.handle,
+        proof: input.verified,
+        issuer,
+      }) ?? (await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx));
   } else if (issuer !== null) {
     const secret = await readCloudAgentNextSecret(input.env, 'NEXTAUTH_SECRET', input.ctx);
     if (issuer === 'legacy' && secret.length === 0) {
@@ -186,6 +196,20 @@ export async function confirmRuntimeProxyAuthorizationDenial(input: {
 }
 
 const RUNTIME_PROXY_LEASE_MS = 24 * 60 * 60_000;
+
+function invalidateRuntimeProxyGrantVerification(
+  grant: RuntimeProxyGrant,
+  sandboxSessionKey?: string
+): void {
+  invalidateUtsRuntimeHandleVerification({
+    ...(grant.utsHandle === undefined ? {} : { handle: grant.utsHandle }),
+    grantId: grant.grantId,
+    sessionId: grant.sessionId,
+    allocationId: grant.allocationId,
+    authorizationId: grant.authorizationId,
+    ...(sandboxSessionKey === undefined ? {} : { sandboxSessionKey }),
+  });
+}
 
 function tokenExpiry(token: string): number | null {
   const decoded = jwt.decode(token);
@@ -300,7 +324,10 @@ export async function issuePersistedRuntimeProxyGrant(input: {
       },
       input.ctx
     );
-    if (answer.status === 'denied') return { type: 'denied', reason: 'issuer_refused' } as const;
+    if (answer.status === 'denied') {
+      invalidateRuntimeProxyGrantVerification(grant, input.sandboxSessionKey);
+      return { type: 'denied', reason: 'issuer_refused' } as const;
+    }
     if (answer.status === 'unavailable') return null;
     const response = RuntimeHandleIssueResultSchema.safeParse(answer.body);
     if (!response.success) return null;
@@ -328,6 +355,9 @@ export async function issuePersistedRuntimeProxyGrant(input: {
         pending.data.connectionId !== current.fence.connectionId)
     )
       return null;
+    if (grant.utsHandle !== undefined && grant.utsHandle !== credential) {
+      invalidateUtsRuntimeHandleVerification(grant.utsHandle);
+    }
     await input.storage.put(RUNTIME_PROXY_GRANT_KEY, stored);
     return credential;
   };
@@ -382,6 +412,7 @@ export async function issuePersistedRuntimeProxyGrant(input: {
     state: 'active',
     issuedAt,
   });
+  if (parsedExisting.success) invalidateRuntimeProxyGrantVerification(parsedExisting.data);
   if (issuer === 'uts') {
     await input.storage.put(RUNTIME_PROXY_GRANT_KEY, grant);
     return persistUtsHandle(grant, issuedAt);
@@ -413,6 +444,8 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   mintsPerRequest?: boolean;
   /** The session's handle issuer, chosen by its runtime kind; defaults to the selected one. */
   issuer?: 'legacy' | 'uts' | null;
+  /** A fresh ingress proof for the same UTS handle, if one was presented. */
+  verified?: VerifiedUtsRuntimeHandle;
   now?: number;
 }): Promise<RuntimeProxyCredential | null> {
   const now = input.now ?? Date.now();
@@ -429,7 +462,12 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   const claims =
     issuer === 'uts'
       ? isUtsRuntimeHandle(input.handle)
-        ? await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx)
+        ? (verifyUtsRuntimeHandleProof({
+            handle: input.handle,
+            proof: input.verified,
+            issuer,
+            now,
+          }) ?? (await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx)))
         : verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle)
       : issuer === 'legacy'
         ? verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle)

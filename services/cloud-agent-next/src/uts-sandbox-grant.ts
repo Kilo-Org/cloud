@@ -21,6 +21,7 @@ import {
   requestUtsLocalCredential,
   type UtsLocalCredentialsEnv,
 } from './uts-local-credentials.js';
+import { invalidateUtsRuntimeHandleVerification } from './runtime-credential-proxy.js';
 
 /**
  * The Cloud Agent side of the sandbox grant (contract C5). The Session DO records one UTS grant
@@ -58,6 +59,15 @@ const BindingSchema = z.strictObject({
   expiresAt: z.number().int().positive().nullable(),
 });
 type Binding = z.infer<typeof BindingSchema>;
+
+function invalidateBindingVerification(binding: Binding): void {
+  invalidateUtsRuntimeHandleVerification({
+    sandboxSessionKey: binding.sessionKey,
+    allocationId: binding.allocationId,
+    authorizationId: binding.authorizationId,
+    ...(binding.grantId === null ? {} : { grantId: binding.grantId }),
+  });
+}
 
 /**
  * The whole C5 state of a session in one storage value: the current route attempt (the only one
@@ -170,13 +180,18 @@ export async function admitSandboxGrant(input: {
   if (
     authorization.state !== 'active' ||
     authorization.userId !== authorization.authorizationUserId
-  )
+  ) {
+    invalidateUtsRuntimeHandleVerification({ sessionId: input.sessionId });
     return 'refused';
+  }
   const ttl = Math.min(
     UTS_SANDBOX_GRANT_MAX_TTL_SECONDS,
     Math.floor((Date.parse(authorization.delegationExpiresAt) - now) / 1000)
   );
-  if (!(ttl >= UTS_SANDBOX_GRANT_MIN_TTL_SECONDS)) return 'refused';
+  if (!(ttl >= UTS_SANDBOX_GRANT_MIN_TTL_SECONDS)) {
+    invalidateUtsRuntimeHandleVerification({ sessionId: input.sessionId });
+    return 'refused';
+  }
 
   let state = await readState(input.storage);
   // Only the session's current route attempt admits.
@@ -192,6 +207,7 @@ export async function admitSandboxGrant(input: {
     return { sessionKey: binding.sessionKey };
   if (!same || binding === null) {
     // Reserve a fresh key, and keep any earlier grant for its end, before UTS is asked.
+    if (state.current !== null) invalidateBindingVerification(state.current);
     const retiring = state.current === null ? state.retiring : [...state.retiring, state.current];
     binding = {
       sessionKey: `${input.sessionId}:${state.generation}`,
@@ -217,6 +233,8 @@ export async function admitSandboxGrant(input: {
   if (outcome === 'unavailable') return 'unavailable';
   if (outcome === 'refused') {
     // The key serves no more, but only a confirmed end lets go of it.
+    invalidateBindingVerification(binding);
+    invalidateUtsRuntimeHandleVerification({ sessionId: input.sessionId });
     await input.storage.put(UTS_SANDBOX_GRANT_KEY, {
       ...state,
       current: null,
@@ -225,6 +243,7 @@ export async function admitSandboxGrant(input: {
     });
     return 'refused';
   }
+  invalidateBindingVerification(binding);
   await input.storage.put(UTS_SANDBOX_GRANT_KEY, {
     ...state,
     current: { ...binding, ...outcome },
@@ -288,12 +307,14 @@ export async function retireSandboxGrants(input: {
   const now = input.now ?? Date.now();
   let state = await readState(input.storage);
   if (input.all && state.current !== null) {
+    invalidateBindingVerification(state.current);
     state = { ...state, current: null, retiring: [...state.retiring, state.current], retryAt: now };
     await input.storage.put(UTS_SANDBOX_GRANT_KEY, state);
   }
   if (state.retiring.length === 0) return null;
   const left: Binding[] = [];
   for (const binding of state.retiring) {
+    invalidateBindingVerification(binding);
     // The end names the reserved key and binding, so it also retires a key whose issue answer was
     // lost or never written: UTS refuses any later issue for it.
     const answer = await requestUtsLocalCredential(
@@ -351,6 +372,7 @@ export async function sandboxStateAfterStop(
     const closes = state.attempt !== null && state.attempt !== survivingAttemptId;
     const retires = state.current !== null && state.current.attemptId !== survivingAttemptId;
     if (!closes && !retires) return null;
+    if (retires && state.current !== null) invalidateBindingVerification(state.current);
     return {
       key: UTS_SANDBOX_GRANT_KEY,
       value: {
@@ -366,6 +388,7 @@ export async function sandboxStateAfterStop(
   if (namedAttemptId === undefined) {
     // Unnamed: fail closed. The current attempt closes and every stored grant becomes an owed end.
     if (state.attempt === null && state.current === null) return null;
+    if (state.current !== null) invalidateBindingVerification(state.current);
     return {
       key: UTS_SANDBOX_GRANT_KEY,
       value: {
@@ -381,6 +404,7 @@ export async function sandboxStateAfterStop(
   const closes = state.attempt === stoppedAttemptId;
   const retires = state.current?.attemptId === stoppedAttemptId;
   if (!closes && !retires) return null;
+  if (retires && state.current !== null) invalidateBindingVerification(state.current);
   const value: State = { ...state, attempt: closes ? null : state.attempt };
   if (retires && state.current !== null) {
     value.current = null;

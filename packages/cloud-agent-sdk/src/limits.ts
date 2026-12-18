@@ -76,3 +76,15 @@ export const NATIVE_SYNC_REQUEST_DEADLINE_MS = 15_000;
  * bound makes the first failure reach the reconnect backoff in a single hop's time.
  */
 export const NATIVE_SYNC_TICKET_MINT_DEADLINE_MS = 15_000;
+
+/**
+ * Most projected native messages the display boundary retains across streamed frames. The cache
+ * is bounded so a long-lived process reading many sessions cannot grow without limit.
+ */
+export const NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES = 1000;
+
+/**
+ * How long one cached native message projection stays reusable. Expiry is measured from the
+ * projection that produced the entry so streamed updates refresh their own entry.
+ */
+export const NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS = 60_000;

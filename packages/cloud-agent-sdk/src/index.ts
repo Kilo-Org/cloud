@@ -22,7 +22,10 @@ export type {
   NativeSnapshotProjection,
   NativeSnapshotSession,
 } from './native-sync-snapshot';
-export { readNativeConversation } from './native-conversation-source';
+export {
+  invalidateNativeConversationCache,
+  readNativeConversation,
+} from './native-conversation-source';
 export type {
   NativeConversation,
   NativePendingRequests,

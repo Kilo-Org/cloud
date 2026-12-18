@@ -1,10 +1,16 @@
 import { z } from 'zod';
+import type { Kilo2Message, Kilo2Session } from '@kilocode/session-ingest-contracts';
 import {
-  hasUnresolvedKilo2Assets,
-  hasIncompleteKilo2Assets,
-  readKilo2Messages,
+  classifyKilo2Assets,
+  inspectKilo2Message,
+  projectKilo2MessagePrepared,
+  type Kilo2InspectedMessage,
 } from './kilo2-source-messages';
 import type { NativeEvent, NativeSessionState } from './native-sync';
+import {
+  NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES,
+  NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS,
+} from './limits';
 import {
   withDisplayLocation,
   type NativeSnapshotMessage,
@@ -254,56 +260,323 @@ export function retryableGapCount(
   ]).size;
 }
 
+type SessionProjectionInputs = {
+  id: string;
+  directory: string;
+  agent: string | undefined;
+  modelProviderID: string | undefined;
+  modelID: string | undefined;
+  modelVariant: string | undefined;
+};
+
+type CachedMessageProjection = {
+  message: Kilo2Message;
+  parentID: string;
+  inputs: SessionProjectionInputs;
+  assetKeys: readonly string[];
+  assetURLs: readonly (string | undefined)[];
+  unavailable: readonly boolean[];
+  unresolved: boolean;
+  incomplete: boolean;
+  setsParentID: boolean;
+  projected: SessionSnapshot['messages'][number] | undefined;
+  createdAt: number;
+};
+
+const projectionCache = new Map<string, Map<string, CachedMessageProjection>>();
+let projectionCacheSize = 0;
+
+function sessionProjectionInputs(session: Kilo2Session): SessionProjectionInputs {
+  return {
+    id: session.id,
+    directory: session.location.directory,
+    agent: session.agent,
+    modelProviderID: session.model?.providerID,
+    modelID: session.model?.id,
+    modelVariant: session.model?.variant,
+  };
+}
+
+function sameSessionProjectionInputs(
+  left: SessionProjectionInputs,
+  right: SessionProjectionInputs
+): boolean {
+  return (
+    left.id === right.id &&
+    left.directory === right.directory &&
+    left.agent === right.agent &&
+    left.modelProviderID === right.modelProviderID &&
+    left.modelID === right.modelID &&
+    left.modelVariant === right.modelVariant
+  );
+}
+
+function snapshotAssetState(
+  keys: readonly string[],
+  assetURLs: Readonly<Record<string, string>> | undefined,
+  unavailable: ReadonlySet<string> | undefined
+): { assetURLs: (string | undefined)[]; unavailable: boolean[] } {
+  const urls = new Array<string | undefined>(keys.length);
+  const unavailableFlags = new Array<boolean>(keys.length);
+  for (const [index, key] of keys.entries()) {
+    urls[index] = assetURLs?.[key];
+    unavailableFlags[index] = unavailable?.has(key) === true;
+  }
+  return { assetURLs: urls, unavailable: unavailableFlags };
+}
+
+function cachedProjectionMatches(
+  entry: CachedMessageProjection,
+  message: Kilo2Message,
+  parentID: string,
+  inputs: SessionProjectionInputs,
+  assetURLs: Readonly<Record<string, string>> | undefined,
+  unavailable: ReadonlySet<string> | undefined,
+  now: number
+): boolean {
+  if (entry.createdAt > now) return false;
+  if (now - entry.createdAt >= NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS) return false;
+  if (entry.message !== message) return false;
+  if (entry.parentID !== parentID) return false;
+  if (!sameSessionProjectionInputs(entry.inputs, inputs)) return false;
+  for (const [index, key] of entry.assetKeys.entries()) {
+    if (assetURLs?.[key] !== entry.assetURLs[index]) return false;
+    if ((unavailable?.has(key) === true) !== entry.unavailable[index]) return false;
+  }
+  return true;
+}
+
+function deleteCachedProjection(sessionID: string, messageID: string): void {
+  const bucket = projectionCache.get(sessionID);
+  if (!bucket?.delete(messageID)) return;
+  projectionCacheSize--;
+  if (bucket.size === 0) projectionCache.delete(sessionID);
+}
+
+function evictCachedProjection(activeSessionID: string): void {
+  // Prefer the oldest entry from an inactive session so the transcript being streamed
+  // keeps its settled projections.
+  for (const [sessionID, bucket] of projectionCache) {
+    if (sessionID === activeSessionID || bucket.size === 0) continue;
+    const oldest = bucket.keys().next().value;
+    if (oldest === undefined) continue;
+    bucket.delete(oldest);
+    projectionCacheSize--;
+    if (bucket.size === 0) projectionCache.delete(sessionID);
+    return;
+  }
+  const active = projectionCache.get(activeSessionID);
+  const bucket = active ?? projectionCache.values().next().value;
+  if (!bucket || bucket.size === 0) return;
+  const oldest = bucket.keys().next().value;
+  if (oldest === undefined) return;
+  bucket.delete(oldest);
+  projectionCacheSize--;
+  if (bucket.size === 0) {
+    for (const [sessionID, candidate] of projectionCache)
+      if (candidate === bucket) {
+        projectionCache.delete(sessionID);
+        break;
+      }
+  }
+}
+
+function storeCachedProjection(
+  sessionID: string,
+  messageID: string,
+  entry: CachedMessageProjection
+): void {
+  if (NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES <= 0) return;
+  let bucket = projectionCache.get(sessionID);
+  if (bucket?.has(messageID)) {
+    // Overwrite in place so a streaming delta keeps its slot and evicts nothing.
+    bucket.set(messageID, entry);
+    return;
+  }
+  if (projectionCacheSize >= NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES)
+    evictCachedProjection(sessionID);
+  bucket = projectionCache.get(sessionID);
+  if (!bucket) {
+    bucket = new Map();
+    projectionCache.set(sessionID, bucket);
+  }
+  bucket.set(messageID, entry);
+  projectionCacheSize++;
+}
+
+/** Drop cached native message projections for one session, or every session. */
+export function invalidateNativeConversationCache(sessionID?: string): void {
+  if (sessionID === undefined) {
+    projectionCache.clear();
+    projectionCacheSize = 0;
+    return;
+  }
+  const bucket = projectionCache.get(sessionID);
+  if (!bucket) return;
+  projectionCacheSize -= bucket.size;
+  projectionCache.delete(sessionID);
+}
+
 /** Shared native display boundary. It never opens a socket or owns replay/recovery. */
 export function readNativeConversation(state: NativeSessionState): NativeConversation {
-  const complete = state.messages.filter(item => !item.incomplete);
-  const unavailable = new Set(state.unavailableAssetKeys ?? []);
+  const now = Date.now();
+  const unavailable = state.unavailableAssetKeys?.length
+    ? new Set(state.unavailableAssetKeys)
+    : undefined;
+  const session = state.session && withDisplayLocation(state.session);
+  const inputs = session ? sessionProjectionInputs(session) : undefined;
+  const cacheSessionID = session?.id;
+  const options = { assetURLs: state.assetURLs, unavailable };
+  const last = state.messages.at(-1)?.message;
+  const incompleteItemIDs: string[] = [];
   // A reference a later snapshot can still authorize withholds the message and is a
   // recovery gap. A reference content storage was expected to provide only withholds its
   // own file part: the message displays and its id stays reported, so the omission is
   // never silent. An absolute `http(s)` reference is never fetched on purpose, so it is
   // withheld from the display without being reported as missing content, unless the
   // snapshot declared that key unavailable.
-  const blocked = complete.filter(item =>
-    hasUnresolvedKilo2Assets(item.message, state.assetURLs, unavailable)
-  );
-  const incompleteReferenced = complete.filter(item =>
-    hasIncompleteKilo2Assets(item.message, state.assetURLs, unavailable)
-  );
-  const incompleteMessageIDs = [
-    ...new Set([
-      ...state.messages.filter(item => item.incomplete).map(item => item.message.id),
-      ...(state.pendingSnapshotMessageIDs ?? []),
-      ...blocked.map(item => item.message.id),
-      ...incompleteReferenced.map(item => item.message.id),
-    ]),
-  ];
-  const session = state.session && withDisplayLocation(state.session);
-  const last = state.messages.at(-1)?.message;
-  let messages: SessionSnapshot['messages'] = [];
+  const blockedIDs: string[] = [];
+  const incompleteReferencedIDs: string[] = [];
+  const messages: SessionSnapshot['messages'] = [];
   let projectionError: string | undefined;
-  const blockedIDs = new Set(blocked.map(item => item.message.id));
-  if (session) {
-    try {
-      messages = readKilo2Messages(
-        session,
-        complete.filter(item => !blockedIDs.has(item.message.id)).map(item => item.message),
-        { assetURLs: state.assetURLs, unavailable }
+  let projectionFailed = false;
+  let parentID = '';
+
+  for (const item of state.messages) {
+    const nativeMessage = item.message;
+    if (item.incomplete) {
+      incompleteItemIDs.push(nativeMessage.id);
+      continue;
+    }
+    let cached: CachedMessageProjection | undefined;
+    let inspected: Kilo2InspectedMessage | undefined;
+    const existing =
+      cacheSessionID === undefined
+        ? undefined
+        : projectionCache.get(cacheSessionID)?.get(nativeMessage.id);
+    if (existing && inputs && cacheSessionID !== undefined) {
+      if (
+        cachedProjectionMatches(
+          existing,
+          nativeMessage,
+          parentID,
+          inputs,
+          state.assetURLs,
+          unavailable,
+          now
+        )
+      )
+        cached = existing;
+      else if (
+        existing.createdAt > now ||
+        now - existing.createdAt >= NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS
+      )
+        deleteCachedProjection(cacheSessionID, nativeMessage.id);
+    }
+    let unresolved: boolean;
+    let incomplete: boolean;
+    if (cached) {
+      unresolved = cached.unresolved;
+      incomplete = cached.incomplete;
+    } else {
+      inspected = inspectKilo2Message(nativeMessage);
+      const classification = classifyKilo2Assets(
+        inspected.references,
+        state.assetURLs,
+        unavailable
       );
+      unresolved = classification.unresolved;
+      incomplete = classification.incomplete;
+    }
+    if (unresolved) blockedIDs.push(nativeMessage.id);
+    if (incomplete) incompleteReferencedIDs.push(nativeMessage.id);
+    if (projectionFailed || !session) continue;
+    if (unresolved) {
+      if (!cached && cacheSessionID !== undefined && inputs && inspected) {
+        const assetState = snapshotAssetState(inspected.assetKeys, state.assetURLs, unavailable);
+        storeCachedProjection(cacheSessionID, nativeMessage.id, {
+          message: nativeMessage,
+          parentID,
+          inputs,
+          assetKeys: inspected.assetKeys,
+          assetURLs: assetState.assetURLs,
+          unavailable: assetState.unavailable,
+          unresolved: true,
+          incomplete,
+          setsParentID: false,
+          projected: undefined,
+          createdAt: now,
+        });
+      }
+      continue;
+    }
+    if (cached) {
+      if (cached.projected) {
+        messages.push(cached.projected);
+        if (cached.setsParentID) parentID = nativeMessage.id;
+      }
+      continue;
+    }
+    const messageParentID = parentID;
+    try {
+      const projected = projectKilo2MessagePrepared(
+        session,
+        nativeMessage,
+        messageParentID,
+        options,
+        inspected!
+      );
+      const setsParentID = projected.message?.info.role === 'user';
+      if (projected.message) messages.push(projected.message);
+      parentID = projected.nextParentID;
+      if (cacheSessionID !== undefined && inputs) {
+        const assetState = snapshotAssetState(inspected!.assetKeys, state.assetURLs, unavailable);
+        storeCachedProjection(cacheSessionID, nativeMessage.id, {
+          message: nativeMessage,
+          parentID: messageParentID,
+          inputs,
+          assetKeys: inspected!.assetKeys,
+          assetURLs: assetState.assetURLs,
+          unavailable: assetState.unavailable,
+          unresolved: false,
+          incomplete,
+          setsParentID,
+          projected: projected.message,
+          createdAt: now,
+        });
+      }
     } catch (error) {
+      projectionFailed = true;
       projectionError =
         error instanceof Error ? error.message : 'Native transcript projection failed.';
-      for (const item of complete)
-        if (!incompleteMessageIDs.includes(item.message.id))
-          incompleteMessageIDs.push(item.message.id);
+      messages.length = 0;
     }
   }
-  const recoveryGaps = retryableGapCount(
-    state.messages,
-    state.pendingSnapshotMessageIDs,
-    blockedIDs,
-    projectionError !== undefined
-  );
+
+  const incompleteMessageIDs = [
+    ...new Set([
+      ...incompleteItemIDs,
+      ...(state.pendingSnapshotMessageIDs ?? []),
+      ...blockedIDs,
+      ...incompleteReferencedIDs,
+    ]),
+  ];
+  if (projectionFailed) {
+    const seen = new Set(incompleteMessageIDs);
+    for (const item of state.messages) {
+      if (item.incomplete) continue;
+      const id = item.message.id;
+      if (!seen.has(id)) {
+        seen.add(id);
+        incompleteMessageIDs.push(id);
+      }
+    }
+  }
+  const recoveryGaps = new Set([
+    ...incompleteItemIDs,
+    ...(state.pendingSnapshotMessageIDs ?? []),
+    ...(projectionFailed ? [] : blockedIDs),
+  ]).size;
   return {
     source: { version: 'v2' as const, runtime: 'native' as const },
     // Keep the exact canonical values available to details, usage and export consumers.

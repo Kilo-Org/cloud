@@ -45,6 +45,8 @@ function readSystemReminder(
 }
 
 export function projectKilo2Notification(message: Kilo2Message): Kilo2Message {
+  // Every notification shape is a synthetic message; other roles never run these schemas.
+  if (message.type !== 'synthetic') return message;
   const shell = projectKilo2ShellNotification(message);
   if (shell !== message) return shell;
   const subagent = projectKilo2SubagentNotification(message);

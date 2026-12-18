@@ -1,10 +1,16 @@
+import { kilo2FileContentSchema } from '@kilocode/session-ingest-contracts';
 import { kilo2AssetKey, kilo2ToolFileId, readKilo2Messages } from './kilo2-source-messages';
 import { applyNativeEvent, applyNativeSessionEvent } from './native-conversation-reducer';
 import {
+  invalidateNativeConversationCache,
   readNativeConversation,
   reduceNativePendingRequests,
   retryableGapCount,
 } from './native-conversation-source';
+import {
+  NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES,
+  NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS,
+} from './limits';
 import type { NativeEvent, NativeSessionState } from './native-sync';
 import type { NativeSnapshotMessage } from './native-sync-snapshot';
 
@@ -1229,4 +1235,245 @@ test('malformed native envelopes fail explicitly while unrelated event no-ops re
   expect(applyNativeSessionEvent(session, { ...frame('session.status', {}), body: null })).toBe(
     session
   );
+});
+
+test('unchanged messages keep projected identity and skip file parsing across streamed frames', () => {
+  const liveSession = { ...session, id: 'ses_stream_identity' };
+  invalidateNativeConversationCache(liveSession.id);
+  const user: NativeSnapshotMessage = {
+    seq: 1,
+    message: { id: 'msg_stream_user', type: 'user', text: 'Hi', time: { created: 1 } },
+  };
+  const tool: NativeSnapshotMessage = {
+    seq: 2,
+    message: {
+      id: 'msg_stream_tool',
+      type: 'assistant',
+      time: { created: 2, completed: 3 },
+      content: [
+        {
+          type: 'tool',
+          id: 'call_stream',
+          name: 'read',
+          state: {
+            status: 'completed',
+            input: {},
+            content: [
+              { type: 'text', text: 'output' },
+              { type: 'file', uri: 'data:image/png;base64,aW1hZ2U=', mime: 'image/png' },
+            ],
+          },
+        },
+      ],
+    },
+  };
+  const tail: NativeSnapshotMessage = {
+    seq: 3,
+    message: {
+      id: 'msg_stream_tail',
+      type: 'assistant',
+      time: { created: 4 },
+      content: [{ type: 'text', text: 'first' }],
+    },
+  };
+  const base = { ...state, session: liveSession, messages: [user, tool, tail] };
+  const first = readNativeConversation(base);
+  expect(first.messages).toHaveLength(3);
+  const parse = jest.spyOn(kilo2FileContentSchema, 'safeParse');
+  try {
+    const updated: NativeSnapshotMessage[] = [
+      user,
+      tool,
+      {
+        ...tail,
+        message: { ...tail.message, content: [{ type: 'text', text: 'second' }] },
+      },
+    ];
+    const second = readNativeConversation({ ...base, messages: updated });
+    expect(second.messages[0]).toBe(first.messages[0]);
+    expect(second.messages[1]).toBe(first.messages[1]);
+    expect(second.messages[2]).not.toBe(first.messages[2]);
+    expect(parse).not.toHaveBeenCalled();
+  } finally {
+    parse.mockRestore();
+    invalidateNativeConversationCache(liveSession.id);
+  }
+});
+
+test('cold projection parses only file tool content items and each at most once', () => {
+  const coldSession = { ...session, id: 'ses_stream_cold' };
+  invalidateNativeConversationCache(coldSession.id);
+  const messages: NativeSnapshotMessage[] = [
+    {
+      seq: 1,
+      message: {
+        id: 'msg_cold',
+        type: 'assistant',
+        time: { created: 1, completed: 2 },
+        content: [
+          {
+            type: 'tool',
+            id: 'call_cold',
+            name: 'read',
+            state: {
+              status: 'completed',
+              input: {},
+              content: [
+                { type: 'text', text: 'before' },
+                { type: 'file', uri: 'data:image/png;base64,aW1hZ2U=', mime: 'image/png' },
+                { type: 'text', text: 'after' },
+              ],
+            },
+          },
+        ],
+      },
+    },
+  ];
+  const parse = jest.spyOn(kilo2FileContentSchema, 'safeParse');
+  try {
+    expect(
+      readNativeConversation({ ...state, session: coldSession, messages }).messages
+    ).toHaveLength(1);
+    expect(parse).toHaveBeenCalledTimes(1);
+  } finally {
+    parse.mockRestore();
+    invalidateNativeConversationCache(coldSession.id);
+  }
+});
+
+test('projection cache invalidates on parent, session model and referenced asset changes', () => {
+  const cacheSession = { ...session, id: 'ses_stream_invalidations' };
+  invalidateNativeConversationCache(cacheSession.id);
+  const uri = `media:${'d'.repeat(64)}`;
+  const key = kilo2AssetKey('msg_inv_user_000001', uri, 'image/png');
+  const bytes = 'data:image/png;base64,aW1hZ2U=';
+  const messages: NativeSnapshotMessage[] = [
+    {
+      seq: 1,
+      message: {
+        id: 'msg_inv_user',
+        type: 'user',
+        time: { created: 1 },
+        text: 'Attached',
+        files: [{ uri, mime: 'image/png', source: { type: 'inline' } }],
+      },
+    },
+    {
+      seq: 2,
+      message: {
+        id: 'msg_inv_assistant',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Answer' }],
+      },
+    },
+  ];
+  const base = { ...state, session: cacheSession, messages, assetURLs: { [key]: bytes } };
+  const first = readNativeConversation(base);
+  const second = readNativeConversation(base);
+  expect(second.messages[0]).toBe(first.messages[0]);
+  expect(second.messages[1]).toBe(first.messages[1]);
+
+  const unresolved = readNativeConversation({ ...base, assetURLs: {} });
+  expect(unresolved.messages.map(item => item.info.id)).toEqual(['msg_inv_assistant']);
+  expect(unresolved.messages[0]?.info).toMatchObject({ role: 'assistant', parentID: '' });
+  expect(unresolved.incompleteMessageIDs).toEqual(['msg_inv_user']);
+
+  const changedSession = { ...cacheSession, model: { id: 'other', providerID: 'vendor' } };
+  const changed = readNativeConversation({ ...base, session: changedSession });
+  expect(changed.messages[1]).not.toBe(first.messages[1]);
+  expect(changed.messages[1]?.info).toMatchObject({ modelID: 'other' });
+  invalidateNativeConversationCache(cacheSession.id);
+});
+
+test('projection cache expires at TTL, survives a backward clock check safely and clears explicitly', () => {
+  const ttlSession = { ...session, id: 'ses_stream_ttl' };
+  invalidateNativeConversationCache(ttlSession.id);
+  const messages: NativeSnapshotMessage[] = [
+    {
+      seq: 1,
+      message: {
+        id: 'msg_ttl',
+        type: 'assistant',
+        time: { created: 1 },
+        content: [{ type: 'text', text: 'value' }],
+      },
+    },
+  ];
+  const base = { ...state, session: ttlSession, messages };
+  const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+  try {
+    const first = readNativeConversation(base);
+    now.mockReturnValue(1_000_000 + NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS - 1);
+    expect(readNativeConversation(base).messages[0]).toBe(first.messages[0]);
+    now.mockReturnValue(1_000_000 + NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS);
+    const expired = readNativeConversation(base);
+    expect(expired.messages[0]).not.toBe(first.messages[0]);
+    now.mockReturnValue(1_000_000 + NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS - 100);
+    expect(readNativeConversation(base).messages[0]).not.toBe(expired.messages[0]);
+    now.mockReturnValue(1_000_000);
+    const manual = readNativeConversation(base);
+    expect(readNativeConversation(base).messages[0]).toBe(manual.messages[0]);
+    invalidateNativeConversationCache(ttlSession.id);
+    expect(readNativeConversation(base).messages[0]).not.toBe(manual.messages[0]);
+  } finally {
+    now.mockRestore();
+    invalidateNativeConversationCache(ttlSession.id);
+  }
+});
+
+test('projection cache overwrites streamed messages in place and evicts inactive sessions first', () => {
+  invalidateNativeConversationCache();
+  const boundedSession = { ...session, id: 'ses_stream_bounded_a' };
+  const otherSession = { ...session, id: 'ses_stream_bounded_b' };
+  const messages: NativeSnapshotMessage[] = [];
+  for (let index = 0; index < NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES; index++) {
+    const id = `msg_bounded_${index}`;
+    messages.push({
+      seq: index + 1,
+      message:
+        index % 2 === 0
+          ? { id, type: 'user', text: `user ${index}`, time: { created: index } }
+          : {
+              id,
+              type: 'assistant',
+              time: { created: index },
+              content: [{ type: 'text', text: `answer ${index}` }],
+            },
+    });
+  }
+  const base = { ...state, session: boundedSession, messages };
+  const first = readNativeConversation(base);
+  const lastIndex = messages.length - 1;
+  const updated: NativeSnapshotMessage[] = messages.map((item, index) =>
+    index === lastIndex
+      ? {
+          ...item,
+          message: {
+            ...item.message,
+            time: { ...item.message.time, completed: 50 },
+            content: [{ type: 'text', text: 'streamed delta' }],
+          },
+        }
+      : item
+  );
+  const streamed = readNativeConversation({ ...base, messages: updated });
+  expect(streamed.messages[0]).toBe(first.messages[0]);
+  expect(streamed.messages[lastIndex]).not.toBe(first.messages[lastIndex]);
+
+  const other: NativeSnapshotMessage = {
+    seq: 1,
+    message: {
+      id: 'msg_bounded_other',
+      type: 'assistant',
+      time: { created: 1 },
+      content: [{ type: 'text', text: 'other' }],
+    },
+  };
+  readNativeConversation({ ...state, session: otherSession, messages: [other] });
+  const revisited = readNativeConversation({ ...base, messages: updated });
+  expect(revisited.messages[0]).not.toBe(first.messages[0]);
+  expect(revisited.messages[1]).toBe(streamed.messages[1]);
+  expect(revisited.messages[lastIndex]).toBe(streamed.messages[lastIndex]);
+  invalidateNativeConversationCache();
 });

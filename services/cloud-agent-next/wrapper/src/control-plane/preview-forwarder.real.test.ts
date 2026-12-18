@@ -325,6 +325,24 @@ describe('preview forwarder WebSocket', () => {
     result.value.close();
   });
 
+  it('delivers a message sent as the socket opens to an onOpen listener', async () => {
+    let received: Promise<unknown> | undefined;
+    const result = await forwarder.openSocket(
+      {
+        port: portOf(ipv4),
+        path: '/hmr',
+        headers: new Headers(),
+        protocols: [],
+      },
+      socket => {
+        received = nextMessage(socket);
+      }
+    );
+    if (!result.ok) throw new Error(`open failed: ${result.reason}`);
+    expect(await received).toBe('welcome');
+    result.value.close();
+  });
+
   it('reports a port with nothing listening', async () => {
     const result = await forwarder.openSocket({
       port: closedPort,

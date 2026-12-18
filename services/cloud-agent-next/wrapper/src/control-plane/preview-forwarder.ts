@@ -43,7 +43,15 @@ export type PreviewForwardResult<T> =
 
 export type PreviewForwarder = {
   fetch(request: PreviewHttpRequest): Promise<PreviewForwardResult<Response>>;
-  openSocket(request: PreviewSocketRequest): Promise<PreviewForwardResult<WebSocket>>;
+  /**
+   * Opens the upstream socket. `onOpen` runs synchronously as the socket opens,
+   * before any message event can be dispatched, so callers attach their
+   * listeners there instead of after the returned promise resolves.
+   */
+  openSocket(
+    request: PreviewSocketRequest,
+    onOpen?: (socket: WebSocket) => void
+  ): Promise<PreviewForwardResult<WebSocket>>;
 };
 
 const DROPPED_UPSTREAM_HEADERS = new Set([
@@ -185,19 +193,21 @@ function openUpstreamSocket(
   url: string,
   headers: Headers,
   protocols: string[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  onOpen?: (socket: WebSocket) => void
 ): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
     const socket = new WebSocketWithOptions(url, { headers, protocols });
     socket.binaryType = 'arraybuffer';
     const cleanup = (): void => {
-      socket.removeEventListener('open', onOpen);
+      socket.removeEventListener('open', opened);
       socket.removeEventListener('error', onFailure);
       socket.removeEventListener('close', onFailure);
       signal.removeEventListener('abort', onAbort);
     };
-    const onOpen = (): void => {
+    const opened = (): void => {
       cleanup();
+      onOpen?.(socket);
       resolve(socket);
     };
     const onFailure = (): void => {
@@ -209,7 +219,7 @@ function openUpstreamSocket(
       closeQuietly(socket, 1000, '');
       reject(new PreviewDeadlineError());
     };
-    socket.addEventListener('open', onOpen);
+    socket.addEventListener('open', opened);
     socket.addEventListener('error', onFailure);
     socket.addEventListener('close', onFailure);
     signal.addEventListener('abort', onAbort, { once: true });
@@ -263,7 +273,8 @@ export function createPreviewForwarder(deps: PreviewForwarderDeps): PreviewForwa
   }
 
   async function openLoopbackSocket(
-    request: PreviewSocketRequest
+    request: PreviewSocketRequest,
+    onOpen?: (socket: WebSocket) => void
   ): Promise<PreviewForwardResult<WebSocket>> {
     if (isRefused(request.port)) return { ok: false, reason: 'reserved' };
     if (loopbackUrl('ws', '127.0.0.1', request.port, request.path) === null) {
@@ -277,7 +288,8 @@ export function createPreviewForwarder(deps: PreviewForwarderDeps): PreviewForwa
           loopbackUrl('ws', host, request.port, request.path) ?? '',
           upstreamHeaders(request.headers, request.port),
           request.protocols,
-          deadline
+          deadline,
+          onOpen
         );
       });
       return socket === null ? { ok: false, reason: 'not_listening' } : { ok: true, value: socket };

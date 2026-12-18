@@ -263,7 +263,10 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
     onContentDelta: (delta: string) => void,
     onReasoningDelta: (delta: string) => void
   ) => {
-    const requestTools = prepareTools === undefined ? tools : await prepareTools();
+    const [requestTools, token] =
+      prepareTools === undefined
+        ? ([tools, await getToken()] as const)
+        : await Promise.all([prepareTools(), getToken()]);
 
     return fetchKiloGatewayChatCompletionStream({
       apiBaseUrl,
@@ -277,7 +280,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
       organizationId,
       signal,
       thinkingEffort,
-      token: await getToken(),
+      token,
       tools: requestTools,
     });
   };

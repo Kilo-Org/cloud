@@ -818,6 +818,119 @@ describe('prepareTools', () => {
     expect(capturedTools).toStrictEqual([firstList, secondList]);
   });
 
+  it('starts getToken before prepareTools settles and forwards both to the gateway request', async () => {
+    let resolvePrepare: (tools: KiloGatewayToolDefinition[]) => void = () => {};
+    let resolveToken: (token: string) => void = () => {};
+    const preparePromise = new Promise<KiloGatewayToolDefinition[]>(resolve => {
+      resolvePrepare = resolve;
+    });
+    const tokenPromise = new Promise<string>(resolve => {
+      resolveToken = resolve;
+    });
+    const prepareTools = vi.fn(() => preparePromise);
+    const getToken = vi.fn(() => tokenPromise);
+    const captured: { readonly token: string; readonly tools: KiloGatewayToolDefinition[] }[] = [];
+
+    kiloApiClientMocks.fetchKiloGatewayChatCompletionStream.mockImplementationOnce(
+      (options: { token: string; tools: KiloGatewayToolDefinition[] }) => {
+        captured.push({ token: options.token, tools: options.tools });
+        return {
+          content: 'Done.',
+          finishReason: 'stop',
+          toolCalls: [],
+        } satisfies KiloGatewayChatCompletion;
+      }
+    );
+
+    const turn = runLlmTurn({
+      apiBaseUrl: 'https://app.kilo.ai',
+      appendEvents: () => {},
+      conversationEvents: [createUserMessage('Hello')],
+      executeToolCall: () => Promise.resolve({ ok: true, value: {} }),
+      fetch: () => Promise.resolve(new Response('', { status: 500 })),
+      maxToolRounds: 4,
+      model: 'anthropic/claude-sonnet-4',
+      noResponseMessage: 'No response.',
+      prepareTools,
+      signal: undefined,
+      toToolCallEvents: () => [],
+      getToken,
+      tooManyToolRoundsMessage: 'Too many rounds.',
+      tools: [getPageSnapshotTool],
+      updateAssistantMessage: () => {},
+      updateThinkingBlock: () => {},
+    });
+
+    // Both independent lookups start before either settles; a serial source order leaves getToken uncalled here.
+    // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+    expect(prepareTools).toHaveBeenCalledTimes(1);
+    // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+    expect(getToken).toHaveBeenCalledTimes(1);
+
+    // Resolve token first, then tools: neither ordering may change what reaches the gateway.
+    resolveToken('token-1');
+    await Promise.resolve();
+    expect(captured).toStrictEqual([]);
+    resolvePrepare(preparedTools);
+    await turn;
+
+    expect(captured).toStrictEqual([{ token: 'token-1', tools: preparedTools }]);
+  });
+
+  it('records a turn error without requesting the gateway when prepareTools or getToken rejects', async () => {
+    const cases: {
+      readonly getToken: () => Promise<string>;
+      readonly prepareTools: () => Promise<KiloGatewayToolDefinition[]>;
+    }[] = [
+      {
+        getToken: () => Promise.resolve('token-1'),
+        prepareTools: () => Promise.reject(new Error('discovery failed')),
+      },
+      {
+        getToken: () => Promise.reject(new Error('issuer unavailable')),
+        prepareTools: () => Promise.resolve(preparedTools),
+      },
+      {
+        getToken: () => Promise.reject(new Error('issuer unavailable')),
+        prepareTools: () => Promise.reject(new Error('discovery failed')),
+      },
+    ];
+
+    kiloApiClientMocks.fetchKiloGatewayChatCompletionStream.mockClear();
+
+    await Promise.all(
+      cases.map(async rejectionCase => {
+        const fetch = vi.fn<FetchLike>();
+        const appended: AgentConversationEvent[] = [];
+
+        await runLlmTurn({
+          apiBaseUrl: 'https://app.kilo.ai',
+          appendEvents: events => {
+            appended.push(...events);
+          },
+          conversationEvents: [createUserMessage('Hello')],
+          executeToolCall: () => Promise.resolve({ ok: true, value: {} }),
+          fetch,
+          maxToolRounds: 4,
+          model: 'anthropic/claude-sonnet-4',
+          noResponseMessage: 'No response.',
+          prepareTools: rejectionCase.prepareTools,
+          signal: undefined,
+          toToolCallEvents: () => [],
+          getToken: rejectionCase.getToken,
+          tooManyToolRoundsMessage: 'Too many rounds.',
+          tools: [getPageSnapshotTool],
+          updateAssistantMessage: () => {},
+          updateThinkingBlock: () => {},
+        });
+
+        expect(kiloApiClientMocks.fetchKiloGatewayChatCompletionStream).not.toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(appended.some(event => event.type === 'error')).toBe(true);
+      })
+    );
+  });
+
   it('uses the fixed tools array when prepareTools is undefined', async () => {
     const capturedTools: KiloGatewayToolDefinition[][] = [];
 

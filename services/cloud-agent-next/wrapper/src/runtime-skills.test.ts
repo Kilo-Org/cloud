@@ -891,12 +891,12 @@ describe('skills.sh container installation', () => {
       await writeRuntimeSkills(home, [{ name: 'second', source: 'acme/second' }], { run });
       expect(seen).toEqual([expectedCache, expectedCache]);
       expect(await fs.readFile(path.join(expectedCache, 'marker'), 'utf8')).toBe('cached');
-      expect(
-        await fs.readFile(path.join(home, '.kilocode/skills/first/SKILL.md'), 'utf8')
-      ).toBe('# first');
-      expect(
-        await fs.readFile(path.join(home, '.kilocode/skills/second/SKILL.md'), 'utf8')
-      ).toBe('# second');
+      expect(await fs.readFile(path.join(home, '.kilocode/skills/first/SKILL.md'), 'utf8')).toBe(
+        '# first'
+      );
+      expect(await fs.readFile(path.join(home, '.kilocode/skills/second/SKILL.md'), 'utf8')).toBe(
+        '# second'
+      );
     } finally {
       await fs.rm(home, { recursive: true, force: true });
     }

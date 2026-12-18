@@ -227,12 +227,24 @@ function failureOf(error: unknown): PreviewForwardFailure {
   return error instanceof PreviewDeadlineError ? 'timeout' : 'not_listening';
 }
 
+const CONNECTION_REFUSED_CODES = new Set([
+  'ECONNREFUSED',
+  'ConnectionRefused',
+  'FailedToOpenSocket',
+]);
+
+/** Bound on `cause` traversal, in case a chain is cyclic. */
+const MAX_CAUSE_DEPTH = 5;
+
 function isConnectionRefused(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    (error as { code?: unknown }).code === 'ECONNREFUSED'
-  );
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth += 1) {
+    if (typeof current !== 'object' || current === null) return false;
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === 'string' && CONNECTION_REFUSED_CODES.has(code)) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
 }
 
 const DEFAULT_LOOPBACK_CACHE_TTL_MS = 30_000;

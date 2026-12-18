@@ -1,3 +1,4 @@
+/* eslint-disable max-classes-per-file, vitest/no-hooks -- fake IndexedDB classes model the browser API and each test needs a fresh database. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   isStoredSessionCorrupt,
@@ -10,8 +11,10 @@ import {
 class FakeRequest extends EventTarget {
   result: unknown;
   error: unknown = null;
-  constructor(private readonly run: () => unknown) {
+  private readonly run: () => unknown;
+  constructor(run: () => unknown) {
     super();
+    this.run = run;
   }
   start(): void {
     queueMicrotask(() => {
@@ -27,11 +30,14 @@ class FakeRequest extends EventTarget {
 }
 
 class FakeObjectStore {
-  constructor(
-    readonly name: string,
-    private readonly data: Map<string, unknown>,
-    private readonly tx: FakeTransaction
-  ) {}
+  readonly name: string;
+  private readonly data: Map<string, unknown>;
+  private readonly tx: FakeTransaction;
+  constructor(name: string, data: Map<string, unknown>, tx: FakeTransaction) {
+    this.name = name;
+    this.data = data;
+    this.tx = tx;
+  }
   get(key: string): FakeRequest {
     const request = new FakeRequest(() => this.data.get(key));
     request.start();
@@ -81,13 +87,14 @@ class FakeTransaction extends EventTarget {
 }
 
 class FakeDatabase extends EventTarget {
+  readonly name: string;
   closed = false;
   failNextTransaction = false;
-  constructor(
-    readonly name: string,
-    private readonly stores: Map<string, Map<string, unknown>>
-  ) {
+  private readonly stores: Map<string, Map<string, unknown>>;
+  constructor(name: string, stores: Map<string, Map<string, unknown>>) {
     super();
+    this.name = name;
+    this.stores = stores;
   }
   createObjectStore(name: string): void {
     if (!this.stores.has(name)) {
@@ -120,12 +127,14 @@ class FakeDatabase extends EventTarget {
 class FakeOpenRequest extends EventTarget {
   result!: FakeDatabase;
   error: unknown = null;
-  constructor(
-    private readonly db: FakeDatabase,
-    private readonly upgrade: boolean,
-    private readonly fail: boolean
-  ) {
+  private readonly db: FakeDatabase;
+  private readonly upgrade: boolean;
+  private readonly fail: boolean;
+  constructor(db: FakeDatabase, upgrade: boolean, fail: boolean) {
     super();
+    this.db = db;
+    this.upgrade = upgrade;
+    this.fail = fail;
   }
   start(): void {
     queueMicrotask(() => {
@@ -185,21 +194,21 @@ const record = {
   refreshToken,
 };
 
-let fake: FakeIndexedDB;
-beforeEach(() => {
-  fake = new FakeIndexedDB();
-  vi.stubGlobal('indexedDB', fake);
-});
-afterEach(() => {
-  for (const db of fake.created) {
-    if (!db.closed) {
-      db.dispatchEvent(new Event('versionchange'));
-    }
-  }
-  vi.unstubAllGlobals();
-});
-
 describe('environment-separated account storage', () => {
+  let fake = new FakeIndexedDB();
+  beforeEach(() => {
+    fake = new FakeIndexedDB();
+    vi.stubGlobal('indexedDB', fake);
+  });
+  afterEach(() => {
+    for (const db of fake.created) {
+      if (!db.closed) {
+        db.dispatchEvent(new Event('versionchange'));
+      }
+    }
+    vi.unstubAllGlobals();
+  });
+
   it('names a distinct database, lock and channel per environment', () => {
     expect(utsSessionStore('development')).toBe('kilo-uts-account-development');
     expect(utsSessionStore('production')).toBe('kilo-uts-account-production');
@@ -218,8 +227,7 @@ describe('environment-separated account storage', () => {
     await expect(isStoredSessionCorrupt('development')).resolves.toBe(false);
     await expect(readSession('development')).resolves.toMatchObject({ kind: 'active' });
     expect(fake.openCalls).toStrictEqual(['kilo-uts-account-development']);
-    expect(fake.created).toHaveLength(1);
-    expect(fake.created[0].closed).toBe(false);
+    expect(fake.created).toMatchObject([{ closed: false }]);
   });
 
   it('deduplicates concurrent open requests', async () => {
@@ -246,7 +254,7 @@ describe('environment-separated account storage', () => {
 
   it('evicts a failed open so the next operation retries', async () => {
     fake.failNextOpen = 1;
-    await expect(readSession('development')).rejects.toThrow();
+    await expect(readSession('development')).rejects.toThrow('open failed');
     await expect(readSession('development')).resolves.toBeUndefined();
     expect(fake.openCalls).toHaveLength(2);
   });
@@ -260,7 +268,7 @@ describe('environment-separated account storage', () => {
 
   it('closes and evicts the connection on versionchange', async () => {
     await readSession('development');
-    const db = fake.created[0];
+    const db = fake.created[0]!;
     db.dispatchEvent(new Event('versionchange'));
     expect(db.closed).toBe(true);
     await readSession('development');
@@ -270,14 +278,14 @@ describe('environment-separated account storage', () => {
 
   it('evicts the connection on close so the next operation reopens', async () => {
     await readSession('development');
-    fake.created[0].dispatchEvent(new Event('close'));
+    fake.created[0]!.dispatchEvent(new Event('close'));
     await readSession('development');
     expect(fake.openCalls).toHaveLength(2);
   });
 
   it('retries once on a stale transaction handle', async () => {
     await readSession('development');
-    const stale = fake.created[0];
+    const stale = fake.created[0]!;
     stale.failNextTransaction = true;
     await expect(readSession('development')).resolves.toBeUndefined();
     expect(stale.closed).toBe(true);

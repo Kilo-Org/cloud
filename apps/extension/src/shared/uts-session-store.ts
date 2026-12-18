@@ -66,6 +66,14 @@ function evictStore(environment: UtsEnvironment, promise: Promise<IDBDatabase>):
   }
 }
 
+async function closeWhenOpened(promise: Promise<IDBDatabase>): Promise<void> {
+  try {
+    closeDatabase(await promise);
+  } catch {
+    // Opening failed, so there is no connection to close.
+  }
+}
+
 function isInvalidStateError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'InvalidStateError';
 }
@@ -81,19 +89,23 @@ function openStore(environment: UtsEnvironment): Promise<IDBDatabase> {
       break;
     }
     stores.delete(oldest[0]);
-    void oldest[1].then(closeDatabase, () => {});
+    void closeWhenOpened(oldest[1]);
   }
   const { promise, resolve, reject } = Promise.withResolvers<IDBDatabase>();
   const forget = () => {
     evictStore(environment, promise);
   };
   stores.set(environment, promise);
-  let request: IDBOpenDBRequest;
-  try {
-    request = indexedDB.open(utsSessionStore(environment), 1);
-  } catch (error) {
-    forget();
-    reject(error);
+  const request = (() => {
+    try {
+      return indexedDB.open(utsSessionStore(environment), 1);
+    } catch (error) {
+      forget();
+      reject(error);
+      return null;
+    }
+  })();
+  if (request === null) {
     return promise;
   }
   request.addEventListener(
@@ -137,10 +149,10 @@ function openStore(environment: UtsEnvironment): Promise<IDBDatabase> {
   return promise;
 }
 
-async function withStore<T>(
+async function withStore<Result>(
   environment: UtsEnvironment,
-  operation: (db: IDBDatabase) => T | Promise<T>
-): Promise<T> {
+  operation: (db: IDBDatabase) => Result | Promise<Result>
+): Promise<Result> {
   const promise = openStore(environment);
   const db = await promise;
   try {
@@ -175,7 +187,7 @@ type StoredSessionRead =
  * Reads the stored record and parses it. A corrupt record and a store that rejects the read stay
  * apart: Reset may delete only the former, and only after re-reading inside the session lock.
  */
-async function readSessionState(environment: UtsEnvironment): Promise<StoredSessionRead> {
+function readSessionState(environment: UtsEnvironment): Promise<StoredSessionRead> {
   return withStore(environment, async db => {
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const request = db.transaction(objectStore).objectStore(objectStore).get(recordKey);

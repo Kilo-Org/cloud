@@ -346,7 +346,7 @@ export function ModelCombobox({
             aria-label={triggerAriaLabel}
             aria-expanded={open}
             disabled={disabled}
-            className={cn('pointer-coarse:min-h-11 w-full justify-between', className)}
+            className={cn('h-9 pointer-coarse:min-h-11 w-full justify-between', className)}
             ref={triggerRef}
           >
             <span className="flex min-w-0 items-center gap-1.5">

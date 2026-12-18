@@ -30,10 +30,12 @@ export default async function PersonalReviewAgentPage({ searchParams }: ReviewAg
   // requests. A failed or slow prefetch is non-fatal: the client queries still
   // fetch and retry, and the repository list loads client-side.
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const deadlineAt = Date.now() + REVIEW_PAGE_PREFETCH_TIMEOUT_MS;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const prefetch = (async () => {
       const ctx = await createTRPCContext();
+      if (Date.now() >= deadlineAt) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       const results = await Promise.allSettled([
         queryClient.query(trpc.personalReviewAgent.getGitHubStatus.queryOptions()),

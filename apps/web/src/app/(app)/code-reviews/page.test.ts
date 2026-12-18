@@ -147,4 +147,35 @@ describe('PersonalReviewAgentPage prefetch', () => {
     });
     expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
   });
+
+  it('skips prefetch when the timeout elapses before the context resolves', async () => {
+    jest.useFakeTimers();
+    try {
+      let resolveContext: (ctx: Record<string, unknown>) => void = () => {};
+      mockCreateTRPCContext.mockImplementation(
+        () =>
+          new Promise(resolve => {
+            resolveContext = resolve;
+          })
+      );
+      const PersonalReviewAgentPage = await loadPage();
+      const pagePromise = PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+      resolveContext({ user: { id: 'user-1' } });
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
+      expect(hydratedQueryData(page, ['gitlabStatus'])).toBeUndefined();
+      expect(hydratedQueryData(page, ['reviewConfig'])).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

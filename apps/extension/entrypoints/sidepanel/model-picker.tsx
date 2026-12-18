@@ -34,11 +34,13 @@ export const ModelPicker = ({
   readonly organizationId: string | undefined;
 }): JSX.Element => {
   const [isOpen, setIsOpen] = useState(false);
+  const [hasOpened, setHasOpened] = useState(false);
   const [search, setSearch] = useState('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const selectedRowRef = useRef<HTMLDivElement | null>(null);
   const { favorites, refetch, status, toggleError, toggleFavorite } = useModelPreferences({
     auth,
+    enabled: hasOpened,
     organizationId,
   });
 
@@ -50,12 +52,14 @@ export const ModelPicker = ({
 
   const rows = useMemo(
     () =>
-      buildExtensionModelPickerRows({
-        favoriteIds: favorites,
-        models: modelOptions,
-        search,
-      }),
-    [favorites, modelOptions, search]
+      isOpen
+        ? buildExtensionModelPickerRows({
+            favoriteIds: favorites,
+            models: modelOptions,
+            search,
+          })
+        : [],
+    [favorites, isOpen, modelOptions, search]
   );
 
   const closeOverlay = useCallback((): void => {
@@ -90,6 +94,7 @@ export const ModelPicker = ({
             return;
           }
 
+          setHasOpened(true);
           setSearch('');
           setIsOpen(true);
         }}

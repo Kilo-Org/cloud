@@ -1,5 +1,9 @@
 import type { AgentMemory } from '@/src/shared/agent-memories';
-import { memoryMatchesSearchTokens, parseMemorySearchTokens } from '@/src/shared/agent-memories';
+import {
+  extractMemorySearchTokens,
+  memoryTokensMatchSearchTokens,
+  parseMemorySearchTokens,
+} from '@/src/shared/agent-memories';
 import { formatLocalListDate } from './format-local-date';
 import { buildMemoryPreviewLabel } from './pending-memory-save-card-state';
 
@@ -51,15 +55,28 @@ export const toMemorySettingsListItem = (memory: AgentMemory): MemorySettingsLis
   };
 };
 
-export const deriveMemoriesSettingsView = ({
+export interface PreparedMemorySettingsEntry {
+  item: MemorySettingsListItem;
+  searchTokens: readonly string[];
+}
+
+export const prepareMemorySettingsEntries = (
+  memories: readonly AgentMemory[]
+): readonly PreparedMemorySettingsEntry[] =>
+  sortByCreatedAtDesc(memories).map(memory => ({
+    item: toMemorySettingsListItem(memory),
+    searchTokens: extractMemorySearchTokens(memory),
+  }));
+
+export const deriveMemoriesSettingsViewFromPrepared = ({
   isLoaded,
   loadError,
-  memories,
+  entries,
   query,
 }: {
   isLoaded: boolean;
   loadError: boolean;
-  memories: readonly AgentMemory[];
+  entries: readonly PreparedMemorySettingsEntry[];
   query: string;
 }): MemoriesSettingsView => {
   if (!isLoaded) {
@@ -70,22 +87,40 @@ export const deriveMemoriesSettingsView = ({
     return { kind: 'loadError' };
   }
 
-  if (memories.length === 0) {
+  if (entries.length === 0) {
     return { kind: 'empty' };
   }
 
   const tokens = parseMemorySearchTokens(query);
   const matches =
     tokens.length === 0
-      ? memories
-      : memories.filter(memory => memoryMatchesSearchTokens(tokens, memory));
+      ? entries
+      : entries.filter(entry => memoryTokensMatchSearchTokens(tokens, entry.searchTokens));
 
   if (matches.length === 0) {
     return { kind: 'noMatches' };
   }
 
   return {
-    items: sortByCreatedAtDesc(matches).map(entry => toMemorySettingsListItem(entry)),
+    items: matches.map(entry => entry.item),
     kind: 'list',
   };
 };
+
+export const deriveMemoriesSettingsView = ({
+  isLoaded,
+  loadError,
+  memories,
+  query,
+}: {
+  isLoaded: boolean;
+  loadError: boolean;
+  memories: readonly AgentMemory[];
+  query: string;
+}): MemoriesSettingsView =>
+  deriveMemoriesSettingsViewFromPrepared({
+    entries: prepareMemorySettingsEntries(memories),
+    isLoaded,
+    loadError,
+    query,
+  });

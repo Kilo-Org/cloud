@@ -22,6 +22,8 @@ export const AuthorizationServerMetadataSchema = z.looseObject({
   scopes_supported: z.array(z.string().min(1)).min(1).optional(),
   /** RFC 8414, section 2. */
   response_modes_supported: z.array(z.string().min(1)).min(1).optional(),
+  /** OIDC Discovery 1.0 section 3 (registered by RFC 8414): the `acr_values` UTS honors. */
+  acr_values_supported: z.array(z.string().min(1)).min(1).optional(),
   authorization_endpoint: z.url().optional(),
   token_endpoint: z.url().optional(),
   revocation_endpoint: z.url().optional(),

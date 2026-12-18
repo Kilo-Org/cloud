@@ -4029,7 +4029,8 @@
     "signInTimedOut": "Upłynął limit czasu logowania. Spróbuj ponownie.",
     "tooManySignInAttempts": "Zbyt wiele prób logowania. Poczekaj i spróbuj ponownie.",
     "emailLinkSent": "Wysłaliśmy link do logowania na Twój adres e-mail. Otwórz go, aby się zalogować, lub użyj opcji „$t(login.moreSignInOptions)”.",
-    "emailCodesStopped": "Kody logowania są tymczasowo niedostępne dla tego adresu e-mail. Użyj linku do logowania w swojej skrzynce odbiorczej lub opcji „$t(login.moreSignInOptions)”."
+    "emailCodesStopped": "Kody logowania są tymczasowo niedostępne dla tego adresu e-mail. Użyj linku do logowania w swojej skrzynce odbiorczej lub opcji „$t(login.moreSignInOptions)”.",
+    "grantLimit": "Zbyt wiele aktywnych logowań. Wyloguj się z urządzenia na app.kilo.ai/account/sessions i spróbuj ponownie za około 20 minut."
   },
   "models": {
     "auto": {

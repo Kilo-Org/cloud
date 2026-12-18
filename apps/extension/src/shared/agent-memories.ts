@@ -102,23 +102,27 @@ const memoryTokenMatches = (queryToken: string, storedToken: string): boolean =>
 
 export const parseMemorySearchTokens = (query: string): string[] => tokenizeMemoryText(query);
 
-/** Token matches, so "reply preferences" finds "replies" and "prefers". */
-export const memoryMatchesSearchTokens = (
+export const extractMemorySearchTokens = (memory: AgentMemory): string[] =>
+  tokenizeMemoryText(`${memory.text} ${memory.note ?? ''} ${memory.pageTitle} ${memory.pageUrl}`);
+
+export const memoryTokensMatchSearchTokens = (
   tokens: readonly string[],
-  memory: AgentMemory
+  storedTokens: readonly string[]
 ): boolean => {
   if (tokens.length === 0) {
     return false;
   }
 
-  const storedTokens = tokenizeMemoryText(
-    `${memory.text} ${memory.note ?? ''} ${memory.pageTitle} ${memory.pageUrl}`
-  );
-
   return tokens.every(token =>
     storedTokens.some(storedToken => memoryTokenMatches(token, storedToken))
   );
 };
+
+/** Token matches, so "reply preferences" finds "replies" and "prefers". */
+export const memoryMatchesSearchTokens = (
+  tokens: readonly string[],
+  memory: AgentMemory
+): boolean => memoryTokensMatchSearchTokens(tokens, extractMemorySearchTokens(memory));
 
 const sortByCreatedAtDesc = <TItem extends { createdAt: number }>(
   items: readonly TItem[]

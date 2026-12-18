@@ -1025,62 +1025,77 @@ describe('browser-tool-page-actions', () => {
     it('returns empty and boundary-length strings without calling JSON.stringify', () => {
       const exact = 'y'.repeat(MAX_BROWSER_EVALUATE_STRING_LENGTH);
       const spy = vi.spyOn(JSON, 'stringify');
+      let emptyResult: EvalTabResult | null = null;
+      let exactResult: EvalTabResult | null = null;
+      let stringifyCalls = 0;
 
       try {
-        expect(serializeBrowserEvaluateResult('')).toStrictEqual({ ok: true, value: '' });
-        expect(serializeBrowserEvaluateResult(exact)).toStrictEqual({ ok: true, value: exact });
-        expect(spy).toHaveBeenCalledTimes(0);
+        emptyResult = serializeBrowserEvaluateResult('');
+        exactResult = serializeBrowserEvaluateResult(exact);
+        stringifyCalls = spy.mock.calls.length;
       } finally {
         spy.mockRestore();
       }
+
+      expect(emptyResult).toStrictEqual({ ok: true, value: '' });
+      expect(exactResult).toStrictEqual({ ok: true, value: exact });
+      expect(stringifyCalls).toBe(0);
     });
 
     it('truncates oversized strings without calling JSON.stringify', () => {
       const oversized = 'x'.repeat(MAX_BROWSER_EVALUATE_STRING_LENGTH + 25);
       const spy = vi.spyOn(JSON, 'stringify');
+      let result: EvalTabResult | null = null;
+      let stringifyCalls = 0;
 
       try {
-        expect(serializeBrowserEvaluateResult(oversized)).toStrictEqual({
-          ok: true,
-          value: {
-            originalLength: oversized.length,
-            truncated: true,
-            type: 'string',
-            value: oversized.slice(0, MAX_BROWSER_EVALUATE_STRING_LENGTH),
-          },
-        });
-        expect(spy).toHaveBeenCalledTimes(0);
+        result = serializeBrowserEvaluateResult(oversized);
+        stringifyCalls = spy.mock.calls.length;
       } finally {
         spy.mockRestore();
       }
+
+      expect(result).toStrictEqual({
+        ok: true,
+        value: {
+          originalLength: oversized.length,
+          truncated: true,
+          type: 'string',
+          value: oversized.slice(0, MAX_BROWSER_EVALUATE_STRING_LENGTH),
+        },
+      });
+      expect(stringifyCalls).toBe(0);
     });
 
     it('returns undefined without a value property and without calling JSON.stringify', () => {
       const spy = vi.spyOn(JSON, 'stringify');
+      let result: EvalTabResult | null = null;
+      let stringifyCalls = 0;
 
       try {
-        const result = serializeBrowserEvaluateResult(undefined);
-
-        expect(result).toStrictEqual({ ok: true });
-        expect('value' in result).toBe(false);
-        expect(spy).toHaveBeenCalledTimes(0);
+        result = serializeBrowserEvaluateResult(undefined);
+        stringifyCalls = spy.mock.calls.length;
       } finally {
         spy.mockRestore();
       }
+
+      expect(result).toStrictEqual({ ok: true });
+      expect(result).not.toHaveProperty('value');
+      expect(stringifyCalls).toBe(0);
     });
 
     it('keeps JSON serializability validation for non-string results', () => {
       const circular: Record<string, unknown> = {};
-      circular.self = circular;
+      circular['self'] = circular;
       const throwingToJson = {
         toJSON: () => {
           throw new Error('not serializable');
         },
       };
 
-      expect(serializeBrowserEvaluateResult({ a: 1 })).toStrictEqual({
+      expect(serializeBrowserEvaluateResult({ value: 1 })).toStrictEqual({
         ok: true,
-        value: { a: 1 },
+        value: { value: 1 },
       });
       expect(serializeBrowserEvaluateResult(42)).toStrictEqual({ ok: true, value: 42 });
       expect(serializeBrowserEvaluateResult(circular)).toStrictEqual({

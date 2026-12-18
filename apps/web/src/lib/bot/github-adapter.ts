@@ -14,8 +14,8 @@ export async function getGitHubAdapter() {
   const [privateKey, webhookSecret] = await Promise.all([
     readServerSecret('GITHUB_APP_PRIVATE_KEY'),
     readServerSecret('GITHUB_APP_WEBHOOK_SECRET'),
-  ]).catch(() => {
-    throw new Error('GitHub adapter credentials unavailable');
+  ]).catch(error => {
+    throw new Error('GitHub adapter credentials unavailable', { cause: error });
   });
   const appId = process.env.GITHUB_APP_ID || '';
   if (

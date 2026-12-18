@@ -280,6 +280,73 @@ describe('platform isolation', () => {
     }
   });
 
+  it.each([
+    ['linear', 'LINEAR_CLIENT_SECRET'],
+    ['slack', 'SLACK_CLIENT_SECRET'],
+    ['github', 'GITHUB_APP_PRIVATE_KEY'],
+  ])(
+    'returns retryable 503 when %s adapter credentials are unavailable',
+    async (platform, secretName) => {
+      const originalReader = globalThis.__kilocodeServerSecretRead;
+      installServerSecretRead(
+        Object.assign(
+          async (name: string, envValue: string) => {
+            if (name === secretName) {
+              throw Object.assign(new Error('fixture secret unavailable'), {
+                name: 'SecretUnavailableError',
+              });
+            }
+            return envValue;
+          },
+          { fromSts: (name: string) => name === secretName }
+        )
+      );
+
+      try {
+        const response = await handleWebhook(
+          platform,
+          new Request(`https://example.test/api/chat/webhooks/${platform}`, {
+            method: 'POST',
+            body: '{}',
+          })
+        );
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Cache-Control')).toBe('no-store');
+        expect(response.headers.get('Retry-After')).toBe('30');
+        await expect(response.json()).resolves.toEqual({ error: 'TEMPORARILY_UNAVAILABLE' });
+      } finally {
+        globalThis.__kilocodeServerSecretRead = originalReader;
+      }
+    }
+  );
+
+  it('rethrows webhook errors that are not secret unavailability', async () => {
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(
+      Object.assign(
+        async (name: string, envValue: string) => {
+          if (name === 'LINEAR_CLIENT_SECRET') throw new Error('fixture upstream failure');
+          return envValue;
+        },
+        { fromSts: (name: string) => name === 'LINEAR_CLIENT_SECRET' }
+      )
+    );
+
+    try {
+      await expect(
+        handleWebhook(
+          'linear',
+          new Request('https://example.test/api/chat/webhooks/linear', {
+            method: 'POST',
+            body: '{}',
+          })
+        )
+      ).rejects.toThrow('Linear adapter credentials unavailable');
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+    }
+  });
+
   it('restores a thread with the selected bot adapter and shared state without registering a singleton', async () => {
     jest.clearAllMocks();
     process.env.SLACK_SIGNING_SECRET = 'fixture-parallel-slack-signing-secret';

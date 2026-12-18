@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import {
+  installServerSecretRead,
+  isSecretUnavailableError,
+} from '@kilocode/web-shared/lib/server-secret';
 import { getLinearAdapter } from './linear-adapter';
 
 // Stub the chat-adapter Linear package to avoid pulling in network/runtime
@@ -48,6 +51,38 @@ describe('linear-adapter module', () => {
         webhookSecret: 'fixture-webhook-secret',
       },
     });
+  });
+
+  test('preserves SecretUnavailableError as the cause of credential failures', async () => {
+    process.env.LINEAR_CLIENT_SECRET = 'fixture-client-secret';
+    process.env.LINEAR_WEBHOOK_SECRET = 'fixture-webhook-secret';
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    const secretError = Object.assign(new Error('hidden secret'), {
+      name: 'SecretUnavailableError',
+    });
+    installServerSecretRead(
+      Object.assign(
+        async (name: string, envValue: string) => {
+          if (name === 'LINEAR_CLIENT_SECRET') throw secretError;
+          return envValue;
+        },
+        { fromSts: (name: string) => name === 'LINEAR_CLIENT_SECRET' }
+      )
+    );
+
+    try {
+      let caught: unknown;
+      try {
+        await getLinearAdapter();
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toBe('Linear adapter credentials unavailable');
+      expect(isSecretUnavailableError(caught)).toBe(true);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+    }
   });
 
   test('does not use the cached environment adapter if an enrolled read fails', async () => {

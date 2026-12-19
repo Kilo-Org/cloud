@@ -413,13 +413,12 @@ export function paidCaseBudgetFromRow(row: unknown): PaidCaseBudget {
 
 /** Whether the generation has no headroom left for another estimated request. */
 export function paidCaseBudgetExhausted(budget: PaidCaseBudget): boolean {
-  return (
-    budget.executedRequests >= CASE_INFERENCE_MAX_REQUESTS ||
+  if (budget.executedRequests >= CASE_INFERENCE_MAX_REQUESTS) return true;
+  const committed =
     budget.spendMicrodollars +
-      budget.reservedMicrodollars +
-      CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS >=
-      CASE_INFERENCE_MAX_SPEND_MICRODOLLARS
-  );
+    budget.reservedMicrodollars +
+    CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS;
+  return committed >= CASE_INFERENCE_MAX_SPEND_MICRODOLLARS;
 }
 
 /** One statement reading the request and spend budget a case generation has consumed. */

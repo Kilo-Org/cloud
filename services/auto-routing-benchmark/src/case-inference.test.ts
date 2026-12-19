@@ -106,6 +106,27 @@ function seedRun(input: { status?: string; generation?: number; executorRunId?: 
     .run(input.status ?? 'running', input.generation ?? 1, input.executorRunId ?? 'run-1');
 }
 
+function caseRunStatus(): { status: string } | undefined {
+  return sqlite
+    .prepare(
+      `SELECT status FROM benchmark_case_runs
+       WHERE engine_identity = 'engine-test' AND model = 'vendor/alpha' AND variant = 'high'
+         AND rep = 0 AND case_id = 'case-a'`
+    )
+    .get() as { status: string } | undefined;
+}
+
+function resetCaseRun(): void {
+  sqlite
+    .prepare(
+      `UPDATE benchmark_case_runs
+       SET status = 'running', failure_reason = NULL, settled_at = NULL, settlement_id = NULL
+       WHERE engine_identity = 'engine-test' AND model = 'vendor/alpha' AND variant = 'high'
+         AND rep = 0 AND case_id = 'case-a'`
+    )
+    .run();
+}
+
 async function request(
   body: unknown = { model: 'vendor/alpha', messages: [{ role: 'user', content: 'hi' }] },
   options: {
@@ -396,6 +417,7 @@ describe('case inference handler', () => {
       { n: 0 },
     ];
     for (const extra of invalid) {
+      resetCaseRun();
       const response = await handleCaseInference(deps(), {
         api: 'chat/completions',
         request: await request({ model: 'vendor/alpha', ...extra }),
@@ -406,6 +428,7 @@ describe('case inference handler', () => {
       expect(await response.json()).toMatchObject({
         error: { code: 'invalid_token_limit' },
       });
+      expect(caseRunStatus()).toEqual({ status: 'cancelled' });
     }
 
     const overCap = [
@@ -417,6 +440,7 @@ describe('case inference handler', () => {
       { best_of: 2 },
     ];
     for (const extra of overCap) {
+      resetCaseRun();
       const response = await handleCaseInference(deps(), {
         api: 'chat/completions',
         request: await request({ model: 'vendor/alpha', ...extra }),
@@ -427,9 +451,11 @@ describe('case inference handler', () => {
       expect(await response.json()).toMatchObject({
         error: { code: 'token_limit_exceeded' },
       });
+      expect(caseRunStatus()).toEqual({ status: 'cancelled' });
     }
     expect(upstream).toHaveLength(0);
 
+    resetCaseRun();
     gatewayReplies = [sse()];
     const valid = await handleCaseInference(deps(), {
       api: 'chat/completions',
@@ -480,15 +506,7 @@ describe('case inference handler', () => {
     });
     expect(resolvePayer).not.toHaveBeenCalled();
     expect(upstream).toHaveLength(0);
-    expect(
-      sqlite
-        .prepare(
-          `SELECT status FROM benchmark_case_runs
-           WHERE engine_identity = 'engine-test' AND model = 'vendor/alpha' AND variant = 'high'
-             AND rep = 0 AND case_id = 'case-a'`
-        )
-        .get()
-    ).toEqual({ status: 'cancelled' });
+    expect(caseRunStatus()).toEqual({ status: 'cancelled' });
   });
 
   it('refuses a case generation that exhausted its spend cap before selection', async () => {

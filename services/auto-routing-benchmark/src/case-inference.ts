@@ -413,8 +413,7 @@ export async function readRequestBody(
   request: Request,
   invocation: BenchmarkCaseInvocation
 ): Promise<
-  | { ok: true; payload: unknown }
-  | { ok: false; response: CaseInferenceFailure; stop?: true }
+  { ok: true; payload: unknown } | { ok: false; response: CaseInferenceFailure; stop?: true }
 > {
   const declared = request.headers.get('content-length');
   if (declared !== null && Number(declared) > CASE_INFERENCE_BODY_MAX_BYTES)
@@ -693,10 +692,7 @@ export async function handleCaseInference(
       );
     }
   };
-  const limitResponse = async (
-    code: CaseInferenceCapCode,
-    message: string
-  ): Promise<Response> => {
+  const limitResponse = async (code: CaseInferenceCapCode, message: string): Promise<Response> => {
     await terminalizeLiveGeneration(message);
     return capResponse(code, message);
   };
@@ -727,8 +723,10 @@ export async function handleCaseInference(
     return cancelled();
   }
   if (!body.ok) {
-    if (body.stop === true)
+    if (body.stop === true) {
+      await terminalizeLiveGeneration(body.response.error.message);
       return stopResponse('case_limit_exceeded', body.response, 400);
+    }
     return jsonResponse(body.response, 400);
   }
 
@@ -750,8 +748,7 @@ export async function handleCaseInference(
     return null;
   };
   const preSelectionCap = budgetCap(initialBudget);
-  if (preSelectionCap)
-    return limitResponse(preSelectionCap.code, preSelectionCap.message);
+  if (preSelectionCap) return limitResponse(preSelectionCap.code, preSelectionCap.message);
 
   if (!deps.resolvePayer)
     // No payer boundary means an unauthenticated inference call would bill nobody. Nothing
@@ -858,8 +855,7 @@ export async function handleCaseInference(
     // ceiling; the same batch that checked the outstanding permit read it.
     if (priorReceipt.budget) {
       const postReceiptCap = budgetCap(priorReceipt.budget);
-      if (postReceiptCap)
-        return limitResponse(postReceiptCap.code, postReceiptCap.message);
+      if (postReceiptCap) return limitResponse(postReceiptCap.code, postReceiptCap.message);
     }
     if (priorReceipt.status === 'pending')
       // Still outstanding at the deadline. Keep the money state pending: not a funding verdict,
@@ -1561,11 +1557,9 @@ async function awaitPriorReceiptBooking(
   // trip so an unbooked platform receipt is accounted for before forwarding.
   if (payer.platformOrganizationId !== null) {
     const initial = await check();
-    if (!initial.blocked)
-      return { status: 'clear', budget: initial.budget };
+    if (!initial.blocked) return { status: 'clear', budget: initial.budget };
     const platformBudgetMs = Math.min(PRIOR_RECEIPT_WAIT_MS, requestDeadline - now());
-    if (platformBudgetMs <= 0)
-      return { status: 'pending', budget: initial.budget };
+    if (platformBudgetMs <= 0) return { status: 'pending', budget: initial.budget };
     await deps.reconcilePayer?.(payer, {
       signal,
       deadline: now() + platformBudgetMs,

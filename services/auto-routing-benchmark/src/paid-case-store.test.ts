@@ -8,7 +8,7 @@
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import type { PaidCaseKey, PaidCaseRunRow, PaidCreditOwner } from './paid-case-store';
 import { completePaidCaseStatements } from './db';
@@ -51,6 +51,7 @@ import {
   releasePaidCaseGenerationStatements,
   selectPaidModelRequestPayerStatements,
   startPaidBenchmarkRequestStatements,
+  syncPaidRequestCaseDisplayStatements,
 } from './paid-case-store';
 
 const ENGINE = 'engine-test';
@@ -1723,9 +1724,7 @@ describe('settlement and cancellation', () => {
 
     expect(
       sqlite
-        .prepare(
-          `SELECT request_id, status FROM paid_benchmark_request_cases ORDER BY request_id`
-        )
+        .prepare(`SELECT request_id, status FROM paid_benchmark_request_cases ORDER BY request_id`)
         .all()
     ).toEqual([
       { request_id: 'request-a', status: 'done' },
@@ -1992,9 +1991,9 @@ describe('settlement and cancellation', () => {
     // The worker drains a bounded page per call, one request per small batch.
     const now = Date.parse('2026-12-01T00:00:00.000Z');
     expect(await drainPaidDisplayBackfill(db, { limit: 1, now })).toBe(1);
-    expect(
-      sqlite.prepare(`SELECT request_id FROM paid_benchmark_display_backfill`).all()
-    ).toEqual([{ request_id: 'request-usable' }]);
+    expect(sqlite.prepare(`SELECT request_id FROM paid_benchmark_display_backfill`).all()).toEqual([
+      { request_id: 'request-usable' },
+    ]);
     expect(
       sqlite
         .prepare(
@@ -2032,6 +2031,133 @@ describe('settlement and cancellation', () => {
       sqlite.prepare(`SELECT COUNT(*) AS n FROM paid_benchmark_display_backfill`).get()
     ).toEqual({ n: 0 });
     sqlite.close();
+  });
+
+  it('keeps terminal and newer-generation display rows frozen when display sync runs', async () => {
+    await seedRequest(db, 'request-live', alice);
+    await seedRequest(db, 'request-terminal', alice);
+    await seedRequest(db, 'request-newer', alice);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_requests SET status = 'completed' WHERE id = 'request-terminal'`
+      )
+      .run();
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_case_runs (
+          engine_identity, model, variant, rep, case_id, status, generation, result_usable,
+          created_at, updated_at
+        ) VALUES (?, ?, '', 0, ?, 'settled', 2, 0, 'created', 'run-updated')`
+      )
+      .run(ENGINE, MODEL, CASE);
+    const insertDisplay = sqlite.prepare(
+      `INSERT INTO paid_benchmark_request_cases (
+        request_id, engine_identity, model, variant, rep, case_id, status, generation,
+        covered_by_kilo, charged_microdollars, reason, updated_at
+      ) VALUES (?, ?, ?, '', 0, ?, 'queued', ?, 0, 0, NULL, 'display-updated')`
+    );
+    insertDisplay.run('request-live', ENGINE, MODEL, CASE, 1);
+    insertDisplay.run('request-terminal', ENGINE, MODEL, CASE, 1);
+    insertDisplay.run('request-newer', ENGINE, MODEL, CASE, 3);
+    const display = (requestId: string) =>
+      sqlite
+        .prepare(
+          `SELECT status, reason, updated_at FROM paid_benchmark_request_cases
+          WHERE request_id = ?`
+        )
+        .get(requestId);
+
+    const now = Date.parse('2026-12-01T00:00:00.000Z');
+    for (const requestId of ['request-live', 'request-terminal', 'request-newer'])
+      await db.batch(syncPaidRequestCaseDisplayStatements(db, { requestId, now }));
+
+    // The live row syncs to its terminal canonical state; a request that already turned
+    // terminal and a newer-generation row keep their frozen display rows.
+    expect(display('request-live')).toEqual({
+      status: 'failed',
+      reason: PAID_CASE_UNUSABLE_REASON,
+      updated_at: '2026-12-01T00:00:00.000Z',
+    });
+    expect(display('request-terminal')).toEqual({
+      status: 'queued',
+      reason: null,
+      updated_at: 'display-updated',
+    });
+    expect(display('request-newer')).toEqual({
+      status: 'queued',
+      reason: null,
+      updated_at: 'display-updated',
+    });
+
+    // The late-usable promotion carries the same guards: only the live older-generation
+    // failed row is promoted, never the terminal or newer-generation one.
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET status = 'failed'
+        WHERE request_id IN ('request-terminal', 'request-newer')`
+      )
+      .run();
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET result_usable = 1
+        WHERE engine_identity = ? AND model = ? AND variant = '' AND rep = 0 AND case_id = ?`
+      )
+      .run(ENGINE, MODEL, CASE);
+    const later = Date.parse('2026-12-02T00:00:00.000Z');
+    for (const requestId of ['request-live', 'request-terminal', 'request-newer'])
+      await db.batch(syncPaidRequestCaseDisplayStatements(db, { requestId, now: later }));
+    expect(display('request-live')).toEqual({
+      status: 'done',
+      reason: null,
+      updated_at: '2026-12-02T00:00:00.000Z',
+    });
+    expect(display('request-terminal')).toEqual({
+      status: 'failed',
+      reason: null,
+      updated_at: 'display-updated',
+    });
+    expect(display('request-newer')).toEqual({
+      status: 'failed',
+      reason: null,
+      updated_at: 'display-updated',
+    });
+  });
+
+  it('isolates a failing display backfill row so the rest of the page still drains', async () => {
+    await seedRequest(db, 'request-a', alice);
+    await seedRequest(db, 'request-b', alice);
+    sqlite
+      .prepare(`INSERT INTO paid_benchmark_display_backfill (request_id) VALUES (?), (?)`)
+      .run('request-a', 'request-b');
+    const baseDb = sqliteD1(sqlite);
+    let batches = 0;
+    const flakyDb = {
+      prepare(sqlText: string) {
+        return baseDb.prepare(sqlText);
+      },
+      batch(statements: D1PreparedStatement[]) {
+        batches += 1;
+        if (batches === 1) return Promise.reject(new Error('transient batch failure'));
+        return baseDb.batch(statements);
+      },
+    } as unknown as D1Database;
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+    try {
+      expect(await drainPaidDisplayBackfill(flakyDb, { limit: 10, now: 1 })).toBe(2);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(sqlite.prepare(`SELECT request_id FROM paid_benchmark_display_backfill`).all()).toEqual([
+      { request_id: 'request-a' },
+    ]);
+    expect(logged).toHaveLength(1);
+    expect(JSON.parse(logged[0] ?? '{}')).toMatchObject({
+      event: 'benchmark_paid_display_backfill_row_failed',
+      requestId: 'request-a',
+    });
   });
 
   it('closes the model request with its accounting receipt and no outbox row', async () => {

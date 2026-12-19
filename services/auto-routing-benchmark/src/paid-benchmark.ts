@@ -333,9 +333,7 @@ export async function stagePaidBenchmarkRequest(
     // The slice is the smaller of one D1-bound batch and what this request still has budget
     // for, so a tick can never stage past the share it was offered.
     const sliceSize =
-      recheckSize === null
-        ? Math.min(STAGE_BATCH_SLOTS, budget, total - start)
-        : recheckSize;
+      recheckSize === null ? Math.min(STAGE_BATCH_SLOTS, budget, total - start) : recheckSize;
     recheckSize = null;
     const slice: { pairIndex: number; caseIndex: number; rep: number }[] = [];
     for (let index = start; index < start + sliceSize; index += 1) {
@@ -354,8 +352,11 @@ export async function stagePaidBenchmarkRequest(
     // Reused and serving slots are written once for the whole slice, not once per slot.
     // Slots justified by stored draws/pending outputs must re-prove eligibility at write
     // time; a serving pair is quote-promised and needs no stored-draw check.
-    const reusedBatch: { key: PaidCaseKey; coveredByKilo: boolean; requireEvidence: boolean }[] =
-      [];
+    const reusedBatch: {
+      key: PaidCaseKey;
+      coveredByKilo: boolean;
+      requireEvidence: boolean;
+    }[] = [];
     let reuseStatement: { index: number; count: number } | null = null;
     for (const [pairIndex, group] of byPairIndex) {
       const pair = plan.pairs[pairIndex];
@@ -892,12 +893,7 @@ export async function progressFor(
     failed: number;
     paused: number;
   }) =>
-    counts.queued +
-    counts.running +
-    counts.reused +
-    counts.done +
-    counts.failed +
-    counts.paused;
+    counts.queued + counts.running + counts.reused + counts.done + counts.failed + counts.paused;
   // A zero-slot plan cannot be proven terminally unusable from liveness probes alone,
   // and a partially staged request still owes display rows for its missing slots; leave
   // both for the launcher, matching finishPaidBenchmarkRequest's guards.
@@ -922,7 +918,7 @@ export async function progressFor(
     if (snapshot.status !== 'active') return snapshot;
     if (countsTotal(snapshot.counts) < expectedTotal) return snapshot;
   }
-  const { queued, running, reused, done, failed } = snapshot.counts;
+  const { queued, running, reused, done } = snapshot.counts;
   const settled = await settleActiveRequestFromLiveness(
     env,
     current,
@@ -1594,8 +1590,19 @@ export async function reconcilePaidBenchmarkRequests(
     closed: [] as string[],
   };
   // Drain the bounded one-time display backfill queue first, so migrated live requests have
-  // repaired display rows before reconciliation decides their state.
-  await drainPaidDisplayBackfill(db, { now });
+  // repaired display rows before reconciliation decides their state. A queue fault is
+  // infrastructure, not evidence about any request: log it and keep reconciling so one bad
+  // row or read can never abort the rest of the tick.
+  try {
+    await drainPaidDisplayBackfill(db, { now });
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'benchmark_paid_display_backfill_drain_failed',
+        error: error instanceof Error ? error.message : String(error),
+      })
+    );
+  }
   // Preparing requests are served stalest-first: the request that has gone longest without
   // staging a slot is the one this tick offers budget to, so a request can never be starved
   // behind newer work. Active requests are served in their own pass (they stage nothing), and

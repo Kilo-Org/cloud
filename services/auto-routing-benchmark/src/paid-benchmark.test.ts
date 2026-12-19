@@ -1817,6 +1817,51 @@ describe('terminal paid run', () => {
     expect(pins).toHaveLength(0);
   });
 
+  it('keeps reconciling when the display backfill drain cannot read its queue', async () => {
+    const { requestId } = await startStagedRequest();
+    const baseDb = paidBindings(db).BENCH_DB;
+    let failedDrain = false;
+    const flakyDb = {
+      prepare(sqlText: string) {
+        if (!failedDrain && sqlText.includes('FROM paid_benchmark_display_backfill AS backfill')) {
+          failedDrain = true;
+          throw new Error('display backfill read failed');
+        }
+        return baseDb.prepare(sqlText);
+      },
+      batch(statements: D1PreparedStatement[]) {
+        return baseDb.batch(statements);
+      },
+      exec(sqlText: string) {
+        return baseDb.exec(sqlText);
+      },
+    } as unknown as D1Database;
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+    try {
+      const summary = await reconcilePaidBenchmarkRequests(paidBindings(flakyDb));
+      expect(failedDrain).toBe(true);
+      expect(summary.failed).toEqual([]);
+      expect(
+        logged.some(line => line.includes('benchmark_paid_display_backfill_drain_failed'))
+      ).toBe(true);
+      expect(
+        sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+      ).toEqual({ status: 'active' });
+      expect(
+        countRows(
+          `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+          WHERE request_id = ? AND status = 'queued'`,
+          requestId
+        )
+      ).toBe(SLOTS);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('keeps the request active while its own run is still running', async () => {
     const { requestId } = await startStagedRequest();
 

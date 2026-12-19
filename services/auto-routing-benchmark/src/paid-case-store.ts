@@ -3342,7 +3342,12 @@ export function syncPaidRequestCaseDisplayStatements(
   const at = iso(input.now ?? Date.now());
   const caseKeyJoin = `run.engine_identity = rc.engine_identity
     AND run.model = rc.model AND run.variant = rc.variant
-    AND run.rep = rc.rep AND run.case_id = rc.case_id`;
+    AND run.rep = rc.rep AND run.case_id = rc.case_id
+    AND (rc.generation IS NULL OR rc.generation <= run.generation)
+    AND EXISTS (
+      SELECT 1 FROM paid_benchmark_requests AS req
+      WHERE req.id = rc.request_id AND req.status IN ('preparing', 'active', 'paused')
+    )`;
   return [
     // A terminal row whose measurement later proves usable. Only `failed` is a candidate, and
     // only a usable run matches, so a settled row is never touched again.
@@ -3414,7 +3419,19 @@ export async function drainPaidDisplayBackfill(
     .bind(options.limit ?? PAID_DISPLAY_BACKFILL_BATCH)
     .all<{ request_id: string; status: string | null }>();
   for (const row of rows.results) {
-    await db.batch(queuedDisplayBackfillStatements(db, row, options.now));
+    // One queue row's failure must not abort the page or the reconcile tick that called it:
+    // log and leave that row queued for the next pass while the rest still drain.
+    try {
+      await db.batch(queuedDisplayBackfillStatements(db, row, options.now));
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'benchmark_paid_display_backfill_row_failed',
+          requestId: row.request_id,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      );
+    }
   }
   return rows.results.length;
 }
@@ -4042,8 +4059,7 @@ export async function readPaidBenchmarkProgressSnapshot(
   const request = batchResults[0]?.results[0] as
     | (PaidBenchmarkRequestRow & { display_backfill_queued?: number | null })
     | undefined;
-  if (!request)
-    return { progress: { status: 'empty' }, displayBackfillQueued: false };
+  if (!request) return { progress: { status: 'empty' }, displayBackfillQueued: false };
   const displayBackfillQueued = Number(request.display_backfill_queued ?? 0) > 0;
   const countRows = batchResults[1] as
     | { results: { status: PaidBenchmarkRequestCaseRowStatus; count: number }[] }

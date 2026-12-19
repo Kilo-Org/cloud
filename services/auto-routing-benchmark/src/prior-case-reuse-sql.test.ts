@@ -847,7 +847,10 @@ describe('reuse statements on production migrations', () => {
     insertProductionCase('destination', 'm', 'case-a', 0.9);
     const params = ['destination', 'efficient', 'dataset:engine', 'm', '', 0, 'case-a', 1] as const;
     const d1 = sqliteD1(sqlite);
-    await d1.prepare(ADOPT_PENDING_OUTPUT_SQL).bind(...params).run();
+    await d1
+      .prepare(ADOPT_PENDING_OUTPUT_SQL)
+      .bind(...params)
+      .run();
     expect(
       sqlite
         .prepare("SELECT COUNT(*) AS n FROM pending_decider_outputs WHERE run_id = 'destination'")
@@ -855,7 +858,10 @@ describe('reuse statements on production migrations', () => {
     ).toEqual({ n: 0 });
 
     sqlite.prepare("DELETE FROM case_results WHERE run_id = 'destination' AND model = 'm'").run();
-    await d1.prepare(ADOPT_PENDING_OUTPUT_SQL).bind(...params).run();
+    await d1
+      .prepare(ADOPT_PENDING_OUTPUT_SQL)
+      .bind(...params)
+      .run();
     expect(
       sqlite
         .prepare("SELECT COUNT(*) AS n FROM pending_decider_outputs WHERE run_id = 'destination'")

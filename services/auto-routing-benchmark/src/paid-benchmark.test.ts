@@ -303,13 +303,13 @@ describe('paid benchmark endpoint', () => {
     const polled = await progressBody(await post(progressRequest()));
     expect(polled.status).toBe('active');
     expect(
-      captured.some(sql => /SELECT\b[^;]*\bplan\b[^;]*FROM\s+paid_benchmark_quotes\b/i.test(sql))
+      captured.some(sql => /^\s*SELECT\b[\s\S]*\bFROM\s+paid_benchmark_quotes\b/i.test(sql))
     ).toBe(false);
 
     captured.length = 0;
     await reconcilePaidBenchmarkRequests(paidBindings(db));
     expect(
-      captured.some(sql => /SELECT\b[^;]*\bplan\b[^;]*FROM\s+paid_benchmark_quotes\b/i.test(sql))
+      captured.some(sql => /^\s*SELECT\b[\s\S]*\bFROM\s+paid_benchmark_quotes\b/i.test(sql))
     ).toBe(false);
   });
 

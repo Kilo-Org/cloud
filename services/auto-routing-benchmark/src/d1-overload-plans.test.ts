@@ -14,6 +14,7 @@ import {
   acceptPaidAttemptUsageStatements,
   advanceStagedSlotsStatement,
   closeTerminalIncompletePaidRequestStatements,
+  deleteExpiredPaidBenchmarkQuotes,
   enqueuePaidCaseBatchStatements,
   failUnreconciledServingPairStatements,
   platformCoverageStatements,
@@ -1905,6 +1906,7 @@ describe('D1 query-path indexes and pushed-down latest summaries', () => {
       'IX_benchmark_runs_router_kind_status_started',
       'IX_benchmark_runs_kind_status_engine_completed',
       'IX_benchmark_runs_decider_settled_engine_started',
+      'IX_paid_benchmark_quotes_unstarted_expiry',
       'IX_paid_benchmark_requests_owner_router_engine_status',
       'IX_paid_benchmark_requests_owner',
       'IX_paid_benchmark_requests_status',
@@ -2103,6 +2105,23 @@ describe('D1 query-path indexes and pushed-down latest summaries', () => {
     );
     expect(detail).not.toMatch(/\bSCAN benchmark_runs\b/);
     expect(detail).not.toContain('TEMP B-TREE');
+  });
+
+  it('reaps expired unstarted quotes through the partial expiry index', async () => {
+    const captured: string[] = [];
+    await deleteExpiredPaidBenchmarkQuotes(capturingD1(captured), {
+      before: Date.parse(AT),
+      limit: 100,
+    });
+    const sql = captured.find(statement =>
+      /^\s*DELETE\s+FROM\s+paid_benchmark_quotes\b/i.test(statement)
+    );
+    expect(sql).toBeDefined();
+    const detail = plan(sql as string);
+    expect(detail).toContain(
+      'SEARCH paid_benchmark_quotes USING INDEX IX_paid_benchmark_quotes_unstarted_expiry (expires_at<?)'
+    );
+    expect(detail).not.toMatch(/\bSCAN paid_benchmark_quotes\b/);
   });
 
   it('seeks live paid requests by the owner/router/engine/status index', async () => {

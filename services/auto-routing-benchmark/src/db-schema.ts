@@ -988,6 +988,10 @@ export const paidBenchmarkQuotes = sqliteTable(
   },
   table => [
     index('IX_paid_benchmark_quotes_owner').on(table.owner_type, table.owner_id, table.expires_at),
+    // Expired unstarted quotes are reaped in bounded pages by expiry across all owners.
+    index('IX_paid_benchmark_quotes_unstarted_expiry')
+      .on(table.expires_at)
+      .where(sql`${table.started_request_id} IS NULL`),
   ]
 );
 

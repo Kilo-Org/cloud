@@ -85,7 +85,6 @@ export {
 // Var CRUD
 export {
   MAX_PROFILE_VARS,
-  encryptProfileSecret,
   profileVarColumns,
   setVar,
   deleteVar,
@@ -94,6 +93,9 @@ export {
   type ProfileNetworkSecretPolicy,
   type VarForSession,
 } from './profile-vars-service';
+
+// Secret sealing (Cloud KMS, or the legacy RSA key outside production)
+export type { CloudAgentSecretSealer, SecretEncryption } from './secret-sealing';
 
 // Command CRUD
 export {

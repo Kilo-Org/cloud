@@ -1,6 +1,9 @@
 import { createPublicKey } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
+import type { SecretEncryption } from '@kilocode/cloud-agent-profile';
+import { GcpKmsError } from '@kilocode/encryption';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { createCloudAgentKmsSealer } from '../kms-envelope.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import type { Env } from '../types.js';
 import { V1Failure } from './errors.js';
@@ -36,15 +39,18 @@ function encryptionUnavailable(): V1Failure {
 }
 
 /**
- * The public key is only needed to seal a value. A configuration write with no secret keeps
- * working while the encryption key is unavailable, so a plain environment or profile can still
- * be managed; a write that must seal a value answers the key's own retryable 503.
+ * How a profile or environment write seals its secrets. Where `KMS_GCP` is bound (production)
+ * they are sealed with Cloud KMS and the legacy RSA key is never read. Elsewhere the RSA public
+ * key is only needed to seal a value: a configuration write with no secret keeps working while
+ * the key is unavailable, and a write that must seal a value answers the key's retryable 503.
  */
-export async function agentPublicKeyForWrite(
+export async function agentSecretEncryptionForWrite(
   env: Env,
   ctx: SecretsExecutionContext | undefined,
   needed: boolean
-): Promise<string> {
+): Promise<SecretEncryption> {
+  const sealer = createCloudAgentKmsSealer(env);
+  if (sealer) return sealer;
   if (!needed) return '';
   return agentPublicKeyBase64(env, ctx);
 }
@@ -55,6 +61,8 @@ export async function agentPublicKeyForWrite(
  * input is 400. Anything else stays an internal error the route logger records.
  */
 export function mapConfigServiceFailure(error: unknown): never {
+  // A Cloud KMS outage fails the write with the same retryable 503 as a missing key.
+  if (error instanceof GcpKmsError && error.retryable) throw encryptionUnavailable();
   if (!(error instanceof TRPCError)) throw error;
   switch (error.code) {
     case 'NOT_FOUND':

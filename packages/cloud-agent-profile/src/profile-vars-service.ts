@@ -2,7 +2,8 @@ import type { WorkerDb } from '@kilocode/db';
 import { agent_environment_profile_vars } from '@kilocode/db/schema';
 import { eq, and, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
-import { encryptWithPublicKey } from '@kilocode/encryption';
+import { buildAgentProfileNetworkSecretAad, buildAgentProfileVarAad } from '@kilocode/encryption';
+import { sealSecret, sealsWithKms, type SecretEncryption } from './secret-sealing';
 import type { ProfileOwner, ProfileVarResponse } from './types';
 import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import { ENVIRONMENT_LIMITS, assertValidEnvironmentKey } from './environment-contracts';
@@ -20,22 +21,6 @@ import type { NetworkSecretInput } from '@kilocode/worker-utils/network-secrets'
 export const MAX_PROFILE_VARS = ENVIRONMENT_LIMITS.MAX_VARS;
 
 /**
- * Encrypt a value using the agent env vars public key (base64-encoded).
- */
-export function encryptProfileSecret(publicKeyBase64: string, value: string): string {
-  if (!publicKeyBase64) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Agent environment encryption key not configured',
-    });
-  }
-
-  const publicKey = Buffer.from(publicKeyBase64, 'base64');
-  const envelope = encryptWithPublicKey(value, publicKey);
-  return JSON.stringify(envelope);
-}
-
-/**
  * A network secret's policy, without the key and value the caller also passes.
  */
 export type ProfileNetworkSecretPolicy = Omit<NetworkSecretInput, 'key' | 'value'>;
@@ -44,10 +29,12 @@ export type ProfileNetworkSecretPolicy = Omit<NetworkSecretInput, 'key' | 'value
  * The columns one variable contributes to its row, env variable or network
  * secret, before the profile id. Every write path builds its rows here so a
  * payload's delivery mode and its policy cannot be dropped by one path while
- * another honours them.
+ * another honours them. A secret is sealed under the profile-scoped AAD its
+ * reader derives, so `profileId` is the immutable id of the row's profile.
  */
-export function profileVarColumns(
-  publicKeyBase64: string,
+export async function profileVarColumns(
+  encryption: SecretEncryption,
+  profileId: string,
   variable: {
     key: string;
     value: string;
@@ -62,12 +49,18 @@ export function profileVarColumns(
       ...variable.networkSecret,
     };
     validateNetworkSecretChanges([input]);
-    return networkSecretColumns(publicKeyBase64, input);
+    return networkSecretColumns(encryption, input, () =>
+      buildAgentProfileNetworkSecretAad(profileId, variable.key)
+    );
   }
   return {
     key: variable.key,
     value: variable.isSecret
-      ? encryptProfileSecret(publicKeyBase64, variable.value)
+      ? JSON.stringify(
+          await sealSecret(encryption, variable.value, () =>
+            buildAgentProfileVarAad(profileId, variable.key)
+          )
+        )
       : variable.value,
     is_secret: variable.isSecret,
     delivery: 'env' as const,
@@ -94,7 +87,7 @@ export function profileVarColumns(
  */
 export async function setVar(
   db: WorkerDb,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   profileId: string,
   key: string,
   value: string,
@@ -102,7 +95,18 @@ export async function setVar(
   owner: ProfileOwner,
   networkSecret?: ProfileNetworkSecretPolicy
 ): Promise<void> {
-  const columns = profileVarColumns(publicKeyBase64, { key, value, isSecret, networkSecret });
+  // A caller that does not hold the profile is refused before any Cloud KMS call; the locked
+  // check below still decides the write.
+  if (sealsWithKms(encryption) && (isSecret || networkSecret !== undefined)) {
+    await verifyProfileOwnership(db, profileId, owner);
+  }
+  // Sealed before the transaction, so no profile lock is held across Cloud KMS.
+  const columns = await profileVarColumns(encryption, profileId, {
+    key,
+    value,
+    isSecret,
+    networkSecret,
+  });
 
   await db.transaction(async tx => {
     // Lock the owning profile row so ownership, the key lookup, the cap check

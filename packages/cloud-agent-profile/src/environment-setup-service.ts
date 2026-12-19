@@ -35,6 +35,9 @@ import type { ENVIRONMENT_SETUP_STATUS_REASONS } from './environment-setup-contr
 import {
   assertValidEnvironmentKey,
   repositoryLeaf,
+  validateEnvironmentSecrets,
+  validateEnvironmentSecretValue,
+  validateEnvironmentVarCount,
   type EnvironmentOwner,
   type EnvironmentRepositoryEntry,
   type EnvironmentSecretChange,
@@ -52,6 +55,8 @@ import {
 } from './environment-lookup';
 import { environmentRepositoriesSchema } from './environment-repository-entry';
 import { readRepositories } from './environment-repositories';
+import { buildAgentEnvVarAad } from '@kilocode/encryption';
+import { presealSecrets, type SecretEncryption } from './secret-sealing';
 
 export type EnvironmentSetupStatusReason = (typeof ENVIRONMENT_SETUP_STATUS_REASONS)[number];
 
@@ -428,7 +433,7 @@ export type CreateSetupRunWithDraftResult = {
  */
 export async function createSetupRunWithDraft(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: CreateSetupRunWithDraftInput
 ): Promise<CreateSetupRunWithDraftResult> {
   const requirements = input.requirements?.trim() ?? '';
@@ -440,6 +445,19 @@ export async function createSetupRunWithDraft(
   if (input.repositories.length === 0 || input.repositories[0].platform !== 'github') {
     throw badRequest('The first repository must be a GitHub repository.');
   }
+
+  // Bounded and validated before the first Cloud KMS call; the resulting variable count is
+  // checked again once the target's stored variables are read.
+  const initialSecretEntries = Object.entries(validateEnvironmentSecrets(input.initialSecrets));
+  validateEnvironmentVarCount(initialSecretEntries.length);
+  // Sealed before the owner lock, so no lock is held across Cloud KMS.
+  const sealing = await presealSecrets(
+    encryption,
+    initialSecretEntries.map(([key, plaintext]) => ({
+      plaintext,
+      aad: () => buildAgentEnvVarAad(input.owner, key),
+    }))
+  );
 
   await lockOwnerOrganization(tx, input.owner);
 
@@ -460,7 +478,7 @@ export async function createSetupRunWithDraft(
   const copiedSecrets = targetVars.filter(
     variable => variable.isSecret && !initialSecretKeys.has(variable.key)
   );
-  const { id: draftEnvironmentId } = await createEnvironmentWithLockedOwner(tx, publicKeyBase64, {
+  const { id: draftEnvironmentId } = await createEnvironmentWithLockedOwner(tx, sealing, {
     owner: input.owner,
     createdByUserId: input.createdByUserId,
     name: input.name ?? target?.name ?? repositoryLeaf(input.repositories[0].repoFullName),
@@ -667,9 +685,26 @@ export type UpdateDraftByAgentInput = {
 
 export async function updateDraftByAgent(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: UpdateDraftByAgentInput
 ): Promise<{ configurationRevision: number }> {
+  // Bounded and validated before the first Cloud KMS call; the resulting variable count is
+  // checked again under the locks.
+  const upserts = (input.secrets ?? []).flatMap(change => {
+    assertValidEnvironmentKey(change.key);
+    return 'delete' in change
+      ? []
+      : [{ key: change.key, value: validateEnvironmentSecretValue(change.value) }];
+  });
+  validateEnvironmentVarCount(new Set(upserts.map(change => change.key)).size);
+  // Sealed before the owner lock, so no lock is held across Cloud KMS.
+  const sealing = await presealSecrets(
+    encryption,
+    upserts.map(change => ({
+      plaintext: change.value,
+      aad: () => buildAgentEnvVarAad(input.owner, change.key),
+    }))
+  );
   await lockOwnerOrganization(tx, input.owner);
   const run = await lockSetupRun(tx, input.runId, input.owner);
   assertAgentWritable(run);
@@ -734,7 +769,7 @@ export async function updateDraftByAgent(
 
   const { configurationRevision } = await updateLockedEnvironment(
     tx,
-    publicKeyBase64,
+    sealing,
     {
       owner: input.owner,
       ...(input.script === undefined
@@ -1026,7 +1061,7 @@ export type ResolveNetworkRequestsInput = {
 
 export async function resolveNetworkRequests(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: ResolveNetworkRequestsInput
 ): Promise<{ resumed: boolean }> {
   await lockOwnerOrganization(tx, input.owner);
@@ -1063,7 +1098,7 @@ export async function resolveNetworkRequests(
     ]);
     const { configurationRevision } = await updateLockedEnvironment(
       tx,
-      publicKeyBase64,
+      encryption,
       { owner: input.owner, requiredHosts },
       draft
     );

@@ -5,6 +5,8 @@ import {
   buildKiloClawChannelSecretAad,
   buildKiloClawEnvSecretAad,
   buildKiloClawGoogleTarballAad,
+} from '@kilocode/kiloclaw-secret-catalog';
+import {
   createKiloClawEnvelopeReader,
   createKiloClawKmsDecrypter,
   createKiloClawKmsEncrypter,

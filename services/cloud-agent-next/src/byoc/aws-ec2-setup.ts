@@ -120,11 +120,15 @@ export async function awsEc2SetupEnrollment(
   }
   try {
     await readAwsEc2Release(env, ctx);
-    const [configuration, privateKey] = await Promise.all([
+    // A bound KMS_GCP opens the Cloud KMS envelopes production Web writes; the legacy RSA key
+    // opens the RSA envelopes Web writes elsewhere. Either one makes setup available.
+    const [configuration, canOpen] = await Promise.all([
       readAwsBootstrapConfiguration(env, ctx).catch(() => undefined),
-      readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx),
+      env.KMS_GCP
+        ? true
+        : readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx).then(Boolean),
     ]);
-    return { enrolled: true, available: Boolean(configuration && privateKey) };
+    return { enrolled: true, available: Boolean(configuration && canOpen) };
   } catch {
     return { enrolled: true, available: false };
   }

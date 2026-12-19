@@ -1,4 +1,4 @@
-import type { EncryptedEnvelope } from '@kilocode/web-shared/lib/encryption';
+import type { AnyEncryptedEnvelope } from '@kilocode/encryption';
 import type { InstanceTierKey, InstanceType, MachineSize } from '@kilocode/kiloclaw-instance-tiers';
 import type { SecretFieldKey } from '@kilocode/kiloclaw-secret-catalog';
 import type { KiloClawProvider } from '@kilocode/db/schema-types';
@@ -23,12 +23,12 @@ export type ImageVersionEntry = {
 /** Input to POST /api/platform/provision */
 export type ProvisionInput = {
   envVars?: Record<string, string>;
-  encryptedSecrets?: Record<string, EncryptedEnvelope>;
+  encryptedSecrets?: Record<string, AnyEncryptedEnvelope>;
   channels?: {
-    telegramBotToken?: EncryptedEnvelope;
-    discordBotToken?: EncryptedEnvelope;
-    slackBotToken?: EncryptedEnvelope;
-    slackAppToken?: EncryptedEnvelope;
+    telegramBotToken?: AnyEncryptedEnvelope;
+    discordBotToken?: AnyEncryptedEnvelope;
+    slackBotToken?: AnyEncryptedEnvelope;
+    slackAppToken?: AnyEncryptedEnvelope;
   };
   kilocodeApiKey?: string;
   kilocodeApiKeyExpiresAt?: string;
@@ -82,10 +82,10 @@ export type BotIdentityPatchResponse = {
 /** Input to PATCH /api/platform/channels */
 export type ChannelsPatchInput = {
   channels: {
-    telegramBotToken?: EncryptedEnvelope | null;
-    discordBotToken?: EncryptedEnvelope | null;
-    slackBotToken?: EncryptedEnvelope | null;
-    slackAppToken?: EncryptedEnvelope | null;
+    telegramBotToken?: AnyEncryptedEnvelope | null;
+    discordBotToken?: AnyEncryptedEnvelope | null;
+    slackBotToken?: AnyEncryptedEnvelope | null;
+    slackAppToken?: AnyEncryptedEnvelope | null;
   };
 };
 
@@ -99,7 +99,7 @@ export type ChannelsPatchResponse = {
 
 /** Input to PATCH /api/platform/secrets */
 export type SecretsPatchInput = {
-  secrets: Record<string, EncryptedEnvelope | null>;
+  secrets: Record<string, AnyEncryptedEnvelope | null>;
   meta?: Record<string, { configPath?: string }>;
 };
 
@@ -742,7 +742,7 @@ export type MorningBriefingReadResponse = {
 /** Input to POST /api/platform/google-credentials */
 export type GoogleCredentialsInput = {
   googleCredentials: {
-    gogConfigTarball: EncryptedEnvelope;
+    gogConfigTarball: AnyEncryptedEnvelope;
     email?: string;
   };
 };

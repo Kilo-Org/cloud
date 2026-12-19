@@ -3,7 +3,7 @@ import { cloudEnvironmentSetupRouter } from './cloud-environment-setup-router';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { AGENT_ENV_VARS_PUBLIC_KEY } from '@kilocode/web-shared/lib/config.server';
+import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { SELECTABLE_SANDBOX_ALLOCATIONS } from '@kilocode/worker-utils/sandbox-allocation';
 import { setupScriptSchema } from '@kilocode/cloud-agent-profile/setup-script';
@@ -177,8 +177,6 @@ const environmentResponseSchema = z.union([
   z.object({ ...environmentResponseBaseSchema, ...environmentV1IdentitySchema }),
   z.object({ ...environmentResponseBaseSchema, ...environmentV2IdentitySchema }),
 ]);
-
-const publicKey = AGENT_ENV_VARS_PUBLIC_KEY ?? '';
 
 const DUPLICATE_ENVIRONMENT_MESSAGE = 'This repository already has an environment.';
 
@@ -372,7 +370,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
       const writes = environmentNetworkSecretWrites(owner);
       return writes
         .settle(db, () =>
-          db.transaction(tx => createEnvironment(tx, publicKey, createInput, writes))
+          db.transaction(tx => createEnvironment(tx, agentSecretEncryption(), createInput, writes))
         )
         .catch(error => {
           if (isUniqueViolation(error)) {
@@ -463,7 +461,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
         db.transaction(tx =>
           updateEnvironment(
             tx,
-            publicKey,
+            agentSecretEncryption(),
             {
               owner,
               environmentId: input.environmentId,

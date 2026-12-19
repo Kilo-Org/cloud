@@ -86,6 +86,8 @@ export type {
   DualEnvelopeDecryptOptions,
 } from './gcp-kms';
 
+export { KMS_CALL_CONCURRENCY, mapWithKmsConcurrency } from './kms-concurrency';
+
 export {
   GCP_CLOUD_PLATFORM_SCOPE,
   createServiceAccountJwtTokenSource,

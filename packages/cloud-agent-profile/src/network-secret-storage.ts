@@ -4,7 +4,7 @@ import {
   cloud_agent_environment_setup_runs,
   cloud_agent_environment_vars,
 } from '@kilocode/db/schema';
-import { bindEnvelopeAad, encryptWithPublicKey } from '@kilocode/encryption';
+import { bindEnvelopeAad } from '@kilocode/encryption';
 import { and, eq, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import {
@@ -28,6 +28,7 @@ import {
   type NetworkSecretStore,
 } from '@kilocode/worker-utils/network-secrets';
 import { assertValidEnvironmentKey, validateEnvironmentSecretValue } from './environment-contracts';
+import { sealSecret, type SecretEncryption } from './secret-sealing';
 
 /**
  * A Cloudflare row seals the value to the Worker, as a legacy RSA or a GCP KMS envelope; an EC2
@@ -190,18 +191,19 @@ export function validateNetworkSecretChanges(changes: readonly NetworkSecretChan
   }
 }
 
-export function networkSecretColumns(publicKeyBase64: string, input: NetworkSecretInput) {
-  if (!publicKeyBase64)
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Agent environment encryption key not configured',
-    });
+/**
+ * The columns of one envelope-stored network secret. `aad` derives the row-identity AAD a Cloud
+ * KMS write binds; the matching reader derives the same one.
+ */
+export async function networkSecretColumns(
+  encryption: SecretEncryption,
+  input: NetworkSecretInput,
+  aad: () => string
+) {
   const policy = networkSecretPolicySchema.parse(input);
   return {
     key: input.key,
-    value: JSON.stringify({
-      network: encryptWithPublicKey(input.value, Buffer.from(publicKeyBase64, 'base64')),
-    }),
+    value: JSON.stringify({ network: await sealSecret(encryption, input.value, aad) }),
     is_secret: true,
     delivery: 'network' as const,
     allowed_hosts: policy.allowedHosts,
@@ -215,15 +217,17 @@ export function networkSecretColumns(publicKeyBase64: string, input: NetworkSecr
  */
 export async function networkSecretRow(
   store: NetworkSecretStore,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: NetworkSecretInput,
   previous: StoredNetworkValue | undefined,
-  writes: NetworkSecretWrites | undefined
+  writes: NetworkSecretWrites | undefined,
+  aad: () => string
 ) {
   const previousRef = previous && 'aws' in previous ? previous.aws : undefined;
   if (store === 'envelope') {
+    const columns = await networkSecretColumns(encryption, input, aad);
     if (previousRef) writes?.retire(previousRef);
-    return networkSecretColumns(publicKeyBase64, input);
+    return columns;
   }
   if (!writes)
     throw new TRPCError({

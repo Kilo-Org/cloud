@@ -9,7 +9,9 @@ import {
 } from '@kilocode/db/schema';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
-import type { EnvironmentOwner } from './environment-contracts';
+import { buildAgentEnvVarAad, parseGcpKmsEnvelope } from '@kilocode/encryption';
+import { inMemoryKmsSealer } from './kms-test-double';
+import { ENVIRONMENT_LIMITS, type EnvironmentOwner } from './environment-contracts';
 import type { EnvironmentTransaction } from './environment-service';
 import {
   completeSetupRun,
@@ -480,6 +482,89 @@ describe('environment setup mutation locks', () => {
     });
 
     expect(fake.lockCounts()).toEqual({ orgShare: 0, runUpdate: 0, envUpdate: 0 });
+  });
+
+  test('createSetupRunWithDraft seals initial secrets with Cloud KMS before any lock', async () => {
+    const target = targetRow();
+    const fake = createLockFakeDatabase({
+      select: ({ table, forStrength }) => {
+        if (table === organizations) return [activeOrganization()];
+        if (table === cloud_agent_environments && forStrength === 'update') return [target];
+        return [];
+      },
+      insert: ({ table }) => environmentInsertRows(table),
+    });
+    const { sealer: kms, decrypter } = inMemoryKmsSealer();
+    const locksAtSeal: unknown[] = [];
+    const sealer = {
+      seal(plaintext: string, aad: string) {
+        locksAtSeal.push(fake.lockCounts());
+        return kms.seal(plaintext, aad);
+      },
+    };
+
+    await createSetupRunWithDraft(fake.db, sealer, {
+      owner: ORG_OWNER,
+      createdByUserId: 'user-1',
+      repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+      targetEnvironmentId: TARGET_ENV_ID,
+      egressMode: 'unrestricted',
+      requirements: 'Run tests',
+      model: 'test/model',
+      launchRepoFullName: 'acme/widgets',
+      sandboxOptions: ['standard-2'],
+      initialSecrets: { API_TOKEN: 'initial-secret' },
+    });
+
+    expect(locksAtSeal).toEqual([{ orgShare: 0, runUpdate: 0, envUpdate: 0 }]);
+    const secretRow = fake.statements
+      .flatMap(statement =>
+        statement.kind === 'insert' && statement.table === cloud_agent_environment_vars
+          ? (statement.rows as Array<{ key: string; value: string }>)
+          : []
+      )
+      .find(row => row.key === 'API_TOKEN');
+    await expect(
+      decrypter.decrypt(
+        parseGcpKmsEnvelope(secretRow?.value),
+        buildAgentEnvVarAad(ORG_OWNER, 'API_TOKEN')
+      )
+    ).resolves.toBe('initial-secret');
+  });
+
+  test('createSetupRunWithDraft rejects over-cap initial secrets before any Cloud KMS call', async () => {
+    const fake = createLockFakeDatabase({
+      insert: ({ table }) => environmentInsertRows(table),
+    });
+    let seals = 0;
+    const sealer = {
+      seal() {
+        seals += 1;
+        return Promise.reject(new Error('Cloud KMS must not be called'));
+      },
+    };
+    const initialSecrets = Object.fromEntries(
+      Array.from({ length: ENVIRONMENT_LIMITS.MAX_VARS + 1 }, (_, index) => [
+        `SECRET_${index}`,
+        'value',
+      ])
+    );
+
+    await expect(
+      createSetupRunWithDraft(fake.db, sealer, {
+        owner: OWNER,
+        createdByUserId: OWNER.id,
+        repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+        egressMode: 'unrestricted',
+        requirements: 'Run tests',
+        model: 'test/model',
+        launchRepoFullName: 'acme/widgets',
+        sandboxOptions: ['standard-2'],
+        initialSecrets,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(seals).toBe(0);
+    expect(fake.statements).toEqual([]);
   });
 
   test('createSetupRunWithDraft rejects a soft-deleted organization before writing', async () => {

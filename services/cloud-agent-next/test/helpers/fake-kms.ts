@@ -73,7 +73,7 @@ export function fakeKmsBinding() {
     },
   };
 
-  /** Seals as the Wave 2 writer will: the encrypt side lives in Web, never in this Worker. */
+  /** Seals as a writer does, then forgets the encrypt call so a test sees only its reads. */
   async function seal(
     key: CloudAgentKmsKey,
     plaintext: string,

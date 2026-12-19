@@ -51,11 +51,12 @@ customer BYOK; this keyring is only for Kilo-owned Postgres envelopes.
 
 | Principal | Token path | Key | Role |
 |:---|:---|:---|:---|
-| `apps/web` | Vercel OIDC -> GCP WIF (`mintVercelWifAccessToken`, Step 05 M2) wrapped by `createVercelWifAccessTokenSource` | `scm-oauth`, `slack-oauth`, `byoc-credentials`, `cloud-agent-env` | `roles/cloudkms.cryptoKeyEncrypter` |
+| `apps/web` | Vercel OIDC -> GCP WIF (`mintVercelWifAccessToken`, Step 05 M2) wrapped by `createVercelWifAccessTokenSource` | `scm-oauth`, `slack-oauth`, `byoc-credentials`, `cloud-agent-env`, `kiloclaw-env` | `roles/cloudkms.cryptoKeyEncrypter` |
 | `apps/web` (scoped Slack exception, `WEB_SLACK_OAUTH_DECRYPT_EXCEPTION=1`) | same | `slack-oauth` only | `roles/cloudkms.cryptoKeyDecrypter` |
 | `services/git-token-service` | Cloudflare Workers `federated_credentials` (`KMS_GCP`, `provider: "gcp"`) -> GCP WIF `cloudflare-workers/kilo-federated` -> `kilo-kms-git-token-service@kilocode.iam.gserviceaccount.com` | `scm-oauth` | `roles/cloudkms.cryptoKeyDecrypter` |
 | `services/git-token-service` (refresh writers, `GIT_TOKEN_SERVICE_REFRESH_WRITES=1`) | same | `scm-oauth` | `roles/cloudkms.cryptoKeyEncrypter` |
 | `services/cloud-agent-next` | Cloudflare Workers `federated_credentials` (`KMS_GCP`, `provider: "gcp"`) -> GCP WIF `cloudflare-workers/kilo-federated` -> `kilo-kms-cloud-agent-next@kilocode.iam.gserviceaccount.com` | `byoc-credentials`, `cloud-agent-env` | `roles/cloudkms.cryptoKeyDecrypter` |
+| `services/cloud-agent-next` (`/v1` writers) | same | `cloud-agent-env` only | `roles/cloudkms.cryptoKeyEncrypter` (`CLOUD_AGENT_NEXT_V1_WRITES=1`, the default); never on `byoc-credentials` or any other key |
 
 `apps/web` is encrypt-only on `scm-oauth`, `byoc-credentials`, `cloud-agent-env`,
 and `kiloclaw-env`: it holds no decrypter binding there, so a web compromise can
@@ -167,8 +168,10 @@ failure never falls back to the RSA path.
 `federatedBinding` is the keyless transport for `git-token-service` and
 `cloud-agent-next`. `services/git-token-service/src/kms-envelope.ts` builds the
 `scm-oauth` encrypter and decrypter from `env.KMS_GCP`;
-`services/cloud-agent-next/src/kms-envelope.ts` builds decrypt-only clients for
-`byoc-credentials` and `cloud-agent-env`. Adding the binding rewrites no row.
+`services/cloud-agent-next/src/kms-envelope.ts` builds decrypters for
+`byoc-credentials` and `cloud-agent-env` and the `cloud-agent-env` encrypter of
+the `/v1` profile and environment writers (`createCloudAgentKmsSealer`). Adding
+the binding rewrites no row.
 
 ## 3. Provisioning
 
@@ -189,7 +192,7 @@ validated before any resource write, and all four principals must be distinct.
 | `KILOCLAW_REWRAP_WRITES` | Optional, `1` grants the `kiloclaw-env` encrypter prerequisite once DO re-wrap writes are enabled (default `0` forbids it) |
 | `GIT_TOKEN_SERVICE_REFRESH_WRITES` | Optional, default `1` grants `git-token-service` the `scm-oauth` encrypter its refresh writers use; `0` forbids it |
 | `WEB_SLACK_OAUTH_DECRYPT_EXCEPTION` | Optional, default `1` grants `apps/web` the decrypter on `slack-oauth` only; `0` forbids it. Web decrypt stays denied on every other key either way |
-| `CLOUD_AGENT_NEXT_V1_WRITES` | Optional, `1` grants `cloud-agent-next` the `cloud-agent-env` encrypter its v1 environment writes use (default `0` forbids it); `byoc-credentials` stays decrypt-only |
+| `CLOUD_AGENT_NEXT_V1_WRITES` | Optional, default `1` grants and verifies the `cloud-agent-env` encrypter for `CLOUD_AGENT_NEXT_SA_EMAIL` (its `/v1` writers); `0` forbids it. The encrypter stays forbidden on `byoc-credentials` and every other key |
 | `MODE` | Optional, `provision` (default) or `verify-only` |
 | `VERIFY_EFFECTIVE_IAM` | Optional, `0` skips the effective permission matrix |
 | `IAM_PROPAGATION_TIMEOUT_SECONDS` | Optional, default `60`; bounds the post-grant wait |
@@ -328,13 +331,52 @@ tenant's environment fails at both Cloud KMS and the local AES-GCM layer. A
 personal user id can contain `:`, so `<owner_id>` is the free segment and
 `<key>`, an environment-variable name, must not contain `:`.
 
-The environment/profile/network/MCP writers currently call
+Outside production the environment/profile/network/MCP writers call
 `encryptWithPublicKey(value, key)` with **no AAD** and store the raw envelope or
-the `{ "network": ... }` wrapper. The legacy half of dual-read must therefore
-call `decryptWithPrivateKey(envelope, privateKey)` with no AAD for those rows.
-The AAD values in the table above are the stable, canonical AAD for the **new
-KMS format only**; they are derived from immutable row identity and must not
-change between the writer and the backfill.
+the `{ "network": ... }` wrapper, and rows written before the Wave 2 writer hold
+the same shape. The legacy half of dual-read must therefore call
+`decryptWithPrivateKey(envelope, privateKey)` with no AAD for those rows. The
+AAD values in the table above are the stable, canonical AAD for the **new KMS
+format only**; they are derived from immutable row identity and must not change
+between the writer and the backfill.
+
+### Wave 2 writers (`IMP-19` Phase 3)
+
+In production every Wave 2 writer seals with Cloud KMS under the AAD in the
+table above and never reads `AGENT_ENV_VARS_PUBLIC_KEY`. A Cloud KMS failure
+fails the write; no writer falls back to RSA. Outside production (local,
+preview, `env.dev`) the RSA writers stay.
+
+| Writer | Gate | Sealer |
+|:---|:---|:---|
+| `apps/web` profile, environment, and setup-run routers | `isWebGcpKmsEnabled()` | `agentSecretEncryption()` -> `createWebKmsEnvelopeSealer('cloud-agent-env')` |
+| `cloud-agent-next` `/v1` profile and environment writes | `KMS_GCP` bound | `agentSecretEncryptionForWrite` -> `createCloudAgentKmsSealer` (`cloud-agent-env`) |
+| `apps/web` BYOC setup and configuration envelopes | `isWebGcpKmsEnabled()` | `sealAwsByocEnvelope` (`byoc-credentials`, `awsEc2SetupEnvelope` / `awsEc2ConfigurationEnvelope` AAD) |
+| `apps/web` AWS EC2 `put_secret` values | `isWebGcpKmsEnabled()` | `sealAwsPutSecretValue` (`byoc-credentials`, `awsEc2PutSecretAad`) |
+| `apps/web` KiloClaw provision and patch secrets | `isWebGcpKmsEnabled()` | `kiloClawSecretSealer` (`kiloclaw-env`, `@kilocode/kiloclaw-secret-catalog` AAD builders) |
+
+The shared `@kilocode/cloud-agent-profile` services seal before they take a
+row or advisory lock: a profile create fixes its profile id first, an MCP server
+create fixes its server id first, and a setup run seals its secrets before the
+owner lock (`presealSecrets`), so no lock is held across a Cloud KMS round trip.
+
+Every writer bounds a request before its first Cloud KMS call: a setup run
+caps its secrets at `ENVIRONMENT_LIMITS.MAX_VARS`, a KiloClaw write at
+`MAX_SECRETS_PER_WRITE` (every catalog field plus `MAX_CUSTOM_SECRETS`). At most
+`KMS_CALL_CONCURRENCY` (8) seals of one request run at once
+(`mapWithKmsConcurrency`), and the first failure starts no further seal.
+
+A KiloClaw secret binds the sandbox its Durable Object opens it with, and the DO
+keeps that sandboxId across re-provisions. Every provision, update, and patch
+route resolves it the same way (`kiloClawSecretSealer`): a `ki_` row's stored
+sandboxId is used as is; a legacy userId-derived row is read back from the DO's
+status once per request, because a legacy DO's sandboxId can differ from its
+row. A write that seals nothing reads no status. A fresh provision has no
+instance until the worker creates one, so in production it refuses secrets and
+channels (`PRECONDITION_FAILED`); the caller saves them once the instance exists.
+
+`cloud-agent-next` reports AWS EC2 setup available when either `KMS_GCP` is
+bound or `AGENT_ENV_VARS_PRIVATE_KEY` is configured.
 
 Wave 2 rows are larger and more likely to be rewritten concurrently. Use a
 smaller batch and the same conditional update.

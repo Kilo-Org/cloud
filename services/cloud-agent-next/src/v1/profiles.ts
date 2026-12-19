@@ -13,7 +13,7 @@ import { requestContext } from '../request-context.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import {
-  agentPublicKeyForWrite,
+  agentSecretEncryptionForWrite,
   isTrpcNotFound,
   isUuid,
   mapConfigServiceFailure,
@@ -160,7 +160,7 @@ export const profileHandlers = {
           return json(createdBody, 201, { location: `/v1/profiles/${claim.resourceId}` });
         }
       }
-      const publicKey = await agentPublicKeyForWrite(
+      const encryption = await agentSecretEncryptionForWrite(
         c.env,
         requestContext(c),
         (body.vars ?? []).some(
@@ -169,7 +169,7 @@ export const profileHandlers = {
       );
       const created = await createProfileWithContent(
         database,
-        publicKey,
+        encryption,
         owner,
         auth.principal.userId,
         { ...body, id: claim.resourceId }

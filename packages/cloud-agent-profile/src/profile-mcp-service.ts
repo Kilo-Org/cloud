@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_mcp_servers,
@@ -10,11 +11,10 @@ import {
   anyEncryptedEnvelopeSchema,
   bindEnvelopeAad,
   buildAgentProfileMcpSecretAad,
-  encryptWithPublicKey,
+  mapWithKmsConcurrency,
   type AadBoundEnvelope,
   type AgentProfileMcpSection,
   type AnyEncryptedEnvelope,
-  type EncryptedEnvelope,
 } from '@kilocode/encryption';
 import {
   MASKED_SECRET_VALUE,
@@ -24,6 +24,7 @@ import {
 } from './types';
 import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import { withProfileTransaction } from './database';
+import { sealSecret, sealsWithKms, type SecretEncryption } from './secret-sealing';
 
 export const MAX_PROFILE_MCP_SERVERS = 20;
 export const MAX_MCP_SERVER_NAME_LENGTH = 100;
@@ -107,27 +108,30 @@ type StoredMcpRemoteConfig = {
 };
 type StoredMcpConfig = StoredMcpLocalConfig | StoredMcpRemoteConfig;
 
-function encryptValue(publicKeyBase64: string, value: string): EncryptedEnvelope {
-  if (!publicKeyBase64) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Agent environment encryption key not configured',
-    });
-  }
-  const publicKey = Buffer.from(publicKeyBase64, 'base64');
-  return encryptWithPublicKey(value, publicKey);
+/** The identity every leaf of one server's section is sealed under. */
+type McpLeafTarget = {
+  encryption: SecretEncryption;
+  profileId: string;
+  serverId: string;
+  section: AgentProfileMcpSection;
+};
+
+function sealLeaf(target: McpLeafTarget, leaf: string, value: string) {
+  return sealSecret(target.encryption, value, () =>
+    buildAgentProfileMcpSecretAad(target.profileId, target.serverId, target.section, leaf)
+  );
 }
 
-function encryptRecord(
-  publicKeyBase64: string,
+async function encryptRecord(
+  target: McpLeafTarget,
   values: Record<string, string> | undefined
-): Record<string, StoredMcpSecretValue> | undefined {
+): Promise<Record<string, StoredMcpSecretValue> | undefined> {
   if (!values) return undefined;
-  const out: Record<string, StoredMcpSecretValue> = {};
-  for (const [key, value] of Object.entries(values)) {
-    out[key] = encryptValue(publicKeyBase64, value);
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
+  const entries = await mapWithKmsConcurrency(
+    Object.entries(values),
+    async ([key, value]) => [key, await sealLeaf(target, key, value)] as const
+  );
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 type DestinationRule = {
   unchanged: boolean;
@@ -135,17 +139,20 @@ type DestinationRule = {
   kind: 'Environment' | 'Header';
 };
 
-function updateValueRecord(
-  publicKeyBase64: string,
+async function updateValueRecord(
+  target: McpLeafTarget,
   values: Record<string, string> | undefined,
   stored: Record<string, StoredMcpSecretValue> | undefined,
   destination: DestinationRule
-): Record<string, StoredMcpSecretValue> | undefined {
+): Promise<Record<string, StoredMcpSecretValue> | undefined> {
   if (!values) return undefined;
+  // Insertion order is kept; new values are sealed once every masked value is accepted.
   const out: Record<string, StoredMcpSecretValue> = {};
+  const fresh: Array<readonly [string, string]> = [];
   for (const [key, value] of Object.entries(values)) {
     if (value !== MASKED_SECRET_VALUE) {
-      out[key] = encryptValue(publicKeyBase64, value);
+      out[key] = value;
+      fresh.push([key, value]);
       continue;
     }
     if (!destination.unchanged) {
@@ -163,6 +170,9 @@ function updateValueRecord(
     }
     out[key] = reused;
   }
+  await mapWithKmsConcurrency(fresh, async ([key, value]) => {
+    out[key] = await sealLeaf(target, key, value);
+  });
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -176,13 +186,18 @@ function updateValueRecord(
  * different transport type, the stored envelope no longer corresponds to
  * where the caller is sending it, so the update is rejected and the caller
  * must submit the plaintext values again.
+ *
+ * Every new value is sealed under the leaf AAD of this server's immutable
+ * profile and server ids.
  */
-function buildStoredConfig(
-  publicKeyBase64: string,
+async function buildStoredConfig(
+  encryption: SecretEncryption,
+  ids: { profileId: string; serverId: string },
   input: McpServerInput,
   existing?: StoredMcpConfig
-): StoredMcpConfig {
+): Promise<StoredMcpConfig> {
   if (input.type === 'local') {
+    const target = { encryption, ...ids, section: 'environment' as const };
     const stored = existing !== undefined && 'command' in existing ? existing : undefined;
     const commandUnchanged =
       stored !== undefined &&
@@ -192,8 +207,8 @@ function buildStoredConfig(
       command: input.config.command,
       environment:
         existing === undefined
-          ? encryptRecord(publicKeyBase64, input.config.environment)
-          : updateValueRecord(publicKeyBase64, input.config.environment, stored?.environment, {
+          ? await encryptRecord(target, input.config.environment)
+          : await updateValueRecord(target, input.config.environment, stored?.environment, {
               unchanged: commandUnchanged,
               field: 'command line',
               kind: 'Environment',
@@ -201,12 +216,13 @@ function buildStoredConfig(
     };
   }
   const stored = existing !== undefined && 'url' in existing ? existing : undefined;
+  const target = { encryption, ...ids, section: 'headers' as const };
   return {
     url: input.config.url,
     headers:
       existing === undefined
-        ? encryptRecord(publicKeyBase64, input.config.headers)
-        : updateValueRecord(publicKeyBase64, input.config.headers, stored?.headers, {
+        ? await encryptRecord(target, input.config.headers)
+        : await updateValueRecord(target, input.config.headers, stored?.headers, {
             unchanged: stored !== undefined && stored.url === input.config.url,
             field: 'URL',
             kind: 'Header',
@@ -339,12 +355,21 @@ export async function getProfileMcpServers(
 
 export async function createMcpServer(
   db: WorkerDb,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   profileId: string,
   input: McpServerInput,
   owner: ProfileOwner
 ): Promise<{ id: string }> {
-  const config = buildStoredConfig(publicKeyBase64, input);
+  // A caller that does not hold the profile is refused before any Cloud KMS
+  // call; the locked check below still decides the write.
+  const values = input.type === 'local' ? input.config.environment : input.config.headers;
+  if (sealsWithKms(encryption) && values !== undefined && Object.keys(values).length > 0) {
+    await verifyProfileOwnership(db, profileId, owner);
+  }
+  // The server id is fixed up front because each leaf is sealed under an AAD
+  // that names it, and sealing finishes before the profile lock is taken.
+  const serverId = randomUUID();
+  const config = await buildStoredConfig(encryption, { profileId, serverId }, input);
 
   return await withProfileTransaction(db, async tx => {
     await lockProfileOwnership(tx, profileId, owner);
@@ -353,6 +378,7 @@ export async function createMcpServer(
     const [server] = await tx
       .insert(agent_environment_profile_mcp_servers)
       .values({
+        id: serverId,
         profile_id: profileId,
         name: input.name,
         type: input.type,
@@ -368,7 +394,7 @@ export async function createMcpServer(
 
 export async function updateMcpServer(
   db: WorkerDb,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   profileId: string,
   mcpServerId: string,
   input: McpServerInput,
@@ -377,7 +403,12 @@ export async function updateMcpServer(
   await verifyProfileOwnership(db, profileId, owner);
   const existing = await fetchMcpServer(db, mcpServerId, profileId);
 
-  const config = buildStoredConfig(publicKeyBase64, input, existing.config as StoredMcpConfig);
+  const config = await buildStoredConfig(
+    encryption,
+    { profileId, serverId: existing.id },
+    input,
+    existing.config as StoredMcpConfig
+  );
 
   const updated = await db
     .update(agent_environment_profile_mcp_servers)

@@ -39,7 +39,8 @@ import { loadSandboxCapabilities } from '@/lib/cloud-agent-next/sandbox-allocati
 import { resolveGitHubPrepareParams } from '@/lib/cloud-agent-next/github-prepare-params';
 import { environmentBuildClientFor } from '@/lib/cloud-agent-next/environment-build-client';
 import { requireManageOwner, requireReadOwner } from '@/lib/cloud-agent/environment-setup/access';
-import { publicKey, safeErrorMessage } from '@/lib/cloud-agent/environment-setup/common';
+import { safeErrorMessage } from '@/lib/cloud-agent/environment-setup/common';
+import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import { setupRunResponse } from '@/lib/cloud-agent/environment-setup/read';
 import { buildSetupPrompt } from '@/lib/cloud-agent/environment-setup/prompt';
 import { ENVIRONMENT_SETUP_SKILL } from '@/lib/cloud-agent/environment-setup/skill';
@@ -86,7 +87,12 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
         name: z.string().trim().min(1).max(ENVIRONMENT_LIMITS.MAX_NAME_LENGTH).optional(),
         targetEnvironmentId: z.uuid().optional(),
         egressMode: egressModeSchema.optional(),
-        secrets: z.record(keySchema, z.string().min(1).max(8192)).optional(),
+        secrets: z
+          .record(keySchema, z.string().min(1).max(8192))
+          .refine(secrets => Object.keys(secrets).length <= ENVIRONMENT_LIMITS.MAX_VARS, {
+            message: `At most ${ENVIRONMENT_LIMITS.MAX_VARS} secrets are allowed`,
+          })
+          .optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -137,7 +143,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
           message: 'Environment setup needs standard-4 for setup and standard-3 for verification.',
         });
       const { runId, draftEnvironmentId } = await db.transaction(tx =>
-        createSetupRunWithDraft(tx, publicKey, {
+        createSetupRunWithDraft(tx, agentSecretEncryption(), {
           owner,
           createdByUserId: ctx.user.id,
           repositories: entries,
@@ -280,7 +286,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
         pending.some(request => request.host === host)
       );
       const result = await db.transaction(tx =>
-        resolveNetworkRequests(tx, publicKey, { ...input, owner })
+        resolveNetworkRequests(tx, agentSecretEncryption(), { ...input, owner })
       );
       if (result.resumed || approved.length || declined.length)
         await sendSetupFollowUp(

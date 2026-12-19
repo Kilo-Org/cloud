@@ -3,14 +3,18 @@ import {
   assertEncryptedEnvelope,
   classifyEnvelope,
   createGcpKmsDecrypter,
+  createGcpKmsEncrypter,
   decryptWithPrivateKey,
   EncryptionConfigurationError,
   EncryptionFormatError,
   GcpKmsConfigurationError,
   GcpKmsFormatError,
+  parseGcpKmsEnvelope,
   type EncryptedEnvelope,
   type GcpKmsDecrypter,
+  type GcpKmsEncrypter,
 } from '@kilocode/encryption';
+import type { CloudAgentSecretSealer } from '@kilocode/cloud-agent-profile';
 import type { Env } from './types.js';
 
 export const CLOUD_AGENT_KMS_BYOC_KEY_NAME =
@@ -26,7 +30,7 @@ const KEY_NAMES: Record<CloudAgentKmsKey, string> = {
 };
 
 /**
- * Decrypt-only, matching the decrypter-only IAM of `kilo-kms-cloud-agent-next`.
+ * Decrypt-only. `kilo-kms-cloud-agent-next` decrypts under both keys.
  * Returns null where the production-only `KMS_GCP` binding is absent (dev, local).
  */
 export function createCloudAgentKmsDecrypter(
@@ -35,6 +39,35 @@ export function createCloudAgentKmsDecrypter(
 ): GcpKmsDecrypter | null {
   if (!env.KMS_GCP) return null;
   return createGcpKmsDecrypter({ keyName: KEY_NAMES[key], federatedBinding: env.KMS_GCP });
+}
+
+/**
+ * Encrypt-only. `kilo-kms-cloud-agent-next` may encrypt under `cloud-agent-env` alone, for the
+ * `/v1` profile and environment writers; it never wraps a BYOC credential. Returns null where the
+ * production-only `KMS_GCP` binding is absent (dev, local).
+ */
+export function createCloudAgentKmsEncrypter(
+  env: Pick<Env, 'KMS_GCP'>,
+  key: 'cloud-agent-env'
+): GcpKmsEncrypter | null {
+  if (!env.KMS_GCP) return null;
+  return createGcpKmsEncrypter({ keyName: KEY_NAMES[key], federatedBinding: env.KMS_GCP });
+}
+
+/**
+ * The `/v1` writers' sealer for profile and environment secrets, or null where `KMS_GCP` is
+ * absent so the caller keeps the legacy RSA writer. A sealer never falls back to RSA.
+ */
+export function createCloudAgentKmsSealer(
+  env: Pick<Env, 'KMS_GCP'>
+): CloudAgentSecretSealer | null {
+  const encrypter = createCloudAgentKmsEncrypter(env, 'cloud-agent-env');
+  if (encrypter === null) return null;
+  return {
+    async seal(plaintext, aad) {
+      return parseGcpKmsEnvelope(await encrypter.encrypt(plaintext, aad));
+    },
+  };
 }
 
 /**

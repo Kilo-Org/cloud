@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { GcpKmsFormatError } from '@kilocode/encryption';
 import {
   createWebKmsEncrypter,
+  createWebKmsEnvelopeSealer,
   createWebSlackKmsDecrypter,
   isWebGcpKmsEnabled,
   KILO_KMS_WEB_SERVICE_ACCOUNT,
@@ -62,6 +63,37 @@ describe('createWebKmsEncrypter', () => {
 
   it('holds no unwrap path', () => {
     expect('decrypt' in createWebKmsEncrypter('scm-oauth', fakeGcpKms().options)).toBe(false);
+  });
+});
+
+describe('createWebKmsEnvelopeSealer', () => {
+  it('keeps the legacy writer outside a confirmed production deployment', () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
+
+    expect(createWebKmsEnvelopeSealer('cloud-agent-env')).toBeUndefined();
+  });
+
+  it('seals in production and returns the parsed envelope', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+    });
+    expect(createWebKmsEnvelopeSealer('cloud-agent-env')).toBeDefined();
+
+    const kms = fakeGcpKms();
+    const sealer = createWebKmsEnvelopeSealer(
+      'cloud-agent-env',
+      createWebKmsEncrypter('cloud-agent-env', kms.options)
+    );
+    await expect(sealer?.seal('secret', aad)).resolves.toMatchObject({
+      scheme: 'gcp-kms-aes-256-gcm',
+      kmsKeyVersionName: `${KEY_RING}/cryptoKeys/cloud-agent-env/cryptoKeyVersions/1`,
+    });
   });
 });
 

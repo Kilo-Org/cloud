@@ -1,4 +1,11 @@
-import { decryptWithPrivateKey, type EncryptedEnvelope } from '@kilocode/encryption';
+import {
+  buildAgentProfileMcpSecretAad,
+  decryptWithPrivateKey,
+  GcpKmsTransientError,
+  parseGcpKmsEnvelope,
+  type EncryptedEnvelope,
+} from '@kilocode/encryption';
+import { inMemoryKmsSealer } from './kms-test-double';
 import { describe, test, expect } from 'vitest';
 import type { WorkerDb } from '@kilocode/db';
 import {
@@ -518,6 +525,98 @@ describe('updateMcpServer secret reuse', () => {
     expect(
       typeof header === 'object' && 'encryptedData' in header && header.encryptedData.length
     ).toBeGreaterThan(0);
+  });
+});
+
+describe('MCP secrets sealed with Cloud KMS', () => {
+  const remoteInput = (url: string) =>
+    parseInput({
+      name: 'test-server',
+      type: 'remote',
+      config: { url, headers: { Authorization: 'fresh-token' } },
+    });
+
+  test('a created server seals each leaf under the id the row is stored with', async () => {
+    const { sealer, decrypter } = inMemoryKmsSealer();
+    const { db, state } = createMcpServiceDb({ type: 'remote' });
+
+    await createMcpServer(db, sealer, PROFILE_ID, remoteInput('https://mcp.example.com'), OWNER);
+
+    expect(state.inserted).toHaveLength(1);
+    const inserted = state.inserted[0] as {
+      id: string;
+      config: { headers: Record<string, unknown> };
+    };
+    expect(inserted.id).toEqual(expect.any(String));
+    await expect(
+      decrypter.decrypt(
+        parseGcpKmsEnvelope(inserted.config.headers.Authorization),
+        buildAgentProfileMcpSecretAad(PROFILE_ID, inserted.id, 'headers', 'Authorization')
+      )
+    ).resolves.toBe('fresh-token');
+  });
+
+  test('an updated leaf opens through the session reader with no RSA key', async () => {
+    const { sealer, decrypter } = inMemoryKmsSealer();
+    const { db, state } = createMcpServiceDb({
+      type: 'remote',
+      url: 'https://mcp.example.com',
+      headers: { Authorization: storedEnvelope('token-1') },
+    });
+
+    await updateMcpServer(
+      db,
+      sealer,
+      PROFILE_ID,
+      SERVER_ID,
+      remoteInput('https://other.example.com'),
+      OWNER
+    );
+
+    const config = state.updateSets[0]!.config as {
+      url: string;
+      headers: Record<string, StoredMcpSecretValue>;
+    };
+    const reader = createMcpServiceDb({ type: 'remote', url: config.url, headers: config.headers });
+    const [server] = await getMcpServersForSession(reader.db, PROFILE_ID);
+    const header = server.headers?.Authorization;
+    if (typeof header !== 'object' || !('aad' in header)) {
+      throw new Error('Expected a KMS header bound to its AAD');
+    }
+    const { aad, ...envelope } = header;
+    await expect(decrypter.decrypt(envelope, aad)).resolves.toBe('fresh-token');
+  });
+
+  test('a create on a profile the caller does not hold makes no Cloud KMS call', async () => {
+    const { db, state } = createLimitTestDb(
+      0,
+      [],
+      [{ id: TEST_PROFILE_ID, ownerType: 'user', ownerId: 'someone-else', isDefault: false }]
+    );
+    let seals = 0;
+    const sealer = {
+      seal() {
+        seals += 1;
+        return Promise.reject(new Error('Cloud KMS must not be called'));
+      },
+    };
+
+    await expect(
+      createMcpServer(db, sealer, TEST_PROFILE_ID, remoteInput('https://mcp.example.com'), OWNER)
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(seals).toBe(0);
+    expect(state.lockCalls).toBe(0);
+    expect(state.rowCount).toBe(0);
+  });
+
+  test('a Cloud KMS failure writes nothing and never falls back to RSA', async () => {
+    const failing = { seal: () => Promise.reject(new GcpKmsTransientError('unavailable')) };
+    const { db, state } = createMcpServiceDb({ type: 'remote' });
+
+    await expect(
+      createMcpServer(db, failing, PROFILE_ID, remoteInput('https://mcp.example.com'), OWNER)
+    ).rejects.toBeInstanceOf(GcpKmsTransientError);
+    expect(state.inserted).toEqual([]);
   });
 });
 

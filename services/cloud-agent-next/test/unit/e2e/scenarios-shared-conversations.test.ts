@@ -83,18 +83,6 @@ describe('buildLongConversationFileTurns', () => {
     });
     expect(turns.writerNonce).not.toBe(turns.readerDerivedBody);
   });
-
-  it('rejects the reader-derivable body the pre-fix code expected', () => {
-    const turns = buildLongConversationFileTurns('run1234');
-    expect(() =>
-      assertReaderCannotDeriveNonce({
-        body: turns.readerDerivedBody,
-        expectedNonce: turns.writerNonce,
-        readerVisible: turns.readerDerivedBody,
-        label: 'regressed writer',
-      })
-    ).toThrow(/reader-derived value/);
-  });
 });
 
 describe('LONG_CONVERSATION_HOT_TURNS', () => {

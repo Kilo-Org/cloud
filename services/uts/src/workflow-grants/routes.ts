@@ -765,17 +765,13 @@ export async function handleBitbucketGrantRevoke(
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const caller = await deps.callers(
-    request.headers.get('Authorization'),
-    UTS_WORKFLOW_TOKEN_MINT_SCOPE
+  const caller = await admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+    workload => workload === target.workload
   );
-  if (caller.status === 'unavailable') return temporarilyUnavailable();
-  if (caller.status === 'missing' || caller.status === 'invalid') {
-    return jsonResponse({ error: 'invalid_token' }, 401);
-  }
-  if (caller.status !== 'verified' || caller.workload !== target.workload) {
-    return jsonResponse({ error: 'insufficient_scope' }, 403);
-  }
+  if (caller instanceof Response) return caller;
   const body = target.schema.safeParse(await readBoundedJson(request, MAX_BODY_BYTES));
   if (!body.success) return oauthError('invalid_request', 400, 'grant_id and org are required');
   if (deps.grants === null) return temporarilyUnavailable();

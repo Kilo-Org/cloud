@@ -1549,6 +1549,111 @@ describe('POST the Bitbucket workspace grant revocation', () => {
   });
 });
 
+describe.each([
+  {
+    name: 'workspace-access-token',
+    path: UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
+    kind: 'workspace-access-token' as const,
+  },
+  {
+    name: 'code-review',
+    path: UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
+    kind: 'code-review' as const,
+  },
+])('Bitbucket $name grant revocation bearer challenges', ({ path, kind }) => {
+  const body = { grant_id: GRANT, org: ORG };
+  type RevokeDeps = Pick<WorkflowTokenDeps, 'config' | 'callers' | 'grants'> & {
+    publish: FeedPublish;
+  };
+
+  function revokeDeps(overrides: Partial<RevokeDeps> = {}): RevokeDeps {
+    return {
+      ...tokenDeps(),
+      grants: (async work =>
+        work({
+          create: async () => {
+            throw new Error('unexpected consent');
+          },
+          migrateGitForgeGrant: async () => {
+            throw new Error('unexpected migration');
+          },
+          mint: async () => {
+            throw new Error('unexpected mint');
+          },
+          revokeMigratedGitForgeGrant: async () => {
+            throw new Error('unexpected migration revocation');
+          },
+          revokeBitbucketCodeReview: async () => [],
+          revokeBitbucketWorkspaceAccessToken: async () => [],
+          verifyFactory: async () => null,
+          recoverFactory: async () => null,
+          revokeFactory: async () => null,
+        })) satisfies WorkflowGrantAccess,
+      publish: async () => 'published',
+      ...overrides,
+    };
+  }
+
+  function call(deps: RevokeDeps, authorization?: string): Promise<Response> {
+    return handleBitbucketGrantRevoke(
+      new Request(`${config.endpoints.issuer}${path}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authorization === undefined ? {} : { Authorization: authorization }),
+        },
+        body: JSON.stringify(body),
+      }),
+      deps,
+      kind
+    );
+  }
+
+  it('challenges missing and invalid bearer credentials with RFC 9110 and RFC 6750 headers', async () => {
+    const deps = revokeDeps();
+    const missing = await call(deps);
+    expect(missing.status).toBe(401);
+    expect(await missing.json()).toEqual({ error: 'invalid_token' });
+    expect(missing.headers.get('WWW-Authenticate')).toBe('Bearer realm="uts"');
+
+    const invalid = await call(deps, 'Bearer not-a-jwt');
+    expect(invalid.status).toBe(401);
+    expect(await invalid.json()).toEqual({ error: 'invalid_token' });
+    expect(invalid.headers.get('WWW-Authenticate')).toBe(
+      'Bearer realm="uts", error="invalid_token"'
+    );
+  });
+
+  it('challenges a token without the mint scope and a disallowed workload', async () => {
+    const deps = revokeDeps();
+    const wrongScope = await call(deps, `Bearer ${await stsToken(WORKLOAD, 'other:scope')}`);
+    expect(wrongScope.status).toBe(403);
+    expect(await wrongScope.json()).toEqual({ error: 'insufficient_scope' });
+    expect(wrongScope.headers.get('WWW-Authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${UTS_WORKFLOW_TOKEN_MINT_SCOPE}"`
+    );
+
+    const wrongWorkload = await call(deps, `Bearer ${await stsToken('security-auto-analysis')}`);
+    expect(wrongWorkload.status).toBe(403);
+    expect(await wrongWorkload.json()).toEqual({ error: 'insufficient_scope' });
+    expect(wrongWorkload.headers.get('WWW-Authenticate')).toBe(
+      'Bearer realm="uts", error="insufficient_scope"'
+    );
+  });
+
+  it('reports a verifier outage with its Retry-After', async () => {
+    const response = await call(
+      revokeDeps({
+        callers: async () => ({ status: 'unavailable', retryAfterSeconds: 7 }),
+      }),
+      `Bearer ${await stsToken(WORKLOAD)}`
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect(response.headers.get('Retry-After')).toBe('7');
+  });
+});
+
 describe('POST /internal/workflow-grants/verify-factory', () => {
   const body = { grant_id: GRANT, user_id: 'app-user-42', org: ORG };
   async function call(

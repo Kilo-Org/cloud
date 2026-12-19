@@ -273,6 +273,12 @@ const IP = '[ip]';
 
 type PatternTier = { guard: (text: string) => boolean; pattern: RegExp; replacement: string };
 const SECRET_HINT_RE = /token|secret|password|passwd|key|authorization|cookie|credential|session/i;
+// Canonical credential-prefix matcher shared by query guards and audit scrubbers.
+const CREDENTIAL_PREFIX_RE =
+  /kilo_irp_|kilo_pat_|kilo_bot_|xaat-|xapt-|sntry[su]_|phx_|postgres(?:ql)?:\/\//i;
+export function hasCredentialPrefix(text: string): boolean {
+  return CREDENTIAL_PREFIX_RE.test(text);
+}
 const JSON_SECRET_KEY =
   '[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|credential|session[_-]?id)[A-Za-z0-9_.-]*';
 const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
@@ -738,7 +744,7 @@ const MAX_REDACT_DEPTH = 32;
 
 /** Key-aware credential test shared by the telemetry scrubbers (object keys, parsed or not). */
 const SENSITIVE_FIELD_KEY_RE =
-  /(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|auth[_-]?header|cookie|set[_-]?cookie|credential|jwt|session[_-]?id|connection[_-]?string|database[_-]?url|dsn)/i;
+  /(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|(?:session|encryption|master|service|signing|hmac)[_-]?key|client[_-]?secret|authorization|auth[_-]?header|cookie|set[_-]?cookie|credential|jwt|session[_-]?id|connection[_-]?string|database[_-]?url|dsn|(?:^|[_-])(?:bearer|pat)(?:$|[_-]))/i;
 export function isSensitiveFieldKey(key: string): boolean {
   if (!SENSITIVE_FIELD_KEY_RE.test(key)) return false;
   // Count/total metrics (`token_count`, `secret_total` is still secret-bearing) stay visible:

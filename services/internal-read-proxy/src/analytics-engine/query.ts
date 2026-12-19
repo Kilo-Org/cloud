@@ -36,8 +36,6 @@ const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 // model, status, and timing). Output scrubbing is defense in depth, not a guarantee about
 // sensitive data in free-form dimensions or a substitute for keeping secrets out of telemetry.
 const IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
-const SENSITIVE_KEY =
-  /^(?:(?:access|refresh|id|auth|bearer|api|session|oauth|csrf|jwt|pat|secret|x[_-]?auth)[_-]?token|token|(?:client|webhook|signing|api|oauth)[_-]?secret|secret|(?:x[_-]?api|api|private|session|encryption|master|service|secret|signing|hmac)[_-]?key|session[_-]?id|auth[_-]?header|bearer|password|passwd|passphrase|authorization|cookie|set[_-]?cookie|credentials?|jwt|pat|dsn|connection[_-]?string|database[_-]?url)$/i;
 const MAX_REDACTION_DEPTH = 32;
 const REDACTED_SECRET = '[secret]';
 
@@ -85,8 +83,7 @@ function redactAeField(
 ): unknown {
   const canContainCredential =
     typeof value === 'string' || (value !== null && typeof value === 'object');
-  if (canContainCredential && (sensitive ?? (SENSITIVE_KEY.test(key) || isSensitiveFieldKey(key))))
-    return REDACTED_SECRET;
+  if (canContainCredential && (sensitive ?? isSensitiveFieldKey(key))) return REDACTED_SECRET;
   return redactAeValue(value, memo, depth);
 }
 
@@ -168,9 +165,7 @@ async function executeQueryWithSignal(
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
     }
 
-    const sensitiveCols = meta.map(
-      column => SENSITIVE_KEY.test(column.name) || isSensitiveFieldKey(column.name)
-    );
+    const sensitiveCols = meta.map(column => isSensitiveFieldKey(column.name));
     let visibleRows = 0;
     let rowCount = 0;
     let rowBytes = 0;

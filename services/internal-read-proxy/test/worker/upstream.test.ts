@@ -5,6 +5,8 @@ import { fetchWebEligibility } from '../../src/auth';
 import type { Env, ProxyConfig } from '../../src/env';
 import {
   UPSTREAM_UNAVAILABLE,
+  hasCredentialPrefix,
+  isSensitiveFieldKey,
   mapUpstreamStatus,
   readBoundedBody,
   readBoundedResponse,
@@ -98,6 +100,55 @@ describe('readBoundedResponse', () => {
       kind: 'failed',
     });
   });
+});
+
+describe('hasCredentialPrefix', () => {
+  it.each([
+    'kilo_irp_x',
+    'kilo_pat_x',
+    'kilo_bot_x',
+    'xaat-fixture',
+    'xapt-fixture',
+    'sntrys_fixture',
+    'sntryu_fixture',
+    'phx_fixture',
+    ['postgres:', '//user:pass@db/app'].join(''),
+    ['postgresql:', '//user:pass@db/app'].join(''),
+    'KILO_PAT_X',
+  ])('matches canonical credential prefix %s', value => {
+    expect(hasCredentialPrefix(value)).toBe(true);
+  });
+
+  it.each(['kilo_irp', 'path', 'pattern', 'https://example.test', 'postgres'])(
+    'ignores non-credential text %s',
+    value => {
+      expect(hasCredentialPrefix(value)).toBe(false);
+    }
+  );
+});
+
+describe('isSensitiveFieldKey', () => {
+  it.each([
+    'session_key',
+    'encryption_key',
+    'master_key',
+    'service_key',
+    'signing_key',
+    'hmac_key',
+    'bearer',
+    'pat',
+    'x-bearer',
+    'auth_pat',
+  ])('treats %s as sensitive', key => {
+    expect(isSensitiveFieldKey(key)).toBe(true);
+  });
+
+  it.each(['path', 'pattern', 'token_count', 'prompt_tokens', 'authorization_mode'])(
+    'keeps benign telemetry field %s visible',
+    key => {
+      expect(isSensitiveFieldKey(key)).toBe(false);
+    }
+  );
 });
 
 describe('redactSensitive', () => {

@@ -381,6 +381,20 @@ describe('Sentry internal read proxy', () => {
     expect(result.text).not.toContain(credentialSlug);
   });
 
+  it('redacts canonical credential prefixes in audited environment fields', async () => {
+    const environment = ['phx', 'fixture'].join('_');
+    const proxy = await setup(stubFetch(Response.json([ISSUE])));
+    const result = await proxy.post(PATHS.sentryIssuesList, {
+      project: 'kilocode-web',
+      environment,
+    });
+    expect(result.status).toBe(200);
+    const events = await queryAudit(proxy.tokenId);
+    const audit = JSON.stringify(events);
+    expect(audit).toContain('environment=[secret]');
+    expect(audit).not.toContain(environment);
+  });
+
   it('rejects credential-shaped and other non-allowlisted project slugs before any upstream call', async () => {
     const project = ['app', 'sntrys', 'local-fixture'].join('_');
     const fetchUpstream = stubFetch(Response.json([]));

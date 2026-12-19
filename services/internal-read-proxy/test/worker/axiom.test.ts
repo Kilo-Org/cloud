@@ -149,6 +149,27 @@ describe('Axiom APL query route', () => {
     });
   });
 
+  it.each([
+    ['kilo', 'irp', 'x'].join('_'),
+    ['kilo', 'pat', 'x'].join('_'),
+    ['kilo', 'bot', 'x'].join('_'),
+    ['xaat', 'fixture'].join('-'),
+    ['xapt', 'fixture'].join('-'),
+    ['sntrys', 'fixture'].join('_'),
+    ['sntryu', 'fixture'].join('_'),
+    ['phx', 'fixture'].join('_'),
+    ['postgres:', '//example.test'].join(''),
+  ])('rejects credential prefix %s before dispatching upstream', async prefix => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const { status, result } = await postApl(
+      { ...BODY, apl: `['vercel'] | where message == '${prefix}'` },
+      fetchImpl
+    );
+    expect(status).toBe(400);
+    expect(result).toMatchObject({ status: 'invalid_request' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it('rejects crafted unterminated block comments without rescanning', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({}));
     const started = performance.now();

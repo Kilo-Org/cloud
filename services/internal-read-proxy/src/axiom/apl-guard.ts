@@ -2,6 +2,7 @@ import {
   INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS,
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
+import { hasCredentialPrefix } from '../upstream';
 
 type Dataset = (typeof INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS)[number];
 type Token = { kind: 'string' | 'syntax'; text: string };
@@ -13,7 +14,6 @@ type GuardedApl = {
   preview: string;
 };
 
-const CREDENTIAL_PREFIX = /kilo_irp_|xaat-|xapt-|sntry[su]_|postgres(?:ql)?:\/\//i;
 const BLOCKED_OPERATOR = /(?:^|-)(?:externaldata|toscalar|make-series|mv-expand)(?:-|$)/i;
 const SOURCE_FUNCTIONS = {
   table: true,
@@ -209,7 +209,7 @@ function parsePipeline(tokens: Token[]): { target: Dataset; datasets: Dataset[] 
 }
 
 export function guardApl(apl: string, maxRows: number): GuardedApl | InternalReadProxyServiceError {
-  if (CREDENTIAL_PREFIX.test(apl)) {
+  if (hasCredentialPrefix(apl)) {
     return { status: 'invalid_request', message: 'APL must not contain credentials' };
   }
   const lexed = lex(apl);

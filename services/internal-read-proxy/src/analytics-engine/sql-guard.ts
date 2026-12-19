@@ -1,10 +1,10 @@
 import { INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS } from '@kilocode/sts-contracts';
+import { hasCredentialPrefix } from '../upstream';
 
 type Dataset = (typeof INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS)[number];
 const ALLOWED_DATASETS = Object.fromEntries(
   INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS.map(dataset => [dataset, true])
 );
-const CREDENTIAL_PREFIX = /kilo_irp_|xaat-|xapt-|sntry[su]_|postgres(?:ql)?:\/\//i;
 const FORBIDDEN_KEYWORD = /^(?:FORMAT|INTO|SETTINGS|WITH|UNION|INTERSECT|EXCEPT|SAMPLE|FINAL)$/;
 const SINGLE_EXPRESSION_CLAUSE = /^(?:WHERE|PREWHERE|HAVING|LIMIT|OFFSET)$/;
 const WORD = /[A-Za-z_]\w*/y;
@@ -128,7 +128,7 @@ export function applyAeLimit(query: GuardedSql, maxRows: number): string {
 }
 
 export function guardAeSql(sql: string): GuardedSql | null {
-  if (CREDENTIAL_PREFIX.test(sql) || sql.includes('\0')) return null;
+  if (hasCredentialPrefix(sql) || sql.includes('\0')) return null;
   const trailingSemicolon = sql.endsWith(';');
   const normalizedSql = trailingSemicolon ? sql.slice(0, -1).trimEnd() : sql;
   const lexed = lex(normalizedSql);

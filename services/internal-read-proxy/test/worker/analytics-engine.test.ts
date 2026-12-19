@@ -413,7 +413,12 @@ describe('Analytics Engine data plane', () => {
       'databaseUrl',
       'connectionString',
     ];
-    const metrics = { authorization_mode: 'enabled', prompt_tokens: '1234' };
+    const metrics = {
+      authorization_mode: 'enabled',
+      prompt_tokens: '1234',
+      path: '/api/health',
+      pattern: 'metric-*',
+    };
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({
         meta: [{ name: 'blob1', type: 'Object' }],
@@ -562,7 +567,12 @@ describe('Analytics Engine data plane', () => {
     "SHOW TABLES LIKE 'o11y%'",
     `SELECT '${['kilo', 'irp', 'placeholder'].join('_')}'`,
     `SELECT '${['xaat', 'placeholder'].join('-')}'`,
+    `SELECT '${['xapt', 'placeholder'].join('-')}'`,
     `SELECT '${['sntrys', 'placeholder'].join('_')}'`,
+    `SELECT '${['sntryu', 'placeholder'].join('_')}'`,
+    `SELECT '${['kilo', 'pat', 'placeholder'].join('_')}'`,
+    `SELECT '${['kilo', 'bot', 'placeholder'].join('_')}'`,
+    `SELECT '${['phx', 'placeholder'].join('_')}'`,
     `SELECT '${['postgres:', '//example.test'].join('')}'`,
   ])('refuses disallowed SQL without dispatching upstream (case %#)', async sql => {
     const fetchImpl = vi.fn<typeof fetch>();

@@ -58,7 +58,10 @@ function inMemoryKms(): GcpFederatedBinding {
       }
       const entry = wrapped.get(body.ciphertext);
       if (!entry || entry.aad !== body.additionalAuthenticatedData) {
-        return Response.json({ error: { code: 400, message: 'Decryption failed' } }, { status: 400 });
+        return Response.json(
+          { error: { code: 400, message: 'Decryption failed' } },
+          { status: 400 }
+        );
       }
       return Response.json({ plaintext: entry.dek, plaintextCrc32c: crc(entry.dek) });
     },
@@ -538,7 +541,10 @@ describe('environment service statement work', () => {
     const envValue = await encrypter.encrypt('env-secret', buildAgentEnvVarAad(ORG_OWNER, 'TOKEN'));
     const networkValue = JSON.stringify({
       network: JSON.parse(
-        await encrypter.encrypt('network-secret', buildAgentNetworkSecretAad(ORG_OWNER, 'NPM_TOKEN'))
+        await encrypter.encrypt(
+          'network-secret',
+          buildAgentNetworkSecretAad(ORG_OWNER, 'NPM_TOKEN')
+        )
       ),
     });
     // `copiedSecrets` and `replaceVariables` copy these values verbatim between environment ids.

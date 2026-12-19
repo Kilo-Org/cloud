@@ -10,6 +10,7 @@ import {
 } from '@kilocode/encryption';
 import {
   assertNetworkSecretDestinations,
+  isNetworkSecretAllowedTarget,
   NetworkSecretDestinationError,
 } from '@kilocode/worker-utils/network-secrets';
 import { ZodError } from 'zod';
@@ -190,13 +191,7 @@ export function matchNetworkSecret<G extends NetworkSecretAuthority>(
         throw error;
       }
       const target = new URL(targetUrl);
-      if (
-        target.protocol !== 'https:' ||
-        target.port !== '' ||
-        target.username ||
-        target.password ||
-        !secret.allowedHosts.includes(target.hostname)
-      ) {
+      if (!isNetworkSecretAllowedTarget(target, secret.allowedHosts)) {
         return { type: 'network-denied', key: secret.key, reason: 'host_mismatch' };
       }
       return { grant, secret };

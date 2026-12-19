@@ -60,6 +60,17 @@ describe('POST /push/user/:userId', () => {
     'a..b',
     '..%2F..%2Fhealth',
     'a%20b',
+    'a%09b',
+    'a%0Db',
+    'a%00b',
+    'a%23b',
+    'a%26b',
+    'a%3Db',
+    'a%5Cb',
+    'a%25b',
+    '%2Fa',
+    'a%2F',
+    'a%2F%2Fb',
     'x'.repeat(256),
   ])(
     'acks malformed userId %s without lookup, verification, enqueue, or logging it',
@@ -86,7 +97,16 @@ describe('POST /push/user/:userId', () => {
     }
   );
 
-  it.each(['3f2b8c1e-9d4a-4e6b-8f7a-1c2d3e4f5a6b', 'user123', 'oauth/google:118234567890'])(
+  it.each([
+    '3f2b8c1e-9d4a-4e6b-8f7a-1c2d3e4f5a6b',
+    'user123',
+    'user@example.com',
+    'user+tag@example.com',
+    'oauth/google:118234567890',
+    'oauth/apple:001.abc',
+    'oauth/github|123',
+    'oauth/github/123',
+  ])(
     'enqueues delivery for valid userId %s',
     async userId => {
       mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });

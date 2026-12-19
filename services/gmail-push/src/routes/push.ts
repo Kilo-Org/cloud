@@ -16,11 +16,15 @@ const PubSubMessageIdSchema = z.looseObject({
   }),
 });
 
-// Kilo user ids are UUID-like tokens or legacy `oauth/<provider>:<subject>` ids.
+// Kilo user ids are UUIDs or legacy email-shaped and `oauth/<provider>...` ids. The allow-list
+// excludes whitespace, control characters, and URL delimiters; the refinement blocks path traversal.
 const UserIdSchema = z
   .string()
   .max(255)
-  .regex(/^(?:oauth\/[A-Za-z0-9_-]+:)?[A-Za-z0-9_-]+$/);
+  .regex(/^[\w.:@|+/-]+$/)
+  .refine(
+    id => !id.includes('..') && !id.startsWith('/') && !id.endsWith('/') && !id.includes('//')
+  );
 
 export const pushRoute = new Hono<HonoContext>();
 

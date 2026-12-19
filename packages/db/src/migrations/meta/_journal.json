@@ -3725,6 +3725,13 @@
       "when": 1797685037507,
       "tag": "0531_cloud_agent_worktrees_deletion_and_active_owner_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 532,
+      "version": "7",
+      "when": 1797685037508,
+      "tag": "0532_auto_routing_usage_hourly_hour_btree_index",
+      "breakpoints": true
     }
   ]
 }

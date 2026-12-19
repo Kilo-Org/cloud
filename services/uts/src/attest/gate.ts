@@ -40,8 +40,9 @@ import type { AttestationAccess, SettleInput } from './store';
  *    against the request, so a request without a valid code reaches no verifier and no Google
  *    call. An attested code skips the verification: an exchange retry decodes nothing again.
  * 3. Verify: App Attest in the Worker; Play Integrity through one `decodeIntegrityToken` call,
- *    after one decode of the code's account and of the whole exchange is reserved for today's
- *    Pacific day (a spent budget answers `slow_down` and releases the claim).
+ *    after one decode of the code's account, of the client's network (the shared unknown-network
+ *    budget when no connecting address is present), and of the whole exchange is reserved for
+ *    today's Pacific day (a spent budget answers `slow_down` and releases the claim).
  * 4. Settle the claim (`settleCodeAttestation` in `src/attest/statements.ts`): attested, refused (the code is then
  *    dead), or released after a retryable failure.
  *

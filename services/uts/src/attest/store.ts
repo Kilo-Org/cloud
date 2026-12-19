@@ -66,9 +66,11 @@ export type AttestationStore = {
   claim(input: ClaimInput): Promise<ClaimResult>;
   settle(input: SettleInput): Promise<SettleOutcome>;
   /**
-   * Reserves one Play Integrity decode of a claimed code exchange against its account's and the
-   * exchange's daily budgets (migration `wave2_audit_schema`), both or neither; false once either
-   * is spent. Its transaction commits before Google is asked.
+   * Reserves one Play Integrity decode of a claimed code exchange against its account's, its
+   * client network's, and the whole exchange's daily budgets (migration `wave2_audit_schema`).
+   * The three reservations are all-or-nothing; false once any is spent. A request without a
+   * connecting address counts against the shared unknown-network budget. Reservations are never
+   * refunded, so a failed decode still counts. Its transaction commits before Google is asked.
    */
   reservePlayDecode(accountId: string, clientIp?: string | null): Promise<boolean>;
   /**

@@ -267,6 +267,10 @@ jest.mock('@/components/ui/alert', () => {
       mockElement('div', { ...props, 'data-slot': 'alert', 'data-variant': variant }, children),
   };
 });
+jest.mock('@/components/ui/badge', () => ({
+  Badge: ({ children, variant, ...props }: MockElementProps) =>
+    mockElement('span', { ...props, 'data-slot': 'badge', 'data-variant': variant }, children),
+}));
 
 type LinkedomModule = {
   parseHTML: (
@@ -545,8 +549,13 @@ describe('ReviewConfigForm', () => {
     queryStates.repos = { data: undefined, isLoading: true, error: null };
     await renderForm({ platform: 'github' });
     expect(container.textContent).toContain('Loading repositories');
-    expect(container.querySelector('[role="status"]')?.textContent).toContain(
-      'Fetching the repositories GitHub can access'
+    const loadingStatus = Array.from(container.querySelectorAll('[role="status"]')).find(element =>
+      element.textContent?.includes('Loading repositories')
+    );
+    expect(loadingStatus?.textContent).toContain('Fetching the repositories GitHub can access');
+    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe('Checking connection');
+    expect(container.textContent).toContain(
+      'Repository list is loading. Review coverage cannot be confirmed yet.'
     );
 
     if (root) act(() => root?.unmount());
@@ -564,6 +573,10 @@ describe('ReviewConfigForm', () => {
     await renderForm({ platform: 'github' });
 
     expect(container.textContent).toContain('Could not load repositories');
+    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe('Status unavailable');
+    expect(container.textContent).toContain(
+      'Repository list could not be loaded. Review coverage cannot be confirmed until it loads.'
+    );
     const retry = buttonByText('Try again');
     expect(retry.className).toContain('min-h-11');
     expect(retry.className).toContain('sm:min-h-9');
@@ -756,5 +769,356 @@ describe('ReviewConfigForm', () => {
     expect(copyUrlButton?.className).toContain('min-h-11');
     expect(copyUrlButton?.className).toContain('min-w-11');
     expect(copyUrlButton?.className).toContain('sm:min-h-9');
+  });
+
+  it('distinguishes disconnected coverage in the Repositories summary', async () => {
+    queryStates.config = { data: organizationConfig, isLoading: false, error: null };
+    queryStates.repos = {
+      data: { integrationInstalled: false, repositories: [], syncedAt: null },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+
+    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe('Not connected');
+    expect(container.querySelector('[data-slot="badge"]')?.getAttribute('data-variant')).toBe(
+      'warning'
+    );
+    expect(container.textContent).toContain(
+      'GitHub is not connected, so no repositories are currently configured for automatic reviews.'
+    );
+    expect(container.textContent).not.toContain(
+      'Every repository the integration can access is reviewed automatically.'
+    );
+    expect(container.textContent).toContain(
+      'GitHub is not connected, so pull requests are not reviewed automatically yet.'
+    );
+  });
+
+  it('distinguishes off coverage when connected but Code Reviewer is disabled', async () => {
+    queryStates.config = {
+      data: { ...organizationConfig, isEnabled: false },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+        syncedAt: null,
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+
+    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe('Off');
+    expect(container.textContent).toContain(
+      '1 accessible repository is configured for automatic reviews, but Code Reviewer is off.'
+    );
+    expect(container.textContent).not.toContain(
+      'Every repository the integration can access is reviewed automatically.'
+    );
+    expect(container.textContent).not.toContain('All 1 accessible repository');
+  });
+
+  it('distinguishes active coverage when connected, enabled, and scoped to all repositories', async () => {
+    queryStates.config = {
+      data: { ...organizationConfig, isEnabled: true },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+        syncedAt: null,
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+
+    const badge = container.querySelector('[data-slot="badge"]');
+    expect(badge?.textContent).toBe('Active');
+    expect(badge?.getAttribute('data-variant')).toBe('new');
+    expect(badge?.getAttribute('role')).toBe('status');
+    expect(badge?.getAttribute('aria-live')).toBe('polite');
+    expect(container.textContent).toContain('1 accessible repository is reviewed automatically.');
+  });
+
+  it('warns when selected scope is connected but no repositories are chosen', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+        syncedAt: null,
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+
+    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe(
+      'No repositories selected'
+    );
+    const selectionAlerts = Array.from(container.querySelectorAll('[data-slot="alert"]')).filter(
+      alert => alert.textContent?.includes('No repositories selected')
+    );
+    expect(selectionAlerts).toHaveLength(1);
+    expect(selectionAlerts[0]?.getAttribute('data-variant')).toBe('warning');
+    expect(selectionAlerts[0]?.textContent).toContain('No repositories selected');
+    expect(selectionAlerts[0]?.textContent).toContain(
+      'Select at least one GitHub repository below to review repositories in the selected scope.'
+    );
+    expect(container.textContent).toContain(
+      'No repositories are selected, so nothing is reviewed yet.'
+    );
+  });
+
+  it('uses an early disconnected hint to show accurate coverage while repositories load', async () => {
+    queryStates.config = { data: organizationConfig, isLoading: false, error: null };
+    queryStates.repos = { data: undefined, isLoading: true, error: null };
+
+    await renderForm({
+      platform: 'github',
+      integrationConnectionHint: 'disconnected',
+    });
+
+    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe('Not connected');
+    expect(container.querySelector('[data-slot="badge"]')?.getAttribute('data-variant')).toBe(
+      'warning'
+    );
+    expect(container.textContent).toContain('GitHub integration is not connected');
+    expect(container.textContent).not.toContain('Loading repositories');
+    expect(container.textContent).not.toContain(
+      'Every repository the integration can access is reviewed automatically.'
+    );
+  });
+
+  it('keeps the loading state when the connection hint says connected but repositories still load', async () => {
+    queryStates.config = { data: organizationConfig, isLoading: false, error: null };
+    queryStates.repos = { data: undefined, isLoading: true, error: null };
+
+    await renderForm({
+      platform: 'github',
+      integrationConnectionHint: 'connected',
+    });
+
+    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe('Checking connection');
+    expect(container.textContent).toContain('Loading repositories');
+    expect(container.textContent).not.toContain('GitHub integration is not connected');
+  });
+
+  it('keeps the disconnected hint authoritative after cached repositories resolve', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        selectedRepositoryIds: [1],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+        syncedAt: null,
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'gitlab', integrationConnectionHint: 'disconnected' });
+
+    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe('Not connected');
+    expect(container.textContent).toContain('GitLab integration is not connected');
+    expect(container.textContent).not.toContain('reviewed automatically.');
+  });
+
+  it('does not count stored repository ids that are no longer accessible', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [999],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+        syncedAt: null,
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+
+    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe(
+      'No repositories selected'
+    );
+    expect(container.textContent).toContain(
+      'No repositories are selected, so nothing is reviewed yet.'
+    );
+    expect(container.textContent).not.toContain('1 selected repository is reviewed automatically');
+  });
+
+  it('counts runtime-active legacy manually added repositories in selected coverage', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        selectedRepositoryIds: [7],
+        manuallyAddedRepositories: [
+          { id: 7, name: 'legacy', full_name: 'acme/legacy', private: false },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: { integrationInstalled: true, repositories: [], syncedAt: null },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'gitlab' });
+
+    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe('Active');
+    expect(container.textContent).toContain('1 selected repository is reviewed automatically.');
+    expect(container.textContent).not.toContain('No repositories are accessible');
+  });
+
+  it('reports no accessible repositories when selected scope has an empty repository list', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: { integrationInstalled: true, repositories: [], syncedAt: null },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'gitlab' });
+
+    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe('No repositories');
+    expect(container.textContent).toContain(
+      'No repositories are accessible to the GitLab integration, so nothing is reviewed yet.'
+    );
+    expect(container.textContent).not.toContain('No repositories selected');
+    expect(container.textContent).not.toContain(
+      'Select at least one GitLab repository below to review repositories in the selected scope.'
+    );
+  });
+
+  it('keeps saved active coverage while an unsaved draft deselects every repository', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [1],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        integrationInstalled: true,
+        repositories: [
+          { id: 1, name: 'repo', fullName: 'acme/repo', private: false },
+          { id: 2, name: 'other', fullName: 'acme/other', private: false },
+        ],
+        syncedAt: null,
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe('Active');
+
+    await act(async () => {
+      buttonByText('Deselect All').dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe('Active');
+    expect(container.textContent).toContain(
+      '1 selected repository is reviewed automatically. Turn off a repository to stop automatic reviews for it. Its per-repository settings stay below. Save your unsaved scope changes to apply them.'
+    );
+    expect(container.textContent).not.toContain(
+      'No repositories are selected, so nothing is reviewed yet.'
+    );
+    expect(container.textContent).toContain(
+      'Select at least one GitHub repository below to review repositories in the selected scope.'
+    );
+  });
+
+  it('does not claim unsaved draft selections are already reviewed', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [1],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        integrationInstalled: true,
+        repositories: [
+          { id: 1, name: 'repo', fullName: 'acme/repo', private: false },
+          { id: 2, name: 'other', fullName: 'acme/other', private: false },
+        ],
+        syncedAt: null,
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+
+    await act(async () => {
+      buttonByText('Select All').dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe('Active');
+    expect(container.textContent).toContain(
+      '1 selected repository is reviewed automatically. Turn off a repository to stop automatic reviews for it. Its per-repository settings stay below. Save your unsaved scope changes to apply them.'
+    );
+    expect(container.textContent).not.toContain(
+      '2 selected repositories are reviewed automatically'
+    );
   });
 });

@@ -84,6 +84,8 @@ import { repositoryIdKey, type RepositoryId } from '@/lib/code-reviews/core/repo
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { getReviewCoverageState, type ReviewConnectionState } from './review-coverage-state';
 import {
   Select,
   SelectContent,
@@ -110,6 +112,12 @@ export type ReviewConfigFormProps = {
   conversionUiEnabled?: boolean;
   /** Organization billing permission. Defaults to editable for personal settings. */
   canManage?: boolean;
+  /**
+   * Connection status already resolved by the parent status query. When the
+   * integration is known to be disconnected, coverage copy stays accurate even
+   * while the repository list is loading or returns cached snapshot data.
+   */
+  integrationConnectionHint?: 'connected' | 'disconnected';
 };
 
 // Labels/descriptions stay web-local; the ids/values themselves are derived
@@ -190,6 +198,17 @@ function nonRetryableQueryErrorMessage(error: unknown, accessMessage: string): s
   return accessMessage;
 }
 
+function countAccessibleSelectedRepositories(
+  selectedRepositoryIds: readonly number[],
+  selectableRepositoryIds: ReadonlySet<number>
+): number {
+  const selected = new Set<number>();
+  for (const repositoryId of selectedRepositoryIds) {
+    if (selectableRepositoryIds.has(repositoryId)) selected.add(repositoryId);
+  }
+  return selected.size;
+}
+
 type WebhookSyncSummary = {
   created: number;
   updated: number;
@@ -203,6 +222,7 @@ export function ReviewConfigForm({
   councilUiEnabled = false,
   conversionUiEnabled = false,
   canManage = true,
+  integrationConnectionHint,
 }: ReviewConfigFormProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -399,6 +419,10 @@ export function ReviewConfigForm({
         configData?.manuallyAddedRepositories ?? []
       ),
     [configData?.manuallyAddedRepositories, repositoriesData?.repositories]
+  );
+  const selectableRepositoryIdSet = useMemo(
+    () => new Set(selectableRepositories.map(repository => repository.id)),
+    [selectableRepositories]
   );
 
   // Repos the conversion dialog may offer. Fetched integration repos ONLY (no manually-added
@@ -971,6 +995,48 @@ export function ReviewConfigForm({
   const isReconcilePending = orgReconcileMutation.isPending || personalReconcileMutation.isPending;
   const isMutationPending = isTogglePending || isSavePending || isReconcilePending;
 
+  const repositoryConnection: ReviewConnectionState = repositoriesError
+    ? 'error'
+    : integrationConnectionHint === 'disconnected'
+      ? 'disconnected'
+      : isLoadingRepositories
+        ? 'loading'
+        : repositoriesData?.integrationInstalled
+          ? 'connected'
+          : 'disconnected';
+  const savedRepositorySelectionMode = isGitLab
+    ? 'selected'
+    : (configData?.repositorySelectionMode ?? 'all');
+  const savedSelectedRepositoryIds = useMemo(
+    () =>
+      (configData?.selectedRepositoryIds ?? []).filter(
+        (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+      ),
+    [configData?.selectedRepositoryIds]
+  );
+  const effectiveScopeMode = isGitLab ? 'selected' : repositorySelectionMode;
+  const hasUnsavedScopeChanges =
+    effectiveScopeMode !== savedRepositorySelectionMode ||
+    repositorySelectionChanged(selectedRepositoryIds, savedSelectedRepositoryIds);
+  const coverage = getReviewCoverageState({
+    connection: repositoryConnection,
+    isEnabled,
+    scopeMode: savedRepositorySelectionMode,
+    accessibleRepositoryCount: selectableRepositories.length,
+    selectedRepositoryCount: countAccessibleSelectedRepositories(
+      savedSelectedRepositoryIds,
+      selectableRepositoryIdSet
+    ),
+    draftScopeMode: effectiveScopeMode,
+    draftSelectedRepositoryCount: countAccessibleSelectedRepositories(
+      selectedRepositoryIds,
+      selectableRepositoryIdSet
+    ),
+    hasUnsavedScopeChanges,
+    platformLabel,
+    prLabel,
+  });
+
   // Per-repository cards come from the saved settings plus the repositories added in
   // this session. The review scope is not an input to this list, so a scope edit can
   // never add or drop a saved override.
@@ -1123,9 +1189,6 @@ export function ReviewConfigForm({
     // Scope fields are authorization inputs on the server: they change work grants
     // and trigger GitLab webhook sync. Send only the fields this edit changed.
     const savedMode = configData?.repositorySelectionMode ?? 'all';
-    const savedSelectedRepositoryIds = (configData?.selectedRepositoryIds ?? []).filter(
-      (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-    );
     const modeChanged = !isGitLab && repositorySelectionMode !== savedMode;
     const selectionChanged = repositorySelectionChanged(
       selectedRepositoryIds,
@@ -1451,20 +1514,28 @@ export function ReviewConfigForm({
           {/* Enable/Disable Toggle */}
           <div className="flex min-h-11 items-start justify-between gap-3 rounded-lg border p-4 sm:min-h-9">
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <label
-                htmlFor="enable-agent"
-                className="flex min-h-11 min-w-0 cursor-pointer items-center text-base font-semibold sm:min-h-9"
-              >
-                Enable AI Code Review
-              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <label
+                  htmlFor="enable-agent"
+                  className="flex min-h-11 min-w-0 cursor-pointer items-center text-base font-semibold sm:min-h-9"
+                >
+                  Enable AI Code Review
+                </label>
+                <Badge
+                  variant={coverage.badgeVariant}
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
+                  {coverage.badgeLabel}
+                </Badge>
+              </div>
               <span
                 id="enable-agent-description"
                 className="text-muted-foreground text-sm font-normal"
               >
-                Automatically review {prLabel} when they are opened or updated
-                {!isEnabled
-                  ? '. Code Reviewer is off; you can still update and save these settings before enabling it.'
-                  : ''}
+                {coverage.enablementDescription}
               </span>
             </div>
             <Switch
@@ -1532,9 +1603,8 @@ export function ReviewConfigForm({
                   Review scope
                 </h3>
                 <p className="text-muted-foreground text-sm">
-                  Choose which repositories get automatic reviews. A repository that leaves the
-                  scope keeps its per-repository settings below, and those settings apply again when
-                  it returns.
+                  {coverage.reviewScopeDescription} A repository that leaves the scope keeps its
+                  per-repository settings below, and those settings apply again when it returns.
                 </p>
               </div>
 
@@ -1563,8 +1633,8 @@ export function ReviewConfigForm({
                         id="review-scope-all-description"
                         className="text-muted-foreground text-sm font-normal"
                       >
-                        Review every repository the {platformLabel} integration can access,
-                        including repositories added later.
+                        Include every repository the {platformLabel} integration can access,
+                        including repositories added later, in the configured review scope.
                       </span>
                     </div>
                   </div>
@@ -1586,7 +1656,8 @@ export function ReviewConfigForm({
                         id="review-scope-selected-description"
                         className="text-muted-foreground text-sm font-normal"
                       >
-                        Review only the repositories you choose below.
+                        Include only the repositories you choose below in the configured review
+                        scope.
                       </span>
                     </div>
                   </div>
@@ -1597,11 +1668,7 @@ export function ReviewConfigForm({
                 <div className="flex items-center justify-between">
                   <div>
                     <Label>Repositories</Label>
-                    <p className="text-muted-foreground text-sm">
-                      {repositorySelectionMode === 'selected'
-                        ? 'Turn off a repository to stop automatic reviews for it. Its per-repository settings stay below.'
-                        : 'Every repository the integration can access is reviewed automatically.'}
-                    </p>
+                    <p className="text-muted-foreground text-sm">{coverage.repositoriesSummary}</p>
                   </div>
                   {repositoriesData?.integrationInstalled && (
                     <div className="flex items-center gap-2">
@@ -1633,7 +1700,7 @@ export function ReviewConfigForm({
                   )}
                 </div>
 
-                {isLoadingRepositories ? (
+                {repositoryConnection === 'loading' ? (
                   <Alert role="status" aria-live="polite">
                     <Loader2
                       className="h-4 w-4 animate-spin motion-reduce:animate-none"
@@ -1644,7 +1711,7 @@ export function ReviewConfigForm({
                       Fetching the repositories {platformLabel} can access...
                     </AlertDescription>
                   </Alert>
-                ) : repositoriesError ? (
+                ) : repositoryConnection === 'error' && repositoriesError ? (
                   <Alert variant="destructive">
                     <AlertCircle className="h-4 w-4" aria-hidden="true" />
                     <AlertTitle className="line-clamp-none">Could not load repositories</AlertTitle>
@@ -1687,7 +1754,7 @@ export function ReviewConfigForm({
                       ) : null}
                     </AlertDescription>
                   </Alert>
-                ) : !repositoriesData?.integrationInstalled ? (
+                ) : repositoryConnection === 'disconnected' ? (
                   <Alert variant="warning">
                     <AlertCircle className="h-4 w-4" aria-hidden="true" />
                     <AlertTitle className="line-clamp-none">
@@ -1708,12 +1775,25 @@ export function ReviewConfigForm({
                     </AlertDescription>
                   </Alert>
                 ) : repositorySelectionMode === 'selected' ? (
-                  <RepositoryMultiSelect
-                    repositories={selectableRepositories}
-                    selectedIds={selectedRepositoryIds}
-                    onSelectionChange={setSelectedRepositoryIds}
-                    disabled={!canManage}
-                  />
+                  <div className="space-y-3">
+                    {coverage.emptySelectionAlert ? (
+                      <Alert variant="warning">
+                        <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                        <AlertTitle className="line-clamp-none">
+                          {coverage.emptySelectionAlert.title}
+                        </AlertTitle>
+                        <AlertDescription>
+                          {coverage.emptySelectionAlert.description}
+                        </AlertDescription>
+                      </Alert>
+                    ) : null}
+                    <RepositoryMultiSelect
+                      repositories={selectableRepositories}
+                      selectedIds={selectedRepositoryIds}
+                      onSelectionChange={setSelectedRepositoryIds}
+                      disabled={!canManage}
+                    />
+                  </div>
                 ) : null}
               </div>
 

@@ -348,6 +348,13 @@ export function ReviewAgentPageClient({
                 councilUiEnabled={councilUiEnabled}
                 conversionUiEnabled={conversionUiEnabled}
                 canManage={canManageGitLab}
+                integrationConnectionHint={
+                  githubStatusData
+                    ? githubStatusData.connected
+                      ? 'connected'
+                      : 'disconnected'
+                    : undefined
+                }
               />
             </TabsContent>
 
@@ -455,6 +462,13 @@ export function ReviewAgentPageClient({
                 councilUiEnabled={councilUiEnabled}
                 conversionUiEnabled={conversionUiEnabled}
                 canManage={canManageGitLab}
+                integrationConnectionHint={
+                  gitlabStatusData
+                    ? gitlabStatusData.connected
+                      ? 'connected'
+                      : 'disconnected'
+                    : undefined
+                }
               />
             </TabsContent>
 

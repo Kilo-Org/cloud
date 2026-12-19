@@ -317,7 +317,17 @@ export function ReviewAgentPageClient({
                   isRetrying={configQuery.isFetching}
                 />
               ) : (
-                <ReviewConfigForm platform="github" conversionUiEnabled={conversionUiEnabled} />
+                <ReviewConfigForm
+                  platform="github"
+                  conversionUiEnabled={conversionUiEnabled}
+                  integrationConnectionHint={
+                    githubStatusData
+                      ? githubStatusData.connected
+                        ? 'connected'
+                        : 'disconnected'
+                      : undefined
+                  }
+                />
               )}
             </TabsContent>
 
@@ -432,7 +442,17 @@ export function ReviewAgentPageClient({
                   isRetrying={configQuery.isFetching}
                 />
               ) : (
-                <ReviewConfigForm platform="gitlab" conversionUiEnabled={conversionUiEnabled} />
+                <ReviewConfigForm
+                  platform="gitlab"
+                  conversionUiEnabled={conversionUiEnabled}
+                  integrationConnectionHint={
+                    gitlabStatusData
+                      ? gitlabStatusData.connected
+                        ? 'connected'
+                        : 'disconnected'
+                      : undefined
+                  }
+                />
               )}
             </TabsContent>
 

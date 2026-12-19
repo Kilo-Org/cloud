@@ -11,12 +11,14 @@ import { getSandboxSelectionCapabilities } from '../../sandbox-selection.js';
 import { resolveSavedSandboxAllocation } from '../../session/sandbox-allocation-resolution.js';
 import { cloudAgentAllocationOffersReadProcedure } from '../auth.js';
 import { assertOrganizationMembership } from './organization-membership.js';
+import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
+import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
 
 export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedure
   .input(
     z
       .object({
-        kilocodeOrganizationId: z.string().uuid().optional(),
+        kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
         devcontainer: z.boolean().optional(),
         repositoryType: z.enum(['github', 'gitlab', 'bitbucket', 'git']).optional(),
         repositoryFullName: z.string().min(1).max(500).optional(),
@@ -31,6 +33,7 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
   )
   .output(sandboxSelectionCapabilitiesSchema)
   .query(async ({ input, ctx }) => {
+    assertHostedTenant(effectiveHostedTenant(ctx), input.kilocodeOrganizationId);
     const scopedUserId = ctx.utsAllocationOffersUserId;
     // The scope names one organization; a request for another (or for none) is refused.
     if (
@@ -43,8 +46,8 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
       });
     }
     const userId = scopedUserId ?? ctx.userId;
-    // A scoped read uses the verified canonical tenant everywhere; owner lookups match it
-    // case-sensitively. Legacy callers keep their input unchanged.
+    // A scoped read uses the verified canonical tenant; legacy input is canonicalized at parsing,
+    // so every downstream lookup uses the same spelling.
     const organizationId =
       scopedUserId === undefined
         ? input.kilocodeOrganizationId

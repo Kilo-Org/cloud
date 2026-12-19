@@ -56,12 +56,13 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function caller() {
+function caller(overrides: Partial<TRPCContext> = {}) {
   return router({ getSandboxSelectionOptions }).createCaller({
     env,
     userId: 'user-1',
     authToken: 'token',
     request: new Request('http://worker.test/trpc'),
+    ...overrides,
   } satisfies TRPCContext);
 }
 
@@ -179,6 +180,32 @@ describe('getSandboxSelectionOptions', () => {
     ).resolves.toEqual(result);
     expect(resolveSavedSandboxAllocationMock).not.toHaveBeenCalled();
     expect(getPgDbMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects an organization-bound legacy token naming another organization or personal scope', async () => {
+    const bound = caller({ legacyTokenOrganizationId: organizationId });
+    for (const input of [{ kilocodeOrganizationId: 'b1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d' }, {}]) {
+      await expect(bound.getSandboxSelectionOptions(input)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    }
+    expect(assertOrganizationMembershipMock).not.toHaveBeenCalled();
+    expect(getSandboxSelectionCapabilitiesMock).not.toHaveBeenCalled();
+  });
+
+  it('admits the bound organization case-insensitively', async () => {
+    getSandboxSelectionCapabilitiesMock.mockResolvedValue(capabilities());
+    await expect(
+      caller({ legacyTokenOrganizationId: organizationId }).getSandboxSelectionOptions({
+        kilocodeOrganizationId: organizationId.toUpperCase(),
+      })
+    ).resolves.toMatchObject({ enabled: true });
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(db, 'user-1', organizationId);
+    expect(getSandboxSelectionCapabilitiesMock).toHaveBeenCalledWith(
+      env,
+      { userId: 'user-1', orgId: organizationId },
+      {}
+    );
   });
 
   it('does not create a Postgres client when neither membership nor saved lookup is needed', async () => {

@@ -10,6 +10,7 @@ import { getPgDb } from '../../db/pg.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { sessionIngest } from '../../session-ingest-auth.js';
 import type { TRPCContext } from '../../types.js';
+import { canonicalOrganizationId, sameOrganizationId } from '../../shared/organization-id.js';
 
 type WorkspaceAccessContext = Pick<
   TRPCContext,
@@ -43,7 +44,10 @@ export async function getAuthorizedHostedWorkspace(
   input: { workspaceId: CloudAgentWorktreeId; kilocodeOrganizationId?: string },
   options: { sessionLimit?: number } = {}
 ): Promise<CloudAgentWorkspaceSummary> {
-  const requestedOrganizationId = input.kilocodeOrganizationId ?? null;
+  const requestedOrganizationId =
+    input.kilocodeOrganizationId === undefined
+      ? null
+      : canonicalOrganizationId(input.kilocodeOrganizationId);
   assertHostedTenant(effectiveHostedTenant(ctx), requestedOrganizationId);
   if (
     requestedOrganizationId !== null &&
@@ -62,7 +66,10 @@ export async function getAuthorizedHostedWorkspace(
   if (!workspace) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace not found' });
   }
-  if (requestedOrganizationId !== null && workspace.organizationId !== requestedOrganizationId) {
+  if (
+    requestedOrganizationId !== null &&
+    !sameOrganizationId(workspace.organizationId, requestedOrganizationId)
+  ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace scope mismatch' });
   }
   if (

@@ -22,6 +22,11 @@ import { sessionIngest } from '../../session-ingest-auth';
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { getPgDb } from '../../db/pg';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant';
+import {
+  canonicalOrganizationId,
+  canonicalOrganizationUuidSchema,
+  sameOrganizationId,
+} from '../../shared/organization-id';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub';
 import { getSandboxControlStub } from '../../sandbox-control/stub';
 import { isControlSession } from '../../session-identity';
@@ -134,7 +139,7 @@ async function inspectRuntimeLocations(
     if (locator === null) return null;
     if (
       locator.kiloUserId !== params.kiloUserId ||
-      locator.organizationId !== (params.organizationId ?? null) ||
+      !sameOrganizationId(locator.organizationId, params.organizationId) ||
       locator.worktreeId !== params.worktreeId ||
       locator.cloudAgentSessionId !== cloudAgentSessionId ||
       locator.sessionId !== sessionId
@@ -148,7 +153,7 @@ async function inspectRuntimeLocations(
 export const DeleteWorktreeInput = z
   .object({
     worktreeId: cloudAgentWorktreeIdSchema,
-    kilocodeOrganizationId: z.uuid().optional(),
+    kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
     onlyIfSoleSessionId: sessionIdSchema.optional(),
   })
   .strict();
@@ -184,13 +189,17 @@ export async function deleteWorktreeResources(
 ): Promise<z.infer<typeof DeleteWorktreeOutput>> {
   if (ctx.botId !== undefined)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
+  const organizationId =
+    input.kilocodeOrganizationId === undefined
+      ? undefined
+      : canonicalOrganizationId(input.kilocodeOrganizationId);
   // Session ingest refuses a worktree outside the named organization (or outside personal).
-  assertHostedTenant(effectiveHostedTenant(ctx), input.kilocodeOrganizationId);
+  assertHostedTenant(effectiveHostedTenant(ctx), organizationId);
   return deleteWorktreeResourcesForOwner(
     {
       worktreeId: input.worktreeId,
       kiloUserId: ctx.userId,
-      ...(input.kilocodeOrganizationId ? { organizationId: input.kilocodeOrganizationId } : {}),
+      ...(organizationId ? { organizationId } : {}),
     },
     ctx.env,
     {

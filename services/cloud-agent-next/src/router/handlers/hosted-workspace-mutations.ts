@@ -65,6 +65,10 @@ import {
   additionalHostedRepositoryIdsSchema,
   assertHostedWorkspaceUser,
 } from './hosted-workspace-repositories.js';
+import {
+  canonicalOrganizationUuidSchema,
+  sameOrganizationId,
+} from '../../shared/organization-id.js';
 
 /** Authenticated IDE/Agent Manager Session Host origin. */
 const AGENT_MANAGER_ORIGIN = 'agent-manager';
@@ -100,7 +104,7 @@ export const CreateHostedWorkspaceInput = z
       .strict(),
     options: z
       .object({
-        kilocodeOrganizationId: z.uuid().optional(),
+        kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
       })
       .strict()
       .optional(),
@@ -774,7 +778,7 @@ export async function deleteSandboxV1Chat(target: {
     if (
       !existing?.resource_key ||
       existing.intent !== 'delete_workspace_session' ||
-      existing.organization_id !== organizationId ||
+      !sameOrganizationId(existing.organization_id, organizationId) ||
       !progress ||
       (progress.cloudAgentSessionId !== requestedId && progress.kiloSessionId !== requestedId)
     ) {

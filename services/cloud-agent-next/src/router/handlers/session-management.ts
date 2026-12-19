@@ -37,6 +37,7 @@ import type { ControlPlaneSessionMetadataSummary } from '../../control-plane/ses
 import type { MessageResultRPCResponse } from '../../session/message-result.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
+import { canonicalOrganizationIdSchema, sameOrganizationId } from '../../shared/organization-id.js';
 import {
   getSandboxSelectionCapabilities,
   isSandboxAllocationAvailable,
@@ -336,8 +337,23 @@ export function createSessionManagementHandlers() {
       )
       .mutation(async ({ input, ctx }) => {
         const sessionId = input.sessionId as SessionId;
+        const expectedOrganizationId = expectedSessionOrganizationId(ctx);
         return withLogTags({ source: 'cleanupSession' }, () =>
-          deleteSessionResources(sessionId, ctx.userId, ctx.env)
+          deleteSessionResources(
+            sessionId,
+            ctx.userId,
+            ctx.env,
+            expectedOrganizationId === undefined
+              ? undefined
+              : async () => {
+                  await requireCurrentSessionAccess({
+                    env: ctx.env,
+                    kiloUserId: ctx.userId,
+                    cloudAgentSessionId: sessionId,
+                    expectedOrganizationId,
+                  });
+                }
+          )
         );
       }),
 
@@ -434,7 +450,7 @@ export function createSessionManagementHandlers() {
         z.object({
           sessionId: sessionIdSchema.describe('Session ID owning the queued message'),
           messageId: MessageIdSchema.describe('Message ID to drop from the queue'),
-          organizationId: z.string().optional(),
+          organizationId: canonicalOrganizationIdSchema.optional(),
         })
       )
       .mutation(async ({ input, ctx }) => {
@@ -896,7 +912,11 @@ export function createSessionManagementHandlers() {
             });
           } else if (utsSessionReaderUserId !== undefined) {
             const org = utsSessionReaderOrganizationId;
-            if (org === undefined || input.organizationId !== org || !input.expectedWorktreeId) {
+            if (
+              org === undefined ||
+              !sameOrganizationId(input.organizationId, org) ||
+              !input.expectedWorktreeId
+            ) {
               throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
             }
             const [session] = await getPgDb(env)

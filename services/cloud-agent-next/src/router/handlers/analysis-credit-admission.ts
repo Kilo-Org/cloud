@@ -3,6 +3,11 @@ import { TRPCError } from '@trpc/server';
 import { authorizeBotSession, botGrantDenied } from '../../bot-work-grant.js';
 import { validateBalanceOnly } from '../../balance-validation.js';
 import { protectedProcedure } from '../auth.js';
+import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
+import {
+  canonicalOrganizationUuidSchema,
+  sameOrganizationId,
+} from '../../shared/organization-id.js';
 
 export const analysisCreditAdmissionResultSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('admitted') }),
@@ -29,7 +34,7 @@ export const analysisCreditAdmissionResultSchema = z.discriminatedUnion('outcome
  * spending on it.
  */
 export const getAnalysisCreditAdmission = protectedProcedure
-  .input(z.object({ organizationId: z.string().uuid().optional() }).strict())
+  .input(z.object({ organizationId: canonicalOrganizationUuidSchema.optional() }).strict())
   .output(analysisCreditAdmissionResultSchema)
   .query(async ({ input, ctx }) => {
     const grant = ctx.botWorkGrant;
@@ -37,7 +42,7 @@ export const getAnalysisCreditAdmission = protectedProcedure
       if (
         grant.platform !== 'security-agent' ||
         !grant.launch ||
-        (input.organizationId ?? null) !== grant.binding.organizationId
+        !sameOrganizationId(input.organizationId, grant.binding.organizationId)
       )
         throw botGrantDenied();
       try {
@@ -59,6 +64,7 @@ export const getAnalysisCreditAdmission = protectedProcedure
         throw error;
       }
     }
+    assertHostedTenant(effectiveHostedTenant(ctx), input.organizationId);
     const balance = await validateBalanceOnly(
       ctx.authToken,
       input.organizationId,

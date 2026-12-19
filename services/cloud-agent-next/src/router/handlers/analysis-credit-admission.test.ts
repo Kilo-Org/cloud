@@ -15,12 +15,13 @@ import { getAnalysisCreditAdmission } from './analysis-credit-admission.js';
 const ORGANIZATION_ID = '11111111-1111-4111-8111-111111111111';
 const env = { KILOCODE_BACKEND_BASE_URL: 'https://backend.test' } as Env;
 
-function callerFor() {
+function callerFor(overrides: Partial<TRPCContext> = {}) {
   return router({ getAnalysisCreditAdmission }).createCaller({
     env,
     userId: 'user-1',
     authToken: 'control-token',
     request: new Request('http://worker.test/trpc/getAnalysisCreditAdmission'),
+    ...overrides,
   } satisfies TRPCContext);
 }
 
@@ -83,5 +84,25 @@ describe('getAnalysisCreditAdmission', () => {
     await callerFor().getAnalysisCreditAdmission({});
 
     expect(validateBalanceOnly).toHaveBeenCalledWith('control-token', undefined, env, undefined);
+  });
+
+  it('rejects an organization-bound legacy token naming another organization or personal scope', async () => {
+    const caller = callerFor({ legacyTokenOrganizationId: ORGANIZATION_ID });
+    for (const input of [{ organizationId: '22222222-2222-4222-8222-222222222222' }, {}]) {
+      await expect(caller.getAnalysisCreditAdmission(input)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    }
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+  });
+
+  it('admits the bound organization case-insensitively', async () => {
+    validateBalanceOnly.mockResolvedValue({ success: true });
+
+    await expect(
+      callerFor({ legacyTokenOrganizationId: ORGANIZATION_ID }).getAnalysisCreditAdmission({
+        organizationId: ORGANIZATION_ID.toUpperCase(),
+      })
+    ).resolves.toEqual({ outcome: 'admitted' });
   });
 });

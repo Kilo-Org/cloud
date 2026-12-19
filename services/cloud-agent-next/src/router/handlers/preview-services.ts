@@ -13,10 +13,14 @@ import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { ListPreviewServicesOutputSchema } from '../../shared/preview-services.js';
 import { previewTargetSchema } from '../../shared/preview-target.js';
 import { protectedProcedure } from '../auth.js';
+import {
+  canonicalOrganizationUuidSchema,
+  sameOrganizationId,
+} from '../../shared/organization-id.js';
 
 const previewServicesInputSchema = z.intersection(
   previewTargetSchema,
-  z.object({ organizationId: z.uuid().optional() })
+  z.object({ organizationId: canonicalOrganizationUuidSchema.optional() })
 );
 
 export const listPreviewServices = protectedProcedure
@@ -30,7 +34,7 @@ export const listPreviewServices = protectedProcedure
       if (
         verifiedOrganizationId !== undefined &&
         input.organizationId !== undefined &&
-        input.organizationId !== verifiedOrganizationId
+        !sameOrganizationId(input.organizationId, verifiedOrganizationId)
       ) {
         throw new TRPCError({
           code: 'FORBIDDEN',

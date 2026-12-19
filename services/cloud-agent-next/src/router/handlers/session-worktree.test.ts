@@ -289,6 +289,7 @@ function fixture(options?: {
   omitAuthToken?: boolean;
   omitNextAuthSecret?: boolean;
   worktreeChatAdmission?: WorktreeChatAdmission;
+  legacyTokenOrganizationId?: string;
 }) {
   const userId = options?.userId ?? USER_ID;
   const metadata =
@@ -333,6 +334,9 @@ function fixture(options?: {
       ? { worktreeChatAdmission: options.worktreeChatAdmission }
       : {}),
     ...(options?.botId ? { botId: options.botId } : {}),
+    ...(options?.legacyTokenOrganizationId
+      ? { legacyTokenOrganizationId: options.legacyTokenOrganizationId }
+      : {}),
     request: { headers } as Request,
     env: {
       CONTAINER_USAGE_METER: {
@@ -481,6 +485,37 @@ describe('createWorktreeChat request validation and authorization', () => {
     expect(generateKiloSessionIdMock).not.toHaveBeenCalled();
     expect(createSessionForCloudAgentMock).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: proposed })
+    );
+  });
+
+  it('rejects an organization-bound legacy token creating a personal worktree chat', async () => {
+    const { caller, input } = fixture({ legacyTokenOrganizationId: ORGANIZATION_ID });
+
+    await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(admitOperationMock).not.toHaveBeenCalled();
+    expect(createSessionForCloudAgentMock).not.toHaveBeenCalled();
+  });
+
+  it('accepts a bound organization in another case', async () => {
+    const { caller, input } = fixture({
+      organizationId: ORGANIZATION_ID,
+      legacyTokenOrganizationId: ORGANIZATION_ID,
+    });
+
+    await expect(
+      caller.createWorktreeChat({
+        ...input,
+        kilocodeOrganizationId: ORGANIZATION_ID.toUpperCase(),
+      })
+    ).resolves.toEqual({
+      cloudAgentSessionId: DESTINATION_WORKSPACE_ID,
+      kiloSessionId: DESTINATION_KILO_SESSION_ID,
+      worktreeId: WORKTREE_ID,
+    });
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(
+      expect.anything(),
+      USER_ID,
+      ORGANIZATION_ID
     );
   });
 

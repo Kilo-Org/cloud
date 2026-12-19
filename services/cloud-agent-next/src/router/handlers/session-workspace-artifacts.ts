@@ -1,5 +1,4 @@
 import { TRPCError } from '@trpc/server';
-import { z } from 'zod';
 import {
   SESSION_READ_UNAVAILABLE_MESSAGES,
   WORKER_SESSION_NOT_FOUND_MESSAGE,
@@ -24,6 +23,7 @@ import { getSandboxControlStub } from '../../sandbox-control/stub.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
+import { canonicalOrganizationIdSchema, sameOrganizationId } from '../../shared/organization-id.js';
 import type { Env, ValidatedSessionAccess } from '../../types.js';
 import {
   readCloudAgentNextAttachmentsR2Credentials,
@@ -42,12 +42,12 @@ type SandboxTransferEnv = Pick<Env, 'R2_ENDPOINT' | 'WORKSPACE_ARTIFACTS_BUCKET_
 
 const ListWorkspaceArtifactsInput = workspaceArtifactSessionInputSchema.extend({
   cloudAgentSessionId: sessionIdSchema,
-  organizationId: z.string().optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
 });
 
 const GetWorkspaceArtifactDownloadUrlInput = workspaceArtifactDownloadInputSchema.extend({
   cloudAgentSessionId: sessionIdSchema,
-  organizationId: z.string().optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
 });
 
 const DeleteWorkspaceArtifactInput = workspaceArtifactDeleteInputSchema.extend({
@@ -120,7 +120,7 @@ async function resolveWorkspaceArtifactSandbox(
   if (
     metadata.identity.userId !== userId ||
     metadata.identity.sessionId !== cloudAgentSessionId ||
-    (metadata.identity.orgId ?? null) !== access.organizationId
+    !sameOrganizationId(metadata.identity.orgId, access.organizationId)
   ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }

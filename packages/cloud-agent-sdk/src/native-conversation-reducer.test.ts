@@ -790,3 +790,117 @@ test('mutable projection updates the owned array in place only after validation 
   expect(malformed[1]).toBe(before);
   expect(malformed[1]?.message.content).toEqual(before?.message.content);
 });
+
+test('validates each native event payload field once per frame', () => {
+  const messages = startAnswer([other], 1);
+  let deltaReads = 0;
+  const data: Record<string, unknown> = {
+    sessionID: 'ses_native',
+    assistantMessageID: 'msg_answer',
+    ordinal: 0,
+  };
+  Object.defineProperty(data, 'delta', {
+    enumerable: true,
+    get() {
+      deltaReads++;
+      return 'x';
+    },
+  });
+  const event = frame('session.text.delta', {}, 2);
+  const body = event.body as { data: { data: Record<string, unknown> } };
+  body.data.data = data;
+  const projection = projectNativeEvent(messages, event);
+  expect(projection.changed?.[0]?.message.content).toEqual([{ type: 'text', text: 'x' }]);
+  expect(deltaReads).toBe(1);
+});
+
+test('native event schemas reject invalid ordinals and retain unknown message fields', () => {
+  const messages = startAnswer([other], 1);
+  for (const ordinal of ['0', -1, 1.5]) {
+    expect(() =>
+      projectNativeEvent(
+        messages,
+        frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal, delta: 'x' }, 2)
+      )
+    ).toThrow();
+  }
+  const model = { providerID: 'vendor', id: 'model', variant: 'high', metadata: { raw: true } };
+  let projected = applyNativeEvent(
+    messages,
+    frame(
+      'session.step.started',
+      { assistantMessageID: 'msg_answer', started: 3, agent: 'plan', model },
+      3
+    )
+  );
+  expect(projected[1]?.message['model']).toEqual(model);
+  expect(projected[1]?.message['metadata']).toEqual({ trace: { retained: true } });
+  const extendedTokens = {
+    ...tokens,
+    total: 15,
+    cache: { ...tokens.cache, retained: true },
+  };
+  projected = applyNativeEvent(
+    projected,
+    frame(
+      'session.step.ended',
+      { assistantMessageID: 'msg_answer', finish: 'stop', cost: 1, tokens: extendedTokens },
+      4
+    )
+  );
+  expect(projected[1]?.message['tokens']).toEqual(extendedTokens);
+});
+
+test('native event schemas retain nested unknown fields', () => {
+  const error = {
+    type: 'provider',
+    message: 'failed',
+    response: { body: 'quota', headers: { requestID: 'req_1' } },
+    metadata: { retained: true },
+  };
+  let projected = applyNativeEvent(
+    startAnswer([other], 1),
+    frame('session.step.failed', { assistantMessageID: 'msg_answer', error }, 2)
+  );
+  expect(projected[1]?.message['error']).toEqual(error);
+
+  const content = [
+    {
+      type: 'reasoning',
+      text: 'reasoned',
+      time: { created: 1, completed: 2, extra: 'kept' },
+      extra: 'part',
+    },
+  ];
+  projected = applyNativeEvent(
+    projected,
+    frame('session.message.content.updated', { messageID: 'msg_answer', content }, 3)
+  );
+  expect(projected[1]?.message['content']).toEqual(content);
+
+  const mediaUri = `media:${'a'.repeat(64)}`;
+  const files = [
+    {
+      mime: 'image/png',
+      name: 'inline.png',
+      data: 'AA==',
+      extra: 'attachment',
+      source: { type: 'inline', extra: 'source' },
+    },
+    {
+      mime: 'image/png',
+      uri: mediaUri,
+      extra: 'attachment',
+      source: { type: 'uri', uri: mediaUri, extra: 'source' },
+    },
+  ];
+  projected = applyNativeEvent(
+    projected,
+    frame(
+      'session.inbox.enqueued',
+      { inboxID: 'msg_inbox', item: { type: 'user', payload: { text: 'hello', files } } },
+      4
+    )
+  );
+  expect(projected.at(-1)?.message['files']).toEqual(files);
+});

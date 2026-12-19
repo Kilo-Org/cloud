@@ -24,6 +24,7 @@ function createRoutingTableCache(router: AutoRouter) {
       key: routingTableKvKey(router),
       ttlSeconds: 3600,
       fetchOrigin: () => fetchRoutingTableFromOrigin(env, router, ctx),
+      waitUntil: ctx ? promise => ctx.waitUntil(promise) : undefined,
       parse: raw => {
         try {
           const parsed = RoutingTableSchema.safeParse(JSON.parse(raw));

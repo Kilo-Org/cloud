@@ -1,6 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
 import { kvReadThrough } from './kv-read-through';
 
+function deferred(): {
+  promise: Promise<void>;
+  resolve: () => void;
+  reject: (error: unknown) => void;
+} {
+  let resolve!: () => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 100; i++) await Promise.resolve();
+}
+
 function makeKv(value: string | null): { kv: KVNamespace; put: ReturnType<typeof vi.fn> } {
   const put = vi.fn(async () => {});
   const kv = {
@@ -113,5 +131,105 @@ describe('kvReadThrough', () => {
     ).rejects.toThrow('origin unavailable');
 
     expect(put).not.toHaveBeenCalled();
+  });
+
+  it('resolves before an unsettled put completes when waitUntil is provided', async () => {
+    const { kv } = makeKv(null);
+    const origin = { model: 'offloaded/model', accuracy: 0.9 };
+    const write = deferred();
+    const put = vi.fn(() => write.promise);
+    kv.put = put as unknown as KVNamespace['put'];
+    const until: Promise<unknown>[] = [];
+    let settled = false;
+    let result: typeof origin | null = null;
+
+    const pending = kvReadThrough({
+      kv,
+      key: 'offload-key',
+      ttlSeconds: 3600,
+      fetchOrigin: async () => origin,
+      parse: raw => JSON.parse(raw) as typeof origin,
+      waitUntil: promise => until.push(promise),
+    });
+    void pending.then(value => {
+      result = value;
+      settled = true;
+    });
+
+    await flushMicrotasks();
+    expect(settled).toBe(true);
+    expect(result).toEqual(origin);
+    expect(put).toHaveBeenCalledWith('offload-key', JSON.stringify(origin), {
+      expirationTtl: 3600,
+      metadata: { writtenAt: expect.any(Number) },
+    });
+    expect(until).toHaveLength(1);
+
+    let writeCompleted = false;
+    void until[0].then(() => {
+      writeCompleted = true;
+    });
+    write.resolve();
+    await until[0];
+    expect(writeCompleted).toBe(true);
+  });
+
+  it('handles a rejected put passed to waitUntil and still returns the origin value', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { kv } = makeKv(null);
+    const origin = { model: 'reject/model', accuracy: 0.7 };
+    const write = deferred();
+    kv.put = vi.fn(() => write.promise) as unknown as KVNamespace['put'];
+    const until: Promise<unknown>[] = [];
+    let settled = false;
+    let result: typeof origin | null = null;
+
+    const pending = kvReadThrough({
+      kv,
+      key: 'reject-key',
+      ttlSeconds: 3600,
+      fetchOrigin: async () => origin,
+      parse: raw => JSON.parse(raw) as typeof origin,
+      waitUntil: promise => until.push(promise),
+    });
+    void pending.then(value => {
+      result = value;
+      settled = true;
+    });
+
+    await flushMicrotasks();
+    expect(settled).toBe(true);
+    expect(result).toEqual(origin);
+    expect(until).toHaveLength(1);
+
+    write.reject(new Error('kv write failed'));
+    await expect(until[0]).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('kv_read_through_put_failed'));
+    warn.mockRestore();
+  });
+
+  it('awaits the put when waitUntil is omitted', async () => {
+    const { kv } = makeKv(null);
+    const origin = { model: 'sync/model', accuracy: 0.6 };
+    const write = deferred();
+    kv.put = vi.fn(() => write.promise) as unknown as KVNamespace['put'];
+    let settled = false;
+
+    const pending = kvReadThrough({
+      kv,
+      key: 'sync-key',
+      ttlSeconds: 3600,
+      fetchOrigin: async () => origin,
+      parse: raw => JSON.parse(raw) as typeof origin,
+    });
+    void pending.then(() => {
+      settled = true;
+    });
+
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+
+    write.resolve();
+    await expect(pending).resolves.toEqual(origin);
   });
 });

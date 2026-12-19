@@ -216,6 +216,7 @@ async function loadAll(
     key: MODEL_CAPABILITIES_KV_KEY,
     ttlSeconds: MODEL_CAPABILITIES_KV_TTL_SECONDS,
     fetchOrigin: () => queryAllIds(env, router, ctx),
+    waitUntil: ctx ? promise => ctx.waitUntil(promise) : undefined,
     parse: (raw: string) => {
       try {
         const parsed: unknown = JSON.parse(raw);

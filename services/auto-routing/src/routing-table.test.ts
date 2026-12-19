@@ -224,4 +224,57 @@ describe('getRoutingTable', () => {
     const env = makeEnv(null, { originTable: undefined });
     expect(await getRoutingTable(env)).toBeNull();
   });
+
+  it('hands cache-miss KV writes to ctx.waitUntil and resolves before the put settles', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolvePut!: () => void;
+      const putPromise = new Promise<void>(resolve => {
+        resolvePut = resolve;
+      });
+      const put = vi.fn(() => putPromise);
+      const env = makeEnv(null, { originTable: SAMPLE_TABLE });
+      env.AUTO_ROUTING_CONFIG.put = put as unknown as KVNamespace['put'];
+      const until: Promise<unknown>[] = [];
+      const ctx = {
+        waitUntil(promise: Promise<unknown>) {
+          until.push(promise);
+        },
+      } as unknown as Parameters<typeof getRoutingTable>[2];
+
+      let settled = false;
+      let result: Awaited<ReturnType<typeof getRoutingTable>> | undefined;
+      const pending = getRoutingTable(env, 'efficient', ctx);
+      void pending.then(value => {
+        result = value;
+        settled = true;
+      });
+
+      // Advance deterministically so the origin fetch reaches and clears its
+      // STS client batch window without relying on wall-clock timing.
+      for (let i = 0; i < 10 && !settled; i++) {
+        await vi.advanceTimersByTimeAsync(50);
+      }
+      expect(settled).toBe(true);
+      expect(result?.version).toBe(SAMPLE_TABLE.version);
+      expect(put).toHaveBeenCalledWith('routing_table_v1', JSON.stringify(SAMPLE_TABLE), {
+        expirationTtl: 3600,
+        metadata: { writtenAt: expect.any(Number) },
+      });
+      const writePromise = until.at(-1);
+      expect(writePromise).toBeDefined();
+      let writeCompleted = false;
+      void writePromise?.then(() => {
+        writeCompleted = true;
+      });
+      await Promise.resolve();
+      expect(writeCompleted).toBe(false);
+
+      resolvePut();
+      await writePromise;
+      expect(writeCompleted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

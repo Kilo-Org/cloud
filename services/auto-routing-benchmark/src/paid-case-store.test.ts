@@ -55,6 +55,7 @@ import {
   selectPaidModelRequestPayerStatements,
   startPaidBenchmarkRequestStatements,
   syncPaidRequestCaseDisplayStatements,
+  terminalizeCaseGenerationStatements,
 } from './paid-case-store';
 
 const ENGINE = 'engine-test';
@@ -346,6 +347,12 @@ async function acceptUsage(
       },
     })
   );
+}
+
+async function progressSpend(db: D1Database, requestId: string): Promise<number> {
+  const progress = await readPaidBenchmarkProgress(db, { requestId });
+  if (progress.status === 'empty') throw new Error('expected progress');
+  return progress.chargedMicrodollars;
 }
 
 /** Select and admit one model request; returns its stored assignment identity. */
@@ -745,7 +752,7 @@ describe('per-model request payer selection', () => {
       assignment_id: ASSIGNMENT_2,
       platform_covered: 1,
     });
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(10);
+    expect(await progressSpend(db, 'request-a')).toBe(10);
   });
 
   it('never selects a platform-covered call without the paying organization', async () => {
@@ -1188,7 +1195,7 @@ describe('usage receipts', () => {
       generation: run.generation,
     });
     expect(usageOf(sqlite)).toHaveLength(1);
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
+    expect(await progressSpend(db, 'request-a')).toBe(40);
     expect(outbox(sqlite)).toHaveLength(0);
   });
 
@@ -1209,7 +1216,7 @@ describe('usage receipts', () => {
     // The newly inserted receipt is charged once, while the lifecycle state transition
     // keeps its original admitted -> completed semantics.
     expect((await readPaidModelRequest(db, UUID_1))?.state).toBe('used');
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
+    expect(await progressSpend(db, 'request-a')).toBe(40);
 
     await acceptUsage(db, {
       assignmentId: paid.assignmentId,
@@ -1218,7 +1225,7 @@ describe('usage receipts', () => {
       microdollars: 40,
       generation: run.generation,
     });
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
+    expect(await progressSpend(db, 'request-a')).toBe(40);
   });
 
   it('does not re-charge a historical used receipt that was already applied', async () => {
@@ -1249,7 +1256,7 @@ describe('usage receipts', () => {
       microdollars: 40,
       generation: run.generation,
     });
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
+    expect(await progressSpend(db, 'request-a')).toBe(40);
   });
 
   it('ignores a receipt whose native identity does not match the admission', async () => {
@@ -1283,7 +1290,7 @@ describe('usage receipts', () => {
       generation: run.generation,
     });
     expect(usageOf(sqlite)).toHaveLength(1);
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(20);
+    expect(await progressSpend(db, 'request-a')).toBe(20);
   });
 
   it('counts a late receipt after the pool request paused', async () => {
@@ -1303,7 +1310,7 @@ describe('usage receipts', () => {
       generation: run.generation,
     });
     expect(usageOf(sqlite)).toHaveLength(1);
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(30);
+    expect(await progressSpend(db, 'request-a')).toBe(30);
   });
 
   it('rejects a receipt for an assignment that was never admitted', async () => {
@@ -2429,7 +2436,7 @@ describe('settlement and cancellation', () => {
     // it writes no outbox row and never fabricates a charge.
     expect(await caseRun(db)).toMatchObject({ status: 'settled', result_usable: 1 });
     expect(usageOf(sqlite)).toHaveLength(1);
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(75);
+    expect(await progressSpend(db, 'request-a')).toBe(75);
     expect(outbox(sqlite)).toHaveLength(0);
   });
 
@@ -2940,7 +2947,7 @@ describe('platform coverage', () => {
       state: 'completed',
     });
     // The latch applies to future requests of the pair, not to this accepted row.
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(20);
+    expect(await progressSpend(db, 'request-a')).toBe(20);
   });
 
   it('cannot cover a case that already settled', async () => {
@@ -4078,7 +4085,7 @@ describe('canonical spend and live case status', () => {
     await claim(db, { runId: 'run-1', token: 'token-1' });
   });
 
-  it('derives request and progress spend from canonical receipts despite drifted mirrors', async () => {
+  it('derives progress spend from canonical receipts despite drifted mirrors', async () => {
     const run = await caseRun(db);
     const paid = await payModelRequest(db, {
       generation: run.generation,
@@ -4104,7 +4111,6 @@ describe('canonical spend and live case status', () => {
       )
       .run();
 
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
     const progress = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
     if (progress.status === 'empty') throw new Error('expected progress');
     expect(progress.chargedMicrodollars).toBe(40);
@@ -4155,5 +4161,163 @@ describe('canonical spend and live case status', () => {
     expect(closed.counts.queued).toBe(1);
     expect(closed.counts.running).toBe(0);
     expect(closed.cases[0]?.status).toBe('queued');
+  });
+
+  it('treats a late usable terminal run as done with no reason', async () => {
+    const run = await caseRun(db);
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs
+        SET status = 'failed', result_usable = 1, failure_reason = 'provider down'
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    const queued = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (queued.status === 'empty') throw new Error('expected progress');
+    expect(queued.counts).toMatchObject({ done: 1, failed: 0 });
+    expect(queued.cases[0]).toMatchObject({ status: 'done', reason: null });
+
+    // A recorded failed row is likewise promoted when the terminal run proves usable.
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET status = 'failed', reason = 'stale'
+        WHERE request_id = 'request-a'`
+      )
+      .run();
+    const promoted = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (promoted.status === 'empty') throw new Error('expected progress');
+    expect(promoted.counts).toMatchObject({ done: 1, failed: 0 });
+    expect(promoted.cases[0]).toMatchObject({ status: 'done', reason: null });
+  });
+
+  it('uses the fixed unusable reason when a settled run recorded no failure reason', async () => {
+    const run = await caseRun(db);
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs
+        SET status = 'settled', result_usable = 0, failure_reason = NULL
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET status = 'queued', reason = 'stale reason'
+        WHERE request_id = 'request-a'`
+      )
+      .run();
+    const failed = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (failed.status === 'empty') throw new Error('expected progress');
+    expect(failed.counts).toMatchObject({ done: 0, failed: 1 });
+    expect(failed.cases[0]).toMatchObject({
+      status: 'failed',
+      reason: PAID_CASE_UNUSABLE_REASON,
+    });
+  });
+
+  it('preserves a failed display row under a cancelled canonical run', async () => {
+    const run = await caseRun(db);
+    await db.batch(
+      terminalizeCaseGenerationStatements(db, {
+        key: key(),
+        generation: { runId: 'run-1', token: 'token-1', generation: run.generation },
+        reason: 'This case reached its per-generation inference limit.',
+        transitionId: 'limit-1',
+      })
+    );
+    const progress = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (progress.status === 'empty') throw new Error('expected progress');
+    expect(progress.counts).toMatchObject({ failed: 1, paused: 0 });
+    expect(progress.cases[0]).toMatchObject({
+      status: 'failed',
+      reason: 'This case reached its per-generation inference limit.',
+    });
+  });
+
+  it('keeps a cancelled run paused for a recorded paused display row', async () => {
+    const run = await caseRun(db);
+    await db.batch(
+      cancelPaidCaseStatements(db, {
+        key: key(),
+        generation: { runId: 'run-1', token: 'token-1', generation: run.generation },
+        reason: 'Platform run cancelled by an operator.',
+        transitionId: 'cancel-1',
+      })
+    );
+    const progress = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (progress.status === 'empty') throw new Error('expected progress');
+    expect(progress.counts).toMatchObject({ failed: 0, paused: 1 });
+    expect(progress.cases[0]).toMatchObject({
+      status: 'paused',
+      reason: 'Platform run cancelled by an operator.',
+    });
+  });
+
+  it('aligns paused-request and legacy-generation rows with canonical terminal runs', async () => {
+    const run = await caseRun(db);
+    sqlite
+      .prepare(`UPDATE paid_benchmark_requests SET status = 'paused' WHERE id = 'request-a'`)
+      .run();
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs
+        SET status = 'settled', result_usable = 0, failure_reason = NULL
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    const paused = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (paused.status === 'empty') throw new Error('expected progress');
+    expect(paused.counts).toMatchObject({ failed: 1, queued: 0, paused: 0 });
+    expect(paused.cases[0]).toMatchObject({
+      status: 'failed',
+      reason: PAID_CASE_UNUSABLE_REASON,
+    });
+
+    // A legacy null generation follows the canonical slot, as do older generations.
+    sqlite
+      .prepare(`UPDATE paid_benchmark_requests SET status = 'active' WHERE id = 'request-a'`)
+      .run();
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET status = 'failed', failure_reason = 'legacy failure'
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET generation = NULL
+        WHERE request_id = 'request-a'`
+      )
+      .run();
+    const legacy = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (legacy.status === 'empty') throw new Error('expected progress');
+    expect(legacy.cases[0]).toMatchObject({ status: 'failed', reason: 'legacy failure' });
+
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET generation = ?
+        WHERE request_id = 'request-a'`
+      )
+      .run(run.generation - 1);
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET failure_reason = 'older generation'
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    const older = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (older.status === 'empty') throw new Error('expected progress');
+    expect(older.cases[0]).toMatchObject({ status: 'failed', reason: 'older generation' });
+
+    // A row from a newer generation stays untouched.
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET generation = ?
+        WHERE request_id = 'request-a'`
+      )
+      .run(run.generation + 1);
+    const newer = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (newer.status === 'empty') throw new Error('expected progress');
+    expect(newer.counts).toMatchObject({ queued: 1, failed: 0 });
+    expect(newer.cases[0]?.status).toBe('queued');
   });
 });

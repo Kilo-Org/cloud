@@ -3605,7 +3605,8 @@ describe('paid request staging liveness', () => {
           return (sqlText: string) => {
             captured.push(sqlText);
             const statement = target.prepare(sqlText);
-            if (!sqlText.includes('canonical_charged_microdollars')) return statement;
+            if (!sqlText.includes('SELECT * FROM paid_benchmark_requests WHERE id = ?'))
+              return statement;
             return {
               bind: (...values: never[]) => {
                 const bound = statement.bind(...values);

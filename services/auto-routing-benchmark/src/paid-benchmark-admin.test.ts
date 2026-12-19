@@ -967,6 +967,40 @@ describe('admin progress', () => {
     });
   });
 
+  it('keeps a cancelled canonical failure failed and a closed request on its recorded counts', async () => {
+    insertRequest();
+    insertCase(REQUEST, 'case-1', 'failed');
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs
+        SET status = 'cancelled', failure_reason = 'per-case limit'
+        WHERE engine_identity = ? AND case_id = 'case-1'`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET reason = 'per-case limit'
+        WHERE request_id = ? AND case_id = 'case-1'`
+      )
+      .run(REQUEST);
+    const failed = await readPaidBenchmarkAdminProgress(db, { requestId: REQUEST });
+    expect(failed.request?.counts).toMatchObject({ failed: 1, paused: 0 });
+    expect(failed.cases[0]).toMatchObject({ status: 'failed', reason: 'per-case limit' });
+
+    insertRequest({
+      id: '99999999-9999-4999-8999-999999999999',
+      status: 'completed',
+      routerId: 'router-closed',
+      updatedAt: '2026-11-21T12:00:00.000Z',
+    });
+    insertCase('99999999-9999-4999-8999-999999999999', 'case-1', 'queued');
+    const listed = await listPaidBenchmarkAdminRequests(db, { router: 'efficient' });
+    const closed = listed.requests.find(
+      entry => entry.id === '99999999-9999-4999-8999-999999999999'
+    );
+    expect(closed?.counts).toMatchObject({ queued: 1, running: 0 });
+  });
+
   it('ignores drifted denormalized spend columns when reporting admin progress', async () => {
     insertRequest({ charged: 99_999 });
     insertCase(REQUEST, 'case-1', 'done', { charged: 88_888 });

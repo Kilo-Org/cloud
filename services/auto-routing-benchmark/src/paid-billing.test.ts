@@ -590,7 +590,7 @@ describe('paid billing outbox', () => {
     const failingRequestId = requestIds[0]!;
     for (const requestId of requestIds) seedOutbox(`pins:${requestId}`, requestId);
 
-    const readSql = 'canonical_charged_microdollars';
+    const readSql = 'SELECT * FROM paid_benchmark_requests WHERE id = ?';
     let notifyError!: () => void;
     const errorObserved = new Promise<void>(resolve => {
       notifyError = resolve;
@@ -601,7 +601,7 @@ describe('paid billing outbox', () => {
         if (property !== 'prepare') return Reflect.get(target, property, target);
         return (sqlText: string) => {
           const statement = target.prepare(sqlText);
-          if (!sqlText.includes(readSql)) return statement;
+          if (sqlText !== readSql) return statement;
           return new Proxy(statement, {
             get(stmt, stmtProperty) {
               if (stmtProperty !== 'bind') return Reflect.get(stmt, stmtProperty, stmt);

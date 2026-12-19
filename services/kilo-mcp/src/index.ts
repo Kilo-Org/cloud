@@ -158,12 +158,10 @@ export const SUPPORTED_PROTOCOL_VERSIONS_ORDERED = [
   '2025-06-18',
   '2025-03-26',
 ] as const;
-const SUPPORTED_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = {
-  '2025-03-26': true,
-  '2025-06-18': true,
-  '2025-11-25': true,
-};
-const SUPPORTED_PROTOCOL_VERSION_LIST = Object.keys(SUPPORTED_PROTOCOL_VERSIONS).join(', ');
+const SUPPORTED_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = Object.fromEntries(
+  SUPPORTED_PROTOCOL_VERSIONS_ORDERED.map(version => [version, true as const])
+);
+const SUPPORTED_PROTOCOL_VERSION_LIST = SUPPORTED_PROTOCOL_VERSIONS_ORDERED.join(', ');
 export const SERVER_INFO = {
   name: 'kilo-mcp',
   title: 'Kilo MCP',

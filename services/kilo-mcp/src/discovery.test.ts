@@ -107,6 +107,16 @@ describe('MCP Server Card (SEP-2127) and AI Catalog discovery', () => {
     expect(preflight?.status).toBe(204);
     expect(preflight?.headers.get('Access-Control-Allow-Methods')).toContain('GET');
 
+    const head = await discoveryRoute(
+      new Request('https://mcp.kiloapps.io/mcp/server-card', { method: 'HEAD' }),
+      SERVER_INFO,
+      SUPPORTED_PROTOCOL_VERSIONS_ORDERED
+    );
+    expect(head?.status).toBe(200);
+    expect(head?.headers.get('Content-Type')).toBe(SERVER_CARD_MEDIA_TYPE);
+    expect(head?.headers.get('ETag')).toBe(etag);
+    expect(await head?.text()).toBe('');
+
     const post = await discoveryRoute(
       new Request('https://mcp.kiloapps.io/mcp/server-card', { method: 'POST' }),
       SERVER_INFO,

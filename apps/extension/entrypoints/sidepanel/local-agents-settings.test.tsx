@@ -8,13 +8,14 @@ const fixture = vi.hoisted(() => ({
   failKeys: new Set<string>(),
   getItemCalls: [] as string[],
   items: new Map<string, unknown>(),
+  permissionsRequest: vi.fn<(details: unknown) => Promise<boolean>>(),
   sendMessage: vi.fn<(message: unknown) => Promise<unknown>>(),
   watchers: new Map<string, Set<() => void>>(),
 }));
 
 vi.mock('#imports', () => ({
   browser: {
-    permissions: { request: () => Promise.resolve(true) },
+    permissions: { request: (details: unknown) => fixture.permissionsRequest(details) },
     runtime: { sendMessage: (message: unknown) => fixture.sendMessage(message) },
   },
   storage: {
@@ -90,6 +91,8 @@ describe('local agents settings', () => {
     fixture.failKeys.clear();
     fixture.getItemCalls.length = 0;
     fixture.items.clear();
+    fixture.permissionsRequest.mockReset();
+    fixture.permissionsRequest.mockResolvedValue(true);
     fixture.sendMessage.mockReset();
     fixture.watchers.clear();
   });
@@ -332,6 +335,34 @@ describe('local agents settings', () => {
     } finally {
       dateNow.mockRestore();
     }
+  });
+
+  it('requests native messaging permissions directly without changing the setting', async () => {
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.items.set('session:kiloLocalAgentControllers', { controllers: [] });
+    fixture.items.set('session:kiloLocalAgentStatus', {
+      endpoints: [
+        {
+          endpointId: 'native',
+          state: { kind: 'host_missing', reason: 'permission_denied' },
+          transport: 'native',
+        },
+      ],
+    });
+    const view = render(<LocalAgentsSettings />);
+    const allow = await view.findByRole('button', { name: 'Allow permission' });
+
+    fireEvent.click(allow);
+
+    await vi.waitFor(() => {
+      expect(fixture.permissionsRequest).toHaveBeenCalledWith({
+        permissions: ['downloads', 'nativeMessaging'],
+      });
+    });
+    expect(fixture.items.get('local:kiloLocalAgentSettings')).toStrictEqual({ enabled: true });
+    expect(
+      view.getByRole('switch', { name: 'Allow local agents' }).getAttribute('aria-checked')
+    ).toBe('true');
   });
 
   it('shows a paired CLI that cannot be reached instead of the native-host hint', async () => {

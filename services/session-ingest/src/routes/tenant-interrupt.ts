@@ -6,7 +6,7 @@ import { createConnectionTicket, resolveConnectionTicket } from '../dos/connecti
 import type { Env } from '../env';
 import type { KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
 import { readInterruptFence } from '../services/live-roster';
-import { rosterSelectionSchema } from '../types/tenant-roster';
+import { rosterSelectionSchema, type RosterSelection } from '../types/tenant-roster';
 
 const ticketPath = '/sessions/active/scoped/interrupt-ticket';
 const dispatchPath = '/sessions/active/scoped/interrupt';
@@ -19,6 +19,21 @@ const interruptRequestSchema = z.strictObject({
 });
 
 type InterruptContext = Context<{ Bindings: Env; Variables: KiloJwtAuthVariables }>;
+
+async function resolveInterruptSelection(c: InterruptContext, selection: RosterSelection) {
+  const session = c.get('utsSession');
+  const userId = c.get('user_id');
+  if (!session) return null;
+  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  const row = await readInterruptFence(db, userId, selection);
+  if (!row) return null;
+  const connection = getTenantConnection(c.env, userId, selection.organizationId);
+  const instanceId = await connection.instanceForSelection(userId, selection);
+  const now = Date.now();
+  const expiresAt = Math.min(now + 5_000, row.leaseExpiresAt, session.expiresAt * 1000);
+  if (!instanceId || expiresAt <= now) return null;
+  return { connection, instanceId, expiresAt };
+}
 
 function respondToDispatch(
   c: InterruptContext,
@@ -52,23 +67,14 @@ tenantInterruptApi.post(ticketPath, async c => {
   }
   const userId = c.get('user_id');
   try {
-    const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
-    const row = await readInterruptFence(db, userId, selection);
-    if (!row) return c.json({ error: 'Roster selection is stale' }, 409);
-    const instanceId = await getTenantConnection(
-      c.env,
-      userId,
-      selection.organizationId
-    ).instanceForSelection(userId, selection);
-    const now = Date.now();
-    const expiresAt = Math.min(now + 5_000, row.leaseExpiresAt, session.expiresAt * 1000);
-    if (!instanceId || expiresAt <= now) return c.json({ error: 'Roster selection is stale' }, 409);
+    const resolved = await resolveInterruptSelection(c, selection);
+    if (!resolved) return c.json({ error: 'Roster selection is stale' }, 409);
     const { ticket, secret, getStub } = createConnectionTicket(c.env.CONNECTION_TICKET_DO);
     await getStub().mintInterrupt({
       secret,
-      expiresAt,
+      expiresAt: resolved.expiresAt,
       grant: { ...session, sub: userId, organizationId: selection.organizationId },
-      target: { ...selection, instanceId },
+      target: { ...selection, instanceId: resolved.instanceId },
     });
     return c.json({ ticket }, 201);
   } catch {
@@ -96,19 +102,12 @@ tenantInterruptApi.post(dispatchPath, async c => {
   try {
     if (selectionParsed.success) {
       const selection = selectionParsed.data;
-      const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
-      const row = await readInterruptFence(db, userId, selection);
-      if (!row) return c.json({ error: 'Roster selection is stale' }, 409);
-      const connection = getTenantConnection(c.env, userId, selection.organizationId);
-      const instanceId = await connection.instanceForSelection(userId, selection);
-      const now = Date.now();
-      const expiresAt = Math.min(now + 5_000, row.leaseExpiresAt, session.expiresAt * 1000);
-      if (!instanceId || expiresAt <= now)
-        return c.json({ error: 'Roster selection is stale' }, 409);
-      const result = await connection.dispatchInterrupt({
-        expiresAt,
+      const resolved = await resolveInterruptSelection(c, selection);
+      if (!resolved) return c.json({ error: 'Roster selection is stale' }, 409);
+      const result = await resolved.connection.dispatchInterrupt({
+        expiresAt: resolved.expiresAt,
         grant: { ...session, sub: userId, organizationId: selection.organizationId },
-        target: { ...selection, instanceId },
+        target: { ...selection, instanceId: resolved.instanceId },
       });
       return respondToDispatch(c, result);
     }

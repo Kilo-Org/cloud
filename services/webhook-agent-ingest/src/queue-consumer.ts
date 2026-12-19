@@ -3,10 +3,8 @@ import type { TriggerConfig, TriggerDO } from './dos/TriggerDO';
 import { renderPromptTemplate } from './util/prompt-template';
 import { readTriggerConfig } from './util/trigger-config';
 import { logger } from './util/logger';
-import {
-  CreatorExecutionAuthorizationError,
-  getTokenMintingService,
-} from './services/token-minting-service.js';
+import { CreatorExecutionAuthorizationError } from './services/token-minting-service.js';
+import { getOrMintToken } from './services/token-cache';
 import { classifyInitiateResponse, InitiateSuccessBodyReadError } from './initiate-response';
 import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
@@ -68,15 +66,7 @@ function prepareRetryDelayFrom(headers: Headers): number | undefined {
   return Math.min(PREPARE_RETRY_AFTER_MAX_SECONDS, Math.max(1, seconds));
 }
 
-// Token cache TTL: 30 minutes. Token validity is 1 hour, so 30 min gives safety margin.
-const TOKEN_CACHE_TTL_SECONDS = 30 * 60;
-
 const MAX_RETRY_ATTEMPTS = 3;
-
-function tokenCacheKey(triggerConfig: TriggerConfig): string {
-  const principal = triggerConfig.userId ?? triggerConfig.orgId;
-  return `webhook-token:modern:${principal}`;
-}
 
 const PrepareSessionResponseSchema = z.object({
   result: z.object({
@@ -131,54 +121,6 @@ async function failUnclaimed(
     },
     dispatch
   );
-}
-
-async function getOrMintToken(
-  env: Env,
-  triggerConfig: TriggerConfig
-): Promise<{ token: string; cached: boolean }> {
-  if (triggerConfig.executionUserId != null) {
-    const result = await getTokenMintingService(env).mintToken({
-      userId: triggerConfig.userId,
-      orgId: triggerConfig.orgId,
-      executionUserId: triggerConfig.executionUserId,
-      triggerId: triggerConfig.triggerId,
-    });
-    return { token: result.token, cached: false };
-  }
-  const cacheKey = tokenCacheKey(triggerConfig);
-
-  const cachedToken = await env.WEBHOOK_TOKEN_CACHE.get(cacheKey);
-  if (cachedToken) {
-    logger.debug('Token cache hit', { triggerId: triggerConfig.triggerId });
-    return { token: cachedToken, cached: true };
-  }
-
-  logger.debug('Token cache miss, minting new token', { triggerId: triggerConfig.triggerId });
-
-  const tokenMintingService = getTokenMintingService(env);
-  const result = await tokenMintingService.mintToken({
-    userId: triggerConfig.userId,
-    orgId: triggerConfig.orgId,
-    triggerId: triggerConfig.triggerId,
-  });
-
-  logger.debug('Token minted via Hyperdrive', {
-    triggerId: triggerConfig.triggerId,
-    userId: result.userId,
-    isBot: result.isBot,
-  });
-
-  await env.WEBHOOK_TOKEN_CACHE.put(cacheKey, result.token, {
-    expirationTtl: TOKEN_CACHE_TTL_SECONDS,
-  });
-
-  logger.debug('Token cached', {
-    triggerId: triggerConfig.triggerId,
-    ttl: TOKEN_CACHE_TTL_SECONDS,
-  });
-
-  return { token: result.token, cached: false };
 }
 
 /**

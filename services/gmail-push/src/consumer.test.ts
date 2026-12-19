@@ -153,6 +153,104 @@ describe('handleQueue', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
+  it.each(['reject', '500'] as const)(
+    'drops disabled notifications without retrying when the concurrent gateway-token lookup %s',
+    async failure => {
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const kiloclawFetch = vi.fn((req: Request) => {
+        const url = new URL(req.url);
+        if (url.pathname.includes('status')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                flyAppName: 'test-app',
+                flyMachineId: 'machine-abc',
+                status: 'running',
+                gmailNotificationsEnabled: false,
+              })
+            )
+          );
+        }
+        if (url.pathname.includes('gateway-token')) {
+          return failure === 'reject'
+            ? Promise.reject(new Error('gateway token unavailable'))
+            : Promise.resolve(new Response('error', { status: 500 }));
+        }
+        return Promise.resolve(new Response('not found', { status: 404 }));
+      });
+      const { env, queueSend } = createMockEnv(kiloclawFetch);
+      globalThis.fetch = vi.fn();
+      const msg = createMockMessage({
+        userId: TEST_USER,
+        pubSubBody: TEST_PUBSUB_BODY,
+        messageId: TEST_MESSAGE_ID,
+      });
+
+      await handleQueue(createBatch([msg]), env);
+
+      expect(msg.ack).toHaveBeenCalledOnce();
+      expect(msg.retry).not.toHaveBeenCalled();
+      expect(queueSend).not.toHaveBeenCalled();
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it('dispatches the gateway-token lookup while the status lookup is still pending', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    let resolveStatus!: (response: Response) => void;
+    const pendingStatus = new Promise<Response>(resolve => {
+      resolveStatus = resolve;
+    });
+    let statusRequested!: () => void;
+    const statusDispatched = new Promise<void>(resolve => {
+      statusRequested = resolve;
+    });
+    const paths: string[] = [];
+    const kiloclawFetch = vi.fn((req: Request) => {
+      const path = new URL(req.url).pathname;
+      paths.push(path);
+      if (path.includes('status')) {
+        statusRequested();
+        return pendingStatus;
+      }
+      if (path.includes('gateway-token')) {
+        return Promise.resolve(new Response(JSON.stringify({ gatewayToken: 'gw-token-xyz' })));
+      }
+      return Promise.resolve(new Response('not found', { status: 404 }));
+    });
+    const { env } = createMockEnv(kiloclawFetch);
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
+    const msg = createMockMessage({
+      userId: TEST_USER,
+      pubSubBody: TEST_PUBSUB_BODY,
+      messageId: TEST_MESSAGE_ID,
+    });
+    const running = handleQueue(createBatch([msg]), env);
+
+    try {
+      await statusDispatched;
+      // Let pending credential and fetch continuations run while status has not resolved.
+      for (let i = 0; i < 10 && !paths.includes('/api/platform/gateway-token'); i++) {
+        await Promise.resolve();
+      }
+      expect(paths).toContain('/api/platform/gateway-token');
+    } finally {
+      resolveStatus(
+        new Response(
+          JSON.stringify({
+            flyAppName: 'test-app',
+            flyMachineId: 'machine-abc',
+            status: 'running',
+            gmailNotificationsEnabled: true,
+          })
+        )
+      );
+      await running;
+    }
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+  });
+
   it('re-enqueues with backoff when kiloclaw status lookup fails', async () => {
     const kiloclawFetch = vi.fn().mockResolvedValue(new Response('error', { status: 500 }));
     const { env, queueSend } = createMockEnv(kiloclawFetch);
@@ -979,7 +1077,7 @@ describe('handleQueue', () => {
 
         await handleQueue(createBatch([msg]), env, ctx as unknown as ExecutionContext);
 
-        expect(kiloclawFetch).toHaveBeenCalledOnce();
+        expect(kiloclawFetch).toHaveBeenCalledTimes(2);
         expect(kiloclawFetch.mock.calls[0][0].headers.get('authorization')).toBe(
           'Bearer minted-kiloclaw:platform.status.read'
         );

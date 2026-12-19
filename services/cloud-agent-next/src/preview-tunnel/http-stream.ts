@@ -6,7 +6,11 @@ import {
   type PreviewTunnelHead,
   type PreviewTunnelResetCode,
 } from '../shared/preview-tunnel-protocol.js';
-import { CreditGate, InboundBody } from '../shared/preview-tunnel-stream.js';
+import {
+  CreditGate,
+  InboundBody,
+  PREVIEW_TUNNEL_CREDIT_THRESHOLD_BYTES,
+} from '../shared/preview-tunnel-stream.js';
 import { failureForReset, type PreviewTunnelFailure } from './failures.js';
 import { AckWait, type TunnelPort, type TunnelStream } from './tunnel-state.js';
 
@@ -23,9 +27,7 @@ function streamClosed(): Error {
  * enough headroom below the window for a sender blocked mid-frame to be
  * unblocked by draining buffered data.
  */
-export const PREVIEW_TUNNEL_RESPONSE_CREDIT_THRESHOLD_BYTES = Math.floor(
-  PREVIEW_TUNNEL_WINDOW_BYTES / 2
-);
+export const PREVIEW_TUNNEL_RESPONSE_CREDIT_THRESHOLD_BYTES = PREVIEW_TUNNEL_CREDIT_THRESHOLD_BYTES;
 
 type RequestBodySink = {
   takeRequestCredit(bytes: number): Promise<void>;
@@ -67,7 +69,6 @@ export class HttpTunnelStream implements TunnelStream {
   private backstop: ReturnType<typeof setTimeout> | null = null;
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
   private releaseSlot: (() => void) | null = null;
-  private pendingResponseCredit = 0;
 
   constructor(
     readonly id: number,
@@ -175,12 +176,8 @@ export class HttpTunnelStream implements TunnelStream {
     }
     const body = new InboundBody({
       onConsumed: bytes => {
-        if (this.ended || this.done) return;
-        this.pendingResponseCredit += bytes;
-        if (this.pendingResponseCredit < PREVIEW_TUNNEL_RESPONSE_CREDIT_THRESHOLD_BYTES) return;
-        const granted = this.pendingResponseCredit;
-        this.pendingResponseCredit = 0;
-        this.tunnel.send({ type: 'credit', stream: this.id, bytes: granted });
+        if (this.done) return;
+        this.tunnel.send({ type: 'credit', stream: this.id, bytes });
       },
       onCancel: () => {
         if (this.done) return;
@@ -200,7 +197,6 @@ export class HttpTunnelStream implements TunnelStream {
   private onEnd(): string | null {
     if (!this.headSeen || this.ended) return 'Preview tunnel end has no open body';
     this.ended = true;
-    this.pendingResponseCredit = 0;
     if (this.body === null) this.finish();
     else this.body.end();
     return null;
@@ -279,7 +275,6 @@ export class HttpTunnelStream implements TunnelStream {
   private finish(): void {
     if (this.done) return;
     this.done = true;
-    this.pendingResponseCredit = 0;
     this.clearBackstop();
     this.clearExpiry();
     this.settleHead({ ok: false, failure: 'unavailable' });

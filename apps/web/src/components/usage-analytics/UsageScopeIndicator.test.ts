@@ -218,4 +218,25 @@ describe('useUsageDashboardState organization scope persistence', () => {
     const current = renderHook();
     expect(current().state.orgScope).toBe(scopeState.ORG_SCOPE_SELF);
   });
+
+  it('restores dashboard filter defaults from a ?view=ai-usage deep-link reload', () => {
+    mockSearchParams = new URLSearchParams('view=ai-usage');
+    location.search = '?view=ai-usage';
+
+    const current = renderHook({ orgScope: 'org-1' });
+
+    expect(current().state).toMatchObject({
+      period: '7d',
+      granularity: 'hour',
+      costSource: 'cost',
+      chartMetric: 'cost',
+      groupBy: 'none',
+      personalView: 'personal-only',
+      orgScope: 'org-1',
+      usageView: 'ai-usage',
+    });
+    expect(current().state.filters.features).toEqual([]);
+    expect(current().state.filters.models).toEqual([]);
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
 });

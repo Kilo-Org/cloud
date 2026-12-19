@@ -399,11 +399,10 @@ describe('environment reads and writes', () => {
     expect(error.status).toBe(400);
     expect(error.code).toBe('allocation_not_offered');
     expect(profile.getEnvironment).not.toHaveBeenCalled();
-    expect(profile.getEnvironmentAllocation).toHaveBeenCalledWith(
-      db,
-      environmentResponse.id,
-      { type: 'user', id: 'user-1' }
-    );
+    expect(profile.getEnvironmentAllocation).toHaveBeenCalledWith(db, environmentResponse.id, {
+      type: 'user',
+      id: 'user-1',
+    });
     expect(capabilities).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),

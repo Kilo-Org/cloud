@@ -240,16 +240,18 @@ export async function exchangeWorkloadOidcDelegated(
       scopes: [input.scope],
     };
     if (refusal) {
-      await writeAuditEvent(tx, {
-        environment: input.environment,
-        type: 'ai.kilo.uts.token.exchange_refused',
-        classUid: 6003,
-        activityId: 1,
-        outcome: 'denied',
-        outcomeDetail: refusal,
-        accountId: input.botUserId,
-        attributes,
-      });
+      if (claimWorkloadDeniedAudit(input.policyId, refusal)) {
+        await writeAuditEvent(tx, {
+          environment: input.environment,
+          type: 'ai.kilo.uts.token.exchange_refused',
+          classUid: 6003,
+          activityId: 1,
+          outcome: 'denied',
+          outcomeDetail: refusal,
+          accountId: input.botUserId,
+          attributes,
+        });
+      }
       return { outcome: refusal };
     }
     const tokenId = randomUUID();
@@ -379,8 +381,28 @@ const OIDC_POLICY_TOUCH_CACHE_MAX = 4096;
 /** Bounded in-isolate record of when a policy's last_used_at was last confirmed touched. */
 const oidcPolicyTouchCache = new Map<string, number>();
 
+const WORKLOAD_DENIED_AUDIT_INTERVAL_MS = 60_000;
+const WORKLOAD_DENIED_AUDIT_CACHE_MAX = 4096;
+const workloadDeniedAuditCache = new Map<string, number>();
+
+function claimWorkloadDeniedAudit(policyId: string, refusal: string): boolean {
+  const now = Date.now();
+  const key = `${policyId}:${refusal}`;
+  const last = workloadDeniedAuditCache.get(key);
+  if (last !== undefined && now - last < WORKLOAD_DENIED_AUDIT_INTERVAL_MS) {
+    return false;
+  }
+  workloadDeniedAuditCache.set(key, now);
+  if (workloadDeniedAuditCache.size > WORKLOAD_DENIED_AUDIT_CACHE_MAX) {
+    const oldest = workloadDeniedAuditCache.keys().next().value;
+    if (oldest !== undefined) workloadDeniedAuditCache.delete(oldest);
+  }
+  return true;
+}
+
 export function clearOidcPolicyTouchCache(): void {
   oidcPolicyTouchCache.clear();
+  workloadDeniedAuditCache.clear();
 }
 
 function recordOidcPolicyTouch(policyId: string, at: number): void {

@@ -279,12 +279,14 @@ export async function mintForTrustPolicies(params: {
     isServiceAccountActive,
     fetchImpl,
   } = params;
+  const targetScope = params.targetScope ?? WORKLOAD_OIDC_ALLOWED_SCOPE;
+  const authFailure = params.authFailure ?? { status: 400, error: 'invalid_grant' as const };
   const firstPolicy = policies[0];
   if (!firstPolicy) {
     return {
       ok: false,
-      status: 400,
-      error: 'invalid_grant',
+      status: authFailure.status,
+      error: authFailure.error,
       description: 'No active OIDC trust policies found for this service account and issuer',
     };
   }
@@ -298,8 +300,6 @@ export async function mintForTrustPolicies(params: {
     .then(() => isServiceAccountActive(speculativeOrgId, params.serviceAccountId))
     .catch(() => 'unavailable' as const);
 
-  const targetScope = params.targetScope ?? WORKLOAD_OIDC_ALLOWED_SCOPE;
-  const authFailure = params.authFailure ?? { status: 400, error: 'invalid_grant' as const };
   // Always verify strictly against each stored policy's trusted issuer URL.
   let matchedPolicy: StoredOidcTrustPolicy | null = null;
   let matchedPayload: VerifiedOidcJwt['payload'] | null = null;
@@ -341,8 +341,23 @@ export async function mintForTrustPolicies(params: {
     if (!matchOidcSubject(policy.subjectPattern, outcome.jwt.payload.sub)) {
       continue;
     }
-    if (!matchOidcExtraClaims(policy.extraClaims, outcome.jwt.payload)) {
+    // `extraClaims.scope` is treated as a whitespace-delimited allowlist for MCP scope opt-in:
+    // match all other extraClaims strictly, and match `scope` token-wise so assertions carrying
+    // multiple space-delimited scopes (or policies opting into multiple MCP scopes) verify cleanly.
+    const { scope: pinnedScope, ...strictExtraClaims } = policy.extraClaims;
+    if (!matchOidcExtraClaims(strictExtraClaims, outcome.jwt.payload)) {
       continue;
+    }
+    if (pinnedScope !== undefined) {
+      const tokenScope = outcome.jwt.payload['scope'];
+      const tokenScopes =
+        typeof tokenScope === 'string' ? tokenScope.trim().split(/\s+/).filter(Boolean) : [];
+      if (targetScope !== WORKLOAD_OIDC_ALLOWED_SCOPE) {
+        if (!tokenScopes.includes(targetScope)) continue;
+      } else if (tokenScopes.length > 0) {
+        const allowedTokens = pinnedScope.trim().split(/\s+/).filter(Boolean);
+        if (!tokenScopes.some(t => allowedTokens.includes(t))) continue;
+      }
     }
     if (params.accepts && !params.accepts(outcome.jwt.payload)) {
       continue;
@@ -397,8 +412,8 @@ export async function mintForTrustPolicies(params: {
   if (accountStatus !== 'active') {
     return {
       ok: false,
-      status: 400,
-      error: 'invalid_grant',
+      status: authFailure.status,
+      error: authFailure.error,
       description: 'Service account is suspended or deleted',
     };
   }
@@ -409,8 +424,8 @@ export async function mintForTrustPolicies(params: {
   if (!stillActive) {
     return {
       ok: false,
-      status: 400,
-      error: 'invalid_grant',
+      status: authFailure.status,
+      error: authFailure.error,
       description: 'OIDC trust policy is no longer active',
     };
   }

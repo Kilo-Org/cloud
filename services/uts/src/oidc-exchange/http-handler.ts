@@ -187,11 +187,16 @@ export async function handleClientCredentialsGrant(
   deps: OAuthDeps,
   withStore: WorkloadOidcStoreAccess
 ): Promise<Response> {
-  if (request.headers.get('Authorization') !== null || params.all('client_secret').length > 0) {
+  const authorizationHeader = request.headers.get('Authorization');
+  if (authorizationHeader !== null || params.all('client_secret').length > 0) {
+    const challenge = authorizationHeader?.trim().toLowerCase().startsWith('basic ')
+      ? { 'WWW-Authenticate': 'Basic realm="uts"' }
+      : undefined;
     return oauthError(
       'invalid_client',
       401,
-      'client_credentials requires private_key_jwt assertion; shared secrets are not supported'
+      'client_credentials requires private_key_jwt assertion; shared secrets are not supported',
+      challenge
     );
   }
   const clientAssertionType = params.one('client_assertion_type');

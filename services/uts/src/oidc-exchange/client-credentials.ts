@@ -126,10 +126,14 @@ export async function exchangeClientCredentialsAssertion(params: {
     return refusal(401, 'invalid_client', 'Malformed client_assertion or missing required claims');
   }
 
-  // Managed service account ID comes from `client_id` if present, otherwise `sub`.
+  // RFC 7523 §3: `sub` must identify the client itself (`bot-sa-*`); when `client_id` is also sent
+  // in the form body, both must name the exact same managed service account.
   const serviceAccountId = request.clientId?.trim() || unverified.data.sub;
   if (!serviceAccountId.startsWith('bot-sa-')) {
     return refusal(401, 'invalid_client', 'client_id must be a managed service account ID');
+  }
+  if (unverified.data.sub !== serviceAccountId) {
+    return refusal(401, 'invalid_client', 'client_assertion sub must equal client_id');
   }
   const nowSeconds = Math.floor(Date.now() / 1000);
   if (unverified.data.iat > nowSeconds + MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS) {
@@ -190,6 +194,7 @@ export async function exchangeClientCredentialsAssertion(params: {
     accepts: payload => {
       const parsed = claimsSchema.safeParse(payload);
       if (!parsed.success) return false;
+      if (parsed.data.sub !== serviceAccountId) return false;
       const verifiedNow = Math.floor(Date.now() / 1000);
       if (parsed.data.iat > verifiedNow + MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS) return false;
       if (parsed.data.exp <= parsed.data.iat) return false;

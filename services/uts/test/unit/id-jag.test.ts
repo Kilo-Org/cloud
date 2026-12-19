@@ -613,5 +613,9 @@ describe('RFC 8414 discovery of the ID-JAG grant', () => {
       'urn:ietf:params:oauth:grant-type:jwt-bearer'
     );
     expect(metadataWith(undefined).grant_types_supported).not.toContain('client_credentials');
+    const wired = metadataWith(async () => undefined);
+    expect(wired.token_endpoint_auth_methods_supported).toContain('private_key_jwt');
+    expect(wired.token_endpoint_auth_signing_alg_values_supported).toContain('ES256');
+    expect(wired.token_endpoint_auth_signing_alg_values_supported).toContain('EdDSA');
   });
 });

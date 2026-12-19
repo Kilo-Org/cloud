@@ -160,9 +160,7 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
       });
       if (prepared.status !== 'available') return { status: 'temporarily_unavailable' };
       try {
-        const phase = await db.transaction(tx =>
-          this.readRefreshPhase(tx, input, now, attemptId)
-        );
+        const phase = await db.transaction(tx => this.readRefreshPhase(tx, input, now, attemptId));
         if (phase.status !== 'refresh') return phase;
         const refreshed = await this.requestOAuthRefresh({
           instanceUrl: phase.inputs.instanceUrl,

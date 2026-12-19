@@ -647,11 +647,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           await this.deleteCurrentAuthorization(tx, authorization);
           return null;
         }
-        const refreshed = await this.refreshAuthorizationForDisconnect(
-          tx,
-          authorization,
-          prepared
-        );
+        const refreshed = await this.refreshAuthorizationForDisconnect(tx, authorization, prepared);
         if (refreshed === 'terminal_refresh_token' && accessTokenExpired) {
           await this.deleteCurrentAuthorization(tx, authorization);
           return null;

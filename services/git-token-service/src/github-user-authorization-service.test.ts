@@ -1774,9 +1774,7 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
       'fetch',
       vi.fn(async (input: unknown) => {
         if (String(input) === TOKEN_URL) kmsCallsBefore = kms.calls.length;
-        return String(input).includes('/grant')
-          ? new Response(null, { status: 204 })
-          : base(input);
+        return String(input).includes('/grant') ? new Response(null, { status: 204 }) : base(input);
       })
     );
     const binding = {

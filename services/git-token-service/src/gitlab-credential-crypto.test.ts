@@ -3,6 +3,7 @@ import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import {
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
   buildGitLabPersonalAccessTokenAad,
+  type GitLabCredentialEnvelopeScheme,
 } from '@kilocode/worker-utils/gitlab-credential';
 import { describe, expect, it } from 'vitest';
 import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
@@ -39,7 +40,7 @@ const kmsAad = (credentialVersion: number) =>
     authorizedByUserId: 'user-1',
     credentialVersion,
   });
-const scheme = GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME;
+const scheme: GitLabCredentialEnvelopeScheme = GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME;
 
 describe('GitLabCredentialCrypto dual-read', () => {
   it('opens a KMS row in decrypt and audit without loading an RSA key', async () => {

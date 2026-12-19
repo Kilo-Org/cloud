@@ -3704,6 +3704,13 @@
       "when": 1797685037504,
       "tag": "0528_cloud_agent_pending_uploads_user_pending_index",
       "breakpoints": true
+    },
+    {
+      "idx": 529,
+      "version": "7",
+      "when": 1797685037505,
+      "tag": "0529_organization_audit_logs_details_email_indexes",
+      "breakpoints": true
     }
   ]
 }

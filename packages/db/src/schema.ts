@@ -5265,6 +5265,14 @@ export const organization_audit_logs = pgTable(
     index('IDX_organization_audit_logs_action').on(table.action),
     index('IDX_organization_audit_logs_actor_id').on(table.actor_id),
     index('IDX_organization_audit_logs_created_at').on(table.created_at),
+    index('IDX_organization_audit_logs_details_email')
+      .on(sql`("details"->>'email')`)
+      .where(sql`${table.details}->>'email' IS NOT NULL`)
+      .concurrently(),
+    index('IDX_organization_audit_logs_details_emails')
+      .using('gin', sql`("details"->'emails')`)
+      .where(sql`jsonb_typeof(${table.details}->'emails') = 'array'`)
+      .concurrently(),
   ]
 );
 

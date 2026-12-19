@@ -88,9 +88,10 @@ const EnvVarsSchema = z
       .optional(),
     MANAGER_BASE_URL: OriginSchema.optional(),
     /**
-     * The app accounts on the platform-admin staff list, comma separated. It gates the emergency
-     * signing-key removal (`uts:keys.revoke-kid`); an empty list refuses every staff mint and
-     * every removal, so the break-glass route is armed only by naming its operators.
+     * The app accounts on the platform-admin staff list, comma separated. It gates both staff-only
+     * routes — emergency signing-key removal (`uts:keys.revoke-kid`) and credential-recovery clear
+     * — and minting of staff-only scopes; an absent or empty list refuses every staff mint and
+     * both routes, so the break-glass routes are armed only by naming their operators.
      */
     UTS_STAFF_ACCOUNT_IDS: z
       .string()
@@ -200,7 +201,10 @@ export type UtsConfig = {
   accountImportSsoPolicy?: true;
   /** Production's one admitted app user id; absent refuses every id there. */
   accountImportCanaryId?: string;
-  /** The platform-admin staff accounts the emergency key removal admits; absent refuses all. */
+  /**
+   * The platform-admin staff accounts the staff-only routes (emergency key removal and
+   * credential-recovery clear) and staff-only scope mints admit; absent refuses all.
+   */
   staffAccountIds?: ReadonlySet<string>;
   /**
    * Emits an SSO sign-in's `sso_org` claim on interactive access tokens. Absent keeps it off, so
@@ -310,7 +314,8 @@ export type Env = {
   LOGIN_ROTATION_PERIOD_SECONDS?: string;
   /**
    * The identity store's primary Hyperdrive config, bound once the environment's identity store is
-   * provisioned. `identityStoreBinding` (src/grants/binding.ts) is the only reader.
+   * provisioned. `identityStoreBinding` (src/grants/binding.ts) is the shared reader; some modules
+   * also read `env.IDENTITY_STORE` directly.
    */
   IDENTITY_STORE?: Hyperdrive;
   /** Dedicated primary Hyperdrive for the account-import route. Never falls back to IDENTITY_STORE. */
@@ -318,9 +323,11 @@ export type Env = {
   /**
    * The identity store's operator Hyperdrive config (logins `uts_kid_revoker_a`/`_b` inheriting
    * the `uts_kid_revoker` capability role of 0048 — never `uts_owner`, which is NOLOGIN), bound once the
-   * environment provisions it; it serves the emergency signing-key revocation write only
-   * (design 5.7) and never falls back to IDENTITY_STORE. `operatorStoreBinding`
-   * (src/grants/binding.ts) is the only reader.
+   * environment provisions it; it serves the emergency signing-key revocation write
+   * (`uts.revoke_signing_key`) and credential-recovery quarantine clear
+   * (`uts.clear_credential_recovery`) (design 5.7), and never falls back to IDENTITY_STORE.
+   * `operatorStoreBinding` (src/grants/binding.ts) is the only reader; both staff routes fail
+   * closed while it is absent.
    */
   IDENTITY_STORE_OPERATOR?: Hyperdrive;
   /**

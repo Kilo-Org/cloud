@@ -288,9 +288,9 @@ export function createSessionEventQueries(
     params: InsertEventParams & { entityId?: string },
     unique: boolean,
     trackInsertion: boolean
-  ) => {
+  ): { id: number; cursor: number } | null => {
     let overflow = false;
-    const id = storage.transactionSync(() => {
+    const written = storage.transactionSync(() => {
       if (unique && params.entityId !== undefined) {
         const existing = db
           .select({ id: events.id })
@@ -340,41 +340,58 @@ export function createSessionEventQueries(
         costTotals.recordWrite(insertedId, before, after);
       }
       if (trackInsertion) overflow = noteInsertedRow(insertedId, params.entityId);
-      return insertedId;
+      return { id: insertedId, cursor };
     });
     // Arm outside the transaction: the hook reads and writes alarm state.
     if (overflow) queueMicrotask(() => options?.onPrunableOverflow?.());
-    return id;
+    return written;
+  };
+
+  const requireWritten = (
+    written: { id: number; cursor: number } | null,
+    message: string
+  ): { id: number; cursor: number } => {
+    if (written === null) throw new Error(message);
+    return written;
+  };
+
+  const insertWithCursor = (params: InsertEventParams): { id: number; cursor: number } => {
+    return requireWritten(write(params, false, true), 'Event insert failed');
+  };
+
+  const upsertWithCursor = (params: UpsertEventParams): { id: number; cursor: number } => {
+    // A re-upsert of an existing row adds no row, so it must not move the
+    // high-water mark or the count. Read existence once the cache exists (or
+    // for a prunable entity, whose rows are rare); a new prunable entity that
+    // lands while the cache is absent is counted by lazy initialization.
+    const tracked = readPrunableCountState() !== null;
+    const existed =
+      (tracked || isPrunableEntityId(params.entityId)) &&
+      db
+        .select({ id: events.id })
+        .from(events)
+        .where(eq(events.entity_id, params.entityId))
+        .get() !== undefined;
+    return requireWritten(write(params, false, !existed), 'Event upsert failed');
   };
 
   return {
     ...createEventQueries(db, storage.sql),
     /** A new revision with no row write, for a live change whose row is written later. */
     advanceCursor,
+    insertWithCursor,
     insert(params: InsertEventParams): number {
-      const id = write(params, false, true);
-      if (id === null) throw new Error('Event insert failed');
-      return id;
+      return insertWithCursor(params).id;
     },
+    upsertWithCursor,
     upsert(params: UpsertEventParams): number {
-      // A re-upsert of an existing row adds no row, so it must not move the
-      // high-water mark or the count. Read existence once the cache exists (or
-      // for a prunable entity, whose rows are rare); a new prunable entity that
-      // lands while the cache is absent is counted by lazy initialization.
-      const tracked = readPrunableCountState() !== null;
-      const existed =
-        (tracked || isPrunableEntityId(params.entityId)) &&
-        db
-          .select({ id: events.id })
-          .from(events)
-          .where(eq(events.entity_id, params.entityId))
-          .get() !== undefined;
-      const id = write(params, false, !existed);
-      if (id === null) throw new Error('Event upsert failed');
-      return id;
+      return upsertWithCursor(params).id;
+    },
+    insertUniqueWithCursor(params: UpsertEventParams): { id: number; cursor: number } | null {
+      return write(params, true, true);
     },
     insertUnique(params: UpsertEventParams): number | null {
-      return write(params, true, true);
+      return write(params, true, true)?.id ?? null;
     },
     /**
      * Rewrite existing buffered rows in one transaction, each by primary key

@@ -1,5 +1,4 @@
 import type {
-  CloudStatusData,
   PreparationAttempt,
   PreparationStepSnapshot,
   PreparingEventDataV2,
@@ -58,20 +57,39 @@ function isPreparationEvent(data: unknown): data is PreparingEventDataV2 {
   );
 }
 
-function parseSnapshot(payload: string): PreparationSnapshot | null {
+type ParsedSnapshot = { attemptId: string | null; snapshot: PreparationSnapshot };
+
+function parseSnapshotEntry(payload: string): ParsedSnapshot | null {
   try {
     const data: unknown = JSON.parse(payload);
     if (!isRecord(data)) return null;
+    const attemptId = typeof data.attemptId === 'string' ? data.attemptId : null;
     if (data.action === 'attempt_snapshot' && isRecord(data.attempt)) {
-      return { action: data.action, attempt: data.attempt as Omit<PreparationAttempt, 'steps'> };
+      return {
+        attemptId,
+        snapshot: {
+          action: data.action,
+          attempt: data.attempt as Omit<PreparationAttempt, 'steps'>,
+        },
+      };
     }
     if (data.action === 'step_snapshot' && isRecord(data.stepSnapshot)) {
-      return { action: data.action, stepSnapshot: data.stepSnapshot as PreparationStepSnapshot };
+      return {
+        attemptId,
+        snapshot: {
+          action: data.action,
+          stepSnapshot: data.stepSnapshot as PreparationStepSnapshot,
+        },
+      };
     }
   } catch {
     return null;
   }
   return null;
+}
+
+function parseSnapshot(payload: string): PreparationSnapshot | null {
+  return parseSnapshotEntry(payload)?.snapshot ?? null;
 }
 
 function utf8Tail(text: string, maxBytes: number): { text: string; truncated: boolean } {
@@ -322,8 +340,6 @@ export function materializePreparationEvent(
   return true;
 }
 
-const STALE_RUNNING_ATTEMPT_TIMEOUT_MS = 15 * 60 * 1000;
-
 /** Read the materialized snapshot of one attempt, without its steps. */
 export function readPreparationAttempt(
   eventQueries: SessionEventQueries,
@@ -332,6 +348,17 @@ export function readPreparationAttempt(
   const row = eventQueries.findByEntityId(attemptEntityId(attemptId));
   const snapshot = row ? parseSnapshot(row.payload) : null;
   return snapshot?.action === 'attempt_snapshot' ? snapshot.attempt : null;
+}
+
+function comparePreparationSteps(a: PreparationStepSnapshot, b: PreparationStepSnapshot): number {
+  if ((a.startedRevision === undefined) !== (b.startedRevision === undefined)) {
+    return a.startedRevision === undefined ? -1 : 1;
+  }
+  return (
+    (a.startedRevision ?? 0) - (b.startedRevision ?? 0) ||
+    a.startedAt - b.startedAt ||
+    a.id.localeCompare(b.id)
+  );
 }
 
 /** Read the materialized step snapshots of one attempt. */
@@ -344,16 +371,7 @@ export function readPreparationSteps(
     const snapshot = parseSnapshot(row.payload);
     if (snapshot?.action === 'step_snapshot') steps.push(snapshot.stepSnapshot);
   }
-  return steps.sort((a, b) => {
-    if ((a.startedRevision === undefined) !== (b.startedRevision === undefined)) {
-      return a.startedRevision === undefined ? -1 : 1;
-    }
-    return (
-      (a.startedRevision ?? 0) - (b.startedRevision ?? 0) ||
-      a.startedAt - b.startedAt ||
-      a.id.localeCompare(b.id)
-    );
-  });
+  return steps.sort(comparePreparationSteps);
 }
 
 export function readLatestPreparationAttemptForMessage(
@@ -376,13 +394,24 @@ export function readLatestPreparationAttemptForMessage(
  */
 export function listPreparationAttempts(eventQueries: SessionEventQueries): PreparationAttempt[] {
   const attempts: PreparationAttempt[] = [];
+  const stepsByAttempt = new Map<string, PreparationStepSnapshot[]>();
   for (const row of eventQueries.findByEntityPrefix('preparation/attempt/')) {
-    const snapshot = parseSnapshot(row.payload);
-    if (snapshot?.action !== 'attempt_snapshot') continue;
-    const steps = readPreparationSteps(eventQueries, snapshot.attempt.id).map(
-      ({ outputTail: _outputTail, outputTruncated: _outputTruncated, ...step }) => step
-    );
-    attempts.push({ ...snapshot.attempt, steps });
+    const entry = parseSnapshotEntry(row.payload);
+    if (!entry) continue;
+    const { snapshot } = entry;
+    if (snapshot.action === 'attempt_snapshot') {
+      attempts.push({ ...snapshot.attempt, steps: [] });
+      continue;
+    }
+    if (entry.attemptId === null) continue;
+    const steps = stepsByAttempt.get(entry.attemptId);
+    if (steps) steps.push(snapshot.stepSnapshot);
+    else stepsByAttempt.set(entry.attemptId, [snapshot.stepSnapshot]);
+  }
+  for (const attempt of attempts) {
+    attempt.steps = (stepsByAttempt.get(attempt.id) ?? [])
+      .sort(comparePreparationSteps)
+      .map(({ outputTail: _outputTail, outputTruncated: _outputTruncated, ...step }) => step);
   }
   return attempts.sort((a, b) => a.startedAt - b.startedAt);
 }
@@ -500,51 +529,6 @@ export function finalizeOtherRunningAttemptsForMessage(
     );
   }
   return events;
-}
-
-/**
- * Repair attempts stranded in 'running'. Preparation is hard-capped well
- * below this timeout, so a running attempt whose snapshots stopped updating
- * this long ago lost its terminal event (e.g. the wrapper's progress channel
- * dropped before `attempt_completed` was delivered). Rewrites the
- * materialized snapshots so replaying clients see a terminal attempt instead
- * of a forever-running one.
- */
-export function reconcileStalePreparationAttempts(
-  eventQueries: SessionEventQueries,
-  options: { now: number; sessionPrepared: boolean }
-): void {
-  for (const row of eventQueries.findByEntityPrefix('preparation/attempt/')) {
-    const snapshot = parseSnapshot(row.payload);
-    if (snapshot?.action !== 'attempt_snapshot') continue;
-    if (snapshot.attempt.status !== 'running') continue;
-    if (options.now - row.timestamp < STALE_RUNNING_ATTEMPT_TIMEOUT_MS) continue;
-
-    finalizePreparationAttempt(eventQueries, snapshot.attempt.id, {
-      ...(options.sessionPrepared
-        ? { status: 'completed' as const }
-        : { status: 'failed' as const, safeError: 'Preparation did not complete' }),
-      timestamp: row.timestamp,
-    });
-  }
-}
-
-/**
- * Map a 'preparing' stream event to the `cloud.status` broadcast that should
- * accompany legacy preparation, or null when none should be sent. V2 status
- * comes from the materialized attempt in the SDK.
- */
-export function cloudStatusForPreparingEvent(
-  data: unknown,
-  _applied: boolean
-): CloudStatusData['cloudStatus'] | null {
-  if (!isRecord(data)) return null;
-  if (data.version === 2) return null;
-  const step = typeof data.step === 'string' ? { step: data.step } : {};
-  const message = typeof data.message === 'string' ? { message: data.message } : {};
-  if (data.step === 'ready') return { type: 'ready' };
-  if (data.step === 'failed') return { type: 'error', ...message };
-  return { type: 'preparing', ...step, ...message };
 }
 
 export function getPreparationSnapshots(eventQueries: SessionEventQueries): StoredEvent[] {

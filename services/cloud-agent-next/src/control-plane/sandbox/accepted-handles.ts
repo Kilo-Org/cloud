@@ -124,6 +124,8 @@ const entrySchema = z
 
 const storeSchema = z.record(z.string().min(1), z.array(entrySchema));
 
+export type AcceptedHandleStore = Record<string, AcceptedRuntimeProxyHandle[]>;
+
 export async function digestRuntimeProxyHandle(handle: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(handle));
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -139,13 +141,17 @@ export function constantTimeEqual(left: string, right: string): boolean {
   return difference === 0;
 }
 
-async function readStore(
-  storage: AcceptedHandleStorage
-): Promise<Record<string, AcceptedRuntimeProxyHandle[]>> {
-  const raw = await storage.get<unknown>(ACCEPTED_HANDLES_KEY);
+function parseStore(raw: unknown): AcceptedHandleStore {
   if (raw === undefined) return {};
   const parsed = storeSchema.safeParse(raw);
   return parsed.success ? parsed.data : {};
+}
+
+/** Loads and validates one snapshot of the accepted-handle store. */
+export async function readAcceptedHandleStore(
+  storage: AcceptedHandleStorage
+): Promise<AcceptedHandleStore> {
+  return parseStore(await storage.get<unknown>(ACCEPTED_HANDLES_KEY));
 }
 
 /**
@@ -179,8 +185,21 @@ export async function hasAcceptedScopeHandle(
   scopeGrantId: string,
   fence: AcceptedHandleFence
 ): Promise<boolean> {
+  return hasAcceptedScopeHandleFromStore(
+    await readAcceptedHandleStore(storage),
+    scopeGrantId,
+    fence
+  );
+}
+
+/** Store-backed adoption-marker check, including an expired marker entry. */
+export function hasAcceptedScopeHandleFromStore(
+  store: AcceptedHandleStore,
+  scopeGrantId: string,
+  fence: AcceptedHandleFence
+): boolean {
   return (
-    (await listAcceptedHandlesForScopeIncludingExpired(storage, scopeGrantId, fence)).length > 0
+    listAcceptedHandlesForScopeIncludingExpiredFromStore(store, scopeGrantId, fence).length > 0
   );
 }
 
@@ -195,7 +214,21 @@ export async function listAcceptedHandlesForScope(
   fence: AcceptedHandleFence,
   now = Date.now()
 ): Promise<AcceptedRuntimeProxyHandle[]> {
-  const store = await readStore(storage);
+  return listAcceptedHandlesForScopeFromStore(
+    await readAcceptedHandleStore(storage),
+    scopeGrantId,
+    fence,
+    now
+  );
+}
+
+/** Unexpired accepted entries for one scope under the fence, from a loaded store. */
+export function listAcceptedHandlesForScopeFromStore(
+  store: AcceptedHandleStore,
+  scopeGrantId: string,
+  fence: AcceptedHandleFence,
+  now = Date.now()
+): AcceptedRuntimeProxyHandle[] {
   return (store[scopeGrantId] ?? []).filter(
     entry => entry.exp > now && sameRuntimeProxyControlBinding(entry.fence, fence)
   );
@@ -213,7 +246,19 @@ export async function listAcceptedHandlesForScopeIncludingExpired(
   scopeGrantId: string,
   fence: AcceptedHandleFence
 ): Promise<AcceptedRuntimeProxyHandle[]> {
-  const store = await readStore(storage);
+  return listAcceptedHandlesForScopeIncludingExpiredFromStore(
+    await readAcceptedHandleStore(storage),
+    scopeGrantId,
+    fence
+  );
+}
+
+/** Every accepted entry for one scope under the fence, including expired, from a loaded store. */
+export function listAcceptedHandlesForScopeIncludingExpiredFromStore(
+  store: AcceptedHandleStore,
+  scopeGrantId: string,
+  fence: AcceptedHandleFence
+): AcceptedRuntimeProxyHandle[] {
   return (store[scopeGrantId] ?? []).filter(entry =>
     sameRuntimeProxyControlBinding(entry.fence, fence)
   );
@@ -237,9 +282,7 @@ export function addAcceptedHandleSync(
   now = Date.now(),
   exactConnection = false
 ): 'added' | 'present' | 'full' {
-  const raw = store.get<unknown>(ACCEPTED_HANDLES_KEY);
-  const parsed = raw === undefined ? undefined : storeSchema.safeParse(raw);
-  const data: Record<string, AcceptedRuntimeProxyHandle[]> = parsed?.success ? parsed.data : {};
+  const data: AcceptedHandleStore = parseStore(store.get<unknown>(ACCEPTED_HANDLES_KEY));
   const previous = data[scopeGrantId] ?? [];
   const current = pruneForAdd(
     exactConnection
@@ -288,7 +331,21 @@ export async function lookupAcceptedHandle(
   now = Date.now()
 ): Promise<AcceptedHandleMatch | undefined> {
   const digest = await digestRuntimeProxyHandle(handleString);
-  const store = await readStore(storage);
+  return lookupAcceptedHandleDigestFromStore(
+    await readAcceptedHandleStore(storage),
+    digest,
+    fence,
+    now
+  );
+}
+
+/** Serving lookup by digest from a loaded store; expired entries are rejected. */
+export function lookupAcceptedHandleDigestFromStore(
+  store: AcceptedHandleStore,
+  digest: string,
+  fence: AcceptedHandleFence,
+  now = Date.now()
+): AcceptedHandleMatch | undefined {
   for (const [scopeGrantId, entries] of Object.entries(store)) {
     for (const entry of entries) {
       if (entry.exp <= now) continue;
@@ -309,7 +366,19 @@ export async function acceptedHandleIssuerLocator(
   issuerSessionId: string,
   now = Date.now()
 ): Promise<AcceptedHandleIssuerLocator | null> {
-  const store = await readStore(storage);
+  return acceptedHandleIssuerLocatorFromStore(
+    await readAcceptedHandleStore(storage),
+    issuerSessionId,
+    now
+  );
+}
+
+/** Issuer locator lookup from a loaded store. */
+export function acceptedHandleIssuerLocatorFromStore(
+  store: AcceptedHandleStore,
+  issuerSessionId: string,
+  now = Date.now()
+): AcceptedHandleIssuerLocator | null {
   let best: AcceptedHandleIssuerLocator | null = null;
   for (const entries of Object.values(store)) {
     for (const entry of entries) {

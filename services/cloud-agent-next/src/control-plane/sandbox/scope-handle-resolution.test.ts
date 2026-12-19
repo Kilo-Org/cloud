@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionCredentialGrant } from '../../sandbox-control/session-credentials.js';
 import {
+  hasAcceptedScopeHandleFromStore,
+  listAcceptedHandlesForScopeFromStore,
+  lookupAcceptedHandleDigestFromStore,
+  type AcceptedHandleFence,
+  type AcceptedHandleStore,
+} from './accepted-handles.js';
+import {
   decideRenewedScopeCandidate,
   selectScopeHandleCandidates,
   type ScopeHandleRoute,
@@ -64,6 +71,57 @@ describe('selectScopeHandleCandidates', () => {
     });
     expect(candidates.map(candidate => candidate.member.sessionId)).toEqual(['s2', 's1']);
     expect(candidates.map(candidate => candidate.ready)).toEqual([true, false]);
+  });
+});
+
+describe('accepted-handle store selectors', () => {
+  const fence: AcceptedHandleFence = {
+    plane: 'control',
+    allocationId: 'alloc-1',
+    providerInstanceId: 'provider-1',
+    connectionId: 'conn-1',
+    wrapperInstanceId: 'wrapper-1',
+  };
+  const digest = 'a'.repeat(64);
+
+  it('keeps an expired entry as the adoption marker while serving lookups reject it', () => {
+    const store: AcceptedHandleStore = {
+      'scope-1': [
+        {
+          handleDigest: digest,
+          issuerSessionId: 's1',
+          scopeId: 'scope-1',
+          exp: 100,
+          fence,
+        },
+      ],
+    };
+
+    expect(hasAcceptedScopeHandleFromStore(store, 'scope-1', fence)).toBe(true);
+    expect(listAcceptedHandlesForScopeFromStore(store, 'scope-1', fence, 200)).toEqual([]);
+    expect(lookupAcceptedHandleDigestFromStore(store, digest, fence, 200)).toBeUndefined();
+  });
+
+  it('serves an unexpired entry under the same control binding', () => {
+    const store: AcceptedHandleStore = {
+      'scope-1': [
+        {
+          handleDigest: digest,
+          issuerSessionId: 's1',
+          scopeId: 'scope-1',
+          exp: 300,
+          fence,
+        },
+      ],
+    };
+    const reconnected = { ...fence, connectionId: 'conn-2' };
+
+    expect(listAcceptedHandlesForScopeFromStore(store, 'scope-1', reconnected, 200)).toHaveLength(
+      1
+    );
+    expect(lookupAcceptedHandleDigestFromStore(store, digest, reconnected, 200)).toMatchObject({
+      scopeGrantId: 'scope-1',
+    });
   });
 });
 

@@ -8,7 +8,13 @@ import type {
   ControlPlaneWrapperFrame,
 } from '../../shared/control-plane-protocol.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
-import { createPendingRequests } from './control-requests.js';
+import {
+  beginControlRequest,
+  createPendingRequests,
+  requestTerminal,
+  requestWorktreeGit,
+  type ControlOwners,
+} from './control-requests.js';
 import migrations from './drizzle/migrations.js';
 import type { Platform } from './platform.js';
 import { WorkspaceIo } from './workspace-io.js';
@@ -245,6 +251,8 @@ async function createFixture(
   return {
     io,
     db,
+    platform,
+    owners,
     statements,
     pending,
     socket,
@@ -470,6 +478,74 @@ describe('WorkspaceIo activity touch', () => {
     });
     expect(deleted.touchCount).toBe(0);
     expect(deleted.sentFrames).toHaveLength(0);
+  });
+});
+
+describe('Control request workspace metadata', () => {
+  it('reads workspace metadata once and fences worktree.git once', async () => {
+    const fixture = await createFixture();
+    const owners = fixture.owners as unknown as ControlOwners;
+    owners.wrapper.attachment = () => ({ worktreeGit: true }) as never;
+    fixture.statements.length = 0;
+
+    const result = await requestWorktreeGit(fixture.platform, fixture.db, owners, {
+      session: { sessionId: 's1', kiloSessionId: 'k1', directory: '/workspace' },
+      payload: { operation: 'sync' },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(fixture.statements.filter(sql => sql.includes('workspace_spec'))).toHaveLength(1);
+    expect(fixture.fences).toEqual(['workspace_mutation']);
+  });
+
+  it('reads workspace metadata once and keeps only the terminal fence', async () => {
+    const fixture = await createFixture();
+    const owners = fixture.owners as unknown as ControlOwners;
+    fixture.statements.length = 0;
+
+    const result = await requestTerminal(fixture.platform, fixture.db, owners, {
+      operation: 'close',
+      session: { sessionId: 's1', kiloSessionId: 'k1', directory: '/workspace' },
+      payload: { ptyId: 'pty-1' },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(fixture.statements.filter(sql => sql.includes('workspace_spec'))).toHaveLength(1);
+    expect(fixture.fences).toEqual(['terminal']);
+  });
+
+  it('refuses worktree.git and terminal mutations on a deleted sandbox_v1 workspace', async () => {
+    const fixture = await createFixture({ desiredState: 'deleted' });
+    const owners = fixture.owners as unknown as ControlOwners;
+    owners.wrapper.attachment = () => ({ worktreeGit: true }) as never;
+
+    const terminal = await requestTerminal(fixture.platform, fixture.db, owners, {
+      operation: 'close',
+      session: { sessionId: 's1', kiloSessionId: 'k1', directory: '/workspace' },
+      payload: { ptyId: 'pty-1' },
+    });
+    const git = await requestWorktreeGit(fixture.platform, fixture.db, owners, {
+      session: { sessionId: 's1', kiloSessionId: 'k1', directory: '/workspace' },
+      payload: { operation: 'sync' },
+    });
+    const handoff = await beginControlRequest(fixture.db, owners, {
+      type: 'worktree.git',
+      requestId: 'req-deleted',
+      session: { sessionId: 's1', kiloSessionId: 'k1', directory: '/workspace' },
+      payload: { operation: 'sync' },
+    });
+
+    for (const result of [terminal, git]) {
+      expect(result).toEqual({
+        ok: false,
+        error: { code: 'not_ready', message: 'The workspace is not available', retryable: true },
+      });
+    }
+    expect('error' in handoff && handoff.error).toEqual({
+      ok: false,
+      error: { code: 'not_ready', message: 'The workspace is not available', retryable: true },
+    });
+    expect(fixture.sentFrames).toHaveLength(0);
   });
 });
 

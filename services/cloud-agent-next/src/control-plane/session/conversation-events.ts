@@ -39,7 +39,7 @@ export function persistConversationEvent(input: {
   let liveProperties = publicEventProperties(event);
   let properties: Record<string, unknown> = liveProperties;
   let type = event.type;
-  const stored = (id: number, cursor?: number): StoredEvent => ({
+  const stored = (id: number, cursor: number): StoredEvent => ({
     id,
     execution_id: '',
     session_id: sessionId,
@@ -48,7 +48,7 @@ export function persistConversationEvent(input: {
     timestamp,
     // An unpersisted delta has no row revision; borrowing the current cursor would make
     // clients treat later deltas for the same part as duplicates.
-    ...(id === 0 ? {} : { mutation_cursor: cursor ?? queries.getUpdateCursor() }),
+    ...(id === 0 ? {} : { mutation_cursor: cursor }),
   });
   if (type === 'conversation.source') {
     const source = kilo2ConversationSourceSchema.safeParse(properties.source);
@@ -87,7 +87,7 @@ export function persistConversationEvent(input: {
         ? 'reasoning'
         : undefined;
     // Other native events are live only and touch no row.
-    if (!kind) return stored(0);
+    if (!kind) return stored(0, 0);
     const text = textEventSchema.safeParse(native.data);
     if (!text.success) return null;
     const delta = native.type.endsWith('.delta');
@@ -98,7 +98,7 @@ export function persistConversationEvent(input: {
         if (bufferedEntry.properties.sessionID !== parsed.data.sessionID) {
           input.partText.flush();
           input.partText.delete(messageEntityId);
-          return stored(0);
+          return stored(0, 0);
         }
         // Write this row once from the buffered state instead of flushing it
         // and reading the just-written payload back.
@@ -108,7 +108,7 @@ export function persistConversationEvent(input: {
     }
     const buffered = bufferedEntry ?? bufferFromRow(queries, messageEntityId, sessionId, timestamp);
     if (buffered === undefined || buffered.properties.sessionID !== parsed.data.sessionID)
-      return stored(0);
+      return stored(0, 0);
     const content = [...(buffered.properties.message.content ?? [])];
     let index: number | undefined;
     for (let partIndex = 0, seen = 0; partIndex < content.length; partIndex++) {
@@ -142,7 +142,7 @@ export function persistConversationEvent(input: {
     type = 'conversation.message.updated';
     properties = next;
   } else return null;
-  const id = queries.upsert({
+  const written = queries.upsertWithCursor({
     executionId: '',
     sessionId,
     streamEventType: 'kilocode',
@@ -152,7 +152,7 @@ export function persistConversationEvent(input: {
   });
   // This full write supersedes any warm pre-flush row for the same entity.
   input.partText.delete(entityId);
-  return stored(id);
+  return stored(written.id, written.cursor);
 }
 
 function payload(name: string, data: Record<string, unknown>) {

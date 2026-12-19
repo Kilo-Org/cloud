@@ -86,7 +86,7 @@ export function persistSessionEvent(input: {
   let timestamp =
     input.event.timestamp === undefined ? Date.now() : Date.parse(input.event.timestamp);
   if (!Number.isFinite(timestamp)) timestamp = Date.now();
-  const stored = (id: number, cursor?: number): StoredEvent => ({
+  const stored = (id: number, cursor: number): StoredEvent => ({
     id,
     execution_id: '',
     session_id: input.sessionId,
@@ -97,10 +97,10 @@ export function persistSessionEvent(input: {
       properties: liveProperties,
     }),
     timestamp,
-    ...(id === 0 ? {} : { mutation_cursor: cursor ?? queries.getUpdateCursor() }),
+    ...(id === 0 ? {} : { mutation_cursor: cursor }),
   });
   // A payload this store cannot key is still a valid live event; deliver it unpersisted.
-  const liveOnly = () => stored(0);
+  const liveOnly = () => stored(0, 0);
 
   if (type === 'message.updated') {
     const parsed = infoSchema.safeParse(properties.info);
@@ -225,17 +225,16 @@ export function persistSessionEvent(input: {
     payload,
     timestamp,
   };
-  const id =
+  if (entityId === undefined && !persistedNames.has(type)) return stored(0, 0);
+  const written =
     entityId === undefined
-      ? persistedNames.has(type)
-        ? queries.insert(params)
-        : 0
+      ? queries.insertWithCursor(params)
       : unique
-        ? queries.insertUnique({ ...params, entityId })
-        : queries.upsert({ ...params, entityId });
+        ? queries.insertUniqueWithCursor({ ...params, entityId })
+        : queries.upsertWithCursor({ ...params, entityId });
   if (entityId !== undefined) {
     // Full, replacement, or removal writes supersede any warm buffered row.
     input.partText.delete(entityId);
   }
-  return id === null ? null : stored(id);
+  return written === null ? null : stored(written.id, written.cursor);
 }

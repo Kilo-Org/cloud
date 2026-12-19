@@ -249,6 +249,127 @@ it('reuses the cursor from advanceCursor for buffered v1 deltas without a cursor
   expect(stored?.mutation_cursor).toBe(queries.getUpdateCursor());
 });
 
+it('returns the persisted mutation cursor without reading event_mutation_cursor on event writes', async () => {
+  const { queries, statements, publish } = await fixture();
+  const cases: {
+    name: string;
+    event: SandboxControlSessionEventInput;
+    seed?: boolean;
+  }[] = [
+    { name: 'v1 insert', event: { type: 'session.error', properties: {} } },
+    {
+      name: 'v1 upsert',
+      event: {
+        type: 'message.updated',
+        properties: {
+          info: {
+            id: 'msg_upsert_cursor',
+            sessionID: kiloSessionId,
+            role: 'assistant',
+            time: { created: 1 },
+          },
+        },
+      },
+    },
+    {
+      name: 'v1 insertUnique',
+      seed: true,
+      event: {
+        type: 'message.updated',
+        properties: {
+          info: {
+            id: 'msg_unique_cursor',
+            sessionID: kiloSessionId,
+            role: 'assistant',
+            time: { created: 1 },
+          },
+        },
+      },
+    },
+    {
+      name: 'conversation source',
+      event: {
+        type: 'conversation.source',
+        properties: {
+          sessionID: kiloSessionId,
+          source: { ...source, session: { ...source.session, id: kiloSessionId } },
+        },
+      },
+    },
+    {
+      name: 'conversation message',
+      event: {
+        type: 'conversation.message.updated',
+        properties: {
+          sessionID: kiloSessionId,
+          source: { ...source, session: { ...source.session, id: kiloSessionId } },
+          message: {
+            id: 'msg_native_cursor',
+            type: 'assistant',
+            time: { created: 2 },
+            content: [{ type: 'text', text: 'Hello' }],
+          },
+        },
+      } as SandboxControlSessionEventInput,
+    },
+  ];
+  for (const testCase of cases) {
+    statements.length = 0;
+    const stored = publish(testCase.event, testCase.seed);
+    expect(stored, testCase.name).not.toBeNull();
+    if (stored === null) continue;
+    expect(
+      statements.filter(statement => selectFrom(statement.sql, 'event_mutation_cursor')),
+      testCase.name
+    ).toHaveLength(0);
+    expect(stored.mutation_cursor, testCase.name).toBe(queries.getUpdateCursor());
+    expect(queries.findById(stored.id)?.mutation_cursor, testCase.name).toBe(
+      stored.mutation_cursor
+    );
+  }
+
+  publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_done_cursor',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_native_cursor',
+          ordinal: 0,
+          delta: ' world',
+        },
+      },
+    },
+  });
+  statements.length = 0;
+  const done = publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_done_cursor_final',
+        type: 'session.text.done',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_native_cursor',
+          ordinal: 0,
+          text: 'Hello world',
+        },
+      },
+    },
+  });
+  expect(done).not.toBeNull();
+  expect(
+    statements.filter(statement => selectFrom(statement.sql, 'event_mutation_cursor'))
+  ).toHaveLength(0);
+  expect(done?.mutation_cursor).toBe(queries.getUpdateCursor());
+});
+
 it('writes a buffered conversation .done event once without flushing or reading the row back', async () => {
   const { queries, statements, publish } = await fixture();
   publish({
@@ -409,8 +530,8 @@ it('restores the buffered message when a .done upsert throws inside the transact
     },
   });
 
-  const upsert = queries.upsert;
-  queries.upsert = () => {
+  const upsert = queries.upsertWithCursor;
+  queries.upsertWithCursor = () => {
     throw new Error('write failed');
   };
   try {
@@ -436,7 +557,7 @@ it('restores the buffered message when a .done upsert throws inside the transact
       )
     ).toThrow('write failed');
   } finally {
-    queries.upsert = upsert;
+    queries.upsertWithCursor = upsert;
   }
   expect(partText.get('message/msg_done_rollback', 'message')?.properties.message.content).toEqual([
     { type: 'text', text: 'Hello buffered' },

@@ -7,7 +7,6 @@ import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-s
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import { cors } from 'hono/cors';
 import { useWorkersLogger } from 'workers-tagged-logger';
 import type { MiddlewareHandler } from 'hono';
@@ -430,35 +429,6 @@ app.get('/connect', async c => {
     return c.json({ error: 'Unauthorized' }, 401);
   }
   const { userId, deviceSessionId } = consumed;
-  if (deviceSessionId) {
-    let active: boolean;
-    try {
-      active = await findActiveDeviceSession(
-        c.env.HYPERDRIVE.connectionString,
-        deviceSessionId,
-        userId
-      );
-    } catch {
-      console.error(
-        JSON.stringify({
-          event: 'device_session_check_failed',
-          receiver: 'event-service',
-          stage: 'ticket_redeem',
-        })
-      );
-      return c.json({ error: 'Service temporarily unavailable' }, 503);
-    }
-    if (!active) {
-      console.warn(
-        JSON.stringify({
-          event: 'device_session_revoked',
-          receiver: 'event-service',
-          stage: 'ticket_redeem',
-        })
-      );
-      return c.json({ error: 'Unauthorized' }, 401);
-    }
-  }
   logger.setTags({ userId });
   logger.debug('connect: websocket upgrade', { userId });
 
@@ -500,7 +470,7 @@ app.get('/connect', async c => {
   }
 
   const responseHeaders = new Headers(response.headers);
-  if (shouldEchoProtocol) {
+  if (shouldEchoProtocol && response.status === 101) {
     responseHeaders.set('Sec-WebSocket-Protocol', ACCEPTED_WEBSOCKET_PROTOCOL);
   }
   return new Response(response.body, {

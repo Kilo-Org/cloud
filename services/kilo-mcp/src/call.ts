@@ -16,6 +16,7 @@ import {
   cloudAgentAuthorityInputSchema,
   cloudAgentAuthorityProcedureKind,
   validateCloudAgentAuthorityRequest,
+  type CloudAgentAuthority,
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
 import {
   JsonRpcFailure,
@@ -80,6 +81,52 @@ export const TRUNCATION_MARKER = '[truncated]';
  * code generation, so the worker can validate input on the network.
  */
 const validatorCache = new WeakMap<object, Validator>();
+
+/**
+ * Scoped schemas resolved by `callCatalogEndpoint`, bounded and time-limited.
+ * The cached schema object is reused as-is, so `validatorFor`'s WeakMap keyed
+ * by schema identity hits while warm instead of recompiling a Validator.
+ */
+const SCOPED_SCHEMA_CACHE_MAX_ENTRIES = 128;
+const SCOPED_SCHEMA_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type CachedScopedSchema = {
+  inputSchema: Record<string, unknown>;
+  expiresAt: number;
+};
+
+const scopedSchemaCache = new Map<string, CachedScopedSchema>();
+
+/** Drop every cached scoped schema; used by tests and scope invalidation. */
+export function clearScopedSchemaCache(): void {
+  scopedSchemaCache.clear();
+}
+
+function scopedSchemaFor(authority: CloudAgentAuthority, path: string): Record<string, unknown> {
+  const key = `${
+    authority.organizationId === null ? 'personal' : `org:${authority.organizationId}`
+  }\u0000${authority.environmentSetup ? 'environment-setup' : 'default'}\u0000${path}`;
+  const now = Date.now();
+  const cached = scopedSchemaCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    // Refresh recency so the Map insertion order remains a bounded LRU.
+    scopedSchemaCache.delete(key);
+    scopedSchemaCache.set(key, cached);
+    return cached.inputSchema;
+  }
+  if (cached) scopedSchemaCache.delete(key);
+  // A rejected procedure throws here and is never cached.
+  const inputSchema = cloudAgentAuthorityInputSchema(authority, path);
+  if (scopedSchemaCache.size >= SCOPED_SCHEMA_CACHE_MAX_ENTRIES) {
+    const oldestKey = scopedSchemaCache.keys().next().value;
+    if (oldestKey !== undefined) scopedSchemaCache.delete(oldestKey);
+  }
+  scopedSchemaCache.set(key, {
+    inputSchema,
+    expiresAt: now + SCOPED_SCHEMA_CACHE_TTL_MS,
+  });
+  return inputSchema;
+}
 
 function draftFor(inputSchema: Record<string, unknown>): SchemaDraft {
   const declared = inputSchema['$schema'];
@@ -448,6 +495,23 @@ export async function fetchCatalogCall(options: {
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
 }): Promise<unknown> {
+  const { row, input, auth } = options;
+  assertScopedCall(auth, row.path, input, row.kind);
+  return fetchCatalogCallAfterAuthority(options);
+}
+
+/**
+ * The upstream forwarding path once scoped authority has already been checked
+ * by the caller. Not exported: public entry points keep the fail-closed check.
+ */
+async function fetchCatalogCallAfterAuthority(options: {
+  row: CatalogRow;
+  input: unknown;
+  auth: ForwardedAuth;
+  webBaseUrl: string;
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+}): Promise<unknown> {
   const { row, input, auth, webBaseUrl } = options;
   if (auth.credential === 'uts') {
     const org = auth.organizationId ?? null;
@@ -476,7 +540,6 @@ export async function fetchCatalogCall(options: {
       throw new JsonRpcFailure(-32001, 'This connection cannot call that procedure.');
     }
   }
-  assertScopedCall(auth, row.path, input, row.kind);
   const path = row.path;
   const sendInput = input !== undefined && input !== null;
   const postInput = row.kind === 'mutation' || isMcpPostQuery(path);
@@ -644,7 +707,7 @@ export async function callCatalogEndpoint(options: {
   let scopedSchema: Record<string, unknown> | undefined;
   if (auth.cloudAgentAuthority !== undefined) {
     try {
-      scopedSchema = cloudAgentAuthorityInputSchema(auth.cloudAgentAuthority, path);
+      scopedSchema = scopedSchemaFor(auth.cloudAgentAuthority, path);
     } catch {
       throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
     }
@@ -663,7 +726,7 @@ export async function callCatalogEndpoint(options: {
   // Decode before any payload check: the authority and the schema must judge the
   // value that is forwarded, not the client's JSON encoding of it.
   const decodedInput = decodeStringifiedInput(inputSchema, input);
-  assertScopedCall(auth, path, decodedInput);
+  assertScopedCall(auth, path, decodedInput, row?.kind);
   if (!row) {
     // A granted procedure missing from the catalog is drift; the authority
     // checks above still decided whether this caller may ask at all.
@@ -683,15 +746,17 @@ export async function callCatalogEndpoint(options: {
     path,
     decodedInput
   );
-  return forwardCatalogCall({
-    row,
-    input: decodedInput,
-    auth,
-    webBaseUrl: options.webBaseUrl,
-    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    ...(options.maxResultBytes ? { maxResultBytes: options.maxResultBytes } : {}),
-    ...(options.signal ? { signal: options.signal } : {}),
-  });
+  return serializeWithCap(
+    await fetchCatalogCallAfterAuthority({
+      row,
+      input: decodedInput,
+      auth,
+      webBaseUrl: options.webBaseUrl,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+    }),
+    options.maxResultBytes
+  );
 }
 
 /**

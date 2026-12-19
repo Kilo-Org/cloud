@@ -471,22 +471,15 @@ describe(requestApproval, () => {
   });
 
   it('settle is first-wins: abort then click returns aborted', async () => {
-    const storage = createStorage();
-    const draft = memoryDraft();
     const controller = new AbortController();
-
-    const promise = requestApproval(storage, 'memory', draft, controller.signal);
-
-    // Abort first.
-    controller.abort();
-
+    const promise = requestApproval(createStorage(), 'memory', memoryDraft(), controller.signal);
     const atomStore = getDefaultStore();
-    const entry = atomStore.get(pendingApprovalAtom);
-    // After abort, the entry may already be cleared or still being cleared.
-    entry?.settle({ autoApproved: false, savedId: 'late', status: 'approved' });
-
-    const outcome = await promise;
-    expect(outcome.status).toBe('aborted');
+    const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
+    expect(entry).toBeDefined();
+    controller.abort();
+    entry.settle({ autoApproved: false, savedId: 'late', status: 'approved' });
+    await expect(promise).resolves.toStrictEqual({ status: 'aborted' });
+    expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
   });
 
   it('abort clears and settles aborted', async () => {

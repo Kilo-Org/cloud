@@ -73,7 +73,13 @@ vi.mock('../session/model-preflight.js', async importOriginal => ({
 }));
 vi.mock('../session/metadata.js', async importOriginal => ({
   ...(await importOriginal<typeof SessionMetadataModule>()),
-  fetchSessionMetadata: vi.fn(async () => ({})),
+  fetchSessionMetadata: vi.fn(async (_env, userId, sessionId) => ({
+    metadataSchemaVersion: 2,
+    identity: { sessionId, userId, createdOnPlatform: 'cloud-agent-web' },
+    auth: { kilocodeToken: 'token' },
+    agent: { mode: 'code', model: 'kilo/vendor/model' },
+    lifecycle: { version: 1, timestamp: 1 },
+  })),
 }));
 vi.mock('../session/answer-admission.js', () => ({ answerWithAdmission: answer }));
 

@@ -766,6 +766,8 @@ export async function rejectInteraction(
         : { action: 'reject', questionId: id },
     beforeContinuation: async () => {
       assertSandboxV1Enabled(env, auth.principal);
+      // The account-health gate stays ahead of the sandbox lookup so an
+      // unhealthy account never triggers Sandbox DO activity.
       await assertAccountHealthy(env, auth.principal.userId);
       const handle = await requireSandbox(env, auth, chat.worktreeId);
       await assertWorkspaceEntitled(env, auth.principal, handle.runtime?.workspace ?? null);

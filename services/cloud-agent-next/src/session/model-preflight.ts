@@ -65,8 +65,10 @@ async function requireSessionMetadata(
   return metadata;
 }
 
-export async function preflightSessionRuntime(input: StoredSessionPreflightInput): Promise<void> {
-  await requireSessionMetadata(input);
+export async function preflightSessionRuntime(
+  input: StoredSessionPreflightInput
+): Promise<CloudAgentSessionState | undefined> {
+  return await requireSessionMetadata(input);
 }
 
 async function assertModelFromStoredContext(

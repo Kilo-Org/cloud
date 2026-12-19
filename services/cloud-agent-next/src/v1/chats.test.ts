@@ -30,6 +30,13 @@ import { fetchSessionMetadata } from '../session/metadata.js';
 import { CurrentSessionMetadataSchema } from '../persistence/session-metadata.js';
 import type * as QueueMessageModule from '../session/queue-message.js';
 import { preflightAndQueuePromptMessage } from '../session/queue-message.js';
+import { assertAccountHealthy, assertWorkspaceEntitled } from './admission.js';
+
+vi.mock('./admission.js', () => ({
+  assertAccountHealthy: vi.fn(),
+  assertSandboxV1Enabled: vi.fn(),
+  assertWorkspaceEntitled: vi.fn(),
+}));
 
 vi.mock('@kilocode/worker-utils/runtime-authorization', async importOriginal => ({
   ...(await importOriginal<typeof RuntimeAuthorizationModule>()),
@@ -185,6 +192,22 @@ describe('a /v1 interaction reply', () => {
         beforeContinuation: expect.any(Function),
       })
     );
+  });
+
+  it('refuses an unhealthy account before looking up the worktree sandbox', async () => {
+    const failure = new V1Failure(403, 'account_blocked', 'The account cannot use sandbox compute');
+    vi.mocked(assertAccountHealthy).mockRejectedValueOnce(failure);
+    vi.mocked(requireSandbox).mockClear();
+    vi.mocked(assertWorkspaceEntitled).mockClear();
+    vi.mocked(answerWithAdmission).mockResolvedValue({ outcome: 'sent' });
+
+    await rejectInteraction(env, auth, chat('question'), 'i-1');
+
+    const gate = vi.mocked(answerWithAdmission).mock.calls[0]?.[0].beforeContinuation;
+    expect(gate).toBeDefined();
+    await expect(gate?.()).rejects.toBe(failure);
+    expect(requireSandbox).not.toHaveBeenCalled();
+    expect(assertWorkspaceEntitled).not.toHaveBeenCalled();
   });
 });
 

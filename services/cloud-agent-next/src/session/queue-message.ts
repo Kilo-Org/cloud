@@ -29,6 +29,7 @@ import {
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
 import { preflightExistingPromptModel, preflightSessionRuntime } from './model-preflight.js';
 import { sendSessionDO } from './session-send-rpc.js';
+import { readSessionDO } from './session-read-rpc.js';
 import {
   createRuntimeAuthorization,
   RuntimeAuthorizationRevokedError,
@@ -144,7 +145,7 @@ export type QueueMessageContext = {
   prefetchedMetadata?: SessionMetadata | null;
 };
 
-function assertPrefetchedMetadataIdentity(
+export function assertPrefetchedMetadataIdentity(
   prefetched: SessionMetadata | null | undefined,
   userId: string,
   cloudAgentSessionId: string
@@ -158,38 +159,22 @@ function assertPrefetchedMetadataIdentity(
   }
 }
 
-/**
- * Checks this chat's own runtime authorization and recovers it when it has
- * expired. A user send then also renews its workspace's expired Cloud Agent
- * authority; the chat's authorization never stands in for the workspace's.
- */
-export async function preflightRuntimeAuthorizationRecovery(
-  cloudAgentSessionId: string,
-  ctx: QueueMessageContext
-): Promise<void> {
-  assertPrefetchedMetadataIdentity(ctx.prefetchedMetadata, ctx.userId, cloudAgentSessionId);
-  const { workspaceSessionId, decodedClaims } = await preflightChatRuntimeAuthorization(
-    cloudAgentSessionId,
-    ctx
-  );
-  await renewWorkspaceAuthorityForUserSend({
-    env: ctx.env,
-    ctx: ctx.executionCtx,
-    userId: ctx.userId,
-    authToken: ctx.authToken,
-    decodedClaims,
-    workspaceSessionId,
-  });
-}
+export type RuntimeAuthorizationInspection = {
+  workspaceSessionId: string | undefined;
+  decodedClaims: unknown;
+  /** Set when an expired stored authorization still carries the id to replace. */
+  expectedOldId?: string;
+};
 
 /**
- * Returns the chat's workspace when the send may proceed on its authorization,
- * along with the JWT claims decoded here so renewal need not decode again.
+ * Read-only half of runtime-authorization preflight: decides whether the send
+ * may proceed on its current authorization, must recover an expired one, or is
+ * refused. Performs no writes so it can run alongside the other Wave A reads.
  */
-async function preflightChatRuntimeAuthorization(
+export async function inspectRuntimeAuthorizationStatus(
   cloudAgentSessionId: string,
   ctx: QueueMessageContext
-): Promise<{ workspaceSessionId: string | undefined; decodedClaims: unknown }> {
+): Promise<RuntimeAuthorizationInspection> {
   const authToken = ctx.authToken;
   if (!authToken && !ctx.utsWrite) return { workspaceSessionId: undefined, decodedClaims: null };
   const claims = authToken ? jwt.decode(authToken) : null;
@@ -202,11 +187,15 @@ async function preflightChatRuntimeAuthorization(
   }
   const cloudAgentScoped = scoped && 'cloudAgentAuthority' in claims;
   const sessionId = cloudAgentSessionId as SessionId;
-  const state = await getSandboxSessionStub(
+  const budget = ctx.replayBudget ?? createDOReplayBudget();
+  const state = await readSessionDO(
     ctx.env,
     ctx.userId,
-    sessionId
-  ).getRuntimeAuthorizationStatus();
+    sessionId,
+    'getRuntimeAuthorizationStatus',
+    async stub => stub.getRuntimeAuthorizationStatus(),
+    budget
+  );
   // `legacy` is a credential-compatibility status for a stored authorization,
   // not the retired `agent_*` session plane.
   if (state.state === 'legacy' || state.state === 'active') {
@@ -231,14 +220,35 @@ async function preflightChatRuntimeAuthorization(
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization expired' });
   }
   if (!state.id) return { workspaceSessionId: state.workspaceSessionId, decodedClaims: claims };
-  const expectedOldId = state.id;
+  return {
+    workspaceSessionId: state.workspaceSessionId,
+    decodedClaims: claims,
+    expectedOldId: state.id,
+  };
+}
+
+/**
+ * Write half of runtime-authorization preflight: when inspection found an
+ * expired stored authorization, mints and commits its replacement. Reuses the
+ * metadata already validated by the Wave A read instead of fetching it again.
+ */
+export async function completeRuntimeAuthorizationRecovery(
+  cloudAgentSessionId: string,
+  ctx: QueueMessageContext,
+  inspection: RuntimeAuthorizationInspection,
+  validatedMetadata?: SessionMetadata | null
+): Promise<void> {
+  if (inspection.expectedOldId === undefined) return;
   const metadata =
-    ctx.prefetchedMetadata !== undefined
-      ? ctx.prefetchedMetadata
-      : await fetchSessionMetadata(ctx.env, ctx.userId, cloudAgentSessionId);
-  if (!metadata || metadata.identity.userId !== ctx.userId) {
-    return { workspaceSessionId: state.workspaceSessionId, decodedClaims: claims };
-  }
+    validatedMetadata !== undefined
+      ? validatedMetadata
+      : ctx.prefetchedMetadata !== undefined
+        ? ctx.prefetchedMetadata
+        : await fetchSessionMetadata(ctx.env, ctx.userId, cloudAgentSessionId);
+  if (!metadata || metadata.identity.userId !== ctx.userId) return;
+  const authToken = ctx.authToken;
+  if (!authToken) return;
+  const sessionId = cloudAgentSessionId as SessionId;
   const secret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx).catch(
     (error: unknown) => {
       if (secretReadFailure(error)?.retryable) {
@@ -279,7 +289,7 @@ async function preflightChatRuntimeAuthorization(
     sessionId
   ).recoverExpiredRuntimeAuthorization({
     ownerId: ctx.userId,
-    expectedOldId,
+    expectedOldId: inspection.expectedOldId,
     runtimeAuthorizationSeal,
     runtimeToken: created.tokens['kilo-api'],
     runtimeTokens: created.tokens,
@@ -302,10 +312,31 @@ async function preflightChatRuntimeAuthorization(
   }
   // Recovering the chat's authorization may let its workspace renew, so a cached
   // workspace description must not suppress that fresh check.
-  if (state.workspaceSessionId !== undefined) {
-    invalidateWorkspaceAuthorityStatus(ctx.userId, state.workspaceSessionId);
+  if (inspection.workspaceSessionId !== undefined) {
+    invalidateWorkspaceAuthorityStatus(ctx.userId, inspection.workspaceSessionId);
   }
-  return { workspaceSessionId: state.workspaceSessionId, decodedClaims: claims };
+}
+
+/**
+ * Checks this chat's own runtime authorization and recovers it when it has
+ * expired. A user send then also renews its workspace's expired Cloud Agent
+ * authority; the chat's authorization never stands in for the workspace's.
+ */
+export async function preflightRuntimeAuthorizationRecovery(
+  cloudAgentSessionId: string,
+  ctx: QueueMessageContext
+): Promise<void> {
+  assertPrefetchedMetadataIdentity(ctx.prefetchedMetadata, ctx.userId, cloudAgentSessionId);
+  const inspection = await inspectRuntimeAuthorizationStatus(cloudAgentSessionId, ctx);
+  await completeRuntimeAuthorizationRecovery(cloudAgentSessionId, ctx, inspection);
+  await renewWorkspaceAuthorityForUserSend({
+    env: ctx.env,
+    ctx: ctx.executionCtx,
+    userId: ctx.userId,
+    authToken: ctx.authToken,
+    decodedClaims: inspection.decodedClaims,
+    workspaceSessionId: inspection.workspaceSessionId,
+  });
 }
 
 /**
@@ -325,6 +356,59 @@ export function projectAdmissionToPublicAck(
   };
 }
 
+export type ContinuationPreflightReads = {
+  metadata: SessionMetadata | null | undefined;
+  runtimeAuthorization: RuntimeAuthorizationInspection;
+};
+
+/**
+ * Runs the continuation's write and validation stages after the read-only
+ * Wave A checks have all settled: recovers an expired runtime authorization,
+ * then overlaps optional workspace authority renewal with model preflight
+ * before admitting the turn.
+ */
+export async function preflightAndAdmitContinuation<T>(
+  input: QueueMessageInput,
+  ctx: QueueMessageContext,
+  procedure: string,
+  admit: (input: QueueMessageInput, ctx: QueueMessageContext) => Promise<T>,
+  reads: ContinuationPreflightReads
+): Promise<T> {
+  const metadata = reads.metadata !== undefined ? reads.metadata : ctx.prefetchedMetadata;
+  await completeRuntimeAuthorizationRecovery(
+    input.cloudAgentSessionId,
+    ctx,
+    reads.runtimeAuthorization,
+    metadata
+  );
+  const renewal = renewWorkspaceAuthorityForUserSend({
+    env: ctx.env,
+    ctx: ctx.executionCtx,
+    userId: ctx.userId,
+    authToken: ctx.authToken,
+    decodedClaims: reads.runtimeAuthorization.decodedClaims,
+    workspaceSessionId: reads.runtimeAuthorization.workspaceSessionId,
+  });
+  const modelPreflight = ctx.botModelAuthorized
+    ? Promise.resolve()
+    : preflightExistingPromptModel({
+        env: ctx.env,
+        ctx: ctx.executionCtx,
+        userId: ctx.userId,
+        cloudAgentSessionId: input.cloudAgentSessionId,
+        requestedModel: input.agent?.model,
+        procedure,
+        replayBudget: ctx.replayBudget,
+        ...(metadata === undefined ? {} : { metadata }),
+      });
+  const [renewalResult, modelResult] = await Promise.allSettled([renewal, modelPreflight]);
+  // Preserve serial precedence: a workspace-authority renewal failure ran
+  // before model validation, so it still wins when both reject.
+  if (renewalResult.status === 'rejected') throw renewalResult.reason;
+  if (modelResult.status === 'rejected') throw modelResult.reason;
+  return admit(input, metadata === undefined ? ctx : { ...ctx, prefetchedMetadata: metadata });
+}
+
 export async function preflightAndAdmitPromptMessage<T>(
   input: QueueMessageInput,
   ctx: QueueMessageContext,
@@ -333,29 +417,24 @@ export async function preflightAndAdmitPromptMessage<T>(
 ): Promise<T> {
   const prefetched = ctx.prefetchedMetadata;
   assertPrefetchedMetadataIdentity(prefetched, ctx.userId, input.cloudAgentSessionId);
-  await preflightSessionRuntime({
-    env: ctx.env,
-    ctx: ctx.executionCtx,
-    userId: ctx.userId,
-    cloudAgentSessionId: input.cloudAgentSessionId,
-    procedure,
-    replayBudget: ctx.replayBudget,
-    ...(prefetched === undefined ? {} : { metadata: prefetched }),
-  });
-  await preflightRuntimeAuthorizationRecovery(input.cloudAgentSessionId, ctx);
-  if (!ctx.botModelAuthorized) {
-    await preflightExistingPromptModel({
+  const [metadataResult, statusResult] = await Promise.allSettled([
+    preflightSessionRuntime({
       env: ctx.env,
       ctx: ctx.executionCtx,
       userId: ctx.userId,
       cloudAgentSessionId: input.cloudAgentSessionId,
-      requestedModel: input.agent?.model,
       procedure,
       replayBudget: ctx.replayBudget,
       ...(prefetched === undefined ? {} : { metadata: prefetched }),
-    });
-  }
-  return admit(input, ctx);
+    }),
+    inspectRuntimeAuthorizationStatus(input.cloudAgentSessionId, ctx),
+  ]);
+  if (metadataResult.status === 'rejected') throw metadataResult.reason;
+  if (statusResult.status === 'rejected') throw statusResult.reason;
+  return preflightAndAdmitContinuation(input, ctx, procedure, admit, {
+    metadata: metadataResult.value,
+    runtimeAuthorization: statusResult.value,
+  });
 }
 
 export function preflightAndQueuePromptMessage(

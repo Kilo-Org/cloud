@@ -144,6 +144,22 @@ export const benchmarkRuns = sqliteTable(
       .where(sql`${table.status} = 'running'`),
     // The admin run list pages one router's runs newest-first.
     index('IX_benchmark_runs_router_started').on(table.router, table.started_at),
+    // Latest completed decider/classifier summaries: completed runs of one router/kind,
+    // newest-first without a sort.
+    index('IX_benchmark_runs_router_kind_status_started').on(
+      table.router,
+      table.kind,
+      table.status,
+      table.started_at,
+      table.id
+    ),
+    // Latest completed classifier run for one engine identity.
+    index('IX_benchmark_runs_kind_status_engine_completed').on(
+      table.kind,
+      table.status,
+      table.engine_identity,
+      table.completed_at
+    ),
   ]
 );
 
@@ -532,6 +548,10 @@ export const benchmarkProfiles = sqliteTable(
       table.model,
       table.variant
     ),
+    // Run transitions, claim releases and orphan reaping address running rows by run_id.
+    index('IX_benchmark_profiles_running_run')
+      .on(table.run_id)
+      .where(sql`${table.status} = 'running'`),
   ]
 );
 
@@ -911,6 +931,15 @@ export const paidBenchmarkRequests = sqliteTable(
     uniqueIndex('UQ_paid_benchmark_requests_live_router')
       .on(table.router_id)
       .where(sql`${table.status} IN ('preparing', 'active')`),
+    // Live requested-pair lookups address one owner's request for a router/engine identity.
+    index('IX_paid_benchmark_requests_owner_router_engine_status').on(
+      table.owner_type,
+      table.owner_id,
+      table.router,
+      table.engine_identity,
+      table.status,
+      table.id
+    ),
   ]
 );
 

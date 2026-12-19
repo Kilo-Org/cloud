@@ -8,6 +8,7 @@
 import { Hono } from 'hono';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { drizzle } from 'drizzle-orm/d1';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import type { HonoEnv } from './hono-env';
 import {
@@ -27,10 +28,22 @@ import {
   LANE_CANCELLED_CASE_COUNTS_SQL,
   countCurrentProfilesByStatus,
   countRequeueableCurrentProfiles,
+  exactPairKey,
+  failOrphanedRunningProfilesStatement,
+  getClassifierWinner,
   getConfigRows,
+  getLatestSummariesByModel,
   laneCancelledCaseCounts,
+  listPaidRequestedPairs,
   listPendingCurrentProfiles,
   listRuns,
+  markProfilesFailedForEntriesStatement,
+  markProfilesFailedForRunStatement,
+  markProfilesReadyForEntries,
+  markProfilesReadyForRunStatement,
+  releaseProfileClaims,
+  releaseProfileClaimsForEntries,
+  releaseUncommittedRunClaimsStatement,
   syncPlatformRegistryRows,
 } from './db';
 import { COPIED_VALID_CASE_SLOTS_SQL } from './profile-failure-history';
@@ -106,6 +119,7 @@ function insertRun(
   options: {
     purpose?: 'platform' | 'user';
     status?: string;
+    startedAt?: string;
     engineIdentity?: string;
     repetitions?: number;
   } = {}
@@ -122,7 +136,7 @@ function insertRun(
       id,
       options.purpose ?? 'user',
       options.status ?? 'running',
-      AT,
+      options.startedAt ?? AT,
       options.repetitions ?? 1,
       options.engineIdentity ?? ENGINE,
       ACTIVE_MEASUREMENT_REVISION,
@@ -1632,7 +1646,10 @@ describe('profile settlement query plans', () => {
     expect(detail).toContain(
       'SEARCH case_results USING INDEX sqlite_autoindex_case_results_1 (run_id=?)'
     );
-    expect(detail).toContain('SEARCH prev_run USING INDEX IX_benchmark_runs_router_started');
+    expect(detail).toContain(
+      'SEARCH prev_run USING INDEX IX_benchmark_runs_router_kind_status_started ' +
+        '(router=? AND kind=? AND status=? AND started_at<?)'
+    );
     expect(detail).toContain(
       'SEARCH prev USING INDEX sqlite_autoindex_case_results_1 (run_id=? AND model=? AND variant=?)'
     );
@@ -1779,5 +1796,146 @@ describe('paid benchmark admin query plans', () => {
     );
     expect(detail).not.toContain('IX_paid_benchmark_request_cases_status');
     expect(detail).not.toContain('TEMP B-TREE FOR count(DISTINCT)');
+  });
+});
+
+describe('auto-routing-benchmark D1 lookup and transition indexes', () => {
+  it('profile run transitions seek the partial running-run index', async () => {
+    const orm = drizzle({} as D1Database);
+    const failure = { failureClass: 'unknown' as const, reason: 'transition test' };
+    const direct = [
+      markProfilesReadyForRunStatement(orm, 'run-1', AT, 0).toSQL().sql,
+      markProfilesFailedForRunStatement(orm, 'run-1', failure, AT).toSQL().sql,
+      markProfilesFailedForEntriesStatement(
+        orm,
+        'run-1',
+        [{ model: 'vendor/a', variant: '' }],
+        failure,
+        AT
+      ).toSQL().sql,
+      failOrphanedRunningProfilesStatement(orm, 'orphaned', AT, AT).toSQL().sql,
+    ];
+
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    releaseUncommittedRunClaimsStatement(db, 'run-1', AT);
+    await markProfilesReadyForEntries(db, 'run-1', [{ model: 'vendor/a', variant: null }], AT);
+    await releaseProfileClaimsForEntries(db, 'run-1', [{ model: 'vendor/a', variant: null }]);
+    await releaseProfileClaims(db, 'run-1');
+
+    const transitionSql = captured.filter(statement =>
+      /^\s*update\s+"?benchmark_profiles"?/i.test(statement)
+    );
+    expect(transitionSql).toHaveLength(4);
+
+    const statements = [...direct, ...transitionSql];
+    expect(statements).toHaveLength(8);
+    for (const statement of statements) {
+      const detail = plan(statement);
+      expect(detail).toContain('IX_benchmark_profiles_running_run');
+      expect(detail).not.toMatch(/SCAN benchmark_profiles(?! USING INDEX)/);
+    }
+  });
+
+  it('latest summaries select the winning run per pair in SQL via the router/kind/status index', async () => {
+    const captured: string[] = [];
+    await getLatestSummariesByModel(capturingD1(captured), 'decider', 'efficient');
+    const sql = captured.find(statement => /from\s+benchmark_runs/i.test(statement));
+    expect(sql).toBeDefined();
+
+    const detail = plan(sql as string);
+    expect(detail).toContain(
+      'SEARCH benchmark_runs USING COVERING INDEX IX_benchmark_runs_router_kind_status_started ' +
+        '(router=? AND kind=? AND status=?)'
+    );
+    expect(detail).toContain(
+      'SEARCH ms USING INDEX sqlite_autoindex_model_summaries_1 ' +
+        '(run_id=? AND model=? AND variant=?)'
+    );
+    expect(detail).not.toMatch(/\bSCAN benchmark_runs\b/);
+  });
+
+  it('latest summaries take every route from the winning run and keep legacy effort fallback', async () => {
+    insertRun('run-old', {
+      status: 'completed',
+      startedAt: '2026-11-01T00:00:00.000Z',
+      engineIdentity: 'engine-old',
+    });
+    insertRun('run-new', {
+      status: 'completed',
+      startedAt: '2026-11-02T00:00:00.000Z',
+      engineIdentity: 'engine-new',
+    });
+    insertRun('run-running', {
+      status: 'running',
+      startedAt: '2026-11-03T00:00:00.000Z',
+      engineIdentity: 'engine-running',
+    });
+
+    const insertSummary = sqlite.prepare(
+      `INSERT INTO model_summaries (
+        run_id, model, variant, route_key, accuracy, avg_latency_ms, cases, errors
+      ) VALUES (?, ?, ?, ?, ?, 10, 1, 0)`
+    );
+    insertSummary.run('run-old', 'vendor/a', '', 'debugging/bug_fixing', 0.5);
+    insertSummary.run('run-old', 'vendor/a', '', 'refactoring', 0.6);
+    insertSummary.run('run-old', 'vendor/only-old', '', 'debugging/bug_fixing', 0.7);
+    insertSummary.run('run-new', 'vendor/a', '', 'debugging/bug_fixing', 0.9);
+    insertSummary.run('run-running', 'vendor/a', '', 'debugging/bug_fixing', 0.99);
+    sqlite
+      .prepare(
+        `INSERT INTO run_models (run_id, model, variant, enqueued, reasoning_effort)
+         VALUES ('run-new', 'vendor/a', '', 1, 'high')`
+      )
+      .run();
+
+    const latest = await getLatestSummariesByModel(sqliteD1(sqlite), 'decider', 'efficient');
+    const a = latest.get(exactPairKey('vendor/a', null));
+    expect(a).toMatchObject({
+      engineIdentity: 'engine-new',
+      repetitions: 1,
+      variant: null,
+      reasoningEffort: 'high',
+    });
+    expect(a?.summaries.map(summary => [summary.routeKey, summary.accuracy])).toEqual([
+      ['debugging/bug_fixing', 0.9],
+    ]);
+
+    const onlyOld = latest.get(exactPairKey('vendor/only-old', null));
+    expect(onlyOld?.engineIdentity).toBe('engine-old');
+    expect(onlyOld?.summaries).toHaveLength(1);
+  });
+
+  it('classifier winner lookup seeks the kind/status/engine/completed index without sorting', async () => {
+    const captured: string[] = [];
+    await getClassifierWinner(capturingD1(captured), ENGINE);
+    const sql = captured.find(statement => /from\s+"?benchmark_runs"?/i.test(statement));
+    expect(sql).toBeDefined();
+
+    const detail = plan(sql as string);
+    expect(detail).toContain(
+      'SEARCH benchmark_runs USING INDEX IX_benchmark_runs_kind_status_engine_completed ' +
+        '(kind=? AND status=? AND engine_identity=?)'
+    );
+    expect(detail).not.toContain('TEMP B-TREE');
+  });
+
+  it('paid requested pair lookup seeks the owner/router/engine/status index', async () => {
+    const captured: string[] = [];
+    await listPaidRequestedPairs(capturingD1(captured), {
+      ownerType: 'user',
+      ownerId: 'user-1',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      models: ['vendor/a'],
+    });
+    const sql = captured.find(statement => /from\s+paid_benchmark_requests/i.test(statement));
+    expect(sql).toBeDefined();
+
+    const detail = plan(sql as string);
+    expect(detail).toContain(
+      'SEARCH req USING COVERING INDEX IX_paid_benchmark_requests_owner_router_engine_status ' +
+        '(owner_type=? AND owner_id=? AND router=? AND engine_identity=? AND status=?)'
+    );
   });
 });

@@ -25,7 +25,7 @@ const UNREADABLE_KEY = 'unreadable';
 const HOT_COPY_PREFIX = 'hot_copy:';
 const HOT_COPY_PARKED_PREFIX = 'hot_copy_parked:';
 /** Custody counts are capped: the delete gate only ever compares them against zero. */
-const CUSTODY_COUNT_CAP = 1000;
+const CUSTODY_COUNT_CAP = 1;
 const PENDING_STATE_KEY = 'pending_state';
 const PENDING_CURSOR_KEY = 'pending_cursor';
 const PENDING_COUNTERS_KEY = 'pending_counters';

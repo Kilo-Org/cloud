@@ -162,6 +162,42 @@ it('counts parked and Axiom-owed custody rows per stream object', async () => {
   await expect(stub.custodyCounts()).resolves.toEqual({ hotCopyParked: 1, axiomOwed: 4 });
 });
 
+it('probes one custody row per prefix even with multi-row backlogs', async () => {
+  const stream = uniqueStream('custody-count-cap');
+  const stub = getStreamDOStub(env, stream);
+  const result = await runInDurableObject(stub, async (instance, state) => {
+    await state.storage.put({
+      'hot_copy_parked:000000000002': { stream },
+      'hot_copy_parked:000000000003': { stream },
+      'pending_parked:000000000004': { stream, envelope: new Uint8Array(128) },
+      'pending_parked:000000000005': { stream, envelope: new Uint8Array(128) },
+      'hot_copy:000000000006': { stream },
+      'hot_copy:000000000007': { stream },
+      'pending:000000000008': { stream, envelope: new Uint8Array(128) },
+      'pending:000000000009': { stream, envelope: new Uint8Array(128) },
+      dead_letter_backup_counters: { rows: 2, bytes: 10, conflicts: 1, unpaged: 0 },
+    });
+    const calls: StorageListOptions[] = [];
+    const lists = stubStorageList(state.storage, options => {
+      calls.push(options);
+      return undefined;
+    });
+    try {
+      return { counts: await instance.custodyCounts(), calls };
+    } finally {
+      lists.restore();
+    }
+  });
+  expect(result.counts).toEqual({ hotCopyParked: 2, axiomOwed: 4 });
+  expect(result.calls.map(call => call.prefix).sort()).toEqual([
+    'hot_copy:',
+    'hot_copy_parked:',
+    'pending:',
+    'pending_parked:',
+  ]);
+  expect(result.calls.every(call => call.limit === 1)).toBe(true);
+});
+
 it('sweeps a stream that holds only DO custody rows and no archive object', async () => {
   const stream = uniqueStream('custody-do-only');
   const registry = getRegistryDOStub(env);

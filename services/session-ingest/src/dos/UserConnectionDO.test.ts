@@ -7187,6 +7187,115 @@ describe('UserConnectionDO', () => {
 
       expect(replacedWeb.send).not.toHaveBeenCalled();
     });
+
+    it('evicts a hibernated web socket with no subscribedSessions and preserves healthy sockets', async () => {
+      const { doInstance, mockCtx } = setup();
+      const corruptWeb = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'web-corrupt',
+        kiloUserId: 'usr_1',
+      });
+      mockCtx.addSocket(corruptWeb);
+      const healthyCli = addCliSocket(mockCtx, 'cli-healthy', [makeSession('s-healthy')]);
+      const healthyWeb = addWebSocket(mockCtx, 'web-healthy', ['s-healthy']);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      try {
+        expect(doInstance.getActiveSessions()).toEqual([
+          { id: 's-healthy', status: 'busy', title: 'Test', connectionId: 'cli-healthy' },
+        ]);
+        expect(corruptWeb.close).toHaveBeenCalledWith(1011, 'corrupt attachment');
+        expect(warn).toHaveBeenCalledWith(
+          'Evicting WebSocket with corrupt attachment',
+          expect.objectContaining({ reason: expect.stringContaining('subscribedSessions') })
+        );
+
+        await doInstance.webSocketMessage(
+          healthyCli as never,
+          JSON.stringify({ type: 'event', sessionId: 's-healthy', event: 'test', data: {} })
+        );
+        expect(healthyWeb.send).toHaveBeenCalledTimes(1);
+        expect(corruptWeb.send).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('evicts a hibernated web socket whose attachment deserialization throws and preserves healthy sockets', async () => {
+      const { doInstance, mockCtx } = setup();
+      const corruptWeb = createMockWs(['web']);
+      corruptWeb.deserializeAttachment = () => {
+        throw new Error('secret attachment bytes');
+      };
+      mockCtx.addSocket(corruptWeb);
+      const healthyCli = addCliSocket(mockCtx, 'cli-healthy', [makeSession('s-healthy')]);
+      const healthyWeb = addWebSocket(mockCtx, 'web-healthy', ['s-healthy']);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      try {
+        expect(doInstance.getActiveSessions()).toEqual([
+          { id: 's-healthy', status: 'busy', title: 'Test', connectionId: 'cli-healthy' },
+        ]);
+        expect(corruptWeb.close).toHaveBeenCalledWith(1011, 'corrupt attachment');
+        expect(warn).toHaveBeenCalledWith(
+          'Evicting WebSocket with corrupt attachment',
+          expect.objectContaining({ reason: 'deserialize_threw:Error' })
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('secret attachment bytes');
+
+        await doInstance.webSocketMessage(
+          healthyCli as never,
+          JSON.stringify({ type: 'event', sessionId: 's-healthy', event: 'test', data: {} })
+        );
+        expect(healthyWeb.send).toHaveBeenCalledTimes(1);
+        expect(corruptWeb.send).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it.each([
+      {
+        name: 'a missing connectionId',
+        expectedReason: 'connectionId',
+        attachment: { role: 'cli', sessions: [makeSession('corrupt-session')] },
+      },
+      {
+        name: 'non-array sessions',
+        expectedReason: 'sessions',
+        attachment: { role: 'cli', connectionId: 'cli-corrupt', sessions: null },
+      },
+    ])(
+      'evicts a hibernated CLI socket with $name and preserves healthy sockets',
+      async ({ expectedReason, attachment }) => {
+        const { doInstance, mockCtx } = setup();
+        const corruptCli = createMockWs(['cli'], attachment);
+        mockCtx.addSocket(corruptCli);
+        const healthyCli = addCliSocket(mockCtx, 'cli-healthy', [makeSession('s-healthy')]);
+        const healthyWeb = addWebSocket(mockCtx, 'web-healthy', ['s-healthy']);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+        try {
+          expect(doInstance.getActiveSessions()).toEqual([
+            { id: 's-healthy', status: 'busy', title: 'Test', connectionId: 'cli-healthy' },
+          ]);
+          expect(corruptCli.close).toHaveBeenCalledWith(1011, 'corrupt attachment');
+          expect(warn).toHaveBeenCalledWith(
+            'Evicting WebSocket with corrupt attachment',
+            expect.objectContaining({ reason: expect.stringContaining(expectedReason) })
+          );
+
+          await doInstance.webSocketMessage(
+            healthyCli as never,
+            JSON.stringify({ type: 'event', sessionId: 's-healthy', event: 'test', data: {} })
+          );
+          expect(healthyWeb.send).toHaveBeenCalledTimes(1);
+          expect(corruptCli.send).not.toHaveBeenCalled();
+        } finally {
+          warn.mockRestore();
+        }
+      }
+    );
   });
 
   describe('getActiveSessions', () => {

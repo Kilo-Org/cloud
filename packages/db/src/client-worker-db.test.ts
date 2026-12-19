@@ -195,15 +195,43 @@ describe('getWorkerDb connection lifetime', () => {
   it('reports a connection failure inside a transaction instead of throwing it', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     const db = recordingWorkerDb();
-    const failure = new Error('terminating connection due to idle-in-transaction timeout');
+    const failure = Object.assign(
+      new Error('terminating connection due to idle-in-transaction timeout secret-detail'),
+      { name: 'error', code: '40001' }
+    );
 
     await db.transaction(async () => {
       expect(() => RecordingClient.created[0]?.emit('error', failure)).not.toThrow();
     });
 
     expect(warn).toHaveBeenCalledWith('Worker database connection failed', {
-      error: failure.message,
+      error_name: 'error',
+      sqlstate: '40001',
     });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-detail');
+    warn.mockRestore();
+  });
+
+  it('handles an idle pool error without crashing, logs only safe fields, and keeps serving queries', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const db = recordingWorkerDb();
+    const fatal = Object.assign(
+      new Error(
+        'terminating connection due to conflict with recovery postgres://user:secret@worker.example/db'
+      ),
+      { name: 'error', code: '40001' }
+    );
+
+    expect(() => db.$client.emit('error', fatal)).not.toThrow();
+    expect(warn).toHaveBeenCalledWith('Unexpected error on idle database client (worker)', {
+      error_name: 'error',
+      sqlstate: '40001',
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('terminating connection');
+
+    await db.execute(sql`select 1`);
+    expect(RecordingClient.created.map(client => client.queries)).toEqual([['select 1']]);
     warn.mockRestore();
   });
 

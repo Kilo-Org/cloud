@@ -3,6 +3,9 @@ import type { Logger } from 'drizzle-orm/logger';
 import pg, { types } from 'pg';
 import * as schema from './schema';
 import { getDatabaseClientConfig } from './database-url';
+import { logPoolError, poolErrorFields, type PoolErrorFields } from './pool-error';
+
+export { logPoolError, poolErrorFields, type PoolErrorFields };
 
 /**
  * Per-pool parsers that hand back `int8` (OID 20) as a `BigInt`.
@@ -44,12 +47,17 @@ export type CreateDrizzleClientOptions = {
    * plaintext, and `DATABASE_CA` in the environment would otherwise force TLS on them.
    */
   ssl?: { ca: string } | false;
+  /**
+   * Handles idle-client errors emitted on the pool. The default logs only the sanitized
+   * error name and SQLSTATE code; the message and connection settings are never logged.
+   */
+  onPoolError?: (error: Error) => void;
 };
 
 export type DrizzleClient = ReturnType<typeof createDrizzleClient>;
 
 export function createDrizzleClient(options: CreateDrizzleClientOptions) {
-  const { connectionString, poolConfig = {}, logger = false, ssl } = options;
+  const { connectionString, poolConfig = {}, logger = false, ssl, onPoolError } = options;
 
   const baseConfig = getDatabaseClientConfig(connectionString);
   if (ssl !== undefined) {
@@ -64,6 +72,9 @@ export function createDrizzleClient(options: CreateDrizzleClientOptions) {
     types: databaseTypeParsers,
     connectionString: undefined,
   });
+  // Without a listener pg's idle-client `error` event is an uncaught exception that
+  // crashes the whole process, for example on a replica FATAL 40001.
+  pool.on('error', onPoolError ?? (error => logPoolError('database', error)));
 
   const db = drizzle(pool, { schema, logger });
 
@@ -151,10 +162,10 @@ function reportConnectionErrors(pool: pg.Pool): void {
   pool.on('connect', client => {
     client.on('error', error => {
       if (released.has(client)) return;
-      console.warn('Worker database connection failed', { error: error.message });
+      console.warn('Worker database connection failed', poolErrorFields(error));
     });
   });
-  pool.on('error', () => undefined);
+  pool.on('error', error => logPoolError('worker', error));
 }
 
 /**

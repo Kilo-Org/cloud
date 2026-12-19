@@ -36,9 +36,22 @@ jest.mock('drizzle-orm/node-postgres', () => ({
 
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg, { types } from 'pg';
-import { createDrizzleClient, databaseTypeParsers, getWorkerDb } from './client';
+import {
+  createDrizzleClient,
+  databaseTypeParsers,
+  getWorkerDb,
+  poolErrorFields,
+} from './client';
 
 const workerConnectionString = 'postgres://worker.example/db';
+
+type MockPool = {
+  on: {
+    mock: {
+      calls: unknown[][];
+    };
+  };
+};
 
 const originalDatabaseCa = process.env.DATABASE_CA;
 
@@ -94,6 +107,44 @@ describe('getWorkerDb', () => {
 });
 
 describe('createDrizzleClient', () => {
+  it('attaches an idle-client error listener that logs only safe fields and never throws', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      createDrizzleClient({ connectionString: 'postgres://user:secret@primary.example/db' });
+      const pool = jest.mocked(pg.Pool).mock.results.at(-1)?.value as MockPool;
+      const errorRegistration = pool.on.mock.calls.find(call => call[0] === 'error');
+      const listener = errorRegistration?.[1] as ((error: Error) => void) | undefined;
+      expect(listener).toEqual(expect.any(Function));
+
+      const fatal = Object.assign(
+        new Error(
+          'terminating connection due to conflict with recovery postgres://user:secret@primary.example/db'
+        ),
+        { name: 'error', code: '40001' }
+      );
+      expect(() => listener?.(fatal)).not.toThrow();
+      expect(warn).toHaveBeenCalledWith('Unexpected error on idle database client (database)', {
+        error_name: 'error',
+        sqlstate: '40001',
+      });
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('terminating connection');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('lets the caller supply the pool error listener', () => {
+    const onPoolError = jest.fn();
+    createDrizzleClient({
+      connectionString: 'postgres://primary.example/db',
+      onPoolError,
+    });
+    const pool = jest.mocked(pg.Pool).mock.results.at(-1)?.value as MockPool;
+    const errorRegistration = pool.on.mock.calls.find(call => call[0] === 'error');
+    expect(errorRegistration?.[1]).toBe(onPoolError);
+  });
+
   it('scopes the int8 parsers to the pool it creates', () => {
     createDrizzleClient({ connectionString: 'postgres://primary.example/db' });
 
@@ -196,6 +247,22 @@ void poolHost;
 void poolPort;
 void poolDatabase;
 void poolSsl;
+
+describe('poolErrorFields', () => {
+  it('keeps only a sanitized error name and SQLSTATE code', () => {
+    const fatal = Object.assign(new Error('terminating connection postgres://user:secret@db'), {
+      name: 'error',
+      code: '40001',
+    });
+    expect(poolErrorFields(fatal)).toEqual({ error_name: 'error', sqlstate: '40001' });
+  });
+
+  it('drops unsafe names, codes, and non-error values', () => {
+    const unsafe = Object.assign(new Error('private'), { name: 'secret token', code: 'bad code!' });
+    expect(poolErrorFields(unsafe)).toEqual({ error_name: 'Error' });
+    expect(poolErrorFields({ message: 'secret' })).toEqual({ error_name: 'NonErrorThrow' });
+  });
+});
 
 describe('databaseTypeParsers', () => {
   it('reads int8 as BigInt', () => {

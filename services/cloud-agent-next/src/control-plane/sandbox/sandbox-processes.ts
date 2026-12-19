@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNotNull, lt, ne, or, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import type { SandboxProcessInventoryEntry } from '../../shared/control-plane-protocol.js';
 import { sandboxProcesses as sandboxProcessesTable } from './sqlite-schema.js';
@@ -142,16 +142,68 @@ export function isLiveSandboxProcess(record: Pick<SandboxProcessRecord, 'status'
   return record.status === 'starting' || record.status === 'running';
 }
 
-/** Whether any process is starting or running, without loading full rows. */
+/** Whether any process is starting or running, from a covering-index probe. */
 export function hasLiveSandboxProcesses(db: SandboxProcessDatabase): boolean {
   return (
     db
-      .select({ pid: sandboxProcessesTable.pid })
+      .select({ one: sql<number>`1` })
       .from(sandboxProcessesTable)
       .where(inArray(sandboxProcessesTable.status, LIVE_PROCESS_STATES))
       .limit(1)
       .get() !== undefined
   );
+}
+
+/** How many processes are starting or running, from a covering-index scan. */
+export function countLiveSandboxProcesses(db: SandboxProcessDatabase): number {
+  const row = db
+    .select({ count: sql<number>`count(*)` })
+    .from(sandboxProcessesTable)
+    .where(inArray(sandboxProcessesTable.status, LIVE_PROCESS_STATES))
+    .get();
+  return row?.count ?? 0;
+}
+
+/** Live process ids, optionally filtered to one allocation, without reading full rows. */
+export function liveSandboxProcessPids(
+  db: SandboxProcessDatabase,
+  allocationId?: string
+): string[] {
+  const live = inArray(sandboxProcessesTable.status, LIVE_PROCESS_STATES);
+  const generation =
+    allocationId === undefined
+      ? undefined
+      : or(
+          isNull(sandboxProcessesTable.allocation_generation),
+          eq(sandboxProcessesTable.allocation_generation, allocationId)
+        );
+  return db
+    .select({ pid: sandboxProcessesTable.pid })
+    .from(sandboxProcessesTable)
+    .where(generation === undefined ? live : and(live, generation))
+    .all()
+    .map(row => row.pid);
+}
+
+/** Running pending-signal counts and earliest expiry in one aggregate query. */
+export function runningPendingSandboxProcessSignalSummary(db: SandboxProcessDatabase): {
+  count: number;
+  minExpiresAt: number | null;
+} {
+  const row = db
+    .select({
+      count: sql<number>`count(*)`,
+      minExpiresAt: sql<number | null>`min(${sandboxProcessesTable.pending_signal_expires_at})`,
+    })
+    .from(sandboxProcessesTable)
+    .where(
+      and(
+        eq(sandboxProcessesTable.status, 'running'),
+        isNotNull(sandboxProcessesTable.pending_signal)
+      )
+    )
+    .get();
+  return { count: row?.count ?? 0, minExpiresAt: row?.minExpiresAt ?? null };
 }
 
 export function liveSandboxProcesses(db: SandboxProcessDatabase): SandboxProcessRecord[] {
@@ -446,8 +498,19 @@ export function reconcileSandboxProcesses(
 ): ProcessInventoryReconciliation {
   const reported = new Map(inventory.map(entry => [entry.processId, entry.status]));
   const live = inArray(sandboxProcessesTable.status, LIVE_PROCESS_STATES);
-  const known = new Map(
-    db
+  const known = new Map<
+    string,
+    {
+      pid: string;
+      status: SandboxProcessRecordState;
+      allocationGeneration: string | null;
+      updatedAt: number;
+    }
+  >();
+  const reportedPids = [...reported.keys()];
+  const knownChunks = chunkStrings(reportedPids, RECONCILE_SELECT_CHUNK_SIZE);
+  const selectKnown = (condition: SQL) => {
+    for (const row of db
       .select({
         pid: sandboxProcessesTable.pid,
         status: sandboxProcessesTable.status,
@@ -455,25 +518,29 @@ export function reconcileSandboxProcesses(
         updatedAt: sandboxProcessesTable.updated_at,
       })
       .from(sandboxProcessesTable)
-      .where(
-        reported.size === 0
-          ? live
-          : or(live, inArray(sandboxProcessesTable.pid, [...reported.keys()]))
-      )
-      .all()
-      .map(row => [
-        row.pid,
-        {
-          pid: row.pid,
-          status: row.status as SandboxProcessRecordState,
-          allocationGeneration: row.allocationGeneration,
-          updatedAt: row.updatedAt,
-        },
-      ])
-  );
+      .where(condition)
+      .all()) {
+      known.set(row.pid, {
+        pid: row.pid,
+        status: row.status as SandboxProcessRecordState,
+        allocationGeneration: row.allocationGeneration,
+        updatedAt: row.updatedAt,
+      });
+    }
+  };
+  if (knownChunks.length === 0) {
+    selectKnown(live);
+  } else {
+    knownChunks.forEach((chunk, index) => {
+      const pidCondition = inArray(sandboxProcessesTable.pid, chunk);
+      selectKnown(index === 0 ? or(live, pidCondition)! : pidCondition);
+    });
+  }
   const adopted: string[] = [];
   const lost: string[] = [];
   const exited: string[] = [];
+  const runningFromStarting: string[] = [];
+  const runningFromLost: string[] = [];
   for (const [pid, record] of known) {
     if (record.status === 'exited') continue;
     const stale =
@@ -482,22 +549,17 @@ export function reconcileSandboxProcesses(
       record.allocationGeneration !== allocationId;
     const status = stale ? undefined : reported.get(pid);
     if (status === 'running') {
-      if (record.status !== 'running') markSandboxProcessRunning(db, pid, allocationId);
+      if (record.status === 'starting') runningFromStarting.push(pid);
+      else if (
+        record.status === 'lost' &&
+        allocationId !== undefined &&
+        record.allocationGeneration === allocationId
+      )
+        runningFromLost.push(pid);
       continue;
     }
     if (status === 'exited') {
       exited.push(pid);
-      db.update(sandboxProcessesTable)
-        .set({
-          status: 'exited',
-          ended_at: now,
-          updated_at: now,
-          pending_signal: null,
-          pending_signal_expires_at: null,
-          pending_signal_request_id: null,
-        })
-        .where(eq(sandboxProcessesTable.pid, pid))
-        .run();
       continue;
     }
     if (!isLiveSandboxProcess(record)) continue;
@@ -505,45 +567,110 @@ export function reconcileSandboxProcesses(
     if (!stale && record.status === 'starting' && now - record.updatedAt < STARTING_GRACE_MS)
       continue;
     lost.push(pid);
-    db.update(sandboxProcessesTable)
-      .set({
-        status: 'lost',
-        ended_at: now,
-        updated_at: now,
-        pending_signal: null,
-        pending_signal_expires_at: null,
-        pending_signal_request_id: null,
-      })
-      .where(eq(sandboxProcessesTable.pid, pid))
-      .run();
   }
   for (const [pid, status] of reported) {
     if (known.has(pid) || status !== 'running') continue;
     adopted.push(pid);
-    db.insert(sandboxProcessesTable)
-      .values({
-        pid,
-        idempotency_key: null,
-        request_sha256: null,
-        argv_json: '[]',
-        cwd: null,
-        status: 'running',
-        allocation_generation: null,
-        started_at: null,
-        ended_at: null,
-        exit_code: null,
-        signal: null,
-        last_seq: 0,
-        pending_signal: null,
-        pending_signal_expires_at: null,
-        pending_signal_request_id: null,
-        updated_at: now,
-      })
-      .onConflictDoNothing()
-      .run();
   }
-  if (shouldPruneTerminalSandboxProcesses(db, now)) pruneTerminalSandboxProcesses(db, now);
+  const prune = shouldPruneTerminalSandboxProcesses(db, now);
+  const runningPids = [...runningFromStarting, ...runningFromLost];
+  if (
+    runningPids.length > 0 ||
+    exited.length > 0 ||
+    lost.length > 0 ||
+    adopted.length > 0 ||
+    prune
+  ) {
+    db.transaction(tx => {
+      if (runningPids.length > 0) {
+        const transitionable =
+          allocationId === undefined
+            ? eq(sandboxProcessesTable.status, 'starting')
+            : or(
+                eq(sandboxProcessesTable.status, 'starting'),
+                and(
+                  eq(sandboxProcessesTable.status, 'lost'),
+                  eq(sandboxProcessesTable.allocation_generation, allocationId)
+                )
+              );
+        for (const chunk of chunkStrings(runningPids, RECONCILE_PID_CHUNK_SIZE)) {
+          tx.update(sandboxProcessesTable)
+            .set({
+              status: 'running',
+              started_at: sql<number | null>`coalesce(${sandboxProcessesTable.started_at}, ${now})`,
+              ended_at: null,
+              updated_at: now,
+            })
+            .where(and(inArray(sandboxProcessesTable.pid, chunk), transitionable))
+            .run();
+        }
+      }
+      if (exited.length > 0) {
+        for (const chunk of chunkStrings(exited, RECONCILE_PID_CHUNK_SIZE)) {
+          tx.update(sandboxProcessesTable)
+            .set({
+              status: 'exited',
+              ended_at: now,
+              updated_at: now,
+              pending_signal: null,
+              pending_signal_expires_at: null,
+              pending_signal_request_id: null,
+            })
+            .where(inArray(sandboxProcessesTable.pid, chunk))
+            .run();
+        }
+      }
+      if (lost.length > 0) {
+        for (const chunk of chunkStrings(lost, RECONCILE_PID_CHUNK_SIZE)) {
+          tx.update(sandboxProcessesTable)
+            .set({
+              status: 'lost',
+              ended_at: now,
+              updated_at: now,
+              pending_signal: null,
+              pending_signal_expires_at: null,
+              pending_signal_request_id: null,
+            })
+            .where(inArray(sandboxProcessesTable.pid, chunk))
+            .run();
+        }
+      }
+      if (adopted.length > 0) {
+        for (const chunk of chunkStrings(adopted, RECONCILE_ADOPTED_CHUNK_SIZE)) {
+          tx.insert(sandboxProcessesTable)
+            .values(
+              chunk.map(pid => ({
+                pid,
+                argv_json: '[]',
+                status: 'running',
+                updated_at: now,
+              }))
+            )
+            .onConflictDoNothing()
+            .run();
+        }
+      }
+      if (prune) pruneTerminalSandboxProcesses(tx, now);
+    });
+  }
   return { adopted, lost, exited };
+}
+
+/**
+ * Durable Object SQLite limits each statement to 32 bound parameters, so
+ * reconciliation statements are chunked to stay within that bound.
+ */
+const RECONCILE_SELECT_CHUNK_SIZE = 16;
+const RECONCILE_PID_CHUNK_SIZE = 16;
+// Each adopted row binds 6 columns (including non-null defaults); five rows use 30 of the 32-parameter budget.
+const RECONCILE_ADOPTED_CHUNK_SIZE = 5;
+
+function chunkStrings(values: readonly string[], size: number): string[][] {
+  const chunks: string[][] = [];
+  for (let index = 0; index < values.length; index += size) {
+    chunks.push(values.slice(index, index + size));
+  }
+  return chunks;
 }
 
 function shouldPruneTerminalSandboxProcesses(db: SandboxProcessDatabase, now: number): boolean {
@@ -553,7 +680,10 @@ function shouldPruneTerminalSandboxProcesses(db: SandboxProcessDatabase, now: nu
   return true;
 }
 
-function pruneTerminalSandboxProcesses(db: SandboxProcessDatabase, now: number): void {
+function pruneTerminalSandboxProcesses(
+  db: Pick<SandboxProcessDatabase, 'delete'>,
+  now: number
+): void {
   db.delete(sandboxProcessesTable)
     .where(
       and(

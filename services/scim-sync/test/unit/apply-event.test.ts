@@ -60,6 +60,15 @@ function userCreatedEvent(user: unknown): Event {
   } as unknown as Event;
 }
 
+function groupUpdatedEvent(group: unknown): Event {
+  return {
+    id: 'evt_3',
+    event: 'dsync.group.updated',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    data: group,
+  } as unknown as Event;
+}
+
 async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 10; i += 1) await Promise.resolve();
 }
@@ -235,6 +244,34 @@ describe('applyEvent dsync.group.user_added', () => {
 describe('applyEvent dsync.user.created', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('parks a user whose string fields contain a NUL byte without calling the app', async () => {
+    const fetchMock = vi.fn(() => {
+      throw new Error('user upsert should not have been called');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    for (const field of ['directoryId', 'firstName', 'lastName'] as const) {
+      const outcome = await applyEvent(
+        ctx,
+        userCreatedEvent({ ...USER, [field]: `${USER[field]}\0` })
+      );
+      expect(outcome.class).toBe('terminal');
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('parks a group whose name contains a NUL byte without calling the app', async () => {
+    const fetchMock = vi.fn(() => {
+      throw new Error('group upsert should not have been called');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const outcome = await applyEvent(ctx, groupUpdatedEvent({ ...GROUP, name: `${GROUP.name}\0` }));
+
+    expect(outcome.class).toBe('terminal');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('upserts an active user', async () => {

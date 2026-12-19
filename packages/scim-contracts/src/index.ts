@@ -28,8 +28,19 @@ import { hasVisibleText } from '@kilocode/app-shared/text';
  * gets instead of a blank name in the app.
  */
 
+/**
+ * PostgreSQL text columns reject embedded NUL bytes with a 500, and the Worker
+ * treats a 500 as retryable `unavailable`, which would stall the shared sync
+ * cursor indefinitely. Reject them at the contract instead.
+ */
+const noNulByte = (value: string) => !value.includes('\0');
+
 /** A WorkOS identifier. Opaque to us; only non-emptiness is ours to check. */
-const workOSId = z.string().min(1).max(255);
+const workOSId = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine(noNulByte, 'Must not contain NUL bytes');
 
 /**
  * Request schemas are strict: an unknown field is a mismatch between the Worker
@@ -43,7 +54,12 @@ export const DirectoryOrganizationUpsertSchema = z.strictObject({
   /** `data.organization_id` — matched against `organizations.external_org_id`. */
   workOSOrganizationId: workOSId,
   /** `data.name` — used only when creating. */
-  name: z.string().min(1).max(255).refine(hasVisibleText, 'Organization name is required'),
+  name: z
+    .string()
+    .min(1)
+    .max(255)
+    .refine(hasVisibleText, 'Organization name is required')
+    .refine(noNulByte, 'Must not contain NUL bytes'),
   /**
    * `data.domains[].domain` — the domains the organization has captured in
    * WorkOS, which our administrators gate on intake. The first one that is not
@@ -56,7 +72,16 @@ export const DirectoryOrganizationUpsertSchema = z.strictObject({
    * means "say nothing about domains", never "clear them" — releasing an SSO
    * domain stays a deliberate administrative action.
    */
-  capturedDomains: z.array(z.string().min(1).max(255)).max(50).optional(),
+  capturedDomains: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .max(255)
+        .refine(noNulByte, 'Must not contain NUL bytes')
+    )
+    .max(50)
+    .optional(),
 });
 
 export type DirectoryOrganizationUpsert = z.infer<typeof DirectoryOrganizationUpsertSchema>;
@@ -67,7 +92,12 @@ export const DirectorySubOrganizationUpsertSchema = z.strictObject({
   /** `data.idp_id` — survives a disconnect/reconnect that mints a new group id. */
   directoryIdpId: workOSId,
   /** `data.name`. Applied on update as well as create: groups get renamed. */
-  name: z.string().min(1).max(255).refine(hasVisibleText, 'Organization name is required'),
+  name: z
+    .string()
+    .min(1)
+    .max(255)
+    .refine(hasVisibleText, 'Organization name is required')
+    .refine(noNulByte, 'Must not contain NUL bytes'),
 });
 
 export type DirectorySubOrganizationUpsert = z.infer<typeof DirectorySubOrganizationUpsertSchema>;
@@ -80,9 +110,21 @@ export const DirectoryUserUpsertSchema = z.strictObject({
    */
   directoryId: workOSId,
   /** `data.email`. Required: a user row cannot exist without one. */
-  email: z.string().email().max(320),
-  firstName: z.string().max(255).nullish(),
-  lastName: z.string().max(255).nullish(),
+  email: z
+    .string()
+    .email()
+    .max(320)
+    .refine(noNulByte, 'Must not contain NUL bytes'),
+  firstName: z
+    .string()
+    .max(255)
+    .refine(noNulByte, 'Must not contain NUL bytes')
+    .nullish(),
+  lastName: z
+    .string()
+    .max(255)
+    .refine(noNulByte, 'Must not contain NUL bytes')
+    .nullish(),
   // No `idp_id`. The `workos` auth provider row is keyed on the directory user
   // id from the path, because `idp_id` is assigned by the customer's identity
   // provider and is not unique across directories; keying on it let one

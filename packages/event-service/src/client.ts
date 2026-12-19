@@ -1,5 +1,5 @@
 import type { ClientMessage, ConnectTicketQuery, EventServiceConfig } from './types';
-import { connectTicketResponseSchema, serverMessageSchema } from './schemas';
+import { connectTicketResponseSchema, MAX_CONTEXTS, serverMessageSchema } from './schemas';
 import { CONTROL_PLANE_DEADLINE_MS, withDeadline } from './deadline';
 
 const WEBSOCKET_PROTOCOL = 'kilo.events.v1';
@@ -86,6 +86,9 @@ export class EventServiceClient {
   // `context.subscribe`/`context.unsubscribe` messages are only sent on the
   // 0↔1 transitions; intermediate refcount churn stays client-side.
   private activeContexts = new Map<string, number>();
+  private pendingSubscribes = new Set<string>();
+  private pendingUnsubscribes = new Set<string>();
+  private contextFlushScheduled = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private destroyed = false;
   private reconnectAttempts = 0;
@@ -106,6 +109,9 @@ export class EventServiceClient {
   // Highest acknowledged seq; sent as an { type: 'ack' } message during the
   // regular ping interval, not for every event.
   private highestAckedSeq = -1;
+  // Highest seq already acknowledged on the current socket so idle ping
+  // intervals do not re-send identical ack frames.
+  private lastSentAckSeq = -1;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   private abortHandshake: ((err: Error) => void) | null = null;
@@ -235,6 +241,8 @@ export class EventServiceClient {
         // Reset per-socket sequence state on every new WebSocket.
         this.lastKnownSeq = 0;
         this.highestAckedSeq = -1;
+        this.lastSentAckSeq = -1;
+        this.clearPendingContextTransitions();
         this.resubscribeContexts();
         if (isReconnect) {
           for (const handler of this.reconnectHandlers) {
@@ -261,6 +269,7 @@ export class EventServiceClient {
         this.connected = false;
         this.stopPing();
         this.clearHandshakeTimer();
+        this.clearPendingContextTransitions();
         if (!this.destroyed) {
           this.scheduleReconnect();
         }
@@ -305,6 +314,7 @@ export class EventServiceClient {
     }
     this.stopPing();
     this.connected = false;
+    this.clearPendingContextTransitions();
   }
 
   /**
@@ -345,13 +355,12 @@ export class EventServiceClient {
       this.activeContexts.set(ctx, next);
       if (next === 1) newlyActive.push(ctx);
     }
-    if (newlyActive.length > 0 && this.isConnected()) {
-      const message = {
-        type: 'context.subscribe',
-        contexts: newlyActive,
-      } satisfies ClientMessage;
-      this.send(message);
+    if (newlyActive.length === 0 || !this.isConnected()) return;
+    for (const ctx of newlyActive) {
+      if (this.pendingUnsubscribes.delete(ctx)) continue;
+      this.pendingSubscribes.add(ctx);
     }
+    this.scheduleContextFlush();
   }
 
   unsubscribe(contexts: string[]): void {
@@ -366,12 +375,49 @@ export class EventServiceClient {
         this.activeContexts.set(ctx, current - 1);
       }
     }
-    if (released.length > 0 && this.isConnected()) {
-      const message = {
-        type: 'context.unsubscribe',
-        contexts: released,
-      } satisfies ClientMessage;
-      this.send(message);
+    if (released.length === 0 || !this.isConnected()) return;
+    for (const ctx of released) {
+      if (this.pendingSubscribes.delete(ctx)) continue;
+      this.pendingUnsubscribes.add(ctx);
+    }
+    this.scheduleContextFlush();
+  }
+
+  private scheduleContextFlush(): void {
+    if (this.contextFlushScheduled) return;
+    this.contextFlushScheduled = true;
+    queueMicrotask(() => {
+      this.contextFlushScheduled = false;
+      this.flushContextTransitions();
+    });
+  }
+
+  private flushContextTransitions(): void {
+    if (!this.isConnected()) {
+      this.clearPendingContextTransitions();
+      return;
+    }
+    const unsubscribes = Array.from(this.pendingUnsubscribes);
+    const subscribes = Array.from(this.pendingSubscribes);
+    this.pendingUnsubscribes.clear();
+    this.pendingSubscribes.clear();
+    this.sendContextBatches('unsubscribe', unsubscribes);
+    this.sendContextBatches('subscribe', subscribes);
+  }
+
+  private clearPendingContextTransitions(): void {
+    this.pendingSubscribes.clear();
+    this.pendingUnsubscribes.clear();
+  }
+
+  private sendContextBatches(kind: 'subscribe' | 'unsubscribe', contexts: string[]): void {
+    for (let i = 0; i < contexts.length; i += MAX_CONTEXTS) {
+      const batch = contexts.slice(i, i + MAX_CONTEXTS);
+      this.send(
+        kind === 'subscribe'
+          ? { type: 'context.subscribe', contexts: batch }
+          : { type: 'context.unsubscribe', contexts: batch }
+      );
     }
   }
 
@@ -494,12 +540,13 @@ export class EventServiceClient {
     this.pingTimer = setInterval(() => {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
         this.ws.send('ping');
-        if (this.highestAckedSeq >= 0) {
+        if (this.highestAckedSeq >= 0 && this.highestAckedSeq > this.lastSentAckSeq) {
           const ack = {
             type: 'ack',
             seq: this.highestAckedSeq,
           } satisfies ClientMessage;
           this.send(ack);
+          this.lastSentAckSeq = this.highestAckedSeq;
         }
       }
     }, 15000);
@@ -514,11 +561,7 @@ export class EventServiceClient {
 
   private resubscribeContexts(): void {
     if (this.activeContexts.size > 0) {
-      const message = {
-        type: 'context.subscribe',
-        contexts: Array.from(this.activeContexts.keys()),
-      } satisfies ClientMessage;
-      this.send(message);
+      this.sendContextBatches('subscribe', Array.from(this.activeContexts.keys()));
     }
   }
 

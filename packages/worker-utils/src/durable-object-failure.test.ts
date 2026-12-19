@@ -45,6 +45,21 @@ describe('isTransientDurableObjectFailure', () => {
     }
   });
 
+  it('accepts Cloudflare internal reference errors and storage timeout resets', () => {
+    for (const message of [
+      'internal error; reference = abc123',
+      'Internal error in Durable Object storage caused object to be reset',
+      'Internal error in Durable Object storage read caused object to be reset; reference = abc123',
+      'Internal error in Durable Object storage write caused object to be reset; reference = abc123',
+      'Internal error in Durable Object storage deleteAll() caused object to be reset; reference = abc123',
+      'Durable Object storage operation exceeded timeout which caused object to be reset.',
+      'Durable Object exceeded its CPU time limit and was reset.',
+      'A call to blockConcurrencyWhile() in a Durable Object waited for too long. The call was canceled and the Durable Object was reset.',
+    ]) {
+      expect(isTransientDurableObjectFailure(new Error(message))).toBe(true);
+    }
+  });
+
   it('accepts an infrastructure overload marked only with the overloaded flag', () => {
     // Cloudflare sets `overloaded` on infrastructure overloads and does not set
     // `retryable`; the message wording is undocumented and may change.

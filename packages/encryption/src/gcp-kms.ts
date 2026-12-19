@@ -253,8 +253,7 @@ async function aadFingerprint(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
 }
 
 function assertFetch(fetchImpl: GcpFetch | undefined): GcpFetch {
-  // workerd rejects a global `fetch` invoked with any other receiver.
-  if (fetchImpl === undefined) return (input, init) => fetch(input, init);
+  if (fetchImpl === undefined) return fetch;
   if (typeof fetchImpl !== 'function') {
     throw new GcpKmsConfigurationError('fetch must be a function');
   }

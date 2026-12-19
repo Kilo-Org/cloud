@@ -107,6 +107,7 @@ const keyPair = generateKeyPairSync('rsa', {
 });
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  isConfirmedProductionRuntime: () => false,
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: KEY_ID,
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(keyPair.publicKey).toString('base64'),
 }));

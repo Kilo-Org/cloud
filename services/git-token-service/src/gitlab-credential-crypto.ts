@@ -11,7 +11,7 @@ import type {
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
   GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
 } from '@kilocode/worker-utils/gitlab-credential';
-import { decryptGitTokenKmsEnvelope } from './kms-envelope.js';
+import { decryptGitTokenKmsEnvelope, encryptGitTokenKmsEnvelope } from './kms-envelope.js';
 import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
@@ -63,6 +63,15 @@ export class GitLabCredentialCrypto {
     scheme: GitLabCredentialEnvelopeScheme;
     aad: string;
   }): Promise<{ status: 'available'; ciphertext: string } | { status: 'temporarily_unavailable' }> {
+    // With the production binding, seal under `scm-oauth` without loading the RSA key.
+    // `input.aad` embeds the scheme, so the KMS row stays bound to its credential type.
+    // A KMS failure never falls back to RSA.
+    if (this.env.KMS_GCP) {
+      const sealed = await encryptGitTokenKmsEnvelope(this.env, input.plaintext, input.aad);
+      return sealed.status === 'sealed'
+        ? { status: 'available', ciphertext: sealed.ciphertext }
+        : { status: 'temporarily_unavailable' };
+    }
     const key = await this.loadActiveKey();
     if (key.status !== 'available') return key;
     try {

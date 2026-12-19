@@ -22,6 +22,8 @@ import {
   buildBitbucketOAuthCredentialAad,
   storeBitbucketIntegration,
 } from './credentials';
+import { createWebKmsEncrypter } from '@/lib/gcp/kms-envelope';
+import { fakeGcpKms, fakeScmOauthReader } from '@/lib/gcp/kms-test-fake';
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => {
   const actual = jest.requireActual<typeof OrganizationAuditLogsModule>(
@@ -45,7 +47,10 @@ const mockBitbucketCredentialEncryptionConfig = {
   publicKey: Buffer.from(testKeyPair.publicKey).toString('base64'),
 };
 
+const mockProductionRuntime = { value: false };
+
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  isConfirmedProductionRuntime: () => mockProductionRuntime.value,
   get BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID() {
     return mockBitbucketCredentialEncryptionConfig.keyId;
   },
@@ -497,5 +502,97 @@ describe('Bitbucket OAuth credential storage', () => {
     await expect(db.select().from(platform_integrations)).resolves.toEqual([]);
     await expect(db.select().from(platform_oauth_credentials)).resolves.toEqual([]);
     await expect(db.select().from(organization_audit_logs)).resolves.toEqual([]);
+  });
+});
+
+describe('Bitbucket OAuth credential KMS writer', () => {
+  beforeEach(() => {
+    mockCreateAuditLog.mockImplementation(actualCreateAuditLog);
+    // No RSA key: any write that reaches the RSA path throws "not configured".
+    mockBitbucketCredentialEncryptionConfig.keyId = '';
+    mockBitbucketCredentialEncryptionConfig.publicKey = '';
+  });
+
+  afterEach(async () => {
+    mockProductionRuntime.value = false;
+    jest.restoreAllMocks();
+    await db.delete(organization_audit_logs);
+    await db.delete(platform_oauth_credentials);
+    await db.delete(platform_integrations);
+    await db.delete(organizations);
+    await db.delete(kilocode_users);
+  });
+
+  it('seals both tokens under scm-oauth so the reader opens them with no RSA key', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user', id: user.id } as const;
+    const kms = fakeGcpKms();
+
+    const result = await storeBitbucketIntegration(
+      integrationInput(owner, user.id, 'kms'),
+      createWebKmsEncrypter('scm-oauth', kms.options)
+    );
+    const [credential] = await db
+      .select()
+      .from(platform_oauth_credentials)
+      .where(eq(platform_oauth_credentials.platform_integration_id, result.integrationId));
+    if (!credential?.refresh_token_encrypted) throw new Error('Expected a Bitbucket credential');
+    const aad = (kind: 'access' | 'refresh') =>
+      buildBitbucketOAuthCredentialAad({
+        credentialId: credential.id,
+        integrationId: result.integrationId,
+        owner,
+        authorizedByUserId: user.id,
+        kind,
+      });
+    const reader = fakeScmOauthReader(kms);
+
+    expect(JSON.parse(credential.access_token_encrypted)).toMatchObject({
+      scheme: 'gcp-kms-aes-256-gcm',
+    });
+    await expect(reader.decrypt(credential.access_token_encrypted, aad('access'))).resolves.toBe(
+      'access-token-kms'
+    );
+    await expect(reader.decrypt(credential.refresh_token_encrypted, aad('refresh'))).resolves.toBe(
+      'refresh-token-kms'
+    );
+    await expect(
+      reader.decrypt(credential.access_token_encrypted, aad('refresh'))
+    ).rejects.toThrow();
+  });
+
+  it('fails closed on a KMS failure and writes no row, even with an RSA key configured', async () => {
+    mockBitbucketCredentialEncryptionConfig.keyId = 'bitbucket-credential-key-v1';
+    mockBitbucketCredentialEncryptionConfig.publicKey = Buffer.from(testKeyPair.publicKey).toString(
+      'base64'
+    );
+    const user = await insertTestUser();
+    const kms = fakeGcpKms();
+    kms.failWith(503);
+
+    await expect(
+      storeBitbucketIntegration(
+        integrationInput({ type: 'user', id: user.id }, user.id, 'kms-fail'),
+        createWebKmsEncrypter('scm-oauth', kms.options)
+      )
+    ).rejects.toThrow();
+    await expect(db.select().from(platform_oauth_credentials)).resolves.toEqual([]);
+    await expect(db.select().from(platform_integrations)).resolves.toEqual([]);
+  });
+
+  it('selects KMS in Vercel production without reading the RSA key', async () => {
+    mockProductionRuntime.value = true;
+    jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network down'));
+    const user = await insertTestUser();
+
+    const failure = await storeBitbucketIntegration(
+      integrationInput({ type: 'user', id: user.id }, user.id, 'kms-prod')
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toMatchObject({
+      message: 'Bitbucket OAuth credential encryption is not configured',
+    });
+    await expect(db.select().from(platform_oauth_credentials)).resolves.toEqual([]);
   });
 });

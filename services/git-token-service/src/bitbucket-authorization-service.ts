@@ -13,7 +13,7 @@ import {
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
-import { decryptGitTokenKmsEnvelope } from './kms-envelope.js';
+import { decryptGitTokenKmsEnvelope, encryptGitTokenKmsEnvelope } from './kms-envelope.js';
 import { readGitTokenServiceSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
@@ -535,17 +535,12 @@ export class BitbucketAuthorizationService {
     }
     if (refreshed.status !== 'available') return { status: 'temporarily_unavailable' };
 
-    const accessTokenEncrypted = this.encryptCredential(
-      refreshed.accessToken,
-      authorization,
-      'access'
-    );
-    const refreshTokenEncrypted = this.encryptCredential(
-      refreshed.refreshToken,
-      authorization,
-      'refresh'
-    );
+    const [accessTokenEncrypted, refreshTokenEncrypted] = await Promise.all([
+      this.encryptCredential(refreshed.accessToken, authorization, 'access'),
+      this.encryptCredential(refreshed.refreshToken, authorization, 'refresh'),
+    ]);
     if (!accessTokenEncrypted || !refreshTokenEncrypted) {
+      // The lease release above commits; the stored generation stays untouched.
       return { status: 'temporarily_unavailable' };
     }
 
@@ -629,11 +624,24 @@ export class BitbucketAuthorizationService {
     }
   }
 
-  private encryptCredential(
+  /**
+   * Null means the write cannot be sealed now. With the production `KMS_GCP` binding
+   * the credential is sealed under `scm-oauth` without loading an RSA key, and a KMS
+   * failure is null, never an RSA fallback. Without the binding the RSA writer runs.
+   */
+  private async encryptCredential(
     value: string,
     authorization: ActiveAuthorization,
     kind: 'access' | 'refresh'
-  ): string | null {
+  ): Promise<string | null> {
+    if (this.env.KMS_GCP) {
+      const sealed = await encryptGitTokenKmsEnvelope(
+        this.env,
+        value,
+        credentialAad(authorization.credential, authorization.owner, kind)
+      );
+      return sealed.status === 'sealed' ? sealed.ciphertext : null;
+    }
     try {
       const keyId = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
       const encodedPublicKey = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;

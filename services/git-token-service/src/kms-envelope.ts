@@ -103,6 +103,59 @@ export async function decryptGitTokenKmsEnvelope(
   }
 }
 
+/**
+ * - `configuration_error`: the binding is absent or malformed, or Cloud KMS refused the
+ *   Worker's identity or the request (any 4xx: a missing key, a disabled version).
+ * - `temporarily_unavailable`: Cloud KMS stayed unavailable after the bounded retries, or
+ *   its answer was unusable (bad JSON, wrong key, CRC32C mismatch).
+ *
+ * Neither failure is a reason to write RSA instead: a caller that reached this seal
+ * fails the write and keeps the stored row unchanged.
+ */
+export type GitTokenKmsEncryptResult =
+  | { status: 'sealed'; ciphertext: string }
+  | { status: 'configuration_error' }
+  | { status: 'temporarily_unavailable' };
+
+type GitTokenKmsEncryptFailure = Exclude<GitTokenKmsEncryptResult, { status: 'sealed' }>;
+
+/** Seals a refreshed credential under `scm-oauth`, bound to the reader's exact AAD. */
+export async function encryptGitTokenKmsEnvelope(
+  env: KmsEnv,
+  plaintext: string,
+  aad: string
+): Promise<GitTokenKmsEncryptResult> {
+  try {
+    // Construction validates the binding; a malformed one is a configuration error.
+    const encrypter = createGitTokenKmsEncrypter(env);
+    if (!encrypter) return kmsEncryptFailure({ status: 'configuration_error' }, 'binding_missing');
+    return { status: 'sealed', ciphertext: await encrypter.encrypt(plaintext, aad) };
+  } catch (error) {
+    if (!(error instanceof GcpKmsError)) {
+      return kmsEncryptFailure({ status: 'temporarily_unavailable' }, 'unexpected');
+    }
+    switch (error.kind) {
+      case 'auth':
+      case 'configuration':
+      case 'rejected':
+        return kmsEncryptFailure({ status: 'configuration_error' }, error.kind);
+      case 'transient':
+      case 'format':
+      case 'integrity':
+        return kmsEncryptFailure({ status: 'temporarily_unavailable' }, error.kind);
+    }
+  }
+}
+
+function kmsEncryptFailure<Failure extends GitTokenKmsEncryptFailure>(
+  failure: Failure,
+  kind: string
+): Failure {
+  // The kind only: a token, envelope, AAD, or provider message never reaches a log.
+  console.warn(JSON.stringify({ logTag: 'git_token_kms_encrypt_failed', ...failure, kind }));
+  return failure;
+}
+
 function kmsDecryptFailure<Failure extends GitTokenKmsDecryptFailure>(
   failure: Failure,
   kind: string

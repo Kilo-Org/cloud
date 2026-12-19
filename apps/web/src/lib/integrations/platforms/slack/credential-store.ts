@@ -12,9 +12,9 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   decryptSlackCredentialSecret,
   encryptSlackCredentialSecret,
+  resolveSlackCredentialWriter,
   type SlackCredentialIdentity,
 } from './credential-encryption';
-import { requireSlackCredentialKeyset } from './credential-keyset';
 
 /**
  * System of record for Slack bot credentials.
@@ -102,7 +102,7 @@ async function upsertSlackCredential(
 
     if (existing && onlyIfAbsent) return { status: 'skipped_existing' };
 
-    const { active } = await requireSlackCredentialKeyset();
+    const writer = await resolveSlackCredentialWriter();
 
     const credentialId = existing?.id ?? randomUUID();
     const credentialVersion = (existing?.credential_version ?? 0) + 1;
@@ -119,15 +119,15 @@ async function upsertSlackCredential(
       slack_enterprise_id: input.slackEnterpriseId ?? null,
       is_enterprise_install: input.isEnterpriseInstall ?? false,
       bot_user_id: input.botUserId ?? null,
-      access_token_encrypted: encryptSlackCredentialSecret(
+      access_token_encrypted: await encryptSlackCredentialSecret(
         input.botToken,
         identity,
         'access',
-        active
+        writer
       ),
       access_token_expires_at: input.accessTokenExpiresAt ?? null,
       refresh_token_encrypted: input.refreshToken
-        ? encryptSlackCredentialSecret(input.refreshToken, identity, 'refresh', active)
+        ? await encryptSlackCredentialSecret(input.refreshToken, identity, 'refresh', writer)
         : null,
       granted_scopes: input.grantedScopes ?? null,
       credential_version: credentialVersion,

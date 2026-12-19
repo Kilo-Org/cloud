@@ -1923,7 +1923,7 @@ async function updateStoredProjectAccessToken(
     }
     const credentialId = existingCredential?.id ?? randomUUID();
     const credentialVersion = (existingCredential?.credential_version ?? 0) + 1;
-    const tokenEncrypted = encryptGitLabProjectAccessToken({
+    const tokenEncrypted = await encryptGitLabProjectAccessToken({
       token,
       credentialId,
       integrationId: integration.id,
@@ -2247,7 +2247,7 @@ export async function connectWithPAT(
         .limit(1);
       const credentialId = existingPrimaryCredential?.id ?? randomUUID();
       const credentialVersion = (existingPrimaryCredential?.credential_version ?? 0) + 1;
-      const tokenEncrypted = encryptGitLabPersonalAccessToken({
+      const tokenEncrypted = await encryptGitLabPersonalAccessToken({
         token,
         credentialId,
         integrationId: existingIntegration.id,
@@ -2439,7 +2439,7 @@ export async function connectWithPAT(
   const integrationId = randomUUID();
   const credentialId = randomUUID();
   const credentialVersion = 1;
-  const tokenEncrypted = encryptGitLabPersonalAccessToken({
+  const tokenEncrypted = await encryptGitLabPersonalAccessToken({
     token,
     credentialId,
     integrationId,

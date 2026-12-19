@@ -12,7 +12,7 @@ import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { KmsSigningEnv } from './github-commit-signing-kms.js';
-import { decryptGitTokenKmsEnvelope } from './kms-envelope.js';
+import { decryptGitTokenKmsEnvelope, encryptGitTokenKmsEnvelope } from './kms-envelope.js';
 import { readGitTokenServiceSecret } from './secrets';
 import { isPersonalCommitSigningEnabledForUser } from './github-personal-commit-signing.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -255,11 +255,25 @@ export class GitHubAppCredentialLifecycle {
     return result;
   }
 
-  protected encryptCredential(
+  /**
+   * With the production `KMS_GCP` binding, seals under `scm-oauth` and never loads an
+   * RSA key; a KMS failure is a `GitHubCredentialTemporaryError` with no RSA fallback.
+   * Without the binding (dev, local), the legacy RSA writer runs.
+   */
+  protected async encryptCredential(
     value: string,
     authorization: AuthorizationRow,
     kind: CredentialKind
-  ): string {
+  ): Promise<string> {
+    if (this.env.KMS_GCP) {
+      const sealed = await encryptGitTokenKmsEnvelope(
+        this.env,
+        value,
+        this.getCredentialAad(authorization, kind)
+      );
+      if (sealed.status === 'sealed') return sealed.ciphertext;
+      throw new GitHubCredentialTemporaryError();
+    }
     const keyId = this.env.USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID;
     const publicKeyEncoded = this.env.USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY;
     if (!keyId || !publicKeyEncoded) {
@@ -280,6 +294,17 @@ export class GitHubAppCredentialLifecycle {
     } catch {
       throw new CredentialSelectionError('credential_configuration_error');
     }
+  }
+
+  private async encryptRefreshedCredentials(
+    authorization: AuthorizationRow,
+    data: { access_token: string; refresh_token: string }
+  ): Promise<{ access: string; refresh: string }> {
+    const [access, refresh] = await Promise.all([
+      this.encryptCredential(data.access_token, authorization, 'access'),
+      this.encryptCredential(data.refresh_token, authorization, 'refresh'),
+    ]);
+    return { access, refresh };
   }
 
   protected getCredentialAad(authorization: AuthorizationRow, kind: CredentialKind): string {
@@ -466,21 +491,21 @@ export class GitHubAppCredentialLifecycle {
     }
     if (refreshed.status !== 'available') return refreshed.status;
 
+    let sealed: { access: string; refresh: string };
+    try {
+      sealed = await this.encryptRefreshedCredentials(authorization, refreshed.data);
+    } catch (error) {
+      // The lease release above commits and the stored generation stays untouched.
+      if (error instanceof GitHubCredentialTemporaryError) return 'transient_failure';
+      throw error;
+    }
     const now = Date.now();
     const [updated] = await tx
       .update(user_github_app_tokens)
       .set({
-        access_token_encrypted: this.encryptCredential(
-          refreshed.data.access_token,
-          authorization,
-          'access'
-        ),
+        access_token_encrypted: sealed.access,
         access_token_expires_at: new Date(now + refreshed.data.expires_in * 1000).toISOString(),
-        refresh_token_encrypted: this.encryptCredential(
-          refreshed.data.refresh_token,
-          authorization,
-          'refresh'
-        ),
+        refresh_token_encrypted: sealed.refresh,
         refresh_token_expires_at: new Date(
           now + refreshed.data.refresh_token_expires_in * 1000
         ).toISOString(),
@@ -576,21 +601,14 @@ export class GitHubAppCredentialLifecycle {
     if (refreshed.status === 'terminal_rejection') return 'terminal_refresh_token';
     if (refreshed.status !== 'available') return null;
 
+    const sealed = await this.encryptRefreshedCredentials(authorization, refreshed.data);
     const now = Date.now();
     const [updated] = await db
       .update(user_github_app_tokens)
       .set({
-        access_token_encrypted: this.encryptCredential(
-          refreshed.data.access_token,
-          authorization,
-          'access'
-        ),
+        access_token_encrypted: sealed.access,
         access_token_expires_at: new Date(now + refreshed.data.expires_in * 1000).toISOString(),
-        refresh_token_encrypted: this.encryptCredential(
-          refreshed.data.refresh_token,
-          authorization,
-          'refresh'
-        ),
+        refresh_token_encrypted: sealed.refresh,
         refresh_token_expires_at: new Date(
           now + refreshed.data.refresh_token_expires_in * 1000
         ).toISOString(),

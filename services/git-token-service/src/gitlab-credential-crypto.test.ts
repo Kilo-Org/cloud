@@ -161,6 +161,54 @@ describe('GitLabCredentialCrypto dual-read', () => {
   });
 });
 
+describe('GitLabCredentialCrypto KMS writer', () => {
+  it('seals a refreshed token that the dual reader opens with no RSA key', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const crypto = new GitLabCredentialCrypto({
+      STS_BROKER_CALLER_HMAC_KEY,
+      KMS_GCP: kms.binding,
+      STS: sts,
+    });
+
+    const encrypted = await crypto.encrypt({ plaintext: 'glpat-next', scheme, aad: kmsAad(2) });
+    if (encrypted.status !== 'available') throw new Error('expected a sealed credential');
+
+    expect(JSON.parse(encrypted.ciphertext)).toMatchObject({ scheme: 'gcp-kms-aes-256-gcm' });
+    await expect(
+      crypto.decrypt({ ciphertext: encrypted.ciphertext, scheme, aad: kmsAad(2) })
+    ).resolves.toEqual({ status: 'available', token: 'glpat-next' });
+    await expect(
+      crypto.decrypt({ ciphertext: encrypted.ciphertext, scheme, aad: kmsAad(1) })
+    ).resolves.toEqual({ status: 'unreadable' });
+    expect(reads).toEqual([]);
+  });
+
+  it.each([403, 503])(
+    'fails a KMS write closed on %s and never falls back to the RSA key',
+    async status => {
+      const keys = keyConfiguration();
+      const kms = fakeKmsBinding();
+      kms.failWith(status);
+      const crypto = new GitLabCredentialCrypto({ ...keys.env, KMS_GCP: kms.binding });
+
+      await expect(
+        crypto.encrypt({ plaintext: 'glpat-next', scheme, aad: kmsAad(2) })
+      ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    }
+  );
+
+  it('keeps the RSA writer where the KMS binding is absent', async () => {
+    const keys = keyConfiguration();
+    const crypto = new GitLabCredentialCrypto(keys.env);
+
+    const encrypted = await crypto.encrypt({ plaintext: 'glpat-rsa', scheme, aad: kmsAad(2) });
+    if (encrypted.status !== 'available') throw new Error('expected an RSA envelope');
+
+    expect(JSON.parse(encrypted.ciphertext)).toMatchObject({ scheme, keyId: 'active' });
+  });
+});
+
 describe('GitLabCredentialCrypto', () => {
   it('returns only the active key ID and derived public-key fingerprint for audit preflight', async () => {
     const keys = keyConfiguration();

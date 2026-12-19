@@ -745,6 +745,108 @@ describe('BitbucketAuthorizationService dual-read', () => {
     expect(database.updates).toEqual([]);
   });
 
+  const noRsaWriterKey = {
+    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: undefined,
+    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: undefined,
+  };
+
+  function stubBitbucketRefresh() {
+    const fetchMock = vi.fn().mockResolvedValue(
+      Response.json({
+        access_token: 'next-access-token',
+        refresh_token: 'next-refresh-token',
+        token_type: 'bearer',
+        expires_in: 7200,
+        scope: 'account repository repository:write pullrequest webhook',
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  it('seals a refreshed credential under scm-oauth that the dual reader opens with no RSA key', async () => {
+    const kms = fakeKmsBinding();
+    database.row = await kmsRow(kms, { expiresInMs: -1 });
+    stubBitbucketRefresh();
+
+    await kmsService({
+      ...noRsaWriterKey,
+      KMS_GCP: kms.binding,
+      STS: testSts({ BITBUCKET_CLIENT_SECRET: 'client-secret' }),
+    }).getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS);
+
+    const rotation = database.updates.find(update => 'access_token_encrypted' in update);
+    const access = String(rotation?.access_token_encrypted);
+    const refresh = String(rotation?.refresh_token_encrypted);
+    expect(JSON.parse(access)).toMatchObject({ scheme: 'gcp-kms-aes-256-gcm' });
+    expect(JSON.parse(refresh)).toMatchObject({ scheme: 'gcp-kms-aes-256-gcm' });
+
+    const { sts, reads } = forbiddenSts();
+    const row = activeRow();
+    database.updates = [];
+    database.row = {
+      ...row,
+      credential: {
+        ...row.credential,
+        access_token_encrypted: access,
+        refresh_token_encrypted: refresh,
+      },
+    };
+    await expect(
+      kmsService({ ...noRsaWriterKey, KMS_GCP: kms.binding, STS: sts }).getAuthorization({
+        userId: 'user-1',
+      })
+    ).resolves.toMatchObject({ status: 'available', token: 'next-access-token' });
+    expect(reads).toEqual([]);
+  });
+
+  it.each([403, 503])(
+    'fails a KMS write closed on %s: lease released, row untouched, no RSA fallback',
+    async status => {
+      const kms = fakeKmsBinding();
+      database.row = await kmsRow(kms, { expiresInMs: -1 });
+      const fetchMock = stubBitbucketRefresh();
+      const service = kmsService({
+        KMS_GCP: kms.binding,
+        STS: testSts({ BITBUCKET_CLIENT_SECRET: 'client-secret' }),
+      });
+      // The refresh token opens; only the writes after the provider exchange fail.
+      fetchMock.mockImplementationOnce(async () => {
+        kms.failWith(status);
+        return Response.json({
+          access_token: 'next-access-token',
+          refresh_token: 'next-refresh-token',
+          token_type: 'bearer',
+          expires_in: 7200,
+          scope: 'account repository repository:write pullrequest webhook',
+        });
+      });
+
+      await expect(
+        service.getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
+      ).resolves.toEqual({ status: 'temporarily_unavailable' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(database.leaseReleases).toBe(1);
+      expect(database.updates.filter(update => 'access_token_encrypted' in update)).toEqual([]);
+    }
+  );
+
+  it('keeps the RSA writer where the KMS binding is absent', async () => {
+    database.row = activeRow(-1);
+    stubBitbucketRefresh();
+
+    await service().getAuthorization(
+      { userId: 'user-1' },
+      BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS
+    );
+
+    const rotation = database.updates.find(update => 'access_token_encrypted' in update);
+    expect(JSON.parse(String(rotation?.access_token_encrypted))).toMatchObject({
+      scheme,
+      keyId: 'active',
+    });
+  });
+
   it('still opens a legacy RSA row with the KMS binding present', async () => {
     const kms = fakeKmsBinding();
     database.row = activeRow();

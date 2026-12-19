@@ -111,7 +111,7 @@ export async function storeGitLabOAuthIntegration(
   // current snapshot. A null list means the fetch did not complete, which must
   // stay unsynced so the next repository read retries it.
   const repositoriesSyncedAt = input.repositories === null ? null : new Date().toISOString();
-  const encrypted = encryptGitLabOAuthCredentials({
+  const encrypted = await encryptGitLabOAuthCredentials({
     credentialId,
     integrationId,
     providerBaseUrl: input.providerBaseUrl,

@@ -63,6 +63,22 @@ export function createWebKmsEncrypter(
   return createGcpKmsEncrypter({ keyName: WEB_KMS_KEY_NAMES[key], ...webKmsAuth(options) });
 }
 
+/** The encrypt surface a writer needs; tests inject a fake-backed client. */
+export type WebKmsEncrypter = Pick<GcpKmsEncrypter, 'encrypt'>;
+
+/**
+ * Selects the writer for `key`: the injected encrypter, else a Cloud KMS encrypter in
+ * Vercel production. Null selects the legacy RSA writer (local dev, preview, tests).
+ * A caller that receives an encrypter must never fall back to RSA when it fails.
+ */
+export function resolveWebKmsEncrypter(
+  key: WebKmsKeyName,
+  override?: WebKmsEncrypter
+): WebKmsEncrypter | null {
+  if (override) return override;
+  return isWebGcpKmsEnabled() ? createWebKmsEncrypter(key) : null;
+}
+
 /**
  * The single Web decrypter, pinned to `slack-oauth`. It takes no key name, so
  * no caller can widen it to another CryptoKey; an envelope wrapped under any

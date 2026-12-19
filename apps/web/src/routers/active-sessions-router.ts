@@ -1144,10 +1144,9 @@ export const activeSessionsRouter = createTRPCRouter({
         input.organizationId
       );
       const root = `${sessionIngestWorkerUrl()}/api/sessions/active/scoped`;
-      async function post(path: string, input: unknown, status: number) {
-        let response: Response;
+      async function send(path: string, input: unknown): Promise<Response> {
         try {
-          response = await fetchWithinBudget(
+          return await fetchWithinBudget(
             `${root}/${path}`,
             {
               method: 'POST',
@@ -1166,6 +1165,8 @@ export const activeSessionsRouter = createTRPCRouter({
             cause: error,
           });
         }
+      }
+      async function expectStatus(response: Response, status: number): Promise<Response> {
         if (response.status === status) return response;
         await response.body?.cancel().catch(() => undefined);
         if (response.status === 409) {
@@ -1185,22 +1186,32 @@ export const activeSessionsRouter = createTRPCRouter({
           message: 'Could not reach the live CLI session',
         });
       }
-      const minted = await post('interrupt-ticket', { ...input, command: 'interrupt' }, 201);
-      let rawTicket: unknown;
-      try {
-        rawTicket = await readJsonWithinBudget(
-          minted,
-          CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-          CONTROL_PLANE_UPSTREAM_BUDGET_MS
+      let response = await send('interrupt', { ...input, command: 'interrupt' });
+      if (response.status === 400) {
+        // Pre-collapse session-ingest workers reject direct selection bodies. Keep the
+        // two-step ticket flow as a fallback until every worker accepts the single request.
+        await response.body?.cancel().catch(() => undefined);
+        const minted = await expectStatus(
+          await send('interrupt-ticket', { ...input, command: 'interrupt' }),
+          201
         );
-      } catch (error) {
-        if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'instances');
-        throw bodyReadFailureError(error, 'Invalid interrupt ticket');
+        let rawTicket: unknown;
+        try {
+          rawTicket = await readJsonWithinBudget(
+            minted,
+            CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+            CONTROL_PLANE_UPSTREAM_BUDGET_MS
+          );
+        } catch (error) {
+          if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'instances');
+          throw bodyReadFailureError(error, 'Invalid interrupt ticket');
+        }
+        const ticket = z.object({ ticket: z.string().min(1).max(128) }).safeParse(rawTicket);
+        if (!ticket.success)
+          throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid interrupt ticket' });
+        response = await send('interrupt', ticket.data);
       }
-      const ticket = z.object({ ticket: z.string().min(1).max(128) }).safeParse(rawTicket);
-      if (!ticket.success)
-        throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid interrupt ticket' });
-      await post('interrupt', ticket.data, 204);
+      await expectStatus(response, 204);
       return { interrupted: true };
     }),
 });

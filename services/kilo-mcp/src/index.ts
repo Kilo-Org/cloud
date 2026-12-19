@@ -40,6 +40,7 @@ import {
 import { MCP_SCOPE } from './auth/http';
 import {
   callCatalogEndpoint,
+  decodeStringifiedInput,
   executeProtectedCall,
   MAX_RESULT_BYTES,
   requestProtectedCall,
@@ -102,6 +103,7 @@ import { DelegationRefused } from './uts/delegation';
 import {
   InsufficientScopeError,
   JsonRpcFailure,
+  ProtocolAuthorityFailure,
   UnknownToolFailure,
   type Catalog,
   type ForwardedAuth,
@@ -1065,7 +1067,7 @@ async function handleRpcMessage(
   const analytics = deps.analytics ?? noopAnalytics;
   const callerIdentity = identity(auth);
   const trace = extractTraceContext(message.params);
-  const effectiveProtocolVersion = headerProtocolVersion ?? PROTOCOL_VERSION;
+  const effectiveProtocolVersion = headerProtocolVersion ?? '2025-03-26';
 
   // Notifications carry no id and get no JSON-RPC response body.
   if (id === null && method.startsWith('notifications/')) {
@@ -1233,6 +1235,7 @@ async function handleRpcMessage(
           if (
             error instanceof JsonRpcFailure &&
             !(error instanceof UnknownToolFailure) &&
+            !(error instanceof ProtocolAuthorityFailure) &&
             error.code !== UNAUTHORIZED
           ) {
             return jsonRpcResult(id ?? 0, toolErrorResult(error, includeFeedback));
@@ -1274,7 +1277,7 @@ function isJsonMediaType(header: string | null): boolean {
  * step up to a broader consent scope for this org (SEP-835 / RFC 6750).
  * Guarded, unknown, and org-mismatched paths return `null`.
  */
-function resolveUtsStepUpScope(
+export function resolveUtsStepUpScope(
   path: string,
   input: unknown,
   auth: ForwardedAuth,
@@ -1283,10 +1286,21 @@ function resolveUtsStepUpScope(
   if (auth.credential !== 'uts' || auth.catalogScope !== KILO_MCP_CATALOG_READ_SCOPE) {
     return null;
   }
+  // Check the narrow org pending-interactions scope first when enabled so a caller
+  // needing only that read procedure is never steered into broad catalog.invoke.
+  if (orgPendingInteractionsEnabled && path === MCP_ORG_PENDING_INTERACTIONS_PATH) {
+    const pendingRow = utsOrgPendingInteractionsCatalog[path];
+    if (!pendingRow) return null;
+    const decoded = decodeStringifiedInput(pendingRow.inputSchema, input);
+    return mcpInvokeRequiredOrganizationMatches(auth.organizationId ?? null, decoded)
+      ? KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+      : null;
+  }
   const invokeRow = Object.prototype.hasOwnProperty.call(utsInvokeCatalog, path)
     ? utsInvokeCatalog[path]
     : undefined;
   if (invokeRow !== undefined) {
+    const decoded = decodeStringifiedInput(invokeRow.inputSchema, input);
     const inputlessModel =
       invokeRow.path === 'models.list' || isMcpDelegatedReadPath(invokeRow.path);
     const schemas =
@@ -1294,20 +1308,12 @@ function resolveUtsStepUpScope(
         ? []
         : [invokeRow.inputSchema];
     const tenant = mcpInvokeTenantForTarget(invokeRow.path, schemas);
-    if (mcpInvokeTenantMatches(auth.organizationId ?? null, input, tenant)) {
+    if (mcpInvokeTenantMatches(auth.organizationId ?? null, decoded, tenant)) {
       return KILO_MCP_CATALOG_INVOKE_SCOPE;
     }
   }
-  if (
-    orgPendingInteractionsEnabled &&
-    path === MCP_ORG_PENDING_INTERACTIONS_PATH &&
-    mcpInvokeRequiredOrganizationMatches(auth.organizationId ?? null, input)
-  ) {
-    return KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
-  }
   return null;
 }
-
 export function createMcpHandler(deps: McpHandlerDeps) {
   return async function handleMcp(request: Request, auth: ForwardedAuth): Promise<Response> {
     if (request.method === 'OPTIONS') {

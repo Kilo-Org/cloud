@@ -29,6 +29,7 @@ import {
   enqueuePaidCaseStatements,
   enqueuePaidPoolPinsStatement,
   failPaidBillingOutbox,
+  failUnreconciledServingPairStatements,
   markPaidBillingOutboxDelivered,
   markPaidCaseCancellationDelivered,
   markPaidCasesReusedBatchStatements,
@@ -3741,5 +3742,83 @@ describe('pins outbox retry', () => {
 
     await markPaidBillingOutboxDelivered(db, { ids: [pins.id] });
     expect(await claimPaidBillingOutbox(db, { limit: 10 })).toEqual([]);
+  });
+});
+
+describe('unreconciled serving-pair refusal', () => {
+  let sqlite: DatabaseSync;
+  let db: D1Database;
+
+  beforeEach(() => {
+    sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    db = sqliteD1(sqlite);
+  });
+
+  it('uses the shared guarded failure and keeps a preparing sibling request alive', async () => {
+    await seedRequest(db, 'request-a', alice);
+    await seedRequest(db, 'request-b', bob);
+    const at = '2026-01-01T00:00:00.000Z';
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_requests
+        SET status = 'active', pause_reason = 'funding', failure_retryable = 0
+        WHERE id = 'request-a'`
+      )
+      .run();
+    sqlite
+      .prepare(`UPDATE paid_benchmark_requests SET status = 'preparing' WHERE id = 'request-b'`)
+      .run();
+    for (const requestId of ['request-a', 'request-b'])
+      sqlite
+        .prepare(
+          `INSERT INTO paid_benchmark_request_cases (
+            request_id, engine_identity, model, variant, rep, case_id, status, updated_at
+          ) VALUES (?, ?, ?, '', 0, ?, 'queued', ?)`
+        )
+        .run(requestId, ENGINE, MODEL, CASE, at);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_case_runs (
+          engine_identity, model, variant, rep, case_id, status, generation,
+          executor_run_id, executor_token, platform_covered, created_at, updated_at
+        ) VALUES (?, ?, '', 0, ?, 'running', 1, 'run-1', 'token-1', 0, ?, ?)`
+      )
+      .run(ENGINE, MODEL, CASE, at, at);
+
+    await db.batch(
+      failUnreconciledServingPairStatements(db, {
+        requestId: 'request-a',
+        pairs: [{ model: MODEL, variant: '' }],
+        router: 'efficient',
+        engineIdentity: ENGINE,
+        repetitions: 1,
+        now: Date.parse(at),
+      })
+    );
+
+    expect(
+      sqlite
+        .prepare(
+          'SELECT status, pause_reason, failure_retryable FROM paid_benchmark_requests WHERE id = ?'
+        )
+        .get('request-a')
+    ).toEqual({ status: 'failed', pause_reason: null, failure_retryable: 1 });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status FROM benchmark_case_runs
+          WHERE engine_identity = ? AND model = ? AND variant = '' AND rep = 0 AND case_id = ?`
+        )
+        .get(ENGINE, MODEL, CASE)
+    ).toEqual({ status: 'running' });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status FROM paid_benchmark_request_cases
+          WHERE request_id = 'request-a' AND engine_identity = ? AND model = ? AND case_id = ?`
+        )
+        .get(ENGINE, MODEL, CASE)
+    ).toEqual({ status: 'failed' });
   });
 });

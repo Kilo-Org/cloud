@@ -157,6 +157,50 @@ async function startPacedHold(
 }
 
 /**
+ * Send the paced scenarios' two follow-ups behind the running hold and validate
+ * their delivery acknowledgements: only legacy sessions must report `queued`,
+ * while the control plane may accept a ready runtime's follow-ups as `sent`.
+ */
+async function sendPacedFollowUps(input: {
+  deadline: ScenarioDeadline;
+  config: DriverConfig;
+  api: ApiVersion;
+  sessionId: string;
+}): Promise<
+  | {
+      ok: true;
+      second: Awaited<ReturnType<typeof sendMessage>>;
+      third: Awaited<ReturnType<typeof sendMessage>>;
+    }
+  | { ok: false; message: string }
+> {
+  const { deadline, config, api, sessionId } = input;
+  const second = await deadline.within('second send', signal =>
+    sendMessage(
+      config,
+      { cloudAgentSessionId: sessionId, prompt: fakeDirective('echo:second'), signal },
+      api
+    )
+  );
+  const third = await deadline.within('third send', signal =>
+    sendMessage(
+      config,
+      { cloudAgentSessionId: sessionId, prompt: fakeDirective('echo:third'), signal },
+      api
+    )
+  );
+
+  const controlPlane = sessionId.startsWith('workspace_');
+  if (!controlPlane && (second.delivery !== 'queued' || third.delivery !== 'queued')) {
+    return {
+      ok: false,
+      message: `expected delivery=queued for both follow-ups; got second=${second.delivery}, third=${third.delivery}`,
+    };
+  }
+  return { ok: true, second, third };
+}
+
+/**
  * Wait for every expected message to settle, then assert the FIFO contract the
  * queue scenarios own: each message reaches a `completed` terminal and the
  * `cloud.message.sent` frames appear in the expected order.
@@ -306,28 +350,11 @@ async function queueWhileBusyBody(
     cleanupSessionId = hold.boot.cloudAgentSessionId;
     const sessionId = hold.boot.cloudAgentSessionId;
 
-    const second = await deadline.within('second send', signal =>
-      sendMessage(
-        config,
-        { cloudAgentSessionId: sessionId, prompt: fakeDirective('echo:second'), signal },
-        api
-      )
-    );
-    const third = await deadline.within('third send', signal =>
-      sendMessage(
-        config,
-        { cloudAgentSessionId: sessionId, prompt: fakeDirective('echo:third'), signal },
-        api
-      )
-    );
+    const followUps = await sendPacedFollowUps({ deadline, config, api, sessionId });
+    if (!followUps.ok) return fail(followUps.message);
+    const { second, third } = followUps;
 
     const controlPlane = sessionId.startsWith('workspace_');
-    if (!controlPlane && (second.delivery !== 'queued' || third.delivery !== 'queued')) {
-      return fail(
-        `expected delivery=queued for both follow-ups; got second=${second.delivery}, third=${third.delivery}`
-      );
-    }
-
     const expectedOrder = [hold.held.messageId, second.messageId, third.messageId];
     const settlement = await awaitFifoDelivery({
       stream,
@@ -671,27 +698,9 @@ async function queueInterruptClearsBody(
     stream = hold.stream;
     const sessionId = hold.boot.cloudAgentSessionId;
 
-    const second = await deadline.within('second send', signal =>
-      sendMessage(
-        config,
-        { cloudAgentSessionId: sessionId, prompt: fakeDirective('echo:second'), signal },
-        api
-      )
-    );
-    const third = await deadline.within('third send', signal =>
-      sendMessage(
-        config,
-        { cloudAgentSessionId: sessionId, prompt: fakeDirective('echo:third'), signal },
-        api
-      )
-    );
-
-    const controlPlane = sessionId.startsWith('workspace_');
-    if (!controlPlane && (second.delivery !== 'queued' || third.delivery !== 'queued')) {
-      return fail(
-        `expected delivery=queued for both follow-ups; got second=${second.delivery}, third=${third.delivery}`
-      );
-    }
+    const followUps = await sendPacedFollowUps({ deadline, config, api, sessionId });
+    if (!followUps.ok) return fail(followUps.message);
+    const { second, third } = followUps;
 
     await deadline.within('interrupt', signal => interruptSession(config, sessionId, signal));
 

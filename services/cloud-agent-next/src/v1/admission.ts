@@ -141,8 +141,6 @@ type ManagedComputeAdmission = {
   admitted: boolean;
   /** The raw meter policy when a lookup ran; absent for the legacy managed-compute allowlist. */
   policy?: ComputeBillingPolicy;
-  /** The raw meter admission when a lookup ran. */
-  meterAdmitted?: boolean;
 };
 
 async function managedComputeAdmission(
@@ -168,7 +166,6 @@ async function managedComputeAdmission(
     return {
       admitted: billingAllowsManagedSelection(admission),
       policy: admission.policy,
-      meterAdmitted: admission.admitted,
     };
   } catch {
     throw new V1Failure(
@@ -848,9 +845,7 @@ export async function admitEnvironmentBuildTarget(
     }
     return {
       policy: admission.policy ?? null,
-      skipComputeBalance:
-        admission.policy === 'exempt' ||
-        (admission.policy === 'shadow' && admission.meterAdmitted === true),
+      skipComputeBalance: admission.policy === 'exempt',
     };
   }
   if (target.provider === 'vercel') {

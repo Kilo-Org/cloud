@@ -101,14 +101,6 @@ export async function refreshCurrentProfiles(
     )
   )`;
   const runningSql = `SELECT 1 WHERE ${runningConflictSql}`;
-  if (
-    await db
-      .prepare(runningSql)
-      .bind(...bindings)
-      .first()
-  ) {
-    throw new ProfileRefreshConflictError();
-  }
   if (input.mode === 'repair_unavailable') {
     const repairRows = (
       await db
@@ -306,21 +298,20 @@ ${siblingProofSql}`)
     RETURNING model, variant, status`)
       .bind(...selectionBindings, nowIso)
   );
+  const updatedIndex = batchStatements.length - 1;
+  // The conflict probe rides in the same batch as the writes, so detection and every guard
+  // observe one snapshot: a conflict still refuses the whole batch with no partial changes.
+  const conflictIndex = batchStatements.length;
+  batchStatements.push(db.prepare(runningSql).bind(...bindings));
   const batchResults = await db.batch(batchStatements);
-  const updatedResult = batchResults[batchResults.length - 1];
+  if ((batchResults[conflictIndex]?.results?.length ?? 0) > 0) {
+    throw new ProfileRefreshConflictError();
+  }
+  const updatedResult = batchResults[updatedIndex];
   const updated = { results: (updatedResult?.results ?? []) as RefreshedRow[] };
   const refusedRows =
     refusedIndex >= 0 ? ((batchResults[refusedIndex]?.results ?? []) as RefreshedRow[]) : [];
   const result = { results: [...updated.results, ...refusedRows] };
-  if (
-    result.results.length === 0 &&
-    (await db
-      .prepare(runningSql)
-      .bind(...bindings)
-      .first())
-  ) {
-    throw new ProfileRefreshConflictError();
-  }
   const changed = new Set(result.results.map(row => JSON.stringify([row.model, row.variant])));
   const refreshed: BenchmarkPair[] = [];
   const unavailable: BenchmarkPair[] = [];

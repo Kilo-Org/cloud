@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createSourceAdapters,
+  sourceQueryDefinitions,
   sourceQueries,
   sourceQueryScopes,
   findPresentWarehouseTables,
@@ -95,15 +96,6 @@ const ORG_READ_PAGE_INPUT = {
 } as const satisfies Parameters<NonNullable<SourceAdapter['readPage']>>[0];
 
 describe('warehouse scoping guard', () => {
-  // Every query the export reads must restrict to a single user, and the predicate
-  // that does so is declared beside the query in `sourceQueryScopes`. This test
-  // covers every entry of `sourceQueries`, not a hand-picked subset, so a source
-  // added to `sourceQueries` without a scope in `sourceQueryScopes` fails here
-  // rather than shipping with no structural guard at all.
-  it('declares a scope for every source query and nothing extra', () => {
-    expect(Object.keys(sourceQueryScopes).sort()).toEqual(Object.keys(sourceQueries).sort());
-  });
-
   // A declared scope is only worth checking against if the predicate itself scopes to
   // a subject. Without this, a source could be added with any predicate its author cared
   // to name and satisfy the assertion below by agreeing with itself.
@@ -152,6 +144,28 @@ describe('warehouse scoping guard', () => {
     const predicate = sourceQueryScopes[name as keyof typeof sourceQueries];
     expect(predicate).toBeDefined();
     expect(query).toContain(`WHERE ${predicate}`);
+  });
+
+  // Every source query and its scope predicate are declared together once in
+  // `sourceQueryDefinitions`, from which `sourceQueries`, `sourceQueryScopes`, and
+  // `warehouseQueries` are derived.
+  it('derives query and scope maps from paired sourceQueryDefinitions', () => {
+    const entries = Object.entries(sourceQueryDefinitions);
+    expect(entries.length).toBeGreaterThan(0);
+    expect(sourceQueries).toEqual(
+      Object.fromEntries(entries.map(([name, definition]) => [name, definition.query]))
+    );
+    expect(sourceQueryScopes).toEqual(
+      Object.fromEntries(entries.map(([name, definition]) => [name, definition.scope]))
+    );
+    expect(warehouseQueries).toEqual(
+      Object.fromEntries(
+        entries
+          .filter(([name]) => name !== 'warehouseProfileQuery')
+          .map(([name, definition]) => [name, definition.query])
+      )
+    );
+    expect(warehouseQueries).not.toHaveProperty('warehouseProfileQuery');
   });
 
   // Both subjects are covered for every warehouse source. A source reachable by only one

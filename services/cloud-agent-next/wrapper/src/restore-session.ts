@@ -1119,6 +1119,30 @@ async function applyPatchBatch(
 
 type PatchApplyOutcome = { applied: true } | { applied: false; reason: RestoreSkipReason };
 
+function applyDiffFallback(workspacePath: string, diff: SnapshotDiff): PatchApplyOutcome {
+  const relativeFile = resolveWorkspaceRelativePath(workspacePath, diff.file);
+  if (!relativeFile) return { applied: false, reason: 'outside_workspace' };
+  const filePath = path.resolve(workspacePath, relativeFile);
+  if (diff.status === 'deleted') {
+    try {
+      fs.unlinkSync(filePath);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return { applied: false, reason: 'unlink_failed' };
+      }
+    }
+    return { applied: true };
+  }
+  if (diff.after === undefined) return { applied: false, reason: 'missing_content' };
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, diff.after);
+  } catch {
+    return { applied: false, reason: 'write_failed' };
+  }
+  return { applied: true };
+}
+
 async function applyPatch(
   workspacePath: string,
   diff: SnapshotDiff,
@@ -1169,43 +1193,27 @@ async function applyPatch(
     `git apply fallback failed file=${diff.file} exitCode=${plain.exitCode}${plain.stderr ? ` stderr=${plain.stderr}` : ''}`
   );
 
-  if (diff.status === 'deleted') {
-    const resolvedWorkspace = path.resolve(workspacePath);
-    const fp = path.resolve(resolvedWorkspace, diff.file);
-    if (!fp.startsWith(resolvedWorkspace + '/')) {
-      log(`skipping deleted-file unlink outside workspace file=${fp}`);
-      return { applied: false, reason: 'outside_workspace' };
-    }
-    try {
-      fs.unlinkSync(fp);
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        log(`failed to unlink deleted file=${diff.file}`);
-        return { applied: false, reason: 'unlink_failed' };
-      }
-    }
-    log(`unlinked deleted file after failed patch file=${diff.file}`);
-    return { applied: true };
+  if (diff.status !== 'deleted' && diff.after === undefined) {
+    return { applied: false, reason: 'patch_apply_failed' };
   }
-
-  if (diff.after !== undefined) {
-    const resolvedWorkspace = path.resolve(workspacePath);
-    const fp = path.resolve(resolvedWorkspace, diff.file);
-    if (!fp.startsWith(resolvedWorkspace + '/')) {
-      log(`skipping after-content write outside workspace file=${fp}`);
-      return { applied: false, reason: 'outside_workspace' };
-    }
-    try {
-      fs.mkdirSync(path.dirname(fp), { recursive: true });
-      fs.writeFileSync(fp, diff.after);
-    } catch {
-      log(`failed to write snapshot after-content file=${diff.file}`);
-      return { applied: false, reason: 'write_failed' };
-    }
-    log(`wrote snapshot after-content file=${diff.file}`);
-    return { applied: true };
+  const fallback = applyDiffFallback(workspacePath, diff);
+  if (fallback.applied) {
+    log(
+      diff.status === 'deleted'
+        ? `unlinked deleted file after failed patch file=${diff.file}`
+        : `wrote snapshot after-content file=${diff.file}`
+    );
+    return fallback;
   }
-  return { applied: false, reason: 'patch_apply_failed' };
+  if (fallback.reason === 'outside_workspace') {
+    const action = diff.status === 'deleted' ? 'deleted-file unlink' : 'after-content write';
+    log(`skipping ${action} outside workspace file=${path.resolve(workspacePath, diff.file)}`);
+  } else if (fallback.reason === 'unlink_failed') {
+    log(`failed to unlink deleted file=${diff.file}`);
+  } else if (fallback.reason === 'write_failed') {
+    log(`failed to write snapshot after-content file=${diff.file}`);
+  }
+  return fallback;
 }
 
 type SnapshotDownloadOutcome =
@@ -1713,7 +1721,6 @@ export async function restoreSession(
 
     for (const { diff, workspace } of routing.routed) {
       options.signal?.throwIfAborted();
-      const resolvedWorkspace = path.resolve(workspace);
       if (diff.patch) {
         if (batchAppliedDiffs.has(diff)) {
           applied++;
@@ -1736,42 +1743,21 @@ export async function restoreSession(
         continue;
       }
 
-      const fp = path.resolve(resolvedWorkspace, diff.file);
-
-      if (!fp.startsWith(resolvedWorkspace + '/')) {
-        log(`skipping diff outside workspace file=${fp}`);
-        recordSkip(diff.file, 'outside_workspace');
-        skipped++;
+      const outcome = applyDiffFallback(workspace, diff);
+      if (outcome.applied) {
+        applied++;
         continue;
       }
-
-      if (diff.status === 'deleted') {
-        try {
-          fs.unlinkSync(fp);
-          applied++;
-        } catch (err: unknown) {
-          if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-            applied++;
-          } else {
-            log(`failed to unlink diff file=${fp}`);
-            recordSkip(diff.file, 'unlink_failed');
-            skipped++;
-          }
-        }
-      } else if (diff.after !== undefined) {
-        try {
-          fs.mkdirSync(path.dirname(fp), { recursive: true });
-          fs.writeFileSync(fp, diff.after);
-          applied++;
-        } catch {
-          log(`failed to apply diff file=${fp}`);
-          recordSkip(diff.file, 'write_failed');
-          skipped++;
-        }
-      } else {
-        recordSkip(diff.file, 'missing_content');
-        skipped++;
+      const fp = path.resolve(workspace, diff.file);
+      if (outcome.reason === 'outside_workspace') {
+        log(`skipping diff outside workspace file=${fp}`);
+      } else if (outcome.reason === 'unlink_failed') {
+        log(`failed to unlink diff file=${fp}`);
+      } else if (outcome.reason === 'write_failed') {
+        log(`failed to apply diff file=${fp}`);
       }
+      recordSkip(diff.file, outcome.reason);
+      skipped++;
     }
 
     const restoredTotal = total - routing.recoveredCount;

@@ -169,7 +169,7 @@ describe('WorkspaceProcesses.get', () => {
 });
 
 describe('pending process signals', () => {
-  it('uses the status index and ignores retained terminal rows', async () => {
+  it('uses the partial pending signal index and ignores retained terminal rows', async () => {
     const { db, sqlite, statements, addProcess } = await sqliteFixture();
     for (let index = 0; index < 500; index++) {
       addProcess({
@@ -203,14 +203,14 @@ describe('pending process signals', () => {
       const detail = (row as { detail?: unknown }).detail;
       return typeof detail === 'string' ? detail : '';
     });
-    expect(details.some(detail => detail.includes('sandbox_processes_status_ended_at_idx'))).toBe(
+    expect(details.some(detail => detail.includes('sandbox_processes_pending_signal_idx'))).toBe(
       true
     );
     expect(details.some(detail => /^SCAN sandbox_processes\b/i.test(detail))).toBe(false);
   });
 
   it('acknowledges only live process signals', async () => {
-    const { db, addProcess } = await sqliteFixture();
+    const { db, sqlite, statements, addProcess } = await sqliteFixture();
     addProcess({
       pid: 'exited-process',
       status: 'exited',
@@ -219,9 +219,26 @@ describe('pending process signals', () => {
       pendingSignalExpiresAt: Date.now() + 30_000,
       pendingSignalRequestId: 'terminal-request',
     });
+    statements.length = 0;
 
     expect(acknowledgeSandboxProcessSignal(db, 'terminal-request', 'alloc-1')).toBe(false);
     expect(readSandboxProcess(db, 'exited-process')?.pendingSignal).toBe('TERM');
+
+    const update = statements.find(
+      statement => /^\s*update\b/i.test(statement.sql) && /sandbox_processes/i.test(statement.sql)
+    );
+    expect(update).toBeDefined();
+    const plan = sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${update!.sql}`)
+      .all(...(update!.params as SQLInputValue[]));
+    const details = plan.map(row => {
+      const detail = (row as { detail?: unknown }).detail;
+      return typeof detail === 'string' ? detail : '';
+    });
+    expect(
+      details.some(detail => detail.includes('sandbox_processes_pending_signal_request_id_idx'))
+    ).toBe(true);
+    expect(details.some(detail => /^SCAN sandbox_processes\b/i.test(detail))).toBe(false);
   });
 
   it('clears pending signals when reconciliation or abandonment ends live processes', async () => {

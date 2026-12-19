@@ -151,7 +151,6 @@ const WEB_PRODUCTION_SECRETS = [
   'GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY',
   'GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY',
   'GOOGLE_CLIENT_SECRET',
-  'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET',
   'GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY',
   'IMPACT_ACCOUNT_SID',
   'IMPACT_ADVOCATE_ACCOUNT_SID',
@@ -2089,6 +2088,7 @@ secrets: [APP_TWO_SECRET]
       'notifications',
       'session-ingest',
       'session-sync',
+      'sts',
       'user-data-export',
       'web',
     ];

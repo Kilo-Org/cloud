@@ -82,7 +82,7 @@ jest.mock('@/components/ui/button', () => ({
   Button: ({
     children,
     asChild = false,
-    variant: _variant,
+    variant,
     size: _size,
     ...props
   }: MockElementProps & { asChild?: boolean }) => {
@@ -90,11 +90,16 @@ jest.mock('@/components/ui/button', () => ({
       const child = children as React.ReactElement<{ className?: string }>;
       const mergedProps = {
         ...props,
+        'data-variant': variant ?? 'default',
         className: [props.className, child.props.className].filter(Boolean).join(' '),
       };
       return React.cloneElement(child, mergedProps as React.HTMLAttributes<HTMLElement>);
     }
-    return mockElement('button', { type: 'button', ...props }, children);
+    return mockElement(
+      'button',
+      { type: 'button', ...props, 'data-variant': variant ?? 'default' },
+      children
+    );
   },
 }));
 jest.mock('@/components/ui/alert', () => ({
@@ -107,8 +112,18 @@ jest.mock('@/components/ui/alert', () => ({
 jest.mock('@/components/auth/GitHubLogo', () => ({ GitHubLogo: () => null }));
 jest.mock('@/components/auth/GitLabLogo', () => ({ GitLabLogo: () => null }));
 jest.mock('@/components/code-reviews/ReviewConfigForm', () => ({
-  ReviewConfigForm: ({ platform }: { platform: string }) =>
-    createElement('div', { 'data-testid': 'review-config', 'data-platform': platform }),
+  ReviewConfigForm: ({
+    platform,
+    integrationConnected,
+  }: {
+    platform: string;
+    integrationConnected?: boolean;
+  }) =>
+    createElement('div', {
+      'data-testid': 'review-config',
+      'data-platform': platform,
+      'data-integration-connected': String(integrationConnected),
+    }),
 }));
 jest.mock('@/components/code-reviews/CodeReviewActionRequiredAlert', () => ({
   CodeReviewActionRequiredAlert: () => null,
@@ -275,6 +290,7 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     expect(setupCta?.className).toContain('min-h-11');
     expect(setupCta?.className).toContain('sm:min-h-9');
     expect(setupCta?.className).toContain('focus-visible:ring');
+    expect(setupCta?.getAttribute('data-variant')).toBe('default');
 
     const tabLists = Array.from(container.querySelectorAll<HTMLElement>('[role="tablist"]'));
     expect(tabLists.length).toBeGreaterThanOrEqual(2);
@@ -301,6 +317,12 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     expect(setupCta?.querySelector('button')).toBeNull();
     expect(setupCta?.className).toContain('min-h-11');
     expect(setupCta?.className).toContain('sm:min-h-9');
+    expect(setupCta?.getAttribute('data-variant')).toBe('default');
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="review-config"]')
+        ?.getAttribute('data-integration-connected')
+    ).toBe('false');
 
     const dashboardTabs = Array.from(
       container.querySelectorAll<HTMLElement>('[role="tablist"]')
@@ -342,6 +364,69 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
       expect(badge.className).toContain('border-status-success-border');
     }
     expect(container.querySelector('[data-testid="review-config"]')).not.toBeNull();
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="review-config"]')
+        ?.getAttribute('data-integration-connected')
+    ).toBe('true');
+  });
+
+  it('reports the integration connection state so only one primary action is filled', async () => {
+    await renderClient();
+
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="review-config"]')
+        ?.getAttribute('data-integration-connected')
+    ).toBe('false');
+
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+
+    mockQueryStates.githubStatus = {
+      data: { connected: true },
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    await renderClient();
+
+    expect(container.querySelector('a[href="/integrations/github"]')).toBeNull();
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="review-config"]')
+        ?.getAttribute('data-integration-connected')
+    ).toBe('true');
+  });
+
+  it('keeps Save Configuration primary in local development mode without an installed app', async () => {
+    await renderClient({ localCodeReviewDevelopmentEnabled: true });
+
+    expect(container.querySelector('a[href="/integrations/github"]')).toBeNull();
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="review-config"]')
+        ?.getAttribute('data-integration-connected')
+    ).toBe('true');
+  });
+
+  it('keeps Save Configuration secondary while the connection status is loading', async () => {
+    mockQueryStates.githubStatus = {
+      data: undefined,
+      isLoading: true,
+      isError: false,
+      error: null,
+    };
+
+    await renderClient();
+
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="review-config"]')
+        ?.getAttribute('data-integration-connected')
+    ).toBe('false');
   });
 
   it('shows a loading state while the connection status is pending', async () => {

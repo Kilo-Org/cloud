@@ -36,6 +36,7 @@ import type { MintBinding } from '@kilocode/service-token-client';
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import type { UtsTicketRedeemerBinding } from '@kilocode/worker-uts-auth/ticket';
+import type { GcpFederatedBinding } from '@kilocode/encryption';
 import * as z from 'zod';
 import { Limits } from './schema.js';
 import { SESSION_ID_RE } from './shared/protocol.js';
@@ -579,6 +580,8 @@ export type GitTokenService = {
 
 export type Env = {
   AI?: Ai;
+  /** Production-only `federated_credentials` binding for GCP Cloud KMS; absent in dev. */
+  KMS_GCP?: GcpFederatedBinding;
   /**
    * Deployment environment for runtime-token admission checks; the web app
    * mints control tokens with the same value (`process.env.NODE_ENV`),

@@ -110,6 +110,16 @@ export type ReviewConfigFormProps = {
   conversionUiEnabled?: boolean;
   /** Organization billing permission. Defaults to editable for personal settings. */
   canManage?: boolean;
+  /**
+   * Whether the platform integration is connected. Controls whether Save Configuration is the
+   * primary action or a secondary action behind the setup CTA.
+   */
+  integrationConnected?: boolean;
+  /**
+   * Local development without an installed integration still exposes the primary Save action
+   * even when the repository query reports the integration is not installed.
+   */
+  localCodeReviewDevelopmentEnabled?: boolean;
 };
 
 // Labels/descriptions stay web-local; the ids/values themselves are derived
@@ -203,6 +213,8 @@ export function ReviewConfigForm({
   councilUiEnabled = false,
   conversionUiEnabled = false,
   canManage = true,
+  integrationConnected,
+  localCodeReviewDevelopmentEnabled = false,
 }: ReviewConfigFormProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -970,6 +982,13 @@ export function ReviewConfigForm({
   const isSavePending = orgSaveMutation.isPending || personalSaveMutation.isPending;
   const isReconcilePending = orgReconcileMutation.isPending || personalReconcileMutation.isPending;
   const isMutationPending = isTogglePending || isSavePending || isReconcilePending;
+  // Require a positive connection signal and never override an explicit "not installed"
+  // repository response; loading or errored states stay disconnected for styling so the
+  // setup CTA is the only filled primary action until the integration is usable.
+  const isIntegrationConnected =
+    localCodeReviewDevelopmentEnabled ||
+    ((integrationConnected ?? repositoriesData?.integrationInstalled === true) &&
+      repositoriesData?.integrationInstalled !== false);
 
   // Per-repository cards come from the saved settings plus the repositories added in
   // this session. The review scope is not an input to this list, so a scope edit can
@@ -2367,6 +2386,7 @@ export function ReviewConfigForm({
             {/* Save Button */}
             <div className="flex justify-end border-t border-border pt-6">
               <Button
+                variant={isIntegrationConnected ? 'default' : 'secondary'}
                 onClick={handleSave}
                 disabled={isMutationPending || !canManage}
                 className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"

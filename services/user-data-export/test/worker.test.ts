@@ -1,5 +1,5 @@
-import { env, fetchMock, SELF } from 'cloudflare:test';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { env, SELF } from 'cloudflare:test';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { STS_ISSUERS, STS_USER_DATA_EXPORT_DISPATCH } from '@kilocode/sts-contracts';
 import { USER_DATA_EXPORT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -42,17 +42,17 @@ describe('user-data-export worker', () => {
     const key = await exportJWK(pair.publicKey);
     kid = await calculateJwkThumbprint(key);
     const keySet = { keys: [{ ...key, kid, alg: 'EdDSA', use: 'sig' }] };
-    fetchMock.activate();
-    fetchMock.disableNetConnect();
-    fetchMock
-      .get(STS_ISSUERS.production)
-      .intercept({ path: '/.well-known/jwks.json' })
-      .reply(200, keySet, { headers: { 'content-type': 'application/json' } })
-      .persist();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === `${STS_ISSUERS.production}/.well-known/jwks.json`) {
+        return Response.json(keySet);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
   });
 
   afterAll(() => {
-    fetchMock.deactivate();
+    vi.restoreAllMocks();
   });
 
   async function userAssertion(options?: {
@@ -176,7 +176,7 @@ describe('user-data-export worker', () => {
       body: 'x'.repeat(16_385),
     });
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(413);
   });
 
   it('stores a compact gzip object in R2', async () => {

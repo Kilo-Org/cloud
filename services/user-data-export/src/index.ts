@@ -210,10 +210,23 @@ async function admitDispatchTarget(
   return matched ? 'match' : 'mismatch';
 }
 
+class RequestBodyTooLargeError extends Error {
+  constructor() {
+    super('Request body is too large');
+    this.name = 'RequestBodyTooLargeError';
+  }
+}
+
+class InvalidJsonBodyError extends Error {
+  constructor() {
+    super('Invalid JSON request body');
+    this.name = 'InvalidJsonBodyError';
+  }
+}
+
 async function readJson(request: Request): Promise<unknown> {
   const length = request.headers.get('content-length');
-  if (length && Number(length) > MAX_INTERNAL_REQUEST_BYTES)
-    throw new Error('Request body is too large');
+  if (length && Number(length) > MAX_INTERNAL_REQUEST_BYTES) throw new RequestBodyTooLargeError();
   if (!request.body) return null;
   const bodyStream = request.body as ReadableStream<Uint8Array>;
   const reader = bodyStream.getReader();
@@ -225,7 +238,7 @@ async function readJson(request: Request): Promise<unknown> {
     size += result.value.byteLength;
     if (size > MAX_INTERNAL_REQUEST_BYTES) {
       await reader.cancel('Request body is too large');
-      throw new Error('Request body is too large');
+      throw new RequestBodyTooLargeError();
     }
     chunks.push(result.value);
   }
@@ -235,7 +248,11 @@ async function readJson(request: Request): Promise<unknown> {
     body.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return JSON.parse(new TextDecoder().decode(body)) as unknown;
+  try {
+    return JSON.parse(new TextDecoder().decode(body)) as unknown;
+  } catch {
+    throw new InvalidJsonBodyError();
+  }
 }
 
 export default {
@@ -356,10 +373,22 @@ export default {
           return Response.json({ error: 'Invalid download request' }, { status: 400 });
         }
         const { createStateDb } = await import('./databases');
-        const object = await createStateDb(env.PRIMARY_STATE_DB).readyObject(
-          parsed.data.exportId,
-          kiloUserId
-        );
+        let object;
+        try {
+          object = await createStateDb(env.PRIMARY_STATE_DB).readyObject(
+            parsed.data.exportId,
+            kiloUserId
+          );
+        } catch (error) {
+          logExportEvent('error', 'export_download_state_unavailable', {
+            exportId: parsed.data.exportId,
+            ...safeError(error),
+          });
+          return Response.json(
+            { error: 'Export unavailable' },
+            { status: 503, headers: { 'Retry-After': '30' } }
+          );
+        }
         if (!object) {
           logExportEvent('warn', 'export_download_not_found', { exportId: parsed.data.exportId });
           return Response.json({ error: 'Export not found' }, { status: 404 });
@@ -422,7 +451,13 @@ export default {
         path: url.pathname,
         ...safeError(error),
       });
-      return Response.json({ error: 'Invalid request' }, { status: 400 });
+      if (error instanceof RequestBodyTooLargeError) {
+        return Response.json({ error: 'Request body is too large' }, { status: 413 });
+      }
+      if (error instanceof InvalidJsonBodyError) {
+        return Response.json({ error: 'Invalid request' }, { status: 400 });
+      }
+      return Response.json({ error: 'Internal server error' }, { status: 500 });
     }
   },
   async queue(batch: MessageBatch<unknown>, env: ExportEnv): Promise<void> {

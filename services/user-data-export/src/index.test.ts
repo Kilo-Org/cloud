@@ -181,6 +181,86 @@ describe('internal request parsing', () => {
   });
 });
 
+describe('export HTTP status semantics', () => {
+  const exportId = 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c';
+  const userId = 'fixture-export-owner';
+  const nextAuth = 'fixture-nextauth-secret-that-is-long-enough';
+
+  async function authenticatedRequest(body: string) {
+    const env = exportEnv({
+      STS: testSts({
+        NEXTAUTH_SECRET: nextAuth,
+        R2_ACCESS_KEY_ID: 'fixture-serving-id',
+        R2_SECRET_ACCESS_KEY: 'fixture-serving-key',
+      }),
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: 'https://worker.test',
+    });
+    const service = await serviceToken();
+    const { token } = await signKiloToken({
+      userId,
+      pepper: null,
+      secret: nextAuth,
+      expiresInSeconds: 300,
+      audience: USER_DATA_EXPORT_AUDIENCE,
+    });
+    const request = new Request('https://worker.test/internal/exports/download', {
+      method: 'POST',
+      headers: {
+        [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${service}`,
+        authorization: `Bearer ${token}`,
+      },
+      body,
+    });
+    return { request, env };
+  }
+
+  afterEach(() => {
+    readyObject.mockReset();
+    vi.restoreAllMocks();
+  });
+
+  it('returns 413 for an oversized body', async () => {
+    const { request, env } = await authenticatedRequest('x'.repeat(16_385));
+    const response = await worker.fetch(request, env, invocationContext());
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: 'Request body is too large' });
+  });
+
+  it('keeps 400 for malformed JSON', async () => {
+    const { request, env } = await authenticatedRequest('{');
+    const response = await worker.fetch(request, env, invocationContext());
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Invalid request' });
+  });
+
+  it('returns 503 with Retry-After when the state database lookup fails', async () => {
+    const { request, env } = await authenticatedRequest(JSON.stringify({ version: 1, exportId }));
+    readyObject.mockRejectedValueOnce(new Error('state database connection refused'));
+    const response = await worker.fetch(request, env, invocationContext());
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('30');
+    const body = await response.text();
+    expect(JSON.parse(body)).toEqual({ error: 'Export unavailable' });
+    expect(body).not.toContain('connection refused');
+  });
+
+  it('returns 500 with a redacted envelope for unexpected server errors', async () => {
+    const { request, env } = await authenticatedRequest(JSON.stringify({ version: 1, exportId }));
+    readyObject.mockResolvedValueOnce({
+      get r2_object_key(): string {
+        throw new Error('secret signing detail');
+      },
+      expires_at: new Date(Date.now() + 300_000).toISOString(),
+    });
+    const response = await worker.fetch(request, env, invocationContext());
+    expect(response.status).toBe(500);
+    const body = await response.text();
+    expect(JSON.parse(body)).toEqual({ error: 'Internal server error' });
+    expect(body).not.toContain('secret signing detail');
+  });
+});
+
 describe('dispatch authorization', () => {
   const message = {
     version: 1,

@@ -123,18 +123,24 @@ export const runIsolatedAgentProbe = (
       }
     }
 
-    const form = control.closest('form');
+    const name = htmlNameOf(control);
     const role = control.getAttribute('role') ?? '';
     const type = (control.getAttribute('type') ?? '').toLowerCase();
-    const isSubmit =
-      htmlNameOf(control) === 'button' ||
-      (htmlNameOf(control) === 'input' && (type === 'submit' || type === 'image')) ||
-      (role === 'button' && form !== null);
+    const isFormAssociatedSubmit =
+      name === 'button' || (name === 'input' && (type === 'submit' || type === 'image'));
+    // HTML Living Standard form-owner rules: form-associated controls resolve their owner through `.form`, including `form="<id>"` links and re-association away from an ancestor form.
+    const form = isFormAssociatedSubmit
+      ? // eslint-disable-next-line typescript/no-unsafe-type-assertion -- button and input are form-associated HTML elements with `.form`
+        (control as HTMLButtonElement | HTMLInputElement).form
+      : control.closest('form');
+    const isSubmit = isFormAssociatedSubmit || (role === 'button' && form !== null);
     const paymentFormSubmit =
       isSubmit &&
       form !== null &&
-      [...form.querySelectorAll('input, select, textarea')].some(
-        input => kindOf(input) === 'payment'
+      [...form.elements].some(
+        input =>
+          ['input', 'select', 'textarea'].includes(htmlNameOf(input)) &&
+          kindOf(input) === 'payment'
       );
 
     return { fields, paymentFormSubmit };

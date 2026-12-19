@@ -131,6 +131,81 @@ describe('isolated agent probe in the page', () => {
     });
   });
 
+  it('resolves a payment form owner through the form attribute for external submit controls', () => {
+    const page =
+      '<form id="checkout"><input name="card-number"></form>' +
+      '<button id="pay" form="checkout"><span id="pay-label">Pay</span></button>' +
+      '<input id="send" type="submit" form="checkout"' +
+      '><input id="image" type="image" form="checkout">' +
+      '<label id="pay-caption" for="pay">Pay</label>';
+
+    for (const selector of ['#pay', '#send', '#image', '#pay-label', '#pay-caption']) {
+      expect(runInPage(page, 'target', { selector })).toStrictEqual({
+        probe: { fields: [], paymentFormSubmit: true },
+      });
+    }
+  });
+
+  it('counts a payment input associated via the form attribute toward that form', () => {
+    const page =
+      '<form id="checkout"><button id="inside">Pay</button></form>' +
+      '<form id="other"><button id="other-pay">Go</button></form>' +
+      '<input id="card" name="card-number" form="checkout">';
+
+    expect(runInPage(page, 'target', { selector: '#inside' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: true },
+    });
+    expect(runInPage(page, 'target', { selector: '#other-pay' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: false },
+    });
+  });
+
+  it('re-associates submit controls away from their payment ancestor form', () => {
+    const page =
+      '<form id="checkout">' +
+      '<input name="card-number">' +
+      '<button id="moved" form="plain">Pay</button>' +
+      '<button id="missing" form="does-not-exist">Pay</button>' +
+      '</form>' +
+      '<form id="plain"></form>';
+
+    expect(runInPage(page, 'target', { selector: '#moved' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: false },
+    });
+    expect(runInPage(page, 'target', { selector: '#missing' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: false },
+    });
+  });
+
+  it('does not taint an ancestor form with payment inputs associated elsewhere', () => {
+    const page =
+      '<form id="plain">' +
+      '<input name="card-number" form="checkout">' +
+      '<button id="go">Go</button>' +
+      '</form>' +
+      '<form id="checkout"></form>';
+
+    expect(runInPage(page, 'target', { selector: '#go' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: false },
+    });
+  });
+
+  it('keeps role="button" fallback and ignores non-field form controls in payment detection', () => {
+    const rolePage =
+      '<form id="checkout"><input name="card-number"><div id="role-pay" role="button">Pay</div></form>';
+
+    expect(runInPage(rolePage, 'target', { selector: '#role-pay' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: true },
+    });
+
+    const controlPage =
+      '<form id="plain"><button name="card-number">Card</button><button id="go">Go</button></form>';
+
+    expect(runInPage(controlPage, 'target', { selector: '#go' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: false },
+    });
+  });
+
   it('treats a focused <frame> with no readable document as a frame', () => {
     expect(
       runInPage('<body></body>', 'focused', {

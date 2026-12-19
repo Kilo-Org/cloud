@@ -1,5 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { SECURE_PROXY_BODY_KEY, SecureProxyRequestBodySchema } from './index';
+import {
+  FORWARDED_UPSTREAM_HEADERS,
+  RETRY_HEADERS,
+  SECURE_PROXY_BODY_KEY,
+  SecureProxyRequestBodySchema,
+} from './index';
+
+describe('forwarded upstream response headers', () => {
+  it('derives the allowlist from the retry headers', () => {
+    expect(RETRY_HEADERS).toEqual(['retry-after', 'retry-after-ms']);
+    expect(FORWARDED_UPSTREAM_HEADERS).toEqual([
+      'date',
+      'content-type',
+      'request-id',
+      'retry-after',
+      'retry-after-ms',
+    ]);
+  });
+});
 
 describe('SecureProxyRequestBodySchema', () => {
   it('keeps the request body next to the forward config', () => {

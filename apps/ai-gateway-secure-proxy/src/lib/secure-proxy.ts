@@ -1,4 +1,5 @@
 import {
+  FORWARDED_UPSTREAM_HEADERS,
   SECURE_PROXY_BODY_KEY,
   SecureProxyRequestBodySchema,
 } from '@kilocode/ai-gateway-secure-proxy-contracts';
@@ -9,7 +10,7 @@ import { createServiceTokenAdmission } from './credential-admission';
 function getOutputHeaders(response: Response) {
   const outputHeaders = new Headers();
 
-  for (const headerKey of ['date', 'content-type', 'request-id', 'retry-after', 'retry-after-ms']) {
+  for (const headerKey of FORWARDED_UPSTREAM_HEADERS) {
     const value = response.headers.get(headerKey);
     if (value) outputHeaders.set(headerKey, value);
   }

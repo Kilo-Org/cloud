@@ -42,7 +42,7 @@ import {
  *   credential, belongs to no staff list and is not a UTS account API scope;
  * - Gateway CI bot rules: a workload that is a CI workload, or any account claiming a reserved
  *   `bot-ci-` id or a registered CI bot account, must be a CI workload with its exact registered
- *   account in the fixed Kilo payer organization, exactly one policy per CI workload, the single
+ *   account in the fixed Kilo payer organization, at most one policy per CI workload, the single
  *   `kilo-gateway:inference` scope, and a lifetime no greater than the workload's CI maximum.
  */
 

@@ -1330,7 +1330,11 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
 
     if (this.s.channelsApplyPending) {
       try {
-        const patch = await buildChannelConfigPatch(this.env, this.s.sandboxId, this.s.channels);
+        const patch = await buildChannelConfigPatch(
+          this.env,
+          this.s.sandboxId ?? '',
+          this.s.channels
+        );
         if (patch) {
           await gateway.patchOpenclawConfig(this.s, this.env, patch);
         }
@@ -1531,7 +1535,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
         try {
           const configPatch = await buildChannelConfigPatch(
             this.env,
-            this.s.sandboxId,
+            this.s.sandboxId ?? '',
             this.s.channels
           );
           if (configPatch) {

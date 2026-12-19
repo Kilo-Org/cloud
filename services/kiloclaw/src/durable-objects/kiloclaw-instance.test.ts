@@ -4015,6 +4015,8 @@ describe('updateChannels', () => {
   });
 
   it('keeps channelsApplyPending when live channel patch cannot decrypt stored tokens', async () => {
+    const actual = await vi.importActual<typeof KmsEnvelopeModule>('../kms-envelope');
+    vi.mocked(decryptChannelTokens).mockImplementationOnce(actual.decryptChannelTokens);
     const env = {
       ...createFakeEnv(),
       FLY_APP_NAME: 'channels-app',
@@ -11311,6 +11313,8 @@ describe('flushPendingConfigToGateway: alarm retry for pending identity/exec/cha
       config: { mounts: [{ volume: 'vol-1', path: '/root' }] },
     });
     (flyClient.getVolume as Mock).mockResolvedValue({ id: 'vol-1' });
+    const actual = await vi.importActual<typeof KmsEnvelopeModule>('../kms-envelope');
+    vi.mocked(decryptChannelTokens).mockImplementationOnce(actual.decryptChannelTokens);
 
     await instance.alarm();
 

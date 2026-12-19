@@ -2015,17 +2015,19 @@ shared-secret mint and use before rolling any caller back.
 
 ## D1
 
-Single squashed baseline migration in `migrations/`. Regenerate after a schema
-change in `src/db-schema.ts`:
+`migrations/` is an incremental numbered Drizzle migration chain (`0000_...sql` onward)
+with `meta/_journal.json` and per-migration snapshots. After changing `src/db-schema.ts`,
+generate a new migration and check it in rather than editing an existing one:
 
 ```bash
 pnpm db:generate     # drizzle-kit generate
 pnpm typecheck && pnpm test
 ```
 
-Production migrations apply inside the guarded `pnpm run deploy` flow. The local database
-uses the `predev` hook (`--local`; `CI=1` skips wrangler's confirmation prompt, which would
-otherwise block the dev runner's tmux pane).
+Production applies pending migrations in order inside the guarded `pnpm run deploy` flow
+via `wrangler d1 migrations apply --remote`; applied files are tracked in `d1_migrations`.
+The local database uses the `predev` hook (`--local`; `CI=1` skips wrangler's confirmation
+prompt, which would otherwise block the dev runner's tmux pane).
 
 Inspect local D1 by copying the sqlite out (direct reads often hit miniflare
 locks):
@@ -2142,5 +2144,5 @@ pnpm typecheck    # tsgo --noEmit
 pnpm lint
 pnpm test         # vitest run
 pnpm smoke:scheduler # real SQLite + heterogeneous child-process work; no model endpoint
-pnpm db:generate  # regenerate D1 migration from src/db-schema.ts
+pnpm db:generate  # generate a new D1 migration from src/db-schema.ts
 ```

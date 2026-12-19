@@ -14,6 +14,7 @@ import {
   caseUpstreamHeaders,
   forwardCaseInference,
   handleCaseInference,
+  readRequestBody,
   type CaseInferenceDeps,
   type CaseInferencePayer,
 } from './case-inference';
@@ -463,10 +464,7 @@ describe('case inference handler', () => {
       parsedRequestBody = parseSpy.mock.calls.filter(([value]) => value === rawBody).length;
       serializedEnvelopes = stringifySpy.mock.calls.filter(
         ([value]) =>
-          typeof value === 'object' &&
-          value !== null &&
-          'api' in value &&
-          'request' in value
+          typeof value === 'object' && value !== null && 'api' in value && 'request' in value
       ).length;
     } finally {
       parseSpy.mockRestore();
@@ -474,6 +472,19 @@ describe('case inference handler', () => {
     }
     expect(parsedRequestBody).toBe(1);
     expect(serializedEnvelopes).toBe(1);
+    for (const call of upstream) {
+      expect(typeof call.init.body).toBe('string');
+      expect(JSON.parse(call.init.body as string)).toEqual({
+        api: 'chat/completions',
+        request: payload,
+      });
+    }
+  });
+
+  it('returns only the parsed payload so the raw request body is released', async () => {
+    const payload = { model: 'vendor/alpha', messages: [{ role: 'user', content: 'hi' }] };
+    const result = await readRequestBody(await request(payload), INVOCATION);
+    expect(result).toEqual({ ok: true, payload });
   });
 
   it('forwards a raw body for direct callers of forwardCaseInference', async () => {

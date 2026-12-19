@@ -344,12 +344,10 @@ async function liveCaseRun(db: D1Database, invocation: BenchmarkCaseInvocation) 
  * model, or an `auto` alias that would let the router pick a model nobody paid for, is
  * refused before any upstream call.
  */
-async function readRequestBody(
+export async function readRequestBody(
   request: Request,
   invocation: BenchmarkCaseInvocation
-): Promise<
-  { ok: true; body: string; payload: unknown } | { ok: false; response: CaseInferenceFailure }
-> {
+): Promise<{ ok: true; payload: unknown } | { ok: false; response: CaseInferenceFailure }> {
   const declared = request.headers.get('content-length');
   if (declared !== null && Number(declared) > CASE_INFERENCE_BODY_MAX_BYTES)
     return { ok: false, response: failure('body_too_large', 'Case request body is too large.') };
@@ -379,7 +377,7 @@ async function readRequestBody(
       ok: false,
       response: failure('model_mismatch', 'Case request model does not match the signed case.'),
     };
-  return { ok: true, body, payload: parsed };
+  return { ok: true, payload: parsed };
 }
 
 /** The upstream headers: identity comes only from the signed assignment. */
@@ -495,10 +493,7 @@ export async function forwardCaseInference(
     headers: Record<string, string>;
     deadline: number;
     signal: AbortSignal;
-  } & (
-    | { body: string; envelopeBody?: undefined }
-    | { envelopeBody: string; body?: undefined }
-  )
+  } & ({ body: string; envelopeBody?: undefined } | { envelopeBody: string; body?: undefined })
 ): Promise<Response> {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const budget = input.deadline - (deps.now?.() ?? Date.now());

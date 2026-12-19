@@ -1,8 +1,13 @@
 import { describe, expect, it, jest } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   computeCreditLotAllocations,
   computeExpiration,
   earliestUnexpiredExpiry,
+  ORGANIZATION_CREDIT_ACTOR,
+  reconcileCreditExpirationsInTransaction,
+  type DrizzleTransaction,
   type ExpiringTransaction,
 } from './credit-expiration';
 
@@ -439,6 +444,153 @@ describe('credit expiration structural work bounds', () => {
       expect(parseSpy).toHaveBeenCalledTimes(lots.length);
     } finally {
       parseSpy.mockRestore();
+    }
+  });
+});
+
+describe('credit expiration reconciliation scans', () => {
+  type Owner = { type: 'user'; id: string } | { type: 'organization'; id: string };
+
+  function makeFakeTransaction(
+    entity: {
+      id: string;
+      microdollars_used: number;
+      total_microdollars_acquired: number;
+      next_credit_expiration_at: string | null;
+    },
+    lots: ExpiringTransaction[]
+  ) {
+    const state = {
+      selects: 0,
+      lotScans: 0,
+      inserts: [] as Record<string, unknown>[],
+      lotWheres: [] as SQL[],
+      baselineUpdates: 0,
+    };
+    const select = () => {
+      let isOwnerQuery = false;
+      let lotWhere: SQL | undefined;
+      const query: Record<string, unknown> = {};
+      query.from = () => query;
+      query.where = (condition?: unknown) => {
+        lotWhere = condition as SQL;
+        if (state.lotScans > 0) state.lotWheres.push(lotWhere);
+        return query;
+      };
+      query.limit = () => query;
+      query.as = () => query;
+      query.for = () => {
+        isOwnerQuery = true;
+        return query;
+      };
+      query.leftJoinLateral = () => {
+        state.lotScans += 1;
+        return query;
+      };
+      query.then = (
+        onFulfilled: (value: unknown) => unknown,
+        onRejected?: (reason: unknown) => unknown
+      ) => {
+        state.selects += 1;
+        if (isOwnerQuery) {
+          return Promise.resolve([entity]).then(onFulfilled, onRejected);
+        }
+        const whereSql = lotWhere ? new PgDialect().sqlToQuery(lotWhere).sql : '';
+        const rows = whereSql.includes('"credit_transactions"."expiry_date" is not null')
+          ? lots.filter(lot => lot.expiry_date !== null)
+          : whereSql.includes('"credit_transactions"."expiry_date" is null')
+            ? lots.filter(lot => lot.expiry_date === null)
+            : lots;
+        return Promise.resolve(rows).then(onFulfilled, onRejected);
+      };
+      return query;
+    };
+    const tx = {
+      select,
+      insert: () => ({
+        values: async (rows: Record<string, unknown>[]) => {
+          state.inserts.push(...rows);
+        },
+      }),
+      execute: async () => {
+        state.baselineUpdates += 1;
+      },
+      update: () => ({ set: () => ({ where: async () => undefined }) }),
+    };
+    return { tx: tx as unknown as DrizzleTransaction, state };
+  }
+
+  it.each([
+    {
+      label: 'user',
+      owner: { type: 'user', id: 'user-1' } as Owner,
+      expectedActor: 'user-1',
+      expectedOrganizationId: undefined,
+    },
+    {
+      label: 'organization',
+      owner: { type: 'organization', id: 'org-1' } as Owner,
+      expectedActor: ORGANIZATION_CREDIT_ACTOR,
+      expectedOrganizationId: 'org-1',
+    },
+  ])('loads due and never-expiring positive lots for a $label owner', async scenario => {
+    const entity = {
+      id: scenario.owner.id,
+      microdollars_used: 25,
+      total_microdollars_acquired: 0,
+      next_credit_expiration_at: null,
+    };
+    const lots = [
+      makeLot({ id: 'due', amount_microdollars: 100, expiry_date: '2026-01-01T00:00:00.000Z' }),
+      makeLot({ id: 'never', amount_microdollars: 40, expiry_date: null }),
+    ];
+    const { tx, state } = makeFakeTransaction(entity, lots);
+
+    const result = await reconcileCreditExpirationsInTransaction(scenario.owner, tx, NOW);
+
+    expect(state.lotWheres).toHaveLength(2);
+    for (const [index, lotWhere] of state.lotWheres.entries()) {
+      const lotQuery = new PgDialect().sqlToQuery(lotWhere);
+      expect(lotQuery.sql).toContain('"credit_transactions"."amount_microdollars" > 0');
+      expect(lotQuery.sql).toContain(
+        index === 0
+          ? '"credit_transactions"."expiry_date" is not null'
+          : '"credit_transactions"."expiry_date" is null'
+      );
+      expect(lotQuery.params).not.toContain(0);
+    }
+    expect(state.selects).toBe(3);
+    expect(state.lotScans).toBe(2);
+    expect(state.inserts).toHaveLength(1);
+    expect(state.inserts[0]).toMatchObject({
+      original_transaction_id: 'due',
+      amount_microdollars: -75,
+      kilo_user_id: scenario.expectedActor,
+      ...(scenario.expectedOrganizationId === undefined
+        ? {}
+        : { organization_id: scenario.expectedOrganizationId }),
+    });
+    expect(state.baselineUpdates).toBe(1);
+    expect(result.next_credit_expiration_at).toBeNull();
+  });
+
+  it('skips the lot scan when onlyIfDue finds no due expiration', async () => {
+    for (const nextCreditExpirationAt of [null, '2026-06-01T00:00:00.000Z']) {
+      const entity = {
+        id: 'user-1',
+        microdollars_used: 25,
+        total_microdollars_acquired: 0,
+        next_credit_expiration_at: nextCreditExpirationAt,
+      };
+      const { tx, state } = makeFakeTransaction(entity, []);
+
+      await reconcileCreditExpirationsInTransaction({ type: 'user', id: 'user-1' }, tx, NOW, {
+        onlyIfDue: true,
+      });
+
+      expect(state.selects).toBe(1);
+      expect(state.lotScans).toBe(0);
+      expect(state.inserts).toHaveLength(0);
     }
   });
 });

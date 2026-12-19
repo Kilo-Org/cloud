@@ -5,7 +5,7 @@ import {
   organizations,
 } from './schema';
 import type { WorkerDb } from './client';
-import { and, eq, gt, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 /**
@@ -516,6 +516,10 @@ export async function reconcileCreditExpirationsInTransaction(
           isNull(creditTransactionsTable.organization_id)
         )
       : eq(creditTransactionsTable.organization_id, owner.id);
+  // Load never-expiring lots only when a lot is due: they matter only for
+  // baseline propagation from usage claimed by due lots, and loading them on
+  // every not-due scan would pull each owner's full positive history. The
+  // literal amount predicate matches the partial positive-expiry indexes.
   const loadOpenLots = (expiryCondition: SQL) =>
     tx
       .select(expiringTransactionColumns)
@@ -531,7 +535,7 @@ export async function reconcileCreditExpirationsInTransaction(
       .where(
         and(
           ownerCondition,
-          gt(creditTransactionsTable.amount_microdollars, 0),
+          sql`${creditTransactionsTable.amount_microdollars} > 0`,
           expiryCondition,
           isNull(expiredCredits.original_transaction_id)
         )

@@ -139,6 +139,8 @@ describe('credit transactions refund principal indexes', () => {
       'IDX_credit_transactions_org_refund_principal',
       'IDX_credit_transactions_user_kiloclaw_hosting_created',
       'IDX_credit_transactions_org_paid_positive',
+      'IDX_credit_transactions_user_positive_expiry',
+      'IDX_credit_transactions_org_positive_expiry',
     ]);
     expect(indexes.get('IDX_credit_transactions_kilo_user_id')).toEqual({
       columns: ['kilo_user_id'],

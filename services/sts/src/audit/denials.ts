@@ -269,30 +269,37 @@ export const MAX_DISTINCT_PER_ACTOR_PER_MINUTE = 20;
  */
 export const MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE = 20;
 
-/** The row that counts a reason's denials past the per-minute distinct limit, per channel+actor. */
-export function overflowKey(denial: Denial): string {
-  const channel = denial.channel;
-  if (denial.kind === 'deploy_token' || denial.kind === 'db_migration_lease') {
-    return `overflow:${channel}:${denial.kind}:${denialOperation(denial)}:${denial.reason}:${denial.actor}`;
-  }
-  return denial.kind === undefined || denial.kind === 'bundle'
-    ? `overflow:${channel}:${denial.reason}:${denial.actor}`
-    : `overflow:${channel}:${denial.kind}:${denial.reason}:${denial.actor}`;
-}
+/** Persisted overflow row key contract shared by isolate buffering and the Durable Object. */
+export const OVERFLOW_KEY_PREFIX = 'overflow:';
+export const OVERFLOW_KEY_GLOB = `${OVERFLOW_KEY_PREFIX}*`;
+export const OVERFLOW_ACTOR = 'overflow';
+export const isOverflowKey = (key: string): boolean => key.startsWith(OVERFLOW_KEY_PREFIX);
 
 /** The prefix shared by every overflow row key of one bucket, ending at the actor segment. */
-function overflowBucketPrefix(denial: Denial): string {
-  const key = overflowKey(denial);
-  return key.slice(0, key.length - denial.actor.length);
+export function overflowBucketPrefix(denial: Denial): string {
+  const { channel, kind, reason } = denial;
+  if (kind === 'deploy_token' || kind === 'db_migration_lease') {
+    return `${OVERFLOW_KEY_PREFIX}${channel}:${kind}:${denialOperation(denial)}:${reason}:`;
+  }
+  return `${OVERFLOW_KEY_PREFIX}${channel}:${kind === undefined || kind === 'bundle' ? '' : `${kind}:`}${reason}:`;
 }
 
-/**
- * The buffer's own key for a bucket's actor-less row. It carries its own prefix so that it can
- * never coincide with the per-actor row of a caller named `overflow`.
- */
+export function overflowBucketRange(denial: Denial): { start: string; end: string } {
+  const start = overflowBucketPrefix(denial);
+  return { start, end: `${start.slice(0, -1)};` };
+}
+
+/** The row that counts a reason's denials past the per-minute distinct limit, per channel+actor. */
+export const overflowKey = (denial: Denial): string =>
+  `${overflowBucketPrefix(denial)}${denial.actor}`;
+
+/** The buffer's own actor-less row key, distinct from a caller named `overflow`. */
 function collapsedOverflowKey(denial: Denial): string {
   return `collapsed:${overflowBucketPrefix(denial)}`;
 }
+
+export const collapsedOverflowDenial = (denial: Denial): Denial =>
+  overflowDenial({ ...denial, actor: OVERFLOW_ACTOR });
 
 /** What an overflow row records: kind, channel, reason and the verified actor, no caller ids. */
 export function overflowDenial(denial: Denial): Denial {
@@ -465,7 +472,7 @@ export class DenialBuffer {
         // independent named budget even when every overflow slot is spent. Per bucket, at
         // most `MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE` per-actor rows are held;
         // further actors use that bucket's own actor-less row.
-        const collapsedDenial = overflowDenial({ ...denial, actor: 'overflow' });
+        const collapsedDenial = collapsedOverflowDenial(denial);
         const collapsedKey = collapsedOverflowKey(denial);
         const bucketPrefix = overflowBucketPrefix(denial);
         let perActorCount = 0;
@@ -583,7 +590,7 @@ export class DenialBuffer {
     }
     const collapsed: Pending = {
       minute: first.minute,
-      denial: overflowDenial({ ...first.denial, actor: 'overflow' }),
+      denial: collapsedOverflowDenial(first.denial),
       overflow: true,
       collapsed: true,
       unsent: hasUnsent ? unsent : 0,

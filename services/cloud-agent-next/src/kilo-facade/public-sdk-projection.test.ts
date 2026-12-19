@@ -368,28 +368,50 @@ describe('projectPrivateWorktreePaths', () => {
     expect(JSON.stringify(projected)).not.toContain('worktrees/worktree_');
   });
 
-  it('runs one pattern pass per string property for any directory count', () => {
+  it('skips non-candidate strings and runs one pattern pass per candidate string for any directory count', () => {
     const passes = trackCombinedPatternPasses();
     const plain = {
       text: 'plain text',
       nested: { output: 'plain output' },
       list: ['plain list'],
     };
-    const countProjected = (directories: string[]) => {
+    const manyDirectories = Array.from(
+      { length: 64 },
+      (_, index) => `/workspace/agent-${index}/worktrees/worktree_${generatedUuid(index)}`
+    );
+    const candidates = {
+      texts: [
+        `Read ${manyDirectories[0]}/file.txt`,
+        `Read ${manyDirectories[1]}/file.txt`,
+        `Read ${manyDirectories[0].toUpperCase()}/file.txt`,
+      ],
+    };
+    const countProjected = (target: object, directories: string[]) => {
       projectPrivateWorktreePaths(
-        plain,
+        target,
         directories.map(directory => ({ directory })),
         publicDirectory
       );
       return passes();
     };
-    const manyDirectories = Array.from(
-      { length: 64 },
-      (_, index) => `/workspace/agent-${index}/worktrees/worktree_${generatedUuid(index)}`
+
+    expect(countProjected(plain, manyDirectories.slice(0, 2))).toBe(0);
+    expect(countProjected(plain, manyDirectories)).toBe(0);
+    expect(countProjected(candidates, manyDirectories.slice(0, 2))).toBe(3);
+    expect(countProjected(candidates, manyDirectories)).toBe(3);
+  });
+
+  it('substitutes publicDirectory literally when it contains $ replacement metacharacters', () => {
+    const literalPublicDirectory = '/public/$&/$1/$$/prefix-$`';
+    const projected = projectPrivateWorktreePaths(
+      { text: `Read ${privateDirectory}/file.txt` },
+      [{ directory: privateDirectory }],
+      literalPublicDirectory
     );
 
-    expect(countProjected(manyDirectories.slice(0, 2))).toBe(3);
-    expect(countProjected(manyDirectories)).toBe(3);
+    expect(projected).toEqual({
+      text: `Read ${literalPublicDirectory}/file.txt`,
+    });
   });
 
   it('returns the input unchanged when no directory is collected', () => {
@@ -410,6 +432,8 @@ describe('projectPrivateWorktreePaths', () => {
     const invalidPasses = passes();
 
     expect(empty).toEqual(sample);
+    expect(empty).not.toBe(sample);
+    expect(empty.nested).not.toBe(sample.nested);
     expect(invalid).toEqual(sample);
     expect(sample).toEqual(original);
     expect(emptyPasses).toBe(0);

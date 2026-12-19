@@ -313,10 +313,7 @@ describe('probe reply parser — SSE framing and validation', () => {
 
     const anthropic = parseProbeStream(
       'anthropic',
-      [
-        'data: {"type":7}\n\n',
-        'data: {"type":"message_stop"}\n\n',
-      ].join('')
+      ['data: {"type":7}\n\n', 'data: {"type":"message_stop"}\n\n'].join('')
     );
     expect(anthropic.terminal).toBe(true);
     expect(anthropic.lastEventTypes).toEqual(['unparsed_event', 'message_stop']);
@@ -371,5 +368,29 @@ describe('probe reply parser — SSE framing and validation', () => {
       'unparsed_event',
       'message_stop',
     ]);
+  });
+
+  it('rejects non-finite usage numbers', () => {
+    const chat = parseProbeStream(
+      'chat',
+      [
+        'data: {"choices":[],"usage":{"input_tokens":1e400,"cost":1e400}}\n\n',
+        'data: {"choices":[{"delta":{"content":"ok"}}],"usage":{"input_tokens":5,"cost":0}}\n\n',
+      ].join('')
+    );
+    expect(chat.text).toBe('ok');
+    expect(chat.inputTokens).toBe(5);
+    expect(chat.costUsd).toBe(0);
+    expect(chat.lastEventTypes).toEqual(['unparsed_chunk', 'chunk']);
+
+    const anthropic = parseProbeStream(
+      'anthropic',
+      [
+        'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":1e400}}\n\n',
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ].join('')
+    );
+    expect(anthropic.outputTokens).toBeNull();
+    expect(anthropic.lastEventTypes).toEqual(['unparsed_event', 'message_stop']);
   });
 });

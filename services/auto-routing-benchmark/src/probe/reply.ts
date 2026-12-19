@@ -13,19 +13,22 @@ function isStringOrNullish(value: unknown): boolean {
 }
 
 function isNumberOrNullish(value: unknown): boolean {
-  return value === undefined || value === null || typeof value === 'number';
+  return (
+    value === undefined || value === null || (typeof value === 'number' && Number.isFinite(value))
+  );
 }
 
 function isNonNegativeNumberOrNullish(value: unknown): boolean {
   return (
-    value === undefined || value === null || (typeof value === 'number' && value >= 0)
+    value === undefined ||
+    value === null ||
+    (typeof value === 'number' && Number.isFinite(value) && value >= 0)
   );
 }
 
 function isNonNegativeIntOptional(value: unknown): boolean {
   return (
-    value === undefined ||
-    (typeof value === 'number' && Number.isInteger(value) && value >= 0)
+    value === undefined || (typeof value === 'number' && Number.isInteger(value) && value >= 0)
   );
 }
 
@@ -69,9 +72,7 @@ function isValidReasoningDetails(value: unknown): boolean {
 
 function isValidError(value: unknown): boolean {
   return (
-    value === undefined ||
-    value === null ||
-    (isObject(value) && isStringOrNullish(value.message))
+    value === undefined || value === null || (isObject(value) && isStringOrNullish(value.message))
   );
 }
 
@@ -167,9 +168,7 @@ function readUsage(value: unknown): ProbeUsage | null | typeof INVALID {
   const cacheWrite = numberOf(value.cache_creation_input_tokens);
   const inputDetails = isObject(value.input_tokens_details) ? value.input_tokens_details : null;
   const promptDetails = isObject(value.prompt_tokens_details) ? value.prompt_tokens_details : null;
-  const outputDetails = isObject(value.output_tokens_details)
-    ? value.output_tokens_details
-    : null;
+  const outputDetails = isObject(value.output_tokens_details) ? value.output_tokens_details : null;
   const completionDetails = isObject(value.completion_tokens_details)
     ? value.completion_tokens_details
     : null;
@@ -182,9 +181,7 @@ function readUsage(value: unknown): ProbeUsage | null | typeof INVALID {
         ? null
         : (inputBase ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0),
     cachedInputTokens:
-      numberOf(inputDetails?.cached_tokens) ??
-      numberOf(promptDetails?.cached_tokens) ??
-      cacheRead,
+      numberOf(inputDetails?.cached_tokens) ?? numberOf(promptDetails?.cached_tokens) ?? cacheRead,
     outputTokens: numberOf(value.output_tokens) ?? numberOf(value.completion_tokens),
     reasoningTokens:
       numberOf(outputDetails?.reasoning_tokens) ??
@@ -305,8 +302,7 @@ function parseChat(stream: string, reply: MutableReply): void {
     const error = isObject(chunk.error) ? chunk.error : null;
     note(reply, error ? 'error' : 'chunk');
     if (error) {
-      reply.errorMessage =
-        typeof error.message === 'string' ? error.message : 'chat stream error';
+      reply.errorMessage = typeof error.message === 'string' ? error.message : 'chat stream error';
       return;
     }
     const usage = readUsage(chunk.usage);

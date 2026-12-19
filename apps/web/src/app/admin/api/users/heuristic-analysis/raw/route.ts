@@ -3,9 +3,9 @@ import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { microdollar_usage_view } from '@kilocode/db/schema';
-import { eq, desc, and, gte, lte, lt, or, sql } from 'drizzle-orm';
+import { and, asc, desc, gt, gte, lt, lte, or } from 'drizzle-orm';
 import type { HeuristicAnalysisResponse } from '../types';
-import { parseTimeWindow, timeWindowToInterval } from '../timeWindow';
+import { parseUsageFilters, usageFilterConditions } from '../filters';
 
 type RawCursor = {
   createdAt: string;
@@ -82,8 +82,6 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
   const limit = Number.isFinite(parsedLimit) ? Math.min(100, Math.max(1, parsedLimit)) : 100;
   const cursorParam = searchParams.get('cursor');
   const cursor = cursorParam === null ? null : decodeCursor(cursorParam);
-  const timeWindow = parseTimeWindow(searchParams.get('since'));
-  const interval = timeWindowToInterval(timeWindow);
 
   if (!userId) {
     return NextResponse.json({ error: 'userId is required' }, { status: 400 });
@@ -101,23 +99,29 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
     );
   }
 
-  const conditions = [eq(microdollar_usage_view.kilo_user_id, userId)];
-  if (interval) {
-    conditions.push(
-      gte(microdollar_usage_view.created_at, sql`NOW() - ${sql.raw(`INTERVAL '${interval}'`)}`)
-    );
+  const parsed = parseUsageFilters(searchParams);
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: 400 });
   }
+  const { filters } = parsed;
+  const view = microdollar_usage_view;
+  // One session reads as a conversation, so list its turns in order; otherwise newest first.
+  const ascending = filters.sessionId != null;
+  const conditions = [usageFilterConditions(userId, filters)];
   if (cursor) {
-    const cursorCondition = and(
-      lte(microdollar_usage_view.created_at, cursor.createdAt),
-      or(
-        lt(microdollar_usage_view.created_at, cursor.createdAt),
-        lt(microdollar_usage_view.id, cursor.id)
-      )
-    );
+    const cursorCondition = ascending
+      ? and(
+          gte(view.created_at, cursor.createdAt),
+          or(gt(view.created_at, cursor.createdAt), gt(view.id, cursor.id))
+        )
+      : and(
+          lte(view.created_at, cursor.createdAt),
+          or(lt(view.created_at, cursor.createdAt), lt(view.id, cursor.id))
+        );
     if (cursorCondition) conditions.push(cursorCondition);
   }
   const whereCondition = conditions.length === 1 ? conditions[0] : and(...conditions);
+  const order = ascending ? asc : desc;
 
   // Keyset pagination over (created_at, id): seeking via the cursor avoids
   // OFFSET scans, and fetch limit + 1 to detect whether another page exists
@@ -126,7 +130,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
     .select()
     .from(microdollar_usage_view)
     .where(whereCondition)
-    .orderBy(desc(microdollar_usage_view.created_at), desc(microdollar_usage_view.id))
+    .orderBy(order(view.created_at), order(view.id))
     .limit(limit + 1);
 
   const hasMore = rawData.length > limit;

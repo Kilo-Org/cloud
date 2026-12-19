@@ -86,6 +86,9 @@ export type AwsNetworkSecretStore = {
  * One request's SSM writes. SSM is written before Postgres commits, so a failed transaction
  * removes the parameters this request created, and a committed one removes those it retired. A
  * new value of a stored secret is a new version of its parameter, so a rollback keeps the old pin.
+ * Omitting `pinnedParameters` bypasses the live-workspace pin check: every retired parameter that
+ * no stored variable or setup run references is deleted even if a live workspace still pins it,
+ * so callers that can retire parameters must supply the lookup.
  */
 export function networkSecretWrites(
   aws: AwsNetworkSecretStore,
@@ -93,7 +96,9 @@ export function networkSecretWrites(
    * The parameters a live workspace still pins. A workspace can outlive the row that saved its
    * secret, so a candidate is deleted only when this lookup confirms no live workspace names it.
    * A lookup failure protects every candidate: an orphaned parameter is recoverable, a broken
-   * running sandbox is not.
+   * running sandbox is not. Leaving this undefined skips the live-workspace pin check entirely
+   * and deletes every unreferenced retired parameter, so callers that can retire parameters must
+   * supply the lookup.
    */
   pinnedParameters?: (parameters: readonly string[]) => Promise<readonly string[]>
 ) {

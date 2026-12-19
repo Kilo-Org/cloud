@@ -1232,11 +1232,54 @@ describe('stack proxy link', () => {
       headers: [],
     });
     const [request] = f.upstream.mock.calls[0];
-    expect(request.headers.get('cookie')).toBe('');
-    expect(request.headers.get('job-token')).toBe('');
-    expect(request.headers.get('deploy-token')).toBe('');
-    expect(request.headers.get('x-gitlab-static-object-token')).toBe('');
+    expect(request.headers.get('cookie')).toBeNull();
+    expect(request.headers.get('job-token')).toBeNull();
+    expect(request.headers.get('deploy-token')).toBeNull();
+    expect(request.headers.get('x-gitlab-static-object-token')).toBeNull();
     expect(request.headers.get('user-agent')).toBe('curl/8.14.1');
+    lease.release();
+    await f.stop();
+  });
+
+  it('strips method-override headers and applies empty clearing entries as deletions', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, {
+      kind: 'forward',
+      headers: [
+        ['authorization', 'Basic real'],
+        ['x-http-method-override', ''],
+        ['x-http-method', ''],
+        ['x-method-override', ''],
+      ],
+    });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const response = await lease.forwardScm(
+      new Request('https://github.com/o/r.git/info/refs?service=git-upload-pack', {
+        headers: {
+          authorization: 'Basic placeholder',
+          'x-http-method-override': 'DELETE',
+          'x-http-method': 'PATCH',
+          'x-method-override': 'PUT',
+          'user-agent': 'git/2.47',
+        },
+      }),
+      new AbortController().signal
+    );
+    expect(await response.text()).toBe('git-response');
+    const [request] = f.upstream.mock.calls[0];
+    expect(request.method).toBe('GET');
+    expect(request.headers.get('authorization')).toBe('Basic real');
+    expect(request.headers.get('x-http-method-override')).toBeNull();
+    expect(request.headers.get('x-http-method')).toBeNull();
+    expect(request.headers.get('x-method-override')).toBeNull();
+    expect(request.headers.get('user-agent')).toBe('git/2.47');
     lease.release();
     await f.stop();
   });

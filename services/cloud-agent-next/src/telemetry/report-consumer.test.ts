@@ -376,6 +376,145 @@ describe('Cloud Agent report consumer', () => {
     expect(message.retry).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { name: 'data exception', code: '22P02', label: 'invalid text representation' },
+    { name: 'integrity violation', code: '23514', label: 'check constraint violated' },
+  ])(
+    'acks and logs a non-retryable PostgreSQL $name without retrying',
+    async ({ code, label }) => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const failure = Object.assign(new Error(`secret detail: ${label}`), {
+        name: 'DatabaseError',
+        code,
+      });
+      vi.mocked(createCloudAgentReportStore).mockReturnValue({
+        saveReport: vi.fn(async () => {
+          throw failure;
+        }),
+      } as never);
+      const message = makeMessage(report, 2);
+
+      await consumeCloudAgentReportBatch(
+        { messages: [message] } as unknown as MessageBatch<unknown>,
+        env
+      );
+
+      expect(message.ack).toHaveBeenCalledOnce();
+      expect(message.retry).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledExactlyOnceWith(
+        'Dropping Cloud Agent report after non-retryable save failure',
+        {
+          reportType: report.type,
+          cloudAgentSessionId: report.session.cloudAgentSessionId,
+          messageId: report.run.messageId,
+          attempt: 2,
+          errorName: 'DatabaseError',
+          sqlState: code,
+        }
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain(label);
+    }
+  );
+
+  it('extracts a deterministic SQLSTATE from the cause chain and logs sanitized diagnostics', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const cause = Object.assign(new Error('constraint name secret_value'), {
+      code: '23505',
+    });
+    const failure = Object.assign(new Error('write failed secret detail'), {
+      name: 'DrizzleQueryError',
+      cause,
+    });
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({
+      saveReport: vi.fn(async () => {
+        throw failure;
+      }),
+    } as never);
+    const message = makeMessage(report);
+
+    await consumeCloudAgentReportBatch(
+      { messages: [message] } as unknown as MessageBatch<unknown>,
+      env
+    );
+
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(message.retry).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      'Dropping Cloud Agent report after non-retryable save failure',
+      {
+        reportType: report.type,
+        cloudAgentSessionId: report.session.cloudAgentSessionId,
+        messageId: report.run.messageId,
+        attempt: 1,
+        errorName: 'DrizzleQueryError',
+        sqlState: '23505',
+      }
+    );
+    expect(JSON.stringify(error.mock.calls)).not.toContain('secret');
+  });
+
+  it.each(['40001', '40P01', '55P03', '57014', '08006', '53300'])(
+    'retries transient PostgreSQL SQLSTATE %s with diagnostics',
+    async code => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const failure = Object.assign(new Error('transient detail'), { name: 'DatabaseError', code });
+      vi.mocked(createCloudAgentReportStore).mockReturnValue({
+        saveReport: vi.fn(async () => {
+          throw failure;
+        }),
+      } as never);
+      const message = makeMessage(report, 3);
+
+      await consumeCloudAgentReportBatch(
+        { messages: [message] } as unknown as MessageBatch<unknown>,
+        env
+      );
+
+      expect(message.retry).toHaveBeenCalledOnce();
+      expect(message.ack).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledExactlyOnceWith(
+        'Saving Cloud Agent report failed; message will retry',
+        {
+          reportType: report.type,
+          cloudAgentSessionId: report.session.cloudAgentSessionId,
+          messageId: report.run.messageId,
+          attempt: 3,
+          errorName: 'DatabaseError',
+          sqlState: code,
+        }
+      );
+    }
+  );
+
+  it('logs sanitized diagnostics for generic save failures and retries', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({
+      saveReport: vi.fn(async () => {
+        throw new Error('private connection secret');
+      }),
+    } as never);
+    const message = makeMessage(report, 4);
+
+    await consumeCloudAgentReportBatch(
+      { messages: [message] } as unknown as MessageBatch<unknown>,
+      env
+    );
+
+    expect(message.retry).toHaveBeenCalledOnce();
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      'Saving Cloud Agent report failed; message will retry',
+      {
+        reportType: report.type,
+        cloudAgentSessionId: report.session.cloudAgentSessionId,
+        messageId: report.run.messageId,
+        attempt: 4,
+        errorName: 'Error',
+      }
+    );
+    expect(JSON.stringify(error.mock.calls)).not.toContain('private connection secret');
+  });
+
   it('retries transient report save failures', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.mocked(createCloudAgentReportStore).mockReturnValue({

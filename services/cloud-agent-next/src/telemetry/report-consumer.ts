@@ -57,6 +57,46 @@ function parseReportWithoutInvalidDiagnostic(body: unknown) {
 
 const REPORT_BATCH_CONCURRENCY = 4;
 
+const SQLSTATE = /^[0-9A-Z]{5}$/;
+const ERROR_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
+const CAUSE_DEPTH = 5;
+
+function errorDetails(error: unknown): { errorName: string; sqlState?: string } {
+  let errorName: string | undefined;
+  let sqlState: string | undefined;
+  let current = error;
+  for (
+    let depth = 0;
+    depth < CAUSE_DEPTH && current !== null && typeof current === 'object';
+    depth++
+  ) {
+    if (errorName === undefined) {
+      const name = 'name' in current ? current.name : undefined;
+      const constructorName =
+        'constructor' in current && typeof current.constructor === 'function'
+          ? current.constructor.name
+          : undefined;
+      const candidate = typeof name === 'string' ? name : constructorName;
+      if (typeof candidate === 'string' && ERROR_NAME.test(candidate)) {
+        errorName = candidate;
+      }
+    }
+    if (sqlState === undefined && 'code' in current) {
+      const code = current.code;
+      if (typeof code === 'string' && SQLSTATE.test(code)) {
+        sqlState = code;
+      }
+    }
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  const resolvedName = errorName ?? 'Error';
+  return sqlState ? { errorName: resolvedName, sqlState } : { errorName: resolvedName };
+}
+
+function isDeterministicPersistenceError(sqlState: string | undefined): boolean {
+  return sqlState !== undefined && (sqlState.startsWith('22') || sqlState.startsWith('23'));
+}
+
 type ValidReportMessage = {
   message: Message<unknown>;
   report: CloudAgentQueueReport;
@@ -128,9 +168,25 @@ export async function consumeCloudAgentReportBatch(
             });
           }
           message.ack();
-        } catch {
+        } catch (error) {
+          const details = errorDetails(error);
+          if (isDeterministicPersistenceError(details.sqlState)) {
+            console.error('Dropping Cloud Agent report after non-retryable save failure', {
+              reportType: report.type,
+              cloudAgentSessionId: report.session.cloudAgentSessionId,
+              messageId: report.run.messageId,
+              attempt: message.attempts,
+              ...details,
+            });
+            message.ack();
+            continue;
+          }
           console.error('Saving Cloud Agent report failed; message will retry', {
             reportType: report.type,
+            cloudAgentSessionId: report.session.cloudAgentSessionId,
+            messageId: report.run.messageId,
+            attempt: message.attempts,
+            ...details,
           });
           message.retry();
         }

@@ -69,7 +69,7 @@ import { ContextDonut } from './context-donut';
 import { runAgentLlmTurn } from './agent-llm-turn-runner';
 import { createWorkflowToolDefinitions } from '@/src/shared/agent-llm-harness';
 import { formatAgentWorkflowIndex } from '@/src/shared/agent-workflows';
-import type { AgentWorkflow, AgentWorkflowSettings } from '@/src/shared/agent-workflows';
+import type { AgentWorkflow } from '@/src/shared/agent-workflows';
 import { loadWorkflowSettings } from '@/src/shared/agent-workflows-storage';
 import { loadWebMcpSettings } from '@/src/shared/web-mcp-settings';
 import { executeWorkflowToolCall } from './agent-workflow-tool-runtime';
@@ -401,6 +401,9 @@ export const AgentChatPanel = ({
   const runStatesRef = useRef(new Map<string, ConversationRunState>());
   const runTokenRef = useRef(0);
   const [remoteMcpToolWarning, setRemoteMcpToolWarning] = useState<string>();
+  const [pendingCreateDefaultConversationId, setPendingCreateDefaultConversationId] = useState<
+    string | undefined
+  >();
   const { activeTabId, inspectableTabs, isLoadingTabs, tabDebuggerError } = useTabDebugger({
     enabled: isVisible || runningConversationIds.length > 0,
   });
@@ -684,6 +687,10 @@ export const AgentChatPanel = ({
       return;
     }
 
+    if (pendingCreateDefaultConversationId === activeConversationId) {
+      return;
+    }
+
     const initialTabId = getInitialInspectableTabId({ activeTabId, inspectableTabs });
 
     if (initialTabId === undefined) {
@@ -709,6 +716,7 @@ export const AgentChatPanel = ({
     activeTabId,
     inspectableTabs,
     isConversationStoreLoaded,
+    pendingCreateDefaultConversationId,
     setConversationStore,
   ]);
 
@@ -880,8 +888,7 @@ export const AgentChatPanel = ({
   const startTurn = async (
     conversationId: string,
     conversationEventsForGateway: AgentConversationEvent[],
-    runState: RunState,
-    preloadedWorkflowSettings?: AgentWorkflowSettings
+    runState: RunState
   ): Promise<void> => {
     const cleanupRun = (): void => {
       if (!runState.isCurrentRun()) {
@@ -929,11 +936,11 @@ export const AgentChatPanel = ({
       let allowWebMcpInSafeMode = false;
       if (runMode === 'safe') {
         const [settings, webMcpSettings] = await Promise.all([
-          preloadedWorkflowSettings ?? loadWorkflowSettings(storage),
-          loadWebMcpSettings(storage).catch(() => undefined),
+          loadWorkflowSettings(storage),
+          loadWebMcpSettings(storage).catch(() => ({ allowWebMcpInSafeMode: false })),
         ]);
-        allowWorkflowsInSafeMode = settings.allowWorkflowsInSafeMode;
-        allowWebMcpInSafeMode = webMcpSettings?.allowWebMcpInSafeMode ?? false;
+        ({ allowWorkflowsInSafeMode } = settings);
+        ({ allowWebMcpInSafeMode } = webMcpSettings);
       }
       if (!runState.isCurrentRun() || runState.abort.signal.aborted) {
         return;
@@ -1285,10 +1292,9 @@ export const AgentChatPanel = ({
 
       // eslint-disable-next-line init-declarations -- assigned in try block before any use; catch path returns.
       let result: Awaited<ReturnType<typeof executeWorkflowToolCall>>;
-      let workflowSettings: AgentWorkflowSettings | undefined;
       const runMode = conversation.mode ?? defaultMode;
       try {
-        workflowSettings =
+        const workflowSettings =
           runMode === 'dangerous' ? undefined : await loadWorkflowSettings(storage);
         const runPanelCaller: BrowserCaller = { conversationId, kind: 'panel', panelId };
         result = await executeWorkflowToolCall(
@@ -1343,12 +1349,7 @@ export const AgentChatPanel = ({
         toolCall,
         resultEvent,
       ];
-      void startTurn(
-        conversationId,
-        conversationEventsWithToolExchange,
-        runState,
-        workflowSettings
-      );
+      void startTurn(conversationId, conversationEventsWithToolExchange, runState);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps — createRunState/startTurn/appendEvents are intentionally defined at component scope and use Refs for latest values; adding them as deps would cause an infinite render loop.
   }, [
@@ -1411,7 +1412,25 @@ export const AgentChatPanel = ({
     }
 
     captureEvent(CONVERSATION_CREATED_EVENT);
+
+    setConversationStore(currentStore => {
+      const nextStore = createNextStoredConversation(
+        currentStore,
+        emptyDefaultConversationEvents(),
+        {
+          mode,
+          model,
+          thinkingEffort,
+        }
+      );
+      conversationStoreRef.current = nextStore;
+      return nextStore;
+    });
+
+    const newConversationId = conversationStoreRef.current.activeConversationId;
+
     isCreateDefaultInFlightRef.current = true;
+    setPendingCreateDefaultConversationId(newConversationId);
 
     void (async (): Promise<void> => {
       try {
@@ -1421,19 +1440,27 @@ export const AgentChatPanel = ({
           inspectableTabs: inspectableTabsRef.current,
         });
 
-        conversationStoreRef.current = createNextStoredConversation(
-          conversationStoreRef.current,
-          emptyDefaultConversationEvents(),
-          {
-            mode,
-            model,
-            thinkingEffort,
-            ...(initialTabId === undefined ? {} : { selectedTabId: initialTabId }),
-          }
-        );
-        setConversationStore(conversationStoreRef.current);
+        if (initialTabId !== undefined) {
+          setConversationStore(currentStore => {
+            const conversation = currentStore.conversations.find(
+              item => item.id === newConversationId
+            );
+            const nextStore =
+              conversation === undefined || conversation.selectedTabId !== undefined
+                ? currentStore
+                : updateStoredConversationSettings(currentStore, newConversationId, {
+                    selectedTabId: initialTabId,
+                  });
+
+            conversationStoreRef.current = nextStore;
+            return nextStore;
+          });
+        }
       } finally {
         isCreateDefaultInFlightRef.current = false;
+        setPendingCreateDefaultConversationId(current =>
+          current === newConversationId ? undefined : current
+        );
       }
     })();
   };
@@ -1463,7 +1490,7 @@ export const AgentChatPanel = ({
       // A closed, deleted or signed-out conversation can never drain its pending message.
       store.set(queuedMessageAtomFamily(conversationId), undefined);
     },
-    // clearRunState reads refs and stable setters.
+    // ClearRunState reads refs and stable setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [store]
   );

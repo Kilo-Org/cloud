@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-/* eslint-disable capitalized-comments, id-length, import/no-namespace, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, max-dependencies, max-lines, no-unsafe-type-assertion, no-useless-undefined, require-await, sort-keys, vitest/no-hooks, vitest/prefer-import-in-mock -- The scripted runner fixture captures the workflow tool context across the panel's workflow-run effect. */
+/* eslint-disable capitalized-comments, id-length, import/no-namespace, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, max-dependencies, max-lines, no-unsafe-type-assertion, no-useless-undefined, require-await, sort-keys, vitest/no-hooks, vitest/prefer-called-once, vitest/prefer-called-times, vitest/prefer-import-in-mock -- The scripted runner fixture captures the workflow tool context across the panel's workflow-run effect. */
 /* eslint-disable import/first */
 import { createElement } from 'react';
 import { getDefaultStore } from 'jotai';
@@ -7,16 +7,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, waitFor } from '@testing-library/react';
 import type * as AgentConversationStorageModule from './agent-conversation-storage';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
+import { updateStoredConversationEvents } from '@/src/shared/agent-conversation-tabs';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
 import type { AgentWorkflow } from '@/src/shared/agent-workflows';
 import type { EvalTabResult, InspectableTab } from '@/src/shared/tab-debugger';
 
 interface CapturedRunOptions {
   readonly workflowToolContext?: {
+    readonly allowWorkflowsInSafeMode: boolean;
     readonly selectedTabId: number;
     readonly selectedTabTitle: string;
     readonly selectedTabUrl: string;
   };
+  readonly workflowTools?: readonly { readonly function: { readonly name: string } }[];
 }
 
 const fixture = vi.hoisted(() => ({
@@ -194,24 +197,22 @@ vi.mock('./use-gateway-models', () => ({
   }),
 }));
 
-vi.mock('./use-tab-debugger', () => {
-  return {
-    fetchTabDebuggerSnapshot: async () => {
-      if (fixture.snapshotError !== undefined) {
-        throw fixture.snapshotError;
-      }
+vi.mock('./use-tab-debugger', () => ({
+  fetchTabDebuggerSnapshot: async () => {
+    if (fixture.snapshotError !== undefined) {
+      throw fixture.snapshotError;
+    }
 
-      return { activeTabId: fixture.snapshotActiveTabId, tabs: fixture.snapshotTabs };
-    },
-    getActiveTabId: async () => fixture.snapshotActiveTabId,
-    useTabDebugger: () => ({
-      activeTabId: fixture.snapshotActiveTabId,
-      inspectableTabs: fixture.inspectableTabs,
-      isLoadingTabs: false,
-      tabDebuggerError: undefined,
-    }),
-  };
-});
+    return { activeTabId: fixture.snapshotActiveTabId, tabs: fixture.snapshotTabs };
+  },
+  getActiveTabId: async () => fixture.snapshotActiveTabId,
+  useTabDebugger: () => ({
+    activeTabId: fixture.snapshotActiveTabId,
+    inspectableTabs: fixture.inspectableTabs,
+    isLoadingTabs: false,
+    tabDebuggerError: undefined,
+  }),
+}));
 
 vi.mock('@/src/shared/agent-workflows-storage', () => ({
   loadWorkflowSettings: () => fixture.loadWorkflowSettings(),
@@ -343,7 +344,18 @@ describe('panel workflow runs', () => {
     expect(fixture.loadWebMcpSettings).not.toHaveBeenCalled();
   });
 
-  it('reuses workflow settings loaded for the workflow tool in the started turn', async () => {
+  it('re-reads workflow settings for the started turn', async () => {
+    fixture.loadWorkflowSettings
+      .mockResolvedValueOnce({
+        allowWorkflowsInSafeMode: true,
+        autoApproveWorkflowChanges: true,
+        autoApproveWorkflowRuns: true,
+      })
+      .mockResolvedValueOnce({
+        allowWorkflowsInSafeMode: false,
+        autoApproveWorkflowChanges: true,
+        autoApproveWorkflowRuns: true,
+      });
     getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
 
     renderPanel();
@@ -352,14 +364,16 @@ describe('panel workflow runs', () => {
       expect(fixture.runAgentOptions).toBeDefined();
     });
 
-    expect(fixture.loadWorkflowSettings).toHaveBeenCalledTimes(1);
-    expect(fixture.loadWebMcpSettings).toHaveBeenCalledTimes(1);
+    expect(fixture.loadWorkflowSettings).toHaveBeenCalledTimes(2);
+    expect(fixture.loadWebMcpSettings).toHaveBeenCalledOnce();
+    expect(fixture.runAgentOptions?.workflowToolContext?.allowWorkflowsInSafeMode).toBe(false);
+    expect(
+      fixture.runAgentOptions?.workflowTools?.some(tool => tool.function.name === 'run_workflow')
+    ).toBe(false);
   });
 
-  it('writes the active tab when creating a conversation once', async () => {
-    fixture.inspectableTabs = [
-      { id: 2, title: 'Fresh Tab', url: 'https://fresh.test/orders' },
-    ];
+  it('activates the new conversation before applying the fresh active tab', async () => {
+    fixture.inspectableTabs = [{ id: 2, title: 'Fresh Tab', url: 'https://fresh.test/orders' }];
 
     renderPanel();
 
@@ -368,12 +382,57 @@ describe('panel workflow runs', () => {
     });
     expect(fixture.storeWrites).toBe(0);
 
-    await act(async () => {
+    act(() => {
       fixture.onCreateConversation?.();
     });
 
     const created = fixture.conversationStore?.conversations.at(-1);
-    expect(created?.selectedTabId).toBe(2);
+    expect(created).toMatchObject({ id: fixture.conversationStore?.activeConversationId });
+    expect(created?.selectedTabId).toBeUndefined();
     expect(fixture.storeWrites).toBe(1);
+
+    await waitFor(() => {
+      expect(fixture.conversationStore?.conversations.at(-1)?.selectedTabId).toBe(2);
+    });
+    expect(fixture.storeWrites).toBe(2);
+  });
+
+  it('keeps store updates made before creating a conversation', async () => {
+    fixture.inspectableTabs = [{ id: 2, title: 'Fresh Tab', url: 'https://fresh.test/orders' }];
+
+    renderPanel();
+
+    await waitFor(() => {
+      expect(fixture.onCreateConversation).toBeDefined();
+    });
+
+    const storeBeforeUpdate = createConversationStore();
+    const userEvent: AgentConversationEvent = {
+      id: 'user-1',
+      role: 'user',
+      text: 'typed before creation',
+      type: 'message',
+    };
+    fixture.conversationStore = updateStoredConversationEvents(
+      storeBeforeUpdate,
+      storeBeforeUpdate.activeConversationId,
+      events => [...events, userEvent]
+    );
+
+    act(() => {
+      fixture.onCreateConversation?.();
+    });
+
+    const firstConversation = fixture.conversationStore?.conversations.find(
+      conversation => conversation.id === storeBeforeUpdate.activeConversationId
+    );
+    expect(firstConversation?.events).toStrictEqual([userEvent]);
+    expect(fixture.conversationStore?.conversations.at(-1)?.id).toBe(
+      fixture.conversationStore?.activeConversationId
+    );
+
+    await waitFor(() => {
+      expect(fixture.conversationStore?.conversations.at(-1)?.selectedTabId).toBe(2);
+    });
   });
 });

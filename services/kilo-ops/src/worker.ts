@@ -1,6 +1,11 @@
 import { Container, ContainerProxy } from '@cloudflare/containers';
 import { Hono } from 'hono';
 import { withCloudflareAccess } from './cf-access.middleware';
+import {
+  deriveGrafanaProxySecret,
+  fingerprintGrafanaProxySecret,
+  withGrafanaProxySecret,
+} from './proxy-secret';
 import { readSecretState, type KiloOpsSecretsEnv } from './secrets';
 
 export { ContainerProxy };
@@ -21,22 +26,64 @@ const DEFAULT_COUNTRY = 'US';
 // the Worker runtime (the container cannot reach api.cloudflare.com itself).
 const AE_PROXY_HOST = 'cf-ae';
 
+export const GRAFANA_CONTAINER_SECRET_FINGERPRINT_KEY = 'grafana-container-secret-fingerprint';
+
+type DerivedContainerSecret = {
+  proxySecret: string;
+  fingerprint: string;
+};
+
 export class GrafanaContainer extends Container<WorkerEnv> {
   defaultPort = 3000;
   sleepAfter = '1h';
+  private derivedSecret?: { key: string; value: Promise<DerivedContainerSecret> };
+  private storedFingerprint?: string | null;
+
+  private deriveSecret(secretKey: string): Promise<DerivedContainerSecret> {
+    const existing = this.derivedSecret;
+    if (existing?.key === secretKey) return existing.value;
+    const value = Promise.all([
+      deriveGrafanaProxySecret(secretKey),
+      fingerprintGrafanaProxySecret(secretKey),
+    ]).then(([proxySecret, fingerprint]) => ({ proxySecret, fingerprint }));
+    this.derivedSecret = { key: secretKey, value };
+    return value;
+  }
+
+  private async readStoredFingerprint(): Promise<string | null> {
+    if (this.storedFingerprint !== undefined) return this.storedFingerprint;
+    const stored = await this.ctx.storage.get<unknown>(GRAFANA_CONTAINER_SECRET_FINGERPRINT_KEY);
+    const value = typeof stored === 'string' ? stored : null;
+    this.storedFingerprint = value;
+    return value;
+  }
+
+  private async storeFingerprint(fingerprint: string): Promise<void> {
+    if (this.storedFingerprint === fingerprint) return;
+    await this.ctx.storage.put(GRAFANA_CONTAINER_SECRET_FINGERPRINT_KEY, fingerprint);
+    this.storedFingerprint = fingerprint;
+  }
 
   override async fetch(request: Request): Promise<Response> {
-    const state = await this.getState();
-    const needsStart =
-      state.status !== 'running' && state.status !== 'healthy' && state.status !== 'stopping';
+    const gfSecretKey = await readSecretState(this.env, 'GF_SECRET_KEY', this.ctx);
+    if (gfSecretKey.state !== 'value' || !gfSecretKey.value) {
+      return new Response('Grafana secrets unavailable', { status: 503 });
+    }
 
-    if (needsStart) {
-      const gfSecretKey = await readSecretState(this.env, 'GF_SECRET_KEY', this.ctx);
-      if (gfSecretKey.state !== 'value' || !gfSecretKey.value) {
-        return new Response('Grafana secrets unavailable; cannot start container', {
-          status: 503,
-        });
-      }
+    const { proxySecret, fingerprint } = await this.deriveSecret(gfSecretKey.value);
+    const state = await this.getState();
+    const running = state.status === 'running' || state.status === 'healthy';
+    const active = running || state.status === 'starting' || state.status === 'unknown';
+    const storedFingerprint = await this.readStoredFingerprint();
+    const startSecretMatches = storedFingerprint === fingerprint;
+
+    if (active && !startSecretMatches) {
+      // The running container was started with a different (or unknown) secret. Stop it so
+      // the next request starts one with the current secret and derived proxy header.
+      await this.stop();
+    }
+
+    if (!running || !startSecretMatches) {
       this.envVars = {
         // Datasource URL points at the fake internal host; outbound handler
         // proxies to the real Cloudflare AE SQL API and injects the token.
@@ -44,9 +91,12 @@ export class GrafanaContainer extends Container<WorkerEnv> {
         CF_ACCOUNT_ID: this.env.CF_ACCOUNT_ID,
         GF_SECURITY_SECRET_KEY: gfSecretKey.value,
       };
+      if (!startSecretMatches) await this.storeFingerprint(fingerprint);
     }
 
-    return super.fetch(request);
+    // The container's reverse proxy only forwards requests that carry this
+    // header, derived from the Grafana secret the container was started with.
+    return super.fetch(withGrafanaProxySecret(request, proxySecret));
   }
 }
 
@@ -132,6 +182,7 @@ app.use('/*', async (c, next) => {
 
 const STRIPPED_REQUEST_HEADERS = new Set([
   'x-webauth-user',
+  'x-kilo-ops-proxy-secret',
   'authorization',
   'cf-access-jwt-assertion',
   'cookie',

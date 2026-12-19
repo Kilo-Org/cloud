@@ -1,7 +1,7 @@
 FROM grafana/grafana-oss:13.0.1@sha256:0f86bada30d65ef9d0183b90c1e2682ac92d53d95da8bed322b984ea78a4a73a
 
 USER root
-RUN apk add --no-cache --upgrade ca-certificates \
+RUN apk add --no-cache --upgrade ca-certificates nginx \
     && update-ca-certificates
 USER 472
 
@@ -16,4 +16,12 @@ COPY grafana.ini /etc/grafana/grafana.ini
 # Copy provisioning configs and dashboards
 COPY provisioning /etc/grafana/provisioning
 
+# Front Grafana with a reverse proxy that requires the Worker's shared header.
+COPY nginx.conf.template /etc/nginx/grafana-proxy.conf.template
+COPY entrypoint.sh /usr/local/bin/kilo-ops-grafana-entrypoint.sh
+USER root
+RUN chmod +x /usr/local/bin/kilo-ops-grafana-entrypoint.sh
+USER 472
+
 EXPOSE 3000
+ENTRYPOINT ["/usr/local/bin/kilo-ops-grafana-entrypoint.sh"]

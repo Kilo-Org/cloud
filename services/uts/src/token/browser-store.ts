@@ -90,8 +90,9 @@ export async function mintBrowserToken(
   let sessionDeadline: Date | undefined;
   if (needs_touch) {
     // Claim the idle refresh with NO KEY UPDATE so concurrent foreign-key KEY SHARE checks
-    // (tickets, challenges, grants, ...) never block on the non-key last_seen_at/idle_expires_at
-    // update. SKIP LOCKED lets followers skip the touch instead of queuing behind the winner.
+    // (gate passes, authorization codes, sign-ins, ...) never block on the non-key update
+    // of last_seen_at/idle_expires_at. SKIP LOCKED lets followers skip the touch instead of
+    // queuing behind the winner.
     const [claimed] = await tx
       .select({ id: session.id })
       .from(session)

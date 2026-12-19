@@ -382,11 +382,7 @@ class PatternParser {
       return this.createAssertionNode(next === 'b' ? 'b' : 'B');
     }
     if (next === 'k' && source.charAt(start + 2) === '<') return null;
-    if (
-      this.usesUnicode &&
-      (next === 'p' || next === 'P') &&
-      source.charAt(start + 2) === '{'
-    ) {
+    if (this.usesUnicode && (next === 'p' || next === 'P') && source.charAt(start + 2) === '{') {
       const close = source.indexOf('}', start + 3);
       if (close === -1) return null;
       this.pos = close + 1;
@@ -461,12 +457,7 @@ class PatternParser {
 function nodeMayConsumeLineTerminator(node: RegexNode): boolean {
   switch (node.kind) {
     case 'char':
-      return (
-        node.test('\n') ||
-        node.test('\r') ||
-        node.test('\u2028') ||
-        node.test('\u2029')
-      );
+      return node.test('\n') || node.test('\r') || node.test('\u2028') || node.test('\u2029');
     case 'empty':
     case 'assert':
       return false;

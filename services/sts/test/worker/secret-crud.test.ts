@@ -3761,6 +3761,90 @@ describe('secret-crud serve flow', () => {
     expect(withHeader.rejectedBySub).toBe('admin-2');
   });
 
+  it('enforces the RFC 9068 at+jwt typ header on workload tokens before reading the body', async () => {
+    const { publicKey, privateKey } = await generateKeyPair('Ed25519', { extractable: true });
+    const exported = await exportJWK(publicKey);
+    if (exported.x === undefined) throw new Error('workload key has no x');
+    const kid = 'sts-http-typ-workload-1';
+    const workloadJwk: TokenJwk = {
+      kty: 'OKP',
+      crv: 'Ed25519',
+      x: exported.x,
+      kid,
+      alg: ACCESS_TOKEN_ALGORITHM,
+      use: 'sig',
+    };
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const claims = {
+      iss: config.issuer,
+      aud: STS_SECRET_CRUD.audience,
+      sub: 'service:web',
+      client_id: 'web',
+      req: 'web',
+      scope: STS_SECRET_CRUD.scope,
+      env: config.environment,
+      iat: nowSeconds,
+      exp: nowSeconds + 120,
+      jti: 'http-workload-typ',
+    };
+    const signWorkload = (typ?: string) =>
+      new SignJWT(claims)
+        .setProtectedHeader(
+          typ === undefined
+            ? { alg: ACCESS_TOKEN_ALGORITHM, kid }
+            : { alg: ACCESS_TOKEN_ALGORITHM, kid, typ }
+        )
+        .sign(privateKey);
+    const callList = async (workloadToken: string) => {
+      let reads = 0;
+      const response = await handleSecretCrudRequest({
+        request: new Request(`${config.issuer}${STS_SECRET_CRUD_LIST_REQUESTS_PATH}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${workloadToken}`,
+            'x-uts-staff-authorization': 'Bearer staff-token',
+          },
+          body: '{}',
+        }),
+        env,
+        config,
+        policies: policiesIndex,
+        loadTokenJwks: async () => [workloadJwk],
+        readBody: async () => {
+          reads += 1;
+          return { status: 'ok', text: '{}' };
+        },
+        waitUntil: () => undefined,
+      });
+      return { response, reads };
+    };
+
+    for (const typ of [undefined, 'JWT', 'secevent+jwt', 'sts-jwks-snapshot+jws']) {
+      const { response, reads } = await callList(await signWorkload(typ));
+      expect(response.status).toBe(401);
+      expect(response.headers.get('content-type')).toBe('application/json');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      await expect(response.json()).resolves.toEqual({ status: 'identity_rejected' });
+      expect(reads).toBe(0);
+    }
+
+    // Correctly typed access tokens (including RFC 9068 equivalent application/at+jwt and
+    // case-insensitive variants) pass workload verification and reach the next gate
+    // (staff-token verification), which reports unavailable without a UTS_FEED binding.
+    for (const typ of [ACCESS_TOKEN_TYPE, 'application/at+jwt', 'AT+JWT']) {
+      const { response, reads } = await callList(await signWorkload(typ));
+      expect(response.status).toBe(503);
+      expect(response.headers.get('content-type')).toBe('application/json');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      await expect(response.json()).resolves.toEqual({
+        status: 'unavailable',
+        retryAfterSeconds: 30,
+      });
+      expect(reads).toBe(0);
+    }
+  });
+
   it('never compares values before the slot claim (no equality oracle)', async () => {
     const entries: CrudEntry[] = [entry('/shared', 'SHARED_KEY', 'shared-value')];
     const d = deps(entries);

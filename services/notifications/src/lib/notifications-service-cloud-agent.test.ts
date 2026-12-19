@@ -573,10 +573,7 @@ describe('preference read overlap and rejection safety', () => {
       dispatchPush: mockDispatchPush,
     };
 
-    const pending = dispatchSessionReadyPush(
-      { userId: 'user-1', cliSessionId: 'ses_1' },
-      deps
-    );
+    const pending = dispatchSessionReadyPush({ userId: 'user-1', cliSessionId: 'ses_1' }, deps);
 
     await Promise.resolve();
     expect(deps.getSession).toHaveBeenCalledWith('user-1', 'ses_1');

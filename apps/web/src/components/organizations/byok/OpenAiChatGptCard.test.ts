@@ -25,6 +25,51 @@ import { OpenAiChatGptCardView, type OpenAiChatGptCardViewProps } from './OpenAi
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { CHATGPT_USAGE_SETTINGS_URL } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 
+const ORG_ID = '00000000-0000-4000-8000-000000000001';
+
+const mockStatusQueryOptions = jest.fn((input: unknown, options: Record<string, unknown> = {}) => ({
+  queryKey: ['openAiChatGpt', 'status', input],
+  queryFn: async () => undefined,
+  ...options,
+}));
+const mockMutationOptions = jest.fn((options: Record<string, unknown> = {}) => ({
+  ...options,
+  mutationFn: jest.fn(),
+}));
+const mockTrpc = {
+  openAiChatGpt: {
+    status: {
+      queryOptions: mockStatusQueryOptions,
+      queryKey: (input: unknown) => ['openAiChatGpt', 'status', input],
+    },
+    disconnect: { mutationOptions: mockMutationOptions },
+    setEnabled: { mutationOptions: mockMutationOptions },
+  },
+  user: { linkAuthProvider: { mutationOptions: mockMutationOptions } },
+};
+const mockStatusQueryResult: {
+  data: OpenAiChatGptStatus | undefined;
+  isError: boolean;
+  refetch: () => Promise<void>;
+} = { data: undefined, isError: false, refetch: async () => undefined };
+const mockUseMutationResult = {
+  mutate: jest.fn(),
+  mutateAsync: jest.fn(async () => undefined),
+  isPending: false,
+  isError: false,
+  error: undefined,
+  reset: jest.fn(),
+};
+jest.mock('@/lib/trpc/utils', () => ({ useTRPC: () => mockTrpc }));
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: () => mockStatusQueryResult,
+  useMutation: () => mockUseMutationResult,
+  useQueryClient: () => ({ invalidateQueries: jest.fn(), cancelQueries: jest.fn() }),
+}));
+jest.mock('@/components/profile/SignInMethodCodeDialog', () => ({
+  SignInMethodCodeDialog: () => null,
+}));
+
 const CONNECTED_AT = '2026-09-16T12:00:00.000Z';
 const RECONNECT_MESSAGE = 'Your ChatGPT connection has expired. Reconnect to continue.';
 const CONNECT_LABEL = 'Sign in with ChatGPT';
@@ -584,6 +629,61 @@ describe('startOpenAiChatGptConnect', () => {
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockAssign).not.toHaveBeenCalled();
     expect(signIn).not.toHaveBeenCalled();
+  });
+});
+
+describe('OpenAiChatGptCard status query', () => {
+  async function renderContainer(organizationId: string): Promise<string> {
+    jest.resetModules();
+    const [card, react, server] = await Promise.all([
+      import('./OpenAiChatGptCard'),
+      import('react'),
+      import('react-dom/server'),
+    ]);
+    return server.renderToStaticMarkup(
+      react.createElement(card.OpenAiChatGptCard, {
+        organizationId,
+        codeChallenge: null,
+        onCodeChallengeChange: () => undefined,
+      })
+    );
+  }
+
+  beforeEach(() => {
+    mockStatusQueryOptions.mockClear();
+    mockStatusQueryResult.data = undefined;
+    mockStatusQueryResult.isError = false;
+  });
+
+  it('isolates the connection status read and retries only transient failures', async () => {
+    await renderContainer(ORG_ID);
+    // `renderContainer` resets the module registry before loading the card, so the
+    // retry helpers must come from that same registry to match by reference.
+    const { accountQueryRetryDelay, retryTransientAccountQuery } =
+      await import('@/components/profile/account-query-retry');
+
+    expect(mockStatusQueryOptions).toHaveBeenCalledWith(
+      { organizationId: ORG_ID },
+      {
+        trpc: { context: { skipBatch: true } },
+        retry: retryTransientAccountQuery,
+        retryDelay: accountQueryRetryDelay,
+      }
+    );
+  });
+
+  it('keeps showing hydrated status when a background refetch fails', async () => {
+    mockStatusQueryResult.data = {
+      state: 'connected',
+      email: 'user@example.com',
+      connectedAt: CONNECTED_AT,
+    };
+    mockStatusQueryResult.isError = true;
+
+    const html = await renderContainer(ORG_ID);
+
+    expect(html).toContain('Connected as user@example.com');
+    expect(html).not.toContain("We couldn't load your ChatGPT connection. Try again.");
   });
 });
 

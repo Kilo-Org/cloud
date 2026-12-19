@@ -14,6 +14,44 @@ import {
 import { ClaudeBillingCardView, type ClaudeBillingCardViewProps } from './ClaudeBillingCard';
 import type { ClaudeBillingStatus } from '@/routers/claude-billing-router';
 
+const ORG_ID = '00000000-0000-4000-8000-000000000001';
+
+const mockStatusQueryOptions = jest.fn((input: unknown, options: Record<string, unknown> = {}) => ({
+  queryKey: ['claudeBilling', 'status', input],
+  queryFn: async () => undefined,
+  ...options,
+}));
+const mockMutationOptions = jest.fn((options: Record<string, unknown> = {}) => ({
+  ...options,
+  mutationFn: jest.fn(),
+}));
+const mockTrpc = {
+  claudeBilling: {
+    status: { queryOptions: mockStatusQueryOptions },
+    share: { mutationOptions: mockMutationOptions },
+    remove: { mutationOptions: mockMutationOptions },
+  },
+  byok: {
+    previewRouting: { pathFilter: () => ({ queryKey: ['byok', 'previewRouting'] }) },
+    list: { pathFilter: () => ({ queryKey: ['byok', 'list'] }) },
+  },
+};
+const mockStatusQueryResult = { data: undefined, isError: false, refetch: async () => undefined };
+const mockUseMutationResult = {
+  mutate: jest.fn(),
+  mutateAsync: jest.fn(async () => undefined),
+  isPending: false,
+  isError: false,
+  error: undefined,
+  reset: jest.fn(),
+};
+jest.mock('@/lib/trpc/utils', () => ({ useTRPC: () => mockTrpc }));
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: () => mockStatusQueryResult,
+  useMutation: () => mockUseMutationResult,
+  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+}));
+
 const originalReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
 beforeAll(() => {
   Object.defineProperty(globalThis, 'React', { configurable: true, writable: true, value: React });
@@ -42,6 +80,32 @@ function buttons(props: ClaudeBillingCardViewProps): HTMLButtonElement[] {
   const html = renderToStaticMarkup(React.createElement(ClaudeBillingCardView, props));
   return Array.from(parseHTML(html).document.querySelectorAll('button'));
 }
+
+describe('ClaudeBillingCard status query', () => {
+  it('isolates the connection status read and retries only transient failures', async () => {
+    jest.resetModules();
+    const [card, react, server, retry] = await Promise.all([
+      import('./ClaudeBillingCard'),
+      import('react'),
+      import('react-dom/server'),
+      import('@/components/profile/account-query-retry'),
+    ]);
+    mockStatusQueryOptions.mockClear();
+
+    server.renderToStaticMarkup(
+      react.createElement(card.ClaudeBillingCard, { organizationId: ORG_ID })
+    );
+
+    expect(mockStatusQueryOptions).toHaveBeenCalledWith(
+      { organizationId: ORG_ID },
+      {
+        trpc: { context: { skipBatch: true } },
+        retry: retry.retryTransientAccountQuery,
+        retryDelay: retry.accountQueryRetryDelay,
+      }
+    );
+  });
+});
 
 describe('ClaudeBillingCardView', () => {
   it('offers the linking action for an unlinked owner when supplied', () => {

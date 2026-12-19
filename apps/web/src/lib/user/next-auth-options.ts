@@ -702,6 +702,13 @@ export function githubEmailsProveOwnership(payload: unknown, email: string): boo
 
 const githubCallbackEmails = new WeakMap<Account, Promise<unknown>>();
 
+/**
+ * The Discord client of the provider that ran a callback. `readAuthOptions` takes it from the
+ * one secret read that built the provider, so a secret rotation during the callback cannot make
+ * the proof name a client that did not authenticate it.
+ */
+const discordCallbackClients = new WeakMap<Account, string>();
+
 async function fetchGitHubEmails(accessToken: string): Promise<unknown> {
   try {
     const response = await fetch('https://api.github.com/user/emails', {
@@ -739,28 +746,20 @@ function readImportObservation(
 ) {
   const receipt = utsAuthMethodReceipt(account);
   if (!receipt) return undefined;
-  // Read during the request: the proof names the Discord client that authenticated this
-  // callback, which the secret pair can move away from the env var during a cutover.
   const discordClientId =
-    method.provider === 'discord'
-      ? readServerSecret('DISCORD_OAUTH_CLIENT_SECRET')
-          .then(secret => parseDiscordOAuthCredentials(secret, DISCORD_OAUTH_CLIENT_ID).clientId)
-          .catch(() => null)
-      : undefined;
+    method.provider === 'discord' ? discordCallbackClients.get(account) : undefined;
   return async () => {
     const received = await receipt;
-    if (received === undefined) return undefined;
-    const clientIdOverride = await discordClientId;
-    // A failed read cannot name the authenticating client: keep the receipt, attest nothing.
-    if (clientIdOverride === null) return received;
-    return observeUtsAuthMethod(
-      method,
-      account,
-      profile,
-      () => githubEmailsForCallback(account),
-      received,
-      clientIdOverride
-    );
+    return received === undefined
+      ? undefined
+      : observeUtsAuthMethod(
+          method,
+          account,
+          profile,
+          () => githubEmailsForCallback(account),
+          received,
+          discordClientId
+        );
   };
 }
 
@@ -1369,7 +1368,7 @@ const authProviders = new Map<string, AuthProviderDefinition>(
   } satisfies Record<string, AuthProviderDefinition>)
 );
 
-const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
+const baseAuthOptions = {
   ...sessionAuthOptions,
   logger: {
     ...sessionAuthOptions.logger,
@@ -2496,7 +2495,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
       return token;
     },
   },
-};
+} satisfies Omit<NextAuthOptions, 'providers' | 'secret'>;
 
 function buildAuthOptions(
   secret: string,
@@ -2511,7 +2510,24 @@ export async function readAuthOptions(providerId?: string): Promise<NextAuthOpti
     readNextAuthSecret(),
     provider?.readClientSecret?.(),
   ]);
-  return buildAuthOptions(secret, provider ? [provider.create(clientSecret)] : []);
+  const options = buildAuthOptions(secret, provider ? [provider.create(clientSecret)] : []);
+  if (providerId !== 'discord') return options;
+  const { clientId } = parseDiscordOAuthCredentials(clientSecret, DISCORD_OAUTH_CLIENT_ID);
+  const { signIn, jwt } = baseAuthOptions.callbacks;
+  return {
+    ...options,
+    callbacks: {
+      ...options.callbacks,
+      signIn: params => {
+        if (params.account) discordCallbackClients.set(params.account, clientId);
+        return signIn(params);
+      },
+      jwt: params => {
+        if (params.account) discordCallbackClients.set(params.account, clientId);
+        return jwt(params);
+      },
+    },
+  };
 }
 
 export async function nextAuthHttpHandler(

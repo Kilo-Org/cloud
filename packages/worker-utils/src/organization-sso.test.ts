@@ -1,3 +1,4 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import {
   admitsInteractiveOrganizationCredential,
@@ -9,19 +10,34 @@ type OrganizationSsoDb = Parameters<typeof admitsInteractiveOrganizationCredenti
 const ORG = '11111111-1111-4111-8111-111111111111';
 
 /**
- * A read client whose selects answer from `batches` in order: the organization row first, then the
- * live domain authorities when the row claims one.
+ * A read client whose selects answer from `batches` in order. Each row carries its live domain
+ * authorities in the same result, as the single correlated query returns them.
  */
-function fakeDb(batches: unknown[][]): OrganizationSsoDb {
+function fakeDb(
+  batches: unknown[][]
+): OrganizationSsoDb & { queries: number; fields: Record<string, unknown>[] } {
   const queue = [...batches];
-  const chain: Record<string, unknown> = {};
-  chain.from = () => chain;
-  chain.leftJoin = () => chain;
-  chain.innerJoin = () => chain;
-  chain.where = () => chain;
-  chain.then = (resolve: (rows: unknown[]) => unknown, reject?: (error: unknown) => unknown) =>
-    Promise.resolve(queue.shift() ?? []).then(resolve, reject);
-  return { select: () => chain } as unknown as OrganizationSsoDb;
+  const client = {
+    queries: 0,
+    fields: [] as Record<string, unknown>[],
+    select: (fields?: Record<string, unknown>) => {
+      client.queries++;
+      client.fields.push(fields ?? {});
+      const chain: Record<string, unknown> = {};
+      chain.from = () => chain;
+      chain.leftJoin = () => chain;
+      chain.innerJoin = () => chain;
+      chain.where = () => chain;
+      chain.limit = () => chain;
+      chain.then = (resolve: (rows: unknown[]) => unknown, reject?: (error: unknown) => unknown) =>
+        Promise.resolve(queue.shift() ?? []).then(resolve, reject);
+      return chain;
+    },
+  };
+  return client as unknown as OrganizationSsoDb & {
+    queries: number;
+    fields: Record<string, unknown>[];
+  };
 }
 
 function organizationRow(overrides: Record<string, unknown> = {}) {
@@ -34,26 +50,27 @@ function organizationRow(overrides: Record<string, unknown> = {}) {
     parentDeletedAt: null,
     parentDomains: [] as string[],
     parentParentOrganizationId: null,
+    authorities: [] as unknown[],
     ...overrides,
   };
 }
 
-function ssoRequiredDb(): OrganizationSsoDb {
+function ssoRequiredDb(): OrganizationSsoDb & { queries: number } {
   return fakeDb([
     [
       organizationRow({
         domains: ['example.test'],
         workosOrganizationId: 'org_workos',
+        authorities: [
+          {
+            id: ORG,
+            domain: 'example.test',
+            matchedDomain: 'example.test',
+            parentOrganizationId: null,
+            workosOrganizationId: 'org_workos',
+          },
+        ],
       }),
-    ],
-    [
-      {
-        id: ORG,
-        domain: 'example.test',
-        matchedDomain: 'example.test',
-        parentOrganizationId: null,
-        workosOrganizationId: 'org_workos',
-      },
     ],
   ]);
 }
@@ -69,6 +86,67 @@ describe('the interactive organization SSO admission', () => {
         tokenOrganizationId: null,
       })
     ).resolves.toBe(true);
+  });
+
+  it('loads the organization rows and live domain authorities in one query', async () => {
+    const db = fakeDb([
+      [
+        organizationRow({
+          domains: ['example.test'],
+          workosOrganizationId: 'org_workos',
+          authorities: [
+            {
+              id: ORG,
+              domain: 'example.test',
+              matchedDomain: 'example.test',
+              parentOrganizationId: null,
+              workosOrganizationId: 'org_workos',
+            },
+          ],
+        }),
+      ],
+    ]);
+
+    await expect(
+      admitsInteractiveOrganizationCredential(db, {
+        organizationId: ORG,
+        amr: ['sso'],
+        tokenOrganizationId: ORG,
+      })
+    ).resolves.toBe(true);
+    expect(db.queries).toBe(1);
+  });
+
+  it('matches live authorities against normalized claimed domains in the single query', async () => {
+    const db = fakeDb([
+      [
+        organizationRow({
+          domains: ['Example.Test '],
+          workosOrganizationId: 'org_workos',
+          authorities: [
+            {
+              id: ORG,
+              domain: 'example.test',
+              matchedDomain: 'example.test',
+              parentOrganizationId: null,
+              workosOrganizationId: 'org_workos',
+            },
+          ],
+        }),
+      ],
+    ]);
+
+    await expect(
+      admitsInteractiveOrganizationCredential(db, {
+        organizationId: ORG,
+        amr: ['sso'],
+        tokenOrganizationId: ORG,
+      })
+    ).resolves.toBe(true);
+    expect(db.queries).toBe(1);
+    const rendered = new PgDialect().sqlToQuery(db.fields[0]!.authorities as never).sql;
+    expect(rendered).toContain('lower(btrim(claimed_domain.domain))');
+    expect(rendered).toContain('lower(btrim(parent_claimed_domain.domain))');
   });
 
   it('admits a repeated SSO proof for the organization the credential binds', async () => {
@@ -187,7 +265,7 @@ describe('the inherited organization SSO policy', () => {
   const PARENT = '44444444-4444-4444-8444-444444444444';
 
   /** A child organization with no domains of its own whose parent claims one. */
-  function inheritedDb(): OrganizationSsoDb {
+  function inheritedDb(): OrganizationSsoDb & { queries: number } {
     return fakeDb([
       [
         organizationRow({
@@ -196,16 +274,16 @@ describe('the inherited organization SSO policy', () => {
           parentId: PARENT,
           parentDomains: ['parent.example.test'],
           parentWorkosOrganizationId: 'org_parent',
+          authorities: [
+            {
+              id: PARENT,
+              domain: 'parent.example.test',
+              matchedDomain: 'parent.example.test',
+              parentOrganizationId: null,
+              workosOrganizationId: 'org_parent',
+            },
+          ],
         }),
-      ],
-      [
-        {
-          id: PARENT,
-          domain: 'parent.example.test',
-          matchedDomain: 'parent.example.test',
-          parentOrganizationId: null,
-          workosOrganizationId: 'org_parent',
-        },
       ],
     ]);
   }

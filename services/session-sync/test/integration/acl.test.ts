@@ -172,8 +172,12 @@ describe('session creator ACL', () => {
     const now = 1_700_000_000_000;
     await runInDurableObject(stub, (_instance: SessionSyncDO, ctx) => {
       const db = drizzle(ctx.storage);
-      db.delete(sessionRoles).run();
-      db.delete(session).run();
+      db.delete(sessionRoles)
+        .where(sql`1 = 1`)
+        .run();
+      db.delete(session)
+        .where(sql`1 = 1`)
+        .run();
       const created = createSession(db, owner, sessionID, now, {
         retention_policy: 'hosted_explicit',
         tenant_lease: -1,

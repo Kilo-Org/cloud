@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { inbound } from '../../src/routes/inbound';
 import { MAX_PAYLOAD_SIZE } from '../../src/util/constants';
@@ -51,21 +51,25 @@ function capturedRequest(stream: ReadableStream<Uint8Array>, headers: Record<str
 
 function createInboundApp() {
   const captured: Array<{ body: string }> = [];
+  const rpcCalls: string[] = [];
+  const getAuthConfig = vi.fn(async () => {
+    rpcCalls.push('getAuthConfig');
+    return null;
+  });
+  const captureRequest = vi.fn(async (request: { body: string }) => {
+    rpcCalls.push('captureRequest');
+    captured.push(request);
+    return { success: true, requestId: 'request-1' };
+  });
   const env = {
     TRIGGER_DO: {
       idFromName: (name: string) => name,
-      get: () => ({
-        getAuthConfig: async () => null,
-        captureRequest: async (request: { body: string }) => {
-          captured.push(request);
-          return { success: true, requestId: 'request-1' };
-        },
-      }),
+      get: () => ({ getAuthConfig, captureRequest }),
     },
   } as unknown as Env;
   const app = new Hono<HonoContext>();
   app.route('/inbound', inbound);
-  return { app, env, captured };
+  return { app, env, captured, rpcCalls, getAuthConfig, captureRequest };
 }
 
 describe('inbound webhook body limit', () => {
@@ -125,6 +129,44 @@ describe('inbound webhook body limit', () => {
 
     expect(response.status).toBe(200);
     expect(captured[0].body).toBe('');
+  });
+
+  it('performs a single capture RPC without a preflight auth config lookup', async () => {
+    const { app, env, captureRequest, getAuthConfig, rpcCalls } = createInboundApp();
+
+    const response = await app.fetch(
+      new Request('https://example.test/inbound/user/user-1/trigger-1', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{"ok":true}',
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(getAuthConfig).not.toHaveBeenCalled();
+    expect(captureRequest).toHaveBeenCalledTimes(1);
+    expect(rpcCalls).toEqual(['captureRequest']);
+  });
+
+  it('maps capture auth failures to 401 without a preflight lookup', async () => {
+    const { app, env, captureRequest, getAuthConfig } = createInboundApp();
+    captureRequest.mockResolvedValueOnce({
+      success: false,
+      error: 'Unauthorized',
+    } as never);
+
+    const response = await app.fetch(
+      new Request('https://example.test/inbound/user/user-1/trigger-1', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      }),
+      env
+    );
+
+    expect(response.status).toBe(401);
+    expect(getAuthConfig).not.toHaveBeenCalled();
   });
 
   it('rejects a declared length above the limit without reading the stream', async () => {

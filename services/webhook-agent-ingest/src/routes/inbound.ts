@@ -4,7 +4,6 @@ import { MAX_PAYLOAD_SIZE } from '../util/constants';
 import { logger } from '../util/logger';
 import { resError, resSuccess } from '@kilocode/worker-utils';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
-import { compareWebhookSecret } from '../util/webhook-auth';
 import { decodeUserIdFromPath } from '@kilocode/worker-utils/user-id-encoding';
 
 const inbound = new Hono<HonoContext>();
@@ -45,38 +44,6 @@ async function handleWebhookCapture(
   }
 
   const stub = c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey));
-
-  try {
-    const authConfig = await stub.getAuthConfig();
-
-    if (authConfig) {
-      const providedSecret = c.req.header(authConfig.header);
-      if (!providedSecret) {
-        logger.warn('Inbound webhook missing auth header', {
-          namespace,
-          triggerId,
-          header: authConfig.header,
-        });
-        return c.json(resError('Unauthorized'), 401);
-      }
-
-      const isMatch = await compareWebhookSecret(authConfig.secretHash, providedSecret);
-      if (!isMatch) {
-        logger.warn('Inbound webhook provided invalid auth secret', {
-          namespace,
-          triggerId,
-        });
-        return c.json(resError('Unauthorized'), 401);
-      }
-    }
-  } catch (error) {
-    logger.error('Failed to validate webhook auth', {
-      namespace,
-      triggerId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return c.json(resError('Internal server error'), 500);
-  }
 
   let body: string;
   try {

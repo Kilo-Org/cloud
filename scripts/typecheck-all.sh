@@ -23,6 +23,15 @@ set -euo pipefail
 
 PATH="node_modules/.bin:$PATH"
 
+# WXT generates the tsconfig apps/extension/tsconfig.json extends during its
+# postinstall (`wxt prepare`). An install with scripts disabled (`--ignore-scripts`)
+# skips that hook, so prepare the extension before any typecheck that includes it.
+prepare_extension_types() {
+  if [ ! -f apps/extension/.wxt/tsconfig.json ]; then
+    pnpm --filter kilo-extension exec wxt prepare
+  fi
+}
+
 changes_only=false
 group=""
 case "${1:-}" in
@@ -166,6 +175,7 @@ if [ -n "$group" ]; then
         export KILO_TYPECHECK_TRPC_BUILT=1
       fi
       if affects kilo-extension && ! extension_ci_typechecks; then
+        prepare_extension_types
         pnpm --filter kilo-extension run typecheck
       fi
       ;;
@@ -315,6 +325,7 @@ tsgo --noEmit -p dev/tsconfig.json
 # 3. Workspace typecheck
 if ! $changes_only || [ "$full" = true ]; then
   echo "[typecheck] checking all workspace packages"
+  prepare_extension_types
   pnpm -r "${workspace_typecheck_filters[@]}" run typecheck
   exit 0
 fi
@@ -323,10 +334,12 @@ fi
 # them. The root checks above compile apps/web and dev, and
 # step 1 builds @kilocode/trpc.
 filters=()
+extension_selected=false
 while IFS= read -r name; do
   [ -z "$name" ] && continue
   case "$name" in
     web | @kilocode/trpc) continue ;;
+    kilo-extension) extension_selected=true ;;
   esac
   filters+=(--filter "$name")
 done <<< "$selected_packages"
@@ -334,6 +347,10 @@ done <<< "$selected_packages"
 if [ ${#filters[@]} -eq 0 ]; then
   echo "[typecheck] no workspace packages affected, skipping workspace typecheck"
   exit 0
+fi
+
+if [ "$extension_selected" = true ]; then
+  prepare_extension_types
 fi
 
 echo "[typecheck] checking affected packages: ${filters[*]}"

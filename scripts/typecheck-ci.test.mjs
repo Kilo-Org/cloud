@@ -2475,6 +2475,7 @@ function runTypecheck(
     event = '',
     affected = selection(),
     selectionExit = 0,
+    extensionPrepared = false,
   } = {}
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'typecheck-ci-'));
@@ -2483,6 +2484,10 @@ function runTypecheck(
   mkdirSync(bin, { recursive: true });
   mkdirSync(join(dir, 'apps/extension'), { recursive: true });
   writeFileSync(join(dir, 'apps/extension/package.json'), JSON.stringify(extension));
+  if (extensionPrepared) {
+    mkdirSync(join(dir, 'apps/extension/.wxt'), { recursive: true });
+    writeFileSync(join(dir, 'apps/extension/.wxt/tsconfig.json'), '{}\n');
+  }
   mkdirSync(join(dir, 'apps/mobile'), { recursive: true });
   writeFileSync(
     join(dir, 'apps/mobile/package.json'),
@@ -2589,6 +2594,8 @@ test('extension compiler errors still fail when tRPC is already built', t => {
 const workspaceFilters = '--filter !kilocode-monorepo --filter !web --filter !@kilocode/trpc';
 const fullWorkspaceTypecheck = `pnpm -r ${workspaceFilters} run typecheck`;
 const trpcBuild = 'pnpm --filter @kilocode/trpc run build';
+const extensionPrepare = 'pnpm --filter kilo-extension exec wxt prepare';
+const extensionTypecheck = 'pnpm --filter kilo-extension run typecheck';
 const selectedTypecheck = names =>
   `pnpm -r ${names.map(name => `--filter ${name}`).join(' ')} ${workspaceFilters} run typecheck`;
 const packageGroupCommand = names =>
@@ -2743,6 +2750,43 @@ test('a changes-only run rebuilds trpc when its source changed', t => {
   assert.deepEqual(workspaceRuns(result), [selectedTypecheck(['kilo-extension'])]);
 });
 
+// WXT generates the tsconfig apps/extension/tsconfig.json extends during its
+// postinstall. An install with scripts disabled skips it, so the typecheck
+// script must prepare the extension before checking it.
+test('a changes-only run generates missing extension types before typechecking it', t => {
+  const result = runTypecheck(t, {
+    root: true,
+    changes: 'scoped',
+    affected: selection({ dirs: ['apps/extension'], packages: ['kilo-extension'] }),
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.commands.filter(command => command === extensionPrepare).length, 1);
+  assert.ok(
+    result.commands.indexOf(extensionPrepare) <
+      result.commands.findIndex(command => command.startsWith('pnpm -r'))
+  );
+});
+
+test('a full run generates missing extension types before typechecking every workspace', t => {
+  const result = runTypecheck(t, { root: true });
+  assert.equal(result.status, 0);
+  assert.equal(result.commands.filter(command => command === extensionPrepare).length, 1);
+  assert.ok(
+    result.commands.indexOf(extensionPrepare) < result.commands.indexOf(fullWorkspaceTypecheck)
+  );
+});
+
+test('a typecheck reuses extension types that are already generated', t => {
+  for (const options of [
+    { changes: 'scoped', affected: selection({ packages: ['kilo-extension'] }) },
+    { changes: '', affected: selection({ full: true }) },
+  ]) {
+    const result = runTypecheck(t, { root: true, extensionPrepared: true, ...options });
+    assert.equal(result.status, 0);
+    assert.equal(result.commands.includes(extensionPrepare), false);
+  }
+});
+
 // The build the predicate guards is `ttsc -p tsconfig.build.json`, so a change
 // to that file must force the rebuild: the dist of another build configuration
 // does not hold the program the new one describes, and apps/mobile typechecks
@@ -2877,7 +2921,7 @@ test('the trpc group typechecks the extension for a merge queue entry', t => {
     affected: selection({ full: true, dirs: ['apps/extension', 'apps/web'] }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, [trpcBuild, 'pnpm --filter kilo-extension run typecheck']);
+  assert.deepEqual(result.commands, [trpcBuild, extensionPrepare, extensionTypecheck]);
 });
 
 // extension-ci.yml runs `verify`, which typechecks the extension, whenever its
@@ -2909,7 +2953,7 @@ test('the trpc group keeps the extension when extension CI selects nothing', t =
     affected: selection({ full_checks: ['typecheck'], dirs: [] }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['pnpm --filter kilo-extension run typecheck']);
+  assert.deepEqual(result.commands, [extensionPrepare, extensionTypecheck]);
 });
 
 // Only the two events extension-ci.yml runs on may hand the compile over. A
@@ -2922,7 +2966,7 @@ test('the trpc group typechecks the extension when the event is unknown', t => {
     affected: selection({ full: true, dirs: ['apps/extension'] }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['pnpm --filter kilo-extension run typecheck']);
+  assert.deepEqual(result.commands, [extensionPrepare, extensionTypecheck]);
 });
 
 // A base the checkout cannot read selects every workspace without attributing
@@ -2942,7 +2986,7 @@ test('the trpc group keeps the extension when the detector read no base', t => {
     }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['pnpm --filter kilo-extension run typecheck']);
+  assert.deepEqual(result.commands, [extensionPrepare, extensionTypecheck]);
 });
 // `pnpm-workspace.yaml` lists workspaces that sit inside another workspace
 // (services/cloud-agent-next/wrapper is one). Both the full and the affected

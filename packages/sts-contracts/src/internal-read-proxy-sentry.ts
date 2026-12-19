@@ -36,7 +36,11 @@ const Window = {
 const SENTRY_WINDOW_MAX_MS = 90 * 24 * 60 * 60 * 1000;
 
 function refineSentryWindow(
-  value: { start?: string; end?: string; statsPeriod?: string },
+  value: {
+    start?: string | undefined;
+    end?: string | undefined;
+    statsPeriod?: string | undefined;
+  },
   ctx: z.RefinementCtx
 ): void {
   const hasStart = value.start !== undefined;
@@ -107,7 +111,8 @@ function readQuotedSegment(
   while (i < query.length) {
     if (query[i] === '"') {
       const nextIndex = i + 1;
-      if (nextIndex < query.length && !/\s/.test(query[nextIndex]) && query[nextIndex] !== ')') {
+      const next = query[nextIndex];
+      if (next !== undefined && !/\s/.test(next) && next !== ')') {
         return null;
       }
       return { segment: query.slice(start, nextIndex), nextIndex };
@@ -121,7 +126,9 @@ function parseSentryQueryTerms(query: string): string[] | null {
   const tokens: string[] = [];
   let i = 0;
   while (i < query.length) {
-    while (i < query.length && (/\s/.test(query[i]) || query[i] === '(' || query[i] === ')')) {
+    while (i < query.length) {
+      const ch = query[i];
+      if (ch === undefined || !(/\s/.test(ch) || ch === '(' || ch === ')')) break;
       i += 1;
     }
     if (i >= query.length) break;
@@ -136,7 +143,7 @@ function parseSentryQueryTerms(query: string): string[] | null {
     let seenColon = false;
     while (i < query.length) {
       const ch = query[i];
-      if (/\s/.test(ch) || ch === '(' || ch === ')') break;
+      if (ch === undefined || /\s/.test(ch) || ch === '(' || ch === ')') break;
       if (ch === '"') {
         // Quotes may open ONLY immediately after `key:`; reject mid-value or stray quotes.
         if (!seenColon || !token.endsWith(':')) return null;

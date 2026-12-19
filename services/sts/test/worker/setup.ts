@@ -6,7 +6,9 @@ import { config, env } from './test-env';
 // Must exceed the slowest stubbed manager fetch (`installManager({ latencyMs: 50 })` in
 // bundle-do.test.ts), so a handler in flight re-arms inside the quiet window, not after it.
 const SETTLE_POLL_MS = 60;
-const SETTLE_DEADLINE_MS = 2_000;
+// A handler in flight can take much longer on a loaded worker; this bounds only a stuck loop and
+// stays below the hook timeout in vitest.config.ts.
+const SETTLE_DEADLINE_MS = 15_000;
 const QUIET_CHECKS = 2;
 
 async function deleteRefresherAlarm(): Promise<boolean> {

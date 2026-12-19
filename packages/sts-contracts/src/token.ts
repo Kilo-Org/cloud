@@ -156,7 +156,7 @@ export const AccessTokenHeaderSchema = z.looseObject({
 const NumericDateSchema = z.number().int().nonnegative();
 
 /** RFC 8693 actor: one entry per delegation hop, the outermost entry is the current actor. */
-export type Actor = { sub: string; client_id?: string; act?: Actor };
+export type Actor = { sub: string; client_id?: string | undefined; act?: Actor | undefined };
 export const ActorSchema: z.ZodType<Actor> = z.looseObject({
   sub: z.string().min(1),
   client_id: z.string().min(1).optional(),

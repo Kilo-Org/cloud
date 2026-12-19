@@ -7,6 +7,18 @@ import {
   SignJWT,
 } from 'jose';
 import {
+  FEED_HEAD_TYPE as CanonicalFeedHeadType,
+  FEED_INLINE_LIST_MAX_BYTES as CanonicalFeedInlineListMaxBytes,
+  FEED_SHARD_COUNT as CanonicalFeedShardCount,
+  signerOfTokenKid as canonicalSignerOfTokenKid,
+  UTS_FEED_KID_PREFIX as CanonicalUtsFeedKidPrefix,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER as CanonicalUtsJwksIncompleteSignersHeader,
+  UTS_JWKS_OLDEST_AGE_HEADER as CanonicalUtsJwksOldestAgeHeader,
+  UTS_JWKS_OLDEST_READ_AT_HEADER as CanonicalUtsJwksOldestReadAtHeader,
+  UTS_SIGNER_COUNT as CanonicalUtsSignerCount,
+  UTS_TOKEN_KID_PREFIX as CanonicalUtsTokenKidPrefix,
+} from '@kilocode/sts-contracts';
+import {
   BotKeyRecordSchema,
   UTS_SCOPE_PATTERN,
   UTS_SERVICE_NAME_PATTERN,
@@ -17,6 +29,7 @@ import {
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UTS_JWKS_MAX_AGE_SECONDS,
   UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_OLDEST_READ_AT_HEADER,
   UTS_JWKS_STALE_IF_ERROR_SECONDS,
   UtsEnvironmentSchema,
 } from './environment';
@@ -26,6 +39,7 @@ import {
   signerOfTokenKid,
   tokenKid,
   UTS_FEED_KID_PREFIX,
+  UTS_SIGNER_COUNT,
   UTS_TOKEN_KID_PREFIX,
   UtsJwksSchema,
   UtsTokenKidSchema,
@@ -101,6 +115,7 @@ import {
   disposeRpcResult,
   encodeBase64Url,
   FEED_HEAD_TYPE,
+  FEED_INLINE_LIST_MAX_BYTES,
   FEED_LISTS_MAX_TOTAL_BYTES,
   FEED_READS_LIST_MAX_LENGTH,
   FEED_SHARD_COUNT,
@@ -114,6 +129,7 @@ import {
   feedListHash,
   feedReaderSources,
   httpsFeedSources,
+  incompleteSignersHeader,
   plainRpcCopy,
   plainRpcResult,
   RevocationListWireSchema,
@@ -2832,6 +2848,31 @@ describe('the canonical org bot-key lookup record', () => {
         record: { ...record, audience: 'Invalid Audience' },
       }).success
     ).toBe(false);
+  });
+});
+
+describe('the canonical UTS verification contract', () => {
+  it('re-exports the sts-contracts constants by identity', () => {
+    expect(UTS_SIGNER_COUNT).toBe(CanonicalUtsSignerCount);
+    expect(UTS_TOKEN_KID_PREFIX).toBe(CanonicalUtsTokenKidPrefix);
+    expect(UTS_FEED_KID_PREFIX).toBe(CanonicalUtsFeedKidPrefix);
+    expect(UTS_JWKS_OLDEST_AGE_HEADER).toBe(CanonicalUtsJwksOldestAgeHeader);
+    expect(UTS_JWKS_OLDEST_READ_AT_HEADER).toBe(CanonicalUtsJwksOldestReadAtHeader);
+    expect(UTS_JWKS_INCOMPLETE_SIGNERS_HEADER).toBe(CanonicalUtsJwksIncompleteSignersHeader);
+    expect(FEED_HEAD_TYPE).toBe(CanonicalFeedHeadType);
+    expect(FEED_SHARD_COUNT).toBe(CanonicalFeedShardCount);
+    expect(FEED_INLINE_LIST_MAX_BYTES).toBe(CanonicalFeedInlineListMaxBytes);
+    expect(signerOfTokenKid).toBe(canonicalSignerOfTokenKid);
+  });
+
+  it('parses incomplete-signers headers and refuses malformed values', () => {
+    expect(
+      incompleteSignersHeader(new Headers({ [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: '7, 3, 7' }))
+    ).toEqual([3, 7]);
+    expect(incompleteSignersHeader(new Headers())).toBeNull();
+    expect(() =>
+      incompleteSignersHeader(new Headers({ [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: '16' }))
+    ).toThrow('malformed incomplete-signers header');
   });
 });
 

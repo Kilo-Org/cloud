@@ -1,4 +1,14 @@
-import { Ed25519PublicJwkSchema, JWKS_PATH } from '@kilocode/sts-contracts';
+import {
+  Ed25519PublicJwkSchema,
+  JWKS_PATH,
+  parseIncompleteSignersHeader,
+  signerOfTokenKid,
+  UTS_FEED_KID_PREFIX,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
+  UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_OLDEST_READ_AT_HEADER,
+  UTS_TOKEN_KID_PREFIX,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
   WaiterGate,
@@ -12,6 +22,15 @@ import {
   type Liveness,
 } from './flight';
 import { withTimeoutSignal } from './timeout';
+
+export {
+  UTS_FEED_KID_PREFIX,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
+  UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_OLDEST_READ_AT_HEADER,
+  UTS_SIGNER_COUNT,
+  UTS_TOKEN_KID_PREFIX,
+} from '@kilocode/sts-contracts';
 
 /**
  * A key set lives 5 minutes (design 7): the UTS key set's `max-age=300`. STS answers its key set
@@ -51,18 +70,24 @@ export const JWKS_MAX_RETRY_MS = 60_000;
  */
 export const JWKS_JITTER = 0.2;
 /** The UTS response header with the age of the set's oldest keys; `Age` carries the newest. */
-export const KEY_SET_OLDEST_AGE_HEADER = 'kilo-key-set-oldest-age';
+export const KEY_SET_OLDEST_AGE_HEADER = UTS_JWKS_OLDEST_AGE_HEADER.toLowerCase() as Lowercase<
+  typeof UTS_JWKS_OLDEST_AGE_HEADER
+>;
 /**
  * The UTS response header with when the set's oldest keys were read, in epoch seconds. Absolute,
  * so HTTP cache residence cannot make the oldest keys younger; optional while older feed
  * responses without it are still in flight.
  */
-export const KEY_SET_OLDEST_READ_AT_HEADER = 'kilo-key-set-oldest-read-at';
+export const KEY_SET_OLDEST_READ_AT_HEADER =
+  UTS_JWKS_OLDEST_READ_AT_HEADER.toLowerCase() as Lowercase<typeof UTS_JWKS_OLDEST_READ_AT_HEADER>;
 /**
  * The UTS response header naming the signers whose keys the set does not carry from its read,
  * comma separated. A `kid` of one is unavailable (503), never unknown (401).
  */
-export const KEY_SET_INCOMPLETE_SIGNERS_HEADER = 'kilo-key-set-incomplete-signers';
+export const KEY_SET_INCOMPLETE_SIGNERS_HEADER =
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER.toLowerCase() as Lowercase<
+    typeof UTS_JWKS_INCOMPLETE_SIGNERS_HEADER
+  >;
 
 /**
  * An HTTP key-set body past this many decoded bytes is refused before JSON parsing, and a key
@@ -70,32 +95,6 @@ export const KEY_SET_INCOMPLETE_SIGNERS_HEADER = 'kilo-key-set-incomplete-signer
  */
 export const JWKS_MAX_BODY_BYTES = 1024 * 1024;
 export const JWKS_MAX_KEYS = 1024;
-
-/** The `kid` prefix of every UTS token-signing key. UTS must publish its token keys under it; a
- * UTS token under any other `kid` is refused before any key-set fetch.
- */
-export const UTS_TOKEN_KID_PREFIX = 'uts-token-';
-/**
- * The `kid` prefix of every revocation-feed key in the UTS key set. UTS must publish its feed keys
- * under it. A key under this prefix never verifies a token, from any issuer, and the feed accepts
- * a head signed only under it.
- */
-export const UTS_FEED_KID_PREFIX = 'uts-feed-';
-
-/** Design 5.7: UTS signs tokens in 16 signer objects, each with its own keys. */
-const UTS_SIGNER_COUNT = 16;
-
-/**
- * The signer a token `kid` names (`uts-token-<signer, two digits>-<thumbprint>`), or null when the
- * value is not a UTS token `kid`. Only the index is read, so a verifier names an incomplete
- * signer without importing the contract package.
- */
-function signerOfTokenKid(kid: string): number | null {
-  const match = /^uts-token-(\d{2})-[A-Za-z0-9_-]{43}$/.exec(kid);
-  if (match === null) return null;
-  const signer = Number(match[1]);
-  return signer < UTS_SIGNER_COUNT ? signer : null;
-}
 
 /**
  * The ages of a UTS key set when the feed Worker answered, in whole seconds (design 5.7, Q55):
@@ -305,15 +304,13 @@ function headerSeconds(headers: Headers, name: string): number | null {
 
 /** The signer indices a UTS response header names: sorted, unique, null when absent. */
 function headerSigners(headers: Headers): number[] | null {
-  const value = headers.get(KEY_SET_INCOMPLETE_SIGNERS_HEADER);
-  if (value === null) return null;
-  const parts = value.split(',').map(part => part.trim());
-  if (parts.some(part => !/^[0-9]{1,2}$/.test(part) || Number(part) >= UTS_SIGNER_COUNT)) {
+  try {
+    return parseIncompleteSignersHeader(headers);
+  } catch {
     throw new KeySetMalformedError(
       `key set answered a malformed ${KEY_SET_INCOMPLETE_SIGNERS_HEADER} header`
     );
   }
-  return [...new Set(parts.map(Number))].sort((a, b) => a - b);
 }
 
 const JwksDocumentSchema = z.object({ keys: z.array(z.unknown()) });

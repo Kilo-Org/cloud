@@ -1,6 +1,12 @@
+import {
+  FEED_HEAD_TYPE as CanonicalFeedHeadType,
+  FEED_INLINE_LIST_MAX_BYTES as CanonicalFeedInlineListMaxBytes,
+  FEED_SHARD_COUNT as CanonicalFeedShardCount,
+} from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FEED_FETCH_TIMEOUT_MS,
+  FEED_HEAD_TYPE,
   FEED_MAX_HEAD_AGE_MS,
   FEED_MAX_FETCHED_HEAD_AGE_MS,
   FEED_MAX_FUTURE_MS,
@@ -14,7 +20,11 @@ import {
 } from '../src/index';
 import { MAX_WAITERS_PER_DEPENDENCY, newCallScope } from '../src/flight';
 import { importKeySet } from '../src/jwks';
-import { createRevocationFeed, FeedHeadPayloadSchema } from '../src/revocation';
+import {
+  FEED_INLINE_LIST_MAX_BYTES,
+  createRevocationFeed,
+  FeedHeadPayloadSchema,
+} from '../src/revocation';
 import {
   SCOPE,
   UTS_FEED_KID,
@@ -1209,6 +1219,14 @@ describe('bounded feed waiters', () => {
     const admitted = await Promise.all(waiters.slice(0, MAX_WAITERS_PER_DEPENDENCY));
     expect(admitted.every(answer => answer.status === 'ok')).toBe(true);
     expect(feed.calls).toBe(1);
+  });
+});
+
+describe('canonical revocation feed wire constants', () => {
+  it('reuses the sts-contracts feed constants by identity', () => {
+    expect(FEED_HEAD_TYPE).toBe(CanonicalFeedHeadType);
+    expect(FEED_SHARD_COUNT).toBe(CanonicalFeedShardCount);
+    expect(FEED_INLINE_LIST_MAX_BYTES).toBe(CanonicalFeedInlineListMaxBytes);
   });
 });
 

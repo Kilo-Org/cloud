@@ -21,3 +21,4 @@ export * from './internal-read-proxy-sentry';
 export * from './internal-read-proxy-billing';
 export * from './internal-read-proxy-posthog';
 export * from './internal-read-proxy-pylon';
+export * from './uts-verification';

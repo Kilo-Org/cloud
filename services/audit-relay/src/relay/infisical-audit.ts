@@ -1,7 +1,7 @@
 import type { AuditEvent } from '@kilocode/sts-contracts';
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { z } from 'zod';
 import type { OidcTokenBinding } from '../env';
+import { readBoundedResponse } from './bounded-response';
 import { errorName } from './error-name';
 import { timedFetch } from './timed-fetch';
 
@@ -322,24 +322,12 @@ function spendRequest(budget: FetchBudget): void {
  * the bound is refused before `JSON.parse` can allocate on it.
  */
 async function readBoundedBody(response: Response, limit: number): Promise<Uint8Array> {
-  const declared = response.headers.get('content-length');
-  if (declared !== null && Number(declared) > limit) {
-    await response.body?.cancel().catch(() => undefined);
-    // An oversized (but well-formed) page is split by time; malformed bytes are body errors.
-    throw new InfisicalAuditFetchError('size');
-  }
-  if (response.body === null) return new Uint8Array();
-  try {
-    const result = await readBoundedStream(response.body, limit);
-    if (!result.ok) throw new InfisicalAuditFetchError('size');
-    return result.bytes;
-  } catch (error) {
-    if (error instanceof InfisicalAuditFetchError) throw error;
-    if (error instanceof TypeError && error.message === 'Expected a byte stream') {
-      throw new InfisicalAuditFetchError('body');
-    }
-    throw error;
-  }
+  const result = await readBoundedResponse(response, limit);
+  if (result.ok) return result.bytes;
+  if (result.reason === 'failed') throw result.error;
+  // An oversized (but well-formed) page is split by time; malformed bytes are body errors.
+  if (result.reason === 'too_large') throw new InfisicalAuditFetchError('size');
+  throw new InfisicalAuditFetchError('body');
 }
 
 /**

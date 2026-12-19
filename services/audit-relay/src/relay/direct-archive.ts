@@ -64,17 +64,18 @@ function rangeOf(batch: Pick<AuditBatch, 'fromSeq' | 'toSeq'>): {
  * digest covers content only, so two encodings of the same batch name the same object.
  */
 export async function directBatchKey(stream: string, batch: AuditBatch): Promise<string> {
-  return keyForCanonicalBatch(stream, batch, canonicalJson(batch));
+  return (await keyForCanonicalBatch(stream, batch, canonicalJson(batch))).key;
 }
 
 async function keyForCanonicalBatch(
   stream: string,
   batch: AuditBatch,
   canonical: string
-): Promise<string> {
+): Promise<{ key: string; digest: string }> {
   const { fromSeq, toSeq } = rangeOf(batch);
   const digest = await sha256Hex(canonical);
-  return `${directBatchPrefix(stream)}${padded(fromSeq)}-${padded(toSeq)}-${digest}.gz`;
+  const key = `${directBatchPrefix(stream)}${padded(fromSeq)}-${padded(toSeq)}-${digest}.gz`;
+  return { key, digest };
 }
 
 /**
@@ -112,9 +113,7 @@ export async function writeDirectBatch(
   batch: AuditBatch
 ): Promise<{ archive: 'written' | 'existing'; key: string; digest: string }> {
   const canonical = canonicalJson(batch);
-  const { fromSeq, toSeq } = rangeOf(batch);
-  const digest = await sha256Hex(canonical);
-  const key = `${directBatchPrefix(batch.stream)}${padded(fromSeq)}-${padded(toSeq)}-${digest}.gz`;
+  const { key, digest } = await keyForCanonicalBatch(batch.stream, batch, canonical);
   const archive = await putImmutable(bucket, key, await gzipText(canonical), 'application/gzip');
   return { archive, key, digest };
 }

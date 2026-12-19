@@ -115,40 +115,39 @@ export function slashCommandCatalogStatus(
  * the full catalog instead of hiding skills silently.
  */
 export function boundSlashCommandCatalog(commands: SlashCommandInfo[]): BoundedSlashCommandCatalog {
-  const entryBytes: number[] = [];
+  const entries: { command: SlashCommandInfo; bytes: number }[] = [];
   let skillCount = 0;
   for (const command of commands) {
     if (command.source === 'skill') skillCount += 1;
-    entryBytes.push(serializedEntryBytes(command));
+    entries.push({ command, bytes: serializedEntryBytes(command) });
   }
 
   const countBudget = Math.max(0, SLASH_COMMAND_CATALOG_MAX_COMMANDS - skillCount);
-  const kept = new Uint8Array(commands.length).fill(1);
+  const kept = new Uint8Array(entries.length);
   let keptCount = 0;
   let nonSkillCount = 0;
   // JSON array framing: `[]` is two bytes, and each comma between elements is one byte.
   let totalBytes = 2;
-  for (let index = 0; index < commands.length; index += 1) {
-    const command = commands[index]!;
-    if (command.source !== 'skill') {
-      if (nonSkillCount >= countBudget) {
-        kept[index] = 0;
-        continue;
-      }
+  for (const [index, entry] of entries.entries()) {
+    if (entry.command.source !== 'skill') {
+      if (nonSkillCount >= countBudget) continue;
       nonSkillCount += 1;
     }
-    totalBytes += entryBytes[index]! + (keptCount > 0 ? 1 : 0);
+    kept[index] = 1;
+    totalBytes += entry.bytes + (keptCount > 0 ? 1 : 0);
     keptCount += 1;
   }
 
-  let scan = commands.length - 1;
-  while (totalBytes > SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES) {
-    while (scan >= 0 && (kept[scan] === 0 || commands[scan]?.source === 'skill')) scan -= 1;
-    if (scan < 0) break;
+  for (
+    let scan = entries.length - 1;
+    scan >= 0 && totalBytes > SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES;
+    scan -= 1
+  ) {
+    const entry = entries[scan];
+    if (entry === undefined || kept[scan] === 0 || entry.command.source === 'skill') continue;
     kept[scan] = 0;
-    totalBytes -= entryBytes[scan]! + (keptCount > 1 ? 1 : 0);
+    totalBytes -= entry.bytes + (keptCount > 1 ? 1 : 0);
     keptCount -= 1;
-    scan -= 1;
   }
 
   const bounded =

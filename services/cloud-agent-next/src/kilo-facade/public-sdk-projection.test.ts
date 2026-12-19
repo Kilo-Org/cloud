@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   projectKnownCloudAgentPath,
   projectPrivateWorktreePaths,
@@ -297,28 +297,6 @@ describe('projectPrivateWorktreePaths', () => {
     expect(projectPrivateWorktreePaths(value, [info], publicDirectory)).toEqual(value);
   });
 
-  let restoreReplace: () => void = () => {};
-
-  afterEach(() => {
-    restoreReplace();
-    restoreReplace = () => {};
-  });
-
-  // String.prototype.replace is overloaded, so the counter reads the recorded
-  // call tuples and returns how many used the combined case-insensitive pattern
-  // since the previous read, instead of matching one overload signature.
-  const trackCombinedPatternPasses = () => {
-    const spy = vi.spyOn(String.prototype, 'replace');
-    restoreReplace = () => spy.mockRestore();
-    return () => {
-      const passes = spy.mock.calls.filter(
-        call => call[0] instanceof RegExp && call[0].flags === 'gi'
-      ).length;
-      spy.mockClear();
-      return passes;
-    };
-  };
-
   it('projects 64 collected directories across a nested value', () => {
     const directories = Array.from(
       { length: 64 },
@@ -368,17 +346,24 @@ describe('projectPrivateWorktreePaths', () => {
     expect(JSON.stringify(projected)).not.toContain('worktrees/worktree_');
   });
 
-  it('skips non-candidate strings and runs one pattern pass per candidate string for any directory count', () => {
-    const passes = trackCombinedPatternPasses();
+  it('leaves non-candidate strings untouched while projecting candidate strings for any directory count', () => {
+    const manyDirectories = Array.from(
+      { length: 64 },
+      (_, index) => `/workspace/agent-${index}/worktrees/worktree_${generatedUuid(index)}`
+    );
     const plain = {
       text: 'plain text',
       nested: { output: 'plain output' },
       list: ['plain list'],
     };
-    const manyDirectories = Array.from(
-      { length: 64 },
-      (_, index) => `/workspace/agent-${index}/worktrees/worktree_${generatedUuid(index)}`
-    );
+    expect(
+      projectPrivateWorktreePaths(
+        plain,
+        manyDirectories.map(directory => ({ directory })),
+        publicDirectory
+      )
+    ).toEqual(plain);
+
     const candidates = {
       texts: [
         `Read ${manyDirectories[0]}/file.txt`,
@@ -386,19 +371,130 @@ describe('projectPrivateWorktreePaths', () => {
         `Read ${manyDirectories[0].toUpperCase()}/file.txt`,
       ],
     };
-    const countProjected = (target: object, directories: string[]) => {
+    expect(
       projectPrivateWorktreePaths(
-        target,
+        candidates,
+        manyDirectories.map(directory => ({ directory })),
+        publicDirectory
+      )
+    ).toEqual({
+      texts: [
+        `Read ${publicDirectory}/file.txt`,
+        `Read ${publicDirectory}/file.txt`,
+        `Read ${publicDirectory}/file.txt`,
+      ],
+    });
+  });
+
+  it('prefers the leftmost longest directory when directories overlap as suffixes', () => {
+    const outer = `/workspace/nested/worktrees/worktree_${generatedUuid(0)}`;
+    const suffix = `/nested/worktrees/worktree_${generatedUuid(0)}`;
+    const mixedCaseOuter = outer
+      .split('')
+      .map((char, index) => (index % 2 === 0 ? char.toUpperCase() : char.toLowerCase()))
+      .join('');
+
+    const projected = projectPrivateWorktreePaths(
+      {
+        whole: `${outer}/file.txt`,
+        mixedCase: `${mixedCaseOuter}/file.txt`,
+        suffixOnly: `${suffix}/file.txt`,
+      },
+      [{ directory: outer }, { directory: suffix }],
+      publicDirectory
+    );
+
+    expect(projected).toEqual({
+      whole: `${publicDirectory}/file.txt`,
+      mixedCase: `${publicDirectory}/file.txt`,
+      suffixOnly: `${publicDirectory}/file.txt`,
+    });
+  });
+
+  it('projects adversarial shared-prefix directory metadata without building a dynamic alternation RegExp', () => {
+    const prefix = `/workspace/${'a'.repeat(64)}`;
+    const directories = Array.from(
+      { length: 320 },
+      (_, index) =>
+        `${prefix}${index.toString().padStart(4, '0')}/worktrees/worktree_${generatedUuid(index)}`
+    );
+    const text = [
+      ...directories.map(directory => `${directory}/file.txt`),
+      `${prefix}9999/worktrees/worktree_${generatedUuid(9999)}`,
+    ].join('\n');
+
+    const patterns: string[] = [];
+    const NativeRegExp = globalThis.RegExp;
+    const RecordingRegExp = new Proxy(NativeRegExp, {
+      construct(target, args) {
+        const pattern: unknown = args[0];
+        if (typeof pattern === 'string') patterns.push(pattern);
+        return Reflect.construct(target, args) as RegExp;
+      },
+    });
+
+    vi.stubGlobal('RegExp', RecordingRegExp);
+    let projectedText: string | undefined;
+    try {
+      projectedText = projectPrivateWorktreePaths(
+        { text },
         directories.map(directory => ({ directory })),
         publicDirectory
-      );
-      return passes();
-    };
+      ).text;
+    } finally {
+      vi.unstubAllGlobals();
+    }
 
-    expect(countProjected(plain, manyDirectories.slice(0, 2))).toBe(0);
-    expect(countProjected(plain, manyDirectories)).toBe(0);
-    expect(countProjected(candidates, manyDirectories.slice(0, 2))).toBe(3);
-    expect(countProjected(candidates, manyDirectories)).toBe(3);
+    expect(patterns.filter(pattern => pattern.includes('|'))).toEqual([]);
+    expect(projectedText).toBe(
+      [
+        ...directories.map(() => `${publicDirectory}/file.txt`),
+        `${prefix}9999/worktrees/worktree_${generatedUuid(9999)}`,
+      ].join('\n')
+    );
+  });
+
+  it('projects wide-branching adversarial metadata with a long non-matching prefix in linear time', () => {
+    const sharedSuffix = `/worktrees/worktree_${generatedUuid(0)}`;
+    const directories = Array.from(
+      { length: 8192 },
+      (_, index) => `/${String.fromCharCode(0x4e00 + index)}${sharedSuffix}`
+    );
+    const longNonMatch = `${'/'.repeat(1_000_000)}${sharedSuffix}`;
+    const repeatedNonMatch = `/${sharedSuffix}`.repeat(20_000);
+    const matched = `Read ${directories[0]}/file.txt`;
+
+    const projected = projectPrivateWorktreePaths(
+      { longNonMatch, repeatedNonMatch, matched },
+      directories.map(directory => ({ directory })),
+      publicDirectory
+    );
+
+    expect(projected.longNonMatch).toBe(longNonMatch);
+    expect(projected.repeatedNonMatch).toBe(repeatedNonMatch);
+    expect(projected.matched).toBe(`Read ${publicDirectory}/file.txt`);
+  });
+
+  it('does not fold non-ASCII code units into ASCII during case-insensitive matching', () => {
+    const asciiDirectory = `/workspace/i/worktrees/worktree_${generatedUuid(0)}`;
+    const dotlessDirectory = `/workspace/\u0131/worktrees/worktree_${generatedUuid(0)}`;
+    const dotlessText = `Read ${dotlessDirectory}/file.txt`;
+    const dotlessUpperText = `Read ${dotlessDirectory.toUpperCase()}/file.txt`;
+
+    expect(
+      projectPrivateWorktreePaths(
+        { text: dotlessText },
+        [{ directory: asciiDirectory }],
+        publicDirectory
+      ).text
+    ).toBe(dotlessText);
+    expect(
+      projectPrivateWorktreePaths(
+        { text: dotlessUpperText },
+        [{ directory: dotlessDirectory }],
+        publicDirectory
+      ).text
+    ).toBe(dotlessUpperText);
   });
 
   it('substitutes publicDirectory literally when it contains $ replacement metacharacters', () => {
@@ -415,7 +511,6 @@ describe('projectPrivateWorktreePaths', () => {
   });
 
   it('returns the input unchanged when no directory is collected', () => {
-    const passes = trackCombinedPatternPasses();
     const sample = {
       text: `Read ${privateDirectory}/file.txt`,
       nested: [{ output: 'plain' }],
@@ -423,21 +518,17 @@ describe('projectPrivateWorktreePaths', () => {
     const original = structuredClone(sample);
 
     const empty = projectPrivateWorktreePaths(sample, [], publicDirectory);
-    const emptyPasses = passes();
     const invalid = projectPrivateWorktreePaths(
       sample,
       [{ directory: '/legacy/checkout' }, { role: 'user', path: { cwd: privateDirectory } }],
       publicDirectory
     );
-    const invalidPasses = passes();
 
     expect(empty).toEqual(sample);
     expect(empty).not.toBe(sample);
     expect(empty.nested).not.toBe(sample.nested);
     expect(invalid).toEqual(sample);
     expect(sample).toEqual(original);
-    expect(emptyPasses).toBe(0);
-    expect(invalidPasses).toBe(0);
   });
 });
 

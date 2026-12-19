@@ -300,16 +300,22 @@ export const SCHEDULER_MATERIALIZED_LANES_SQL = `
  * Inserts one chunk, already completed when every one of its cases has a result, so
  * a run never re-measures carried-over cases. Each case is a `case_results` primary
  * key probe, so the cost is bounded by the chunk rather than the run or its results.
+ *
+ * The write is guarded on the run still being `running`: a non-running run's status
+ * expression yields NULL, and `INSERT OR IGNORE` discards the NOT NULL violation, so a
+ * run that leaves `running` inside the batch never receives a chunk. This keeps the
+ * VALUES form, whose statement preparation is cheaper than `INSERT ... SELECT`.
  */
 export const SCHEDULER_INSERT_CHUNK_SQL = `
-  INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk, case_ids, status)
-  VALUES (?1, ?2, ?3, ?4, '[]', ?5, ?6, ?7, CASE WHEN EXISTS (
+  INSERT OR IGNORE INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk, case_ids, status)
+  VALUES (?1, ?2, ?3, ?4, '[]', ?5, ?6, ?7, CASE WHEN (
+    SELECT status FROM benchmark_runs WHERE id = ?2
+  ) = 'running' THEN CASE WHEN EXISTS (
     SELECT 1 FROM json_each(?7) AS expected WHERE NOT EXISTS (
       SELECT 1 FROM case_results WHERE run_id = ?2 AND model = ?3 AND variant = ?4
         AND rep = ?5 AND case_id = expected.value
     )
-  ) THEN 'pending' ELSE 'completed' END)
-  ON CONFLICT (id) DO NOTHING
+  ) THEN 'pending' ELSE 'completed' END END)
 `;
 
 /**
@@ -334,15 +340,21 @@ export async function scheduleRunChunks(
   }
 ): Promise<boolean> {
   const deadline = Date.now() + SCHEDULER_INIT_BUDGET_MS;
-  const initialized = await db
-    .prepare('SELECT run_id FROM scheduler_runs WHERE run_id = ?')
-    .bind(run.runId)
-    .first();
+  const setupStatements: D1PreparedStatement[] = [
+    db.prepare('SELECT run_id FROM scheduler_runs WHERE run_id = ?').bind(run.runId),
+    db.prepare(SCHEDULER_MATERIALIZED_LANES_SQL).bind(run.runId),
+    ...(run.laneCaseIds
+      ? [db.prepare('SELECT plan_fingerprint FROM benchmark_runs WHERE id = ?').bind(run.runId)]
+      : []),
+  ];
+  const setupResults = await db.batch(setupStatements);
+  const initialized = (
+    (setupResults[0] as D1Result<{ run_id: string }> | undefined)?.results ?? []
+  )[0];
   if (initialized) return true;
-  const lanes = await db
-    .prepare(SCHEDULER_MATERIALIZED_LANES_SQL)
-    .bind(run.runId)
-    .all<{ model: string; variant: string; rep: number; written: number; last: number }>();
+  const lanes = (setupResults[1] as
+    | D1Result<{ model: string; variant: string; rep: number; written: number; last: number }>
+    | undefined) ?? { results: [] };
   // Batches commit in chunk order, so a lane's rows are the prefix 0..written-1;
   // a lane of any other shape is rewritten from its first chunk.
   const resumeAt = new Map(
@@ -387,12 +399,12 @@ export async function scheduleRunChunks(
       )
     : null;
   // Only a plan-driven run has a fingerprint to compare (the column is written only for one),
-  // so a platform pass skips this round-trip entirely.
+  // so a platform pass omits it from the setup batch above.
   const recordedFingerprint = planFingerprint
-    ? await db
-        .prepare('SELECT plan_fingerprint FROM benchmark_runs WHERE id = ?')
-        .bind(run.runId)
-        .first<{ plan_fingerprint: string | null }>()
+    ? (
+        (setupResults[2] as D1Result<{ plan_fingerprint: string | null }> | undefined)?.results ??
+        []
+      )[0]
     : undefined;
   const planChanged =
     planFingerprint !== null && recordedFingerprint?.plan_fingerprint !== planFingerprint;
@@ -455,12 +467,9 @@ export async function scheduleRunChunks(
     recordedPlanFingerprint !== planFingerprint;
   let fingerprintPersisted = !planChanged;
   let fingerprintInvalidated = false;
+  const statusStatement = db.prepare('SELECT status FROM benchmark_runs WHERE id = ?');
+  const insertChunkStatement = db.prepare(SCHEDULER_INSERT_CHUNK_SQL);
   const writeBatch = async (final: boolean): Promise<boolean> => {
-    const status = await db
-      .prepare('SELECT status FROM benchmark_runs WHERE id = ?')
-      .bind(run.runId)
-      .first<{ status: string }>();
-    if (status?.status !== 'running') return false;
     // A first plan's version commits with the first batch that writes rows, so a pass that
     // stops at its deadline resumes from its lane prefixes instead of re-reading every row.
     // A re-plan clears the old version before its relocated rows and records the new one only
@@ -468,18 +477,26 @@ export async function scheduleRunChunks(
     const invalidateFingerprint = isReplan && !final && !fingerprintInvalidated;
     const persistFingerprint =
       planChanged && !fingerprintPersisted && (final || persistFingerprintEarly);
-    await db.batch([
+    // The status read rides in the same D1 batch as the writes, and every write guards on it,
+    // so a run that leaves `running` between passes cannot receive chunks, fingerprint
+    // updates, or an initialization marker.
+    const results = await db.batch([
+      statusStatement.bind(run.runId),
       ...(invalidateFingerprint
         ? [
             db
-              .prepare('UPDATE benchmark_runs SET plan_fingerprint = NULL WHERE id = ?')
+              .prepare(
+                "UPDATE benchmark_runs SET plan_fingerprint = NULL WHERE id = ? AND status = 'running'"
+              )
               .bind(run.runId),
           ]
         : []),
       ...(persistFingerprint
         ? [
             db
-              .prepare('UPDATE benchmark_runs SET plan_fingerprint = ? WHERE id = ?')
+              .prepare(
+                "UPDATE benchmark_runs SET plan_fingerprint = ? WHERE id = ? AND status = 'running'"
+              )
               .bind(planFingerprint, run.runId),
           ]
         : []),
@@ -487,14 +504,21 @@ export async function scheduleRunChunks(
       ...(final
         ? [
             db
-              .prepare('INSERT INTO scheduler_runs (run_id) VALUES (?) ON CONFLICT DO NOTHING')
+              .prepare(
+                `INSERT INTO scheduler_runs (run_id)
+                SELECT id FROM benchmark_runs WHERE id = ? AND status = 'running'
+                ON CONFLICT DO NOTHING`
+              )
               .bind(run.runId),
           ]
         : []),
     ]);
+    const statusResult = results[0] as { results: { status?: string }[] } | undefined;
+    const status = statusResult?.results[0]?.status;
+    statements.length = 0;
+    if (status !== 'running') return false;
     if (invalidateFingerprint) fingerprintInvalidated = true;
     if (persistFingerprint) fingerprintPersisted = true;
-    statements.length = 0;
     return true;
   };
   for (const entry of run.entries) {
@@ -504,6 +528,12 @@ export async function scheduleRunChunks(
       const laneCaseIds = run.laneCaseIds ? run.laneCaseIds.get(laneKey) : run.caseIds;
       if (!laneCaseIds || laneCaseIds.length === 0) continue;
       const chunks = Math.ceil(laneCaseIds.length / run.chunkSize);
+      // Without a plan change the prefix cursor alone places every chunk, so no row id can
+      // collide and the taken-id set stays empty. With one, ids are built from this prefix
+      // once per lane instead of serializing the whole block per chunk.
+      const laneScheduled = planChanged ? materialized.get(laneKey) : undefined;
+      const laneIdPrefix =
+        JSON.stringify([run.runId, entry.model, variant, rep]).slice(0, -1) + ',';
       // The resume prefix is exact while the lane's cases have not moved: for a catalog lane
       // `caseIds` is the immutable ordered list, and for a plan-driven lane the fingerprint
       // above says whether the plan is the one the rows were written from. Only a changed
@@ -514,32 +544,48 @@ export async function scheduleRunChunks(
       // last index and up are free for a non-empty plan, and a collision moves it on.
       let nextFree = chunks;
       for (let chunk = start; chunk < chunks; chunk++) {
-        const offset = chunk * run.chunkSize;
-        const laneCases = laneCaseIds.slice(offset, offset + run.chunkSize);
-        const scheduled = materialized.get(laneKey);
-        // A case that already has a row keeps it: its attempts, its deferral budgets and its
-        // terminal status are the block's budget. Only the cases without a row are written,
-        // so an existing case never lands in a second row and a new case beside one is never
-        // dropped. Nothing is left to write when every case is already scheduled.
-        const newCases = scheduled ? laneCases.filter(caseId => !scheduled.has(caseId)) : laneCases;
-        if (newCases.length === 0) continue;
-        let position = chunk;
-        if (takenIds.has(JSON.stringify([run.runId, entry.model, variant, rep, position]))) {
-          while (takenIds.has(JSON.stringify([run.runId, entry.model, variant, rep, nextFree])))
-            nextFree += 1;
-          position = nextFree;
+        let newCases: readonly string[] | undefined;
+        let caseIds: string;
+        if (run.chunkSize === 1 && !laneScheduled) {
+          caseIds = `[${JSON.stringify(laneCaseIds[chunk])}]`;
+        } else {
+          const offset = chunk * run.chunkSize;
+          const laneCases = laneCaseIds.slice(offset, offset + run.chunkSize);
+          // A case that already has a row keeps it: its attempts, its deferral budgets and its
+          // terminal status are the block's budget. Only the cases without a row are written,
+          // so an existing case never lands in a second row and a new case beside one is never
+          // dropped. Nothing is left to write when every case is already scheduled.
+          newCases = laneScheduled
+            ? laneCases.filter(caseId => !laneScheduled.has(caseId))
+            : laneCases;
+          if (newCases.length === 0) continue;
+          caseIds = JSON.stringify(newCases);
         }
-        const chunkId = JSON.stringify([run.runId, entry.model, variant, rep, position]);
-        takenIds.add(chunkId);
-        const caseIds = JSON.stringify(newCases);
+        if (statements.length >= SCHEDULER_MATERIALIZE_BATCH) {
+          if (!(await writeBatch(false)) || Date.now() >= deadline) return false;
+        }
+        let position = chunk;
+        let chunkId = `${laneIdPrefix}${position}]`;
+        if (laneScheduled && takenIds.has(chunkId)) {
+          while (takenIds.has(`${laneIdPrefix}${nextFree}]`)) nextFree += 1;
+          position = nextFree;
+          chunkId = `${laneIdPrefix}${position}]`;
+        }
+        if (laneScheduled) {
+          takenIds.add(chunkId);
+          if (newCases) for (const caseId of newCases) laneScheduled.add(caseId);
+        }
         statements.push(
-          db
-            .prepare(SCHEDULER_INSERT_CHUNK_SQL)
-            .bind(chunkId, run.runId, entry.model, variant, rep, position, caseIds)
+          insertChunkStatement.bind(
+            chunkId,
+            run.runId,
+            entry.model,
+            variant,
+            rep,
+            position,
+            caseIds
+          )
         );
-        for (const caseId of newCases) scheduled?.add(caseId);
-        if (statements.length < SCHEDULER_MATERIALIZE_BATCH) continue;
-        if (!(await writeBatch(false)) || Date.now() >= deadline) return false;
       }
     }
   }

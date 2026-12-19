@@ -38,38 +38,39 @@ const attempt = <A>(
 
 type Db = ReturnType<typeof drizzle>;
 
-/** What only one kind of part carries. Everything else leaves the column empty. */
-const columnsOf = (part: TurnPart) => {
-  switch (part.kind) {
-    case 'image': {
-      return { media: part.media };
-    }
-    case 'reasoning': {
-      return part.signature === undefined ? {} : { signature: part.signature };
-    }
-    case 'toolCall': {
-      return { callId: part.callId, name: part.name };
-    }
-    case 'toolResult': {
-      return { callId: part.callId, failed: part.failed };
-    }
-    case 'text':
-    case 'summary':
-    case 'redacted': {
-      return {};
-    }
-  }
-};
-
-/** One part, as its row. Only the kind that has a column fills it. */
+/** One part, as its row. Every column is named, so the SQL shape never varies. */
 const partRow = (turn: Turn, part: TurnPart) => ({
   id: part.id,
   turnId: turn.id,
   sessionId: turn.sessionId,
   kind: part.kind,
   body: part.body,
-  ...columnsOf(part),
+  media: part.kind === 'image' ? part.media : null,
+  signature: part.kind === 'reasoning' ? (part.signature ?? null) : null,
+  callId: part.kind === 'toolCall' || part.kind === 'toolResult' ? part.callId : null,
+  name: part.kind === 'toolCall' ? part.name : null,
+  failed: part.kind === 'toolResult' ? part.failed : null,
 });
+
+/** Rows go in as fixed-size batches, so only these few INSERT shapes are ever prepared. */
+const batchSizes = [32, 16, 8, 4, 2, 1] as const;
+
+const batchSizeOf = (rows: number): number => batchSizes.find(size => rows >= size) ?? rows;
+
+const insertInBatches = async <T>(
+  rows: readonly T[],
+  insert: (batch: T[]) => Promise<unknown>
+): Promise<void> => {
+  const writeFrom = async (offset: number): Promise<void> => {
+    if (offset >= rows.length) {
+      return;
+    }
+    const size = batchSizeOf(rows.length - offset);
+    await insert(rows.slice(offset, offset + size));
+    await writeFrom(offset + size);
+  };
+  await writeFrom(0);
+};
 
 /**
  * Writes the turns, their parts, and the session's new count as one unit. A
@@ -82,13 +83,15 @@ const insertExchange = (connection: Connection, db: Db, exchange: StoredExchange
   transact(connection, async () => {
     const written = exchange.turns;
     if (written.length > 0) {
-      await db
-        .insert(turns)
-        .values(written.map(turn => ({ id: turn.id, sessionId: turn.sessionId, role: turn.role })));
+      await insertInBatches(written, async batch => {
+        await db
+          .insert(turns)
+          .values(batch.map(turn => ({ id: turn.id, sessionId: turn.sessionId, role: turn.role })));
+      });
       const rows = written.flatMap(turn => turn.parts.map(part => partRow(turn, part)));
-      if (rows.length > 0) {
-        await db.insert(parts).values(rows);
-      }
+      await insertInBatches(rows, async batch => {
+        await db.insert(parts).values(batch);
+      });
     }
     await db
       .update(sessions)

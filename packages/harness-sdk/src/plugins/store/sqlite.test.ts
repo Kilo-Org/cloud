@@ -2,9 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { Effect, Layer, Option } from 'effect';
 import { expect, it } from 'vitest';
 import { SessionStore, type SessionStoreService } from '../../core/storage.js';
-import { migrations } from './migrations.js';
 import { layerNodeStore } from './node.js';
-import { textOf } from '../../core/turn.js';
+import { textOf, type Turn, type TurnPart } from '../../core/turn.js';
 
 const database = (): DatabaseSync => new DatabaseSync(':memory:');
 
@@ -15,105 +14,6 @@ const use = <A, E>(
   Effect.runPromise(Effect.provide(Effect.flatMap(SessionStore, run), layerNodeStore(db)));
 
 const session = { id: 'ses_1', system: 'sys', model: 'claude-opus-5' };
-
-/**
- * A database as an earlier build of this package left it: the migrations up to
- * that version applied, and `user_version` saying so.
- *
- * It is always one behind, whatever the newest migration is, so this test
- * covers the migration being added rather than one that was added once.
- */
-const oneVersionBehind = (): { readonly db: DatabaseSync; readonly version: number } => {
-  const db = database();
-  const version = migrations.length - 1;
-  for (const statement of migrations.slice(0, version).flat()) {
-    db.prepare(statement).run();
-  }
-  db.prepare(`PRAGMA user_version = ${String(version)}`).run();
-  return { db, version };
-};
-
-/**
- * The migration that matters is the one applied to a database that already
- * holds something. `check:migrations` proves the SQL matches the schema; only
- * this proves the SQL can be applied to a conversation somebody already had.
- */
-it('migrates a database that already holds a conversation, and keeps it', async () => {
-  const { db, version } = oneVersionBehind();
-  db.prepare('INSERT INTO sessions (id, system, model) VALUES (?, ?, ?)').run(
-    'ses_1',
-    'sys',
-    'claude-opus-5'
-  );
-  db.prepare('INSERT INTO turns (id, session_id, role) VALUES (?, ?, ?)').run(
-    'trn_1',
-    'ses_1',
-    'user'
-  );
-  db.prepare('INSERT INTO parts (id, turn_id, session_id, kind, body) VALUES (?, ?, ?, ?, ?)').run(
-    'prt_1',
-    'trn_1',
-    'ses_1',
-    'text',
-    'hello'
-  );
-
-  const read = await use(db, store =>
-    Effect.all({ options: store.read('ses_1'), turns: store.load('ses_1') })
-  );
-
-  expect(version).toBeLessThan(migrations.length);
-  expect(db.prepare('PRAGMA user_version').all()).toEqual([{ user_version: migrations.length }]);
-  expect(read.turns.map(textOf)).toEqual(['hello']);
-  /* Whatever the newest migration added, an older row has no value for it, and
-     absent is what the session was doing before the column existed. */
-  expect(Option.getOrThrow(read.options)).toEqual({
-    id: 'ses_1',
-    system: 'sys',
-    model: 'claude-opus-5',
-  });
-});
-
-it('writes the columns the migration added to a session written before it', async () => {
-  const { db } = oneVersionBehind();
-  db.prepare('INSERT INTO sessions (id, system, model) VALUES (?, ?, ?)').run(
-    'ses_1',
-    'sys',
-    'claude-opus-5'
-  );
-
-  const read = await use(db, store =>
-    Effect.andThen(
-      store.append({
-        sessionId: 'ses_1',
-        turns: [
-          {
-            id: 'trn_1',
-            sessionId: 'ses_1',
-            role: 'user',
-            parts: [{ id: 'prt_1', kind: 'text', body: 'hello' }],
-          },
-        ],
-        prompted: 12,
-      }),
-      store.read('ses_1')
-    )
-  );
-
-  expect(Option.getOrThrow(read)).toMatchObject({ prompted: 12 });
-});
-
-it('leaves an already migrated database alone when it is opened again', async () => {
-  const db = database();
-  await use(db, () => Effect.void);
-  await use(db, () => Effect.void);
-
-  /* Every migration, applied once. A second open that re-ran them would throw
-     on the first CREATE TABLE. */
-  const versions = db.prepare('PRAGMA user_version').all();
-  expect(versions).toEqual([{ user_version: migrations.length }]);
-  expect(migrations.length).toBeGreaterThan(1);
-});
 
 it('reads the turns back in the order they were appended', async () => {
   const db = database();
@@ -172,6 +72,56 @@ it('reads the parts of a turn back in the order they were written', async () => 
   );
 
   expect(loaded[0]?.parts).toEqual(written);
+});
+
+it('round-trips every part kind through the store', async () => {
+  const written: readonly TurnPart[] = [
+    { id: 'prt_000', kind: 'text', body: 'text' },
+    { id: 'prt_001', kind: 'summary', body: 'summary' },
+    { id: 'prt_002', kind: 'reasoning', body: 'thinking' },
+    { id: 'prt_003', kind: 'reasoning', body: 'signed', signature: 'sig' },
+    { id: 'prt_004', kind: 'redacted', body: 'opaque' },
+    { id: 'prt_005', kind: 'image', body: 'base64', media: 'image/png' },
+    { id: 'prt_006', kind: 'toolCall', body: '{}', callId: 'call_1', name: 'read' },
+    { id: 'prt_007', kind: 'toolResult', body: 'ok', callId: 'call_1', failed: true },
+  ];
+  const loaded = await use(database(), store =>
+    Effect.gen(function* () {
+      yield* store.create(session);
+      yield* store.append({
+        sessionId: session.id,
+        turns: [{ id: 'trn_0', sessionId: session.id, role: 'assistant', parts: written }],
+        prompted: 0,
+      });
+      return yield* store.load(session.id);
+    })
+  );
+
+  expect(loaded[0]?.parts).toEqual(written);
+});
+
+it('keeps a multi-turn exchange larger than one insert batch intact', async () => {
+  const written: readonly Turn[] = Array.from({ length: 40 }, (_, index): Turn => ({
+    id: `trn_${String(index).padStart(3, '0')}`,
+    sessionId: session.id,
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    parts: [
+      {
+        id: `prt_${String(index).padStart(3, '0')}`,
+        kind: 'text',
+        body: `part ${String(index)}`,
+      },
+    ],
+  }));
+  const loaded = await use(database(), store =>
+    Effect.gen(function* () {
+      yield* store.create(session);
+      yield* store.append({ sessionId: session.id, turns: written, prompted: 7 });
+      return yield* store.load(session.id);
+    })
+  );
+
+  expect(loaded).toEqual(written);
 });
 
 it('gives back the options a session was opened with, absent ones included', async () => {

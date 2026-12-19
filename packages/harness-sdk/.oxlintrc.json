@@ -126,6 +126,12 @@
       }
     },
     {
+      "files": ["src/plugins/store/sqlite.ts"],
+      "rules": {
+        "unicorn/no-null": "off"
+      }
+    },
+    {
       "files": ["src/plugins/remote-mcp/validator.ts"],
       "rules": {
         "typescript/no-unsafe-type-assertion": "off"

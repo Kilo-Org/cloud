@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import type { User } from '@kilocode/db/schema';
+import type * as OrganizationUtils from '@kilocode/web-shared/routers/organizations/utils';
 import { AIAttributionServiceError } from '@/lib/ai-attribution-service';
 import { organizationAiAttributionRouter } from './organization-ai-attribution-router';
 
@@ -14,9 +15,9 @@ const mockAssertOrganizationSso = jest.fn<Promise<void>, [unknown, string]>();
 const mockTrackAIAttribution = jest.fn<Promise<unknown>, [unknown]>();
 
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
-  const actual = jest.requireActual<
-    typeof import('@kilocode/web-shared/routers/organizations/utils')
-  >('@kilocode/web-shared/routers/organizations/utils');
+  const actual = jest.requireActual<typeof OrganizationUtils>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
   return {
     ...actual,
     ensureMemberOrganizationAccess: (

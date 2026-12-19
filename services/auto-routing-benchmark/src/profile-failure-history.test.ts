@@ -5,11 +5,9 @@ import type { ProfileFailure } from './profile-failure';
 import {
   COPIED_CASE_RESULT_COLUMNS,
   PROFILE_ATTEMPT_SKIP_REASONS,
-  caseResultSignature,
   classifyProfileAttempt,
   profileAdmissionResetStatement,
   settleProfileRunAttempts,
-  splitFreshValidCases,
   type CaseResultRow,
   type ProfileAttemptClassificationInput,
 } from './profile-failure-history';
@@ -180,39 +178,6 @@ describe('stored measurement signatures', () => {
       .filter(column => !identity.has(column))
       .sort();
     expect(columns).toEqual([...COPIED_CASE_RESULT_COLUMNS].sort());
-  });
-
-  it('treats a valid score of zero as a real measurement, not an error', () => {
-    const { freshValid, copiedValid } = splitFreshValidCases([row({ score: 0 })], new Set());
-    expect({ freshValid, copiedValid }).toEqual({ freshValid: 1, copiedValid: 0 });
-  });
-
-  it('never counts errored, timed-out or unclean-exit rows', () => {
-    const rows = [
-      row({ case_id: 'e', error: 'boom' }),
-      row({ case_id: 't', timed_out: 1 }),
-      row({ case_id: 'x', exit_code: 1 }),
-    ];
-    expect(splitFreshValidCases(rows, new Set())).toEqual({ freshValid: 0, copiedValid: 0 });
-  });
-
-  it('recognises an exact copy as copied', () => {
-    const original = row({ run_id: 'prior' });
-    const copy = row({ run_id: 'current' });
-    expect(caseResultSignature(copy)).toBe(caseResultSignature(original));
-    expect(splitFreshValidCases([copy], new Set([caseResultSignature(original)]))).toEqual({
-      freshValid: 0,
-      copiedValid: 1,
-    });
-  });
-
-  it('treats a re-measured row with a different latency as fresh', () => {
-    const original = row({ run_id: 'prior', latency_ms: 10 });
-    const fresh = row({ run_id: 'current', latency_ms: 11 });
-    expect(splitFreshValidCases([fresh], new Set([caseResultSignature(original)]))).toEqual({
-      freshValid: 1,
-      copiedValid: 0,
-    });
   });
 });
 

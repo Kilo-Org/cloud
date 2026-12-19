@@ -2,21 +2,21 @@ import {
   customRouterCandidateModel,
   customRouterEntryKey,
   type AutoRouter,
+  type BenchmarkModelSummary,
   type CustomRouterEntryRef,
   type OwnerType,
 } from '@kilocode/auto-routing-contracts';
-import { and, eq, inArray, lte, not, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, lte, not, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
-import type { CaseResultRow } from './db';
 import {
   clientCaseGradingClaims,
   clientCaseResults,
   clientProfiles,
   type ClientProfileStatus,
 } from './db-schema';
-import { CLIENT_EVAL_REVISION } from './measurement-revision';
+import { isProbeCase } from './datasets/probe-cases';
+import { CLIENT_EVAL_REVISION, deciderCasesForRouter } from './measurement-revision';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
-import { summarize } from './run';
 import type { OfflineSweep } from './scoreboard/schema';
 
 export type ClientProfileRow = typeof clientProfiles.$inferSelect;
@@ -36,6 +36,7 @@ export const CLIENT_PROFILE_ALL_FAILED_REASON =
   'Every uploaded case failed or timed out; check the model in the CLI and run the eval again.';
 
 const ID_BATCH_SIZE = 90;
+const ROLLUP_UPDATE_BATCH_SIZE = 40;
 
 export function clientPairKey(entry: CustomRouterEntryRef, variant: string | null): string {
   return JSON.stringify([customRouterEntryKey(entry), variant]);
@@ -74,21 +75,133 @@ function identityColumns(identity: ClientProfileIdentity) {
   };
 }
 
+// A materialized non-empty rollup always stores `p50_latency_ms` and results, while uploads
+// and deletes clear `p50_latency_ms`. A profile is dirty while its rollup looks empty and it
+// has stored cases or a stale non-empty rollup; a materialized empty profile stores zero
+// results and no cases, so it stays clean and is not rescanned on every read.
+const clientProfileIsDirty =
+  sql<boolean>`((${clientProfiles.p50_latency_ms} IS NULL OR ${clientProfiles.results} = 0) AND (${clientProfiles.results} > 0 OR EXISTS (SELECT 1 FROM ${clientCaseResults} WHERE ${clientCaseResults.profile_id} = ${clientProfiles.id})))`.mapWith(
+    Boolean
+  );
+
+type OwnerClientProfileState = {
+  rows: ClientProfileRow[];
+  dirty: ClientProfileRow[];
+};
+
+function ownerClientProfileWhere(owner: ClientProfileOwner, router: AutoRouter) {
+  return and(
+    eq(clientProfiles.owner_type, owner.ownerType),
+    eq(clientProfiles.owner_id, owner.ownerId),
+    eq(clientProfiles.router, router)
+  );
+}
+
+/** Read-only profile listing; rollups are materialized or overlaid explicitly by callers. */
 export async function listOwnerClientProfiles(
   db: D1Database,
   owner: ClientProfileOwner,
   router: AutoRouter
 ): Promise<ClientProfileRow[]> {
-  return drizzle(db)
-    .select()
+  return drizzle(db).select().from(clientProfiles).where(ownerClientProfileWhere(owner, router));
+}
+
+async function listOwnerClientProfilesState(
+  db: D1Database,
+  owner: ClientProfileOwner,
+  router: AutoRouter
+): Promise<OwnerClientProfileState> {
+  const selected = await drizzle(db)
+    .select({ ...getTableColumns(clientProfiles), dirty: clientProfileIsDirty })
     .from(clientProfiles)
-    .where(
-      and(
-        eq(clientProfiles.owner_type, owner.ownerType),
-        eq(clientProfiles.owner_id, owner.ownerId),
-        eq(clientProfiles.router, router)
-      )
-    );
+    .where(ownerClientProfileWhere(owner, router));
+  const rows: ClientProfileRow[] = [];
+  const dirty: ClientProfileRow[] = [];
+  for (const { dirty: isDirty, ...row } of selected) {
+    rows.push(row);
+    if (isDirty) dirty.push(row);
+  }
+  return { rows, dirty };
+}
+
+type ComputedClientProfileRollup = {
+  cases: GradedClientCase[];
+  rollup: ClientProfileRollup;
+};
+
+async function computeDirtyClientProfileRollups(
+  db: D1Database,
+  dirty: readonly ClientProfileRow[]
+): Promise<Map<string, ComputedClientProfileRollup>> {
+  const computed = new Map<string, ComputedClientProfileRollup>();
+  if (dirty.length === 0) return computed;
+
+  const casesByProfile = new Map<string, GradedClientCase[]>();
+  for (const row of await listGradedClientCases(
+    db,
+    dirty.map(profile => profile.id)
+  )) {
+    const cases = casesByProfile.get(row.profile_id);
+    if (cases) cases.push(row);
+    else casesByProfile.set(row.profile_id, [row]);
+  }
+  for (const profile of dirty) {
+    const cases = casesByProfile.get(profile.id) ?? [];
+    computed.set(profile.id, {
+      cases,
+      rollup: rollUpClientCases(profile, cases, plannedClientResults(profile)),
+    });
+  }
+  return computed;
+}
+
+function withComputedRollup(
+  row: ClientProfileRow,
+  computed: ComputedClientProfileRollup | undefined
+): ClientProfileRow {
+  return computed ? { ...row, ...computed.rollup } : row;
+}
+
+/** Read-only listing whose returned rows include rollups for un-materialized profiles. */
+export async function listOwnerClientProfilesWithRollups(
+  db: D1Database,
+  owner: ClientProfileOwner,
+  router: AutoRouter
+): Promise<ClientProfileRow[]> {
+  const { rows, dirty } = await listOwnerClientProfilesState(db, owner, router);
+  const computed = await computeDirtyClientProfileRollups(db, dirty);
+  if (computed.size === 0) return rows;
+  return rows.map(row => withComputedRollup(row, computed.get(row.id)));
+}
+
+async function materializeClientProfiles(
+  db: D1Database,
+  rows: readonly ClientProfileRow[],
+  dirty: readonly ClientProfileRow[]
+): Promise<ClientProfileRow[]> {
+  const computed = await computeDirtyClientProfileRollups(db, dirty);
+  if (computed.size === 0) return [...rows];
+
+  const orm = drizzle(db);
+  const statements = dirty.flatMap(profile => {
+    const entry = computed.get(profile.id);
+    return entry ? [rollupUpdateStatement(orm, profile, entry.cases, entry.rollup)] : [];
+  });
+  for (let index = 0; index < statements.length; index += ROLLUP_UPDATE_BATCH_SIZE) {
+    const chunk = statements.slice(index, index + ROLLUP_UPDATE_BATCH_SIZE);
+    await orm.batch(chunk as [(typeof chunk)[number], ...(typeof chunk)[number][]]);
+  }
+  return rows.map(row => withComputedRollup(row, computed.get(row.id)));
+}
+
+/** Materialize every dirty profile of one owner/router and return the current rows. */
+export async function materializeOwnerClientProfiles(
+  db: D1Database,
+  owner: ClientProfileOwner,
+  router: AutoRouter
+): Promise<ClientProfileRow[]> {
+  const { rows, dirty } = await listOwnerClientProfilesState(db, owner, router);
+  return materializeClientProfiles(db, rows, dirty);
 }
 
 export function groupClientProfilesByPair(
@@ -190,7 +303,11 @@ export async function saveClientCaseResult(
   const [, stored] = await orm.batch([
     orm
       .update(clientProfiles)
-      .set({ upload_seq: sql`${clientProfiles.upload_seq} + 1` })
+      .set({
+        upload_seq: sql`${clientProfiles.upload_seq} + 1`,
+        p50_latency_ms: null,
+        updated_at: row.uploaded_at,
+      })
       .where(eq(clientProfiles.id, row.profile_id)),
     orm
       .insert(clientCaseResults)
@@ -279,7 +396,17 @@ export async function deleteClientCaseUpload(
   db: D1Database,
   key: { profileId: string; caseId: string; rep: number; revision: number }
 ): Promise<void> {
-  await drizzle(db).delete(clientCaseResults).where(clientCaseUploadWhere(key));
+  const orm = drizzle(db);
+  // Clear the rollup freshness marker only when this revision is actually deleted, so a
+  // losing delete cannot invalidate a rollup of the stored upload.
+  const matchingUpload = sql`EXISTS (SELECT 1 FROM ${clientCaseResults} WHERE ${clientCaseResults.profile_id} = ${key.profileId} AND ${clientCaseResults.case_id} = ${key.caseId} AND ${clientCaseResults.rep} = ${key.rep} AND ${clientCaseResults.revision} = ${key.revision})`;
+  await orm.batch([
+    orm
+      .update(clientProfiles)
+      .set({ p50_latency_ms: null })
+      .where(and(eq(clientProfiles.id, key.profileId), matchingUpload)),
+    orm.delete(clientCaseResults).where(clientCaseUploadWhere(key)),
+  ]);
 }
 
 /** Mark one upload's grader usage as acknowledged by the usage writer. */
@@ -380,43 +507,6 @@ function caseError(row: Pick<GradedClientCase, 'exit_code' | 'timed_out'>): stri
   return row.exit_code === 0 ? null : `exit code ${row.exit_code ?? 'none'}`;
 }
 
-function asCaseResultRow(
-  row: GradedClientCase,
-  model: string,
-  variant: string,
-  routeKey: string | null
-): CaseResultRow {
-  return {
-    run_id: row.profile_id,
-    model,
-    variant,
-    case_id: row.case_id,
-    route_key: routeKey,
-    score: row.score,
-    latency_ms: row.duration_ms,
-    cost_usd: row.cost_usd,
-    input_tokens: null,
-    cached_input_tokens: null,
-    output_tokens: null,
-    reasoning_tokens: null,
-    error: caseError(row),
-    fallback_reason: null,
-    route_hit: null,
-    retried: null,
-    exit_code: row.exit_code,
-    output_prefix: null,
-    event_count: null,
-    last_event_types: null,
-    tool_calls: null,
-    tool_names: null,
-    step_count: null,
-    final_finish_reason: null,
-    rep: row.rep,
-    timed_out: row.timed_out ? 1 : 0,
-    prompt_revision: CLIENT_EVAL_REVISION,
-  };
-}
-
 export type ClientProfileRollup = Pick<
   ClientProfileRow,
   | 'status'
@@ -431,6 +521,112 @@ export type ClientProfileRollup = Pick<
   | 'route_summaries'
 >;
 
+type RollupGroup = {
+  count: number;
+  scoreSum: number;
+  costSum: number;
+  costCount: number;
+  latencySum: number;
+  errors: number;
+  timeouts: number;
+  latencies: number[];
+};
+
+function emptyRollupGroup(): RollupGroup {
+  return {
+    count: 0,
+    scoreSum: 0,
+    costSum: 0,
+    costCount: 0,
+    latencySum: 0,
+    errors: 0,
+    timeouts: 0,
+    latencies: [],
+  };
+}
+
+function addToRollupGroup(group: RollupGroup, row: GradedClientCase, error: string | null): void {
+  group.count += 1;
+  group.scoreSum += row.score;
+  if (row.cost_usd !== null) {
+    group.costSum += row.cost_usd;
+    group.costCount += 1;
+  }
+  group.latencySum += row.duration_ms;
+  if (error !== null) group.errors += 1;
+  if (row.timed_out) group.timeouts += 1;
+  group.latencies.push(row.duration_ms);
+}
+
+function summarizeRollupGroup(
+  group: RollupGroup,
+  model: string,
+  variant: string | null,
+  routeKey: string
+): BenchmarkModelSummary {
+  const latencies = group.latencies.toSorted((a, b) => a - b);
+  const p95LatencyMs =
+    latencies.length > 0
+      ? (latencies[Math.min(latencies.length - 1, Math.ceil(0.95 * latencies.length) - 1)] ?? null)
+      : null;
+  return {
+    model,
+    variant,
+    routeKey: routeKey as BenchmarkModelSummary['routeKey'],
+    accuracy: Number((group.scoreSum / group.count).toFixed(4)),
+    avgCostUsd: group.costCount ? Number((group.costSum / group.costCount).toFixed(8)) : null,
+    avgInputTokens: null,
+    avgCachedInputTokens: null,
+    avgOutputTokens: null,
+    avgReasoningTokens: null,
+    avgLatencyMs: Math.round(group.latencySum / group.count),
+    p50LatencyMs: latencies[Math.floor(latencies.length / 2)] ?? null,
+    p95LatencyMs,
+    cases: group.count,
+    costedCases: group.costCount,
+    errors: group.errors,
+    timeouts: group.timeouts,
+    routeAccuracy: null,
+  };
+}
+
+function plannedClientResults(profile: Pick<ClientProfileRow, 'router' | 'repetitions'>): number {
+  return (
+    deciderCasesForRouter(profile.router, CLIENT_EVAL_REVISION).filter(
+      benchCase => !isProbeCase(benchCase)
+    ).length * profile.repetitions
+  );
+}
+
+function rollupUpdateStatement(
+  orm: ReturnType<typeof drizzle>,
+  profile: ClientProfileRow,
+  cases: readonly GradedClientCase[],
+  rollup: ClientProfileRollup,
+  options: { updatedAt?: string } = {}
+) {
+  let revisionSum = 0;
+  let revisionMax = 0;
+  for (const row of cases) {
+    revisionSum += row.revision;
+    if (row.revision > revisionMax) revisionMax = row.revision;
+  }
+  const fingerprint = `${cases.length}:${revisionSum}:${revisionMax}`;
+  return orm
+    .update(clientProfiles)
+    .set({
+      ...rollup,
+      ...(options.updatedAt === undefined ? {} : { updated_at: options.updatedAt }),
+    })
+    .where(
+      and(
+        eq(clientProfiles.id, profile.id),
+        eq(clientProfiles.upload_seq, profile.upload_seq),
+        sql`(SELECT COUNT(*) || ':' || COALESCE(SUM(${clientCaseResults.revision}), 0) || ':' || COALESCE(MAX(${clientCaseResults.revision}), 0) FROM ${clientCaseResults} WHERE ${clientCaseResults.profile_id} = ${profile.id}) = ${fingerprint}`
+      )
+    );
+}
+
 /**
  * Summaries use the platform's `summarize`, keyed by the candidate model string the
  * custom table emits. A profile serves as soon as one case ran without error; it fails
@@ -442,11 +638,22 @@ export function rollUpClientCases(
   plannedResults: number
 ): ClientProfileRollup {
   const model = customRouterCandidateModel(clientProfileEntry(profile));
-  const [overall] = summarize(
-    rows.map(row => asCaseResultRow(row, model, profile.variant, null)),
-    'decider'
-  );
-  const succeeded = rows.some(row => caseError(row) === null);
+  const variant = variantFromStorage(profile.variant);
+  const overall = emptyRollupGroup();
+  const routes = new Map<string, RollupGroup>();
+  let succeeded = false;
+  for (const row of rows) {
+    const error = caseError(row);
+    if (error === null) succeeded = true;
+    addToRollupGroup(overall, row, error);
+    let route = routes.get(row.route_key);
+    if (!route) {
+      route = emptyRollupGroup();
+      routes.set(row.route_key, route);
+    }
+    addToRollupGroup(route, row, error);
+  }
+  const overallSummary = rows.length ? summarizeRollupGroup(overall, model, variant, '*') : null;
   const status: ClientProfileStatus = succeeded
     ? 'ready'
     : rows.length >= plannedResults
@@ -456,15 +663,14 @@ export function rollUpClientCases(
     status,
     failure_reason: status === 'failed' ? CLIENT_PROFILE_ALL_FAILED_REASON : null,
     results: rows.length,
-    accuracy: overall?.accuracy ?? null,
-    errors: overall?.errors ?? 0,
-    timeouts: overall?.timeouts ?? 0,
-    avg_cost_usd: overall?.avgCostUsd ?? null,
-    p50_latency_ms: overall?.p50LatencyMs ?? null,
-    p95_latency_ms: overall?.p95LatencyMs ?? null,
-    route_summaries: summarize(
-      rows.map(row => asCaseResultRow(row, model, profile.variant, row.route_key)),
-      'decider'
+    accuracy: overallSummary?.accuracy ?? null,
+    errors: overallSummary?.errors ?? 0,
+    timeouts: overallSummary?.timeouts ?? 0,
+    avg_cost_usd: overallSummary?.avgCostUsd ?? null,
+    p50_latency_ms: overallSummary?.p50LatencyMs ?? null,
+    p95_latency_ms: overallSummary?.p95LatencyMs ?? null,
+    route_summaries: [...routes.entries()].map(([routeKey, group]) =>
+      summarizeRollupGroup(group, model, variant, routeKey)
     ),
   };
 }
@@ -483,22 +689,7 @@ export async function refreshClientProfileRollup(
 ): Promise<void> {
   const cases = await listGradedClientCases(db, [profile.id]);
   const rollup = rollUpClientCases(profile, cases, plannedResults);
-  const uploads = JSON.stringify(cases.map(row => [row.case_id, row.rep, row.revision]));
-  await drizzle(db)
-    .update(clientProfiles)
-    .set({ ...rollup, updated_at: nowIso })
-    .where(
-      and(
-        eq(clientProfiles.id, profile.id),
-        sql`(SELECT COUNT(*) FROM ${clientCaseResults} WHERE ${clientCaseResults.profile_id} = ${profile.id}) = ${rollup.results}`,
-        sql`NOT EXISTS (
-          SELECT 1 FROM ${clientCaseResults}
-          WHERE ${clientCaseResults.profile_id} = ${profile.id}
-            AND (${clientCaseResults.case_id}, ${clientCaseResults.rep}, ${clientCaseResults.revision})
-              NOT IN (SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(${uploads}))
-        )`
-      )
-    );
+  await rollupUpdateStatement(drizzle(db), profile, cases, rollup, { updatedAt: nowIso });
 }
 
 export async function getClientRoutingCaseResults(

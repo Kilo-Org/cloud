@@ -23,6 +23,7 @@ import {
 import {
   deleteClientCaseUpload,
   listOwnerClientProfiles,
+  materializeOwnerClientProfiles,
   refreshClientProfileRollup,
   rollUpClientCases,
 } from './client-profiles';
@@ -79,6 +80,98 @@ if (!exactCase || exactCase.check.kind !== 'exact' || !judgedCase) {
   throw new Error('dataset needs exact and judged cases');
 }
 const exactAnswer = exactCase.check.value;
+
+function countingDb(db: D1Database): {
+  db: D1Database;
+  rowsRead: () => number;
+  queries: () => string[];
+  batchSizes: () => number[];
+  reset: () => void;
+} {
+  let rowsRead = 0;
+  const queries: string[] = [];
+  const batchSizes: number[] = [];
+  const rowCount = (result: unknown): number => {
+    if (Array.isArray(result)) return result.length;
+    const rows = (result as { results?: unknown } | null)?.results;
+    return Array.isArray(rows) ? rows.length : 0;
+  };
+  const originals = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
+  const wrap = (stmt: D1PreparedStatement): D1PreparedStatement => {
+    const wrapped = new Proxy(stmt, {
+      get(target, property) {
+        if (property === 'bind') {
+          return (...values: unknown[]) => wrap(target.bind(...(values as never[])));
+        }
+        if (property === 'all') {
+          return async () => {
+            const result = await target.all();
+            rowsRead += rowCount(result);
+            return result;
+          };
+        }
+        if (property === 'run') {
+          return async () => {
+            const result = await target.run();
+            rowsRead += rowCount(result);
+            return result;
+          };
+        }
+        if (property === 'first') {
+          return async (...values: unknown[]) => {
+            const result = await target.first(values[0] as never);
+            if (result !== null && result !== undefined) rowsRead += 1;
+            return result;
+          };
+        }
+        if (property === 'raw') {
+          return async (options?: { columnNames?: boolean }) => {
+            const result = await target.raw(options as never);
+            rowsRead += Math.max(0, result.length - (options?.columnNames ? 1 : 0));
+            return result;
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    originals.set(wrapped, stmt);
+    return wrapped;
+  };
+  const proxy = new Proxy(db, {
+    get(target, property) {
+      if (property === 'prepare') {
+        return (sql: string) => {
+          queries.push(sql);
+          return wrap(target.prepare(sql));
+        };
+      }
+      if (property === 'batch') {
+        return async (statements: D1PreparedStatement[]) => {
+          batchSizes.push(statements.length);
+          const results = await target.batch(
+            statements.map(statement => originals.get(statement) ?? statement)
+          );
+          for (const result of Array.isArray(results) ? results : []) rowsRead += rowCount(result);
+          return results;
+        };
+      }
+      const value = Reflect.get(target, property);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as D1Database;
+  return {
+    db: proxy,
+    rowsRead: () => rowsRead,
+    queries: () => [...queries],
+    batchSizes: () => [...batchSizes],
+    reset: () => {
+      rowsRead = 0;
+      queries.length = 0;
+      batchSizes.length = 0;
+    },
+  };
+}
 
 function upload(
   partial: Partial<InternalClientEvalResultRequest> = {}
@@ -235,7 +328,7 @@ describe('client eval (real SQLite)', () => {
       await gradeClientEvalResult(db, CONFIG, upload({ output: 'wrong answer' }), deps)
     ).toEqual({ score: 1 });
 
-    const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
+    const [profile] = await materializeOwnerClientProfiles(db, context, 'efficient');
     expect(profile).toMatchObject({
       status: 'ready',
       results: 2,
@@ -257,6 +350,126 @@ describe('client eval (real SQLite)', () => {
     expect(writeUsage).not.toHaveBeenCalled();
   });
 
+  it('materializes dirty profiles from one case read without changing updated_at', async () => {
+    const counted = countingDb(db);
+    const cases = DECIDER_CASES.slice(0, 6);
+    for (const [index, benchCase] of cases.entries()) {
+      await gradeClientEvalResult(
+        counted.db,
+        CONFIG,
+        upload({ caseId: benchCase.id, exitCode: 1, output: 'down', durationMs: 1000 + index }),
+        deps
+      );
+    }
+    expect(counted.rowsRead()).toBe(cases.length * 2);
+    expect(
+      sqlite.prepare('SELECT upload_seq, results, p50_latency_ms FROM client_profiles').get()
+    ).toEqual({
+      upload_seq: cases.length,
+      results: 0,
+      p50_latency_ms: null,
+    });
+
+    counted.reset();
+    expect(await listOwnerClientProfiles(counted.db, context, 'efficient')).toEqual([
+      expect.objectContaining({ results: 0, upload_seq: cases.length }),
+    ]);
+    expect(counted.rowsRead()).toBe(1);
+
+    counted.reset();
+    const [profile] = await materializeOwnerClientProfiles(counted.db, context, 'efficient');
+    expect(profile).toMatchObject({
+      status: 'pending',
+      results: cases.length,
+      errors: cases.length,
+      updated_at: '2026-10-16T12:00:00.000Z',
+    });
+    expect(profile?.p50_latency_ms).not.toBeNull();
+    expect(counted.rowsRead()).toBe(cases.length + 1);
+    expect(counted.queries()).toHaveLength(3);
+    expect(counted.batchSizes()).toEqual([1]);
+    const updateSql = counted.queries().find(query => /^update "client_profiles"/i.test(query));
+    if (!updateSql) throw new Error('rollup update was not prepared');
+    expect(updateSql).not.toContain('json_each');
+    const plan = sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${updateSql}`)
+      .all()
+      .map(row => String((row as { detail: unknown }).detail))
+      .join('\n');
+    expect(plan).toContain(
+      'SEARCH client_case_results USING INDEX sqlite_autoindex_client_case_results_1 (profile_id=?)'
+    );
+
+    counted.reset();
+    await materializeOwnerClientProfiles(counted.db, context, 'efficient');
+    expect(counted.rowsRead()).toBe(1);
+    expect(counted.queries()).toHaveLength(1);
+    expect(counted.batchSizes()).toEqual([]);
+  });
+
+  it('keeps a materialized zero-case profile clean after its only upload is deleted', async () => {
+    const judged = { caseId: judgedCase.id };
+    await gradeClientEvalResult(db, CONFIG, upload({ ...judged, exitCode: 1 }), deps);
+    const [stored] = await listOwnerClientProfiles(db, context, 'efficient');
+    if (!stored) throw new Error('profile missing');
+    await materializeOwnerClientProfiles(db, context, 'efficient');
+    expect(
+      sqlite.prepare('SELECT upload_seq, results, p50_latency_ms FROM client_profiles').get()
+    ).toEqual({ upload_seq: 1, results: 1, p50_latency_ms: 1200 });
+
+    await deleteClientCaseUpload(db, {
+      profileId: stored.id,
+      caseId: judgedCase.id,
+      rep: 0,
+      revision: 1,
+    });
+    const counted = countingDb(db);
+    const [profile] = await materializeOwnerClientProfiles(counted.db, context, 'efficient');
+    expect(profile).toMatchObject({
+      status: 'pending',
+      results: 0,
+      p50_latency_ms: null,
+      upload_seq: 1,
+    });
+    expect(counted.rowsRead()).toBe(1);
+    counted.reset();
+    await materializeOwnerClientProfiles(counted.db, context, 'efficient');
+    expect(counted.rowsRead()).toBe(1);
+    expect(counted.queries()).toHaveLength(1);
+    expect(counted.batchSizes()).toEqual([]);
+  });
+
+  it('materializes dirty profiles in bounded D1 batches', async () => {
+    const insert = sqlite.prepare(
+      `INSERT INTO client_profiles (
+        id, owner_type, owner_id, router, entry_kind, provider, model, variant,
+        engine_identity, repetitions, status, results, upload_seq, created_at, updated_at
+      ) VALUES (?, 'org', ?, 'efficient', 'client', 'ollama', ?, 'low', ?, 3, 'pending', 1, 1, ?, ?)`
+    );
+    for (let index = 0; index < 45; index++) {
+      insert.run(
+        `dirty-${index}`,
+        ORG_ID,
+        `qwen3:${index}`,
+        ENGINE,
+        '2026-10-16T11:59:00.000Z',
+        '2026-10-16T11:59:00.000Z'
+      );
+    }
+    const counted = countingDb(db);
+    const rows = await materializeOwnerClientProfiles(counted.db, context, 'efficient');
+    expect(rows).toHaveLength(45);
+    expect(counted.batchSizes()).toEqual([40, 5]);
+    expect(
+      sqlite.prepare('SELECT COUNT(*) AS n FROM client_profiles WHERE results = 0').get()
+    ).toEqual({ n: 45 });
+
+    counted.reset();
+    await materializeOwnerClientProfiles(counted.db, context, 'efficient');
+    expect(counted.rowsRead()).toBe(45);
+    expect(counted.batchSizes()).toEqual([]);
+  });
+
   it('scores a failed run zero without grading', async () => {
     expect(
       await gradeClientEvalResult(
@@ -267,7 +480,7 @@ describe('client eval (real SQLite)', () => {
       )
     ).toEqual({ score: 0 });
     expect(judge).not.toHaveBeenCalled();
-    const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
+    const [profile] = await materializeOwnerClientProfiles(db, context, 'efficient');
     expect(profile).toMatchObject({ status: 'pending', errors: 1 });
   });
 
@@ -388,7 +601,7 @@ describe('client eval (real SQLite)', () => {
     await expect(
       gradeClientEvalResult(db, CONFIG, upload({ caseId: judgedCase.id }), deps)
     ).rejects.toMatchObject({ code: 'internal_error' });
-    const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
+    const [profile] = await materializeOwnerClientProfiles(db, context, 'efficient');
     expect(profile?.results).toBe(0);
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_results').get()).toEqual({ n: 0 });
 
@@ -458,7 +671,7 @@ describe('client eval (real SQLite)', () => {
     );
 
     expect(await gradeClientEvalResult(db, CONFIG, upload(), deps)).toEqual({ score: 1 });
-    const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
+    const [profile] = await materializeOwnerClientProfiles(db, context, 'efficient');
     expect(profile).toMatchObject({ status: 'ready', results: 1, errors: 0, accuracy: 1 });
   });
 
@@ -466,7 +679,7 @@ describe('client eval (real SQLite)', () => {
     await gradeClientEvalResult(db, CONFIG, upload(), deps);
     sqlite.exec(`UPDATE client_profiles SET results = 0, accuracy = NULL, status = 'pending'`);
     expect(await gradeClientEvalResult(db, CONFIG, upload(), deps)).toEqual({ score: 1 });
-    const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
+    const [profile] = await materializeOwnerClientProfiles(db, context, 'efficient');
     expect(profile).toMatchObject({ status: 'ready', results: 1, accuracy: 1 });
   });
 
@@ -497,22 +710,60 @@ describe('client eval (real SQLite)', () => {
   it('lowers the rollup when a replacing upload is removed after billing fails', async () => {
     const judged = { caseId: judgedCase.id };
     await gradeClientEvalResult(db, CONFIG, upload({ ...judged, exitCode: 1 }), deps);
-    expect((await listOwnerClientProfiles(db, context, 'efficient'))[0]?.results).toBe(1);
+    expect((await materializeOwnerClientProfiles(db, context, 'efficient'))[0]?.results).toBe(1);
     writeUsage.mockRejectedValueOnce(new Error('network'));
     await expect(gradeClientEvalResult(db, CONFIG, upload(judged), deps)).rejects.toMatchObject({
       code: 'internal_error',
     });
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_results').get()).toEqual({ n: 0 });
-    expect((await listOwnerClientProfiles(db, context, 'efficient'))[0]).toMatchObject({
+    expect((await materializeOwnerClientProfiles(db, context, 'efficient'))[0]).toMatchObject({
       results: 0,
       accuracy: null,
       status: 'pending',
     });
   });
 
+  it('keeps a concurrent upload timestamp when lazy materialization races it', async () => {
+    await gradeClientEvalResult(db, CONFIG, upload({ exitCode: 1, output: 'down' }), deps);
+    let raced = false;
+    const racing = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (query: string) => {
+            if (!raced && /^update "client_profiles"/i.test(query)) {
+              raced = true;
+              sqlite.exec(
+                `UPDATE client_profiles SET upload_seq = upload_seq + 1, updated_at = 'fresh', p50_latency_ms = NULL`
+              );
+            }
+            return target.prepare(query);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    await materializeOwnerClientProfiles(racing, context, 'efficient');
+    expect(raced).toBe(true);
+    expect(
+      sqlite.prepare('SELECT upload_seq, results, updated_at FROM client_profiles').get()
+    ).toEqual({ upload_seq: 2, results: 0, updated_at: 'fresh' });
+
+    const [profile] = await materializeOwnerClientProfiles(db, context, 'efficient');
+    expect(profile).toMatchObject({
+      upload_seq: 2,
+      updated_at: 'fresh',
+      results: 1,
+      status: 'pending',
+    });
+    expect(
+      sqlite.prepare('SELECT upload_seq, results, updated_at FROM client_profiles').get()
+    ).toEqual({ upload_seq: 2, results: 1, updated_at: 'fresh' });
+  });
+
   it('drops a stale rollup when a concurrent upload replaces a case in the same millisecond', async () => {
     await gradeClientEvalResult(db, CONFIG, upload({ exitCode: 1, output: 'down' }), deps);
-    const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
+    const [profile] = await materializeOwnerClientProfiles(db, context, 'efficient');
     if (!profile) throw new Error('profile missing');
     const uploads = sqlite
       .prepare('SELECT uploaded_at FROM client_case_results ORDER BY case_id')

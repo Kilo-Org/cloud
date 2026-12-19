@@ -43,11 +43,9 @@ import {
   groupClientProfilesByPair,
   isCurrentClientProfile,
   listClientCaseKeys,
-  listOwnerClientProfiles,
-  refreshClientProfileRollup,
+  listOwnerClientProfilesWithRollups,
   releaseClientCaseGrading,
   saveClientCaseResult,
-  type ClientProfileRow,
 } from './client-profiles';
 import { getBenchmarkConfig } from './config';
 import {
@@ -116,7 +114,7 @@ export async function planClientEval(
     { db, router: request.baseRouter }
   );
   const profiles = groupClientProfilesByPair(
-    await listOwnerClientProfiles(db, request, request.baseRouter)
+    await listOwnerClientProfilesWithRollups(db, request, request.baseRouter)
   );
   const pairs = resolved.flatMap(item =>
     item.measuredBy === 'client'
@@ -241,10 +239,9 @@ export async function gradeClientEvalResult(
     nowIso
   );
   const caseKey = { profileId: profile.id, caseId: request.caseId, rep: request.rep };
-  const plannedResults = clientEvalCases(request.baseRouter).length * current.repetitions;
   const stored = await getClientCase(db, caseKey);
   if (stored?.ran) {
-    return settleStoredClientCase(db, profile, caseKey, stored, plannedResults, nowIso, deps);
+    return settleStoredClientCase(db, caseKey, stored, deps);
   }
 
   const ran = request.exitCode === 0 && !request.timedOut && request.output.length > 0;
@@ -258,7 +255,7 @@ export async function gradeClientEvalResult(
     // one too; otherwise this upload must not start a second grading.
     const concurrent = await getClientCase(db, caseKey);
     if (concurrent?.ran) {
-      return settleStoredClientCase(db, profile, caseKey, concurrent, plannedResults, nowIso, deps);
+      return settleStoredClientCase(db, caseKey, concurrent, deps);
     }
     throw new ClientEvalError(
       'internal_error',
@@ -270,7 +267,7 @@ export async function gradeClientEvalResult(
       // A grading that finished between the first read and the claim leaves a score to return.
       const claimed = await getClientCase(db, caseKey);
       if (claimed?.ran) {
-        return settleStoredClientCase(db, profile, caseKey, claimed, plannedResults, nowIso, deps);
+        return settleStoredClientCase(db, caseKey, claimed, deps);
       }
     }
 
@@ -325,20 +322,17 @@ export async function gradeClientEvalResult(
       pending_grader_usage: usage === null ? null : JSON.stringify(toUsageRecordWireBody(usage)),
     });
     if (revision === null) {
-      await refreshClientProfileRollup(db, profile, plannedResults, nowIso);
       return { score: (await getClientCase(db, caseKey))?.score ?? grade.score };
     }
 
     if (usage !== null) {
       if (!(await recordGraderUsage(deps, usage))) {
         await deleteClientCaseUpload(db, { ...caseKey, revision });
-        await refreshClientProfileRollup(db, profile, plannedResults, nowIso);
         throw graderUsageNotRecorded();
       }
       await clearPendingGraderUsage(db, { ...caseKey, revision });
     }
 
-    await refreshClientProfileRollup(db, profile, plannedResults, nowIso);
     return { score: grade.score };
   } finally {
     // A failed or unbilled grading releases the claim so a retry can grade again. A failed
@@ -361,11 +355,8 @@ export async function gradeClientEvalResult(
 /** Return a stored case that ran, first resending any grader usage its upload still owes. */
 async function settleStoredClientCase(
   db: D1Database,
-  profile: ClientProfileRow,
   caseKey: { profileId: string; caseId: string; rep: number },
   stored: { score: number; revision: number; pendingGraderUsage: string | null },
-  plannedResults: number,
-  nowIso: string,
   deps: ClientEvalDeps
 ): Promise<ClientEvalResultResponse> {
   if (stored.pendingGraderUsage !== null) {
@@ -382,19 +373,17 @@ async function settleStoredClientCase(
       console.error(
         JSON.stringify({
           event: 'client_eval_pending_usage_invalid',
-          profileId: profile.id,
+          profileId: caseKey.profileId,
           caseId: caseKey.caseId,
           rep: caseKey.rep,
         })
       );
       await deleteClientCaseUpload(db, storedKey);
-      await refreshClientProfileRollup(db, profile, plannedResults, nowIso);
       throw graderUsageNotRecorded();
     }
     if (!(await recordGraderUsage(deps, usage.data))) throw graderUsageNotRecorded();
     await clearPendingGraderUsage(db, storedKey);
   }
-  await refreshClientProfileRollup(db, profile, plannedResults, nowIso);
   return { score: stored.score };
 }
 

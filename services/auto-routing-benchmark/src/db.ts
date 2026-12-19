@@ -4538,6 +4538,24 @@ export async function recordPublishedDesiredPairs(
   return result.meta.changes ?? 0;
 }
 
+/**
+ * Latest publication identity of a router, read without loading the routing table's
+ * routes, candidate rows or JSON columns. Pointer sync only needs `version publishedAt`.
+ */
+export async function getLatestRoutingTablePublication(
+  db: D1Database,
+  router: AutoRouter = 'efficient'
+): Promise<{ version: string; publishedAt: string } | null> {
+  const row = await drizzle(db)
+    .select({ version: routingTables.run_id, publishedAt: routingTables.published_at })
+    .from(routingTables)
+    .where(eq(routingTables.router, router))
+    .orderBy(desc(routingTables.published_at))
+    .limit(1)
+    .get();
+  return row ?? null;
+}
+
 export async function getLatestRoutingTable(
   db: D1Database,
   router: AutoRouter = 'efficient'

@@ -178,8 +178,65 @@ describe('GET /admin/routing-table (KV in front of D1)', () => {
     expect(store.get(routingTableVersionKvKey('efficient'))?.value).toBe(
       'v1 2026-11-19T23:00:00.000Z'
     );
-    // Only the confirmation re-read of the publication touches D1.
+    // Only the metadata-only confirmation re-read of the publication touches D1.
+    expect(d1Reads).toBe(1);
+  });
+
+  it('confirms a publication hint with one metadata-only D1 read', async () => {
+    await saveRoutingTable(db, table('v1'), '2026-11-19T23:00:00.000Z');
+    const statements: string[] = [];
+    const base = env.BENCH_DB;
+    const prepare = base.prepare.bind(base);
+    env.BENCH_DB = {
+      ...base,
+      prepare(sql: string) {
+        statements.push(sql);
+        return prepare(sql);
+      },
+    } as D1Database;
+    d1Reads = 0;
+
+    await syncRoutingTableVersionPointer(env, 'efficient', {
+      table: table('v1'),
+      publishedAt: '2026-11-19T23:00:00.000Z',
+    });
+
+    expect(store.get(routingTableVersionKvKey('efficient'))?.value).toBe(
+      'v1 2026-11-19T23:00:00.000Z'
+    );
+    expect(d1Reads).toBe(1);
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).toContain('run_id');
+    expect(statements[0]).toContain('published_at');
+    expect(statements[0]).not.toContain('routing_table_candidates');
+  });
+
+  it('syncs without a hint from publication metadata alone', async () => {
+    await saveRoutingTable(db, table('v1'), '2026-11-19T23:00:00.000Z');
+    const statements: string[] = [];
+    const base = env.BENCH_DB;
+    const prepare = base.prepare.bind(base);
+    env.BENCH_DB = {
+      ...base,
+      prepare(sql: string) {
+        statements.push(sql);
+        return prepare(sql);
+      },
+    } as D1Database;
+    d1Reads = 0;
+
+    await syncRoutingTableVersionPointer(env, 'efficient');
+
+    expect(store.get(routingTableVersionKvKey('efficient'))?.value).toBe(
+      'v1 2026-11-19T23:00:00.000Z'
+    );
     expect(d1Reads).toBe(2);
+    expect(statements).toHaveLength(2);
+    for (const sql of statements) {
+      expect(sql).toContain('run_id');
+      expect(sql).toContain('published_at');
+      expect(sql).not.toContain('routing_table_candidates');
+    }
   });
 
   it('seeds a missing pointer from D1 and caches the body', async () => {

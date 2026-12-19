@@ -117,6 +117,7 @@ vi.mock('./paid-case-store', async importOriginal => {
 });
 vi.mock('./db', async importOriginal => {
   const actual = await importOriginal<typeof DbModule>();
+  const getLatestRoutingTable = vi.fn<typeof actual.getLatestRoutingTable>();
   return {
     ...actual,
     countCaseResultsByLane: vi.fn(),
@@ -142,7 +143,15 @@ vi.mock('./db', async importOriginal => {
     getRunWithModels: vi.fn(),
     getSummaries: vi.fn(),
     syncPlatformRegistryRows: vi.fn(),
-    getLatestRoutingTable: vi.fn(),
+    getLatestRoutingTable,
+    getLatestRoutingTablePublication: vi.fn<typeof actual.getLatestRoutingTablePublication>(
+      async (...args) => {
+        const latest = await getLatestRoutingTable(...args);
+        return latest
+          ? { version: latest.table.version, publishedAt: latest.publishedAt }
+          : null;
+      }
+    ),
     countCurrentProfilesByStatus: vi.fn(),
     listCurrentPlatformProfileStatuses: vi.fn(),
     getSummariesForRuns: vi.fn(),

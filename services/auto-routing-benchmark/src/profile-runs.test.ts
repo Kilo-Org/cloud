@@ -89,6 +89,7 @@ vi.mock('./profile-failure-history', async importOriginal => ({
 
 vi.mock('./db', async importOriginal => {
   const actual = await importOriginal<typeof DbModule>();
+  const getLatestRoutingTable = vi.fn<typeof actual.getLatestRoutingTable>();
   return {
     ...actual,
     getConfigRows: vi.fn(),
@@ -127,7 +128,15 @@ vi.mock('./db', async importOriginal => {
     getRoutingCaseResultsForEntries: vi.fn(),
     countCurrentProfilesByStatus: vi.fn(),
     listCurrentPlatformProfileStatuses: vi.fn(),
-    getLatestRoutingTable: vi.fn(),
+    getLatestRoutingTable,
+    getLatestRoutingTablePublication: vi.fn<typeof actual.getLatestRoutingTablePublication>(
+      async (...args) => {
+        const latest = await getLatestRoutingTable(...args);
+        return latest
+          ? { version: latest.table.version, publishedAt: latest.publishedAt }
+          : null;
+      }
+    ),
     syncPlatformRegistryRows: vi.fn(),
     recordLaneFailure: vi.fn(),
     failOrphanedRunningProfiles: vi.fn(),

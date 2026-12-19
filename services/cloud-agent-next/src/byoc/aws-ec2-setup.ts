@@ -388,7 +388,10 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       )
     );
   }
-  async function draft(binding: AwsSetupBinding, envelope: unknown): Promise<AwsEc2SetupIntent> {
+  async function draft(
+    binding: AwsSetupBinding,
+    envelope: unknown
+  ): Promise<{ intent: AwsEc2SetupIntent; approvedImages: string }> {
     requireAwsSetupEnrollment(env, binding.owner);
     const [kiloRoleArn, approvedImages] = await Promise.all([
       readAwsKiloRoleArn(env, ctx).catch(() => undefined),
@@ -404,7 +407,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         intent.kiloRoleArn === kiloRoleArn &&
         isApprovedAwsEc2Image(approvedImages, intent.release.imageId)
       )
-        return intent;
+        return { intent, approvedImages };
     } catch {
       /* Fixed error for invalid or changed draft. */
     }
@@ -431,23 +434,31 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
    * configuring only after CREATE_COMPLETE deadlocks fresh stacks. A disconnect is final for the
    * installation, so a rejected configuration restarts setup instead of restoring authority.
    */
-  async function configureDraftProxy(intent: AwsEc2SetupIntent) {
-    const authorized = await env.AWS_STACK_PROXY.getByName(intent.installation).configure({
-      region: 'us-east-1',
-      accountId: intent.accountId,
+  async function configureProxy(
+    installation: string,
+    region: AwsEc2ByocConfiguration['region'],
+    accountId: string
+  ) {
+    const authorized = await env.AWS_STACK_PROXY.getByName(installation).configure({
+      region,
+      accountId,
     });
     if (!authorized) throw new AwsSetupError('byoc_aws_setup_changed');
+  }
+  async function configureDraftProxy(intent: AwsEc2SetupIntent) {
+    await configureProxy(intent.installation, 'us-east-1', intent.accountId);
   }
   /** Checks the stack, pins/verifies its static egress EIP, and authorizes its proxy DO. */
   async function verify(
     config: AwsEc2ByocConfiguration,
     stack: AwsStack,
-    credentials: AwsCredentials
+    credentials: AwsCredentials,
+    approvedImages: string,
+    proxyConfigured: boolean
   ): Promise<{ configuration: AwsEc2ByocConfiguration; verification: AwsVerification }> {
     // The connection check is a compatibility exchange: the deployed web app parses exactly these
     // two fields. The update panel's live stack status comes from updateInstructions instead.
     const client = createAwsEc2Client({ credentials, region: config.region });
-    const approvedImages = await awsEc2ApprovedImages(env, ctx);
     // The stack assertion maps a pinned allocation drift to a generic stack mismatch. Compare the
     // pin first so the customer gets the actionable egress message.
     const liveAllocation = awsEc2EgressAllocationIdSchema.safeParse(
@@ -483,11 +494,9 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       (stack.outputs.ProxyInstanceId && address.instanceId !== stack.outputs.ProxyInstanceId)
     )
       throw new AwsSetupError('byoc_aws_stack_mismatch');
-    const authorized = await env.AWS_STACK_PROXY.getByName(resolved.installation).configure({
-      region: resolved.region,
-      accountId: resolved.roleArn.split(':')[4],
-    });
-    if (!authorized) throw new AwsSetupError('byoc_aws_setup_changed');
+    if (!proxyConfigured) {
+      await configureProxy(resolved.installation, resolved.region, resolved.roleArn.split(':')[4]);
+    }
     const pinnedConfig = awsEc2ByocConfigurationSchema.parse({
       ...resolved,
       egressAllocationId: allocationId,
@@ -500,7 +509,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
   }
   return {
     async instructions(binding: AwsSetupBinding, envelope: unknown) {
-      const intent = await draft(binding, envelope);
+      const { intent } = await draft(binding, envelope);
       const templateUrl = await transport.publishedTemplate(
         intent.release.template,
         AbortSignal.timeout(30_000)
@@ -517,7 +526,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       };
     },
     async validate(binding: AwsSetupBinding, envelope: unknown): Promise<AwsSetupValidation> {
-      const intent = await draft(binding, envelope);
+      const { intent, approvedImages } = await draft(binding, envelope);
       await configureDraftProxy(intent);
       const roleArn = awsEc2ControllerRoleArn(intent);
       const signal = AbortSignal.timeout(45_000);
@@ -527,7 +536,13 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
           read: credentials => transport.stack(credentials, intent.stackName, signal),
           complete: async (stack, credentials) => {
             const initial = awsEc2ResourcesFromSetupStack(env, intent, roleArn, stack);
-            const { configuration, verification } = await verify(initial, stack, credentials);
+            const { configuration, verification } = await verify(
+              initial,
+              stack,
+              credentials,
+              approvedImages,
+              true
+            );
             return {
               configuration: awsEc2DraftConfiguration(configuration),
               egressIp: verification.egressIp,
@@ -560,7 +575,8 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       const signal = AbortSignal.timeout(45_000);
       const { config, credentials } = await controller(binding, envelope, roleArn, signal);
       const stack = await transport.stack(credentials, config.stackId, signal);
-      const { verification } = await verify(config, stack, credentials);
+      const approvedImages = await awsEc2ApprovedImages(env, ctx);
+      const { verification } = await verify(config, stack, credentials, approvedImages, false);
       return verification;
     },
     async updateInstructions(

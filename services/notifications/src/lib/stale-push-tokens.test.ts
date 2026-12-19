@@ -29,4 +29,45 @@ describe('deleteStalePushRegistrations', () => {
     });
     expect(fakeDb.delete).not.toHaveBeenCalled();
   });
+
+  it('batches versioned version-checked deletes and skips unversioned registrations', async () => {
+    const where = vi.fn(async () => undefined);
+    const deleteFn = vi.fn(() => ({ where }));
+    const fakeDb = { delete: deleteFn } as unknown as WorkerDb;
+
+    const result = await deleteStalePushRegistrations(fakeDb, [
+      {
+        token: 'ExponentPushToken[versioned-1]',
+        registrationId: 'registration-1',
+        registrationUpdatedAt: '1700000000.5',
+      },
+      {
+        token: 'ExponentPushToken[versioned-2]',
+        registrationId: 'registration-2',
+        registrationUpdatedAt: '1700000000.6',
+      },
+      { token: 'ExponentPushToken[legacy]' },
+    ]);
+
+    expect(result).toEqual({ deleted: 2, skippedUnversioned: 1 });
+    expect(deleteFn).toHaveBeenCalledOnce();
+    expect(where).toHaveBeenCalledOnce();
+  });
+
+  it('chunks versioned deletes into batches of at most 100 registrations', async () => {
+    const where = vi.fn(async () => undefined);
+    const deleteFn = vi.fn(() => ({ where }));
+    const fakeDb = { delete: deleteFn } as unknown as WorkerDb;
+    const registrations = Array.from({ length: 150 }, (_, index) => ({
+      token: `ExponentPushToken[device-${index}]`,
+      registrationId: `registration-${index}`,
+      registrationUpdatedAt: `1700000000.${index}`,
+    }));
+
+    const result = await deleteStalePushRegistrations(fakeDb, registrations);
+
+    expect(result).toEqual({ deleted: 150, skippedUnversioned: 0 });
+    expect(deleteFn).toHaveBeenCalledTimes(2);
+    expect(where).toHaveBeenCalledTimes(2);
+  });
 });

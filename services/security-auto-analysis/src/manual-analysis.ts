@@ -186,16 +186,34 @@ async function resolveManualAnalysisRepository(
 /**
  * Repository, owner config, and secrets are independent lookups against separate backends, so
  * they run concurrently once admission and actor checks complete. `allSettled` keeps a failure
- * in one lookup from becoming an unhandled rejection while the caller applies its precedence.
+ * in one lookup from becoming an unhandled rejection while this helper applies its precedence:
+ * retryable repository failures replay until the final attempt, exhausted or missing repository
+ * lookups settle the claim and release any orphaned reservation, and config or secret failures
+ * rethrow.
  */
-async function loadManualAnalysisPrerequisites(params: {
+export async function resolveManualAnalysisPrerequisites(params: {
   env: CloudflareEnv;
   db: WorkerDb;
   finding: SecurityFindingRecord;
   actorUserId: string;
   owner: QueueOwner;
   ctx?: ExecutionContext;
-}) {
+  isFinalAttempt: boolean;
+  settleRepositoryFailure: (params: {
+    failureCode: 'TEMP_TOKEN_FAILURE' | 'GITHUB_TOKEN_UNAVAILABLE';
+    errorMessage: string;
+  }) => Promise<void>;
+}): Promise<
+  | { status: 'failed'; resultCode: 'TEMP_TOKEN_FAILURE' }
+  | { status: 'token-missing' }
+  | {
+      status: 'ready';
+      repository: ManualAnalysisRepository;
+      config: Awaited<ReturnType<typeof getSecurityAgentConfigForOwner>>;
+      nextAuthSecret: string;
+      callbackTokenSecret: string | undefined;
+    }
+> {
   const readCallbackToken =
     params.env.ENVIRONMENT === 'development'
       ? readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx)
@@ -213,7 +231,37 @@ async function loadManualAnalysisPrerequisites(params: {
     readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
     readCallbackToken,
   ]);
-  return { repository, config, nextAuthSecret, callbackTokenSecret } as const;
+  if (repository.status === 'rejected') {
+    const error: unknown = repository.reason;
+    if (!(error instanceof RetryableManualAnalysisStartError) || !params.isFinalAttempt) {
+      throw error;
+    }
+    await params.settleRepositoryFailure({
+      failureCode: 'TEMP_TOKEN_FAILURE',
+      errorMessage: error.message,
+    });
+    await releaseOrphanedStartReservation(params.db, params.finding.id);
+    return { status: 'failed', resultCode: 'TEMP_TOKEN_FAILURE' };
+  }
+  const resolvedRepository = repository.value;
+  if (!resolvedRepository) {
+    await params.settleRepositoryFailure({
+      failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+      errorMessage: 'GitHub token unavailable',
+    });
+    await releaseOrphanedStartReservation(params.db, params.finding.id);
+    return { status: 'token-missing' };
+  }
+  if (config.status === 'rejected') throw config.reason;
+  if (nextAuthSecret.status === 'rejected') throw nextAuthSecret.reason;
+  if (callbackTokenSecret.status === 'rejected') throw callbackTokenSecret.reason;
+  return {
+    status: 'ready',
+    repository: resolvedRepository,
+    config: config.value,
+    nextAuthSecret: nextAuthSecret.value,
+    callbackTokenSecret: callbackTokenSecret.value,
+  };
 }
 
 export async function processManualAnalysisStart(params: {
@@ -351,60 +399,39 @@ export async function processManualAnalysisStart(params: {
   }
 
   let claimToken: string;
-  let repository: ManualAnalysisRepository | null;
+  let repository: ManualAnalysisRepository;
   let config: Awaited<ReturnType<typeof getSecurityAgentConfigForOwner>>;
   let nextAuthSecret: string;
   let callbackTokenSecret: string | undefined;
 
   if (isActiveRestart) {
-    const prerequisites = await loadManualAnalysisPrerequisites({
+    const prerequisites = await resolveManualAnalysisPrerequisites({
       env: params.env,
       db: params.db,
       finding,
       actorUserId: actor.id,
       owner,
       ctx: params.ctx,
-    });
-    if (prerequisites.repository.status === 'rejected') {
-      const error: unknown = prerequisites.repository.reason;
-      if (!(error instanceof RetryableManualAnalysisStartError) || !params.isFinalAttempt) {
-        throw error;
-      }
+      isFinalAttempt: params.isFinalAttempt,
       // On a restart redelivery after `prepareActiveAnalysisRestart` moved the
       // queue row to `pending`, settle that command's claim on the final
       // delivery so stale reconciliation cannot requeue it to the scheduled
       // consumer. A first-delivery failure has no restart claim, so the active
       // run stays untouched.
-      await settlePreparedActiveRestartClaim(params.db, {
-        findingId: finding.id,
-        commandId: params.command.commandId,
-        failureCode: 'TEMP_TOKEN_FAILURE',
-        errorMessage: error.message,
-      });
-      await releaseOrphanedStartReservation(params.db, finding.id);
-      return { status: 'failed', resultCode: 'TEMP_TOKEN_FAILURE' };
-    }
-    repository = prerequisites.repository.value;
-    if (!repository) {
-      await settlePreparedActiveRestartClaim(params.db, {
-        findingId: finding.id,
-        commandId: params.command.commandId,
-        failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
-        errorMessage: 'GitHub token unavailable',
-      });
-      await releaseOrphanedStartReservation(params.db, finding.id);
-      return { status: 'token-missing' };
-    }
-    if (prerequisites.config.status === 'rejected') throw prerequisites.config.reason;
-    if (prerequisites.nextAuthSecret.status === 'rejected') {
-      throw prerequisites.nextAuthSecret.reason;
-    }
-    if (prerequisites.callbackTokenSecret.status === 'rejected') {
-      throw prerequisites.callbackTokenSecret.reason;
-    }
-    config = prerequisites.config.value;
-    nextAuthSecret = prerequisites.nextAuthSecret.value;
-    callbackTokenSecret = prerequisites.callbackTokenSecret.value;
+      settleRepositoryFailure: async ({ failureCode, errorMessage }) => {
+        await settlePreparedActiveRestartClaim(params.db, {
+          findingId: finding.id,
+          commandId: params.command.commandId,
+          failureCode,
+          errorMessage,
+        });
+      },
+    });
+    if (prerequisites.status !== 'ready') return prerequisites;
+    repository = prerequisites.repository;
+    config = prerequisites.config;
+    nextAuthSecret = prerequisites.nextAuthSecret;
+    callbackTokenSecret = prerequisites.callbackTokenSecret;
 
     const authToken = await generateControlToken(
       actor,
@@ -439,54 +466,32 @@ export async function processManualAnalysisStart(params: {
       return { status: 'duplicate' };
     }
 
-    const prerequisites = await loadManualAnalysisPrerequisites({
+    const prerequisites = await resolveManualAnalysisPrerequisites({
       env: params.env,
       db: params.db,
       finding,
       actorUserId: actor.id,
       owner,
       ctx: params.ctx,
-    });
-    if (prerequisites.repository.status === 'rejected') {
-      const error: unknown = prerequisites.repository.reason;
-      if (!(error instanceof RetryableManualAnalysisStartError) || !params.isFinalAttempt) {
-        throw error;
-      }
+      isFinalAttempt: params.isFinalAttempt,
       // The last allowed delivery gives up before launch. Settle the claim and
       // release the pending reservation so stale reconciliation cannot requeue
       // this manual request for scheduled auto-analysis.
-      await transitionManualAnalysisQueueFromStart(params.db, {
-        findingId: finding.id,
-        claimToken,
-        status: 'failed',
-        failureCode: 'TEMP_TOKEN_FAILURE',
-        errorMessage: error.message,
-      });
-      await releaseOrphanedStartReservation(params.db, finding.id);
-      return { status: 'failed', resultCode: 'TEMP_TOKEN_FAILURE' };
-    }
-    repository = prerequisites.repository.value;
-    if (!repository) {
-      await transitionManualAnalysisQueueFromStart(params.db, {
-        findingId: finding.id,
-        claimToken,
-        status: 'failed',
-        failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
-        errorMessage: 'GitHub token unavailable',
-      });
-      await releaseOrphanedStartReservation(params.db, finding.id);
-      return { status: 'token-missing' };
-    }
-    if (prerequisites.config.status === 'rejected') throw prerequisites.config.reason;
-    if (prerequisites.nextAuthSecret.status === 'rejected') {
-      throw prerequisites.nextAuthSecret.reason;
-    }
-    if (prerequisites.callbackTokenSecret.status === 'rejected') {
-      throw prerequisites.callbackTokenSecret.reason;
-    }
-    config = prerequisites.config.value;
-    nextAuthSecret = prerequisites.nextAuthSecret.value;
-    callbackTokenSecret = prerequisites.callbackTokenSecret.value;
+      settleRepositoryFailure: async ({ failureCode, errorMessage }) => {
+        await transitionManualAnalysisQueueFromStart(params.db, {
+          findingId: finding.id,
+          claimToken,
+          status: 'failed',
+          failureCode,
+          errorMessage,
+        });
+      },
+    });
+    if (prerequisites.status !== 'ready') return prerequisites;
+    repository = prerequisites.repository;
+    config = prerequisites.config;
+    nextAuthSecret = prerequisites.nextAuthSecret;
+    callbackTokenSecret = prerequisites.callbackTokenSecret;
   }
 
   const resolvedModels = resolveSecurityAgentModels(config);
@@ -545,36 +550,17 @@ export async function processManualAnalysisStart(params: {
   }
   if (!result.started) {
     if (result.failureNeedsLifecycleTransition) {
-      if (result.failureCode === 'REQUEUE_TEMPORARY_PRECONDITION') {
-        if (!params.isFinalAttempt) {
-          // Keep this command's pending claim and reservation. If triage
-          // finished before STS became unavailable, the next delivery reuses
-          // the result already saved for this command.
-          throw new RetryableManualAnalysisStartError(
-            result.error ?? 'Security analysis start failed'
-          );
-        }
-        // The last allowed delivery gives up. The row is settled terminal, so
-        // the stale-row reconciler cannot hand it to the scheduled consumer,
-        // which would drop a request the user never enabled for automatic
-        // analysis.
-        await transitionAnalysisStartLifecycle(params.db, {
-          claim: {
-            source: 'manual',
-            findingId: finding.id,
-            claimToken,
-          },
-          outcome: {
-            type: 'start-failed',
-            errorMessage: result.error ?? 'Security analysis start failed',
-            queueStatus: 'failed',
-            failureCode: 'REQUEUE_TEMPORARY_PRECONDITION',
-            incrementAttempt: false,
-            nextRetryAt: null,
-          },
-        });
-        return { status: 'failed', resultCode: 'REQUEUE_TEMPORARY_PRECONDITION' };
+      if (result.failureCode === 'REQUEUE_TEMPORARY_PRECONDITION' && !params.isFinalAttempt) {
+        // Keep this command's pending claim and reservation. If triage
+        // finished before STS became unavailable, the next delivery reuses
+        // the result already saved for this command.
+        throw new RetryableManualAnalysisStartError(
+          result.error ?? 'Security analysis start failed'
+        );
       }
+      // On a final REQUEUE_TEMPORARY_PRECONDITION delivery (or any other
+      // failure needing a lifecycle transition), settle the row terminal so
+      // stale-row reconciliation cannot hand it to the scheduled consumer.
       await transitionAnalysisStartLifecycle(params.db, {
         claim: {
           source: 'manual',

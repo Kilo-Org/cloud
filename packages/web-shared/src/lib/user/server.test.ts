@@ -32,6 +32,30 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
   return { ...actual, findUserById: jest.fn(actual.findUserById) };
 });
 
+// Wrapped so the Vercel admin-network allowlist tests can keep local UTS browser sessions active while VERCEL=1.
+let overrideUtsServingEnv: 'development' | null | undefined;
+let overrideBrowserSessionSetup: unknown;
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session-config');
+  return {
+    ...actual,
+    utsBrowserSessionServingEnvironment: (...args: unknown[]) =>
+      overrideUtsServingEnv !== undefined
+        ? overrideUtsServingEnv
+        : actual.utsBrowserSessionServingEnvironment(...args),
+  };
+});
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session');
+  return {
+    ...actual,
+    browserSessionSetup: (...args: unknown[]) =>
+      overrideBrowserSessionSetup !== undefined
+        ? overrideBrowserSessionSetup
+        : actual.browserSessionSetup(...args),
+  };
+});
+
 import { afterEach, beforeEach, describe, test, expect } from '@jest/globals';
 import { isEmailBlacklistedByDomain } from '@kilocode/worker-utils/account-access';
 import {
@@ -67,7 +91,6 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { markOrganizationAsDeleted } from '@kilocode/web-shared/lib/organizations/organizations';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
-import * as browserSessionConfig from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import * as browserSessionModule from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
@@ -2454,10 +2477,6 @@ describe('binary step-up enforcement (REST)', () => {
 describe('admin network allowlist (REST)', () => {
   const originalVercel = process.env.VERCEL;
   const originalNetworks = process.env.ADMIN_ALLOWED_NETWORKS;
-  let servingSpy: jest.SpiedFunction<
-    typeof browserSessionConfig.utsBrowserSessionServingEnvironment
-  >;
-  let setupSpy: jest.SpiedFunction<typeof browserSessionModule.browserSessionSetup>;
 
   beforeEach(() => {
     const devRuntime = new Proxy(process.env, {
@@ -2467,11 +2486,12 @@ describe('admin network allowlist (REST)', () => {
         return Reflect.get(target, prop);
       },
     });
-    const devSetup = browserSessionModule.browserSessionSetup(devRuntime, undefined, 'existing');
-    servingSpy = jest
-      .spyOn(browserSessionConfig, 'utsBrowserSessionServingEnvironment')
-      .mockReturnValue('development');
-    setupSpy = jest.spyOn(browserSessionModule, 'browserSessionSetup').mockReturnValue(devSetup);
+    overrideUtsServingEnv = 'development';
+    overrideBrowserSessionSetup = browserSessionModule.browserSessionSetup(
+      devRuntime,
+      undefined,
+      'existing'
+    );
     process.env.VERCEL = '1';
     process.env.ADMIN_ALLOWED_NETWORKS = '203.0.113.0/24';
     setAdminStepUpEnabled(false);
@@ -2479,8 +2499,8 @@ describe('admin network allowlist (REST)', () => {
   });
 
   afterEach(() => {
-    servingSpy.mockRestore();
-    setupSpy.mockRestore();
+    overrideUtsServingEnv = undefined;
+    overrideBrowserSessionSetup = undefined;
     const env: Record<string, string | undefined> = process.env;
     for (const [key, value] of [
       ['VERCEL', originalVercel],

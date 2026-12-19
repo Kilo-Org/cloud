@@ -587,6 +587,43 @@ describe('exact CLI model unavailability', () => {
       expect(isExactModelUnavailableResult(failure, 'candidate/model')).toBe(false);
     }
   });
+
+  it('parses each stdout line once while extracting throttle and model-lookup diagnostics', () => {
+    const lines = [
+      JSON.stringify({ type: 'error', error: { data: { statusCode: 429 } } }),
+      JSON.stringify({
+        type: 'error',
+        error: {
+          _tag: 'ProviderModelNotFoundError',
+          data: { providerID: 'kilo', modelID: 'other/model' },
+        },
+      }),
+      JSON.stringify({
+        type: 'error',
+        error: {
+          name: 'ProviderModelNotFoundError',
+          providerID: 'kilo',
+          modelID: 'candidate/model',
+        },
+      }),
+    ];
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    let parseCalls = 0;
+    let result: ReturnType<typeof parseContainerRunResponse> | undefined;
+    try {
+      result = parseContainerRunResponse(
+        { exitCode: 0, durationMs: 12, stdoutLines: lines, stderrTail: '' },
+        Date.now(),
+        'candidate/model'
+      );
+      parseCalls = parseSpy.mock.calls.length;
+    } finally {
+      parseSpy.mockRestore();
+    }
+    expect(parseCalls).toBe(lines.length);
+    expect(result?.stderrTail).toBe('\nHTTP 429 provider throttle');
+    expect(result?.unavailableModelId).toBe('kilo/candidate/model');
+  });
 });
 
 describe('warmUpCliContainer', () => {

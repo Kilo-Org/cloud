@@ -5,17 +5,19 @@ import { user_notification_preferences, user_push_tokens } from '@kilocode/db/sc
 import {
   androidChannelIdForPushData,
   androidChannelIdForPushDataToAppVersion,
-  genericPushContentForPushData,
   iosInterruptionLevelForPushData,
   iosMutableContentForPushData,
-  localizedPushParams,
   pushBodyCatalogKey,
   pushTitleCatalogKey,
-  resolvePushLocale,
-  translatePush,
   type DispatchPushInput,
   type DispatchPushOutcome,
 } from '@kilocode/notifications';
+import {
+  genericPushContentForPushData,
+  localizedPushParams,
+  resolvePushLocale,
+  translatePush,
+} from '@kilocode/notifications/i18n';
 import { eq, sql } from 'drizzle-orm';
 
 import { isPushSinkEnabled } from '../lib/push-sink';

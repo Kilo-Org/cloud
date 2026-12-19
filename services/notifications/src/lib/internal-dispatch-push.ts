@@ -1,14 +1,16 @@
 import {
-  accountSecurityPushCopy,
-  genericPushContentForPushData,
   SECURITY_FINDING_PUSH_TITLE_KEYS,
   SECURITY_LIFECYCLE_I18N_KEY,
-  securityFindingSeverityLabel,
   type DispatchPushInput,
   type DispatchPushOutcome,
   type InternalDispatchRequest,
   type PerRecipientResult,
 } from '@kilocode/notifications';
+import {
+  accountSecurityPushCopy,
+  genericPushContentForPushData,
+  securityFindingSeverityLabel,
+} from '@kilocode/notifications/i18n';
 
 import {
   DEFAULT_USER_NOTIFICATION_PREFERENCES,

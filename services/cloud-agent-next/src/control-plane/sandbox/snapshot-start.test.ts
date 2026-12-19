@@ -4,6 +4,7 @@ import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
+import type * as RoutesModule from './routes.js';
 import {
   failEnvironmentSnapshotRequired,
   launchWithSnapshotRetry,
@@ -14,7 +15,7 @@ import {
 const { notifyPreparingRoutes } = vi.hoisted(() => ({ notifyPreparingRoutes: vi.fn() }));
 
 vi.mock('./routes.js', async importOriginal => ({
-  ...(await importOriginal<typeof import('./routes.js')>()),
+  ...(await importOriginal<typeof RoutesModule>()),
   notifyPreparingRoutes,
 }));
 

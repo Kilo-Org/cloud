@@ -15,8 +15,8 @@ set +a
 #
 # Optional:
 #   KILOCLAW_SA_EMAIL (default kilo-kms-kiloclaw@$KILO_GCP_PROJECT.iam.gserviceaccount.com)
-#   KILOCLAW_REWRAP_WRITES=1 (default) grants the kiloclaw-env encrypter the
-#     KiloClaw DO needs to re-wrap legacy RSA envelopes; 0 forbids it
+#   KILOCLAW_REWRAP_WRITES=1 grants the kiloclaw-env encrypter prerequisite
+#     once KiloClaw DO re-wrap writes are enabled (default 0 forbids it)
 #   KILO_KMS_LOCATION (default europe-west3)
 #   KILO_KMS_KEYRING (default kilo-envelopes)
 #   MODE=provision (default) or verify-only (no key/binding writes)
@@ -53,7 +53,7 @@ GIT_TOKEN_SERVICE_SA_EMAIL="${GIT_TOKEN_SERVICE_SA_EMAIL:-}"
 CLOUD_AGENT_NEXT_SA_EMAIL="${CLOUD_AGENT_NEXT_SA_EMAIL:-}"
 KILOCLAW_SA_EMAIL="${KILOCLAW_SA_EMAIL:-kilo-kms-kiloclaw@${PROJECT}.iam.gserviceaccount.com}"
 GIT_TOKEN_SERVICE_REFRESH_WRITES="${GIT_TOKEN_SERVICE_REFRESH_WRITES:-0}"
-KILOCLAW_REWRAP_WRITES="${KILOCLAW_REWRAP_WRITES:-1}"
+KILOCLAW_REWRAP_WRITES="${KILOCLAW_REWRAP_WRITES:-0}"
 VERIFY_EFFECTIVE_IAM="${VERIFY_EFFECTIVE_IAM:-1}"
 MODE="${MODE:-provision}"
 IAM_PROPAGATION_TIMEOUT_SECONDS="${IAM_PROPAGATION_TIMEOUT_SECONDS:-60}"

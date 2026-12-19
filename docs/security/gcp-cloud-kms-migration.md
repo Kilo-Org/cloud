@@ -130,7 +130,7 @@ validated before any resource write, and all four principals must be distinct.
 | `GIT_TOKEN_SERVICE_SA_EMAIL` | `git-token-service` service account |
 | `CLOUD_AGENT_NEXT_SA_EMAIL` | `cloud-agent-next` service account |
 | `KILOCLAW_SA_EMAIL` | Optional, `kiloclaw` service account; default `kilo-kms-kiloclaw@$KILO_GCP_PROJECT.iam.gserviceaccount.com` (WIF subject `worker:9889c4fa567048e3801f182a4f0f8972`) |
-| `KILOCLAW_REWRAP_WRITES` | Optional, `1` (default) grants the `kiloclaw-env` encrypter for DO re-wrap; `0` forbids it |
+| `KILOCLAW_REWRAP_WRITES` | Optional, `1` grants the `kiloclaw-env` encrypter prerequisite once DO re-wrap writes are enabled (default `0` forbids it) |
 | `GIT_TOKEN_SERVICE_REFRESH_WRITES` | Optional, `1` grants the SCM encrypter prerequisite |
 | `MODE` | Optional, `provision` (default) or `verify-only` |
 | `VERIFY_EFFECTIVE_IAM` | Optional, `0` skips the effective permission matrix |

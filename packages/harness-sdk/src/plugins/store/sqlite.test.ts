@@ -4,7 +4,7 @@ import { expect, it } from 'vitest';
 import { SessionStore, type SessionStoreService } from '../../core/storage.js';
 import { migrations } from './migrations.js';
 import { layerNodeStore } from './node.js';
-import { textOf } from '../../core/turn.js';
+import { textOf, type Turn, type TurnPart } from '../../core/turn.js';
 
 const database = (): DatabaseSync => new DatabaseSync(':memory:');
 
@@ -172,6 +172,117 @@ it('reads the parts of a turn back in the order they were written', async () => 
   );
 
   expect(loaded[0]?.parts).toEqual(written);
+});
+
+it('round-trips every part kind and optional field across write chunks', async () => {
+  const db = database();
+  const varied: readonly TurnPart[] = [
+    { id: 'prt_000', kind: 'reasoning', body: 'plain' },
+    { id: 'prt_001', kind: 'reasoning', body: 'signed', signature: 'sig_one' },
+    { id: 'prt_002', kind: 'image', body: 'ZW5j', media: 'image/png' },
+    { id: 'prt_003', kind: 'toolCall', body: '{}', callId: 'call_1', name: 'read' },
+    { id: 'prt_004', kind: 'toolResult', body: 'ok', callId: 'call_1', failed: false },
+    { id: 'prt_005', kind: 'toolResult', body: 'bad', callId: 'call_2', failed: true },
+    { id: 'prt_006', kind: 'summary', body: 'sum' },
+    { id: 'prt_007', kind: 'redacted', body: 'enc' },
+  ];
+  const filler: readonly TurnPart[] = Array.from({ length: 96 }, (_, index) => ({
+    id: `prt_${String(index + varied.length).padStart(3, '0')}`,
+    kind: 'text' as const,
+    body: `filler ${String(index)}`,
+  }));
+  const parts = [...varied, ...filler];
+  const written: readonly Turn[] = parts.map((part, index) => ({
+    id: `trn_${String(index).padStart(3, '0')}`,
+    sessionId: session.id,
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    parts: [part],
+  }));
+
+  const loaded = await use(db, store =>
+    Effect.gen(function* () {
+      yield* store.create(session);
+      yield* store.append({ sessionId: session.id, turns: written, prompted: 0 });
+      return yield* store.load(session.id);
+    })
+  );
+
+  expect(loaded).toEqual(written);
+});
+
+it('copies each inserted row once while splitting an exchange into chunks', async () => {
+  class CountingRows<T> extends Array<T> {
+    static copied = 0;
+
+    override slice(start?: number, end?: number): CountingRows<T> {
+      const result = super.slice(start, end);
+      CountingRows.copied += result.length;
+      return result;
+    }
+  }
+
+  const db = database();
+  const parts: readonly TurnPart[] = Array.from({ length: 129 }, (_, index) => ({
+    id: `prt_${String(index).padStart(3, '0')}`,
+    kind: 'text' as const,
+    body: `row ${String(index)}`,
+  }));
+  const turns = new CountingRows<Turn>();
+  turns.push({ id: 'trn_1', sessionId: session.id, role: 'user', parts });
+  CountingRows.copied = 0;
+
+  await use(db, store =>
+    Effect.gen(function* () {
+      yield* store.create(session);
+      yield* store.append({ sessionId: session.id, turns, prompted: 0 });
+    })
+  );
+
+  /* The turn row and each of the 129 part rows copied exactly once; re-slicing
+     the tail each time would copy every remaining row again on every batch. */
+  expect(CountingRows.copied).toBe(parts.length + 1);
+});
+
+it('rolls back every chunk of an exchange when a later part fails', async () => {
+  const db = database();
+  const result = await use(db, store =>
+    Effect.gen(function* () {
+      yield* store.create(session);
+      yield* store.append({
+        sessionId: session.id,
+        turns: [
+          {
+            id: 'trn_seed',
+            sessionId: session.id,
+            role: 'user',
+            parts: [{ id: 'prt_seed', kind: 'text', body: 'seed' }],
+          },
+        ],
+        prompted: 5,
+      });
+      const parts: readonly TurnPart[] = Array.from({ length: 33 }, (_, index) => ({
+        id: index === 32 ? 'prt_seed' : `prt_bad_${String(index).padStart(2, '0')}`,
+        kind: 'text' as const,
+        body: `bad ${String(index)}`,
+      }));
+      const failed = yield* Effect.flip(
+        store.append({
+          sessionId: session.id,
+          turns: [{ id: 'trn_bad', sessionId: session.id, role: 'assistant', parts }],
+          prompted: 99,
+        })
+      );
+      return {
+        failed,
+        loaded: yield* store.load(session.id),
+        read: yield* store.read(session.id),
+      };
+    })
+  );
+
+  expect(result.failed).toMatchObject({ operation: 'append' });
+  expect(result.loaded.map(turn => turn.id)).toEqual(['trn_seed']);
+  expect(Option.getOrThrow(result.read)).toMatchObject({ prompted: 5 });
 });
 
 it('gives back the options a session was opened with, absent ones included', async () => {

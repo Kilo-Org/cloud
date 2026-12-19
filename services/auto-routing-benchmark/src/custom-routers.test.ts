@@ -17,6 +17,7 @@ import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import {
   assembleCustomRouterTable,
   computeCustomRouterReadinessVersion,
+  invalidateCustomRouterCatalogCache,
   lookupCustomRouterBlockers,
   lookupCustomRouterStatuses,
 } from './custom-routers';
@@ -28,6 +29,7 @@ import { app } from './index';
 import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 
 beforeEach(async () => {
+  invalidateCustomRouterCatalogCache();
   vi.stubGlobal('fetch', stsOnlyFetch);
   await warmStsVerifier();
 });
@@ -1897,5 +1899,227 @@ describe('inert pending rows are not queue work (real migrated SQLite)', () => {
       status: 'missing',
       availability: 'unbenchmarked',
     });
+  });
+});
+
+describe('remote model catalog cache', () => {
+  let sqlite: DatabaseSync;
+  let db: D1Database;
+
+  beforeEach(() => {
+    sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    db = sqliteD1(sqlite);
+  });
+
+  afterEach(() => {
+    invalidateCustomRouterCatalogCache();
+    vi.restoreAllMocks();
+  });
+
+  const gatewayOnly: CustomRouterBenchmarkContext = {
+    ownerType: 'user',
+    ownerId: 'user-1',
+    baseRouter: 'efficient',
+    entries: [{ kind: 'gateway', model: 'vendor/gw' }],
+    clientEvalEntryKeys: [],
+  };
+
+  const catalogBody = {
+    data: [{ id: 'vendor/gw', pricing: { prompt: '0.000001', completion: '0.000002' } }],
+  };
+
+  function countingFetch() {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      return Response.json(catalogBody);
+    }) as typeof fetch;
+    return { fetchImpl, calls: () => calls };
+  }
+
+  it('reuses one catalog fetch across sequential custom-router resolution paths', async () => {
+    const { fetchImpl, calls } = countingFetch();
+    const catalogSource = {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' },
+      fetchImpl,
+    };
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    await lookupCustomRouterStatuses(db, CONFIG, gatewayOnly, catalogSource);
+    await lookupCustomRouterBlockers(
+      db,
+      CONFIG,
+      { router: 'efficient', models: ['vendor/gw'] },
+      catalogSource
+    );
+    expect(calls()).toBe(1);
+  });
+
+  it('does not share in-flight catalog fetches across concurrent calls', async () => {
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let bothStarted!: () => void;
+    const bothStartedPromise = new Promise<void>(resolve => {
+      bothStarted = resolve;
+    });
+    const fetchImpl = (async () => {
+      calls += 1;
+      if (calls === 2) bothStarted();
+      await gate;
+      return Response.json(catalogBody);
+    }) as typeof fetch;
+    const catalogSource = {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' },
+      fetchImpl,
+    };
+    const first = assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    const second = assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    await bothStartedPromise;
+    release();
+    await Promise.all([first, second]);
+    expect(calls).toBe(2);
+  });
+
+  it('expires cached catalogs after the TTL window', async () => {
+    const { fetchImpl, calls } = countingFetch();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const catalogSource = {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' },
+      fetchImpl,
+    };
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    expect(calls()).toBe(1);
+    now.mockReturnValue(1_000_000 + 29_999);
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    expect(calls()).toBe(1);
+    now.mockReturnValue(1_000_000 + 30_001);
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    expect(calls()).toBe(2);
+  });
+
+  it('bounds the cache and evicts the least recently used catalog entry', async () => {
+    const counts = new Map<string, number>();
+    const fetchImpl = (async (input: Parameters<typeof fetch>[0]) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      const host = new URL(url).host;
+      counts.set(host, (counts.get(host) ?? 0) + 1);
+      return Response.json(catalogBody);
+    }) as typeof fetch;
+    const load = (index: number) =>
+      assembleCustomRouterTable(db, CONFIG, gatewayOnly, {
+        catalogEnv: { KILO_WEB_API_BASE_URL: `https://app-${index}.test` },
+        fetchImpl,
+      });
+    for (let index = 0; index < 32; index += 1) await load(index);
+    await load(0);
+    expect(counts.get('app-0.test')).toBe(1);
+    for (let index = 32; index < 40; index += 1) await load(index);
+    await load(0);
+    await load(1);
+    expect(counts.get('app-0.test')).toBe(1);
+    expect(counts.get('app-1.test')).toBe(2);
+    expect(counts.get('app-39.test')).toBe(1);
+  });
+
+  it('invalidates cached and in-flight catalog lookups', async () => {
+    const { fetchImpl, calls } = countingFetch();
+    const catalogSource = {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' },
+      fetchImpl,
+    };
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    expect(calls()).toBe(1);
+    invalidateCustomRouterCatalogCache();
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    expect(calls()).toBe(2);
+
+    let inFlightCalls = 0;
+    let start!: () => void;
+    const started = new Promise<void>(resolve => {
+      start = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const inFlightFetch = (async () => {
+      inFlightCalls += 1;
+      start();
+      await gate;
+      return Response.json(catalogBody);
+    }) as typeof fetch;
+    const inFlightSource = {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://in-flight.test' },
+      fetchImpl: inFlightFetch,
+    };
+    const pending = assembleCustomRouterTable(db, CONFIG, gatewayOnly, inFlightSource);
+    await started;
+    invalidateCustomRouterCatalogCache();
+    release();
+    await pending;
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, inFlightSource);
+    expect(inFlightCalls).toBe(2);
+  });
+
+  it('never caches failed catalog fetches or schema parse failures', async () => {
+    let httpCalls = 0;
+    const httpFailure = (async () => {
+      httpCalls += 1;
+      return new Response('unavailable', { status: 503 });
+    }) as typeof fetch;
+    const httpSource = {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://http-failure.test' },
+      fetchImpl: httpFailure,
+    };
+    await expect(assembleCustomRouterTable(db, CONFIG, gatewayOnly, httpSource)).rejects.toThrow(
+      'HTTP 503'
+    );
+    await expect(assembleCustomRouterTable(db, CONFIG, gatewayOnly, httpSource)).rejects.toThrow(
+      'HTTP 503'
+    );
+    expect(httpCalls).toBe(2);
+
+    let parseCalls = 0;
+    const parseFailure = (async () => {
+      parseCalls += 1;
+      return Response.json({ data: 'not-an-array' });
+    }) as typeof fetch;
+    const parseSource = {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://parse-failure.test' },
+      fetchImpl: parseFailure,
+    };
+    await expect(assembleCustomRouterTable(db, CONFIG, gatewayOnly, parseSource)).rejects.toThrow();
+    await expect(assembleCustomRouterTable(db, CONFIG, gatewayOnly, parseSource)).rejects.toThrow();
+    expect(parseCalls).toBe(2);
+  });
+
+  it('isolates cache buckets by normalized base URL and fetch implementation', async () => {
+    const first = countingFetch();
+    const second = countingFetch();
+    const normalized = await assembleCustomRouterTable(db, CONFIG, gatewayOnly, {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test/' },
+      fetchImpl: first.fetchImpl,
+    });
+    const canonical = await assembleCustomRouterTable(db, CONFIG, gatewayOnly, {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' },
+      fetchImpl: first.fetchImpl,
+    });
+    expect(canonical.table).toEqual(normalized.table);
+    expect(first.calls()).toBe(1);
+
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://other.test' },
+      fetchImpl: first.fetchImpl,
+    });
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' },
+      fetchImpl: second.fetchImpl,
+    });
+    expect(first.calls()).toBe(2);
+    expect(second.calls()).toBe(1);
   });
 });

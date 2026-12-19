@@ -20,7 +20,12 @@ import {
   BALANCE_REQUIRED_MUTATIONS,
   type BalanceOnlyResult,
 } from '../balance-validation.js';
-import { projectSessionAccessHttpError, requireCurrentSessionAccess } from '../session-access.js';
+import {
+  projectSessionAccessHttpError,
+  requireCurrentSessionAccess,
+  withValidatedSessionAccessCache,
+} from '../session-access.js';
+import { canonicalOrganizationId } from '../shared/organization-id.js';
 import { requestContext } from '../request-context.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import {
@@ -182,12 +187,13 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       }
 
       if (modelId !== undefined) c.set('utsAdmittedModelId', modelId);
-      c.set('validatedSessionAccess', {
+      const validatedAccess: ValidatedSessionAccess = {
         kiloUserId: userId,
         cloudAgentSessionId: sessionId,
         ...access,
-      });
-      await next();
+      };
+      c.set('validatedSessionAccess', validatedAccess);
+      await withValidatedSessionAccessCache([validatedAccess], () => next());
       return;
     }
 
@@ -340,11 +346,23 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       }
     };
 
+    const sessionAccessCache = new Map<string, Promise<SessionAccessResult>>();
     const startSessionAccess = (
       cloudAgentSessionId: string,
       expectedOrganizationId: string | null | undefined
-    ): Promise<SessionAccessResult> =>
-      requireCurrentSessionAccess({
+    ): Promise<SessionAccessResult> => {
+      // Keep absent, null, and organization-scoped expectations distinct while treating
+      // organization IDs case-insensitively.
+      const scopeKey =
+        expectedOrganizationId === undefined
+          ? 'undefined'
+          : expectedOrganizationId === null
+            ? 'null'
+            : `org:${canonicalOrganizationId(expectedOrganizationId)}`;
+      const key = `${cloudAgentSessionId}\0${scopeKey}`;
+      const cached = sessionAccessCache.get(key);
+      if (cached) return cached;
+      const pending = requireCurrentSessionAccess({
         env: c.env,
         kiloUserId: userId,
         cloudAgentSessionId,
@@ -355,6 +373,9 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         access => ({ ok: true as const, access, cloudAgentSessionId }),
         (error: unknown) => ({ ok: false as const, error })
       );
+      sessionAccessCache.set(key, pending);
+      return pending;
+    };
 
     const evaluateCall = (prepared: PreparedCall): Promise<CallOutcome> => {
       const { authority, scope, sessionScoped } = prepared;
@@ -484,6 +505,7 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
 
     let validatedSessionAccess: ValidatedSessionAccess | undefined;
     let sessionAccessCount = 0;
+    const validatedSessionAccessBySessionId = new Map<string, ValidatedSessionAccess>();
 
     for (
       let chunkStart = 0;
@@ -507,6 +529,10 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
               cloudAgentSessionId: outcome.sessionAccess.cloudAgentSessionId,
               ...outcome.sessionAccess.access,
             };
+            validatedSessionAccessBySessionId.set(
+              outcome.sessionAccess.cloudAgentSessionId,
+              validatedSessionAccess
+            );
           }
           continue;
         }
@@ -562,6 +588,8 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       c.set('validatedSessionAccess', validatedSessionAccess);
     }
 
-    await next();
+    await withValidatedSessionAccessCache([...validatedSessionAccessBySessionId.values()], () =>
+      next()
+    );
   }
 );

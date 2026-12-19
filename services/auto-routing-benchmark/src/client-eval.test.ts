@@ -80,6 +80,64 @@ if (!exactCase || exactCase.check.kind !== 'exact' || !judgedCase) {
 }
 const exactAnswer = exactCase.check.value;
 
+function countingDb(db: D1Database): { db: D1Database; rowsRead: () => number; reset: () => void } {
+  let rowsRead = 0;
+  const originals = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
+  const wrap = (stmt: D1PreparedStatement): D1PreparedStatement => {
+    const wrapped = new Proxy(stmt, {
+      get(target, property) {
+        if (property === 'bind') {
+          return (...values: unknown[]) => wrap(target.bind(...(values as never[])));
+        }
+        if (property === 'all') {
+          return async () => {
+            const result = await target.all();
+            const rows = Array.isArray(result)
+              ? result
+              : Array.isArray((result as { results?: unknown[] }).results)
+                ? (result as { results: unknown[] }).results
+                : [];
+            rowsRead += rows.length;
+            return result;
+          };
+        }
+        if (property === 'first') {
+          return async (...values: unknown[]) => {
+            const result = await target.first(values[0] as never);
+            if (result !== null && result !== undefined) rowsRead += 1;
+            return result;
+          };
+        }
+        if (property === 'raw') {
+          return async (options?: { columnNames?: boolean }) => {
+            const result = await target.raw(options as never);
+            rowsRead += Math.max(0, result.length - (options?.columnNames ? 1 : 0));
+            return result;
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    originals.set(wrapped, stmt);
+    return wrapped;
+  };
+  const proxy = new Proxy(db, {
+    get(target, property) {
+      if (property === 'prepare') {
+        return (sql: string) => wrap(target.prepare(sql));
+      }
+      if (property === 'batch') {
+        return (statements: D1PreparedStatement[]) =>
+          target.batch(statements.map(statement => originals.get(statement) ?? statement));
+      }
+      const value = Reflect.get(target, property);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as D1Database;
+  return { db: proxy, rowsRead: () => rowsRead, reset: () => (rowsRead = 0) };
+}
+
 function upload(
   partial: Partial<InternalClientEvalResultRequest> = {}
 ): InternalClientEvalResultRequest {
@@ -468,6 +526,37 @@ describe('client eval (real SQLite)', () => {
     expect(await gradeClientEvalResult(db, CONFIG, upload(), deps)).toEqual({ score: 1 });
     const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
     expect(profile).toMatchObject({ status: 'ready', results: 1, accuracy: 1 });
+  });
+
+  it('defers profile rollups on upload and materializes dirty profiles from one case read', async () => {
+    const counted = countingDb(db);
+    const cases = DECIDER_CASES.slice(0, 6);
+    for (const [index, benchCase] of cases.entries()) {
+      await gradeClientEvalResult(
+        counted.db,
+        CONFIG,
+        upload({ caseId: benchCase.id, exitCode: 1, output: 'down', durationMs: 1000 + index }),
+        deps
+      );
+    }
+    expect(counted.rowsRead()).toBeLessThanOrEqual(cases.length * 2 + 4);
+    expect(
+      sqlite.prepare('SELECT upload_seq, results, p50_latency_ms FROM client_profiles').get()
+    ).toEqual({ upload_seq: cases.length, results: 0, p50_latency_ms: null });
+
+    counted.reset();
+    const [profile] = await listOwnerClientProfiles(counted.db, context, 'efficient');
+    expect(profile).toMatchObject({
+      status: 'pending',
+      results: cases.length,
+      errors: cases.length,
+    });
+    expect(profile?.p50_latency_ms).not.toBeNull();
+    expect(counted.rowsRead()).toBeLessThanOrEqual(cases.length + 2);
+
+    counted.reset();
+    await listOwnerClientProfiles(counted.db, context, 'efficient');
+    expect(counted.rowsRead()).toBeLessThanOrEqual(1);
   });
 
   it('grades the full output but stores a bounded copy', async () => {

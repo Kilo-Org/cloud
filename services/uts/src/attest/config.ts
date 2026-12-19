@@ -27,6 +27,10 @@ import {
  * Vars (plain): `ATTEST_APPLE_TEAM_ID`, `ATTEST_APPLE_BUNDLE_ID`,
  * `ATTEST_PLAY_INTEGRITY_PACKAGE_NAME`, `ATTEST_PLAY_INTEGRITY_CERT_DIGESTS` (comma-separated
  * SHA-256 digests of the accepted app signing certificates).
+ * Optional synthetic E2E verifier: `ATTEST_E2E_ED25519_PUBLIC_KEY` (SPKI-encoded Ed25519 public
+ * key, base64) and `ATTEST_E2E_ALLOWED_ACCOUNT_IDS` (comma-separated UUIDs). Both must be set and
+ * valid together, or neither; either var alone enables attestation and is reported as
+ * misconfigured until its partner is set.
  * Binding (production): `PLAY_INTEGRITY_GCP` Cloudflare GCP Workload Identity Federation binding.
  * Secret (non-federated fallback / local stand-in): `ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY`
  * (the service account's JSON key file), from the UTS STS bundle (src/secrets.ts).

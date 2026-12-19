@@ -58,41 +58,72 @@ function serializedJsonStringUtf8ByteLength(value: string): number {
 }
 
 /**
- * UTF-8 byte length of `JSON.stringify(value)` without allocating the
- * intermediate JSON string or UTF-8 buffer.
+ * UTF-8 byte length of `JSON.stringify(value)` for a plain JSON value, without
+ * allocating the intermediate JSON string, UTF-8 buffer, or per-object key
+ * arrays, and without recursing on the JS call stack. Validation only passes
+ * values parsed from the request JSON.
  */
-function serializedJsonUtf8ByteLength(value: unknown): number {
-  if (value === null) return 4;
-  if (typeof value === 'string') return serializedJsonStringUtf8ByteLength(value);
-  if (typeof value === 'number') return Number.isFinite(value) ? String(value).length : 4;
-  if (typeof value === 'boolean') return value ? 4 : 5;
-  if (typeof value !== 'object') return 0;
+function serializedJsonUtf8ByteLength(root: unknown): number {
+  if (root === null) return 4;
+  if (typeof root === 'string') return serializedJsonStringUtf8ByteLength(root);
+  if (typeof root === 'number') return Number.isFinite(root) ? String(root).length : 4;
+  if (typeof root === 'boolean') return root ? 4 : 5;
+  if (typeof root !== 'object') return 0;
 
-  if (Array.isArray(value)) {
-    let bytes = 2;
-    for (let i = 0; i < value.length; i += 1) {
-      if (i > 0) bytes += 1;
-      const element: unknown = value[i];
-      const elementType = typeof element;
-      if (element === undefined || elementType === 'function' || elementType === 'symbol') {
+  let bytes = 0;
+  const stack: object[] = [root];
+
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (current === undefined) break;
+
+    if (Array.isArray(current)) {
+      const length = current.length;
+      bytes += length > 1 ? length + 1 : 2;
+      for (let i = 0; i < length; i += 1) {
+        const element: unknown = current[i];
+        if (element === null) {
+          bytes += 4;
+        } else if (typeof element === 'string') {
+          bytes += serializedJsonStringUtf8ByteLength(element);
+        } else if (typeof element === 'number') {
+          bytes += Number.isFinite(element) ? String(element).length : 4;
+        } else if (typeof element === 'boolean') {
+          bytes += element ? 4 : 5;
+        } else if (typeof element === 'object') {
+          stack.push(element);
+        } else {
+          bytes += 4;
+        }
+      }
+      continue;
+    }
+
+    bytes += 2;
+    let first = true;
+    for (const key in current) {
+      if (!Object.hasOwn(current, key)) continue;
+      const entry = (current as Record<string, unknown>)[key];
+      if (entry === undefined || typeof entry === 'function' || typeof entry === 'symbol') {
+        continue;
+      }
+      if (!first) bytes += 1;
+      first = false;
+      bytes += serializedJsonStringUtf8ByteLength(key) + 1;
+      if (entry === null) {
         bytes += 4;
-      } else {
-        bytes += serializedJsonUtf8ByteLength(element);
+      } else if (typeof entry === 'string') {
+        bytes += serializedJsonStringUtf8ByteLength(entry);
+      } else if (typeof entry === 'number') {
+        bytes += Number.isFinite(entry) ? String(entry).length : 4;
+      } else if (typeof entry === 'boolean') {
+        bytes += entry ? 4 : 5;
+      } else if (typeof entry === 'object') {
+        stack.push(entry);
       }
     }
-    return bytes;
   }
 
-  let bytes = 2;
-  let first = true;
-  for (const key of Object.keys(value)) {
-    const entry = (value as Record<string, unknown>)[key];
-    const entryType = typeof entry;
-    if (entry === undefined || entryType === 'function' || entryType === 'symbol') continue;
-    if (!first) bytes += 1;
-    first = false;
-    bytes += serializedJsonStringUtf8ByteLength(key) + 1 + serializedJsonUtf8ByteLength(entry);
-  }
   return bytes;
 }
 

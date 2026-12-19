@@ -152,7 +152,6 @@ const PARTITION_RUNWAY = `SELECT count(*)::integer AS days
  */
 const ROW_MAINTENANCE = {
   sign_in_rows: maintainSignInRows,
-  provider_sign_in_rows: maintainProviderSignInRows,
   subject_operation_rows: maintainSubjectOperationRows,
   attestation_rows: maintainAttestationRows,
   oauth_rows: maintainOAuthRows,
@@ -161,6 +160,7 @@ const ROW_MAINTENANCE = {
 
 export type RowMaintenance =
   | keyof typeof ROW_MAINTENANCE
+  | 'provider_sign_in_rows'
   | 'runtime_delegations'
   | 'bot_runtime_delegations';
 
@@ -291,6 +291,9 @@ export async function maintainRows(
   store: IdentityStore,
   which: RowMaintenance
 ): Promise<OAuthStep[]> {
+  if (which === 'provider_sign_in_rows') {
+    return maintainProviderSignInRows(store);
+  }
   if (which === 'runtime_delegations' || which === 'bot_runtime_delegations') {
     return store.transaction(async tx => {
       const { rowCount } = await tx.execute(expireRuntimeRows[which]);

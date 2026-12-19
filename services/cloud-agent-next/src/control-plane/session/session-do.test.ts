@@ -275,3 +275,141 @@ it('checkBotRuntime rethrows unexpected token failures', async () => {
 it('does not mark checkBotRuntime retryable', () => {
   expect(retryableMethodNames(SandboxSessionV2.prototype).has('checkBotRuntime')).toBe(false);
 });
+
+it('does not mark preparation readers that flush buffered output retryable', () => {
+  const retryable = retryableMethodNames(SandboxSessionV2.prototype);
+  expect(retryable.has('getPreparationAttempts')).toBe(false);
+  expect(retryable.has('getLatestPreparationAttempt')).toBe(false);
+});
+
+it('flushes buffered part and preparation output before the chat feed read', async () => {
+  const calls: string[] = [];
+  type SelectChain = {
+    from: () => SelectChain;
+    where: () => SelectChain;
+    orderBy: () => { toSQL: () => { sql: string; params: never[] } };
+  };
+  const selectChain: SelectChain = {
+    from: () => selectChain,
+    where: () => selectChain,
+    orderBy: () => ({ toSQL: () => ({ sql: 'select', params: [] }) }),
+  };
+  const session = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: Promise.resolve(),
+    registration: { spec: { kiloSessionId: 'ses_chat_feed' } },
+    partText: { flush: () => calls.push('part') },
+    preparationOutput: { flush: () => calls.push('preparation') },
+    eventQueries: {
+      getUpdateCursor: () => 0,
+      getPrunedThrough: () => 0,
+      hasCursor: () => false,
+    },
+    messages: [],
+    pendingInteractions: undefined,
+    ctx: {
+      storage: {
+        kv: { get: () => 'epoch', put: () => {} },
+        sql: {
+          exec: () => {
+            calls.push('read');
+            return [];
+          },
+        },
+      },
+    },
+    db: { select: () => selectChain },
+  }) as {
+    pollChatEvents(input: {
+      cursor: null;
+      waitMs: number;
+      limit: number;
+    }): Promise<{ type: string }>;
+  };
+
+  await expect(
+    session.pollChatEvents({ cursor: null, waitMs: 0, limit: 10 })
+  ).resolves.toMatchObject({ type: 'page' });
+  expect(calls).toEqual(['part', 'preparation', 'read']);
+});
+
+it('flushes buffered output before opening the stream handler', async () => {
+  const calls: string[] = [];
+  const session = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: Promise.resolve(),
+    registration: { sandboxId: 'sandbox-1', spec: { kiloSessionId: 'ses_stream' } },
+    ensureClientHistory: async () => {
+      calls.push('history');
+    },
+    partText: { flush: () => calls.push('part') },
+    preparationOutput: { flush: () => calls.push('preparation') },
+    streamHandler: () => ({
+      handleStreamRequest: () => {
+        calls.push('handle');
+        return new Response('stream', { status: 200 });
+      },
+    }),
+  }) as { fetch(request: Request): Promise<Response> };
+
+  const response = await session.fetch(new Request('https://example.test/stream'));
+  expect(response.status).toBe(200);
+  expect(calls).toEqual(['history', 'part', 'preparation', 'handle']);
+});
+
+it('flushes buffered preparation output at the end of an event delivery', async () => {
+  const flush = vi.fn();
+  const session = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: Promise.resolve(),
+    registration: {},
+    hasFactoryGrant: () => false,
+    enqueue: (_operation: string, task: () => Promise<void>) => task(),
+    route: { state: 'unknown' },
+    preparationOutput: { flush },
+    ctx: { storage: { kv: { list: () => [] } } },
+  }) as { onEvents(notification: { events: unknown[] }): Promise<void> };
+
+  await session.onEvents({
+    events: [
+      {
+        type: 'session.setup.output',
+        properties: { command: 1, output: 'setup output' },
+      },
+    ],
+  });
+  expect(flush).toHaveBeenCalledOnce();
+});
+
+it('flushes buffered preparation output before a restarted route replaces the current route', async () => {
+  const calls: string[] = [];
+  const view = { state: 'ready' as const, attemptId: 'attempt-new' };
+  const session = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: Promise.resolve(),
+    registration: {},
+    workspaceStop: { epoch: 0 },
+    route: { state: 'unknown' as const },
+    preparationOutput: { flush: () => calls.push('flush') },
+    enqueue: (_operation: string, task: () => Promise<void>) => task(),
+    sandboxGrantSelected: async () => false,
+    ctx: {
+      storage: {
+        put: async () => {
+          calls.push('put');
+        },
+      },
+    },
+  }) as {
+    route: { state: string; attemptId?: string };
+    onRestartedAttempt(input: {
+      lostAttemptId: string;
+      view: typeof view;
+      stopEpoch: number;
+    }): Promise<void>;
+  };
+
+  await session.onRestartedAttempt({
+    lostAttemptId: 'attempt-old',
+    view,
+    stopEpoch: 0,
+  });
+  expect(calls).toEqual(['flush', 'put']);
+  expect(session.route).toEqual(view);
+});

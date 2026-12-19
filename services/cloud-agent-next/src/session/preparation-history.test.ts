@@ -411,6 +411,14 @@ describe('UTF-8 output tail boundaries', () => {
     expect(appendUtf8Tail('a\ud83d', '\ude00b', 4)).toEqual({ text: 'b', truncated: true });
   });
 
+  it('matches utf8Tail normalization when a truncated suffix starts with a BOM', () => {
+    expect(appendUtf8Tail('a', '\uFEFF', 3)).toEqual({ text: '', truncated: true });
+    expect(appendUtf8Tail('a\uFEFF', 'x', 4)).toEqual({ text: 'x', truncated: true });
+    expect(appendUtf8Tail('a', '\uFEFF', 3)).toEqual(utf8Tail('a\uFEFF', 3));
+    expect(appendUtf8Tail('a\uFEFF', 'x', 4)).toEqual(utf8Tail('a\uFEFFx', 4));
+    expect(appendUtf8Tail('a', '\uFEFFx', 5)).toEqual({ text: 'a\uFEFFx', truncated: false });
+  });
+
   it('preserves outputTruncated and exact tail when chunks cross the 64 KB boundary', () => {
     const eventQueries = createMemoryEventQueries();
     const { attemptId } = seedRunningAttempt(eventQueries);
@@ -428,6 +436,10 @@ describe('UTF-8 output tail boundaries', () => {
       stepId: 'phase:kilo_server',
       output: emojiChunks,
     });
+    const first = readStep(eventQueries, attemptId, 'phase:kilo_server');
+    expect(first.outputTail).toBe(emojiChunks);
+    expect(first.outputTruncated).toBe(false);
+
     materializePreparationEvent(eventQueries, storedEvent(2100), {
       version: 2,
       attemptId,
@@ -440,10 +452,25 @@ describe('UTF-8 output tail boundaries', () => {
       stepId: 'phase:kilo_server',
       output: 'é',
     });
+    const second = readStep(eventQueries, attemptId, 'phase:kilo_server');
+    expect(second.outputTail).toBe(`${'😀'.repeat(16_383)}é`);
+    expect(second.outputTruncated).toBe(true);
 
-    const step = readStep(eventQueries, attemptId, 'phase:kilo_server');
-    expect(step.outputTail).toBe(`${'😀'.repeat(16_383)}é`);
-    expect(step.outputTruncated).toBe(true);
+    materializePreparationEvent(eventQueries, storedEvent(2200), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 5,
+      timestamp: 2200,
+      step: 'kilo_server',
+      message: 'Starting Kilo',
+      action: 'step_output',
+      stepId: 'phase:kilo_server',
+      output: 'ok',
+    });
+    const third = readStep(eventQueries, attemptId, 'phase:kilo_server');
+    expect(third.outputTail).toBe(`${'😀'.repeat(16_383)}éok`);
+    expect(third.outputTruncated).toBe(true);
   });
 });
 
@@ -553,6 +580,134 @@ describe('createPreparationOutputBuffer', () => {
       { key: 'step', output: '😀' },
     ]);
     buffer.clear();
+  });
+
+  it('keeps buffered output when a flush throws until a later flush succeeds', () => {
+    const flushed: PreparationOutputBufferEntry[] = [];
+    const onFlushError = vi.fn();
+    let fail = true;
+    const buffer = createPreparationOutputBuffer({
+      flush: entries => {
+        if (fail) throw new Error('flush failed');
+        flushed.push(...entries);
+      },
+      onFlushError,
+      flushMs: 60_000,
+    });
+    try {
+      buffer.append('step', 'out');
+      buffer.flush();
+      expect(onFlushError).toHaveBeenCalledOnce();
+      expect(flushed).toEqual([]);
+
+      fail = false;
+      buffer.flush();
+      expect(onFlushError).toHaveBeenCalledOnce();
+      expect(flushed).toEqual([{ key: 'step', output: 'out' }]);
+    } finally {
+      buffer.clear();
+    }
+  });
+
+  it('keeps overflow output bounded and ordered across repeated flush failures', () => {
+    const flushed: PreparationOutputBufferEntry[] = [];
+    const onFlushError = vi.fn();
+    let fail = true;
+    const buffer = createPreparationOutputBuffer({
+      flush: entries => {
+        if (fail) throw new Error('flush failed');
+        flushed.push(...entries);
+      },
+      onFlushError,
+      maxBytesPerEntry: 8,
+      flushMs: 60_000,
+    });
+    try {
+      buffer.append('step', 'abcdef');
+      buffer.append('step', 'ghij');
+      expect(flushed).toEqual([]);
+      expect(onFlushError).toHaveBeenCalledOnce();
+
+      buffer.append('step', 'kl');
+      expect(flushed).toEqual([]);
+      expect(onFlushError).toHaveBeenCalledTimes(2);
+
+      fail = false;
+      buffer.flush();
+      expect(flushed).toEqual([{ key: 'step', output: 'efghijkl' }]);
+    } finally {
+      buffer.clear();
+    }
+  });
+
+  it('does not flush an oversized chunk ahead of a failed pending entry', () => {
+    const flushed: PreparationOutputBufferEntry[] = [];
+    const onFlushError = vi.fn();
+    let fail = true;
+    const buffer = createPreparationOutputBuffer({
+      flush: entries => {
+        if (fail) throw new Error('flush failed');
+        flushed.push(...entries);
+      },
+      onFlushError,
+      maxBytesPerEntry: 8,
+      flushMs: 60_000,
+    });
+    try {
+      buffer.append('step', 'abcdefgh');
+      buffer.append('step', '0123456789');
+      expect(onFlushError).toHaveBeenCalledOnce();
+      expect(flushed).toEqual([]);
+
+      fail = false;
+      buffer.flush();
+      expect(flushed).toEqual([{ key: 'step', output: '23456789' }]);
+      buffer.clear();
+
+      fail = true;
+      buffer.append('fresh', '0123456789');
+      expect(onFlushError).toHaveBeenCalledTimes(2);
+      expect(flushed).toHaveLength(1);
+      fail = false;
+      buffer.flush();
+      expect(flushed).toEqual([
+        { key: 'step', output: '23456789' },
+        { key: 'fresh', output: '23456789' },
+      ]);
+    } finally {
+      buffer.clear();
+    }
+  });
+
+  it('bounds pending entries when the oldest entry cannot be flushed', () => {
+    const flushed: PreparationOutputBufferEntry[] = [];
+    const onFlushError = vi.fn();
+    let fail = true;
+    const buffer = createPreparationOutputBuffer({
+      flush: entries => {
+        if (fail) throw new Error('flush failed');
+        flushed.push(...entries);
+      },
+      onFlushError,
+      maxEntries: 2,
+      maxBytesPerEntry: 8,
+      flushMs: 60_000,
+    });
+    try {
+      buffer.append('a', '1');
+      buffer.append('b', '2');
+      buffer.append('c', '3');
+      expect(onFlushError).toHaveBeenCalledOnce();
+
+      fail = false;
+      buffer.flush();
+      expect(flushed).toEqual([
+        { key: 'b', output: '2' },
+        { key: 'c', output: '3' },
+      ]);
+    } finally {
+      buffer.clear();
+    }
   });
 });
 

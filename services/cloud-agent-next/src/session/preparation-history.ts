@@ -147,6 +147,16 @@ export function utf8Tail(text: string, maxBytes: number): { text: string; trunca
 }
 
 /**
+ * Apply the default `TextDecoder` normalization that `utf8Tail` performs on a
+ * truncated suffix: a lone surrogate becomes U+FFFD and a leading UTF-8 BOM is
+ * stripped.
+ */
+function normalizeTruncatedTail(text: string, hasLoneSurrogate: boolean): string {
+  if (hasLoneSurrogate) return UTF8_DECODER.decode(UTF8_ENCODER.encode(text));
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+/**
  * Append to an already-truncated UTF-8 tail without re-encoding or decoding
  * the whole retained tail. The result is byte-for-byte the same as
  * `utf8Tail(existing + output, maxBytes)`.
@@ -190,12 +200,9 @@ export function appendUtf8Tail(
     if (outputScan.bytes > maxBytes) {
       return { text: utf8Tail(output, maxBytes).text, truncated: true };
     }
-    // The whole output fits exactly, but decoding its UTF-8 bytes replaces any
-    // lone surrogate code unit with U+FFFD just like the combined tail does.
-    const text = outputScan.hasLoneSurrogate
-      ? UTF8_DECODER.decode(UTF8_ENCODER.encode(output))
-      : output;
-    return { text, truncated: true };
+    // The whole output fits exactly, but decoding its UTF-8 bytes normalizes a
+    // leading BOM and replaces any lone surrogate just like the combined tail.
+    return { text: normalizeTruncatedTail(output, outputScan.hasLoneSurrogate), truncated: true };
   }
   const totalBytes = baseScan.bytes + outputScan.bytes;
   if (totalBytes <= maxBytes) return { text: base + output, truncated: false };
@@ -214,7 +221,10 @@ export function appendUtf8Tail(
     dropped += point.bytes;
     index += point.length;
   }
-  return { text: base.slice(index) + output, truncated: true };
+  return {
+    text: normalizeTruncatedTail(base.slice(index) + output, false),
+    truncated: true,
+  };
 }
 
 export type PreparationOutputBufferEntry = { key: string; output: string };
@@ -228,10 +238,13 @@ export type PreparationOutputBuffer = {
 /**
  * Bounded coalescing buffer for streamed setup-command output. Output chunks
  * for the same step are concatenated until the caller flushes (before any
- * non-output setup event, lifecycle transition, or preparation read) or the
- * timer fires. Pending bytes per entry and the number of pending entries are
- * bounded, and a chunk that would exceed an entry's byte cap flushes first so
- * no buffered payload grows past the cap.
+ * non-output setup event, lifecycle transition, or preparation read, and at
+ * the end of each event delivery for durability, after which the timer only
+ * bounds the buffer during a long delivery). Pending bytes per entry and the
+ * number of pending entries are bounded, and a chunk that would exceed an
+ * entry's byte cap flushes first so no buffered payload grows past the cap.
+ * A failed flush keeps the batch buffered for the next flush instead of
+ * dropping acknowledged output.
  */
 export function createPreparationOutputBuffer(input: {
   flush: (entries: PreparationOutputBufferEntry[]) => void;
@@ -253,12 +266,14 @@ export function createPreparationOutputBuffer(input: {
     return chunks.length === 1 ? chunks[0] : chunks.join('');
   }
 
-  function reportFlush(entriesToFlush: PreparationOutputBufferEntry[]): void {
-    if (entriesToFlush.length === 0) return;
+  function reportFlush(entriesToFlush: PreparationOutputBufferEntry[]): boolean {
+    if (entriesToFlush.length === 0) return true;
     try {
       input.flush(entriesToFlush);
+      return true;
     } catch (error) {
       onFlushError(error);
+      return false;
     }
   }
 
@@ -269,15 +284,17 @@ export function createPreparationOutputBuffer(input: {
     }, flushMs);
   }
 
-  function flushKey(key: string): void {
+  function flushKey(key: string): boolean {
     const entry = entries.get(key);
-    if (entry === undefined) return;
+    if (entry === undefined) return true;
+    const output = joinChunks(entry.chunks);
+    if (!reportFlush([{ key, output }])) return false;
     entries.delete(key);
     if (entries.size === 0) {
       clearTimeout(timer);
       timer = undefined;
     }
-    reportFlush([{ key, output: joinChunks(entry.chunks) }]);
+    return true;
   }
 
   function flush(): void {
@@ -288,41 +305,70 @@ export function createPreparationOutputBuffer(input: {
     for (const [key, entry] of entries) {
       batch.push({ key, output: joinChunks(entry.chunks) });
     }
+    if (!reportFlush(batch)) {
+      arm();
+      return;
+    }
     entries.clear();
-    reportFlush(batch);
+  }
+
+  function setBoundedTail(key: string, existing: string | undefined, output: string): void {
+    const { text } = appendUtf8Tail(existing, output, maxBytesPerEntry);
+    entries.set(key, { chunks: [text], bytes: scanUtf8(text).bytes });
+  }
+
+  function makeRoom(): void {
+    if (entries.size < maxEntries) return;
+    const oldest = entries.keys().next().value;
+    if (oldest === undefined) return;
+    if (!flushKey(oldest)) {
+      // Repeated flush failures must not grow the pending-entry set past its
+      // cap: evict the oldest unflushable entry to make room for the new key.
+      entries.delete(oldest);
+    }
   }
 
   function append(key: string, output: string): void {
     if (output.length === 0) return;
     const outputBytes = scanUtf8(output).bytes;
+    const oversized = outputBytes > maxBytesPerEntry;
     const existing = entries.get(key);
     if (existing === undefined) {
-      if (entries.size >= maxEntries) {
-        const oldest = entries.keys().next().value;
-        if (oldest !== undefined) flushKey(oldest);
-      }
-      if (outputBytes > maxBytesPerEntry) {
-        reportFlush([{ key, output }]);
+      if (oversized) {
+        if (reportFlush([{ key, output }])) return;
+        makeRoom();
+        setBoundedTail(key, undefined, output);
+        arm();
         return;
       }
+      makeRoom();
       entries.set(key, { chunks: [output], bytes: outputBytes });
+      arm();
+      return;
+    }
+    if (existing.bytes + outputBytes <= maxBytesPerEntry) {
+      existing.chunks.push(output);
+      existing.bytes += outputBytes;
       arm();
       return;
     }
     // Keep memory bounded without splitting a chunk: flush the existing entry
     // before replacing it when appending would push it past the byte cap.
-    if (existing.bytes + outputBytes > maxBytesPerEntry) {
-      flushKey(key);
-      if (outputBytes > maxBytesPerEntry) {
-        reportFlush([{ key, output }]);
-        return;
+    const flushed = flushKey(key);
+    if (flushed) {
+      if (oversized) {
+        if (reportFlush([{ key, output }])) return;
+        setBoundedTail(key, undefined, output);
+      } else {
+        entries.set(key, { chunks: [output], bytes: outputBytes });
       }
-      entries.set(key, { chunks: [output], bytes: outputBytes });
       arm();
       return;
     }
-    existing.chunks.push(output);
-    existing.bytes += outputBytes;
+    // The pending entry could not be flushed. Keep only the latest bounded
+    // tail so repeated failures cannot exceed the byte cap, and avoid issuing
+    // an out-of-order flush for a new oversized chunk.
+    setBoundedTail(key, joinChunks(existing.chunks), output);
     arm();
   }
 

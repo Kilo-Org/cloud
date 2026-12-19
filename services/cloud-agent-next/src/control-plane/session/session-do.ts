@@ -1190,9 +1190,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.prototype.exportWorkspaceAuthoritySeed,
       this.prototype.hasSessionSyncDescendant,
       this.prototype.getWakeup,
-      this.prototype.getSessionHistorySource,
-      this.prototype.getPreparationAttempts,
-      this.prototype.getLatestPreparationAttempt
+      this.prototype.getSessionHistorySource
     );
     /* oxlint-enable typescript/unbound-method */
   }
@@ -4928,6 +4926,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.registration === null || this.registration.spec.kiloSessionId !== input.kiloSessionId)
       return { oversized: false, fence: null, events: [], stopped: true };
     this.partText.flush();
+    this.preparationOutput.flush();
     const kiloSessionId = this.registration.spec.kiloSessionId;
     const fence =
       input.continuation === undefined
@@ -5013,7 +5012,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         updateCursor: () => this.eventQueries.getUpdateCursor(),
         prunedThrough: () => this.eventQueries.getPrunedThrough(),
         hasCursor: cursor => this.eventQueries.hasCursor(cursor),
-        flush: () => this.partText.flush(),
+        flush: () => {
+          this.partText.flush();
+          this.preparationOutput.flush();
+        },
         read: (after, limit) =>
           readChatEventPage(this.db, this.ctx.storage, {
             after,
@@ -5371,6 +5373,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         }
         this.worktreeChanges.onEvent(event.type, event.properties);
       }
+      // Setup output is acknowledged once this delivery returns; materialize
+      // buffered chunks now instead of leaving them to the timer or a restart.
+      this.preparationOutput.flush();
       // A coalesced activity change is delivered by the alarm at the window
       // deadline; arm it here as well so the trailing edge cannot depend on the
       // caller's finalization path.
@@ -6383,6 +6388,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const registration = this.registration;
     if (!registration) throw new Error('Session not registered');
     this.partText.flush();
+    this.preparationOutput.flush();
     const native = this.eventQueries.findByEntityId(`session/${registration.spec.kiloSessionId}`);
     const info = z
       .object({ title: z.string().optional() })
@@ -7596,8 +7602,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         .warn('Session history hydration failed before stream connect');
     }
     if (this.registration === null) return new Response('Session not found', { status: 404 });
-    // Replay sends the stored part row; later deltas must extend all text sent before it.
+    // Replay sends the stored part row and preparation snapshots; later deltas
+    // and snapshots must extend everything sent before replay starts.
     this.partText.flush();
+    this.preparationOutput.flush();
     const response = this.streamHandler().handleStreamRequest(request);
     if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket')
       this.ctx.waitUntil(this.openSandboxStatusSubscription());
@@ -7891,10 +7899,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       deriveSessionStatus: async () => this.deriveSessionStatus(),
       readPendingInteractions: () => this.readPendingInteractions(),
       getAvailableCommands: async () => this.availableCommands,
-      getPreparationSnapshots: async () => {
-        this.preparationOutput.flush();
-        return getPreparationSnapshots(this.eventQueries);
-      },
+      getPreparationSnapshots: async () => getPreparationSnapshots(this.eventQueries),
       getUpdateCursor: () => this.eventQueries.getUpdateCursor(),
       getAncillaryBootstrap: async () => this.eventQueries.readAncillaryBootstrap(),
       checkUtsRevoked: this.utsSocketRevocationChecker(),
@@ -9491,6 +9496,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   /** The route view is the one persisted route state (attempt id included). */
   private async persistRoute(view: ControlPlaneRouteView): Promise<void> {
+    // Apply buffered output against the old route before any direct caller can
+    // swap the attempt without going through applyView.
+    this.preparationOutput.flush();
     const previousAttempt = this.currentAttemptId();
     if (
       previousAttempt !== null &&

@@ -38,6 +38,7 @@ type ResultUnit = {
   registration: unknown;
   messages: SessionMessage[];
   partText: PartTextBuffer;
+  preparationOutput: { flush: () => void };
   eventQueries: EventQueries;
   getMessageResult: (messageId: string) => Promise<unknown>;
   getTurnResult: (messageId?: string) => Promise<unknown>;
@@ -98,6 +99,7 @@ function unit(
         })
         .error('Streamed part text flush failed'),
   });
+  session.preparationOutput = { flush: () => {} };
   session.eventQueries = options.eventQueries ?? throwingReads();
   return session;
 }

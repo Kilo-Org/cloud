@@ -153,6 +153,8 @@ describe('native durable attachment', () => {
       pendingInteractions?: { questions: unknown[]; permissions: unknown[] };
       preparationRecorders: Map<string, unknown>;
       historyHydrations: Map<string, Promise<void>>;
+      partText: { flush: () => void };
+      preparationOutput: { flush: () => void };
     };
     Object.assign(session, {
       initialized: Promise.resolve(),
@@ -160,6 +162,7 @@ describe('native durable attachment', () => {
       sessionId: SESSION_ID,
       deriveSessionStatus: () => ({ type: 'idle' }),
       partText: { flush: () => {} },
+      preparationOutput: { flush: () => {} },
       preparationRecorders: new Map(),
       historyHydrations: new Map(),
     });
@@ -189,6 +192,22 @@ describe('native durable attachment', () => {
     const page = await session.nativeSnapshot({ kiloSessionId: KILO_SESSION_ID });
     expect(page).toMatchObject({ oversized: false, fence: null, events: [] });
     expect(page.stopped).toBeUndefined();
+  });
+
+  it('flushes buffered preparation output before capturing the snapshot fence', async () => {
+    const calls: string[] = [];
+    const session = attachmentUnit();
+    session.partText = { flush: () => calls.push('part') };
+    session.preparationOutput = { flush: () => calls.push('preparation') };
+    session.eventQueries = {
+      getLatestEventId: () => {
+        calls.push('fence');
+        return null;
+      },
+      *iterateByFilters() {},
+    };
+    await session.nativeSnapshot({ kiloSessionId: KILO_SESSION_ID });
+    expect(calls).toEqual(['part', 'preparation', 'fence']);
   });
 
   it.each([70, 128, 240])(

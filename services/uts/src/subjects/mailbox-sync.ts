@@ -15,6 +15,7 @@ import {
   signInMethods,
   subjectOperations,
   subjectTombstones,
+  thirdPartyConsents,
   thirdPartyGrantFamilies,
   unconfirmedMailboxReceipts,
   workflowGrants,
@@ -41,6 +42,7 @@ import {
 import { recordOperation, repeatedOperation } from './operation-receipts';
 import {
   consumeSignInEmailCodesForAddresses,
+  emailProvenPass,
   revokeEmailCredentials,
   revokePats,
 } from './revoke-store';
@@ -114,10 +116,6 @@ export async function revokeMailboxAccess(
       AND (${match(sql.raw('code.amr'), sql.raw('code.selected_sso_organization'))})
     RETURNING (code.amr && ${emailAmr}) AS email_match
   `);
-  const sandboxes = await tx
-    .update(sandboxGrants)
-    .set({ status: 'ended', endedAt: now })
-    .where(and(eq(sandboxGrants.accountId, subject), eq(sandboxGrants.status, 'active')));
 
   const b = browserSessions;
   const browser = await tx
@@ -147,9 +145,27 @@ export async function revokeMailboxAccess(
     );
 
   const f = thirdPartyGrantFamilies;
+  // Families tied to an active email-proven consent are revoked by revokeEmailCredentials below
+  // with the default credential feed mode, as before the union sweep; keep them out of the
+  // non-SSO branch so the count and feed publication stay unchanged.
+  const familyMatch = includesNonSso
+    ? or(
+        sql`${f.amr} && ${emailAmr}`,
+        and(
+          notRequiredSso(f.amr, f.ssoOrganizationId),
+          sql`NOT EXISTS (
+            SELECT 1 FROM ${thirdPartyConsents} AS consent
+            WHERE consent.id = ${f.consentId}
+              AND consent.account_id = ${subject}
+              AND consent.status = 'active'
+              AND (${emailProvenPass(sql.raw('consent.gate_pass_id'))})
+          )`
+        )
+      )
+    : sql`${f.amr} && ${emailAmr}`;
   const families = await revokeThirdPartyFamilies(
     tx,
-    and(eq(f.accountId, subject), match(f.amr, f.ssoOrganizationId)) as SQL,
+    and(eq(f.accountId, subject), familyMatch) as SQL,
     'scim_mailbox_move',
     feedMode
   );
@@ -193,6 +209,13 @@ export async function revokeMailboxAccess(
   const revokedNonSsoPats = includesNonSso
     ? await revokePats(tx, subject, 'scim_mailbox_move', environment)
     : 0;
+  // The sandbox trigger writes a revocation row, taking the feed-metadata lock. Keep it after the
+  // browser-session rows and every other revocation write so the lock cannot invert with a
+  // concurrent sign-out that holds a row and waits on the same feed lock.
+  const sandboxes = await tx
+    .update(sandboxGrants)
+    .set({ status: 'ended', endedAt: now })
+    .where(and(eq(sandboxGrants.accountId, subject), eq(sandboxGrants.status, 'active')));
 
   const endedEmailDeviceGrants = rootGrants.filter(grant => hasEmailAmr(grant.sessionAmr)).length;
   const endedEmailThirdPartyFamilies = families.filter(row => hasEmailAmr(row.amr)).length;

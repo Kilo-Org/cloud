@@ -60,7 +60,7 @@ function operationAllowed({ workload, operation, reason }: OperationInput): bool
 const now = sql`now()`;
 const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
 
-function emailProvenPass(gatePassId: SQLWrapper) {
+export function emailProvenPass(gatePassId: SQLWrapper) {
   return sql<boolean>`EXISTS (
     SELECT 1 FROM ${gatePasses} AS gp
     WHERE gp.id = ${gatePassId}

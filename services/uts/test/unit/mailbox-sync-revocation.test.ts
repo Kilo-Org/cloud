@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
 import { refreshGrants } from '../../src/db/schema';
 import type * as GrantsEnd from '../../src/grants/end';
+import type * as RevokeStoreModule from '../../src/subjects/revoke-store';
 import { revokeMailboxAccess } from '../../src/subjects/mailbox-sync';
 
 const mocks = vi.hoisted(() => ({
@@ -13,13 +14,14 @@ const mocks = vi.hoisted(() => ({
   revokeThirdPartyFamilies: vi.fn(),
 }));
 
-vi.mock('../../src/subjects/revoke-store', () => ({
-  consumeSignInEmailCodesForAddresses: vi.fn(),
+vi.mock('../../src/subjects/revoke-store', async importOriginal => ({
+  ...(await importOriginal<typeof RevokeStoreModule>()),
   revokeEmailCredentials: mocks.revokeEmailCredentials,
   revokePats: mocks.revokePats,
 }));
 
-vi.mock('../../src/grants/end', () => ({
+vi.mock('../../src/grants/end', async importOriginal => ({
+  ...(await importOriginal<typeof GrantsEnd>()),
   revokeFirstPartyGrants: mocks.revokeFirstPartyGrants,
   revokeThirdPartyFamilies: mocks.revokeThirdPartyFamilies,
 }));
@@ -204,6 +206,13 @@ describe('mailbox sync revocation sweep', () => {
     expect(browserSweep?.text).toContain("'sso'");
     expect(browserSweep?.text).toContain('IS DISTINCT FROM');
     expect(browserSweep?.text).toContain('email_link');
+
+    const familyMatch = dialect.sqlToQuery(
+      mocks.revokeThirdPartyFamilies.mock.calls[0]?.[1] as SQL
+    ).sql;
+    expect(familyMatch).toMatch(/NOT EXISTS/);
+    expect(familyMatch).toContain('"third_party_consents"');
+    expect(familyMatch).toContain('"gate_passes"');
   });
 
   it('batches workflow grant audit events into one multi-row insert', async () => {
@@ -254,26 +263,105 @@ describe('mailbox sync revocation sweep', () => {
     expect(state.statements.length).toBe(baseline);
   });
 
-  it('executes non-revocation-feed writes before the first revocation insert', async () => {
+  it('executes non-revocation-feed writes before browser-session and revocation inserts', async () => {
     configureRequiredSweep();
     const { tx } = fakeTx();
 
     await revokeMailboxAccess(tx, SUBJECT, 'production', 'credential', ORGANIZATION, true);
 
+    const browserIndex = state.statements.findIndex(
+      statement => statement.kind === 'update' && statement.table === 'browser_sessions'
+    );
     const firstFeedIndex = state.statements.findIndex(statement =>
       /INSERT INTO "uts"\."revocations"/i.test(statement.text)
     );
-    expect(firstFeedIndex).toBeGreaterThan(-1);
-    for (const table of ['device_codes', 'authorization_codes', 'sandbox_grants']) {
-      const index = state.statements.findIndex(statement =>
-        table === 'device_codes' || table === 'authorization_codes'
-          ? statement.kind === 'execute' &&
-            new RegExp(`(?:UPDATE|DELETE FROM) "uts"\\."${table}"`, 'i').test(statement.text)
-          : statement.kind === 'update' && statement.table === table
+    expect(browserIndex).toBeGreaterThan(-1);
+    expect(firstFeedIndex).toBeGreaterThan(browserIndex);
+    for (const table of ['device_codes', 'authorization_codes']) {
+      const index = state.statements.findIndex(
+        statement =>
+          statement.kind === 'execute' &&
+          new RegExp(`(?:UPDATE|DELETE FROM) "uts"\\."${table}"`, 'i').test(statement.text)
       );
       expect(index, table).toBeGreaterThan(-1);
+      expect(index, table).toBeLessThan(browserIndex);
       expect(index, table).toBeLessThan(firstFeedIndex);
     }
+  });
+
+  it('ends sandbox grants after browser-session and other revocation writes', async () => {
+    configureRequiredSweep();
+    const order: string[] = [];
+    mocks.revokeEmailCredentials.mockImplementation(async () => {
+      order.push('revokeEmailCredentials');
+      return {
+        revokedEmailPats: 2,
+        flaggedEmailBotKeys: 1,
+        revokedEmailCiTrustPolicies: 1,
+        revokedEmailConsents: 1,
+      };
+    });
+    mocks.revokePats.mockImplementation(async () => {
+      order.push('revokePats');
+      return 3;
+    });
+    const { tx } = fakeTx();
+    const baseUpdate = tx.update.bind(tx);
+    tx.update = ((table: unknown) => {
+      const name = String(getTableName(table as never));
+      order.push(`update:${name}`);
+      return baseUpdate(table as never);
+    }) as typeof tx.update;
+
+    await revokeMailboxAccess(tx, SUBJECT, 'production', 'credential', ORGANIZATION, true);
+
+    const indexOfUpdate = (table: string) =>
+      state.statements.findIndex(
+        statement => statement.kind === 'update' && statement.table === table
+      );
+    const browserIndex = indexOfUpdate('browser_sessions');
+    const deviceIndex = indexOfUpdate('device_sessions');
+    const workflowIndex = indexOfUpdate('workflow_grants');
+    const sandboxIndex = indexOfUpdate('sandbox_grants');
+    const firstFeedIndex = state.statements.findIndex(statement =>
+      /INSERT INTO "uts"\."revocations"/i.test(statement.text)
+    );
+    expect(browserIndex).toBeGreaterThan(-1);
+    expect(deviceIndex).toBeGreaterThan(browserIndex);
+    expect(workflowIndex).toBeGreaterThan(deviceIndex);
+    expect(firstFeedIndex).toBeGreaterThan(workflowIndex);
+    expect(sandboxIndex).toBe(state.statements.length - 1);
+    expect(sandboxIndex).toBeGreaterThan(firstFeedIndex);
+    expect(order.indexOf('update:sandbox_grants')).toBeGreaterThan(
+      order.indexOf('revokeEmailCredentials')
+    );
+    expect(order.indexOf('update:sandbox_grants')).toBeGreaterThan(order.indexOf('revokePats'));
+  });
+
+  it('keeps active email-proven-consent families for revokeEmailCredentials on SSO-required moves', async () => {
+    configureRequiredSweep();
+    const { tx } = fakeTx();
+
+    await revokeMailboxAccess(tx, SUBJECT, 'production', 'conservative', ORGANIZATION, true);
+
+    expect(mocks.revokeThirdPartyFamilies).toHaveBeenCalledWith(
+      tx,
+      expect.anything(),
+      'scim_mailbox_move',
+      'conservative'
+    );
+    const compiled = dialect.sqlToQuery(mocks.revokeThirdPartyFamilies.mock.calls[0]?.[1] as SQL);
+    expect(compiled.sql).toContain('NOT EXISTS');
+    expect(compiled.sql).toContain(
+      'WHERE consent.id = "uts"."third_party_grant_families"."consent_id"'
+    );
+    expect(compiled.sql).toContain("AND consent.status = 'active'");
+    expect(compiled.sql).toContain('"uts"."gate_passes" AS gp');
+    expect(compiled.sql).toMatch(
+      /"amr" && ARRAY\['email_link', 'email_code'\]::uts\.auth_method\[\]\s+or\s+\(/i
+    );
+    expect(compiled.params).toContain(SUBJECT);
+    expect(mocks.revokeEmailCredentials).toHaveBeenCalledWith(tx, SUBJECT, 'production');
   });
 
   it('keeps the email-only predicate on ordinary moves without non-SSO counts', async () => {
@@ -288,6 +376,11 @@ describe('mailbox sync revocation sweep', () => {
     const browserSweep = statementsForTable('browser_sessions')[0];
     expect(browserSweep?.text).not.toContain("'sso'");
     expect(mocks.revokePats).not.toHaveBeenCalled();
+    const familyMatch = dialect.sqlToQuery(
+      mocks.revokeThirdPartyFamilies.mock.calls[0]?.[1] as SQL
+    ).sql;
+    expect(familyMatch).not.toMatch(/NOT EXISTS/);
+    expect(familyMatch).not.toContain('"third_party_consents"');
   });
 
   it('passes conservative feed mode to batched grant revocation', async () => {

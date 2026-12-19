@@ -159,8 +159,8 @@ describe('createSandboxWakeupPolicy', () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     const { kv, store, listCalls } = fakeKv();
-    kv.put('cloud-wakeup/s1', projection({ id: 'w1', mode: 'stay-awake', dueAt: NOW + 10_000 }));
-    kv.put('cloud-wakeup/s2', projection({ id: 'w2', mode: 'stay-awake', dueAt: NOW + 20_000 }));
+    kv.put('cloud-wakeup/s1', projection({ id: 'w1', mode: 'stay-awake', dueAt: NOW + 20_000 }));
+    kv.put('cloud-wakeup/s2', projection({ id: 'w2', mode: 'stay-awake', dueAt: NOW + 10_000 }));
     kv.put('cloud-wakeup-settled/old', NOW - 60_000);
     kv.put('cloud-wakeup-settled/fresh', NOW - 1_000);
     const policy = createSandboxWakeupPolicy(kv, () => true);
@@ -168,6 +168,7 @@ describe('createSandboxWakeupPolicy', () => {
     policy.read(NOW);
     expect(listCalls()).toBe(1);
 
+    // s1 has the later dueAt, so this also proves the cache-side id guard kept its cached entry.
     policy.end('s1', 'wrong');
     expect(store.has('cloud-wakeup/s1')).toBe(true);
     expect(policy.read(NOW).holdUntil).toBe(NOW + 20_000 + CLOUD_WAKEUP_HOLD_MARGIN_MS);
@@ -177,7 +178,7 @@ describe('createSandboxWakeupPolicy', () => {
     expect(store.has('cloud-wakeup/s1')).toBe(false);
     expect(store.has('cloud-wakeup-settled/old')).toBe(false);
     expect(store.has('cloud-wakeup-settled/fresh')).toBe(true);
-    expect(policy.read(NOW).holdUntil).toBe(NOW + 20_000 + CLOUD_WAKEUP_HOLD_MARGIN_MS);
+    expect(policy.read(NOW).holdUntil).toBe(NOW + 10_000 + CLOUD_WAKEUP_HOLD_MARGIN_MS);
     expect(listCalls()).toBe(1);
   });
 

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { isDeepStrictEqual } from 'node:util';
 import { expect, test } from '@playwright/test';
 import { FactoryWorkflowBindingSchema } from '@kilocode/uts-contracts';
 import * as z from 'zod';
@@ -56,15 +57,22 @@ test('approves and withdraws the same Factory activation through native browser 
   };
   const approvalUrl = new URL('/factory-workflow-approval', web);
   approvalUrl.searchParams.set('request', binding.factory.activationVersion);
+  const redactActivation = (value: string | undefined) =>
+    value?.replaceAll(binding.factory.activationVersion, '[activation]');
+  page.setDefaultTimeout(7_500);
+  page.setDefaultNavigationTimeout(10_000);
 
-  async function handoff(action: 'begin' | 'status') {
+  async function handoff(action: 'begin' | 'status' | 'revoke') {
     const response = await fetch(new URL('/api/internal/factory/workflow-approval', web), {
       method: 'POST',
       redirect: 'error',
       headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...binding, action }),
+      signal: AbortSignal.timeout(10_000),
     });
-    expect(response.status, `local handoff ${action}`).toBe(200);
+    if (response.status !== 200 && !(action === 'revoke' && response.status === 202)) {
+      throw new Error(`Local handoff ${action} returned HTTP ${response.status}`);
+    }
     return handoffResult.parse(await response.json());
   }
 
@@ -92,23 +100,45 @@ test('approves and withdraws the same Factory activation through native browser 
       status: response.status(),
       origin: origin === web.origin ? 'same-origin' : origin === 'null' ? 'opaque' : 'unexpected',
     }).toEqual({ status: 303, origin: 'same-origin' });
-    expect(response.headers().location === approvalUrl.href).toBe(true);
+    expect(
+      response.headers().location === approvalUrl.href,
+      'redirect returns to the same activation'
+    ).toBe(true);
   }
 
+  let approvalAttempted = false;
+  let approvalAccepted = false;
   try {
     const started = await handoff('begin');
     expect(started.status).toBe('pending');
-    expect(started.approvalUrl === approvalUrl.href).toBe(true);
-    await page.goto(approvalUrl.href);
-    await expect(page.getByText(binding.factory.activationVersion, { exact: true })).toBeVisible();
+    expect(
+      started.approvalUrl === approvalUrl.href,
+      'handoff returns the same activation URL'
+    ).toBe(true);
+    const approvalPage = await page.goto(approvalUrl.href);
+    expect(approvalPage?.headers()['referrer-policy']).toBe('same-origin');
+    const activation = page.locator('dt:text-is("Activation") + dd');
+    await expect(activation).toBeVisible();
+    expect(
+      (await activation.textContent()) === binding.factory.activationVersion,
+      'displayed activation matches'
+    ).toBe(true);
     await expect(page.getByText(binding.factory.repository, { exact: true })).toBeVisible();
+    approvalAttempted = true;
     await submit('Approve workflow and spending');
     await expect(page.getByRole('heading', { name: 'Approval recorded' })).toBeVisible();
+    approvalAccepted = true;
     const approved = await handoff('status');
     expect(approved.status).toBe('approved');
-    expect(approved.grantId !== undefined).toBe(true);
-    expect(approved.factory).toEqual(binding.factory);
-    expect(approved.organizationId).toBe(binding.organizationId);
+    expect(approved.grantId).toBeDefined();
+    expect(
+      isDeepStrictEqual(approved.factory, binding.factory),
+      'approved Factory binding matches'
+    ).toBe(true);
+    expect(
+      approved.organizationId === binding.organizationId,
+      'approved organization matches'
+    ).toBe(true);
     expect(approved.workflowRevision).toBe(binding.workflowRevision);
     await page.locator('main').screenshot({ path: testInfo.outputPath('approval-recorded.png') });
 
@@ -134,19 +164,30 @@ test('approves and withdraws the same Factory activation through native browser 
       await expect(page).toHaveURL(observerUrl);
       expect(receivedReferrer).toBe(false);
     } finally {
-      observer.close();
+      if (observer.listening) await observer[Symbol.asyncDispose]();
     }
 
     await page.goto(approvalUrl.href);
     await submit('Withdraw approval');
     await expect(page.getByRole('heading', { name: 'Approval withdrawn' })).toBeVisible();
-    expect(await handoff('status')).toEqual({ status: 'revoked' });
+    expect((await handoff('status')).status).toBe('revoked');
     await page.locator('main').screenshot({ path: testInfo.outputPath('approval-withdrawn.png') });
   } catch (error) {
+    if (approvalAttempted) {
+      testInfo.setTimeout(testInfo.timeout + 25_000);
+      const status = (await handoff('status').catch(() => undefined))?.status;
+      if (
+        status === 'approved' ||
+        status === 'issuing' ||
+        status === 'revoking' ||
+        (approvalAccepted && (status === undefined || status === 'unconfirmed'))
+      ) {
+        await handoff('revoke').catch(() => undefined);
+      }
+    }
     if (error instanceof Error) {
-      const activation = binding.factory.activationVersion;
-      error.message = error.message.replaceAll(activation, '[activation]');
-      error.stack = error.stack?.replaceAll(activation, '[activation]');
+      error.message = redactActivation(error.message) ?? '';
+      error.stack = redactActivation(error.stack);
     }
     throw error;
   }

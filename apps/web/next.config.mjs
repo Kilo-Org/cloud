@@ -37,6 +37,19 @@ const localNetworkDevOrigins = [
   ...(process.env.APP_URL_OVERRIDE ? [new URL(process.env.APP_URL_OVERRIDE).hostname] : []),
 ];
 
+// Next tests these expressions against the raw request URL, before path decoding.
+const privateDevRequestPaths = [
+  '/factory-workflow-approval',
+  '/api/auth/factory/workflow-approval',
+  '/api/internal/factory/workflow-approval',
+  '/api/auth/uts/callback',
+].map(path => {
+  const rawPath = Array.from(path, char => `(?:${char}|%${char.charCodeAt(0).toString(16)})`).join(
+    ''
+  );
+  return new RegExp(`^${rawPath}(?:/|%2f)*(?:\\?|$)`, 'i');
+});
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
@@ -68,11 +81,7 @@ const nextConfig = {
   devIndicators: false,
   logging: {
     incomingRequests: {
-      ignore: [
-        /factory-auth/i,
-        /factory[-/]workflow-approval/i,
-        /^\/api\/auth\/uts\/callback(?:[/?]|$)/i,
-      ],
+      ignore: [/factory-auth/i, ...privateDevRequestPaths],
     },
   },
 

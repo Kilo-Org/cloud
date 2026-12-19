@@ -1156,6 +1156,9 @@ export const orgBotKeys = uts.table(
     index('org_bot_keys_creator_idx')
       .using('btree', table.orgId, table.createdBy)
       .where(sql`(status = ANY (ARRAY['active'::uts.bot_key_status, 'kept'::uts.bot_key_status]))`),
+    index('org_bot_keys_creator_org_idx')
+      .using('btree', table.createdBy, table.orgId)
+      .where(sql`(status = ANY (ARRAY['active'::uts.bot_key_status, 'kept'::uts.bot_key_status]))`),
     index('org_bot_keys_org_created_idx').using('btree', table.orgId, table.createdAt),
     // org_bot_keys_gate_pass_fkey clears only gate_pass_id (custom SQL).
     unique('org_bot_keys_token_hash_key').on(table.tokenHash),

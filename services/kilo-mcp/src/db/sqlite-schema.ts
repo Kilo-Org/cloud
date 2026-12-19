@@ -3,9 +3,9 @@ import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 /**
  * DO SQLite schema for the KiloMcpOAuthStore Durable Object (s6, migration tag
  * v1). The library (`@cloudflare/workers-oauth-provider`) owns clients, codes,
- * refresh tokens, and revoked jtis in OAUTH_KV. Local state bridges consent,
- * records issued refresh-token hashes for the strict reuse policy, and holds
- * the admin authenticators and the OTP-gated protected requests (o2).
+ * refresh tokens, and revoked jtis in OAUTH_KV. Local state records issued
+ * refresh-token hashes for the strict reuse policy, and holds the admin
+ * authenticators and the OTP-gated protected requests (o2).
  *
  * All timestamps are ISO-8601 strings (UTC) so they compare correctly with
  * `>` / `<` in SQLite and clone cleanly over DO RPC.

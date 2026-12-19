@@ -233,5 +233,9 @@ export function persistSessionEvent(input: {
       : unique
         ? queries.insertUnique({ ...params, entityId })
         : queries.upsert({ ...params, entityId });
+  if (entityId !== undefined) {
+    // Full, replacement, or removal writes supersede any warm buffered row.
+    input.partText.delete(entityId);
+  }
   return id === null ? null : stored(id);
 }

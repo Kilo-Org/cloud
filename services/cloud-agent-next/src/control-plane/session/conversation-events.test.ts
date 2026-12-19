@@ -459,6 +459,137 @@ it('does not re-read a written message row to update session cost totals', async
   expect(queries.getTotalCostMicrodollars(sessionId, kiloSessionId)).toBe(1_000_000);
 });
 
+it('batches flushed streamed text updates and keeps the row warm for the next delta', async () => {
+  const { queries, partText, statements, publish } = await fixture();
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_flush_batch',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  const delta = (text: string) =>
+    publish({
+      type: 'conversation.event',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { version: 'v2' },
+        event: {
+          id: `evt_${text}`,
+          type: 'session.text.delta',
+          data: {
+            sessionID: kiloSessionId,
+            assistantMessageID: 'msg_flush_batch',
+            ordinal: 0,
+            delta: text,
+          },
+        },
+      },
+    });
+
+  delta(' one');
+  statements.length = 0;
+  partText.flush();
+
+  const flushInserts = statements.filter(statement => insertInto(statement.sql, 'events'));
+  const flushReads = statements.filter(statement => selectFrom(statement.sql, 'events'));
+  const flushUpdates = statements.filter(
+    statement =>
+      /^\s*update\s+"?events"?/i.test(statement.sql.trim()) &&
+      /"events"\."id"\s*=/i.test(statement.sql)
+  );
+  expect(flushInserts).toHaveLength(0);
+  expect(flushReads).toHaveLength(0);
+  expect(flushUpdates).toHaveLength(1);
+  const cursorAfterFlush = queries.getUpdateCursor();
+  expect(cursorAfterFlush).toBeGreaterThan(0);
+
+  statements.length = 0;
+  const stored = delta(' two');
+  expect(stored?.id).toBeGreaterThan(0);
+  const deltaReads = statements.filter(statement => selectFrom(statement.sql, 'events'));
+  expect(deltaReads).toHaveLength(0);
+  expect(partText.get('message/msg_flush_batch', 'message')?.properties.message.content).toEqual([
+    { type: 'text', text: 'Hello one two' },
+  ]);
+
+  statements.length = 0;
+  partText.flush();
+  expect(queries.getUpdateCursor()).toBeGreaterThan(cursorAfterFlush);
+  expect(
+    JSON.parse(queries.findByEntityId('message/msg_flush_batch')?.payload ?? 'null')
+  ).toMatchObject({
+    properties: { message: { content: [{ type: 'text', text: 'Hello one two' }] } },
+  });
+});
+
+it('invalidates a warm buffered row when a full message update replaces it', async () => {
+  const { partText, publish } = await fixture();
+  const update = (text: string) =>
+    publish({
+      type: 'conversation.message.updated',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { ...source, session: { ...source.session, id: kiloSessionId } },
+        message: {
+          id: 'msg_invalidate',
+          type: 'assistant',
+          time: { created: 2 },
+          content: [{ type: 'text', text }],
+        },
+      },
+    });
+  update('Hello');
+  publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_invalidate_1',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_invalidate',
+          ordinal: 0,
+          delta: ' stale',
+        },
+      },
+    },
+  });
+  partText.flush();
+
+  update('Replacement');
+  publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_invalidate_2',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_invalidate',
+          ordinal: 0,
+          delta: ' extended',
+        },
+      },
+    },
+  });
+  partText.flush();
+
+  expect(partText.get('message/msg_invalidate', 'message')?.properties.message.content).toEqual([
+    { type: 'text', text: 'Replacement extended' },
+  ]);
+});
+
 it('reports a buffered native text delta before its text is stored', async () => {
   const { queries, publish } = await fixture();
   publish({

@@ -39,7 +39,10 @@ function inMemoryKms(): GcpFederatedBinding {
   return {
     async fetch(input, init) {
       const url = String(input instanceof Request ? input.url : input);
-      const body = JSON.parse(String(init?.body)) as Record<string, string>;
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '') as Record<
+        string,
+        string
+      >;
       if (url.endsWith(':encrypt')) {
         const ciphertext = Buffer.from(crypto.getRandomValues(new Uint8Array(48))).toString(
           'base64'

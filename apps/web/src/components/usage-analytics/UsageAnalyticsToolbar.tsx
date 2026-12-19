@@ -385,9 +385,9 @@ export function UsageAnalyticsMobileFilterBar({
           <span
             key={chip}
             data-usage-summary-chip="true"
-            className="border-border bg-surface-inset/60 text-muted-foreground inline-flex shrink-0 items-center rounded-full border px-2.5 py-1 text-xs"
+            className="border-border bg-surface-inset/60 text-muted-foreground inline-flex max-w-full min-w-0 shrink-0 items-center rounded-full border px-2.5 py-1 text-xs"
           >
-            {chip}
+            <span className="min-w-0 truncate">{chip}</span>
           </span>
         ))}
         {showUsageControls && activeFilters.length > 0 && (
@@ -449,13 +449,13 @@ function ActiveFilterChips({
           <span
             key={`${f.dimension}-${f.direction}-${f.value}`}
             data-usage-active-filter="true"
-            className="border-border bg-surface-overlay/70 text-foreground inline-flex shrink-0 items-center gap-1 rounded-full border py-1 pr-1 pl-2.5 text-xs"
+            className="border-border bg-surface-overlay/70 text-foreground inline-flex max-w-full min-w-0 shrink-0 items-center gap-1 rounded-full border py-1 pr-1 pl-2.5 text-xs"
           >
-            <span className="text-muted-foreground text-[10px] font-semibold tracking-wide uppercase">
+            <span className="text-muted-foreground shrink-0 text-[10px] font-semibold tracking-wide uppercase">
               {directionLabel}
               {DIMENSION_LABELS[f.dimension]}
             </span>
-            <span className="max-w-[140px] truncate">{valueLabel}</span>
+            <span className="max-w-[140px] min-w-0 truncate">{valueLabel}</span>
             <Button
               variant="ghost"
               size="sm"

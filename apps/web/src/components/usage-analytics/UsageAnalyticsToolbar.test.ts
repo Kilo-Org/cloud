@@ -129,6 +129,28 @@ describe('UsageAnalyticsToolbar', () => {
     expect(markup).toContain('aria-label="Remove Feature filter Chat"');
     expect(markup).toContain('Clear all');
   });
+
+  it('caps active filter chips to the toolbar width so long values truncate', () => {
+    const markup = renderToStaticMarkup(
+      React.createElement(
+        UsageAnalyticsToolbar,
+        baseProps({
+          activeFilters: [{ dimension: 'project', direction: 'include', value: 'project-1' }],
+          labelForDimensionValue: () => 'An extraordinarily long project label that must truncate',
+        })
+      )
+    );
+
+    const { document } = parseHTML(`<html><body>${markup}</body></html>`);
+    const chip = document.querySelector('[data-usage-active-filter="true"]');
+    expect(chip?.classList.contains('max-w-full')).toBe(true);
+    expect(chip?.classList.contains('min-w-0')).toBe(true);
+    const valueSpan = Array.from(chip?.querySelectorAll('span') ?? []).find(span =>
+      span.textContent?.includes('extraordinarily long project')
+    );
+    expect(valueSpan?.classList.contains('min-w-0')).toBe(true);
+    expect(valueSpan?.classList.contains('truncate')).toBe(true);
+  });
 });
 
 describe('UsageAnalyticsMobileFilterBar', () => {
@@ -193,5 +215,34 @@ describe('UsageAnalyticsMobileFilterBar', () => {
     expect(markup).not.toContain('active dimension filters');
     expect(markup).not.toContain('data-usage-active-filter="true"');
     expect(markup).not.toContain('Clear all');
+  });
+
+  it('caps summary and active filter chips to the bar width so wrapped chips truncate', () => {
+    const markup = renderToStaticMarkup(
+      React.createElement(UsageAnalyticsMobileFilterBar, {
+        ...baseProps({
+          activeFilters: [{ dimension: 'model', direction: 'include', value: 'model-1' }],
+          labelForDimensionValue: () => 'A very long model value that exceeds a narrow column',
+        }),
+        onOpenFilters: () => {},
+      })
+    );
+
+    const { document } = parseHTML(`<html><body>${markup}</body></html>`);
+    const summaryChip = document.querySelector('[data-usage-summary-chip="true"]');
+    expect(summaryChip?.classList.contains('max-w-full')).toBe(true);
+    expect(summaryChip?.classList.contains('min-w-0')).toBe(true);
+    const summaryLabel = summaryChip?.querySelector('span');
+    expect(summaryLabel?.classList.contains('min-w-0')).toBe(true);
+    expect(summaryLabel?.classList.contains('truncate')).toBe(true);
+
+    const activeChip = document.querySelector('[data-usage-active-filter="true"]');
+    expect(activeChip?.classList.contains('max-w-full')).toBe(true);
+    expect(activeChip?.classList.contains('min-w-0')).toBe(true);
+    const activeValue = Array.from(activeChip?.querySelectorAll('span') ?? []).find(span =>
+      span.textContent?.includes('very long model value')
+    );
+    expect(activeValue?.classList.contains('min-w-0')).toBe(true);
+    expect(activeValue?.classList.contains('truncate')).toBe(true);
   });
 });

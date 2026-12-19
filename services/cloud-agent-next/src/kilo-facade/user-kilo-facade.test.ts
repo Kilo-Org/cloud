@@ -3217,6 +3217,24 @@ describe('hosted native routes', () => {
     expect(response.status).toBe(409);
   });
 
+  it('reports an answer for a missing session as the missing root session', async () => {
+    const env = envStub();
+    vi.mocked(env.SANDBOX_SESSION).get = vi.fn(() => ({
+      answer: vi.fn(async () => 'not_found' as const),
+    })) as never;
+    const response = await handleKiloFacadeRequest({
+      request: new Request(
+        `http://worker.test/kilo/question/q_missing/reply?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`,
+        { method: 'POST', body: JSON.stringify({ answers: [['yes']] }) }
+      ),
+      env,
+      userId: 'usr_1',
+      deps: hostedDeps(),
+    });
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toMatchObject({ error: 'KILO_SESSION_NOT_FOUND' });
+  });
+
   it('refuses a settled answer with the payer balance failure and keeps it answerable', async () => {
     const env = envStub();
     const continuation = {

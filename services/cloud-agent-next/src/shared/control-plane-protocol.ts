@@ -1396,12 +1396,14 @@ export const controlPlaneDispatchResultSchema = z.union([
  * again. Callers must keep the interaction and offer a retry. `invalid` means
  * the reply itself carries nothing to send (an empty question selection), so
  * the interaction still waits and the same reply can be replaced by a real
- * answer; it is not the terminal result.
+ * answer; it is not the terminal result. `not_found` means the session has no
+ * metadata, so the caller can report a missing session without reading it first.
  */
 export const controlPlaneAnswerResultSchema = z.union([
   controlPlaneDispatchResultSchema,
   z.literal('retry'),
   z.literal('invalid'),
+  z.literal('not_found'),
 ]);
 
 export const controlPlaneStatusResultSchema = z

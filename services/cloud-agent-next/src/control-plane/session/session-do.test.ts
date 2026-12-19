@@ -231,6 +231,30 @@ function checkBotRuntimeFixture(options: {
   return { instance, matches, getToken };
 }
 
+it('reports an answer for a session with no metadata as not_found before checking registration', async () => {
+  const enqueue = vi.fn(() => {
+    throw new Error('answer entered the queue for a session with no metadata');
+  });
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: Promise.resolve(),
+    metadata: null,
+    registration: null,
+    enqueue,
+  }) as {
+    answer(
+      payload: Parameters<SandboxSessionV2['answer']>[0]
+    ): Promise<Awaited<ReturnType<SandboxSessionV2['answer']>>>;
+  };
+
+  await expect(
+    instance.answer({
+      sessionId: 'workspace-missing',
+      reply: { action: 'reject', questionId: 'q_1' },
+    })
+  ).resolves.toBe('not_found');
+  expect(enqueue).not.toHaveBeenCalled();
+});
+
 function botMetadata(overrides: Partial<SessionMetadata> = {}): SessionMetadata {
   return {
     metadataSchemaVersion: 2,

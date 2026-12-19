@@ -27,10 +27,8 @@ import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { ControlPlaneAnswerReply } from '../shared/control-plane-protocol.js';
-import type { SessionMetadata } from '../persistence/session-metadata.js';
 import { preflightSessionRuntime } from './model-preflight.js';
 import {
-  assertPrefetchedMetadataIdentity,
   inspectRuntimeAuthorizationStatus,
   preflightAndAdmitContinuation,
   type QueueMessageContext,
@@ -50,6 +48,8 @@ export type AnswerAdmissionDeps = {
 
 export type AnswerAdmissionOutcome =
   | { outcome: 'sent' }
+  /** The session has no metadata, so the caller reports a missing session. */
+  | { outcome: 'not_found' }
   /** Nothing waited on this interaction, or the session moved past it. */
   | { outcome: 'not_pending' }
   /** The pending queue cannot take the new turn; the interaction stays pending. */
@@ -95,8 +95,6 @@ export async function answerWithAdmission(params: {
    * the caller runs no gate, so the preflight reads the payer itself.
    */
   resolvedPayer?: ResolvedPayer;
-  /** Already-fetched session metadata for this chat, reused by preflight. */
-  prefetchedMetadata?: SessionMetadata | null;
   reply: ControlPlaneAnswerReply;
   /**
    * Runs only when the reply would become a new billable turn. A surface uses it to require the
@@ -112,6 +110,7 @@ export async function answerWithAdmission(params: {
     params.cloudAgentSessionId
   ).answer({ sessionId: params.cloudAgentSessionId, reply: params.reply });
   if (dispatch === 'sent') return { outcome: 'sent' };
+  if (dispatch === 'not_found') return { outcome: 'not_found' };
   if (dispatch === 'retry') return { outcome: 'retryable' };
   if (dispatch === 'invalid') return { outcome: 'invalid' };
   if (dispatch === 'not_connected') return { outcome: 'not_pending' };
@@ -121,11 +120,6 @@ export async function answerWithAdmission(params: {
   if (!personalRuntimeControl && !(utsWriteBearer && resolvedPayer) && !authToken) {
     return { outcome: 'unavailable' };
   }
-  assertPrefetchedMetadataIdentity(
-    params.prefetchedMetadata,
-    params.userId,
-    params.cloudAgentSessionId
-  );
   const continuationCtx: QueueMessageContext = {
     env: params.env,
     executionCtx: params.ctx,
@@ -136,9 +130,6 @@ export async function answerWithAdmission(params: {
       : utsWriteBearer !== undefined
         ? { utsWrite: true }
         : {}),
-    ...(params.prefetchedMetadata === undefined
-      ? {}
-      : { prefetchedMetadata: params.prefetchedMetadata }),
   };
 
   let balancePreflight: Promise<BalanceCheckResult>;
@@ -193,7 +184,6 @@ export async function answerWithAdmission(params: {
       userId: params.userId,
       cloudAgentSessionId: params.cloudAgentSessionId,
       procedure: 'kilo.answer',
-      ...(params.prefetchedMetadata === undefined ? {} : { metadata: params.prefetchedMetadata }),
     }),
     inspectRuntimeAuthorizationStatus(params.cloudAgentSessionId, continuationCtx),
   ]);

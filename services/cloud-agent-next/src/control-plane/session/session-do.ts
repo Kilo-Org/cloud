@@ -4600,6 +4600,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async answer(payload: ControlPlaneAnswerPayload): Promise<ControlPlaneAnswerResult> {
     await this.initialized;
+    if (this.metadata === null) return 'not_found';
     if (this.registration === null) return 'not_connected';
     const parsed = controlPlaneAnswerPayloadSchema.parse(payload);
     return this.enqueue('answer', async () => {

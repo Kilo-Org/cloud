@@ -58,6 +58,7 @@ import { userExportsRouter } from '@/routers/user-exports-router';
 import { factoryRouter } from '@/routers/factory-router';
 import { spendAlertRouter } from '@/routers/spend-alert-router';
 import { customRouterBenchmarksRouter } from '@/routers/custom-router-benchmarks-router';
+import { customRouterCliRouter } from '@/routers/custom-router-cli-router';
 import { agentBriefingRouter } from '@/routers/agent-briefing-router';
 import { computeBillingRouter } from '@/routers/compute-billing-router';
 import { customLlmDataConsentRouter } from '@/routers/custom-llm-data-consent-router';
@@ -122,6 +123,7 @@ export const rootRouter = createTRPCRouter({
   factory: factoryRouter,
   spendAlerts: spendAlertRouter,
   customRouterBenchmarks: customRouterBenchmarksRouter,
+  customRouterCli: customRouterCliRouter,
   agentBriefing: agentBriefingRouter,
   computeBilling: computeBillingRouter,
   customLlmDataConsent: customLlmDataConsentRouter,

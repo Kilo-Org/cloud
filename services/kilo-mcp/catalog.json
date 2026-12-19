@@ -18489,6 +18489,331 @@
     ],
     "searchBlob": "customRouterBenchmarks.table Read the current routing table and measured candidates for a custom router pool. customrouterbenchmarks table slug organizationid slug organizationId"
   },
+  "customRouterCli.decide": {
+    "path": "customRouterCli.decide",
+    "kind": "mutation",
+    "summary": "Ask the custom-routing worker to select a pool entry for a conversation, returning the decision and its signed decision token. Requires the caller's paid balance, or the organization's balance for organization-scoped routers.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "messages": {
+          "type": "array",
+          "items": {}
+        },
+        "tools": {
+          "type": "array",
+          "items": {}
+        },
+        "sessionId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "machineId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clientRequestId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clientEntries": {
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string",
+                "minLength": 1
+              },
+              "model": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "provider",
+              "model"
+            ]
+          }
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "model",
+        "messages",
+        "sessionId",
+        "clientEntries"
+      ]
+    },
+    "tags": [
+      "customroutercli",
+      "decide",
+      "model",
+      "messages",
+      "tools",
+      "sessionid",
+      "machineid",
+      "clientrequestid",
+      "mode",
+      "cliententries",
+      "organizationid"
+    ],
+    "searchBlob": "customRouterCli.decide Ask the custom-routing worker to select a pool entry for a conversation, returning the decision and its signed decision token. Requires the caller's paid balance, or the organization's balance for organization-scoped routers. customroutercli decide model messages tools sessionid machineid clientrequestid mode cliententries organizationid model messages tools sessionId machineId clientRequestId mode clientEntries organizationId"
+  },
+  "customRouterCli.evalCase": {
+    "path": "customRouterCli.evalCase",
+    "kind": "mutation",
+    "summary": "Fetch the exact prompt, timeout, and base router for one custom router eval case so the CLI can run it verbatim. For organization routers, requires an owner, admin, or billing manager role.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "routerId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "caseId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "routerId",
+        "caseId"
+      ]
+    },
+    "tags": [
+      "customroutercli",
+      "evalcase",
+      "routerid",
+      "caseid",
+      "organizationid"
+    ],
+    "searchBlob": "customRouterCli.evalCase Fetch the exact prompt, timeout, and base router for one custom router eval case so the CLI can run it verbatim. For organization routers, requires an owner, admin, or billing manager role. customroutercli evalcase routerid caseid organizationid routerId caseId organizationId"
+  },
+  "customRouterCli.evalPlan": {
+    "path": "customRouterCli.evalPlan",
+    "kind": "mutation",
+    "summary": "Start or resume a custom-router client eval, returning the base router, engine identity, repetitions, and case measurements to run. For organization routers, requires an owner, admin, or billing manager role.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "routerId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "routerId"
+      ]
+    },
+    "tags": [
+      "customroutercli",
+      "evalplan",
+      "routerid",
+      "organizationid"
+    ],
+    "searchBlob": "customRouterCli.evalPlan Start or resume a custom-router client eval, returning the base router, engine identity, repetitions, and case measurements to run. For organization routers, requires an owner, admin, or billing manager role. customroutercli evalplan routerid organizationid routerId organizationId"
+  },
+  "customRouterCli.evalResult": {
+    "path": "customRouterCli.evalResult",
+    "kind": "mutation",
+    "summary": "Upload one custom router client eval case result and receive its score, billing the router owner for judged grading. For organization routers, requires an owner, admin, or billing manager role.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "routerId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "engineIdentity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entry": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "gateway"
+                },
+                "model": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "kind",
+                "model"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "model": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "client"
+                }
+              },
+              "required": [
+                "provider",
+                "model",
+                "kind"
+              ]
+            }
+          ]
+        },
+        "variant": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "caseId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rep": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "output": {
+          "type": "string",
+          "maxLength": 1000000
+        },
+        "costUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "durationMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "exitCode": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timedOut": {
+          "type": "boolean"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "routerId",
+        "engineIdentity",
+        "entry",
+        "variant",
+        "caseId",
+        "rep",
+        "output",
+        "costUsd",
+        "durationMs",
+        "exitCode",
+        "timedOut"
+      ]
+    },
+    "tags": [
+      "customroutercli",
+      "evalresult",
+      "routerid",
+      "engineidentity",
+      "entry",
+      "variant",
+      "caseid",
+      "rep",
+      "output",
+      "costusd",
+      "durationms",
+      "exitcode",
+      "timedout",
+      "organizationid"
+    ],
+    "searchBlob": "customRouterCli.evalResult Upload one custom router client eval case result and receive its score, billing the router owner for judged grading. For organization routers, requires an owner, admin, or billing manager role. customroutercli evalresult routerid engineidentity entry variant caseid rep output costusd durationms exitcode timedout organizationid routerId engineIdentity entry variant caseId rep output costUsd durationMs exitCode timedOut organizationId"
+  },
   "debug.badInputError": {
     "path": "debug.badInputError",
     "kind": "query",

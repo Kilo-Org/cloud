@@ -127,6 +127,7 @@ exist as an org-scoped mirror under `organizations`, for example
 - `computeBilling`
 - `credits`
 - `customRouterBenchmarks`
+- `customRouterCli`
 - `debug`
 - `discord`
 - `dolthub`

@@ -48,10 +48,12 @@ export function OrganizationAdminCreatedBy({ organizationId }: OrganizationAdmin
   const updateCreatedByMutation = useMutation(
     trpc.organizations.admin.updateCreatedBy.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: ['organization', organizationId] });
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
         void queryClient.invalidateQueries({
-          queryKey: ['admin-organization-details', organizationId],
+          queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+        });
+        void queryClient.invalidateQueries({ queryKey: trpc.organizations.admin.list.pathKey() });
+        void queryClient.invalidateQueries({
+          queryKey: trpc.organizations.admin.getDetails.queryKey({ organizationId }),
         });
       },
     })

@@ -113,11 +113,6 @@ function matchesFilters(row: Row, filters: BoundFilter[]): boolean {
   );
 }
 
-function rowId(value: unknown): string {
-  if (typeof value === 'string' || typeof value === 'number') return String(value);
-  throw new Error(`expected a row id, got ${typeof value}`);
-}
-
 function boundArray(query: Compiled, pattern: RegExp): string[] {
   const match = query.text.match(pattern);
   const value = match ? query.params[Number(match[1]) - 1] : undefined;
@@ -125,39 +120,171 @@ function boundArray(query: Compiled, pattern: RegExp): string[] {
   return value.map(String);
 }
 
-/**
- * The fake database derives the recursive closure itself, so validate the complete production
- * query: the active anchor, the active-only recursive member with its cycle guard, the
- * per-id depth deduplication and parent-before-child lock order must all be present for the
- * simulated cascade to mean anything.
- */
-function assertRecursiveCascadeShape(query: Compiled): void {
+function parentOf(row: Row): string | null {
+  const parent = row.parentGrantId;
+  return parent === null || parent === undefined ? null : String(parent);
+}
+
+function depthOf(row: Row, allById: Map<string, Row>, seen = new Set<string>()): number {
+  const parent = parentOf(row);
+  if (parent === null) return 0;
+  const id = String(row.id);
+  if (seen.has(id)) return 0;
+  seen.add(id);
+  const parentRow = allById.get(parent);
+  return parentRow === undefined ? 1 : 1 + depthOf(parentRow, allById, seen);
+}
+
+function assertPrelockShape(query: Compiled): void {
   for (const fragment of [
-    'WITH RECURSIVE descendants(id, depth, path) AS (',
-    'SELECT id, 0, ARRAY[id] FROM "uts"."refresh_grants"',
-    'UNION ALL',
-    'SELECT child.id, d.depth + 1, d.path || child.id',
-    'FROM "uts"."refresh_grants" AS child',
-    'JOIN descendants AS d ON child.parent_grant_id = d.id',
-    "WHERE child.status = 'active' AND NOT (child.id = ANY(d.path))",
-    'descendant_depths AS (',
-    'SELECT id, MAX(depth) AS depth',
-    'FROM descendants',
-    'GROUP BY id',
-    'JOIN descendant_depths AS d ON d.id = rg.id',
-    "WHERE rg.status = 'active'",
-    'ORDER BY d.depth, rg.id',
-    'FOR UPDATE OF rg',
+    'WITH RECURSIVE',
+    'ancestors(id, parent_grant_id, path) AS (',
+    'SELECT m.id, m.parent_grant_id, ARRAY[m.id]',
+    'descendants(id, parent_grant_id, path) AS (',
+    "WHERE child.status = 'active'",
+    'lock_ids AS (',
+    'tree(id, depth, path) AS (',
+    'WHERE root.parent_grant_id IS NULL',
+    'JOIN "uts"."refresh_grants" AS child ON child.parent_grant_id = tree.id',
+    'ORDER BY tree.depth, g.id',
+    'FOR UPDATE OF g',
+  ]) {
+    if (!query.text.includes(fragment)) throw new Error(`prelock query is missing: ${fragment}`);
+  }
+  if (!/WHERE ancestors\.parent_grant_id IS NOT NULL\s+AND/.test(query.text))
+    throw new Error('prelock upward walk is missing its recursive filter');
+  if (
+    !/WHERE child\.status = 'active'\s+AND NOT \(child\.id = ANY\(descendants\.path\)\)/.test(
+      query.text
+    )
+  )
+    throw new Error('prelock downward walk is missing its active or cycle filter');
+  if (
+    !/WHERE child\.id IN \(SELECT id FROM lock_ids\)\s+AND NOT \(child\.id = ANY\(tree\.path\)\)/.test(
+      query.text
+    )
+  )
+    throw new Error('prelock depth walk is missing its lock-set or cycle filter');
+}
+
+/**
+ * The production plan must compute nesting depth, include matched widgets' parents, classify
+ * direct versus cascaded targets, and lock every target in one canonical `(depth, id)` order.
+ */
+function assertPlanLockShape(query: Compiled): void {
+  for (const fragment of [
+    'WITH RECURSIVE',
+    'matched_roots AS (',
+    'root_tree(id, depth, is_direct, path) AS (',
+    'SELECT root.id, 0, true, ARRAY[root.id]',
+    'SELECT child.id, tree.depth + 1, false, tree.path || child.id',
+    "WHERE child.status = 'active' AND NOT (child.id = ANY(tree.path))",
+    'widget_candidates AS (',
+    'ancestors(start_id, id, parent_grant_id, steps, path) AS (',
+    'SELECT w.id, parent.id, parent.parent_grant_id, 1, ARRAY[parent.id]',
+    'SELECT a.start_id, next.id, next.parent_grant_id, a.steps + 1, a.path || next.id',
+    'widget_seeds AS (',
+    'COALESCE(MAX(a.steps), 0) AS depth',
+    'widget_tree(id, depth, is_direct, path) AS (',
+    'lock_nodes AS (',
+    'bool_or(needs_update) AS needs_update',
+    'bool_or(is_direct) AS is_direct',
+    'SELECT parent.id, w.depth - 1 AS depth, false AS needs_update',
+    "WHERE NOT l.needs_update OR g.status = 'active'",
+    'locked AS (',
+    'FOR UPDATE OF g',
+    'FROM locked',
   ]) {
     if (!query.text.includes(fragment))
-      throw new Error(`recursive cascade query is missing: ${fragment}`);
+      throw new Error(`revocation lock plan is missing: ${fragment}`);
   }
-  if (!/WHERE parent_grant_id = ANY\(\$\d+::uuid\[\]\)\s+AND status = 'active'/.test(query.text))
-    throw new Error('recursive cascade query anchor does not filter active children of the roots');
-  if (!/SELECT id, MAX\(depth\) AS depth\s+FROM descendants\s+GROUP BY id/.test(query.text))
-    throw new Error('recursive cascade query does not deduplicate descendant ids by max depth');
-  if (query.text.includes('(SELECT d.depth'))
-    throw new Error('recursive cascade query uses a correlated depth subquery');
+  if (
+    !/WHERE NOT l\.needs_update OR g\.status = 'active'\s+ORDER BY l\.depth, l\.id\s+FOR UPDATE OF g/.test(
+      query.text
+    )
+  )
+    throw new Error('revocation lock plan does not filter active targets before locking');
+  if (!/root\.id = \$\d+::uuid/.test(query.text))
+    throw new Error('revocation lock plan does not bind the single-grant guard');
+  const lockedJoins = query.text.match(/JOIN "uts"\."refresh_grants" AS g ON g\.id = l\.id/g) ?? [];
+  if (lockedJoins.length !== 1)
+    throw new Error('revocation lock plan must not re-read locked rows from a stale snapshot');
+}
+
+function planRows(
+  query: Compiled,
+  config: { roots?: Row[]; children?: Row[]; widgets?: Row[] }
+): Row[] {
+  const filters = boundEqualities(query);
+  const allById = new Map<string, Row>();
+  for (const row of [
+    ...(config.roots ?? []),
+    ...(config.children ?? []),
+    ...(config.widgets ?? []),
+  ])
+    allById.set(String(row.id), row);
+  const all = [...allById.values()];
+
+  const nodes = new Map<
+    string,
+    { row: Row; depth: number; needsUpdate: boolean; isDirect: boolean }
+  >();
+  const merge = (row: Row, depth: number, needsUpdate: boolean, isDirect: boolean) => {
+    const id = String(row.id);
+    const existing = nodes.get(id);
+    if (existing) {
+      existing.depth = Math.max(existing.depth, depth);
+      existing.needsUpdate = existing.needsUpdate || needsUpdate;
+      existing.isDirect = existing.isDirect || isDirect;
+      return;
+    }
+    nodes.set(id, { row, depth, needsUpdate, isDirect });
+  };
+  const expandTree = (seeds: Array<{ row: Row; depth: number; isDirect: boolean }>) => {
+    const queue = [...seeds];
+    const seen = new Set(queue.map(seed => String(seed.row.id)));
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      merge(current.row, current.depth, true, current.isDirect);
+      for (const child of all) {
+        if (parentOf(child) !== String(current.row.id)) continue;
+        const childId = String(child.id);
+        if (seen.has(childId)) continue;
+        seen.add(childId);
+        queue.push({ row: child, depth: current.depth + 1, isDirect: false });
+      }
+    }
+  };
+
+  const matchedRoots = (config.roots ?? []).filter(row => matchesFilters(row, filters));
+  expandTree(matchedRoots.map(row => ({ row, depth: 0, isDirect: true })));
+
+  const singleMatch = query.text.match(/root\.id = \$(\d+)::uuid/);
+  const singleGrantId = singleMatch ? query.params[Number(singleMatch[1]) - 1] : null;
+  const skipWidgets =
+    typeof singleGrantId === 'string' && matchedRoots.some(row => String(row.id) === singleGrantId);
+  if (!skipWidgets) {
+    const matchedWidgets = (config.widgets ?? []).filter(
+      row => matchesFilters(row, filters) && parentOf(row) !== null && !nodes.has(String(row.id))
+    );
+    expandTree(matchedWidgets.map(row => ({ row, depth: depthOf(row, allById), isDirect: true })));
+    for (const widget of matchedWidgets) {
+      const parentId = parentOf(widget);
+      const parentRow = parentId === null ? undefined : allById.get(parentId);
+      if (parentRow !== undefined) merge(parentRow, depthOf(widget, allById) - 1, false, false);
+    }
+  }
+
+  return [...nodes.values()]
+    .sort(
+      (left, right) =>
+        left.depth - right.depth || String(left.row.id).localeCompare(String(right.row.id))
+    )
+    .map(node => ({
+      ...node.row,
+      needsUpdate: node.needsUpdate,
+      isDirect: node.isDirect,
+    }));
 }
 
 function makeResponder(config: {
@@ -176,51 +303,18 @@ function makeResponder(config: {
   const all = [...allById.values()];
   const eligible =
     config.feedIds ?? all.filter(row => row.needsFeed !== false).map(row => String(row.id));
-  const revoked = new Set<string>();
-  const markRevoked = (rows: Row[]) => {
-    const fresh = rows.filter(row => !revoked.has(String(row.id)));
-    for (const row of fresh) revoked.add(String(row.id));
-    return fresh;
-  };
   return query => {
     const { text } = query;
-    if (/^INSERT INTO "uts"\."(revocations|audit_events)"/.test(text)) return [];
-    if (text.includes('UPDATE "uts"."refresh_grants"')) {
-      if (text.includes('parent_grant_id IS NULL')) {
-        const filters = boundEqualities(query);
-        return markRevoked((config.roots ?? []).filter(row => matchesFilters(row, filters)));
-      }
-      if (text.includes('parent_grant_id = ANY(')) {
-        const parents = new Set(boundArray(query, /parent_grant_id = ANY\(\$(\d+)/));
-        const selected = all.filter(
-          row => row.parentGrantId != null && parents.has(rowId(row.parentGrantId))
-        );
-        if (text.includes('WITH RECURSIVE')) {
-          assertRecursiveCascadeShape(query);
-          const found = new Set(selected.map(row => String(row.id)));
-          let added = true;
-          while (added) {
-            added = false;
-            for (const row of all) {
-              if (
-                !found.has(String(row.id)) &&
-                row.parentGrantId != null &&
-                found.has(rowId(row.parentGrantId))
-              ) {
-                selected.push(row);
-                found.add(String(row.id));
-                added = true;
-              }
-            }
-          }
-        }
-        return markRevoked(selected);
-      }
-      if (text.includes('parent_grant_id IS NOT NULL')) {
-        const filters = boundEqualities(query);
-        return markRevoked((config.widgets ?? []).filter(row => matchesFilters(row, filters)));
-      }
+    if (text.includes('lock_ids AS (')) {
+      assertPrelockShape(query);
+      return [];
     }
+    if (text.includes('lock_nodes AS (')) {
+      assertPlanLockShape(query);
+      return planRows(query, config);
+    }
+    if (/^INSERT INTO "uts"\."(revocations|audit_events)"/.test(text)) return [];
+    if (text.includes('UPDATE "uts"."refresh_grants"')) return [];
     if (
       text.includes('SELECT id FROM "uts"."refresh_grants"') &&
       text.includes('idle_expires_at')
@@ -228,7 +322,6 @@ function makeResponder(config: {
       const bound = new Set(boundArray(query, /WHERE id = ANY\(\$(\d+)/));
       return eligible.filter(id => bound.has(id)).map(id => ({ id }));
     }
-    if (text.includes('FOR NO KEY UPDATE')) return [];
     if (text.includes('UPDATE "uts"."device_sessions"')) return [];
     return [];
   };
@@ -285,7 +378,7 @@ describe('bulk first-party grant revocation', () => {
       expect(JSON.stringify(inserts[0]?.params)).toContain(id);
   });
 
-  it('orders locks and audits, then writes the feed last', async () => {
+  it('locks roots, plans in canonical depth order, updates, audits, closes, then writes the feed', async () => {
     const root = grantRow({ id: 'root-1', clientId: 'kilo-mobile', needsFeed: true });
     const child = grantRow({
       id: 'widget-child',
@@ -317,17 +410,10 @@ describe('bulk first-party grant revocation', () => {
     expect(result.direct.map(row => row.id)).toEqual(['root-1', 'widget-standalone']);
     expect(result.cascaded.map(row => row.id)).toEqual(['widget-child']);
 
-    const rootIndex = queries.findIndex(
-      query =>
-        query.text.includes('UPDATE "uts"."refresh_grants"') &&
-        query.text.includes('parent_grant_id IS NULL')
-    );
-    const childIndex = queries.findIndex(query => query.text.includes('parent_grant_id = ANY('));
-    const parentLockIndex = queries.findIndex(query => query.text.includes('FOR NO KEY UPDATE'));
-    const widgetIndex = queries.findIndex(
-      query =>
-        query.text.includes('UPDATE "uts"."refresh_grants"') &&
-        query.text.includes('parent_grant_id IS NOT NULL')
+    const prelockIndex = queries.findIndex(query => query.text.includes('lock_ids AS ('));
+    const planIndex = queries.findIndex(query => query.text.includes('lock_nodes AS ('));
+    const updateIndex = queries.findIndex(query =>
+      query.text.includes('UPDATE "uts"."refresh_grants"')
     );
     const auditIndex = queries.findIndex(query =>
       /^INSERT INTO "uts"\."audit_events"/.test(query.text)
@@ -339,31 +425,19 @@ describe('bulk first-party grant revocation', () => {
       /^INSERT INTO "uts"\."revocations"/.test(query.text)
     );
 
-    for (const index of [
-      rootIndex,
-      childIndex,
-      parentLockIndex,
-      widgetIndex,
-      auditIndex,
-      deviceIndex,
-      feedIndex,
-    ])
+    for (const index of [prelockIndex, planIndex, updateIndex, auditIndex, deviceIndex, feedIndex])
       expect(index).toBeGreaterThanOrEqual(0);
-    expect(rootIndex).toBeLessThan(childIndex);
-    expect(childIndex).toBeLessThan(parentLockIndex);
-    expect(parentLockIndex).toBeLessThan(widgetIndex);
-    expect(widgetIndex).toBeLessThan(auditIndex);
+    expect(prelockIndex).toBeLessThan(planIndex);
+    expect(planIndex).toBeLessThan(updateIndex);
+    expect(updateIndex).toBeLessThan(auditIndex);
     expect(auditIndex).toBeLessThan(deviceIndex);
     expect(deviceIndex).toBeLessThan(feedIndex);
 
-    for (const index of [rootIndex, widgetIndex]) {
-      expect(queries[index]?.text).toContain('ORDER BY id');
-      expect(queries[index]?.text).toContain('FOR UPDATE');
-    }
-    assertRecursiveCascadeShape(queries[childIndex] as Compiled);
-    expect(queries[childIndex]?.text).not.toContain('ORDER BY id');
-    expect(queries[childIndex]?.text).not.toMatch(/FOR UPDATE(?! OF rg)/);
-    expect(queries[parentLockIndex]?.text).toContain('ORDER BY id');
+    assertPrelockShape(queries[prelockIndex] as Compiled);
+    assertPlanLockShape(queries[planIndex] as Compiled);
+    expect(queries[updateIndex]?.text).toContain('WHERE g.id = ANY(');
+    expect(queries[updateIndex]?.text).toContain("AND g.status = 'active'");
+    expect(queries[updateIndex]?.text).not.toContain('ORDER BY');
 
     const audits = auditInserts(queries);
     expect(audits).toHaveLength(1);
@@ -427,15 +501,9 @@ describe('bulk first-party grant revocation', () => {
       'widget-child',
       'widget-grandchild',
     ]);
-    const descendantQuery = queries.find(
-      query =>
-        query.text.includes('UPDATE "uts"."refresh_grants"') &&
-        query.text.includes('parent_grant_id = ANY(')
-    );
-    assertRecursiveCascadeShape(descendantQuery as Compiled);
-    expect(boundArray(descendantQuery as Compiled, /parent_grant_id = ANY\(\$(\d+)/)).toEqual([
-      'root-1',
-    ]);
+    const planQuery = queries.find(query => query.text.includes('lock_nodes AS ('));
+    assertPlanLockShape(planQuery as Compiled);
+    expect(planQuery?.params).toContain('root-1');
     const audits = auditInserts(queries);
     expect(audits).toHaveLength(1);
     const attributes = jsonObjects(audits[0] as Compiled);
@@ -457,7 +525,7 @@ describe('bulk first-party grant revocation', () => {
       parentGrantId: 'widget-1',
       auditEnvironment: 'development',
     });
-    const { tx } = createFakeTx(makeResponder({ widgets: [widget], children: [nested] }));
+    const { tx, queries } = createFakeTx(makeResponder({ widgets: [widget], children: [nested] }));
 
     const result = await revokeFirstPartyGrants(
       tx,
@@ -469,6 +537,7 @@ describe('bulk first-party grant revocation', () => {
 
     expect(result.direct.map(row => row.id)).toEqual(['widget-1']);
     expect(result.cascaded.map(row => row.id)).toEqual(['widget-2']);
+    assertPlanLockShape(queries.find(query => query.text.includes('lock_nodes AS (')) as Compiled);
   });
 
   it('never references idle_expires_at under conservative feed mode', async () => {
@@ -513,9 +582,9 @@ describe('bulk first-party grant revocation', () => {
     );
 
     expect(result).toEqual({ direct: [], cascaded: [] });
-    const rootQuery = queries.find(query => query.text.includes('parent_grant_id IS NULL'));
-    expect(rootQuery?.params).toContain('acct-1');
-    expect(JSON.stringify(rootQuery?.params)).not.toContain('acct-2');
+    const planQuery = queries.find(query => query.text.includes('lock_nodes AS ('));
+    expect(planQuery?.params).toContain('acct-1');
+    expect(JSON.stringify(planQuery?.params)).not.toContain('acct-2');
   });
 
   it('fails closed when the match predicate is undefined', async () => {
@@ -543,8 +612,8 @@ describe('bulk first-party grant revocation', () => {
     expect(result).toEqual({ direct: [], cascaded: [] });
     expect(queries.some(query => query.text.includes('idle_expires_at'))).toBe(false);
     expect(feedInserts(queries)).toHaveLength(0);
-    const rootQuery = queries.find(query => query.text.includes('parent_grant_id IS NULL'));
-    expect(rootQuery?.params).toContain('acct-1');
+    const planQuery = queries.find(query => query.text.includes('lock_nodes AS ('));
+    expect(planQuery?.params).toContain('acct-1');
     const deviceUpdates = queries.filter(query =>
       query.text.includes('UPDATE "uts"."device_sessions"')
     );

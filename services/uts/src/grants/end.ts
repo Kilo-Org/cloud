@@ -82,13 +82,20 @@ export type FirstPartyRevocationResult = {
   cascaded: RevokedFirstPartyGrant[];
 };
 
+type LockedFirstPartyGrant = RevokedFirstPartyGrant & {
+  needsUpdate: boolean;
+  isDirect: boolean;
+};
+
 /**
- * Revokes every active matching first-party grant in a constant number of statements:
- * root grants first (locked in id order), then all nested child widgets from a fresh
- * snapshot, then any standalone matching widgets and their descendants after locking their
- * parents. A single deferred revocation-feed insert runs after every update, audit and
- * device-session close so the global `revocation_feed_meta` singleton lock is acquired at
- * most once and held briefly.
+ * Revokes every active matching first-party grant in a constant number of statements.
+ * Every matching grant, its ancestors and its active descendants are locked first in one
+ * canonical root-first `(depth, id)` order with `FOR UPDATE`, so an in-flight widget exchange
+ * or child insert on any of those rows commits before the plan reads a fresh snapshot, child
+ * inserts cannot slip in after it, and concurrent cascades cannot deadlock across nesting
+ * levels. A single deferred revocation-feed insert runs after every update, audit and
+ * device-session close so the global `revocation_feed_meta` singleton lock is acquired at most
+ * once and held briefly.
  */
 export async function revokeFirstPartyGrants(
   tx: UtsDb,
@@ -102,95 +109,176 @@ export async function revokeFirstPartyGrants(
     status = 'revoked',
     revoked_at = now(),
     revoke_reason = ${reason}::uts.revoke_reason`;
-  const returning = sql`
-    g.id AS "id",
-    g.account_id AS "accountId",
-    g.client_id AS "clientId",
-    g.device_session_id AS "deviceSessionId",
-    g.parent_grant_id AS "parentGrantId",
-    g.audit_environment AS "auditEnvironment"`;
 
-  const revokeDescendants = async (
-    parentIds: readonly string[]
-  ): Promise<RevokedFirstPartyGrant[]> =>
-    (
-      await tx.execute<RevokedFirstPartyGrant>(sql`
-        WITH RECURSIVE descendants(id, depth, path) AS (
-          SELECT id, 0, ARRAY[id] FROM ${refreshGrants}
-          WHERE parent_grant_id = ANY(${sql.param(parentIds)}::uuid[])
-            AND status = 'active'
+  // Wait for in-flight exchanges or child inserts on the matching trees and lock every target
+  // row in canonical order before the fresh plan statement below takes its snapshot.
+  await tx.execute(sql`
+    WITH RECURSIVE
+    matched AS (
+      SELECT id, parent_grant_id FROM ${refreshGrants}
+      WHERE ${match} AND status = 'active'
+    ),
+    ancestors(id, parent_grant_id, path) AS (
+      SELECT m.id, m.parent_grant_id, ARRAY[m.id]
+      FROM matched AS m
+      UNION ALL
+      SELECT parent.id, parent.parent_grant_id, ancestors.path || parent.id
+      FROM ancestors
+      JOIN ${refreshGrants} AS parent ON parent.id = ancestors.parent_grant_id
+      WHERE ancestors.parent_grant_id IS NOT NULL
+        AND NOT (parent.id = ANY(ancestors.path))
+    ),
+    descendants(id, parent_grant_id, path) AS (
+      SELECT m.id, m.parent_grant_id, ARRAY[m.id]
+      FROM matched AS m
+      UNION ALL
+      SELECT child.id, child.parent_grant_id, descendants.path || child.id
+      FROM descendants
+      JOIN ${refreshGrants} AS child ON child.parent_grant_id = descendants.id
+      WHERE child.status = 'active'
+        AND NOT (child.id = ANY(descendants.path))
+    ),
+    lock_ids AS (
+      SELECT id FROM ancestors
+      UNION
+      SELECT id FROM descendants
+    ),
+    tree(id, depth, path) AS (
+      SELECT root.id, 0, ARRAY[root.id]
+      FROM ${refreshGrants} AS root
+      WHERE root.parent_grant_id IS NULL
+        AND root.id IN (SELECT id FROM lock_ids)
+      UNION ALL
+      SELECT child.id, tree.depth + 1, tree.path || child.id
+      FROM tree
+      JOIN ${refreshGrants} AS child ON child.parent_grant_id = tree.id
+      WHERE child.id IN (SELECT id FROM lock_ids)
+        AND NOT (child.id = ANY(tree.path))
+    )
+    SELECT g.id
+    FROM tree
+    JOIN ${refreshGrants} AS g ON g.id = tree.id
+    ORDER BY tree.depth, g.id
+    FOR UPDATE OF g`);
+
+  const locked = (
+    await tx.execute<LockedFirstPartyGrant>(sql`
+      WITH RECURSIVE
+      matched AS (
+        SELECT id, parent_grant_id FROM ${refreshGrants}
+        WHERE ${match} AND status = 'active'
+      ),
+      matched_roots AS (
+        SELECT id FROM matched WHERE parent_grant_id IS NULL
+      ),
+      root_tree(id, depth, is_direct, path) AS (
+        SELECT root.id, 0, true, ARRAY[root.id]
+        FROM matched_roots AS root
+        UNION ALL
+        SELECT child.id, tree.depth + 1, false, tree.path || child.id
+        FROM root_tree AS tree
+        JOIN ${refreshGrants} AS child ON child.parent_grant_id = tree.id
+        WHERE child.status = 'active' AND NOT (child.id = ANY(tree.path))
+      ),
+      widget_candidates AS (
+        SELECT m.id, m.parent_grant_id
+        FROM matched AS m
+        WHERE m.parent_grant_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM matched_roots AS root
+            WHERE root.id = ${sql.param(options.singleGrantId ?? null)}::uuid
+          )
+          AND NOT EXISTS (SELECT 1 FROM root_tree AS tree WHERE tree.id = m.id)
+      ),
+      ancestors(start_id, id, parent_grant_id, steps, path) AS (
+        SELECT w.id, parent.id, parent.parent_grant_id, 1, ARRAY[parent.id]
+        FROM widget_candidates AS w
+        JOIN ${refreshGrants} AS parent ON parent.id = w.parent_grant_id
+        UNION ALL
+        SELECT a.start_id, next.id, next.parent_grant_id, a.steps + 1, a.path || next.id
+        FROM ancestors AS a
+        JOIN ${refreshGrants} AS next ON next.id = a.parent_grant_id
+        WHERE a.parent_grant_id IS NOT NULL AND NOT (next.id = ANY(a.path))
+      ),
+      widget_seeds AS (
+        SELECT w.id, w.parent_grant_id, COALESCE(MAX(a.steps), 0) AS depth
+        FROM widget_candidates AS w
+        LEFT JOIN ancestors AS a ON a.start_id = w.id
+        GROUP BY w.id, w.parent_grant_id
+      ),
+      widget_tree(id, depth, is_direct, path) AS (
+        SELECT w.id, w.depth, true, ARRAY[w.id]
+        FROM widget_seeds AS w
+        UNION ALL
+        SELECT child.id, tree.depth + 1, false, tree.path || child.id
+        FROM widget_tree AS tree
+        JOIN ${refreshGrants} AS child ON child.parent_grant_id = tree.id
+        WHERE child.status = 'active' AND NOT (child.id = ANY(tree.path))
+      ),
+      lock_nodes AS (
+        SELECT id, MAX(depth) AS depth,
+          bool_or(needs_update) AS needs_update,
+          bool_or(is_direct) AS is_direct
+        FROM (
+          SELECT id, depth, true AS needs_update, is_direct FROM root_tree
           UNION ALL
-          SELECT child.id, d.depth + 1, d.path || child.id
-          FROM ${refreshGrants} AS child
-          JOIN descendants AS d ON child.parent_grant_id = d.id
-          WHERE child.status = 'active' AND NOT (child.id = ANY(d.path))
-        ),
-        descendant_depths AS (
-          SELECT id, MAX(depth) AS depth
-          FROM descendants
-          GROUP BY id
-        ),
-        locked AS (
-          SELECT rg.id
-          FROM ${refreshGrants} AS rg
-          JOIN descendant_depths AS d ON d.id = rg.id
-          WHERE rg.status = 'active'
-          ORDER BY d.depth, rg.id
-          FOR UPDATE OF rg
-        )
-        UPDATE ${refreshGrants} AS g
-        SET ${revokeSet}
-        WHERE g.id IN (SELECT id FROM locked)
-        RETURNING ${returning}`)
-    ).rows;
-
-  const roots = (
-    await tx.execute<RevokedFirstPartyGrant>(sql`
-      WITH locked AS (
-        SELECT id FROM ${refreshGrants}
-        WHERE ${match} AND status = 'active' AND parent_grant_id IS NULL
-        ORDER BY id
-        FOR UPDATE
+          SELECT id, depth, true AS needs_update, is_direct FROM widget_tree
+          UNION ALL
+          SELECT parent.id, w.depth - 1 AS depth, false AS needs_update,
+            false AS is_direct
+          FROM widget_seeds AS w
+          JOIN ${refreshGrants} AS parent ON parent.id = w.parent_grant_id
+        ) AS candidates
+        GROUP BY id
+      ),
+      locked AS (
+        SELECT
+          g.id AS id,
+          g.account_id AS "accountId",
+          g.client_id AS "clientId",
+          g.device_session_id AS "deviceSessionId",
+          g.parent_grant_id AS "parentGrantId",
+          g.audit_environment AS "auditEnvironment",
+          l.depth AS depth,
+          l.needs_update AS "needsUpdate",
+          l.is_direct AS "isDirect"
+        FROM lock_nodes AS l
+        JOIN ${refreshGrants} AS g ON g.id = l.id
+        WHERE NOT l.needs_update OR g.status = 'active'
+        ORDER BY l.depth, l.id
+        FOR UPDATE OF g
       )
-      UPDATE ${refreshGrants} AS g
-      SET ${revokeSet}
-      WHERE g.id IN (SELECT id FROM locked)
-      RETURNING ${returning}`)
+      SELECT id, "accountId", "clientId", "deviceSessionId", "parentGrantId",
+        "auditEnvironment", "needsUpdate", "isDirect"
+      FROM locked
+      ORDER BY depth, id`)
   ).rows;
 
-  const children = roots.length === 0 ? [] : await revokeDescendants(roots.map(row => row.id));
-
-  const matchedRoot =
-    options.singleGrantId !== undefined && roots.some(row => row.id === options.singleGrantId);
-  let widgets: RevokedFirstPartyGrant[] = [];
-  let childWidgets: RevokedFirstPartyGrant[] = [];
-  if (!matchedRoot) {
-    await tx.execute(sql`
-      SELECT id FROM ${refreshGrants}
-      WHERE id IN (
-        SELECT parent_grant_id FROM ${refreshGrants}
-        WHERE ${match} AND status = 'active' AND parent_grant_id IS NOT NULL
-      )
-      ORDER BY id
-      FOR NO KEY UPDATE`);
-
-    widgets = (
-      await tx.execute<RevokedFirstPartyGrant>(sql`
-        WITH locked AS (
-          SELECT id FROM ${refreshGrants}
-          WHERE ${match} AND status = 'active' AND parent_grant_id IS NOT NULL
-          ORDER BY id
-          FOR UPDATE
-        )
-        UPDATE ${refreshGrants} AS g
-        SET ${revokeSet}
-        WHERE g.id IN (SELECT id FROM locked)
-        RETURNING ${returning}`)
-    ).rows;
-    if (widgets.length > 0) childWidgets = await revokeDescendants(widgets.map(row => row.id));
+  const targets: RevokedFirstPartyGrant[] = [];
+  const direct: RevokedFirstPartyGrant[] = [];
+  const cascaded: RevokedFirstPartyGrant[] = [];
+  for (const row of locked) {
+    if (!row.needsUpdate) continue;
+    const grant: RevokedFirstPartyGrant = {
+      id: row.id,
+      accountId: row.accountId,
+      clientId: row.clientId,
+      deviceSessionId: row.deviceSessionId,
+      parentGrantId: row.parentGrantId,
+      auditEnvironment: row.auditEnvironment,
+    };
+    targets.push(grant);
+    (row.isDirect ? direct : cascaded).push(grant);
   }
 
-  const cascaded = [...children, ...childWidgets];
+  if (targets.length > 0) {
+    await tx.execute(sql`
+      UPDATE ${refreshGrants} AS g
+      SET ${revokeSet}
+      WHERE g.id = ANY(${sql.param(targets.map(row => row.id))}::uuid[])
+        AND g.status = 'active'`);
+  }
+
   const audited = cascaded.filter(row => row.auditEnvironment);
   if (audited.length > 0) {
     const events = await Promise.all(
@@ -214,8 +302,7 @@ export async function revokeFirstPartyGrants(
     await writeAuditEvents(tx, events);
   }
 
-  const all = [...roots, ...cascaded, ...widgets];
-  const sessionIds = [...new Set(all.map(row => row.deviceSessionId))];
+  const sessionIds = [...new Set(targets.map(row => row.deviceSessionId))];
   if (sessionIds.length > 0) {
     await tx.execute(sql`
       WITH orphaned AS (
@@ -235,8 +322,8 @@ export async function revokeFirstPartyGrants(
   }
 
   let feedIds: string[] = [];
-  if (all.length > 0) {
-    const allIds = all.map(row => row.id);
+  if (targets.length > 0) {
+    const allIds = targets.map(row => row.id);
     feedIds =
       feedMode === 'conservative'
         ? allIds
@@ -254,10 +341,7 @@ export async function revokeFirstPartyGrants(
       ON CONFLICT (kind, subject_id) DO NOTHING`);
   }
 
-  return {
-    direct: [...roots, ...widgets],
-    cascaded,
-  };
+  return { direct, cascaded };
 }
 
 export async function endGrant(

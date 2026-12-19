@@ -1,11 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq, or } from 'drizzle-orm';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { refreshGrants } from '../../src/db/schema';
 import { revokeFirstPartyGrants } from '../../src/grants/end';
-import { TestDatabase, insertAccount, insertDeviceSession } from './harness';
+import { TestDatabase, insertAccount, insertDeviceSession, waitForLockWaiters } from './harness';
 
 /**
  * The set-based first-party revocation cascade against the migrated schema: a matched root or
@@ -28,11 +28,16 @@ async function insertGrant(
   accountId: string,
   sessionId: string,
   jkt: Buffer,
-  options: { parentGrantId?: string; auditEnvironment?: string } = {}
+  options: {
+    parentGrantId?: string;
+    auditEnvironment?: string;
+    grantId?: string;
+    client?: pg.Client;
+  } = {}
 ): Promise<string> {
-  const id = randomUUID();
+  const id = options.grantId ?? randomUUID();
   const parentGrantId = options.parentGrantId ?? null;
-  await owner.query(
+  await (options.client ?? owner).query(
     `INSERT INTO uts.refresh_grants (id, account_id, device_session_id, client_id, client_class,
        token_hash, dpop_jkt, allowed_scopes, idle_expires_at, expires_at, parent_grant_id,
        audit_environment)
@@ -52,6 +57,12 @@ async function insertGrant(
     ]
   );
   return id;
+}
+
+function orderedUuid(prefix: string): string {
+  const middle = randomBytes(2).toString('hex');
+  const tail = randomBytes(6).toString('hex');
+  return `${prefix.repeat(8)}-${middle}-4000-8000-${tail}`;
 }
 
 async function grantStatuses(ids: readonly string[]) {
@@ -161,5 +172,223 @@ describe('the first-party grant revocation cascade', () => {
         )
       ).rows[0]?.status
     ).toBe('active');
+  });
+
+  it('locks a standalone widget chain parent-first so a root cascade cannot deadlock', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionId = await insertDeviceSession(owner, accountId, 'mobile');
+    const jkt = randomBytes(32);
+    const rootId = await insertGrant(accountId, sessionId, jkt);
+    const parentId = await insertGrant(accountId, sessionId, jkt, {
+      parentGrantId: rootId,
+      grantId: orderedUuid('f'),
+    });
+    const widgetId = await insertGrant(accountId, sessionId, jkt, {
+      parentGrantId: parentId,
+      grantId: orderedUuid('1'),
+    });
+    const childId = await insertGrant(accountId, sessionId, jkt, { parentGrantId: widgetId });
+
+    const blocker = await db.connectAsOwner();
+    const observer = await db.connectAsOwner();
+    await blocker.query('BEGIN');
+    const { rows: pidRows } = await blocker.query<{ pid: number }>(
+      'SELECT pg_backend_pid() AS pid'
+    );
+    const blockerPid = pidRows[0]?.pid;
+    if (blockerPid === undefined) throw new Error('blocker has no backend pid');
+    await blocker.query('SELECT id FROM uts.refresh_grants WHERE id = $1 FOR UPDATE', [parentId]);
+
+    const pending = store.transaction(tx =>
+      revokeFirstPartyGrants(
+        tx,
+        and(
+          eq(refreshGrants.accountId, accountId),
+          or(eq(refreshGrants.id, widgetId), eq(refreshGrants.parentGrantId, widgetId))
+        ),
+        'member_removed',
+        'conservative'
+      )
+    );
+    // A failed assertion must not leave the blocked promise unhandled.
+    void pending.catch(() => undefined);
+    let committed = false;
+    try {
+      await waitForLockWaiters(observer, blockerPid, 1);
+
+      const probe = await db.connectAsOwner();
+      try {
+        await probe.query('BEGIN');
+        const lockedWidget = await probe.query(
+          'SELECT id FROM uts.refresh_grants WHERE id = $1 FOR UPDATE NOWAIT',
+          [widgetId]
+        );
+        expect(lockedWidget.rowCount).toBe(1);
+        await probe.query('ROLLBACK');
+      } finally {
+        await probe.end();
+      }
+
+      await blocker.query('COMMIT');
+      committed = true;
+    } finally {
+      if (!committed) await blocker.query('ROLLBACK').catch(() => undefined);
+      await blocker.end();
+      await pending.catch(() => undefined);
+      await observer.end();
+    }
+    const result = await pending;
+
+    expect(result.direct.map(row => row.id).sort()).toEqual([childId, widgetId].sort());
+    expect(result.cascaded).toEqual([]);
+    expect(await grantStatuses([rootId, parentId, widgetId, childId])).toEqual(
+      [
+        { id: rootId, status: 'active', revoke_reason: null },
+        { id: parentId, status: 'active', revoke_reason: null },
+        ...[widgetId, childId].sort().map(id => ({
+          id,
+          status: 'revoked',
+          revoke_reason: 'member_removed',
+        })),
+      ].sort((a, b) => a.id.localeCompare(b.id))
+    );
+  });
+
+  it('does not overwrite a target a concurrent transaction revoked while it waited', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionId = await insertDeviceSession(owner, accountId, 'mobile');
+    const jkt = randomBytes(32);
+    const rootId = await insertGrant(accountId, sessionId, jkt);
+    const childId = await insertGrant(accountId, sessionId, jkt, {
+      parentGrantId: rootId,
+      auditEnvironment: 'development',
+    });
+
+    const blocker = await db.connectAsOwner();
+    const observer = await db.connectAsOwner();
+    await blocker.query('BEGIN');
+    const { rows: pidRows } = await blocker.query<{ pid: number }>(
+      'SELECT pg_backend_pid() AS pid'
+    );
+    const blockerPid = pidRows[0]?.pid;
+    if (blockerPid === undefined) throw new Error('blocker has no backend pid');
+    const { rows: revokedRows } = await blocker.query<{ revoked_at: string }>(
+      `UPDATE uts.refresh_grants
+       SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
+       WHERE id = $1
+       RETURNING revoked_at::text AS revoked_at`,
+      [childId]
+    );
+    const revokedAt = revokedRows[0]?.revoked_at;
+
+    const pending = store.transaction(tx =>
+      revokeFirstPartyGrants(
+        tx,
+        eq(refreshGrants.id, rootId),
+        'member_removed',
+        'conservative',
+        { singleGrantId: rootId }
+      )
+    );
+    // A failed assertion must not leave the blocked promise unhandled.
+    void pending.catch(() => undefined);
+    let committed = false;
+    try {
+      await waitForLockWaiters(observer, blockerPid, 1);
+      await blocker.query('COMMIT');
+      committed = true;
+    } finally {
+      if (!committed) await blocker.query('ROLLBACK').catch(() => undefined);
+      await blocker.end();
+      await pending.catch(() => undefined);
+      await observer.end();
+    }
+    const result = await pending;
+
+    expect(result.direct.map(row => row.id)).toEqual([rootId]);
+    expect(result.cascaded).toEqual([]);
+    expect(await grantStatuses([rootId, childId])).toEqual(
+      [
+        { id: rootId, status: 'revoked', revoke_reason: 'member_removed' },
+        { id: childId, status: 'revoked', revoke_reason: 'user_revoke' },
+      ].sort((a, b) => a.id.localeCompare(b.id))
+    );
+    const { rows: childRows } = await owner.query<{ revoked_at: string }>(
+      'SELECT revoked_at::text AS revoked_at FROM uts.refresh_grants WHERE id = $1',
+      [childId]
+    );
+    expect(childRows[0]?.revoked_at).toBe(revokedAt);
+    const audits = await owner.query<{ grant_id: string }>(
+      `SELECT event #>> '{data,attributes,grantId}' AS grant_id
+       FROM uts.audit_events
+       WHERE account_id = $1 AND event_type = 'ai.kilo.uts.grant.revoked'`,
+      [accountId]
+    );
+    expect(audits.rows).toEqual([]);
+  });
+
+  it('waits for an in-flight widget insert before revoking the matched widget tree', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionId = await insertDeviceSession(owner, accountId, 'mobile');
+    const jkt = randomBytes(32);
+    const rootId = await insertGrant(accountId, sessionId, jkt);
+    const parentId = await insertGrant(accountId, sessionId, jkt, { parentGrantId: rootId });
+    const widgetId = await insertGrant(accountId, sessionId, jkt, { parentGrantId: parentId });
+
+    const blocker = await db.connectAsOwner();
+    const observer = await db.connectAsOwner();
+    await blocker.query('BEGIN');
+    const { rows: pidRows } = await blocker.query<{ pid: number }>(
+      'SELECT pg_backend_pid() AS pid'
+    );
+    const blockerPid = pidRows[0]?.pid;
+    if (blockerPid === undefined) throw new Error('blocker has no backend pid');
+    await blocker.query('SELECT id FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE', [
+      widgetId,
+    ]);
+    const childId = await insertGrant(accountId, sessionId, jkt, {
+      parentGrantId: widgetId,
+      auditEnvironment: 'development',
+      client: blocker,
+    });
+
+    const pending = store.transaction(tx =>
+      revokeFirstPartyGrants(tx, eq(refreshGrants.id, widgetId), 'member_removed', 'conservative', {
+        singleGrantId: widgetId,
+      })
+    );
+    // A failed assertion must not leave the blocked promise unhandled.
+    void pending.catch(() => undefined);
+    let committed = false;
+    try {
+      await waitForLockWaiters(observer, blockerPid, 1);
+      await blocker.query('COMMIT');
+      committed = true;
+    } finally {
+      if (!committed) await blocker.query('ROLLBACK').catch(() => undefined);
+      await blocker.end();
+      await pending.catch(() => undefined);
+      await observer.end();
+    }
+    const result = await pending;
+
+    expect(result.direct.map(row => row.id)).toEqual([widgetId]);
+    expect(result.cascaded.map(row => row.id)).toEqual([childId]);
+    expect(await grantStatuses([rootId, parentId, widgetId, childId])).toEqual(
+      [
+        { id: rootId, status: 'active', revoke_reason: null },
+        { id: parentId, status: 'active', revoke_reason: null },
+        { id: widgetId, status: 'revoked', revoke_reason: 'member_removed' },
+        { id: childId, status: 'revoked', revoke_reason: 'member_removed' },
+      ].sort((a, b) => a.id.localeCompare(b.id))
+    );
+    const audits = await owner.query<{ grant_id: string; parent_grant_id: string }>(
+      `SELECT event #>> '{data,attributes,grantId}' AS grant_id,
+         event #>> '{data,attributes,parentGrantId}' AS parent_grant_id
+       FROM uts.audit_events
+       WHERE account_id = $1 AND event_type = 'ai.kilo.uts.grant.revoked'`,
+      [accountId]
+    );
+    expect(audits.rows).toEqual([{ grant_id: childId, parent_grant_id: widgetId }]);
   });
 });

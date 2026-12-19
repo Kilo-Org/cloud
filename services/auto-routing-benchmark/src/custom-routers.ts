@@ -33,7 +33,8 @@ import {
   getClientRoutingCaseResults,
   groupClientProfilesByPair,
   isCurrentClientProfile,
-  listOwnerClientProfiles,
+  listOwnerClientProfilesWithRollups,
+  materializeOwnerClientProfiles,
   type ClientProfileRow,
 } from './client-profiles';
 import caseComplexity from './datasets/case-complexity.json';
@@ -353,11 +354,14 @@ type CustomRouterMeasurements = {
   clientRows: Map<string, ClientProfileRow[]>;
 };
 
+type ClientRollupLoad = 'skip' | 'overlay' | 'materialize';
+
 async function loadCustomRouterMeasurements(
   db: D1Database,
   config: BenchmarkConfig,
   context: CustomRouterBenchmarkContext,
-  source: CatalogSource
+  source: CatalogSource,
+  clientRollups: ClientRollupLoad = 'overlay'
 ): Promise<CustomRouterMeasurements> {
   const resolution = await resolveCustomRouterEntries(
     context.entries,
@@ -373,11 +377,15 @@ async function loadCustomRouterMeasurements(
       ? await fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl)
       : null);
   const resolved = resolution.resolved;
+  const loadClientRows =
+    context.clientEvalEntryKeys.length === 0 || clientRollups === 'skip'
+      ? Promise.resolve<ClientProfileRow[]>([])
+      : clientRollups === 'materialize'
+        ? materializeOwnerClientProfiles(db, context, context.baseRouter)
+        : listOwnerClientProfilesWithRollups(db, context, context.baseRouter);
   const [platformRows, clientRows] = await Promise.all([
     loadProfileRowsForPairs(db, context.baseRouter, platformPairs(resolved)),
-    context.clientEvalEntryKeys.length > 0
-      ? listOwnerClientProfiles(db, context, context.baseRouter)
-      : Promise.resolve([]),
+    loadClientRows,
   ]);
   return {
     current: currentProfileContextFromConfig(config),
@@ -400,7 +408,7 @@ export async function assembleCustomRouterTable(
   source: CatalogSource & { now?: Date }
 ): Promise<CustomRoutingTableResponse> {
   const { current, resolved, catalog, platformRows, clientRows } =
-    await loadCustomRouterMeasurements(db, config, context, source);
+    await loadCustomRouterMeasurements(db, config, context, source, 'materialize');
   const servingFallback = resolved.flatMap(item =>
     item.measuredBy === 'platform' &&
     item.servingFallback &&
@@ -821,7 +829,8 @@ export async function lookupCustomRouterStatuses(
     db,
     config,
     context,
-    source
+    source,
+    'overlay'
   );
   const platformRows = loaded.platformRows;
   // Read-only: the cutover and this owner's live paid requests fence inert pending rows out of
@@ -972,7 +981,8 @@ export async function computeCustomRouterReadinessVersion(
     db,
     config,
     context,
-    source
+    source,
+    'skip'
   );
   // Same candidate ids and source multiplicity the table's own version hash counts, so a
   // fingerprint match means the ranked set is unchanged.

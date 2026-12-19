@@ -129,9 +129,10 @@ describe('custom router tables and statuses (real SQLite)', () => {
     sqlite
       .prepare(
         `INSERT INTO client_profiles (id, owner_type, owner_id, router, entry_kind, provider, model,
-          variant, engine_identity, repetitions, status, results, accuracy, route_summaries,
-          created_at, updated_at)
-         VALUES (?, 'user', ?, 'efficient', 'client', 'ollama', 'qwen3:32b', ?, ?, 3, ?, ?, ?, ?, ?, ?)`
+          variant, engine_identity, repetitions, status, results, accuracy, p50_latency_ms,
+          route_summaries, created_at, updated_at)
+         VALUES (?, 'user', ?, 'efficient', 'client', 'ollama', 'qwen3:32b', ?, ?, 3, ?, ?, ?, 900,
+           ?, ?, ?)`
       )
       .run(
         row.id,
@@ -264,6 +265,88 @@ describe('custom router tables and statuses (real SQLite)', () => {
     clientProfile({ id: 'partial', accuracy: 1, updatedAt: '2026-10-12', results: 3 });
     const { table } = await assembleCustomRouterTable(db, CONFIG, clientOnly, source);
     expect(candidates(table)).toEqual([expect.objectContaining({ accuracy: 1, stale: false })]);
+  });
+
+  it('materializes client rollups only for table reads, keeping status reads read-only', async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO client_profiles (id, owner_type, owner_id, router, entry_kind, provider,
+          model, variant, engine_identity, repetitions, status, upload_seq, created_at, updated_at)
+         VALUES ('dirty', 'user', 'user-1', 'efficient', 'client', 'ollama', 'qwen3:32b', 'low', ?,
+           3, 'pending', 1, '2026-10-10', '2026-10-10')`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `INSERT INTO client_case_results (profile_id, case_id, rep, route_key, output,
+          cost_usd, duration_ms, exit_code, timed_out, score, grader_cost_usd, uploaded_at, revision)
+         VALUES ('dirty', 'case-1', 0, ?, 'answer', 0, 900, 0, 0, 1, 0, '2026-10-10', 1)`
+      )
+      .run(ROUTE);
+    const dirtyRow = () =>
+      sqlite
+        .prepare('SELECT status, results, p50_latency_ms FROM client_profiles WHERE id = ?')
+        .get('dirty');
+
+    const captureQueries = (queries: string[]) =>
+      new Proxy(db, {
+        get(target, property) {
+          if (property === 'prepare') {
+            return (sql: string) => {
+              queries.push(sql);
+              return target.prepare(sql);
+            };
+          }
+          const value = Reflect.get(target, property);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      }) as D1Database;
+
+    const readinessQueries: string[] = [];
+    await computeCustomRouterReadinessVersion(
+      captureQueries(readinessQueries),
+      CONFIG,
+      clientOnly,
+      source
+    );
+    expect(
+      readinessQueries.some(query =>
+        /client_profile|client_case_results|client_case_grading/i.test(query)
+      )
+    ).toBe(false);
+    expect(dirtyRow()).toEqual({
+      status: 'pending',
+      results: 0,
+      p50_latency_ms: null,
+    });
+
+    const statusQueries: string[] = [];
+    const statuses = await lookupCustomRouterStatuses(
+      captureQueries(statusQueries),
+      CONFIG,
+      clientOnly,
+      source
+    );
+    expect(statuses.entries[0]?.variants[0]).toMatchObject({
+      status: 'ready',
+      availability: 'ready',
+    });
+    expect(statusQueries.some(query => /^\s*(update|insert|delete)\b/i.test(query))).toBe(false);
+    expect(dirtyRow()).toEqual({
+      status: 'pending',
+      results: 0,
+      p50_latency_ms: null,
+    });
+
+    const { table } = await assembleCustomRouterTable(db, CONFIG, clientOnly, source);
+    expect(candidates(table)).toEqual([
+      expect.objectContaining({ model: LOCAL, accuracy: 1, stale: false }),
+    ]);
+    expect(dirtyRow()).toEqual({
+      status: 'ready',
+      results: 1,
+      p50_latency_ms: 900,
+    });
   });
 
   it('uses the newest ready measurement among older engines', async () => {

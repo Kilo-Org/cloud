@@ -43,7 +43,7 @@ import {
   groupClientProfilesByPair,
   isCurrentClientProfile,
   listClientCaseKeys,
-  listOwnerClientProfiles,
+  listOwnerClientProfilesWithRollups,
   releaseClientCaseGrading,
   saveClientCaseResult,
 } from './client-profiles';
@@ -114,7 +114,7 @@ export async function planClientEval(
     { db, router: request.baseRouter }
   );
   const profiles = groupClientProfilesByPair(
-    await listOwnerClientProfiles(db, request, request.baseRouter)
+    await listOwnerClientProfilesWithRollups(db, request, request.baseRouter)
   );
   const pairs = resolved.flatMap(item =>
     item.measuredBy === 'client'

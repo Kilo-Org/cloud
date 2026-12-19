@@ -1,15 +1,12 @@
 import {
-  GrantPairSchema,
-  GrantsLiveAnswerSchema,
-  GrantsLiveRequestSchema,
-  UTS_GRANTS_LIVE_MAX_PAIRS,
+  GrantsLiveHeldAnswerSchema,
+  GrantsLiveHeldRequestSchema,
   UTS_GRANTS_LIVE_PATH,
   UTS_GRANTS_LIVE_SCOPE,
   UTS_GRANTS_LIVE_WORKLOADS,
   type GrantPair,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
-import { z } from 'zod';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
 import { readBoundedJsonResult } from '../request-body';
@@ -38,15 +35,6 @@ export type GrantsLiveState = { live: GrantPair[]; held: GrantPair[] };
 
 /** The read of `pairs`: live grants and masked ones, always separated. */
 export type GrantsLiveRead = (pairs: readonly GrantPair[]) => Promise<GrantsLiveState>;
-
-/**
- * The route's own request and answer: the contract's schemas plus the request-gated `held` field,
- * so a caller of an earlier release, which parses strictly, never receives a field it rejects.
- */
-const GrantsLiveRequest = GrantsLiveRequestSchema.extend({ held: z.boolean().optional() });
-const GrantsLiveAnswer = GrantsLiveAnswerSchema.extend({
-  held: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS).optional(),
-});
 
 /**
  * A maximum batch of 200 pairs can use six bytes per character in a 255-character subject
@@ -167,7 +155,9 @@ export async function handleGrantsLiveRequest(
   if (caller instanceof Response) return caller;
   if (deps.read === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
   const body = await readBoundedJsonResult(request, MAX_GRANTS_LIVE_BODY_BYTES);
-  const parsed = GrantsLiveRequest.safeParse(body.status === 'ok' ? body.value : undefined);
+  const parsed = GrantsLiveHeldRequestSchema.safeParse(
+    body.status === 'ok' ? body.value : undefined
+  );
   if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
   // A caller asks for `held` explicitly so a caller of an earlier release, which parses the
   // answer strictly, keeps accepting one that omits it.
@@ -212,7 +202,7 @@ export async function handleGrantsLiveRequest(
     return unavailable(RETRY_AFTER_SECONDS);
   }
   return jsonResponse(
-    GrantsLiveAnswer.parse({
+    GrantsLiveHeldAnswerSchema.parse({
       live:
         !withHeld && caller.workload === 'web' ? [...outcome.live, ...outcome.held] : outcome.live,
       ...(withHeld ? { held: outcome.held } : {}),

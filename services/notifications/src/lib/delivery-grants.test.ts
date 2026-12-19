@@ -1,4 +1,8 @@
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import {
+  STS_UTS_GRANTS_LIVE_READ,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS, UTS_GRANTS_LIVE_PATH, type GrantPair } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -95,6 +99,7 @@ describe('delivery grant liveness', () => {
     expect(requests).toHaveLength(1);
     expect(requests[0]?.url).toBe(`${UTS_ENDPOINTS.production.issuer}${UTS_GRANTS_LIVE_PATH}`);
     expect(requests[0]?.authorization).toBe('Bearer minted.uts.token');
+    expect(STS_UTS_GRANTS_LIVE_READ).toEqual({ audience: 'uts', scope: 'uts:grants.live.read' });
     // The dispatch asks for the hold separation so a masked grant is never sent a wake.
     expect(requests[0]?.held).toBe(true);
     expect(requests[0]?.pairs).toEqual([

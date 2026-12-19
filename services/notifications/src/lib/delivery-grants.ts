@@ -1,13 +1,12 @@
 import { stsBrokerProof, type StsBrokerEnv } from '../secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
+import { STS_UTS_GRANTS_LIVE_READ } from '@kilocode/sts-contracts';
 import {
-  GrantPairSchema,
-  GrantsLiveAnswerSchema,
+  GrantsLiveHeldAnswerSchema,
   UTS_ENDPOINTS,
   UTS_GRANTS_LIVE_MAX_PAIRS,
   UTS_GRANTS_LIVE_PATH,
-  UTS_GRANTS_LIVE_SCOPE,
   type GrantPair,
 } from '@kilocode/uts-contracts';
 import { fetchWithTimeout } from '@kilocode/worker-utils';
@@ -21,8 +20,6 @@ import { z } from 'zod';
  * with `uts_sid` null (a legacy bearer or WidgetKit) delivers exactly as before and costs no call.
  * When UTS cannot answer, every stamped row is skipped and every null row still sends.
  */
-
-export const GRANTS_LIVE_READ = { audience: 'uts', scope: UTS_GRANTS_LIVE_SCOPE } as const;
 
 export type DeliveryGrantRow = { userId: string; utsSid: string | null };
 
@@ -43,11 +40,6 @@ export type GrantLivenessAnswer = {
  * rows can ever be sent to. Never throws.
  */
 export type GrantLiveness = (pairs: readonly GrantPair[]) => Promise<GrantLivenessAnswer | null>;
-
-/** The answer the route gives when asked for `held`; an earlier producer omits the field. */
-const GrantsLiveAnswer = GrantsLiveAnswerSchema.extend({
-  held: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS).optional(),
-});
 
 const SidSchema = z.uuid();
 
@@ -88,7 +80,7 @@ export function utsGrantLiveness(
       return { live: new Set<string>(), held: new Set<string>(), heldReported: true };
     }
     try {
-      const read = await readStsToken(env.STS, GRANTS_LIVE_READ, ctx, {
+      const read = await readStsToken(env.STS, STS_UTS_GRANTS_LIVE_READ, ctx, {
         brokerProof: stsBrokerProof(env),
       });
       if (read.kind !== 'token') {
@@ -122,7 +114,7 @@ export function utsGrantLiveness(
         console.warn('delivery_grants_unavailable', { reason: 'status', status: response.status });
         return null;
       }
-      const parsed = GrantsLiveAnswer.safeParse(await response.json().catch(() => null));
+      const parsed = GrantsLiveHeldAnswerSchema.safeParse(await response.json().catch(() => null));
       if (!parsed.success) {
         console.warn('delivery_grants_unavailable', { reason: 'malformed' });
         return null;

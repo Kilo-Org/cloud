@@ -1,7 +1,8 @@
+import { Buffer } from 'node:buffer';
 import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
 import type { RecoveryTransfer } from '../email/recovery';
 import { and, eq } from 'drizzle-orm';
-import { accounts, signInMethods } from '../../db/schema';
+import { accounts, browserSessions, signInFlows, signInMethods } from '../../db/schema';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../../db/client';
 import type { CliOrgSsoBinding } from '../cli-org-continuation';
 import {
@@ -612,7 +613,29 @@ export function identityStoreProviderSignIn(
     },
     readFlow: (state, binder, provider) =>
       store.drizzle(db => readFlow(db, state, binder, provider)),
-    claimWebLink: input => store.transaction(tx => claimWebLink(tx, input)),
+    claimWebLink: async input => {
+      let sessionSso: OrgAuthority | null | undefined;
+      if (freshSso !== null) {
+        const connection = await store.drizzle(async db => {
+          const [row] = await db
+            .select({ connection: browserSessions.ssoConnectionId })
+            .from(signInFlows)
+            .innerJoin(browserSessions, eq(browserSessions.id, signInFlows.linkSessionId))
+            .where(
+              and(
+                eq(signInFlows.stateHash, Buffer.from(input.stateHash)),
+                eq(signInFlows.binderHash, Buffer.from(input.binderHash)),
+                eq(signInFlows.provider, input.provider),
+                eq(signInFlows.status, 'issued')
+              )
+            );
+          return row?.connection ?? null;
+        });
+        sessionSso =
+          connection === null ? null : await ssoAuthorityForConnection(freshSso, connection);
+      }
+      return await store.transaction(tx => claimWebLink(tx, input, sessionSso));
+    },
     reserveExchangeAttempt: (state, binder, provider) =>
       store.drizzle(db => reserveExchangeAttempt(db, state, binder, provider)),
     consumeFlow: (state, binder, provider) =>

@@ -15,8 +15,13 @@ import { openContinuation, sealContinuation } from './continuation-seal';
  * opens as one and no field can be changed. The start re-reads the session and the pass.
  */
 const PURPOSE = 'uts.signin.link_handoff.v1';
-/** A sealed handoff of these few fields is far shorter; a longer value is refused unopened. */
-const MAX_SEALED_LENGTH = 1024;
+/**
+ * Upper bound on a sealed handoff: max-length claims (255-char accountId + 512-char returnPath +
+ * UUIDs/metadata + AES-GCM IV/tag + base64url overhead) fit well within 2048 chars.
+ */
+const MAX_SEALED_LENGTH = 2048;
+/** Small cross-isolate clock skew allowance so a just-sealed handoff is never rejected early. */
+const HANDOFF_CLOCK_SKEW_MS = 5_000;
 
 const LinkHandoffSchema = z.strictObject({
   gatePassId: z.uuid(),
@@ -59,8 +64,10 @@ export async function openLinkHandoff(
   if (!parsed.success) return null;
   const handoff = parsed.data;
   if (handoff.provider !== provider || handoff.exp <= nowMs) return null;
-  // A handoff never outlives its fixed window, even one sealed with a skewed clock.
-  if (handoff.exp > nowMs + UTS_BROWSER_METHOD_ADD_HANDOFF_SECONDS * 1000) return null;
+  // A handoff never outlives its fixed window (plus small cross-isolate clock skew tolerance).
+  if (handoff.exp > nowMs + UTS_BROWSER_METHOD_ADD_HANDOFF_SECONDS * 1000 + HANDOFF_CLOCK_SKEW_MS) {
+    return null;
+  }
   return handoff;
 }
 

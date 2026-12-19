@@ -14,9 +14,9 @@ const OpenedPassSchema = z.object({ id: z.uuid(), expires_at: z.string() });
  * Opens the Tier A `method_add` pass a `kilo-web` link start needs, for the live session the handle
  * names. `kilo-web` verified the emailed change code of this very browser session before it called
  * (`email_code`), and the session is live and current right now (`recent_sign_in` for this pass's
- * ten-minute window). One statement classifies the session and spends the assertion, exactly as a
- * ticket does: a held account answers retryably before the replay check, and a replay answers
- * before an invalid session.
+ * ten-minute window). One statement classifies the session and spends the assertion, matching mint's check order:
+ * a held account answers retryably first, then an invalid/ended session, then an assertion replay.
+ * Only Web-managed (`imported_at IS NOT NULL`) accounts are admitted here.
  */
 export async function openWebMethodAdd(
   tx: UtsDb,

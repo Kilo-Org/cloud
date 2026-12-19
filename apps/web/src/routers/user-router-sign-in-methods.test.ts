@@ -942,6 +942,14 @@ describe('user.unlinkAuthProvider', () => {
 });
 
 describe('UTS browser sessions', () => {
+  const testUtsSession = {
+    handle: 'test-uts-handle',
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    generation: '00000000-0000-4000-8000-000000000001',
+    reservationLive: false,
+    sso: null,
+  } as const;
+
   it('forwards the ChatGPT connect intent from a UTS browser session', async () => {
     const user = await insertUser();
     await setSessionCookie(user);
@@ -970,7 +978,10 @@ describe('UTS browser sessions', () => {
     const user = await insertUser();
     await setSessionCookie(user);
     mockCredentialSessionFamily = 'uts';
-    const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+    const caller = await createSessionCallerForUser(user.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: testUtsSession,
+    });
 
     const { code, challengeId } = await requestCode(caller, 'link', 'github');
     await expect(
@@ -991,7 +1002,10 @@ describe('UTS browser sessions', () => {
     const user = await insertUser();
     await setSessionCookie(user);
     mockCredentialSessionFamily = 'uts';
-    const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+    const caller = await createSessionCallerForUser(user.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: testUtsSession,
+    });
 
     const { code, challengeId } = await requestCode(caller, 'link', 'claude');
     await caller.user.linkAuthProvider({
@@ -1014,7 +1028,10 @@ describe('UTS browser sessions', () => {
       const user = await insertUser();
       await setSessionCookie(user);
       mockCredentialSessionFamily = 'uts';
-      const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+      const caller = await createSessionCallerForUser(user.id, {
+        browserSessionFamily: 'uts',
+        utsBrowserSession: testUtsSession,
+      });
       const { code, challengeId } = await requestCode(caller, 'link', 'github');
 
       await expect(
@@ -1032,7 +1049,10 @@ describe('UTS browser sessions', () => {
     const user = await insertUser();
     await setSessionCookie(user);
     mockCredentialSessionFamily = 'uts';
-    const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+    const caller = await createSessionCallerForUser(user.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: testUtsSession,
+    });
 
     const { code, challengeId } = await requestCode(caller, 'link', 'github');
     await expect(
@@ -1046,7 +1066,10 @@ describe('UTS browser sessions', () => {
     const user = await insertUser();
     await setSessionCookie(user);
     mockCredentialSessionFamily = 'uts';
-    const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+    const caller = await createSessionCallerForUser(user.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: testUtsSession,
+    });
 
     const { code, challengeId } = await requestCode(caller, 'link', 'github');
     await expect(
@@ -1070,11 +1093,46 @@ describe('UTS browser sessions', () => {
     );
   });
 
+  it('refuses an unscoped or in-flight UTS session without spending the code', async () => {
+    const user = await insertUser();
+    await setSessionCookie(user);
+    mockCredentialSessionFamily = 'uts';
+    const validCaller = await createSessionCallerForUser(user.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: testUtsSession,
+    });
+    const unscopedCaller = await createSessionCallerForUser(user.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: { ...testUtsSession, generation: null },
+    });
+    const inFlightCaller = await createSessionCallerForUser(user.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: { ...testUtsSession, reservationLive: true },
+    });
+
+    const { code, challengeId } = await requestCode(validCaller, 'link', 'github');
+    await expect(
+      unscopedCaller.user.linkAuthProvider({ provider: 'github', code, challengeId })
+    ).rejects.toEqual(refusedWith(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.sessionReauthRequired));
+    await expect(
+      inFlightCaller.user.linkAuthProvider({ provider: 'github', code, challengeId })
+    ).rejects.toEqual(refusedWith(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.sessionReauthRequired));
+    expect(mockStartUtsLink).not.toHaveBeenCalled();
+
+    // The code was not spent, so a valid session can still use it.
+    await expect(
+      validCaller.user.linkAuthProvider({ provider: 'github', code, challengeId })
+    ).resolves.toEqual({ success: true, redirectUrl: UTS_LINK_START_URL });
+  });
+
   it('refuses a non-OpenAI link after the UTS rollback without spending the code', async () => {
     const user = await insertUser();
     await setSessionCookie(user);
     mockCredentialSessionFamily = 'uts';
-    const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+    const caller = await createSessionCallerForUser(user.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: testUtsSession,
+    });
     const { code, challengeId } = await requestCode(caller, 'link', 'github');
 
     const prior = process.env;

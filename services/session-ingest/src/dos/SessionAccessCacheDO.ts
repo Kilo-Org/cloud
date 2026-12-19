@@ -18,6 +18,12 @@ export const SESSION_ACCESS_TOMBSTONE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const DELETED_SESSION_KEY_PREFIX = 'deletedSession/';
 
+/** Maximum tombstone entries examined by one write-path prune. */
+export const TOMBSTONE_PRUNE_BATCH_SIZE = 100;
+
+/** Cursor for incremental tombstone pruning; kept outside the deletedSession/ prefix. */
+export const TOMBSTONE_PRUNE_CURSOR_KEY = 'tombstonePruneCursor';
+
 export type CachedSessionAccess = {
   sessionId: string;
   organizationId: string | null;
@@ -146,15 +152,35 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
 
   /** Drops lapsed tombstones and upgrades legacy boolean ones, so per-user storage stays bounded. */
   private pruneExpiredTombstones(now: number): void {
-    for (const [key, value] of this.ctx.storage.kv.list<unknown>({
-      prefix: DELETED_SESSION_KEY_PREFIX,
-    })) {
+    const cursor = this.ctx.storage.kv.get<string>(TOMBSTONE_PRUNE_CURSOR_KEY);
+    let entries = this.listTombstoneBatch(cursor);
+    if (cursor !== undefined && entries.length === 0) {
+      // The cursor points past the last tombstone; wrap around from the start.
+      entries = this.listTombstoneBatch(undefined);
+    }
+    const hasMore = entries.length > TOMBSTONE_PRUNE_BATCH_SIZE;
+    const batch = entries.slice(0, TOMBSTONE_PRUNE_BATCH_SIZE);
+    for (const [key, value] of batch) {
       if (typeof value !== 'number') {
         this.ctx.storage.kv.put(key, now + SESSION_ACCESS_TOMBSTONE_TTL_MS);
       } else if (value <= now) {
         this.ctx.storage.kv.delete(key);
       }
     }
+    if (hasMore && batch.length > 0) {
+      this.ctx.storage.kv.put(TOMBSTONE_PRUNE_CURSOR_KEY, batch[batch.length - 1][0] as string);
+    } else if (cursor !== undefined) {
+      this.ctx.storage.kv.delete(TOMBSTONE_PRUNE_CURSOR_KEY);
+    }
+  }
+
+  private listTombstoneBatch(startAfter: string | undefined): [string, unknown][] {
+    const entries = this.ctx.storage.kv.list<unknown>({
+      prefix: DELETED_SESSION_KEY_PREFIX,
+      limit: TOMBSTONE_PRUNE_BATCH_SIZE + 1,
+      ...(startAfter === undefined ? {} : { startAfter }),
+    });
+    return [...entries];
   }
 }
 

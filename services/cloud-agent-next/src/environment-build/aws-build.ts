@@ -21,6 +21,7 @@ import {
 } from './aws-egress-admission.js';
 import { resolveBuildScmCredential, awsBuildOutboundContainerId } from './scm-credentials.js';
 import { buildInputMembers } from './build-input.js';
+import { memberCloneUrl } from '../session/environment-launch.js';
 import {
   BuildInactiveError,
   BuilderStateInvalidError,
@@ -96,11 +97,18 @@ export function createAwsByocConfigurationCache(input: {
   return { resolve, invalidate };
 }
 
-/** The build's requested destinations, before the shared builder adds Kilo's own. */
-function buildAllowlist({ input }: AwsPinnedBuild): readonly string[] | undefined {
-  return input.egressPolicy?.egressMode === 'allowlist'
-    ? (input.egressPolicy.egressAllowlist ?? [])
-    : undefined;
+/** The build's allowlist, including every repository host it checks out from. */
+function buildAllowlist(
+  env: AwsBuildContextDeps['env'],
+  { input }: AwsPinnedBuild
+): readonly string[] | undefined {
+  if (input.egressPolicy?.egressMode !== 'allowlist') return undefined;
+  return buildNativeEgressAllowlist({
+    env,
+    allowlist: input.egressPolicy.egressAllowlist ?? [],
+    providerRoutingTargets: [],
+    repositoryUrls: buildInputMembers(input).map(memberCloneUrl),
+  });
 }
 
 /**
@@ -113,7 +121,7 @@ export function awsBuildEgressContext(
   available: boolean
 ): AwsBuildEgressContext {
   const { allocation, build, state } = context;
-  const allowlist = buildAllowlist(context);
+  const allowlist = buildAllowlist(env, context);
   const scm = state.scm === 'retired' ? undefined : state.scm;
   const scmActive = available && scm !== undefined;
   const ec2 = state.workspace ?? null;
@@ -140,10 +148,7 @@ export function awsBuildEgressContext(
       build.input,
       state.scm === 'retired' ? 'retired' : 'active',
     ]),
-    allowlist:
-      allowlist === undefined
-        ? undefined
-        : buildNativeEgressAllowlist({ env, allowlist, providerRoutingTargets: [] }),
+    allowlist,
     // Build input stores no audit setting, so build egress is not audited.
     audit: false,
   };
@@ -306,7 +311,7 @@ export function createAwsEnvironmentBuildServices(
       });
       const context = await contexts.active(allocation.buildId);
       contexts.assertAllocation(context, allocation);
-      const allowlist = buildAllowlist(context);
+      const allowlist = buildAllowlist(deps.env, context);
       // Build input stores no audit setting, so build egress is not audited.
       return ec2.launch(allocation, launch, state, () => contexts.assertActive(context), {
         ...(allowlist === undefined ? {} : { allowlist }),

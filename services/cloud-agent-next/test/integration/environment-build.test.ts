@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   EnvironmentReference,
   EnvironmentReferenceRepository,
+  EnvironmentRepositoryIdentity,
 } from '@kilocode/cloud-agent-profile';
 import {
   EnvironmentBuildCoordinator,
@@ -54,10 +55,17 @@ type Harness = {
   environment: { revision: number; deleted: boolean; access: 'manage' | 'read' | 'none' };
   /** The repositories of a multi-repository environment; null for a one-repository one. */
   repositories: EnvironmentReferenceRepository[] | null;
+  /** The single repository identity of a V1 environment; defaults to the GitHub fixture. */
+  v1Repository?: EnvironmentRepositoryIdentity;
+  /** The saved egress policy of the environment; null adds none. */
+  egressMode: 'allowlist' | 'unrestricted' | null;
+  egressAllowlist?: string[];
   launches: Array<{
     allocation: BuilderAllocation;
     runner: { url: string; credential: string };
     networkSecretHosts?: string[];
+    egressAllowlist?: string[];
+    repositoryUrls?: string[];
   }>;
   captures: Array<{ captureId: string }>;
   snapshotsTaken: Map<string, number>;
@@ -92,7 +100,7 @@ function reference(harness: Harness): EnvironmentReference {
     configurationRevision: harness.environment.revision,
   };
   return harness.repositories === null
-    ? { ...base, repository: REPOSITORY }
+    ? { ...base, repository: harness.v1Repository ?? REPOSITORY }
     : { ...base, repositories: harness.repositories };
 }
 
@@ -113,6 +121,7 @@ async function setup(): Promise<Harness> {
     stub,
     environment: { revision: 1, deleted: false, access: 'manage' },
     repositories: null,
+    egressMode: null,
     launches: [],
     captures: [],
     snapshotsTaken: new Map(),
@@ -146,6 +155,8 @@ async function setup(): Promise<Harness> {
           allocation,
           runner: launch.runner,
           networkSecretHosts: launch.networkSecretHosts,
+          egressAllowlist: launch.egressAllowlist,
+          repositoryUrls: launch.repositoryUrls,
         });
       },
       capture: async captureId => {
@@ -206,7 +217,10 @@ async function setup(): Promise<Harness> {
                 plainVars: { PLAIN: 'value' },
                 networkSecrets: harness.networkSecrets,
                 sandboxAllocation: null,
-                egressMode: null,
+                egressMode: harness.egressMode,
+                ...(harness.egressAllowlist === undefined
+                  ? {}
+                  : { egressAllowlist: harness.egressAllowlist }),
                 encryptedSecrets: {
                   TOKEN: {
                     encryptedData: 'x',
@@ -990,6 +1004,49 @@ describe('sandbox v1 build admission', () => {
     await expect(
       harness.stub.acceptedBuild({ environmentId: harness.environmentId, requestId })
     ).resolves.toEqual({ kind: 'none' });
+  });
+});
+
+describe('build egress allowlist', () => {
+  it('passes a self-hosted GitLab repository URL for a V1 allowlist build', async () => {
+    const h = await setup();
+    h.v1Repository = {
+      platform: 'gitlab',
+      cloneUrl: 'https://gitlab.example.com/team/repository.git',
+    };
+    h.egressMode = 'allowlist';
+    h.egressAllowlist = ['registry.example.com'];
+    await readyBuild(h);
+    expect(h.launches).toHaveLength(1);
+    expect(h.launches[0]?.egressAllowlist).toEqual(['registry.example.com']);
+    expect(h.launches[0]?.repositoryUrls).toEqual([
+      'https://gitlab.example.com/team/repository.git',
+    ]);
+  });
+
+  it('passes every repository URL for a V2 allowlist build', async () => {
+    const h = await setup();
+    h.repositories = [
+      {
+        identity: { platform: 'gitlab', cloneUrl: 'https://gitlab.one.example/team/one.git' },
+        repoFullName: 'team/one',
+        leaf: 'one',
+      },
+      {
+        identity: { platform: 'gitlab', cloneUrl: 'https://gitlab.two.example/team/two.git' },
+        repoFullName: 'team/two',
+        leaf: 'two',
+      },
+    ];
+    h.egressMode = 'allowlist';
+    h.egressAllowlist = ['registry.example.com'];
+    await readyBuild(h);
+    expect(h.launches).toHaveLength(1);
+    expect(h.launches[0]?.egressAllowlist).toEqual(['registry.example.com']);
+    expect(h.launches[0]?.repositoryUrls).toEqual([
+      'https://gitlab.one.example/team/one.git',
+      'https://gitlab.two.example/team/two.git',
+    ]);
   });
 });
 

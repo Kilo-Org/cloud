@@ -2,7 +2,7 @@
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
 
-import { useState } from 'react';
+import React, { useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { formatMicrodollars, formatRelativeTime } from '@/lib/admin-utils';
 import {
@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/accordion';
 import { Button } from '@/components/ui/button';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useRouter } from 'next/navigation';
 import { useTRPC } from '@/lib/trpc/utils';
 import { toast } from 'sonner';
 import { AlertTriangle, CheckCircle, Loader2 } from 'lucide-react';
@@ -67,6 +68,7 @@ export function UserAdminUsageBilling({
   autoTopUpConfig,
 }: UserDetailProps) {
   const queryClient = useQueryClient();
+  const router = useRouter();
   const trpc = useTRPC();
   const [balanceResult, setBalanceResult] = useState<UserBalanceUpdates | null>(null);
   const [devDollarAmount, setDevDollarAmount] = useState('0.01');
@@ -78,7 +80,7 @@ export function UserAdminUsageBilling({
           setBalanceResult(data);
         } else {
           setBalanceResult(null);
-          void queryClient.invalidateQueries({ queryKey: ['admin-user', id] });
+          router.refresh();
           void queryClient.invalidateQueries({ queryKey: ['admin-user-credit-transactions', id] });
           const fixes = [];
           if (data.accounting_error_mUsd !== 0)
@@ -106,7 +108,7 @@ export function UserAdminUsageBilling({
     trpc.admin.users.DEV_ONLY_messUpBalance.mutationOptions({
       onSuccess: () => {
         setBalanceResult(null);
-        void queryClient.invalidateQueries({ queryKey: ['admin-user', id] });
+        router.refresh();
         toast.success('Balance messed up!');
       },
       onError: err => {
@@ -133,7 +135,7 @@ export function UserAdminUsageBilling({
       }
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['admin-user', id] });
+      router.refresh();
     },
   });
 
@@ -160,7 +162,7 @@ export function UserAdminUsageBilling({
     },
     onSuccess: () => {
       setBalanceResult(null);
-      void queryClient.invalidateQueries({ queryKey: ['admin-user', id] });
+      router.refresh();
       void queryClient.invalidateQueries({ queryKey: ['admin-user-credit-transactions', id] });
       toast.success('Inserted usage record');
     },

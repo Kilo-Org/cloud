@@ -19,8 +19,18 @@ export const SESSION_ACCESS_TOMBSTONE_TTL_MS = 24 * 60 * 60 * 1000;
 /** Hard cap on cached scoped child-session resolutions per user. */
 export const MAX_SCOPED_CHILD_CACHE_ENTRIES = 128;
 
+/**
+ * How long a session's scope-identity fence blocks conflicting cache writes. Like the deletion
+ * tombstone, a day outlives any stalled validation while keeping per-user storage bounded.
+ */
+export const SESSION_ACCESS_SCOPE_FENCE_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** Hard cap on cached scope-identity fences per user. */
+export const MAX_SCOPE_IDENTITY_CACHE_ENTRIES = 128;
+
 const DELETED_SESSION_KEY_PREFIX = 'deletedSession/';
 const SCOPED_CHILD_KEY_PREFIX = 'scopedChild/';
+const SCOPE_IDENTITY_KEY_PREFIX = 'cloudAgentScope/';
 
 export type CachedSessionAccess = {
   sessionId: string;
@@ -44,8 +54,30 @@ type StoredScopedChildAccess = {
   expiresAt: number;
 };
 
+type StoredScopeIdentity = {
+  identity: string;
+  expiresAt: number;
+};
+
 function scopedChildKey(sessionId: string): string {
   return `${SCOPED_CHILD_KEY_PREFIX}${sessionId}`;
+}
+
+function scopeIdentityKey(sessionId: string): string {
+  return `${SCOPE_IDENTITY_KEY_PREFIX}${sessionId}`;
+}
+
+function scopeIdentity(
+  cloudAgentSessionScopeId: string | null,
+  organizationId: string | null
+): string {
+  return JSON.stringify([cloudAgentSessionScopeId, organizationId]);
+}
+
+function isStoredScopeIdentity(value: unknown): value is StoredScopeIdentity {
+  if (typeof value !== 'object' || value === null) return false;
+  const entry = value as Record<string, unknown>;
+  return typeof entry.identity === 'string' && typeof entry.expiresAt === 'number';
 }
 
 function isStoredScopedChildAccess(value: unknown): value is StoredScopedChildAccess {
@@ -128,13 +160,13 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
 
   async putScopedChildValidated(access: CachedScopedChildAccess): Promise<void> {
     if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
-    const scopeKey = `cloudAgentScope/${access.sessionId}`;
-    const scopeIdentity = JSON.stringify([access.cloudAgentSessionScopeId, access.organizationId]);
-    const existingScope = this.ctx.storage.kv.get(scopeKey);
-    if (existingScope !== undefined && existingScope !== scopeIdentity) return;
+    const now = Date.now();
+    const scopeKey = scopeIdentityKey(access.sessionId);
+    const expectedScope = scopeIdentity(access.cloudAgentSessionScopeId, access.organizationId);
+    const existingScope = this.liveScopeIdentity(scopeKey, now);
+    if (existingScope !== null && existingScope !== expectedScope) return;
 
     const key = scopedChildKey(access.sessionId);
-    const now = Date.now();
     const existing = this.ctx.storage.kv.get<unknown>(key);
     if (existing !== undefined && isStoredScopedChildAccess(existing)) {
       if (
@@ -149,7 +181,7 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     }
 
     this.pruneScopedChildEntries(now, key);
-    this.ctx.storage.kv.put(scopeKey, scopeIdentity);
+    this.writeScopeIdentity(scopeKey, expectedScope, now);
     const stored: StoredScopedChildAccess = {
       organizationId: access.organizationId,
       cloudAgentSessionScopeId: access.cloudAgentSessionScopeId,
@@ -162,15 +194,18 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
 
   async putValidated(access: CachedSessionAccess): Promise<void> {
     if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
-    const scopeKey = `cloudAgentScope/${access.sessionId}`;
-    const scopeIdentity = JSON.stringify([
-      access.cloudAgentSessionScopeId ?? null,
-      access.organizationId ?? null,
-    ]);
-    const existingScope = this.ctx.storage.kv.get(scopeKey);
-    if (existingScope !== undefined && existingScope !== scopeIdentity) return;
-    if (access.cloudAgentSessionScopeId != null) this.ctx.storage.kv.put(scopeKey, scopeIdentity);
     const now = Date.now();
+    const scopeKey = scopeIdentityKey(access.sessionId);
+    const expectedScope = scopeIdentity(
+      access.cloudAgentSessionScopeId ?? null,
+      access.organizationId ?? null
+    );
+    const existingScope = this.liveScopeIdentity(scopeKey, now);
+    if (existingScope !== null && existingScope !== expectedScope) return;
+    if (this.scopedChildConflictsWith(access, now)) return;
+    if (access.cloudAgentSessionScopeId != null) {
+      this.writeScopeIdentity(scopeKey, expectedScope, now);
+    }
     const authorizationExpiresAt = now + SESSION_ACCESS_CACHE_TTL_MS;
     // Expired rows are unreadable but would otherwise accumulate forever;
     // purging on write keeps per-user storage bounded without a schedule.
@@ -200,7 +235,7 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
       `${DELETED_SESSION_KEY_PREFIX}${sessionId}`,
       Date.now() + SESSION_ACCESS_TOMBSTONE_TTL_MS
     );
-    this.ctx.storage.kv.delete(`cloudAgentScope/${sessionId}`);
+    this.ctx.storage.kv.delete(scopeIdentityKey(sessionId));
     this.ctx.storage.kv.delete(scopedChildKey(sessionId));
     this.db.delete(sessions).where(eq(sessions.session_id, sessionId)).run();
   }
@@ -211,6 +246,8 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
   }
 
   async invalidateOrganization(organizationId: string): Promise<void> {
+    // Scope-identity fences survive invalidation so a late unscoped write cannot replace an
+    // adopted child scope; only the cached resolutions and access rows are evicted.
     for (const [key, value] of this.ctx.storage.kv.list<unknown>({
       prefix: SCOPED_CHILD_KEY_PREFIX,
     })) {
@@ -246,6 +283,77 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     if (stored > now) return stored;
     this.ctx.storage.kv.delete(key);
     return null;
+  }
+
+  /** Returns the live fence identity, dropping an invalid or lapsed entry. Legacy string fences
+   * are kept until the next prune upgrades them with an expiry. */
+  private liveScopeIdentity(scopeKey: string, now: number): string | null {
+    const stored = this.ctx.storage.kv.get<unknown>(scopeKey);
+    if (stored === undefined) return null;
+    if (typeof stored === 'string') return stored;
+    if (!isStoredScopeIdentity(stored) || stored.expiresAt <= now) {
+      this.ctx.storage.kv.delete(scopeKey);
+      return null;
+    }
+    return stored.identity;
+  }
+
+  /** Bounds scope-identity fences and refreshes the fence for the session being written. */
+  private writeScopeIdentity(scopeKey: string, identity: string, now: number): void {
+    this.pruneScopeIdentityEntries(now, scopeKey);
+    const stored: StoredScopeIdentity = {
+      identity,
+      expiresAt: now + SESSION_ACCESS_SCOPE_FENCE_TTL_MS,
+    };
+    this.ctx.storage.kv.put(scopeKey, stored);
+  }
+
+  /**
+   * Drops lapsed scope-identity fences, upgrades legacy string fences with an expiry, and evicts
+   * the oldest fences past the hard cap while keeping the fence for `currentKey`.
+   */
+  private pruneScopeIdentityEntries(now: number, currentKey: string): void {
+    const live: Array<{ key: string; expiresAt: number }> = [];
+    for (const [key, value] of this.ctx.storage.kv.list<unknown>({
+      prefix: SCOPE_IDENTITY_KEY_PREFIX,
+    })) {
+      if (typeof value === 'string') {
+        const expiresAt = now + SESSION_ACCESS_SCOPE_FENCE_TTL_MS;
+        this.ctx.storage.kv.put(key, { identity: value, expiresAt } satisfies StoredScopeIdentity);
+        live.push({ key, expiresAt });
+        continue;
+      }
+      if (!isStoredScopeIdentity(value) || value.expiresAt <= now) {
+        this.ctx.storage.kv.delete(key);
+        continue;
+      }
+      live.push({ key, expiresAt: value.expiresAt });
+    }
+    live.sort((a, b) => a.expiresAt - b.expiresAt);
+    const currentLive = live.some(entry => entry.key === currentKey);
+    // When the current fence is already live it occupies one slot; otherwise keep a slot free
+    // for the fence about to be written.
+    const limit = currentLive
+      ? MAX_SCOPE_IDENTITY_CACHE_ENTRIES
+      : MAX_SCOPE_IDENTITY_CACHE_ENTRIES - 1;
+    let excess = live.length - limit;
+    for (const entry of live) {
+      if (excess <= 0) break;
+      if (entry.key === currentKey) continue;
+      this.ctx.storage.kv.delete(entry.key);
+      excess -= 1;
+    }
+  }
+
+  private scopedChildConflictsWith(access: CachedSessionAccess, now: number): boolean {
+    const stored = this.ctx.storage.kv.get<unknown>(scopedChildKey(access.sessionId));
+    if (stored === undefined || !isStoredScopedChildAccess(stored) || stored.expiresAt <= now) {
+      return false;
+    }
+    return (
+      stored.cloudAgentSessionScopeId !== (access.cloudAgentSessionScopeId ?? null) ||
+      stored.organizationId !== (access.organizationId ?? null)
+    );
   }
 
   /** Drops expired scoped child entries and evicts the oldest ones past the hard cap. */

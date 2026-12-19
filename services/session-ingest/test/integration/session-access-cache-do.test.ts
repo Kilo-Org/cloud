@@ -2,7 +2,9 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import {
   MAX_SCOPED_CHILD_CACHE_ENTRIES,
+  MAX_SCOPE_IDENTITY_CACHE_ENTRIES,
   SESSION_ACCESS_CACHE_TTL_MS,
+  SESSION_ACCESS_SCOPE_FENCE_TTL_MS,
   SESSION_ACCESS_TOMBSTONE_TTL_MS,
 } from '../../src/dos/SessionAccessCacheDO';
 
@@ -282,10 +284,146 @@ describe('SessionAccessCacheDO integration', () => {
     await expect(stub.getScopedChildAccess(newestSessionId)).resolves.toMatchObject({
       sessionId: newestSessionId,
     });
-    const entryCount = await runInDurableObject(stub, async (_instance, state) => {
-      return [...state.storage.kv.list({ prefix: 'scopedChild/' })].length;
+    const keys = await runInDurableObject(stub, async (_instance, state) => {
+      return [...state.storage.kv.list()].map(([key]) => key);
     });
-    expect(entryCount).toBe(MAX_SCOPED_CHILD_CACHE_ENTRIES);
+    const scopedChildKeys = keys.filter(key => key.startsWith('scopedChild/'));
+    const scopeIdentityKeys = keys.filter(key => key.startsWith('cloudAgentScope/'));
+    expect(scopedChildKeys).toHaveLength(MAX_SCOPED_CHILD_CACHE_ENTRIES);
+    expect(scopeIdentityKeys).toHaveLength(MAX_SCOPE_IDENTITY_CACHE_ENTRIES);
+    expect(keys).toHaveLength(MAX_SCOPED_CHILD_CACHE_ENTRIES + MAX_SCOPE_IDENTITY_CACHE_ENTRIES);
+  });
+
+  it('bounds scope identity fences and evicts the oldest', async () => {
+    const stub = getStub('usr_scope_identity_cap');
+    const sessionIds = Array.from(
+      { length: MAX_SCOPE_IDENTITY_CACHE_ENTRIES },
+      (_, index) => `ses_scope_${String(index).padStart(20, '0')}`
+    );
+    for (const sessionId of sessionIds) {
+      await stub.putValidated({
+        sessionId,
+        organizationId: null,
+        cloudAgentSessionScopeId: 'workspace_root',
+      });
+    }
+
+    const newestSessionId = 'ses_scope_newest';
+    await stub.putValidated({
+      sessionId: newestSessionId,
+      organizationId: null,
+      cloudAgentSessionScopeId: 'workspace_root',
+    });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const fenceKeys = [...state.storage.kv.list({ prefix: 'cloudAgentScope/' })].map(
+        ([key]) => key
+      );
+      expect(fenceKeys).toHaveLength(MAX_SCOPE_IDENTITY_CACHE_ENTRIES);
+      expect(fenceKeys).not.toContain(`cloudAgentScope/${sessionIds[0]}`);
+      expect(fenceKeys).toContain(`cloudAgentScope/${newestSessionId}`);
+
+      const [entry] = [
+        ...state.storage.kv.list<{ identity: string; expiresAt: number }>({
+          prefix: 'cloudAgentScope/',
+        }),
+      ];
+      expect(entry).toBeDefined();
+      const value = entry![1];
+      expect(typeof value.identity).toBe('string');
+      expect(value.expiresAt).toBeGreaterThan(Date.now());
+      expect(value.expiresAt).toBeLessThanOrEqual(Date.now() + SESSION_ACCESS_SCOPE_FENCE_TTL_MS);
+    });
+  });
+
+  it('drops lapsed scope identity fences and unblocks conflicting writes below capacity', async () => {
+    const stub = getStub('usr_scope_identity_expiry');
+    const firstSessionId = 'ses_scope_expired_00000000000000001';
+    const secondSessionId = 'ses_scope_expired_00000000000000002';
+    for (const sessionId of [firstSessionId, secondSessionId]) {
+      await stub.putValidated({
+        sessionId,
+        organizationId: null,
+        cloudAgentSessionScopeId: 'workspace_root',
+      });
+    }
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (const sessionId of [firstSessionId, secondSessionId]) {
+        const key = `cloudAgentScope/${sessionId}`;
+        const value = state.storage.kv.get<{ identity: string; expiresAt: number }>(key);
+        expect(value).toBeDefined();
+        if (value !== undefined) state.storage.kv.put(key, { ...value, expiresAt: Date.now() - 1 });
+      }
+    });
+
+    // Well below the hard cap, so only the expiry checks can drop the lapsed fences.
+    await stub.putValidated({
+      sessionId: firstSessionId,
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      cloudAgentSessionScopeId: 'workspace_other',
+    });
+
+    await expect(stub.getAccess(firstSessionId)).resolves.toEqual({
+      sessionId: firstSessionId,
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      cloudAgentSessionScopeId: 'workspace_other',
+    });
+
+    const fenceKeys = await runInDurableObject(stub, async (_instance, state) => {
+      return [...state.storage.kv.list({ prefix: 'cloudAgentScope/' })].map(([key]) => key);
+    });
+    expect(fenceKeys).toEqual([`cloudAgentScope/${firstSessionId}`]);
+  });
+
+  it('keeps the scope identity fence after invalidating the organization', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const stub = getStub('usr_scope_fence_survives_invalidation');
+    const scopedChild = {
+      sessionId,
+      organizationId,
+      cloudAgentSessionScopeId: 'workspace_root',
+      cloudAgentWorktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      memberRootKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+    };
+    await stub.putScopedChildValidated(scopedChild);
+
+    await stub.invalidateOrganization(organizationId);
+    await expect(stub.getScopedChildAccess(sessionId)).resolves.toBeNull();
+
+    await stub.putValidated({
+      sessionId,
+      organizationId: '22222222-2222-4222-8222-222222222222',
+      cloudAgentSessionScopeId: 'workspace_other',
+    });
+    await expect(stub.getAccess(sessionId)).resolves.toBeNull();
+
+    await stub.putValidated({
+      sessionId,
+      organizationId,
+      cloudAgentSessionScopeId: 'workspace_root',
+    });
+    await expect(stub.getAccess(sessionId)).resolves.toEqual({
+      sessionId,
+      organizationId,
+      cloudAgentSessionScopeId: 'workspace_root',
+    });
+
+    const reverseSessionId = 'ses_abcdefghijklmnopqrstuvwxyz';
+    await stub.putValidated({
+      sessionId: reverseSessionId,
+      organizationId,
+      cloudAgentSessionScopeId: 'workspace_root',
+    });
+    await stub.invalidateOrganization(organizationId);
+    await stub.putScopedChildValidated({
+      ...scopedChild,
+      sessionId: reverseSessionId,
+      organizationId: '22222222-2222-4222-8222-222222222222',
+      cloudAgentSessionScopeId: 'workspace_other',
+    });
+    await expect(stub.getScopedChildAccess(reverseSessionId)).resolves.toBeNull();
   });
 
   it('blocks scoped child caching for a tombstoned session and invalidates it explicitly', async () => {
@@ -345,5 +483,31 @@ describe('SessionAccessCacheDO integration', () => {
     });
 
     await expect(stub.getScopedChildAccess(sessionId)).resolves.toBeNull();
+  });
+
+  it('refuses an access cache write whose scope conflicts with a scoped child entry', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const stub = getStub('usr_scoped_child_identity_reverse');
+    const scopedChild = {
+      sessionId,
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      cloudAgentSessionScopeId: 'workspace_root',
+      cloudAgentWorktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      memberRootKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+    };
+    await stub.putScopedChildValidated(scopedChild);
+    await runInDurableObject(stub, async (_instance, state) => {
+      // Remove the mirrored scope fence so only the live scoped child entry can reject the write.
+      state.storage.kv.delete(`cloudAgentScope/${sessionId}`);
+      expect(state.storage.kv.get(`scopedChild/${sessionId}`)).toBeDefined();
+    });
+    await stub.putValidated({
+      sessionId,
+      organizationId: '22222222-2222-4222-8222-222222222222',
+      cloudAgentSessionScopeId: 'workspace_other',
+    });
+
+    await expect(stub.getAccess(sessionId)).resolves.toBeNull();
+    await expect(stub.getScopedChildAccess(sessionId)).resolves.toEqual(scopedChild);
   });
 });

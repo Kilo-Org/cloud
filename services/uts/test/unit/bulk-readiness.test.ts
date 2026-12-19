@@ -85,7 +85,7 @@ describe('renewReadiness', () => {
     { label: 'an exact replay', stored: '7', replay: true, expected: true },
     { label: 'a replay with another cutoff', stored: '7', replay: false, expected: false },
     { label: 'a stale generation', stored: '8', replay: true, expected: false },
-    { label: 'an out-of-window newer generation', stored: '7', replay: false, expected: false },
+    { label: 'an out-of-window newer generation', stored: '6', replay: false, expected: false },
   ])(
     'returns $expected for $label without bootstrapping or opening a transaction',
     async ({ stored, replay, expected }) => {

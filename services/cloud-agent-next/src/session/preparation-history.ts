@@ -9,6 +9,11 @@ import type { StoredEvent } from '../websocket/types.js';
 import { logger } from '../logger.js';
 
 const OUTPUT_TAIL_MAX_BYTES = 65_536;
+const OUTPUT_BUFFER_MAX_ENTRIES = 32;
+const OUTPUT_BUFFER_MAX_PENDING_BYTES = OUTPUT_TAIL_MAX_BYTES;
+const OUTPUT_BUFFER_FLUSH_MS = 1_000;
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
 
 // attemptId is the value embedded in the `entity_id` key and, via
 // findByEntityPrefix, in a query prefix; triggerMessageId is persisted in the
@@ -32,8 +37,8 @@ function isValidPreparationId(value: string): boolean {
 }
 
 type PreparationSnapshot =
-  | { action: 'attempt_snapshot'; attempt: Omit<PreparationAttempt, 'steps'> }
-  | { action: 'step_snapshot'; stepSnapshot: PreparationStepSnapshot };
+  | { action: 'attempt_snapshot'; attemptId?: string; attempt: Omit<PreparationAttempt, 'steps'> }
+  | { action: 'step_snapshot'; attemptId?: string; stepSnapshot: PreparationStepSnapshot };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -62,11 +67,20 @@ function parseSnapshot(payload: string): PreparationSnapshot | null {
   try {
     const data: unknown = JSON.parse(payload);
     if (!isRecord(data)) return null;
+    const attemptId = typeof data.attemptId === 'string' ? data.attemptId : undefined;
     if (data.action === 'attempt_snapshot' && isRecord(data.attempt)) {
-      return { action: data.action, attempt: data.attempt as Omit<PreparationAttempt, 'steps'> };
+      return {
+        action: data.action,
+        ...(attemptId === undefined ? {} : { attemptId }),
+        attempt: data.attempt as Omit<PreparationAttempt, 'steps'>,
+      };
     }
     if (data.action === 'step_snapshot' && isRecord(data.stepSnapshot)) {
-      return { action: data.action, stepSnapshot: data.stepSnapshot as PreparationStepSnapshot };
+      return {
+        action: data.action,
+        ...(attemptId === undefined ? {} : { attemptId }),
+        stepSnapshot: data.stepSnapshot as PreparationStepSnapshot,
+      };
     }
   } catch {
     return null;
@@ -74,12 +88,51 @@ function parseSnapshot(payload: string): PreparationSnapshot | null {
   return null;
 }
 
-function utf8Tail(text: string, maxBytes: number): { text: string; truncated: boolean } {
-  const bytes = new TextEncoder().encode(text);
-  if (bytes.length <= maxBytes) return { text, truncated: false };
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else bytes += 3;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+export function utf8Tail(
+  text: string,
+  maxBytes: number = OUTPUT_TAIL_MAX_BYTES
+): { text: string; truncated: boolean } {
+  return appendOutputTail(undefined, text, maxBytes);
+}
+
+export function appendOutputTail(
+  existing: string | undefined,
+  chunk: string,
+  maxBytes: number = OUTPUT_TAIL_MAX_BYTES
+): { text: string; truncated: boolean } {
+  const prefix = existing ?? '';
+  if (chunk.length === 0) return { text: prefix, truncated: false };
+  const combined = prefix.length === 0 ? chunk : `${prefix}${chunk}`;
+  // A UTF-16 code unit encodes to one to three UTF-8 bytes (a surrogate pair
+  // is four bytes for two units).
+  if (combined.length * 3 <= maxBytes) return { text: combined, truncated: false };
+  if (isAscii(combined)) {
+    return combined.length <= maxBytes
+      ? { text: combined, truncated: false }
+      : { text: combined.slice(combined.length - maxBytes), truncated: true };
+  }
+  const bytes = UTF8_ENCODER.encode(combined);
+  if (bytes.length <= maxBytes) return { text: combined, truncated: false };
   let start = bytes.length - maxBytes;
   while (start < bytes.length && (bytes[start] & 0b1100_0000) === 0b1000_0000) start++;
-  return { text: new TextDecoder().decode(bytes.subarray(start)), truncated: true };
+  return { text: UTF8_DECODER.decode(bytes.subarray(start)), truncated: true };
 }
 
 function isTerminal(
@@ -163,7 +216,8 @@ function settleRunningSteps(
 export function materializePreparationEvent(
   eventQueries: SessionEventQueries,
   event: Pick<StoredEvent, 'execution_id' | 'session_id' | 'timestamp'>,
-  data: unknown
+  data: unknown,
+  outputBuffer?: PreparationOutputBuffer
 ): boolean {
   if (!isPreparationEvent(data) || data.action.endsWith('_snapshot')) return false;
   if (!isValidPreparationId(data.attemptId) || !isValidPreparationId(data.triggerMessageId)) {
@@ -184,14 +238,18 @@ export function materializePreparationEvent(
       .warn('Rejected preparation event with invalid id');
     return false;
   }
+  const isOutput = data.action === 'step_output';
+  if (outputBuffer !== undefined && !isOutput) outputBuffer.flush();
   const attemptId = data.attemptId;
   const attemptIdKey = attemptEntityId(attemptId);
-  const existingAttempt = eventQueries.findByEntityId(attemptIdKey);
+  const bufferedAttempt = isOutput ? outputBuffer?.getAttempt(attemptIdKey) : undefined;
+  const existingAttempt = bufferedAttempt ? null : eventQueries.findByEntityId(attemptIdKey);
   const existingAttemptSnapshot = existingAttempt ? parseSnapshot(existingAttempt.payload) : null;
   let attempt =
-    existingAttemptSnapshot?.action === 'attempt_snapshot'
+    bufferedAttempt?.attempt ??
+    (existingAttemptSnapshot?.action === 'attempt_snapshot'
       ? existingAttemptSnapshot.attempt
-      : undefined;
+      : undefined);
 
   if (data.action === 'attempt_started') {
     if (attempt && (isTerminal(attempt.status) || attempt.revision >= data.revision)) return false;
@@ -246,12 +304,14 @@ export function materializePreparationEvent(
 
   if (!('stepId' in data) || typeof data.stepId !== 'string') return false;
   const entityId = stepEntityId(attemptId, data.stepId);
-  const existingStep = eventQueries.findByEntityId(entityId);
+  const bufferedStep = isOutput ? outputBuffer?.getStep(entityId) : undefined;
+  const existingStep = bufferedStep ? null : eventQueries.findByEntityId(entityId);
   const existingStepSnapshot = existingStep ? parseSnapshot(existingStep.payload) : null;
   let step =
-    existingStepSnapshot?.action === 'step_snapshot'
+    bufferedStep?.step ??
+    (existingStepSnapshot?.action === 'step_snapshot'
       ? existingStepSnapshot.stepSnapshot
-      : undefined;
+      : undefined);
 
   if (data.action === 'step_started') {
     if (step && step.revision >= data.revision) return false;
@@ -281,7 +341,7 @@ export function materializePreparationEvent(
         revision: data.revision,
       };
     } else if (data.action === 'step_output') {
-      const tail = utf8Tail(`${step.outputTail ?? ''}${data.output}`, OUTPUT_TAIL_MAX_BYTES);
+      const tail = appendOutputTail(step.outputTail, data.output, OUTPUT_TAIL_MAX_BYTES);
       step = {
         ...step,
         outputTail: tail.text,
@@ -311,6 +371,19 @@ export function materializePreparationEvent(
   }
 
   const updatedAttempt = { ...attempt, revision: data.revision };
+  if (isOutput && outputBuffer !== undefined) {
+    outputBuffer.bufferStepOutput({
+      entityId,
+      attemptIdKey,
+      attempt: updatedAttempt,
+      step,
+      appendedBytes: utf8ByteLength(data.output),
+      executionId: event.execution_id,
+      sessionId: event.session_id,
+      timestamp: event.timestamp,
+    });
+    return true;
+  }
   writeSnapshot(eventQueries, event, entityId, updatedAttempt, {
     action: 'step_snapshot',
     stepSnapshot: step,
@@ -334,6 +407,20 @@ export function readPreparationAttempt(
   return snapshot?.action === 'attempt_snapshot' ? snapshot.attempt : null;
 }
 
+export function comparePreparationSteps(
+  a: PreparationStepSnapshot,
+  b: PreparationStepSnapshot
+): number {
+  if ((a.startedRevision === undefined) !== (b.startedRevision === undefined)) {
+    return a.startedRevision === undefined ? -1 : 1;
+  }
+  return (
+    (a.startedRevision ?? 0) - (b.startedRevision ?? 0) ||
+    a.startedAt - b.startedAt ||
+    a.id.localeCompare(b.id)
+  );
+}
+
 /** Read the materialized step snapshots of one attempt. */
 export function readPreparationSteps(
   eventQueries: SessionEventQueries,
@@ -344,16 +431,7 @@ export function readPreparationSteps(
     const snapshot = parseSnapshot(row.payload);
     if (snapshot?.action === 'step_snapshot') steps.push(snapshot.stepSnapshot);
   }
-  return steps.sort((a, b) => {
-    if ((a.startedRevision === undefined) !== (b.startedRevision === undefined)) {
-      return a.startedRevision === undefined ? -1 : 1;
-    }
-    return (
-      (a.startedRevision ?? 0) - (b.startedRevision ?? 0) ||
-      a.startedAt - b.startedAt ||
-      a.id.localeCompare(b.id)
-    );
-  });
+  return steps.sort(comparePreparationSteps);
 }
 
 export function readLatestPreparationAttemptForMessage(
@@ -375,19 +453,191 @@ export function readLatestPreparationAttemptForMessage(
  * Step output is left out: only an opened step shows it, and the stream sends it.
  */
 export function listPreparationAttempts(eventQueries: SessionEventQueries): PreparationAttempt[] {
-  const attempts: PreparationAttempt[] = [];
+  const attemptsById = new Map<string, PreparationAttempt>();
+  const stepsById = new Map<string, PreparationStepSnapshot[]>();
   for (const row of eventQueries.findByEntityPrefix('preparation/attempt/')) {
     const snapshot = parseSnapshot(row.payload);
-    if (snapshot?.action !== 'attempt_snapshot') continue;
-    const steps = readPreparationSteps(eventQueries, snapshot.attempt.id).map(
-      ({ outputTail: _outputTail, outputTruncated: _outputTruncated, ...step }) => step
-    );
-    attempts.push({ ...snapshot.attempt, steps });
+    if (snapshot?.action === 'attempt_snapshot') {
+      attemptsById.set(snapshot.attempt.id, { ...snapshot.attempt, steps: [] });
+    } else if (snapshot?.action === 'step_snapshot') {
+      const attemptId = snapshot.attemptId;
+      if (attemptId === undefined) continue;
+      const steps = stepsById.get(attemptId);
+      if (steps === undefined) stepsById.set(attemptId, [snapshot.stepSnapshot]);
+      else steps.push(snapshot.stepSnapshot);
+    }
+  }
+  const attempts: PreparationAttempt[] = [];
+  for (const [attemptId, attempt] of attemptsById) {
+    const steps = (stepsById.get(attemptId) ?? [])
+      .sort(comparePreparationSteps)
+      .map(({ outputTail: _outputTail, outputTruncated: _outputTruncated, ...step }) => step);
+    attempts.push({ ...attempt, steps });
   }
   return attempts.sort((a, b) => a.startedAt - b.startedAt);
 }
 
 export type PreparationOutcome = { status: 'completed' } | { status: 'failed'; safeError: string };
+
+type BufferedStepOutput = {
+  entityId: string;
+  attempt: Omit<PreparationAttempt, 'steps'>;
+  step: PreparationStepSnapshot;
+  pendingBytes: number;
+  executionId: string;
+  sessionId: string;
+  timestamp: number;
+};
+
+type BufferedAttemptSnapshot = {
+  attemptIdKey: string;
+  attempt: Omit<PreparationAttempt, 'steps'>;
+  executionId: string;
+  sessionId: string;
+  timestamp: number;
+};
+
+export type PreparationOutputBuffer = {
+  readonly size: number;
+  getStep(entityId: string): BufferedStepOutput | undefined;
+  getAttempt(attemptIdKey: string): BufferedAttemptSnapshot | undefined;
+  bufferStepOutput(params: {
+    entityId: string;
+    attemptIdKey: string;
+    attempt: Omit<PreparationAttempt, 'steps'>;
+    step: PreparationStepSnapshot;
+    appendedBytes: number;
+    executionId: string;
+    sessionId: string;
+    timestamp: number;
+  }): void;
+  pendingAttemptRevision(attemptId: string): number | undefined;
+  flush(): void;
+  clear(): void;
+};
+
+/**
+ * Coalesces streaming step output into bounded snapshot writes. Live events
+ * still broadcast immediately; SQLite receives the latest step snapshot and
+ * attempt revision when a non-output event arrives, a read/finalization
+ * boundary flushes, the size threshold is reached, or the TTL timer fires.
+ */
+export function createPreparationOutputBuffer(options: {
+  eventQueries: SessionEventQueries;
+  maxEntries?: number;
+  maxPendingBytes?: number;
+  flushIntervalMs?: number;
+  onFlushError?: (error: unknown) => void;
+}): PreparationOutputBuffer {
+  const maxEntries = options.maxEntries ?? OUTPUT_BUFFER_MAX_ENTRIES;
+  const maxPendingBytes = options.maxPendingBytes ?? OUTPUT_BUFFER_MAX_PENDING_BYTES;
+  const flushIntervalMs = options.flushIntervalMs ?? OUTPUT_BUFFER_FLUSH_MS;
+  const onFlushError =
+    options.onFlushError ??
+    ((error: unknown) => {
+      logger
+        .withFields({ error: error instanceof Error ? error.message : String(error) })
+        .warn('Buffered preparation output flush failed');
+    });
+  const steps = new Map<string, BufferedStepOutput>();
+  const attempts = new Map<string, BufferedAttemptSnapshot>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearTimer(): void {
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    timer = undefined;
+  }
+
+  function flush(): void {
+    clearTimer();
+    if (steps.size === 0 && attempts.size === 0) return;
+    const bufferedSteps = [...steps.values()];
+    const bufferedAttempts = [...attempts.values()];
+    steps.clear();
+    attempts.clear();
+    for (const entry of bufferedSteps) {
+      try {
+        writeSnapshot(
+          options.eventQueries,
+          {
+            execution_id: entry.executionId,
+            session_id: entry.sessionId,
+            timestamp: entry.timestamp,
+          },
+          entry.entityId,
+          entry.attempt,
+          { action: 'step_snapshot', stepSnapshot: entry.step }
+        );
+      } catch (error) {
+        onFlushError(error);
+      }
+    }
+    for (const entry of bufferedAttempts) {
+      try {
+        writeSnapshot(
+          options.eventQueries,
+          {
+            execution_id: entry.executionId,
+            session_id: entry.sessionId,
+            timestamp: entry.timestamp,
+          },
+          entry.attemptIdKey,
+          entry.attempt,
+          { action: 'attempt_snapshot', attempt: entry.attempt }
+        );
+      } catch (error) {
+        onFlushError(error);
+      }
+    }
+  }
+
+  function clear(): void {
+    clearTimer();
+    steps.clear();
+    attempts.clear();
+  }
+
+  return {
+    get size() {
+      return steps.size;
+    },
+    getStep: entityId => steps.get(entityId),
+    getAttempt: attemptIdKey => attempts.get(attemptIdKey),
+    bufferStepOutput(params) {
+      if (!steps.has(params.entityId) && steps.size >= maxEntries) flush();
+      const existing = steps.get(params.entityId);
+      const pendingBytes = (existing?.pendingBytes ?? 0) + params.appendedBytes;
+      const attempt = params.attempt;
+      steps.set(params.entityId, {
+        entityId: params.entityId,
+        attempt,
+        step: params.step,
+        pendingBytes,
+        executionId: params.executionId,
+        sessionId: params.sessionId,
+        timestamp: params.timestamp,
+      });
+      attempts.set(params.attemptIdKey, {
+        attemptIdKey: params.attemptIdKey,
+        attempt,
+        executionId: params.executionId,
+        sessionId: params.sessionId,
+        timestamp: params.timestamp,
+      });
+      if (pendingBytes >= maxPendingBytes) flush();
+      else if (timer === undefined) {
+        timer = setTimeout(flush, flushIntervalMs);
+        (timer as unknown as { unref?: () => void }).unref?.();
+      }
+    },
+    pendingAttemptRevision(attemptId) {
+      return attempts.get(attemptEntityId(attemptId))?.attempt.revision;
+    },
+    flush,
+    clear,
+  };
+}
 
 /**
  * Drive a still-running attempt (and its running steps) to a terminal state

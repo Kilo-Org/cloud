@@ -1,5 +1,8 @@
 import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
-import { materializePreparationEvent } from '../session/preparation-history.js';
+import {
+  materializePreparationEvent,
+  type PreparationOutputBuffer,
+} from '../session/preparation-history.js';
 import type { StoredEvent } from '../websocket/types.js';
 
 export function applyControlPlanePreparingEvent(params: {
@@ -7,6 +10,7 @@ export function applyControlPlanePreparingEvent(params: {
   data: unknown;
   eventQueries: SessionEventQueries;
   broadcast: (event: StoredEvent) => void;
+  outputBuffer?: PreparationOutputBuffer;
 }): boolean {
   const record = isRecord(params.data) ? params.data : {};
   const timestamp =
@@ -21,7 +25,8 @@ export function applyControlPlanePreparingEvent(params: {
     payload: JSON.stringify(params.data),
     timestamp,
   };
-  if (!materializePreparationEvent(params.eventQueries, stored, params.data)) return false;
+  if (!materializePreparationEvent(params.eventQueries, stored, params.data, params.outputBuffer))
+    return false;
   params.broadcast(stored);
   return true;
 }

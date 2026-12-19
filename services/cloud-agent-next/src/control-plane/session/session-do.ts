@@ -266,6 +266,7 @@ import {
 import { createPreparationProgressRecorder } from '../../session/preparation-progress.js';
 import { isControlSession, sessionIdFromDoName } from '../../session-identity.js';
 import {
+  createPreparationOutputBuffer,
   finalizePreparationAttempt,
   getPreparationSnapshots,
   listPreparationAttempts,
@@ -273,6 +274,7 @@ import {
   readPreparationAttempt,
   readPreparationSteps,
   type PreparationOutcome,
+  type PreparationOutputBuffer,
 } from '../../session/preparation-history.js';
 import type {
   CloudHostedStatusData,
@@ -1210,6 +1212,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private lineageWaiterCount = 0;
   /** Streamed part text not yet in its row. Flush it before reading stored history. */
   private readonly partText: PartTextBuffer;
+  /** Streaming setup output coalesced before its snapshot write. */
+  private readonly preparationOutputBuffer: PreparationOutputBuffer;
   /** `/v1` event-feed polls waiting for the next change. Memory only. */
   private readonly chatEventWaiters = createChatEventWaiters({
     max: CHAT_EVENT_MAX_WAITERS,
@@ -1384,6 +1388,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         logger
           .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
           .error('Streamed part text flush failed'),
+    });
+    this.preparationOutputBuffer = createPreparationOutputBuffer({
+      eventQueries: this.eventQueries,
+      onFlushError: error =>
+        logger
+          .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
+          .error('Buffered preparation output flush failed'),
     });
     this.reportOutbox = createReportOutbox({
       storage: ctx.storage,
@@ -5144,6 +5155,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       })
       .parse(input);
     if (this.registration === null) return false;
+    this.preparationOutputBuffer.flush();
     // The prepare may already have accepted the turn, so any open turn owns it.
     const head = oldestOpenMessage(this.messages);
     if (head === undefined) return false;
@@ -6659,6 +6671,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async getPreparationAttempts(): Promise<PreparationAttempt[]> {
     await this.initialized;
     if (this.registration === null) return [];
+    this.preparationOutputBuffer.flush();
     return listPreparationAttempts(this.eventQueries);
   }
 
@@ -6666,6 +6679,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async getLatestPreparationAttempt(): Promise<PreparationAttempt | null> {
     await this.initialized;
     if (this.registration === null) return null;
+    this.preparationOutputBuffer.flush();
     return listPreparationAttempts(this.eventQueries).at(-1) ?? null;
   }
 
@@ -6695,6 +6709,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       },
       readPreparation: () => {
         try {
+          this.preparationOutputBuffer.flush();
           return readLatestPreparationAttemptForMessage(this.eventQueries, message.messageId);
         } catch {
           onProjectionFailure('preparation');
@@ -7468,6 +7483,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.historyHydrations.clear();
     this.worktreePreparationGeneration = undefined;
     this.preparationRecorders.clear();
+    this.preparationOutputBuffer.clear();
   }
 
   /** Worker-facing terminal RPC (spec §10); routing/handler wiring is C1. */
@@ -7878,7 +7894,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       deriveSessionStatus: async () => this.deriveSessionStatus(),
       readPendingInteractions: () => this.readPendingInteractions(),
       getAvailableCommands: async () => this.availableCommands,
-      getPreparationSnapshots: async () => getPreparationSnapshots(this.eventQueries),
+      getPreparationSnapshots: async () => {
+        this.preparationOutputBuffer.flush();
+        return getPreparationSnapshots(this.eventQueries);
+      },
       getUpdateCursor: () => this.eventQueries.getUpdateCursor(),
       getAncillaryBootstrap: async () => this.eventQueries.readAncillaryBootstrap(),
       checkUtsRevoked: this.utsSocketRevocationChecker(),
@@ -7891,6 +7910,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     pass = this.transportPass(),
     allowStopRetry = true
   ): Promise<void> {
+    this.preparationOutputBuffer.flush();
     const previous = this.route;
     if (view.state === 'unknown' && view.stopEpoch !== undefined) {
       const retiredAttemptId = previous.state === 'unknown' ? undefined : previous.attemptId;
@@ -8608,6 +8628,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private recordSetupEvent(event: ControlPlaneSetupEvent): void {
     if (this.route.state !== 'preparing') return;
     const attemptId = this.route.attemptId;
+    const isOutput = event.type === CONTROL_PLANE_SETUP_EVENTS.output;
+    if (!isOutput) this.preparationOutputBuffer.flush();
     const attempt = readPreparationAttempt(this.eventQueries, attemptId);
     if (attempt?.status !== 'running') return;
     const kind = event.properties.kind;
@@ -8621,6 +8643,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         (event.type === CONTROL_PLANE_SETUP_EVENTS.started ||
           event.type === CONTROL_PLANE_SETUP_EVENTS.output))
     ) {
+      this.preparationOutputBuffer.flush();
       this.preparationRecorder(attemptId, attempt.triggerMessageId).onProgress(
         phaseKey,
         setupCommandPhaseTitle(kind)
@@ -8647,12 +8670,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         ? event.properties.commandCount
         : undefined) ??
       command;
+    const latestRevision = Math.max(
+      readPreparationAttempt(this.eventQueries, attemptId)?.revision ?? attempt.revision,
+      this.preparationOutputBuffer.pendingAttemptRevision(attemptId) ?? 0
+    );
     const base = {
       version: 2 as const,
       attemptId,
       triggerMessageId: attempt.triggerMessageId,
-      revision:
-        (readPreparationAttempt(this.eventQueries, attemptId)?.revision ?? attempt.revision) + 1,
+      revision: latestRevision + 1,
       timestamp: Date.now(),
       step: phaseKey as PreparingStep,
     };
@@ -8662,6 +8688,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         data,
         eventQueries: this.eventQueries,
         broadcast: stored => this.broadcast(stored),
+        outputBuffer: this.preparationOutputBuffer,
       });
 
     if (existingStep === undefined) {
@@ -8721,6 +8748,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     diagnosticReason?: string
   ): void {
     this.preparationRecorders.delete(attemptId);
+    this.preparationOutputBuffer.flush();
     const attempt = readPreparationAttempt(this.eventQueries, attemptId);
     const timestamp = Date.now();
     const events = finalizePreparationAttempt(this.eventQueries, attemptId, {

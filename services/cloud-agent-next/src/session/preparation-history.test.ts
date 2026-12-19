@@ -1,15 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  appendOutputTail,
   cloudStatusForPreparingEvent,
+  createPreparationOutputBuffer,
   finalizeOtherRunningAttemptsForMessage,
   finalizePreparationAttempt,
   getPreparationSnapshots,
   listPreparationAttempts,
   materializePreparationEvent,
   readPreparationAttempt,
+  readPreparationSteps,
   reconcileStalePreparationAttempts,
+  utf8Tail,
 } from './preparation-history.js';
-import { readPreparationSteps } from './preparation-history.js';
 import {
   createMemoryEventQueries,
   readAttempt,
@@ -17,8 +20,34 @@ import {
   seedRunningAttempt,
   storedEvent,
 } from './preparation-test-helpers.js';
+import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
 
 const MINUTE_MS = 60 * 1000;
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+function createCountingEventQueries(): {
+  eventQueries: SessionEventQueries;
+  counts: { prefixQueries: number; upserts: number };
+} {
+  const inner = createMemoryEventQueries();
+  const counts = { prefixQueries: 0, upserts: 0 };
+  const eventQueries = {
+    ...inner,
+    upsert: (params: Parameters<SessionEventQueries['upsert']>[0]) => {
+      counts.upserts++;
+      return inner.upsert(params);
+    },
+    findByEntityPrefix: (prefix: string) => {
+      counts.prefixQueries++;
+      return inner.findByEntityPrefix(prefix);
+    },
+  } as SessionEventQueries;
+  return { eventQueries, counts };
+}
 
 describe('workspace reset notice', () => {
   it('keeps the reset step and its copy after the attempt completes', () => {
@@ -324,6 +353,224 @@ describe('finalizeOtherRunningAttemptsForMessage', () => {
   });
 });
 
+describe('utf8Tail and appendOutputTail', () => {
+  it('preserves UTF-8 character boundaries and reports truncation', () => {
+    expect(utf8Tail('😀', 4)).toEqual({ text: '😀', truncated: false });
+    expect(utf8Tail('😀', 3)).toEqual({ text: '', truncated: true });
+    expect(utf8Tail('a😀', 4)).toEqual({ text: '😀', truncated: true });
+    expect(utf8Tail('é', 1)).toEqual({ text: '', truncated: true });
+    expect(appendOutputTail('a', '😀', 4)).toEqual({ text: '😀', truncated: true });
+    expect(appendOutputTail('é', 'x', 2)).toEqual({ text: 'x', truncated: true });
+  });
+
+  it('caps the default tail at 65,536 UTF-8 bytes without splitting a character', () => {
+    const long = 'é'.repeat(40_000);
+    const tail = utf8Tail(long);
+
+    expect(tail.truncated).toBe(true);
+    expect(new TextEncoder().encode(tail.text).length).toBeLessThanOrEqual(65_536);
+    expect(tail.text).not.toContain('\uFFFD');
+  });
+});
+
+describe('createPreparationOutputBuffer', () => {
+  const outputEvent = (
+    attemptId: string,
+    revision: number,
+    output: string,
+    timestamp = 3000,
+    stepId = 'phase:kilo_server'
+  ) => ({
+    version: 2,
+    attemptId,
+    triggerMessageId: 'msg-1',
+    revision,
+    timestamp,
+    step: 'kilo_server',
+    message: 'Setup output',
+    action: 'step_output',
+    stepId,
+    output,
+  });
+
+  it('coalesces step output snapshot upserts until flush and keeps revisions monotonic', () => {
+    const { eventQueries, counts } = createCountingEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries);
+    const buffer = createPreparationOutputBuffer({ eventQueries, flushIntervalMs: 60_000 });
+    counts.upserts = 0;
+
+    for (let index = 0; index < 5; index++) {
+      expect(
+        materializePreparationEvent(
+          eventQueries,
+          storedEvent(3000 + index),
+          outputEvent(attemptId, 3 + index, `chunk-${index};`, 3000 + index),
+          buffer
+        )
+      ).toBe(true);
+    }
+
+    expect(buffer.size).toBe(1);
+    expect(counts.upserts).toBe(0);
+    expect(buffer.pendingAttemptRevision(attemptId)).toBe(7);
+    expect(readStep(eventQueries, attemptId, 'phase:kilo_server').revision).toBe(2);
+
+    buffer.flush();
+
+    expect(counts.upserts).toBe(2);
+    const step = readStep(eventQueries, attemptId, 'phase:kilo_server');
+    expect(step.outputTail).toBe('chunk-0;chunk-1;chunk-2;chunk-3;chunk-4;');
+    expect(step.revision).toBe(7);
+    expect(readAttempt(eventQueries, attemptId).revision).toBe(7);
+    expect(
+      materializePreparationEvent(
+        eventQueries,
+        storedEvent(4000),
+        outputEvent(attemptId, 7, 'replayed'),
+        buffer
+      )
+    ).toBe(false);
+    buffer.clear();
+  });
+
+  it('flushes buffered output before a non-output event', () => {
+    const { eventQueries, counts } = createCountingEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries);
+    const buffer = createPreparationOutputBuffer({ eventQueries, flushIntervalMs: 60_000 });
+    counts.upserts = 0;
+    materializePreparationEvent(
+      eventQueries,
+      storedEvent(3000),
+      outputEvent(attemptId, 3, 'buffered output'),
+      buffer
+    );
+    expect(counts.upserts).toBe(0);
+
+    materializePreparationEvent(
+      eventQueries,
+      storedEvent(3500),
+      {
+        version: 2,
+        attemptId,
+        triggerMessageId: 'msg-1',
+        revision: 4,
+        timestamp: 3500,
+        step: 'kilo_server',
+        message: 'Setup finished',
+        action: 'step_completed',
+        stepId: 'phase:kilo_server',
+        exitCode: 0,
+      },
+      buffer
+    );
+
+    expect(counts.upserts).toBe(4);
+    const step = readStep(eventQueries, attemptId, 'phase:kilo_server');
+    expect(step.outputTail).toBe('buffered output');
+    expect(step.status).toBe('completed');
+    expect(step.revision).toBe(4);
+    buffer.clear();
+  });
+
+  it('flushes pending output on the TTL timer', () => {
+    vi.useFakeTimers();
+    const { eventQueries, counts } = createCountingEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries);
+    const buffer = createPreparationOutputBuffer({ eventQueries, flushIntervalMs: 1000 });
+    counts.upserts = 0;
+    materializePreparationEvent(
+      eventQueries,
+      storedEvent(3000),
+      outputEvent(attemptId, 3, 'timer output'),
+      buffer
+    );
+    expect(counts.upserts).toBe(0);
+
+    vi.advanceTimersByTime(1000);
+
+    expect(counts.upserts).toBe(2);
+    expect(readStep(eventQueries, attemptId, 'phase:kilo_server').outputTail).toBe('timer output');
+    buffer.clear();
+  });
+
+  it('bounds pending bytes per step by flushing at the threshold', () => {
+    const { eventQueries, counts } = createCountingEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries);
+    const buffer = createPreparationOutputBuffer({
+      eventQueries,
+      maxPendingBytes: 5,
+      flushIntervalMs: 60_000,
+    });
+    counts.upserts = 0;
+    materializePreparationEvent(
+      eventQueries,
+      storedEvent(3000),
+      outputEvent(attemptId, 3, 'abc'),
+      buffer
+    );
+    expect(counts.upserts).toBe(0);
+    expect(buffer.size).toBe(1);
+
+    materializePreparationEvent(
+      eventQueries,
+      storedEvent(3100),
+      outputEvent(attemptId, 4, 'def'),
+      buffer
+    );
+
+    expect(counts.upserts).toBe(2);
+    expect(buffer.size).toBe(0);
+    expect(readStep(eventQueries, attemptId, 'phase:kilo_server').outputTail).toBe('abcdef');
+    buffer.clear();
+  });
+
+  it('bounds the number of buffered step entries and discards them on clear', () => {
+    const { eventQueries, counts } = createCountingEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries);
+    materializePreparationEvent(eventQueries, storedEvent(2500), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 3,
+      timestamp: 2500,
+      step: 'workspace_setup',
+      message: 'Second step',
+      action: 'step_started',
+      stepId: 'phase:workspace_setup',
+      kind: 'phase',
+      label: 'workspace setup',
+    });
+    const buffer = createPreparationOutputBuffer({
+      eventQueries,
+      maxEntries: 1,
+      flushIntervalMs: 60_000,
+    });
+    counts.upserts = 0;
+    materializePreparationEvent(
+      eventQueries,
+      storedEvent(3000),
+      outputEvent(attemptId, 4, 'first', 3000, 'phase:kilo_server'),
+      buffer
+    );
+    expect(buffer.size).toBe(1);
+    materializePreparationEvent(
+      eventQueries,
+      storedEvent(3100),
+      outputEvent(attemptId, 5, 'second', 3100, 'phase:workspace_setup'),
+      buffer
+    );
+
+    expect(counts.upserts).toBe(2);
+    expect(buffer.size).toBe(1);
+    expect(readStep(eventQueries, attemptId, 'phase:kilo_server').outputTail).toBe('first');
+
+    buffer.clear();
+    buffer.flush();
+    expect(buffer.size).toBe(0);
+    expect(counts.upserts).toBe(2);
+  });
+});
+
 describe('readPreparationAttempt', () => {
   it('returns the materialized attempt snapshot or null', () => {
     const eventQueries = createMemoryEventQueries();
@@ -369,6 +616,55 @@ describe('listPreparationAttempts', () => {
     expect(outputTail).toBe('listening on 4096');
     expect(attempts[0]?.steps).toEqual([stepWithoutOutput]);
     expect(attempts[1]?.steps.map(step => step.status)).toEqual(['completed']);
+  });
+
+  it('reads every attempt and step in one prefix query and one parse per row', () => {
+    const { eventQueries, counts } = createCountingEventQueries();
+    seedRunningAttempt(eventQueries, { attemptId: 'attempt-late', startedAt: 9000 });
+    seedRunningAttempt(eventQueries, { attemptId: 'attempt-early', startedAt: 1000 });
+    eventQueries.upsert({
+      executionId: 'exec-1',
+      sessionId: 'sess-1',
+      streamEventType: 'preparing',
+      timestamp: 1500,
+      entityId: 'preparation/attempt/attempt-early/step/phase:legacy',
+      payload: JSON.stringify({
+        version: 2,
+        attemptId: 'attempt-early',
+        triggerMessageId: 'msg-1',
+        revision: 99,
+        timestamp: 1500,
+        step: 'workspace_setup',
+        message: 'Preparation snapshot',
+        action: 'step_snapshot',
+        stepSnapshot: {
+          id: 'phase:legacy',
+          key: 'workspace_setup',
+          kind: 'phase',
+          label: 'legacy',
+          status: 'completed',
+          startedAt: 1200,
+          revision: 99,
+        },
+      }),
+    });
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    counts.prefixQueries = 0;
+
+    const attempts = listPreparationAttempts(eventQueries);
+
+    expect(counts.prefixQueries).toBe(1);
+    // Five rows: two attempts and three steps (one step each on late and early,
+    // plus the legacy step).
+    expect(parseSpy).toHaveBeenCalledTimes(5);
+    parseSpy.mockRestore();
+    expect(attempts.map(attempt => attempt.id)).toEqual(['attempt-early', 'attempt-late']);
+    expect(attempts[0]?.steps.map(step => step.id)).toEqual([
+      'phase:legacy',
+      'phase:kilo_server',
+    ]);
+    expect(attempts[0]?.steps.every(step => !('outputTail' in step))).toBe(true);
+    expect(attempts[0]?.steps.every(step => !('outputTruncated' in step))).toBe(true);
   });
 });
 

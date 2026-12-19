@@ -142,6 +142,221 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
       /refused redirect HTTP 302/
     );
   });
+
+  it('coalesces concurrent misses into a single discovery + JWKS fetch', async () => {
+    let calls = 0;
+    const fetcher = (async (url: string | URL | Request) => {
+      calls += 1;
+      await new Promise(resolve => setTimeout(resolve, 10));
+      const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (s.endsWith('/.well-known/openid-configuration')) {
+        return new Response(JSON.stringify({ jwks_uri: 'https://idp.example.com/jwks.json' }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: 'k1' }] }), { status: 200 });
+    }) as typeof fetch;
+
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => 1_000 })
+      )
+    );
+    expect(results.map(result => result.keys.length)).toEqual([1, 1, 1, 1, 1]);
+    expect(calls).toBe(2);
+  });
+
+  it('takes over from a stale in-flight owner without letting it poison the cache', async () => {
+    let currentNow = 1_000;
+    let calls = 0;
+    let signalStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      signalStarted = resolve;
+    });
+    let releaseStale!: () => void;
+    const staleGate = new Promise<void>(resolve => {
+      releaseStale = resolve;
+    });
+    const fetcher = (async (url: string | URL | Request) => {
+      calls += 1;
+      if (calls === 1) {
+        signalStarted();
+        await staleGate;
+        throw new Error('stale owner failed');
+      }
+      const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (s.endsWith('/.well-known/openid-configuration')) {
+        return new Response(JSON.stringify({ jwks_uri: 'https://idp.example.com/jwks.json' }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: 'k2' }] }), { status: 200 });
+    }) as typeof fetch;
+
+    const staleCall = fetchIssuerJwks('https://idp.example.com', {
+      fetcher,
+      now: () => currentNow,
+    });
+    await started;
+
+    currentNow += 60_000;
+    const winner = await fetchIssuerJwks('https://idp.example.com', {
+      fetcher,
+      now: () => currentNow,
+    });
+    expect(winner.keys.map(k => k.kid)).toEqual(['k2']);
+    expect(calls).toBe(3);
+
+    releaseStale();
+    await expect(staleCall).rejects.toThrow('stale owner failed');
+
+    const cached = await fetchIssuerJwks('https://idp.example.com', {
+      fetcher,
+      now: () => currentNow,
+    });
+    expect(cached.keys.map(k => k.kid)).toEqual(['k2']);
+    expect(calls).toBe(3);
+  });
+
+  it('records a fresh negative-cache entry when a waiter takes over a stale owner and fails', async () => {
+    let currentNow = 1_000;
+    let calls = 0;
+    let signalStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      signalStarted = resolve;
+    });
+    let releaseStale!: () => void;
+    const staleGate = new Promise<void>(resolve => {
+      releaseStale = resolve;
+    });
+    const fetcher = (async () => {
+      calls += 1;
+      if (calls === 1) {
+        signalStarted();
+        await staleGate;
+        throw new Error('stale owner failed');
+      }
+      throw new Error('takeover owner failed');
+    }) as typeof fetch;
+
+    const staleCall = fetchIssuerJwks('https://stale-fail.example.com', {
+      fetcher,
+      now: () => currentNow,
+    });
+    await started;
+
+    const waiter = fetchIssuerJwks('https://stale-fail.example.com', {
+      fetcher,
+      now: () => currentNow,
+    });
+    setTimeout(() => {
+      currentNow += 60_000;
+    }, 15);
+    await expect(waiter).rejects.toThrow('takeover owner failed');
+    expect(calls).toBe(2);
+
+    await expect(
+      fetchIssuerJwks('https://stale-fail.example.com', { fetcher, now: () => currentNow })
+    ).rejects.toThrow(/cached failure/);
+    expect(calls).toBe(2);
+
+    releaseStale();
+    await expect(staleCall).rejects.toThrow('stale owner failed');
+  });
+
+  it('reuses cached discovery for JWKS refreshes and rediscovers when jwks_uri fails', async () => {
+    let calls = 0;
+    let jwksUri = 'https://idp.example.com/jwks-v1.json';
+    const fetcher = (async (url: string | URL | Request) => {
+      calls += 1;
+      const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (s.endsWith('/.well-known/openid-configuration')) {
+        return new Response(JSON.stringify({ jwks_uri: jwksUri }), { status: 200 });
+      }
+      if (s !== jwksUri) {
+        return new Response(null, { status: 404 });
+      }
+      return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: s }] }), { status: 200 });
+    }) as typeof fetch;
+
+    const first = await fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => 1_000 });
+    expect(first.keys[0]?.kid).toBe('https://idp.example.com/jwks-v1.json');
+    expect(calls).toBe(2);
+
+    const refreshed = await fetchIssuerJwks('https://idp.example.com', {
+      fetcher,
+      now: () => 1_000 + 5 * 60 * 1000 + 1,
+    });
+    expect(refreshed.keys[0]?.kid).toBe('https://idp.example.com/jwks-v1.json');
+    expect(calls).toBe(3);
+
+    jwksUri = 'https://idp.example.com/jwks-v2.json';
+    const migrated = await fetchIssuerJwks('https://idp.example.com', {
+      fetcher,
+      now: () => 1_000 + 10 * 60 * 1000 + 2,
+    });
+    expect(migrated.keys[0]?.kid).toBe('https://idp.example.com/jwks-v2.json');
+    expect(calls).toBe(6);
+  });
+
+  it('force-refreshes JWKS with a single cached-discovery hop instead of serving the warm cache', async () => {
+    let calls = 0;
+    const fetcher = (async (url: string | URL | Request) => {
+      calls += 1;
+      const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (s.endsWith('/.well-known/openid-configuration')) {
+        return new Response(JSON.stringify({ jwks_uri: 'https://idp.example.com/jwks.json' }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: `k${calls}` }] }), {
+        status: 200,
+      });
+    }) as typeof fetch;
+
+    const first = await fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => 1_000 });
+    expect(first.keys[0]?.kid).toBe('k2');
+    expect(calls).toBe(2);
+
+    const refreshed = await fetchIssuerJwks('https://idp.example.com', {
+      fetcher,
+      now: () => 2_000,
+      forceRefresh: true,
+    });
+    expect(refreshed.keys[0]?.kid).toBe('k3');
+    expect(calls).toBe(3);
+  });
+
+  it('retains hot issuers under LRU eviction past capacity', async () => {
+    const callsByIssuer = new Map<string, number>();
+    const fetcher = (async (url: string | URL | Request) => {
+      const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      const issuer = new URL(s).hostname;
+      callsByIssuer.set(issuer, (callsByIssuer.get(issuer) ?? 0) + 1);
+      if (s.endsWith('/.well-known/openid-configuration')) {
+        return new Response(JSON.stringify({ jwks_uri: `https://${issuer}/jwks.json` }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: issuer }] }), {
+        status: 200,
+      });
+    }) as typeof fetch;
+
+    for (let i = 0; i < 256; i += 1) {
+      await fetchIssuerJwks(`https://i${i}.example.com`, { fetcher, now: () => 10_000 });
+    }
+    // Promote issuer 0 so it is no longer the oldest entry.
+    await fetchIssuerJwks('https://i0.example.com', { fetcher, now: () => 10_000 });
+    expect(callsByIssuer.get('i0.example.com')).toBe(2);
+
+    await fetchIssuerJwks('https://i256.example.com', { fetcher, now: () => 10_000 });
+    await fetchIssuerJwks('https://i0.example.com', { fetcher, now: () => 10_000 });
+    expect(callsByIssuer.get('i0.example.com')).toBe(2);
+
+    await fetchIssuerJwks('https://i1.example.com', { fetcher, now: () => 10_000 });
+    expect(callsByIssuer.get('i1.example.com')).toBe(3);
+  });
 });
 
 describe('External OIDC JWT verification (ES256)', () => {

@@ -105,10 +105,7 @@ function directHandlers<H extends Readonly<Record<string, V1Handler>>>(
   handlers: H
 ): { [K in keyof H]: (c: TestContext) => Promise<Response> } {
   return Object.fromEntries(
-    Object.entries(handlers).map(([id, handler]) => [
-      id,
-      (c: TestContext) => handler(c, c.v1Auth),
-    ])
+    Object.entries(handlers).map(([id, handler]) => [id, (c: TestContext) => handler(c, c.v1Auth)])
   ) as { [K in keyof H]: (c: TestContext) => Promise<Response> };
 }
 

@@ -233,18 +233,14 @@ describe('dedup', () => {
     expect(result).toBe(false);
   });
 
-  it('starts all suppression lookups before awaiting any result', async () => {
-    const pending: Array<{ key: string; resolve: (value: string | null) => void }> = [];
-    const get = vi.fn(
-      (key: string) =>
-        new Promise<string | null>(resolve => {
-          pending.push({ key, resolve });
-        })
+  it('short-circuits without higher-severity lookups when the same-severity marker exists', async () => {
+    const get = vi.fn(async (key: string) =>
+      key === 'o11y:alert:info:error_rate:openai:gpt-4:kilo-gateway' ? 'marker' : null
     );
-    const concurrentKv = { get } as unknown as KVNamespace;
+    const shortCircuitKv = { get } as unknown as KVNamespace;
 
-    const suppression = shouldSuppress(
-      concurrentKv,
+    const result = await shouldSuppress(
+      shortCircuitKv,
       'info',
       'error_rate',
       'openai',
@@ -252,14 +248,44 @@ describe('dedup', () => {
       'kilo-gateway'
     );
 
-    expect(get).toHaveBeenCalledTimes(3);
+    expect(result).toBe(true);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith('o11y:alert:info:error_rate:openai:gpt-4:kilo-gateway');
+  });
+
+  it('looks up higher severities sequentially and stops at the first marker', async () => {
+    const pending: Array<{ key: string; resolve: (value: string | null) => void }> = [];
+    const get = vi.fn(
+      (key: string) =>
+        new Promise<string | null>(resolve => {
+          pending.push({ key, resolve });
+        })
+    );
+    const sequentialKv = { get } as unknown as KVNamespace;
+
+    const suppression = shouldSuppress(
+      sequentialKv,
+      'info',
+      'error_rate',
+      'openai',
+      'gpt-4',
+      'kilo-gateway'
+    );
+
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(pending.map(entry => entry.key)).toEqual([
+      'o11y:alert:info:error_rate:openai:gpt-4:kilo-gateway',
+    ]);
+
+    pending[0].resolve(null);
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
     expect(pending.map(entry => entry.key)).toEqual([
       'o11y:alert:info:error_rate:openai:gpt-4:kilo-gateway',
       'o11y:alert:page:error_rate:openai:gpt-4:kilo-gateway',
-      'o11y:alert:ticket:error_rate:openai:gpt-4:kilo-gateway',
     ]);
 
-    for (const entry of pending) entry.resolve(null);
-    await expect(suppression).resolves.toBe(false);
+    pending[1].resolve('page-marker');
+    await expect(suppression).resolves.toBe(true);
+    expect(get).toHaveBeenCalledTimes(2);
   });
 });

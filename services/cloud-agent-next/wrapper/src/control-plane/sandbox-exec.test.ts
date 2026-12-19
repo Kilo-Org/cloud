@@ -43,6 +43,7 @@ function harness(
     perProcessRingBytes?: number;
     aggregateRingBytes?: number;
     send?: (frame: ControlPlaneSandboxProcessOutputFrame) => boolean;
+    log?: (message: string) => void;
   } = {}
 ): Harness {
   const output: ControlPlaneSandboxProcessOutputFrame[] = [];
@@ -59,6 +60,7 @@ function harness(
     initialCreditBytes: options.initialCreditBytes ?? 1024 * 1024,
     perProcessRingBytes: options.perProcessRingBytes,
     aggregateRingBytes: options.aggregateRingBytes,
+    log: options.log,
     send: frame => {
       if (options.send !== undefined) return options.send(frame);
       output.push(frame);
@@ -569,6 +571,47 @@ describe('ring I/O work bounds', () => {
     try {
       await waitFor(() => test.exits.length === 1, 10_000);
       expect(test.exits[0]?.processId).toBe('p1');
+    } finally {
+      readSync.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+
+  it('keeps recording output when a ring trim read fails', async () => {
+    const perProcessRingBytes = 1_024;
+    const logs: string[] = [];
+    const test = harness({
+      initialCreditBytes: 0,
+      perProcessRingBytes,
+      log: message => logs.push(message),
+    });
+    const readSync = spyOn(fsSync, 'readSync').mockImplementationOnce(() => {
+      throw new Error('Ring unavailable');
+    });
+    try {
+      const chunk = 'a'.repeat(160);
+      expect(
+        start(test, [
+          'sh',
+          '-c',
+          `for i in 1 2 3 4 5; do printf '%s' '${chunk}'; sleep 0.08; done; printf AFTER-TRIM-FAILURE`,
+        ]).ok
+      ).toBe(true);
+      const ringRoot = (test.exec as unknown as { ringRoot: string | null }).ringRoot;
+      expect(ringRoot).not.toBeNull();
+      await waitFor(() => test.exits.length === 1, 10_000);
+      readSync.mockRestore();
+      expect(test.exec.ringBytes).toBeLessThanOrEqual(perProcessRingBytes);
+      const replay = test.exec.readOutput('p1', 0, 1_000_000);
+      const text = Buffer.concat(replay.map(item => Buffer.from(item.data, 'base64'))).toString(
+        'utf8'
+      );
+      expect(text).toContain('AFTER-TRIM-FAILURE');
+      expect(fsSync.readdirSync(ringRoot as string).some(name => name.endsWith('.tmp'))).toBe(
+        false
+      );
+      expect(logs).toContain('sandbox_exec_ring_trim_failed');
+      expect(logs.every(message => !message.includes(ringRoot as string))).toBe(true);
     } finally {
       readSync.mockRestore();
       await test.exec.abortAll();

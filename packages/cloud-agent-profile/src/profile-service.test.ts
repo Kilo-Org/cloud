@@ -1,36 +1,79 @@
 import { describe, expect, test } from 'vitest';
 import type { WorkerDb } from '@kilocode/db';
 import { agent_environment_profiles } from '@kilocode/db/schema';
-import { applyDefaultProfile, listProfileMetadata, listProfiles } from './profile-service';
+import { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import {
+  applyDefaultProfile,
+  getProfileOverview,
+  listProfileMetadata,
+  listProfiles,
+} from './profile-service';
 import { createLimitTestDb } from './profile-limit-test-db';
 import type { ProfileMetadata, ProfileOwner } from './types';
 
 const OWNER: ProfileOwner = { type: 'user', id: 'user_test' };
 
-function createSelectTestDb(rows: ProfileMetadata[]) {
-  const tables: unknown[] = [];
+type SelectQuery = {
+  table: unknown;
+  selection: Record<string, unknown>;
+  where?: unknown;
+};
+
+function createSelectTestDb(rows: unknown[]) {
+  const queries: SelectQuery[] = [];
   const db = {
-    select() {
+    select(selection: Record<string, unknown>) {
+      const entry: SelectQuery = { table: null, selection };
       const query = {
-        from(value: unknown) {
-          tables.push(value);
+        from(table: unknown) {
+          entry.table = table;
+          queries.push(entry);
           return query;
         },
-        where() {
+        where(condition: unknown) {
+          entry.where = condition;
           return query;
         },
         orderBy() {
           return Promise.resolve(rows);
         },
-        groupBy() {
-          return Promise.resolve([]);
+        limit() {
+          return Promise.resolve(rows);
         },
       };
       return query;
     },
   } as unknown as WorkerDb;
-  return { db, tables };
+  return { db, queries };
 }
+
+function renderSubqueries(selection: Record<string, unknown>): string {
+  const dialect = new PgDialect();
+  return Object.values(selection)
+    .filter((value): value is SQL => value instanceof SQL)
+    .map(value => dialect.sqlToQuery(value).sql)
+    .join('\n')
+    .toLowerCase();
+}
+
+function assertOwnershipFilter(condition: unknown, profileId: string, owner: ProfileOwner) {
+  expect(condition).toBeInstanceOf(SQL);
+  const rendered = new PgDialect().sqlToQuery(condition as SQL);
+  expect(rendered.sql.toLowerCase()).toContain('"id" =');
+  expect(rendered.sql.toLowerCase()).toContain('owned_by_user_id');
+  expect(rendered.params).toEqual(expect.arrayContaining([profileId, owner.id]));
+}
+
+const CHILD_TABLES = [
+  'agent_environment_profile_vars',
+  'agent_environment_profile_commands',
+  'agent_environment_profile_mcp_servers',
+  'agent_environment_profile_skills',
+  'agent_environment_profile_agents',
+  'agent_environment_profile_kilo_commands',
+  'agent_environment_profile_instructions',
+];
 
 describe('profile listing queries', () => {
   const metadataRow: ProfileMetadata = {
@@ -43,31 +86,102 @@ describe('profile listing queries', () => {
   };
 
   test('listProfileMetadata reads metadata in one query without child-table counts', async () => {
-    const { db, tables } = createSelectTestDb([metadataRow]);
+    const { db, queries } = createSelectTestDb([metadataRow]);
 
     await expect(listProfileMetadata(db, OWNER)).resolves.toEqual([metadataRow]);
 
-    expect(tables).toEqual([agent_environment_profiles]);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].table).toBe(agent_environment_profiles);
+    expect(renderSubqueries(queries[0].selection)).toBe('');
   });
 
-  test('listProfiles adds only its child-table count queries to the metadata read', async () => {
-    const { db, tables } = createSelectTestDb([metadataRow]);
+  test('listProfiles folds all child-table counts into one parent SELECT', async () => {
+    const summaryRow = {
+      ...metadataRow,
+      varCount: '2',
+      commandCount: 0,
+      mcpServerCount: 1,
+      skillCount: 3,
+      agentCount: 4,
+      kiloCommandCount: 5,
+      instructionCount: 6,
+    };
+    const { db, queries } = createSelectTestDb([summaryRow]);
 
     await expect(listProfiles(db, OWNER)).resolves.toEqual([
       {
         ...metadataRow,
-        varCount: 0,
+        varCount: 2,
         commandCount: 0,
-        mcpServerCount: 0,
-        skillCount: 0,
-        agentCount: 0,
-        kiloCommandCount: 0,
-        instructionCount: 0,
+        mcpServerCount: 1,
+        skillCount: 3,
+        agentCount: 4,
+        kiloCommandCount: 5,
+        instructionCount: 6,
       },
     ]);
 
-    expect(tables).toHaveLength(8);
-    expect(tables.filter(table => table !== agent_environment_profiles)).toHaveLength(7);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].table).toBe(agent_environment_profiles);
+    const rendered = renderSubqueries(queries[0].selection);
+    expect(rendered.match(/count\(\*\)::int/g)).toHaveLength(7);
+    for (const table of CHILD_TABLES) {
+      expect(rendered).toContain(table);
+    }
+  });
+
+  test('listProfiles returns an empty list without extra queries', async () => {
+    const { db, queries } = createSelectTestDb([]);
+
+    await expect(listProfiles(db, OWNER)).resolves.toEqual([]);
+    expect(queries).toHaveLength(1);
+  });
+
+  test('getProfileOverview folds counts into one ownership-filtered query', async () => {
+    const summaryRow = {
+      ...metadataRow,
+      varCount: 2,
+      commandCount: 0,
+      mcpServerCount: 1,
+      skillCount: 3,
+      agentCount: 4,
+      kiloCommandCount: 5,
+      instructionCount: 6,
+    };
+    const { db, queries } = createSelectTestDb([summaryRow]);
+
+    await expect(getProfileOverview(db, metadataRow.id, OWNER)).resolves.toEqual({
+      ...metadataRow,
+      varCount: 2,
+      commandCount: 0,
+      mcpServerCount: 1,
+      skillCount: 3,
+      agentCount: 4,
+      kiloCommandCount: 5,
+      instructionCount: 6,
+    });
+
+    expect(queries).toHaveLength(1);
+    expect(queries[0].table).toBe(agent_environment_profiles);
+    assertOwnershipFilter(queries[0].where, metadataRow.id, OWNER);
+    const rendered = renderSubqueries(queries[0].selection);
+    expect(rendered.match(/count\(\*\)::int/g)).toHaveLength(7);
+    for (const table of CHILD_TABLES) {
+      expect(rendered).toContain(table);
+    }
+  });
+
+  test('getProfileOverview throws NOT_FOUND when the profile is absent or unowned', async () => {
+    const { db, queries } = createSelectTestDb([]);
+
+    await expect(getProfileOverview(db, 'profile-missing', OWNER)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+
+    expect(queries).toHaveLength(1);
+    expect(queries[0].table).toBe(agent_environment_profiles);
+    assertOwnershipFilter(queries[0].where, 'profile-missing', OWNER);
   });
 });
 

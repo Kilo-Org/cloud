@@ -232,7 +232,7 @@ export async function listVarsForProfile(
  */
 export type VarForSession = {
   key: string;
-  value: string; // Plaintext for non-secrets, encrypted envelope JSON for secrets
+  value: string; // Plaintext for non-secrets. Env secrets store the encryption-envelope JSON; network secrets store wrapper JSON (`{ network: envelope }` or `{ aws: ref }`).
   isSecret: boolean;
   delivery?: 'env' | 'network';
   allowedHosts?: string[] | null;
@@ -241,7 +241,9 @@ export type VarForSession = {
 
 /**
  * Get all variables for a profile for session preparation.
- * Returns encrypted envelopes for secrets (not decrypted).
+ * Returns stored secret values undecrypted: the encryption-envelope JSON for
+ * env secrets, and network-secret wrapper JSON (`{ network: envelope }` or
+ * `{ aws: ref }`) for network secrets.
  * This is an internal function - no ownership check.
  */
 export async function getVarsForSession(db: WorkerDb, profileId: string): Promise<VarForSession[]> {

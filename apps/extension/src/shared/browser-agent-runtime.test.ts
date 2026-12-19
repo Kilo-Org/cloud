@@ -10,7 +10,11 @@ import type {
 } from './browser-tab-groups';
 import { createTabLeaseRegistry } from './browser-tab-leases';
 import type { TabLeaseRegistry } from './browser-tab-leases';
-import { createBrowserRuntime, createSessionAbortRegistry } from './browser-runtime';
+import {
+  createBrowserRuntime,
+  createSessionAbortRegistry,
+  createSessionIncarnationRegistry,
+} from './browser-runtime';
 import type {
   BrowserDownloadItem,
   BrowserDownloadsApi,
@@ -2878,6 +2882,37 @@ describe('agent browser calls', () => {
     registry.abortAll('session-1');
 
     expect(aborted).toHaveBeenCalledWith();
+  });
+
+  it('forgets idle session incarnations once the registry grows past its limit', () => {
+    const registry = createSessionIncarnationRegistry(() => true, 2);
+
+    expect(registry.rotate('session-1')).toBe(0);
+    registry.rotate('session-2');
+    registry.rotate('session-3');
+
+    expect(registry.has('session-1')).toBe(false);
+    expect(registry.current('session-1')).toBe(0);
+    expect(registry.has('session-2')).toBe(true);
+    expect(registry.has('session-3')).toBe(true);
+  });
+
+  it('keeps an incarnation while its session still has work', () => {
+    const busy = new Set(['session-1']);
+    const registry = createSessionIncarnationRegistry(session => !busy.has(session), 2);
+
+    expect(registry.rotate('session-1')).toBe(0);
+    registry.rotate('session-2');
+    registry.rotate('session-3');
+
+    expect(registry.has('session-1')).toBe(true);
+    expect(registry.current('session-1')).toBe(1);
+    expect(registry.has('session-2')).toBe(false);
+
+    busy.delete('session-1');
+    registry.rotate('session-4');
+
+    expect(registry.has('session-1')).toBe(false);
   });
 
   it('aborts a call whose session closes while its interceptor is being enabled', async () => {

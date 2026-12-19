@@ -54,6 +54,64 @@ describe('POST /push/user/:userId', () => {
     vi.clearAllMocks();
   });
 
+  it.each([
+    'a%0AHost:%20evil',
+    'a%3FuserId=victim',
+    'a..b',
+    '..%2F..%2Fhealth',
+    'a%20b',
+    'x'.repeat(256),
+  ])(
+    'acks malformed userId %s without lookup, verification, enqueue, or logging it',
+    async rawUserId => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const kiloFetch = vi.fn(() => Promise.resolve(new Response('{}')));
+      const { app, mockQueue } = createApp(kiloFetch);
+
+      const res = await app.request(`/push/user/${rawUserId}`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid-token' },
+        body: JSON.stringify({ message: { data: 'dGVzdA==', messageId: 'm' } }),
+      });
+
+      expect(res.status).toBe(200);
+      expect(kiloFetch).not.toHaveBeenCalled();
+      expect(mockValidateOidc).not.toHaveBeenCalled();
+      expect(mockQueue.send).not.toHaveBeenCalled();
+      const logged = [...warn.mock.calls, ...error.mock.calls].flat().map(String).join('\n');
+      expect(logged).not.toContain(decodeURIComponent(rawUserId));
+      warn.mockRestore();
+      error.mockRestore();
+    }
+  );
+
+  it.each(['3f2b8c1e-9d4a-4e6b-8f7a-1c2d3e4f5a6b', 'user123', 'oauth/google:118234567890'])(
+    'enqueues delivery for valid userId %s',
+    async userId => {
+      mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+      const kiloFetch = vi.fn(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        )
+      );
+      const { app, mockQueue } = createApp(kiloFetch);
+
+      const res = await app.request(`/push/user/${encodeURIComponent(userId)}`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid-token' },
+        body: JSON.stringify({ message: { data: 'dGVzdA==', messageId: 'm' } }),
+      });
+
+      expect(res.status).toBe(200);
+      expect(kiloFetch).toHaveBeenCalledOnce();
+      expect(mockQueue.send).toHaveBeenCalledWith(expect.objectContaining({ userId }));
+    }
+  );
+
   it('acks request without authorization header', async () => {
     mockValidateOidc.mockResolvedValue({ valid: false, error: 'Missing authorization header' });
     const { app } = createApp();

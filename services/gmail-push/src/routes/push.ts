@@ -16,6 +16,12 @@ const PubSubMessageIdSchema = z.looseObject({
   }),
 });
 
+// Kilo user ids are UUID-like tokens or legacy `oauth/<provider>:<subject>` ids.
+const UserIdSchema = z
+  .string()
+  .max(255)
+  .regex(/^(?:oauth\/[A-Za-z0-9_-]+:)?[A-Za-z0-9_-]+$/);
+
 export const pushRoute = new Hono<HonoContext>();
 
 /**
@@ -40,7 +46,12 @@ function requestContext(c: {
 // fixed by a policy rollout or deployment fix, so answer 503 and let Pub/Sub's bounded retry
 // redeliver instead of dropping the push.
 pushRoute.post('/user/:userId', async c => {
-  const userId = c.req.param('userId');
+  const parsedUserId = UserIdSchema.safeParse(c.req.param('userId'));
+  if (!parsedUserId.success) {
+    console.warn('[gmail-push] Invalid userId parameter, ignoring delivery');
+    return c.json({ ok: true }, 200);
+  }
+  const userId = parsedUserId.data;
 
   // Look up the expected OIDC service account email for this user.
   // This prevents cross-project forgery: an attacker with their own GCP project

@@ -26,7 +26,7 @@ const CREDENTIAL_KEY_WORDS = [
 
 // Words that do not begin ordinary English words, so an occurrence at the start
 // of a token classifies the key even without a separator (`passwordhash`,
-// `secretvalue`, `cookievalue`, `authorizationheader`).
+// `cookievalue`, `authorizationheader`).
 const CREDENTIAL_PREFIX_WORDS: ReadonlySet<string> = new Set([
   'apikey',
   'authorization',
@@ -36,13 +36,16 @@ const CREDENTIAL_PREFIX_WORDS: ReadonlySet<string> = new Set([
   'passwd',
   'password',
   'pwd',
-  'secret',
 ]);
 
-// Ambiguous words that also begin ordinary English words (`tokenizer`, `passage`).
-// They classify a token prefix only when the remainder names a stored value
-// (`tokenvalue`, `tokenhash`, `passcode`).
-const CREDENTIAL_VALUE_SUFFIX_PREFIX_WORDS: ReadonlySet<string> = new Set(['token', 'pass']);
+// Ambiguous words that also begin ordinary English words (`tokenizer`, `passage`,
+// `secretary`). They classify a token prefix only when the remainder names a stored
+// value (`tokenvalue`, `tokenhash`, `passcode`, `secretvalue`).
+const CREDENTIAL_VALUE_SUFFIX_PREFIX_WORDS: ReadonlySet<string> = new Set([
+  'token',
+  'pass',
+  'secret',
+]);
 const CREDENTIAL_VALUE_SUFFIXES: ReadonlySet<string> = new Set(['value', 'hash', 'code']);
 
 // A credential word that ends the token still names a credential when a product or
@@ -109,22 +112,30 @@ export function splitCredentialKeyTokens(key: string): string[] {
 export function isCredentialToken(token: string): boolean {
   const singular = token.endsWith('s') ? token.slice(0, -1) : token;
   if (CREDENTIAL_KEY_WORDS.some(word => word === token || word === singular)) return true;
-  for (const word of CREDENTIAL_KEY_WORDS) {
-    for (let index = token.indexOf(word); index !== -1; index = token.indexOf(word, index + 1)) {
-      const end = index + word.length;
-      if (index === 0) {
-        if (CREDENTIAL_PREFIX_WORDS.has(word)) return true;
-        if (
-          CREDENTIAL_VALUE_SUFFIX_PREFIX_WORDS.has(word) &&
-          CREDENTIAL_VALUE_SUFFIXES.has(token.slice(end))
-        )
-          return true;
+  const candidateCount = singular === token ? 1 : 2;
+  for (let pass = 0; pass < candidateCount; pass++) {
+    const candidate = pass === 0 ? token : singular;
+    for (const word of CREDENTIAL_KEY_WORDS) {
+      for (
+        let index = candidate.indexOf(word);
+        index !== -1;
+        index = candidate.indexOf(word, index + 1)
+      ) {
+        const end = index + word.length;
+        if (index === 0) {
+          if (CREDENTIAL_PREFIX_WORDS.has(word)) return true;
+          if (
+            CREDENTIAL_VALUE_SUFFIX_PREFIX_WORDS.has(word) &&
+            CREDENTIAL_VALUE_SUFFIXES.has(candidate.slice(end))
+          )
+            return true;
+        }
+        if (CREDENTIAL_SUFFIX_WORDS.has(word) && end === candidate.length) return true;
+        // A qualifier counts only when it ends immediately before the occurrence, so
+        // the scan before each occurrence never needs more than the longest qualifier.
+        const window = candidate.slice(Math.max(0, index - CREDENTIAL_QUALIFIER_WINDOW), index);
+        if (CREDENTIAL_KEY_QUALIFIERS.some(qualifier => window.endsWith(qualifier))) return true;
       }
-      if (CREDENTIAL_SUFFIX_WORDS.has(word) && end === token.length) return true;
-      // A qualifier counts only when it ends immediately before the occurrence, so
-      // the scan before each occurrence never needs more than the longest qualifier.
-      const window = token.slice(Math.max(0, index - CREDENTIAL_QUALIFIER_WINDOW), index);
-      if (CREDENTIAL_KEY_QUALIFIERS.some(qualifier => window.endsWith(qualifier))) return true;
     }
   }
   return false;

@@ -264,6 +264,10 @@ describe('briefing evidence screening', () => {
       'Plan: 2 of 3 steps done; agent_briefing_snapshots updated after commit 9f2c1a8.';
     expect(redactBriefingExcerpt(evidence)).toBe(evidence);
     expect(redactBriefingExcerpt('Turnkey: 4 files changed.')).toBe('Turnkey: 4 files changed.');
+    expect(redactBriefingExcerpt('Secretary: Alice')).toBe('Secretary: Alice');
+    expect(redactBriefingExcerpt('Secretive: 2 files changed.')).toBe(
+      'Secretive: 2 files changed.'
+    );
   });
 
   it('screens every pair of a joined assignment', () => {

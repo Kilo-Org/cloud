@@ -144,6 +144,20 @@ export const benchmarkRuns = sqliteTable(
       .where(sql`${table.status} = 'running'`),
     // The admin run list pages one router's runs newest-first.
     index('IX_benchmark_runs_router_started').on(table.router, table.started_at),
+    // Latest completed summaries per router/kind: drive the ordered completed-run scan.
+    index('IX_benchmark_runs_router_kind_status_started').on(
+      table.router,
+      table.kind,
+      table.status,
+      table.started_at
+    ),
+    // Classifier winner lookup: ordered seek over one engine's completed classifier runs.
+    index('IX_benchmark_runs_kind_status_engine_completed').on(
+      table.kind,
+      table.status,
+      table.engine_identity,
+      table.completed_at
+    ),
   ]
 );
 
@@ -539,6 +553,10 @@ export const benchmarkProfiles = sqliteTable(
       .where(
         sql`${table.status} = 'ready' AND ${table.run_id} IS NOT NULL AND ${table.run_id} <> ''`
       ),
+    // Run claim/release transitions look up live running profiles by their run id.
+    index('IX_benchmark_profiles_running_run')
+      .on(table.run_id)
+      .where(sql`${table.status} = 'running'`),
   ]
 );
 
@@ -918,6 +936,15 @@ export const paidBenchmarkRequests = sqliteTable(
       table.created_at
     ),
     index('IX_paid_benchmark_requests_status').on(table.status, table.updated_at),
+    // Live requested pairs for one owner/router/engine: seek requests before joining cases.
+    index('IX_paid_benchmark_requests_owner_router_engine_status').on(
+      table.owner_type,
+      table.owner_id,
+      table.router,
+      table.engine_identity,
+      table.status,
+      table.id
+    ),
     // One live request per saved pool: a hidden second start would keep spending after
     // the visible request is paused. Completed/failed rows do not block a fresh start.
     uniqueIndex('UQ_paid_benchmark_requests_live_router')

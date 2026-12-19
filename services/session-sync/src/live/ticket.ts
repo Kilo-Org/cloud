@@ -33,7 +33,8 @@ import {
 } from '../auth';
 import type { Env } from '../env';
 import { principalSchema, sessionIDSchema, tenantSchema, userIDSchema } from '../protocol';
-import { sameTicket } from './protocol';
+import { rateLimit } from '../rate-limit';
+import { requireWebSocketUpgrade, sameTicket, socketTicket } from './protocol';
 
 export type LiveRole = SessionSyncLiveRole;
 export type LiveAudience = 'session-relay' | 'session-presence' | 'session-notifications';
@@ -350,6 +351,79 @@ export async function redeemLiveTicket(
     iat: now,
   });
   return claims.success ? { ok: true, ticket: claims.data } : { ok: false, retryable: false };
+}
+
+/** Route-specific socket scope parsed before an opaque ticket is redeemed. */
+export type SocketTicketScope = { role: LiveRole; sessionID?: string };
+
+export type AuthorizedSocketTicket = {
+  ticket: LiveTicket;
+  /** Original request for legacy tickets; signed handoff request for redeemed UTS tickets. */
+  request: Request;
+};
+
+function socketTicketError(code: string, message: string, status: number): Response {
+  return Response.json(
+    { error: { code, message } },
+    { status, headers: { 'cache-control': 'no-store' } }
+  );
+}
+
+/**
+ * Authenticates a WebSocket upgrade through the shared ticket pipeline: upgrade check, ticket
+ * extraction, opaque UTS redemption, rate limiting, account authorization, optional
+ * route-specific authorization, and signed handoff forwarding before crossing into a DO.
+ */
+export async function authorizeSocketTicket(
+  request: Request,
+  env: Env,
+  options: {
+    audience: LiveAudience;
+    invalidMessage: string;
+    scope: () => SocketTicketScope | Response;
+    legacySessionID?: string;
+    authorize?: (ticket: LiveTicket) => Promise<Response | undefined>;
+    ctx?: SecretsExecutionContext;
+  }
+): Promise<AuthorizedSocketTicket | Response> {
+  const upgradeRequired = requireWebSocketUpgrade(request);
+  if (upgradeRequired) return upgradeRequired;
+  const token = socketTicket(request);
+  const invalid = () => socketTicketError('invalid_ticket', options.invalidMessage, 401);
+  if (!token) return invalid();
+  if (isUtsTicket(token)) {
+    const scope = options.scope();
+    if (scope instanceof Response) return scope;
+    const redeemed = await redeemLiveTicket(
+      env,
+      token,
+      options.audience,
+      scope.role,
+      scope.sessionID,
+      options.ctx
+    );
+    if (!redeemed.ok) {
+      return redeemed.retryable
+        ? socketTicketError('auth_unavailable', 'Authentication is temporarily unavailable', 503)
+        : invalid();
+    }
+    const ticket = redeemed.ticket;
+    const denied =
+      (await rateLimit(env.USER_REQUEST_LIMITER, ticket.userID)) ??
+      (await authorizeUtsAccount(env, ticket)) ??
+      (options.authorize ? await options.authorize(ticket) : undefined);
+    if (denied) return denied;
+    return {
+      ticket,
+      request: await forwardLiveTicket(request, env, ticket, options.ctx),
+    };
+  }
+  const ticket = await verifyTicket(token, env, options.audience, options.ctx);
+  if (!ticket) return invalid();
+  if (options.legacySessionID !== undefined && ticket.sessionID !== options.legacySessionID) {
+    return invalid();
+  }
+  return { ticket, request };
 }
 
 /** A socket renews only in its original credential family, for the same identity and role. */

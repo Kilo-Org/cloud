@@ -1787,6 +1787,19 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
     }
   });
 
+  it('fails closed when identity id is set without the OIDC binding', async () => {
+    await resetCursor();
+    const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));
+    const result = await runInfisicalAuditExport(
+      { ...testEnv(TOKEN), INFISICAL_AUDIT_IDENTITY_ID: IDENTITY_ID },
+      NOW,
+      mock.impl
+    );
+    expect(result).toEqual({ status: 'failed', detail: 'oidc_binding_missing' });
+    expect(mock.requests).toEqual([]);
+    await cursorUntouched();
+  });
+
   it('fails closed when the OIDC token is unavailable', async () => {
     await resetCursor();
     const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));

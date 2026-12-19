@@ -952,6 +952,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `INBOUND_EMAIL_DOMAIN` | `worker:kiloclaw-inbound-email` | — | `kiloclaw.ai` | Cloudflare Worker Wrangler non-secret variable `INBOUND_EMAIL_DOMAIN`. |
 | `INFISICAL_AUDIT_EXPORT_ENABLED` | `worker:audit-relay-local` | — | `false` | Cloudflare Worker Wrangler non-secret variable `INFISICAL_AUDIT_EXPORT_ENABLED`. |
 | `INFISICAL_AUDIT_EXPORT_ENABLED_AUDIT_RELAY` | `worker:audit-relay` (`INFISICAL_AUDIT_EXPORT_ENABLED`) | — | `true` | Cloudflare Worker Wrangler non-secret variable `INFISICAL_AUDIT_EXPORT_ENABLED`. |
+| `INFISICAL_AUDIT_IDENTITY_ID` | `worker:audit-relay` | — | `e3be17c4-d5fb-41d6-9ebd-21ecbe596513` | Cloudflare Worker Wrangler non-secret variable `INFISICAL_AUDIT_IDENTITY_ID`. |
 | `INFISICAL_AUDIT_URL` | `worker:audit-relay`, `worker:audit-relay-local` | — | `https://eu.infisical.com` | Cloudflare Worker Wrangler non-secret variable `INFISICAL_AUDIT_URL`. |
 | `JWKS_SNAPSHOT_KEY_VERSION` | `worker:sts` | — | `d133-20261218-v2` | Cloudflare Worker Wrangler non-secret variable `JWKS_SNAPSHOT_KEY_VERSION`. |
 | `JWKS_SNAPSHOT_PUBLIC_KEY` | `worker:sts` | — | `btiPktRfxCjQ4DYhHGToXXWwGn3pdw2wD1TC09__pNM` | Cloudflare Worker Wrangler non-secret variable `JWKS_SNAPSHOT_PUBLIC_KEY`. |

@@ -44,9 +44,8 @@
     // Durable Object jurisdiction plumbing: 'none' keeps the base namespaces (zero change).
     // Flipping to 'eu' must wait for the eu-sub-namespace cutover; see src/env.ts helpers.
     "AUDIT_DO_JURISDICTION": "none",
-    // The Infisical EU organization audit log exporter (IMP-04). The read-only token
-    // `INFISICAL_EU_AUDIT_READ_TOKEN` arrives through STS; until it is provisioned the
-    // scheduled run logs a skip and writes nothing.
+    // The Infisical EU organization audit log exporter (IMP-04). Production authenticates
+    // via Cloudflare Workers OIDC (`INFISICAL_AUDIT_OIDC`) + Infisical JWT Auth once per run.
     "INFISICAL_AUDIT_URL": "https://eu.infisical.com",
     "INFISICAL_AUDIT_EXPORT_ENABLED": "true",
     // Machine identity `audit-relay-infisical-audit-reader` (org role: audit-logs read only).

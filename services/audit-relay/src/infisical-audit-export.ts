@@ -15,6 +15,7 @@ import {
   addUtcDays,
   addUtcHours,
   createFetchBudget,
+  exchangeInfisicalOidcToken,
   fetchInfisicalAuditWindow,
   infisicalAuditEvent,
   infisicalExportErrorDetail,
@@ -880,9 +881,9 @@ async function deliverHour(
 }
 
 /** The read-only Infisical token, or why there is none to use. */
-async function readExportToken(
-  env: Env
-): Promise<{ token: string } | { missing: 'missing' | 'empty' }> {
+type ExportToken = { token: string } | { missing: 'missing' | 'empty' };
+
+async function readExportToken(env: Env): Promise<ExportToken> {
   let token: string;
   try {
     token = await secretsFor(env).get(INFISICAL_AUDIT_TOKEN_SECRET);
@@ -920,7 +921,28 @@ export async function runInfisicalAuditExport(
     return { status: 'skipped', reason: 'disabled' };
   }
 
-  const secret = await readExportToken(env);
+  const baseUrl = env.INFISICAL_AUDIT_URL ?? INFISICAL_AUDIT_DEFAULT_URL;
+  let secret: ExportToken;
+  if (env.INFISICAL_AUDIT_OIDC !== undefined) {
+    // Fail closed: a bound OIDC token never falls back to the STS token.
+    const identityId = env.INFISICAL_AUDIT_IDENTITY_ID?.trim() ?? '';
+    if (identityId === '') {
+      const detail = 'oidc_identity_missing';
+      console.error(JSON.stringify({ event: 'infisical_audit.export_failed', error: detail }));
+      return { status: 'failed', detail };
+    }
+    try {
+      secret = {
+        token: await exchangeInfisicalOidcToken(baseUrl, identityId, env.INFISICAL_AUDIT_OIDC, http),
+      };
+    } catch (error) {
+      const detail = infisicalExportErrorDetail(error);
+      console.error(JSON.stringify({ event: 'infisical_audit.export_failed', error: detail }));
+      return { status: 'failed', detail };
+    }
+  } else {
+    secret = await readExportToken(env);
+  }
   const registry = getRegistryDOStub(env);
   const cursor = await registry.readInfisicalAuditCursor();
   if ('missing' in secret) {
@@ -943,7 +965,6 @@ export async function runInfisicalAuditExport(
   ) {
     await registry.writeInfisicalAuditCursor(cursor);
   }
-  const baseUrl = env.INFISICAL_AUDIT_URL ?? INFISICAL_AUDIT_DEFAULT_URL;
   const previousHour = addUtcHours(utcHourStart(now), -1);
   const yesterday = addUtcDays(utcDayStart(now), -1);
   const hourlyBudget: FetchBudget = createFetchBudget(100, 4 * 60 * 1000);

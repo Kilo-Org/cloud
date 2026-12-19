@@ -1702,3 +1702,123 @@ describe('runInfisicalAuditExport', () => {
     }
   });
 });
+
+describe('runInfisicalAuditExport with Workers OIDC', () => {
+  const LOGIN_URL = 'https://infisical.test/api/v1/auth/jwt-auth/login';
+  const IDENTITY_ID = 'e3be17c4-d5fb-41d6-9ebd-21ecbe596513';
+  const NOW = new Date('2026-12-08T10:10:00.000Z');
+
+  function oidcEnv(
+    getToken: () => Promise<string>,
+    identityId: string | undefined = IDENTITY_ID,
+    secrets: Record<string, string> = {}
+  ): Env {
+    return {
+      ...testEnv(secrets),
+      INFISICAL_AUDIT_OIDC: { getToken },
+      INFISICAL_AUDIT_IDENTITY_ID: identityId,
+    };
+  }
+
+  /** Answers the JWT Auth login with `login`, audit-log pages from `logs`, and Axiom. */
+  function oidcSink(login: () => Response, logs: unknown[] = []) {
+    const inner = sink(logs);
+    const logins: { body: unknown; redirect: RequestRedirect | undefined }[] = [];
+    const auditAuth = new Set<string>();
+    const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === LOGIN_URL) {
+        expect(init?.method).toBe('POST');
+        logins.push({
+          body: JSON.parse(typeof init?.body === 'string' ? init.body : 'null'),
+          redirect: init?.redirect,
+        });
+        return login();
+      }
+      if (url.startsWith(INFISICAL_URL)) {
+        auditAuth.add(new Headers(init?.headers).get('authorization') ?? '');
+      }
+      return inner.impl(input, init);
+    };
+    return { impl, logins, auditAuth, requests: inner.requests };
+  }
+
+  async function cursorUntouched(): Promise<void> {
+    const cursor = await getRegistryDOStub(env).readInfisicalAuditCursor();
+    expect(cursor.hourlyAnchor).toBeNull();
+    expect(cursor.hourlyThrough).toBeNull();
+    expect(cursor.dailyThrough).toBeNull();
+  }
+
+  it('exchanges the OIDC token once per run and exports every window with the access token', async () => {
+    await resetCursor();
+    const getToken = vi.fn(async () => 'workers-oidc-jwt');
+    const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }), [
+      rawLog(LOG_A, '2026-12-08T09:10:00.000Z'),
+    ]);
+
+    const result = await runInfisicalAuditExport(oidcEnv(getToken), NOW, mock.impl);
+
+    expect(result).toMatchObject({ status: 'ok', hours: 1, days: 2 });
+    expect(getToken).toHaveBeenCalledTimes(1);
+    expect(mock.logins).toEqual([
+      { body: { identityId: IDENTITY_ID, jwt: 'workers-oidc-jwt' }, redirect: 'manual' },
+    ]);
+    // Hourly and daily windows share the one exchanged token.
+    expect(mock.requests.filter(url => url.startsWith(INFISICAL_URL)).length).toBeGreaterThan(1);
+    expect([...mock.auditAuth]).toEqual(['Bearer short-lived-access']);
+  });
+
+  it('fails closed without an identity id, never falling back to the STS token', async () => {
+    for (const identityId of [undefined, '  ']) {
+      await resetCursor();
+      const getToken = vi.fn(async () => 'workers-oidc-jwt');
+      const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));
+      const result = await runInfisicalAuditExport(
+        oidcEnv(getToken, identityId, TOKEN),
+        NOW,
+        mock.impl
+      );
+      expect(result).toEqual({ status: 'failed', detail: 'oidc_identity_missing' });
+      expect(getToken).not.toHaveBeenCalled();
+      expect(mock.requests).toEqual([]);
+      await cursorUntouched();
+    }
+  });
+
+  it('fails closed when the OIDC token is unavailable', async () => {
+    await resetCursor();
+    const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));
+    const result = await runInfisicalAuditExport(
+      oidcEnv(async () => {
+        throw new Error('binding unavailable');
+      }, IDENTITY_ID, TOKEN),
+      NOW,
+      mock.impl
+    );
+    expect(result).toEqual({ status: 'failed', detail: 'oidc_get_token_failed' });
+    expect(mock.logins).toEqual([]);
+    expect(mock.requests).toEqual([]);
+    await cursorUntouched();
+  });
+
+  it.each([
+    ['oidc_login_http_401', () => new Response('denied', { status: 401 })],
+    ['oidc_login_http_500', () => new Response('down', { status: 500 })],
+    ['oidc_login_invalid_response', () => Response.json({ expiresIn: 3600 })],
+    ['oidc_login_invalid_response', () => new Response('not json', { status: 200 })],
+  ])('fails closed with %s when the login is refused or malformed', async (detail, login) => {
+    await resetCursor();
+    const getToken = vi.fn(async () => 'workers-oidc-jwt');
+    const mock = oidcSink(login);
+    const result = await runInfisicalAuditExport(
+      oidcEnv(getToken, IDENTITY_ID, TOKEN),
+      NOW,
+      mock.impl
+    );
+    expect(result).toEqual({ status: 'failed', detail });
+    expect(mock.logins).toHaveLength(1);
+    expect(mock.requests).toEqual([]);
+    await cursorUntouched();
+  });
+});

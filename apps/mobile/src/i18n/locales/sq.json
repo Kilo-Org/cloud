@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Mirë se erdhe",
+    "subtitle": "Hyr për të vazhduar te Kilo.",
     "logo": "Logoja e Kilo",
     "organizationUsesSso": "Organizata jote përdor hyrjen e njësuar.",
     "continueWithSso": "Vazhdo me SSO",

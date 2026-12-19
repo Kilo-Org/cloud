@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Maligayang pagdating",
+    "subtitle": "Mag-sign in upang magpatuloy sa Kilo.",
     "logo": "Logo ng Kilo",
     "organizationUsesSso": "Gumagamit ng single sign-on ang iyong organisasyon.",
     "continueWithSso": "Magpatuloy gamit ang SSO",

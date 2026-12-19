@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Velkomið",
+    "subtitle": "Skráðu þig inn til að halda áfram í Kilo.",
     "logo": "Merki Kilo",
     "organizationUsesSso": "Fyrirtækið þitt notar samræmda innskráningu.",
     "continueWithSso": "Halda áfram með SSO",

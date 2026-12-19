@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Tere tulemast",
+    "subtitle": "Kiloga jätkamiseks logi sisse.",
     "logo": "Kilo logomärk",
     "organizationUsesSso": "Sinu organisatsioon kasutab ühtset sisselogimist.",
     "continueWithSso": "Jätka SSO-ga",

@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "እንኳን ደህና መጡ",
+    "subtitle": "ወደ Kilo ለመቀጠል ይግቡ።",
     "logo": "የKilo አርማ",
     "organizationUsesSso": "ድርጅትዎ ነጠላ መግቢያ ይጠቀማል።",
     "continueWithSso": "በSSO ይቀጥሉ",

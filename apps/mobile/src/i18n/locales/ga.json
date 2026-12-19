@@ -229,6 +229,7 @@
   },
   "login": {
     "welcome": "Fáilte",
+    "subtitle": "Sínigh isteach chun leanúint ar aghaidh chuig Kilo.",
     "logo": "Lógó Kilo",
     "organizationUsesSso": "Úsáideann d'eagraíocht síniú aonair.",
     "continueWithSso": "Lean ar aghaidh le SSO",

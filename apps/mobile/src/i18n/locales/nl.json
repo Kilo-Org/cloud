@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Welkom",
+    "subtitle": "Meld je aan om verder te gaan naar Kilo.",
     "logo": "Kilo-logo",
     "organizationUsesSso": "Je organisatie gebruikt eenmalige aanmelding (SSO).",
     "continueWithSso": "Doorgaan met SSO",

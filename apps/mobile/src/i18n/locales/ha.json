@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Barka da zuwa",
+    "subtitle": "Shiga don ci gaba zuwa Kilo.",
     "logo": "Alamar Kilo",
     "organizationUsesSso": "Ƙungiyarka tana amfani da tsarin shiga sau ɗaya don samun damar shiga sabis da yawa.",
     "continueWithSso": "Ci gaba da SSO",

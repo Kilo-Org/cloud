@@ -227,6 +227,7 @@
   },
   "login": {
     "welcome": "Bine ai venit",
+    "subtitle": "Autentifică-te pentru a continua în Kilo.",
     "logo": "Sigla Kilo",
     "organizationUsesSso": "Organizația ta folosește autentificare unică.",
     "continueWithSso": "Continuă cu SSO",

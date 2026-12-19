@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Benvido",
+    "subtitle": "Inicia sesión para continuar en Kilo.",
     "logo": "Logotipo de Kilo",
     "organizationUsesSso": "A túa organización usa o inicio de sesión único.",
     "continueWithSso": "Continuar con SSO",

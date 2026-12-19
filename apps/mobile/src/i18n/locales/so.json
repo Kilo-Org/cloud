@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Ku soo dhawoow",
+    "subtitle": "Gal sii wad Kilo.",
     "logo": "Summada Kilo",
     "organizationUsesSso": "Ururkaagu wuxuu isticmaalaa habka hal mar lagu soo galo adeegyo badan.",
     "continueWithSso": "Ku sii wad SSO",

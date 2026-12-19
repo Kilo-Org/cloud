@@ -227,6 +227,7 @@
   },
   "login": {
     "welcome": "Bienvenue",
+    "subtitle": "Connectez-vous pour continuer sur Kilo.",
     "logo": "Logo Kilo",
     "organizationUsesSso": "Votre organisation utilise l'authentification unique.",
     "continueWithSso": "Continuer avec l'authentification unique",

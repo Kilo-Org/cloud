@@ -229,6 +229,7 @@
   },
   "login": {
     "welcome": "Merħba",
+    "subtitle": "Idħol biex tkompli għal Kilo.",
     "logo": "Logo ta' Kilo",
     "organizationUsesSso": "L-organizzazzjoni tiegħek tuża awtentikazzjoni unika.",
     "continueWithSso": "Kompli bis-SSO",

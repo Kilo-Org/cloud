@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Üdvözlünk",
+    "subtitle": "Jelentkezz be a Kilo folytatásához.",
     "logo": "Kilo-logó",
     "organizationUsesSso": "A szervezeted egyszeri bejelentkezést használ.",
     "continueWithSso": "Folytatás SSO-val",

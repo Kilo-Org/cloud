@@ -225,6 +225,7 @@
   },
   "login": {
     "welcome": "환영합니다",
+    "subtitle": "Kilo로 계속하려면 로그인하세요.",
     "logo": "Kilo 로고",
     "organizationUsesSso": "조직에서 통합 로그인(SSO)을 사용합니다.",
     "continueWithSso": "SSO로 계속하기",

@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Karibu",
+    "subtitle": "Ingia ili kuendelea hadi Kilo.",
     "logo": "Nembo ya Kilo",
     "organizationUsesSso": "Shirika lako linatumia mfumo wa kuingia mara moja kwa huduma zote.",
     "continueWithSso": "Endelea na SSO",

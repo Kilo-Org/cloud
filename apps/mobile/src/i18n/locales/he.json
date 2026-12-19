@@ -227,6 +227,7 @@
   },
   "login": {
     "welcome": "ברוך הבא",
+    "subtitle": "התחבר כדי להמשיך אל Kilo.",
     "logo": "לוגו Kilo",
     "organizationUsesSso": "הארגון שלך משתמש בכניסה יחידה (SSO).",
     "continueWithSso": "המשך באמצעות SSO",

@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "خوش آمدید",
+    "subtitle": "Kilo پر جاری رکھنے کے لیے سائن ان کریں۔",
     "logo": "Kilo کا لوگو",
     "organizationUsesSso": "آپ کی تنظیم سنگل سائن آن استعمال کرتی ہے۔",
     "continueWithSso": "SSO کے ساتھ جاری رکھیں",

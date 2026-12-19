@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "بەخێربێیت",
+    "subtitle": "بچۆرە ژوورەوە بۆ بەردەوامبوون لە Kilo.",
     "logo": "نیشانەی Kilo",
     "organizationUsesSso": "ڕێکخراوەکەت چوونە ژوورەوەی یەکجارە بەکاردەهێنێت.",
     "continueWithSso": "بە SSO بەردەوام بە",

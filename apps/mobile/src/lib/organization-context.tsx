@@ -2,7 +2,6 @@
    resolution, lost-membership recovery, and the storage contract) shares one
    state machine; splitting it would scatter the generation fencing that keeps
    the publisher correct */
-import * as SecureStore from '@/lib/auth/secure-store';
 import {
   createContext,
   type ReactNode,
@@ -15,35 +14,17 @@ import {
 } from 'react';
 
 import { useAuth } from '@/lib/auth/auth-context';
-import { deleteAccountMetadata, setAccountMetadata } from '@/lib/auth/account-metadata-write';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
 import { writePrivacySnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { type OrgListEntry } from '@/lib/hooks/use-organization-queries';
-import { chainSave } from '@/lib/hooks/save-chain';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { i18n } from '@/i18n';
-import { ORGANIZATION_PERSONAL_STORAGE_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
-
-/**
- * `ORGANIZATION_PERSONAL_STORAGE_KEY` is a SECOND key beside
- * `ORGANIZATION_STORAGE_KEY`. Every other reader of that key (glanceable
- * scope, widget actions, voice input, tool-summary) treats the stored value as
- * an organization id, so an explicit Personal choice keeps deleting it; the
- * settled "Personal was chosen" marker lives beside it. An absent organization
- * key alone now means "not chosen yet", which the default rule resolves from
- * the organization list.
- */
-const PERSONAL_MARKER = 'personal';
-
-/**
- * One queue slot for the whole selection: a save runs after the previous save
- * settled, so the two keys above are written as one pair and in the order the
- * selections were made, and the stored pair always names the selection the
- * provider publishes.
- */
-const SELECTION_QUEUE_KEY = 'organization-selection';
+import {
+  readOrganizationSelection,
+  writeOrganizationSelection,
+} from '@/lib/organization-selection-storage';
 
 /**
  * One phase per published selection. The stored pair is read before the
@@ -187,9 +168,6 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
   // not bump it: a token rotation re-runs `restore` for the same account, and
   // that must not cancel the save of a selection the user just made.
   const saveGeneration = useRef(0);
-  // Settles when the last scheduled save has settled. A restore reads the pair
-  // a save that began before it left behind, instead of a half-written one.
-  const savesSettled = useRef<Promise<void>>(Promise.resolve());
   const activeId = useRef<string | null>(null);
   // Set while the provider switches away from a membership the fetched list no
   // longer contains. The recovery effect owns the switch; the toast copy names
@@ -220,30 +198,22 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
       // A stored organization is an explicit choice; the marker beside it is an
       // explicit Personal choice. An absent value is 'not chosen yet': the
       // organization list decides the default and the effect below publishes it.
-      // A legacy absent value is treated the same way. A save that began before
-      // this restore owns the pair until it settles, so it is awaited first; a
-      // save that begins later supersedes this restore (it bumps `generation`),
-      // so the reads below are discarded rather than published half-written.
-      // The two reads are kept apart: a stored organization stands alone, so a
-      // marker-read failure must not discard it. The marker is only consulted
-      // when no organization is stored, and a failure there stays a restore
-      // error — the selection is then genuinely undetermined.
-      await savesSettled.current;
-      const stored = await SecureStore.getItemAsync(ORGANIZATION_STORAGE_KEY);
-      const marker =
-        stored === null ? await SecureStore.getItemAsync(ORGANIZATION_PERSONAL_STORAGE_KEY) : null;
+      // A legacy absent value is treated the same way. The read awaits earlier
+      // saves; a later save supersedes this restore (it bumps `generation`), so
+      // the result is discarded rather than published stale or half-written.
+      const stored = await readOrganizationSelection();
       if (generation.current === operation && isCurrentAuthEpoch(epoch)) {
-        if (stored) {
-          activeId.current = stored;
+        if (stored.kind === 'organization') {
+          activeId.current = stored.organizationId;
           // The list has not confirmed this membership yet, so it publishes as
           // `restored`: the consumers keep it pending instead of loading it.
           setState({
             token,
-            selection: { status: 'restored', organizationId: stored },
+            selection: { status: 'restored', organizationId: stored.organizationId },
             isSaving: false,
             error: null,
           });
-        } else if (marker === PERSONAL_MARKER) {
+        } else if (stored.kind === 'personal') {
           activeId.current = null;
           setState({
             token,
@@ -277,39 +247,13 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
     const epoch = currentAuthEpoch();
     setState(current => ({ ...current, isSaving: true }));
     let error: 'save' | null = null;
-    // Registered before the first await, so a restore that starts now waits for
-    // this whole pair: it reads what the save leaves behind, never a key of it.
-    const writes = chainSave(SELECTION_QUEUE_KEY, async () => {
-      // Only the selection the provider still publishes is written: a newer
-      // selection, a sign-in, or a sign-out owns the stored state, and its
-      // own save (or the sign-out cleanup, whose deletes chain behind these
-      // keys) writes the pair this save would have written. A restore does
-      // not own the pair: it reads it after this save settles.
-      if (saveGeneration.current !== save || !isCurrentAuthEpoch(epoch)) {
-        return;
-      }
-      // Keep the pair ordered with saves, but stop between keys if a new
-      // selection or auth epoch supersedes this one. Its queued save, or
-      // sign-out cleanup, owns the remaining storage update.
-      await (id
-        ? setAccountMetadata(ORGANIZATION_STORAGE_KEY, id)
-        : deleteAccountMetadata(ORGANIZATION_STORAGE_KEY));
-      if (saveGeneration.current !== save || !isCurrentAuthEpoch(epoch)) {
-        return;
-      }
-      await (id
-        ? deleteAccountMetadata(ORGANIZATION_PERSONAL_STORAGE_KEY)
-        : setAccountMetadata(ORGANIZATION_PERSONAL_STORAGE_KEY, PERSONAL_MARKER));
-    });
-    // A restore only needs the pair to have settled, so its own rejection is
-    // swallowed here; this save reports the failure in its state below.
-    savesSettled.current = (async () => {
-      try {
-        await writes;
-      } catch {
-        // Reported by this save's own `error` state.
-      }
-    })();
+    // Only the selection the provider still publishes is written: newer
+    // selections and sign-out chain behind the same queue, and a restore reads
+    // the pair after this save settles.
+    const writes = writeOrganizationSelection(
+      id,
+      () => saveGeneration.current === save && isCurrentAuthEpoch(epoch)
+    );
     try {
       await writes;
     } catch {

@@ -31,6 +31,7 @@ import {
 import { resolveIncomingUrl } from '@kilocode/app-shared/universal-links';
 import { writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import { deleteAccountMetadata, setAccountMetadata } from '@/lib/auth/account-metadata-write';
+import { clearOrganizationSelection } from '@/lib/organization-selection-storage';
 import { tombstoneLegacyUpgradePushRegistration } from '@/lib/auth/legacy-upgrade-retire';
 import { queryClient } from '@/lib/query-client';
 import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
@@ -81,8 +82,6 @@ import {
   CHAT_BACKENDS_KEY,
   LIVE_SESSION_FILTERS_KEY,
   NOTIFICATION_PROMPT_SEEN_KEY,
-  ORGANIZATION_PERSONAL_STORAGE_KEY,
-  ORGANIZATION_STORAGE_KEY,
   PENDING_DEEP_LINK_KEY,
   PICKER_LAUNCH_CONTEXT_KEY,
   PICKER_RESTORE_RECORD_KEY,
@@ -276,7 +275,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setSignOutActive(true);
         await utsStore.persistMobileGrant(session, signal, async () => {
           await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
-          await deleteAccountMetadata(ORGANIZATION_PERSONAL_STORAGE_KEY);
+          await clearOrganizationSelection();
           await deleteAccountMetadata(CHAT_BACKENDS_KEY);
           await Promise.allSettled([releaseChatsForAccountSwitch()]);
         });
@@ -422,8 +421,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
               : undefined,
             deleteAccountMetadata(ACTIVE_USER_ID_KEY),
             deleteAccountMetadata(CHAT_BACKENDS_KEY),
-            deleteAccountMetadata(ORGANIZATION_STORAGE_KEY),
-            deleteAccountMetadata(ORGANIZATION_PERSONAL_STORAGE_KEY),
+            clearOrganizationSelection(),
             deleteAccountMetadata(SESSION_FILTERS_KEY),
             deleteAccountMetadata(LIVE_SESSION_FILTERS_KEY),
             deleteAccountMetadata(NOTIFICATION_PROMPT_SEEN_KEY),

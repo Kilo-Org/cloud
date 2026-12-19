@@ -695,7 +695,11 @@ export function workspaceSnapshotIdleAt(
   return Math.max(state.lastActivityAt ?? 0, disk.lastMutationAt);
 }
 
-type CaptureContext = { state: AllocationState; routes: RouteRecord[]; capable: boolean };
+type CaptureContext = {
+  state: AllocationState;
+  routes: RouteRecord[] | (() => Promise<RouteRecord[]>);
+  capable: boolean;
+};
 export async function captureIdleWorkspaceSnapshot(input: {
   db: RouteDatabase;
   sandboxId: string;
@@ -744,18 +748,10 @@ export async function captureIdleWorkspaceSnapshot(input: {
         ? { coalesceIdentity: `workspace_snapshot_capture_skip:${input.sandboxId}` }
         : undefined
     );
-  const candidate = async () => {
-    const { state, routes, capable } = await input.read();
-    const live = liveWorkspaceRoutes(routes);
+  const precheck = async () => {
+    const { state, routes: pendingRoutes, capable } = await input.read();
     const disk = readWorkspaceSnapshotAllocation(input.db);
-    const reject = (reason: string) => ({
-      ok: false as const,
-      reason,
-      state,
-      disk,
-      routes,
-      live,
-    });
+    const reject = (reason: string) => ({ ok: false as const, reason, state, disk });
     if (state.kind !== 'connected') return reject('not_connected');
     if (state.providerRef === null) return reject('no_provider_ref');
     if (state.connectionId === null) return reject('no_connection');
@@ -768,47 +764,65 @@ export async function captureIdleWorkspaceSnapshot(input: {
     if (input.stopCapture !== true && Date.now() < workspaceSnapshotIdleAt(state, disk) + idleMs)
       return reject('not_idle');
     if (!capable) return reject('not_capable');
-    if (live.length === 0 && input.allowNoRoutes !== true) return reject('no_routes');
-    if (live.some(route => route.state !== 'ready')) return reject('route_not_ready');
-    if (!workspaceSnapshotRoutesEligible(routes, route => input.eligible(route)))
-      return reject('route_ineligible');
     return {
       ok: true as const,
       state,
       disk,
-      routes,
-      live,
+      pendingRoutes,
       providerRef: state.providerRef,
       allocationId: state.allocationId,
       connectionId: state.connectionId,
     };
   };
+  type AdmittedPrecheck = Extract<Awaited<ReturnType<typeof precheck>>, { ok: true }>;
+  const admitRoutes = async (current: AdmittedPrecheck) => {
+    const routes =
+      typeof current.pendingRoutes === 'function'
+        ? await current.pendingRoutes()
+        : current.pendingRoutes;
+    const live = liveWorkspaceRoutes(routes);
+    const reject = (reason: string) => ({
+      ok: false as const,
+      reason,
+      state: current.state,
+      disk: current.disk,
+    });
+    if (live.length === 0 && input.allowNoRoutes !== true) return reject('no_routes');
+    if (live.some(route => route.state !== 'ready')) return reject('route_not_ready');
+    if (!workspaceSnapshotRoutesEligible(routes, route => input.eligible(route)))
+      return reject('route_ineligible');
+    return { ...current, routes, live };
+  };
+  const candidate = async () => {
+    const current = await precheck();
+    if (!current.ok) return current;
+    return admitRoutes(current);
+  };
   const captureId = crypto.randomUUID();
   let signal = input.signal ?? new AbortController().signal;
   const fence = await input.enqueue(async () => {
-    const current = await candidate();
-    const reason = !current.ok
-      ? current.reason
-      : input.stopCapture !== true &&
-          current.disk.attemptedIdleAt === workspaceSnapshotIdleAt(current.state, current.disk)
-        ? 'already_attempted'
-        : undefined;
-    if (!current.ok || reason !== undefined) {
+    const skip = (
+      current: { state: AllocationState; disk: WorkspaceSnapshotAllocation | undefined },
+      reason: string | undefined
+    ) => {
       logCapture('skipped', {
         allocationId: current.state.allocationId,
         workspaceId: current.disk?.owner.workspaceId,
         reason,
       });
       return null;
-    }
-    if (input.canCapture !== undefined && !input.canCapture()) {
-      logCapture('skipped', {
-        allocationId: current.state.allocationId,
-        workspaceId: current.disk?.owner.workspaceId,
-        reason: 'capture_pending',
-      });
-      return null;
-    }
+    };
+    const prechecked = await precheck();
+    if (!prechecked.ok) return skip(prechecked, prechecked.reason);
+    if (
+      input.stopCapture !== true &&
+      prechecked.disk.attemptedIdleAt === workspaceSnapshotIdleAt(prechecked.state, prechecked.disk)
+    )
+      return skip(prechecked, 'already_attempted');
+    if (input.canCapture !== undefined && !input.canCapture())
+      return skip(prechecked, 'capture_pending');
+    const current = await admitRoutes(prechecked);
+    if (!current.ok) return skip(current, current.reason);
     writeWorkspaceSnapshotAllocation(input.db, {
       ...current.disk,
       captureId,
@@ -1050,7 +1064,7 @@ export async function runIdleSnapshotCapture(
         const socket = owners.wrapper.bound(state);
         return {
           state,
-          routes: await listRoutes(db),
+          routes: () => listRoutes(db),
           capable:
             owners.pending.requests() === 0 &&
             socket !== null &&
@@ -1064,7 +1078,9 @@ export async function runIdleSnapshotCapture(
       error: error instanceof Error ? error.name : 'unknown',
     });
   } finally {
-    if (activated) owners.snapshots.endCapture();
-    await platform.enqueue(async () => platform.reschedule());
+    if (activated) {
+      owners.snapshots.endCapture();
+      await platform.enqueue(async () => platform.reschedule());
+    }
   }
 }

@@ -170,11 +170,13 @@ function fakeDatabase(
     routes: initial?.routes ?? [],
   };
   const ops: FakeDatabaseOps = shared?.ops ?? { selects: 0, upserts: 0, deletes: 0 };
+  const queriedTables: unknown[] = [];
   const db = {
     $client: shared?.client ?? {},
     select() {
       return {
         from(table: unknown) {
+          queriedTables.push(table);
           let condition: unknown;
           const query = {
             where(next: unknown) {
@@ -240,7 +242,7 @@ function fakeDatabase(
       };
     },
   };
-  return { db: db as unknown as RouteDatabase, state, ops };
+  return { db: db as unknown as RouteDatabase, state, ops, queriedTables };
 }
 
 describe('workspace snapshot metadata cache', () => {
@@ -595,6 +597,7 @@ describe('idle workspace snapshot capture activation', () => {
     options: {
       activate?: () => AbortSignal | Promise<AbortSignal>;
       enqueue?: <T>(operation: () => Promise<T>) => Promise<T>;
+      routes?: RouteRecord[] | (() => Promise<RouteRecord[]>);
     } = {}
   ): Parameters<typeof captureIdleWorkspaceSnapshot>[0] => ({
     db,
@@ -605,7 +608,7 @@ describe('idle workspace snapshot capture activation', () => {
       compatibleBase: async () => ({ currentBaseImage: 'image-1' }),
     },
     idleMs: 60_000,
-    read: async () => ({ state, routes: [route()], capable: true }),
+    read: async () => ({ state, routes: options.routes ?? [route()], capable: true }),
     enqueue: options.enqueue ?? (operation => operation()),
     eligible: () => true,
     stored: async () => {},
@@ -665,7 +668,44 @@ describe('idle workspace snapshot capture activation', () => {
     expect(signals[0]?.aborted).toBe(true);
   });
 
-  it('never activates and rearms only on completion when the fence rejects', async () => {
+  it('does not load routes when the idle attempt was already recorded', async () => {
+    const activityAt = Date.now() - 120_000;
+    const { db } = fakeDatabase({
+      allocation: allocationFixture({
+        idleConnectionId: 'conn-1',
+        attemptedIdleAt: activityAt,
+      }),
+    });
+    const routes = vi.fn(async () => [route()]);
+    const capture = vi.fn(async () => storedResult);
+
+    const result = await captureIdleWorkspaceSnapshot(
+      captureInput(db, connectedState(activityAt), capture, { routes })
+    );
+
+    expect(result).toBe('skipped');
+    expect(routes).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it('does not load routes or reschedule when cheap idle preconditions reject', async () => {
+    const { db, queriedTables } = fakeDatabase({
+      allocation: allocationFixture({ idleConnectionId: 'conn-1' }),
+      routes: [routeRow()],
+    });
+    const reschedule = vi.fn(async () => {});
+    const platform = serialPlatform(reschedule);
+    const capture = vi.fn(async () => storedResult);
+    const owners = idleOwners(db, capture, { activityAt: Date.now() });
+
+    await runIdleSnapshotCapture(platform, db, owners);
+
+    expect(queriedTables).not.toContain(routesTable);
+    expect(capture).not.toHaveBeenCalled();
+    expect(reschedule).not.toHaveBeenCalled();
+  });
+
+  it('never activates or rearms when the fence rejects', async () => {
     const { db } = fakeDatabase({
       allocation: allocationFixture({ idleConnectionId: 'conn-1' }),
     });
@@ -714,7 +754,7 @@ describe('idle workspace snapshot capture activation', () => {
     expect(beginCapture).not.toHaveBeenCalled();
     expect(snapshots.capturing()).toBe(false);
     expect(capture).not.toHaveBeenCalled();
-    expect(reschedule).toHaveBeenCalledTimes(1);
+    expect(reschedule).not.toHaveBeenCalled();
   });
 
   it('rechecks capture ownership inside the queued fence', async () => {
@@ -750,7 +790,7 @@ describe('idle workspace snapshot capture activation', () => {
     const allocation = readWorkspaceSnapshotAllocation(db);
     expect(allocation?.captureId).toBeUndefined();
     expect(allocation?.attemptedIdleAt).toBeUndefined();
-    expect(reschedule).toHaveBeenCalledTimes(1);
+    expect(reschedule).not.toHaveBeenCalled();
   });
 
   it('rearms once on admission and once on completion, not during capture checks', async () => {

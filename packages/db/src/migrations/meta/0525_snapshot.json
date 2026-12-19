@@ -1,5 +1,5 @@
 {
-  "id": "2dbd079c-9d6e-4669-814c-9201358153bc",
+  "id": "d4e327a7-d3c6-4646-9b18-b2bdb6eaa861",
   "prevId": "b44febc3-f619-4283-9606-ca9b0c185977",
   "version": "7",
   "dialect": "postgresql",
@@ -7047,28 +7047,6 @@
           "concurrently": true,
           "method": "btree",
           "with": {}
-        },
-        "IDX_cli_sessions_v2_user_cloud_agent_created": {
-          "name": "IDX_cli_sessions_v2_user_cloud_agent_created",
-          "columns": [
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cli_sessions_v2\".\"parent_session_id\" IS NULL AND \"cli_sessions_v2\".\"cloud_agent_session_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -11452,44 +11430,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_cloud_agent_worktrees_live_organization": {
-          "name": "IDX_cloud_agent_worktrees_live_organization",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_worktrees\".\"deletion_started_at\" IS NULL AND \"cloud_agent_worktrees\".\"deletion_completed_at\" IS NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_cloud_agent_worktrees_live_user": {
-          "name": "IDX_cloud_agent_worktrees_live_user",
-          "columns": [
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_worktrees\".\"deletion_started_at\" IS NULL AND \"cloud_agent_worktrees\".\"deletion_completed_at\" IS NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_cloud_agent_worktrees_folder_id": {
           "name": "IDX_cloud_agent_worktrees_folder_id",
           "columns": [
@@ -11540,6 +11480,44 @@
           ],
           "isUnique": false,
           "where": "\"cloud_agent_worktrees\".\"git_branch\" is not null",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_cloud_agent_worktrees_live_organization": {
+          "name": "IDX_cloud_agent_worktrees_live_organization",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cloud_agent_worktrees\".\"deletion_started_at\" IS NULL AND \"cloud_agent_worktrees\".\"deletion_completed_at\" IS NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_cloud_agent_worktrees_live_user": {
+          "name": "IDX_cloud_agent_worktrees_live_user",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cloud_agent_worktrees\".\"deletion_started_at\" IS NULL AND \"cloud_agent_worktrees\".\"deletion_completed_at\" IS NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

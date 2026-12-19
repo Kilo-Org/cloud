@@ -7,6 +7,7 @@ import {
   queryErrorRates,
   queryTtfbBaseline,
   queryTtfbExceedRates,
+  queryTtfbExceedRatesByThresholds,
 } from '../src/alerting/query';
 import { registerAlertingConfigRoutes } from '../src/alerting/config-routes';
 import type { AeQueryEnv } from '../src/alerting/query';
@@ -182,6 +183,44 @@ describe('model-filtered alert queries', () => {
     await expect(queryTtfbExceedRates(5, 1, 1000, makeAeEnv(), undefined, ["x'"])).rejects.toThrow(
       'Invalid model id'
     );
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
+  it('queryTtfbExceedRatesByThresholds combines threshold predicates into one query', async () => {
+    const fetchSpy = mockAeResponse([]);
+
+    await queryTtfbExceedRatesByThresholds(
+      5,
+      1,
+      new Map([
+        [2000, ['gpt-4']],
+        [1000, ['gpt-4o', 'gpt-4']],
+      ]),
+      makeAeEnv()
+    );
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(lastSqlBody).toContain("(blob2 = 'gpt-4' AND double1 > 2000)");
+    expect(lastSqlBody).toContain("(blob2 = 'gpt-4o' AND double1 > 1000)");
+    expect(lastSqlBody).toContain("AND blob2 IN ('gpt-4', 'gpt-4o')");
+    expect(lastSqlBody.match(/double1 >/g)).toHaveLength(2);
+    fetchSpy.mockRestore();
+  });
+
+  it('queryTtfbExceedRatesByThresholds validates thresholds and models before fetching', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    await expect(
+      queryTtfbExceedRatesByThresholds(5, 1, [[Number.NaN, ['gpt-4']]], makeAeEnv())
+    ).rejects.toThrow('Invalid TTFB threshold');
+    await expect(
+      queryTtfbExceedRatesByThresholds(5, 1, [[0, ['gpt-4']]], makeAeEnv())
+    ).rejects.toThrow('Invalid TTFB threshold');
+    await expect(
+      queryTtfbExceedRatesByThresholds(5, 1, [[1000, ['bad model']]], makeAeEnv())
+    ).rejects.toThrow('Invalid model id');
+    await expect(queryTtfbExceedRatesByThresholds(5, 1, [], makeAeEnv())).resolves.toEqual([]);
     expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
   });

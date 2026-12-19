@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type {
   BenchmarkDeciderModel,
   BenchmarkModelSummary,
@@ -105,6 +105,20 @@ describe('buildEffortByComplexity', () => {
     expect(buildEffortByComplexity(routes, pairs(), labels, 0.9)).toEqual({
       [route]: { 'model/shared': { low: 'low', medium: 'low', high: 'high' } },
     });
+  });
+
+  it('indexes summaries without allocating JSON.stringify keys', () => {
+    const stringify = vi.spyOn(JSON, 'stringify');
+    let mapping: ReturnType<typeof buildEffortByComplexity> | undefined;
+    let stringifyCalls = 0;
+    try {
+      mapping = buildEffortByComplexity(routes, pairs(), labels, 0.9);
+      stringifyCalls = stringify.mock.calls.length;
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(mapping?.[route]?.['model/shared']?.high).toBe('high');
+    expect(stringifyCalls).toBe(0);
   });
 
   it.each([

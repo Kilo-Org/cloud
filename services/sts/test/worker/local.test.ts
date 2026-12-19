@@ -15,9 +15,9 @@ import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test'
 import { decodeJwt } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../src/env';
-import local, { TokenSignerDO } from '../../src/local';
+import local, { SecretsBroker, TokenSignerDO } from '../../src/local';
 import { signUnder } from './mint-support';
-import { env } from './test-env';
+import { env, fixtureBrokerEnv, fixtureBrokerProof } from './test-env';
 
 const KEY = 'k'.repeat(43);
 const FACTORY_KEY = 'f'.repeat(43);
@@ -227,5 +227,19 @@ describe('local Factory workload', () => {
     const response = await call(STS_BUNDLE_HTTP_PATH, { headers: factoryHeaders });
     expect(response.status).toBe(401);
     expect(await response.json()).toMatchObject({ status: 'denied', reason: 'identity_rejected' });
+  });
+
+  it('refuses Factory bundle requests even with a valid local Worker binding proof', async () => {
+    const ctx: Pick<ExecutionContext, 'props' | 'waitUntil' | 'passThroughOnException'> = {
+      props: { caller: 'factory' },
+      waitUntil: () => undefined,
+      passThroughOnException: () => undefined,
+    };
+    const brokerEnv = fixtureBrokerEnv('factory');
+    const getBundle = vi.spyOn(brokerEnv.STS_BUNDLE_DO, 'getByName');
+    const broker = new SecretsBroker(ctx as ExecutionContext, brokerEnv);
+    const result = await broker.getBundle({}, await fixtureBrokerProof('getBundle', 'factory'));
+    expect(result).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(getBundle).not.toHaveBeenCalled();
   });
 });

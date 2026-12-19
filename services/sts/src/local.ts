@@ -5,6 +5,7 @@ import {
   STS_BUNDLE_HTTP_PATH,
   STS_TOKEN_HTTP_PATH,
   WorkloadNameSchema,
+  type BundleResult,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import overrides from '../../../dev/local/auth/workloads.json';
@@ -16,6 +17,7 @@ import { MANAGER_JWKS_PATH, readConfig, type Env } from './env';
 import * as http from './http';
 import { policyIndex } from './policy';
 import {
+  LOCAL_FACTORY_WORKLOAD,
   LocalWorkloadOverridesSchema,
   buildLocalWorkloads,
   localPolicySources,
@@ -44,6 +46,13 @@ const authority = { policies, scopes };
 
 export class SecretsBroker extends Broker {
   static override readonly mintAuthority = authority;
+
+  override async getBundle(request: unknown, proof?: unknown): Promise<BundleResult> {
+    if (this.ctx.props?.caller === LOCAL_FACTORY_WORKLOAD) {
+      return { status: 'denied', reason: 'identity_rejected' };
+    }
+    return await super.getBundle(request, proof);
+  }
 }
 export class BundleDO extends BrokerBundle {
   static override readonly policies = policies;
@@ -100,7 +109,10 @@ export default {
       return new Response(null, { status: 404 });
     }
     const caller = localCaller(request, env);
-    if (caller === null || (caller === 'factory' && url.pathname === STS_BUNDLE_HTTP_PATH)) {
+    if (
+      caller === null ||
+      (caller === LOCAL_FACTORY_WORKLOAD && url.pathname === STS_BUNDLE_HTTP_PATH)
+    ) {
       // The same refusal the hosted broker answers, so a client sees one 401 shape from either.
       return url.pathname === STS_TOKEN_HTTP_PATH
         ? http.mintResponse({ status: 'identity_rejected' })

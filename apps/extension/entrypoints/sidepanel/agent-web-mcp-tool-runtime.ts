@@ -1,14 +1,13 @@
-import { browser } from '#imports';
 import { z } from 'zod';
 import type { WebMcpToolCallEvent } from '@/src/shared/agent-conversation';
 import {
   WEB_MCP_DISCOVER_MESSAGE,
   WEB_MCP_EXECUTE_MESSAGE,
-  isTabDebuggerResponse,
   webMcpDiscoveryResultSchema,
 } from '@/src/shared/tab-debugger';
 import type { EvalTabResult, WebMcpDiscoveryResult } from '@/src/shared/tab-debugger';
 import { capRemoteMcpToolResult } from '@/src/shared/remote-mcp-tools';
+import { sendSidepanelBackgroundMessage } from './tab-debugger-transport';
 
 /*
  * Chrome's eval returns a JSON string. Parse it into a structured value so the
@@ -42,28 +41,16 @@ export const discoverWebMcpTools = async (
   tabId: number
 ): Promise<WebMcpDiscoveryResult | undefined> => {
   try {
-    const response: unknown = await browser.runtime.sendMessage({
-      tabId,
-      type: WEB_MCP_DISCOVER_MESSAGE,
-    });
+    const result = await sendSidepanelBackgroundMessage(
+      { tabId, type: WEB_MCP_DISCOVER_MESSAGE },
+      WEB_MCP_DISCOVER_MESSAGE
+    );
 
-    if (!isTabDebuggerResponse(response)) {
+    if (!result.ok || !result.response.result.ok) {
       return undefined;
     }
 
-    if (!response.ok) {
-      return undefined;
-    }
-
-    if (response.type !== WEB_MCP_DISCOVER_MESSAGE) {
-      return undefined;
-    }
-
-    if (!response.result.ok) {
-      return undefined;
-    }
-
-    const parsed = webMcpDiscoveryResultSchema.safeParse(response.result.value);
+    const parsed = webMcpDiscoveryResultSchema.safeParse(result.response.result.value);
 
     return parsed.success ? parsed.data : undefined;
   } catch {
@@ -79,32 +66,30 @@ export const discoverWebMcpTools = async (
  */
 export const executeWebMcpToolCall = async (event: WebMcpToolCallEvent): Promise<EvalTabResult> => {
   try {
-    const response: unknown = await browser.runtime.sendMessage({
-      arguments: JSON.stringify(event.arguments),
-      definitionSignature: event.definitionSignature,
-      documentId: event.documentId,
-      tabId: event.tabId,
-      toolName: event.name,
-      type: WEB_MCP_EXECUTE_MESSAGE,
-    });
+    const result = await sendSidepanelBackgroundMessage(
+      {
+        arguments: JSON.stringify(event.arguments),
+        definitionSignature: event.definitionSignature,
+        documentId: event.documentId,
+        tabId: event.tabId,
+        toolName: event.name,
+        type: WEB_MCP_EXECUTE_MESSAGE,
+      },
+      WEB_MCP_EXECUTE_MESSAGE
+    );
 
-    if (!isTabDebuggerResponse(response)) {
-      return { error: 'Extension background returned an invalid response.', ok: false };
+    if (!result.ok) {
+      return { error: result.error, ok: false };
     }
 
-    if (!response.ok) {
-      return { error: response.error, ok: false };
+    if (!result.response.result.ok) {
+      return result.response.result;
     }
 
-    if (response.type !== WEB_MCP_EXECUTE_MESSAGE) {
-      return { error: 'Extension background returned the wrong response.', ok: false };
-    }
-
-    if (!response.result.ok) {
-      return response.result;
-    }
-
-    return { ok: true, value: capRemoteMcpToolResult(parseWebMcpResult(response.result.value)) };
+    return {
+      ok: true,
+      value: capRemoteMcpToolResult(parseWebMcpResult(result.response.result.value)),
+    };
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : 'Failed to run WebMCP tool.',

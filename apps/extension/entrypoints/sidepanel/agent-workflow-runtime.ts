@@ -7,12 +7,9 @@ import {
 } from '@/src/shared/agent-workflows';
 import type { BrowserCaller } from '@/src/shared/browser-caller';
 import { releaseBrowserCaller } from './browser-tool-runtime';
-import {
-  CLAIM_TAB_MESSAGE,
-  EVAL_TAB_MESSAGE,
-  isTabDebuggerResponse,
-} from '@/src/shared/tab-debugger';
+import { CLAIM_TAB_MESSAGE, EVAL_TAB_MESSAGE } from '@/src/shared/tab-debugger';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
+import { sendSidepanelBackgroundMessage } from './tab-debugger-transport';
 
 /**
  * Compare two URLs by origin, pathname, and search, ignoring hash.
@@ -67,18 +64,17 @@ export const claimTab = async (
 
   try {
     const claim = (async (): Promise<boolean> => {
-      const response: unknown = await browser.runtime.sendMessage({
-        caller,
-        ...(from === undefined ? {} : { from }),
-        tabId,
-        type: CLAIM_TAB_MESSAGE,
-      });
+      const result = await sendSidepanelBackgroundMessage(
+        {
+          caller,
+          ...(from === undefined ? {} : { from }),
+          tabId,
+          type: CLAIM_TAB_MESSAGE,
+        },
+        CLAIM_TAB_MESSAGE
+      );
 
-      if (!isTabDebuggerResponse(response) || !response.ok) {
-        return false;
-      }
-
-      return response.type === CLAIM_TAB_MESSAGE && response.granted;
+      return result.ok && result.response.granted;
     })();
 
     const granted = await Promise.race([claim, cancelled]);
@@ -124,27 +120,22 @@ export const evalInTab = async (
   caller: BrowserCaller
 ): Promise<EvalTabResult> => {
   try {
-    const response: unknown = await browser.runtime.sendMessage({
-      caller,
-      code,
-      tabId,
-      timeoutMs: WORKFLOW_PAGE_EVAL_TIMEOUT_MS,
-      type: EVAL_TAB_MESSAGE,
-    });
+    const result = await sendSidepanelBackgroundMessage(
+      {
+        caller,
+        code,
+        tabId,
+        timeoutMs: WORKFLOW_PAGE_EVAL_TIMEOUT_MS,
+        type: EVAL_TAB_MESSAGE,
+      },
+      EVAL_TAB_MESSAGE
+    );
 
-    if (!isTabDebuggerResponse(response)) {
-      return { error: 'Extension background returned an invalid response.', ok: false };
+    if (!result.ok) {
+      return { error: result.error, ok: false };
     }
 
-    if (!response.ok) {
-      return { error: response.error, ok: false };
-    }
-
-    if (response.type !== EVAL_TAB_MESSAGE) {
-      return { error: 'Extension background returned the wrong response.', ok: false };
-    }
-
-    return response.result;
+    return result.response.result;
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : 'Failed to run eval.',

@@ -317,120 +317,122 @@ async function collectTtfbWindow(
     return;
   }
 
-  for (const [thresholdMs, modelSet] of groupByThreshold(configByModel)) {
-    const outcome: WindowOutcome = new Map();
-    let longRows: TtfbExceedRow[];
-    try {
-      longRows = await queryTtfbExceedRates(window.longWindowMinutes, 1, thresholdMs, env, ctx);
-    } catch (err) {
-      // One threshold group failing must not discard another group's outcome.
-      errors.push(
-        new Error(`ttfb long window (${window.longWindowMinutes}m, ${thresholdMs}ms)`, {
-          cause: err,
-        })
-      );
-      await onOutcome(outcome);
-      continue;
-    }
-
-    const tripped: Array<{ row: TtfbExceedRow; config: TtfbAlertingConfig }> = [];
-    for (const row of longRows) {
-      if (!modelSet.has(row.model)) continue;
-      const config = configByModel.get(row.model);
-      if (!config) continue;
-      if (!isUsableSample(row.weighted_total, row.weighted_slow, config.minRequestsPerWindow)) {
-        continue;
+  await Promise.all(
+    [...groupByThreshold(configByModel)].map(async ([thresholdMs, modelSet]) => {
+      const outcome: WindowOutcome = new Map();
+      let longRows: TtfbExceedRow[];
+      try {
+        longRows = await queryTtfbExceedRates(window.longWindowMinutes, 1, thresholdMs, env, ctx);
+      } catch (err) {
+        // One threshold group failing must not discard another group's outcome.
+        errors.push(
+          new Error(`ttfb long window (${window.longWindowMinutes}m, ${thresholdMs}ms)`, {
+            cause: err,
+          })
+        );
+        await onOutcome(outcome);
+        return;
       }
 
-      const slowFraction = row.weighted_slow / row.weighted_total;
-      const burnRate = computeBurnRate(slowFraction, config.ttfbSlo);
-      if (burnRate >= window.burnRate) {
-        tripped.push({ row, config });
-        continue;
+      const tripped: Array<{ row: TtfbExceedRow; config: TtfbAlertingConfig }> = [];
+      for (const row of longRows) {
+        if (!modelSet.has(row.model)) continue;
+        const config = configByModel.get(row.model);
+        if (!config) continue;
+        if (!isUsableSample(row.weighted_total, row.weighted_slow, config.minRequestsPerWindow)) {
+          continue;
+        }
+
+        const slowFraction = row.weighted_slow / row.weighted_total;
+        const burnRate = computeBurnRate(slowFraction, config.ttfbSlo);
+        if (burnRate >= window.burnRate) {
+          tripped.push({ row, config });
+          continue;
+        }
+
+        outcome.set(dimensionKey(row.provider, row.model, row.client_name), {
+          provider: row.provider,
+          model: row.model,
+          clientName: row.client_name,
+          alert: null,
+        });
       }
 
-      outcome.set(dimensionKey(row.provider, row.model, row.client_name), {
-        provider: row.provider,
-        model: row.model,
-        clientName: row.client_name,
-        alert: null,
-      });
-    }
-
-    if (tripped.length === 0) {
-      await onOutcome(outcome);
-      continue;
-    }
-
-    let shortMap: Map<DimensionKey, TtfbExceedRow>;
-    try {
-      shortMap = rowsToMap(
-        await queryTtfbExceedRates(window.shortWindowMinutes, 1, thresholdMs, env, ctx)
-      );
-    } catch (err) {
-      // Keep this group's clears; its tripped dimensions stay unobserved.
-      errors.push(
-        new Error(`ttfb short window (${window.longWindowMinutes}m, ${thresholdMs}ms)`, {
-          cause: err,
-        })
-      );
-      await onOutcome(outcome);
-      continue;
-    }
-
-    for (const { row: longRow, config } of tripped) {
-      const key = dimensionKey(longRow.provider, longRow.model, longRow.client_name);
-      const shortRow = shortMap.get(key);
-      if (
-        !shortRow ||
-        !isUsableSample(
-          shortRow.weighted_total,
-          shortRow.weighted_slow,
-          config.minRequestsPerWindow
-        )
-      ) {
-        continue;
+      if (tripped.length === 0) {
+        await onOutcome(outcome);
+        return;
       }
 
-      const shortSlowFraction = shortRow.weighted_slow / shortRow.weighted_total;
-      const shortBurnRate = computeBurnRate(shortSlowFraction, config.ttfbSlo);
-      if (shortBurnRate < window.burnRate) {
+      let shortMap: Map<DimensionKey, TtfbExceedRow>;
+      try {
+        shortMap = rowsToMap(
+          await queryTtfbExceedRates(window.shortWindowMinutes, 1, thresholdMs, env, ctx)
+        );
+      } catch (err) {
+        // Keep this group's clears; its tripped dimensions stay unobserved.
+        errors.push(
+          new Error(`ttfb short window (${window.longWindowMinutes}m, ${thresholdMs}ms)`, {
+            cause: err,
+          })
+        );
+        await onOutcome(outcome);
+        return;
+      }
+
+      for (const { row: longRow, config } of tripped) {
+        const key = dimensionKey(longRow.provider, longRow.model, longRow.client_name);
+        const shortRow = shortMap.get(key);
+        if (
+          !shortRow ||
+          !isUsableSample(
+            shortRow.weighted_total,
+            shortRow.weighted_slow,
+            config.minRequestsPerWindow
+          )
+        ) {
+          continue;
+        }
+
+        const shortSlowFraction = shortRow.weighted_slow / shortRow.weighted_total;
+        const shortBurnRate = computeBurnRate(shortSlowFraction, config.ttfbSlo);
+        if (shortBurnRate < window.burnRate) {
+          outcome.set(key, {
+            provider: longRow.provider,
+            model: longRow.model,
+            clientName: longRow.client_name,
+            alert: null,
+          });
+          continue;
+        }
+
+        const longSlowFraction = longRow.weighted_slow / longRow.weighted_total;
+        const actualBurnRate = computeBurnRate(longSlowFraction, config.ttfbSlo);
+
         outcome.set(key, {
           provider: longRow.provider,
           model: longRow.model,
           clientName: longRow.client_name,
-          alert: null,
+          alert: {
+            severity: window.severity,
+            alertType: 'ttfb',
+            provider: longRow.provider,
+            model: longRow.model,
+            clientName: longRow.client_name,
+            burnRate: actualBurnRate,
+            burnRateThreshold: window.burnRate,
+            windowMinutes: window.longWindowMinutes,
+            totalRequests: longRow.weighted_total,
+            slo: config.ttfbSlo,
+            currentTtfbFraction: longSlowFraction,
+            ttfbThresholdMs: config.ttfbThresholdMs,
+          },
         });
-        continue;
       }
 
-      const longSlowFraction = longRow.weighted_slow / longRow.weighted_total;
-      const actualBurnRate = computeBurnRate(longSlowFraction, config.ttfbSlo);
-
-      outcome.set(key, {
-        provider: longRow.provider,
-        model: longRow.model,
-        clientName: longRow.client_name,
-        alert: {
-          severity: window.severity,
-          alertType: 'ttfb',
-          provider: longRow.provider,
-          model: longRow.model,
-          clientName: longRow.client_name,
-          burnRate: actualBurnRate,
-          burnRateThreshold: window.burnRate,
-          windowMinutes: window.longWindowMinutes,
-          totalRequests: longRow.weighted_total,
-          slo: config.ttfbSlo,
-          currentTtfbFraction: longSlowFraction,
-          ttfbThresholdMs: config.ttfbThresholdMs,
-        },
-      });
-    }
-
-    // Apply this group's confirmed result before any unrelated group query.
-    await onOutcome(outcome);
-  }
+      // Apply this group's confirmed result before any unrelated group query.
+      await onOutcome(outcome);
+    })
+  );
 }
 
 /**
@@ -455,13 +457,15 @@ async function applyPageCrossings(
   errors: unknown[],
   pagedThisTick: Set<string>,
   deliveredPages: Set<string>,
-  episodeReads: EpisodeReadCache
+  episodeReads: EpisodeReadCache,
+  guardChains: Map<string, Promise<void>>
 ): Promise<void> {
-  for (const [key, sample] of outcome) {
-    // Error rate and TTFB share dimension keys, so the in-tick guard is scoped
-    // by alert type as well.
-    const guard = `${alertType}:${key}`;
-    if (sample.alert === null || pagedThisTick.has(guard)) continue;
+  // Error rate and TTFB share dimension keys, so the in-tick guard is scoped
+  // by alert type as well. Page windows run concurrently, so crossings for
+  // the same guard are serialized across windows: at most one page is sent,
+  // the episode key is read once, and state writes are not duplicated.
+  const applyOne = async (sample: WindowSample, guard: string): Promise<void> => {
+    if (sample.alert === null || pagedThisTick.has(guard)) return;
 
     try {
       const scope = `page:${alertType}`;
@@ -498,7 +502,7 @@ async function applyPageCrossings(
             transition.state
           );
         }
-        continue;
+        return;
       }
 
       pagedThisTick.add(guard);
@@ -557,7 +561,17 @@ async function applyPageCrossings(
         )
       );
     }
-  }
+  };
+
+  await Promise.all(
+    [...outcome].map(async ([key, sample]) => {
+      const guard = `${alertType}:${key}`;
+      const previous = guardChains.get(guard) ?? Promise.resolve();
+      const next = previous.then(() => applyOne(sample, guard));
+      guardChains.set(guard, next);
+      await next;
+    })
+  );
 }
 
 /**
@@ -576,84 +590,90 @@ async function applyPageRecovery(
   errors: unknown[],
   episodeReads: EpisodeReadCache
 ): Promise<void> {
-  for (const sample of evidence.samples.values()) {
-    if (sample.alert !== null) continue;
-    if (sample.observedWindows < evidence.pageWindowCount) continue;
+  await Promise.all(
+    [...evidence.samples.values()].map(async sample => {
+      if (sample.alert !== null) return;
+      if (sample.observedWindows < evidence.pageWindowCount) return;
 
-    try {
-      const scope = `page:${alertType}`;
-      const current = await readEpisodeCached(
-        episodeReads,
-        env.O11Y_ALERT_STATE,
-        scope,
-        sample.provider,
-        sample.model,
-        sample.clientName
-      );
-
-      if (current.absent) {
-        // No episode record. A pre-episode marker means that page's episode is
-        // open, so seed it as active and count this clear as the first of the
-        // three that close it. A recross before three clears resets the streak
-        // without paging; the third clear writes the closed record.
-        const legacyPaged = await shouldSuppress(
+      try {
+        const scope = `page:${alertType}`;
+        const current = await readEpisodeCached(
+          episodeReads,
           env.O11Y_ALERT_STATE,
-          'page',
-          alertType,
+          scope,
           sample.provider,
           sample.model,
           sample.clientName
         );
-        if (!legacyPaged) continue;
 
-        const seeded = transitionAlertEpisode({ active: true, consecutiveBelowCount: 0 }, 'below');
-        await writeAlertEpisodeState(
-          env.O11Y_ALERT_STATE,
-          scope,
-          sample.provider,
-          sample.model,
-          sample.clientName,
-          seeded.state
-        );
-        rememberEpisodeState(
-          episodeReads,
-          scope,
-          sample.provider,
-          sample.model,
-          sample.clientName,
-          seeded.state
-        );
-        continue;
-      }
+        if (current.absent) {
+          // No episode record. A pre-episode marker means that page's episode is
+          // open, so seed it as active and count this clear as the first of the
+          // three that close it. A recross before three clears resets the streak
+          // without paging; the third clear writes the closed record.
+          const legacyPaged = await shouldSuppress(
+            env.O11Y_ALERT_STATE,
+            'page',
+            alertType,
+            sample.provider,
+            sample.model,
+            sample.clientName
+          );
+          if (!legacyPaged) return;
 
-      const transition = transitionAlertEpisode(current.state, 'below');
-      if (transition.stateChanged) {
-        await writeAlertEpisodeState(
-          env.O11Y_ALERT_STATE,
-          scope,
-          sample.provider,
-          sample.model,
-          sample.clientName,
-          transition.state
-        );
-        rememberEpisodeState(
-          episodeReads,
-          scope,
-          sample.provider,
-          sample.model,
-          sample.clientName,
-          transition.state
+          const seeded = transitionAlertEpisode(
+            { active: true, consecutiveBelowCount: 0 },
+            'below'
+          );
+
+          await writeAlertEpisodeState(
+            env.O11Y_ALERT_STATE,
+            scope,
+            sample.provider,
+            sample.model,
+            sample.clientName,
+            seeded.state
+          );
+          rememberEpisodeState(
+            episodeReads,
+            scope,
+            sample.provider,
+            sample.model,
+            sample.clientName,
+            seeded.state
+          );
+          return;
+        }
+
+        const transition = transitionAlertEpisode(current.state, 'below');
+        if (transition.stateChanged) {
+          await writeAlertEpisodeState(
+            env.O11Y_ALERT_STATE,
+            scope,
+            sample.provider,
+            sample.model,
+            sample.clientName,
+            transition.state
+          );
+          rememberEpisodeState(
+            episodeReads,
+            scope,
+            sample.provider,
+            sample.model,
+            sample.clientName,
+            transition.state
+          );
+        }
+      } catch (err) {
+        errors.push(
+          new Error(
+            `${alertType} page recovery (${sample.provider}/${sample.model}/${sample.clientName})`,
+            { cause: err }
+          )
         );
       }
-    } catch (err) {
-      errors.push(
-        new Error(
-          `${alertType} page recovery (${sample.provider}/${sample.model}/${sample.clientName})`,
-          { cause: err }
-        )
-      );
-    }
-  }
+    })
+  );
 }
 
 function pageBreachKeys(evidence: PageEvidence): Set<DimensionKey> {
@@ -681,44 +701,46 @@ async function fireWindowAlerts(
   deliveredPages: Set<string>,
   errors: unknown[]
 ): Promise<void> {
-  for (const [key, sample] of outcome) {
-    const alert = sample.alert;
-    if (alert === null) continue;
+  await Promise.all(
+    [...outcome].map(async ([key, sample]) => {
+      const alert = sample.alert;
+      if (alert === null) return;
 
-    try {
-      const pageGuard = `${alertType}:${key}`;
-      // Only a confirmed page delivery suppresses the alternate ticket; an
-      // observed breach with no confirmed outcome keeps its cooldown check.
-      if (pageBreaches.has(key) && deliveredPages.has(pageGuard)) continue;
+      try {
+        const pageGuard = `${alertType}:${key}`;
+        // Only a confirmed page delivery suppresses the alternate ticket; an
+        // observed breach with no confirmed outcome keeps its cooldown check.
+        if (pageBreaches.has(key) && deliveredPages.has(pageGuard)) return;
 
-      const suppressed = await shouldSuppress(
-        env.O11Y_ALERT_STATE,
-        alert.severity,
-        alertType,
-        sample.provider,
-        sample.model,
-        sample.clientName
-      );
-      if (suppressed) continue;
+        const suppressed = await shouldSuppress(
+          env.O11Y_ALERT_STATE,
+          alert.severity,
+          alertType,
+          sample.provider,
+          sample.model,
+          sample.clientName
+        );
+        if (suppressed) return;
 
-      await sendAlertNotification(alert, env);
-      await recordAlertFired(
-        env.O11Y_ALERT_STATE,
-        alert.severity,
-        alertType,
-        sample.provider,
-        sample.model,
-        sample.clientName
-      );
-    } catch (err) {
-      errors.push(
-        new Error(
-          `${alertType} ${alert.severity} alert (${sample.provider}/${sample.model}/${sample.clientName})`,
-          { cause: err }
-        )
-      );
-    }
-  }
+        await sendAlertNotification(alert, env);
+        await recordAlertFired(
+          env.O11Y_ALERT_STATE,
+          alert.severity,
+          alertType,
+          sample.provider,
+          sample.model,
+          sample.clientName
+        );
+      } catch (err) {
+        errors.push(
+          new Error(
+            `${alertType} ${alert.severity} alert (${sample.provider}/${sample.model}/${sample.clientName})`,
+            { cause: err }
+          )
+        );
+      }
+    })
+  );
 }
 
 /**
@@ -733,25 +755,6 @@ async function fireWindowAlerts(
  */
 export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): Promise<void> {
   const errors: unknown[] = [];
-  let configByModel: ConfigByModel = new Map();
-  let ttfbConfigByModel: TtfbConfigByModel = new Map();
-
-  try {
-    const configs = await listAlertingConfigs(env);
-    const enabledConfigs = configs.filter(config => config.enabled);
-    configByModel = new Map(enabledConfigs.map(config => [config.model, config]));
-  } catch (err) {
-    errors.push(new Error('error_rate config loading', { cause: err }));
-  }
-
-  try {
-    const ttfbConfigs = await listTtfbAlertingConfigs(env);
-    const enabledTtfbConfigs = ttfbConfigs.filter(config => config.enabled);
-    ttfbConfigByModel = new Map(enabledTtfbConfigs.map(config => [config.model, config]));
-  } catch (err) {
-    errors.push(new Error('ttfb config loading', { cause: err }));
-  }
-
   const pageWindows = BURN_RATE_WINDOWS.filter(window => window.severity === 'page');
   const ticketWindows = BURN_RATE_WINDOWS.filter(window => window.severity !== 'page');
 
@@ -760,9 +763,11 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
   const pagedThisTick = new Set<string>();
   const deliveredPages = new Set<string>();
   const episodeReads: EpisodeReadCache = new Map();
+  const guardChains = new Map<string, Promise<void>>();
 
-  // Each independently confirmed result is merged and applied before the rest
-  // of that window runs, so an unrelated query cannot stall or discard a page.
+  // Each independently confirmed result is merged and applied as soon as its
+  // own window or threshold group resolves, so an unrelated slow or failed
+  // query cannot stall or discard a page.
   const applyEvidence = async (
     alertType: 'error_rate' | 'ttfb',
     evidence: PageEvidence,
@@ -776,104 +781,158 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
       errors,
       pagedThisTick,
       deliveredPages,
-      episodeReads
+      episodeReads,
+      guardChains
     );
   };
 
-  for (const window of pageWindows) {
+  const loadErrorRateConfigs = (async (): Promise<ConfigByModel> => {
     try {
-      await collectErrorRateWindow(window, configByModel, env, ctx, errors, outcome =>
-        applyEvidence('error_rate', errorRatePages, outcome)
-      );
+      const configs = await listAlertingConfigs(env);
+      const enabledConfigs = configs.filter(config => config.enabled);
+      return new Map(enabledConfigs.map(config => [config.model, config]));
     } catch (err) {
-      errors.push(new Error(`error_rate window (${window.longWindowMinutes}m)`, { cause: err }));
+      errors.push(new Error('error_rate config loading', { cause: err }));
+      return new Map();
     }
+  })();
 
+  const loadTtfbConfigs = (async (): Promise<TtfbConfigByModel> => {
     try {
-      await collectTtfbWindow(window, ttfbConfigByModel, env, ctx, errors, outcome =>
-        applyEvidence('ttfb', ttfbPages, outcome)
-      );
+      const ttfbConfigs = await listTtfbAlertingConfigs(env);
+      const enabledTtfbConfigs = ttfbConfigs.filter(config => config.enabled);
+      return new Map(enabledTtfbConfigs.map(config => [config.model, config]));
     } catch (err) {
-      errors.push(new Error(`ttfb window (${window.longWindowMinutes}m)`, { cause: err }));
+      errors.push(new Error('ttfb config loading', { cause: err }));
+      return new Map();
     }
-  }
+  })();
 
-  const errorRatePageBreaches = pageBreachKeys(errorRatePages);
-  const ttfbPageBreaches = pageBreachKeys(ttfbPages);
+  const runErrorRatePages = async (): Promise<void> => {
+    const configByModel = await loadErrorRateConfigs;
+    await Promise.all(
+      pageWindows.map(async window => {
+        try {
+          await collectErrorRateWindow(window, configByModel, env, ctx, errors, outcome =>
+            applyEvidence('error_rate', errorRatePages, outcome)
+          );
+        } catch (err) {
+          errors.push(
+            new Error(`error_rate window (${window.longWindowMinutes}m)`, { cause: err })
+          );
+        }
+      })
+    );
+  };
 
-  // Infrastructure page evaluators run before ticket queries, so a stalled
-  // lower tier cannot delay a capacity, backlog or dead-letter page. Each runs
-  // once per cron tick; the cron run's ctx keeps a bundle revalidation alive.
-  try {
-    await evaluateContainerAllocations(env, e => queryContainerAllocations(e, fetch, ctx));
-  } catch (err) {
-    errors.push(new Error('container_allocations evaluation', { cause: err }));
-  }
+  const runTtfbPages = async (): Promise<void> => {
+    const ttfbConfigByModel = await loadTtfbConfigs;
+    await Promise.all(
+      pageWindows.map(async window => {
+        try {
+          await collectTtfbWindow(window, ttfbConfigByModel, env, ctx, errors, outcome =>
+            applyEvidence('ttfb', ttfbPages, outcome)
+          );
+        } catch (err) {
+          errors.push(new Error(`ttfb window (${window.longWindowMinutes}m)`, { cause: err }));
+        }
+      })
+    );
+  };
 
-  try {
+  const runInfra = async (label: string, evaluate: () => Promise<void>): Promise<void> => {
+    try {
+      await evaluate();
+    } catch (err) {
+      errors.push(new Error(`${label} evaluation`, { cause: err }));
+    }
+  };
+
+  // Both SLO branches start their page windows as soon as their own config
+  // resolves, concurrently with each other and with the infrastructure page
+  // evaluators. Each infrastructure evaluator runs once per cron tick; the
+  // cron run's ctx keeps a bundle revalidation alive.
+  await Promise.all([
+    runErrorRatePages(),
+    runTtfbPages(),
+    runInfra('container_allocations', () =>
+      evaluateContainerAllocations(env, e => queryContainerAllocations(e, fetch, ctx))
+    ),
     // One page per open backlog episode: a larger backlog needs the same read
     // of backlog age, consumer concurrency and DeleteMessage outcomes, so a
     // magnitude change does not page again. A failed post leaves the episode
     // state unwritten and the next tick retries it.
-    await evaluateQueueBacklogAlert(env, e => queryQueueBacklog(e, fetch, undefined, ctx));
-  } catch (err) {
-    errors.push(new Error('queue_backlog evaluation', { cause: err }));
-  }
+    runInfra('queue_backlog', () =>
+      evaluateQueueBacklogAlert(env, e => queryQueueBacklog(e, fetch, undefined, ctx))
+    ),
+    runInfra('usage_queue_backlog', () =>
+      evaluateQueueBacklogAlert(env, e => queryUsageQueueBacklog(e, ctx))
+    ),
+    runInfra('dead_letter_queue', () =>
+      evaluateDeadLetterQueueAlert(env, undefined, (e, queueName) =>
+        queryDeadLetterQueue(e, fetch, queueName, ctx)
+      )
+    ),
+    runInfra('enkrypt_dead_letter_queue', () =>
+      evaluateDeadLetterQueueAlert(env, ENKRYPT_DEAD_LETTER_QUEUE_NAME, (e, queueName) =>
+        queryDeadLetterQueue(e, fetch, queueName, ctx)
+      )
+    ),
+  ]);
 
-  try {
-    await evaluateQueueBacklogAlert(env, e => queryUsageQueueBacklog(e, ctx));
-  } catch (err) {
-    errors.push(new Error('usage_queue_backlog evaluation', { cause: err }));
-  }
+  const [configByModel, ttfbConfigByModel] = await Promise.all([
+    loadErrorRateConfigs,
+    loadTtfbConfigs,
+  ]);
 
-  try {
-    await evaluateDeadLetterQueueAlert(env, undefined, (e, queueName) =>
-      queryDeadLetterQueue(e, fetch, queueName, ctx)
-    );
-  } catch (err) {
-    errors.push(new Error('dead_letter_queue evaluation', { cause: err }));
-  }
+  const errorRatePageBreaches = pageBreachKeys(errorRatePages);
+  const ttfbPageBreaches = pageBreachKeys(ttfbPages);
 
-  try {
-    await evaluateDeadLetterQueueAlert(env, ENKRYPT_DEAD_LETTER_QUEUE_NAME, (e, queueName) =>
-      queryDeadLetterQueue(e, fetch, queueName, ctx)
-    );
-  } catch (err) {
-    errors.push(new Error('enkrypt_dead_letter_queue evaluation', { cause: err }));
-  }
-
+  // Lower tier: ticket windows and healthy KV recovery run only after every
+  // page-tier result and deliveredPages is finalized, preserving page-before-
+  // ticket suppression. They run concurrently across alert types and scans.
+  const lowerTierTasks: Promise<void>[] = [];
   for (const window of ticketWindows) {
-    try {
-      await collectErrorRateWindow(window, configByModel, env, ctx, errors, collected =>
-        fireWindowAlerts(
-          collected,
-          'error_rate',
-          env,
-          errorRatePageBreaches,
-          deliveredPages,
-          errors
-        )
-      );
-    } catch (err) {
-      errors.push(new Error(`error_rate window (${window.longWindowMinutes}m)`, { cause: err }));
-    }
+    lowerTierTasks.push(
+      (async () => {
+        try {
+          await collectErrorRateWindow(window, configByModel, env, ctx, errors, collected =>
+            fireWindowAlerts(
+              collected,
+              'error_rate',
+              env,
+              errorRatePageBreaches,
+              deliveredPages,
+              errors
+            )
+          );
+        } catch (err) {
+          errors.push(
+            new Error(`error_rate window (${window.longWindowMinutes}m)`, { cause: err })
+          );
+        }
+      })()
+    );
 
-    try {
-      // Each threshold group's ticket is delivered in its own callback, so a
-      // stalled short query in another group cannot hold it.
-      await collectTtfbWindow(window, ttfbConfigByModel, env, ctx, errors, collected =>
-        fireWindowAlerts(collected, 'ttfb', env, ttfbPageBreaches, deliveredPages, errors)
-      );
-    } catch (err) {
-      errors.push(new Error(`ttfb window (${window.longWindowMinutes}m)`, { cause: err }));
-    }
+    lowerTierTasks.push(
+      (async () => {
+        try {
+          // Each threshold group's ticket is delivered in its own callback, so
+          // a stalled short query in another group cannot hold it.
+          await collectTtfbWindow(window, ttfbConfigByModel, env, ctx, errors, collected =>
+            fireWindowAlerts(collected, 'ttfb', env, ttfbPageBreaches, deliveredPages, errors)
+          );
+        } catch (err) {
+          errors.push(new Error(`ttfb window (${window.longWindowMinutes}m)`, { cause: err }));
+        }
+      })()
+    );
   }
-
-  // Healthy KV recovery runs after every page evaluator, so a slow or stalled
-  // scan cannot hold an infrastructure page. It stays before the aggregate
-  // error so its own failures are still reported.
-  await applyPageRecovery(env, 'error_rate', errorRatePages, errors, episodeReads);
-  await applyPageRecovery(env, 'ttfb', ttfbPages, errors, episodeReads);
+  lowerTierTasks.push(
+    applyPageRecovery(env, 'error_rate', errorRatePages, errors, episodeReads),
+    applyPageRecovery(env, 'ttfb', ttfbPages, errors, episodeReads)
+  );
+  await Promise.all(lowerTierTasks);
 
   if (errors.length > 0) {
     const details = errors

@@ -942,4 +942,111 @@ describe('evaluateAlerts SLO page episodes', () => {
     await evaluateAlerts(env);
     expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(2);
   });
+
+  it('loads SLO configs and evaluates independent branches concurrently', async () => {
+    const kv = makeKv();
+    let releaseConfig: () => void = () => {};
+    const configGate = new Promise<void>(resolve => {
+      releaseConfig = resolve;
+    });
+    const configNamespace = {
+      idFromName: () => 'global' as unknown as DurableObjectId,
+      get: () => ({
+        list: async () => {
+          await configGate;
+          return [errorConfig];
+        },
+        listTtfb: async () => [ttfbConfig],
+      }),
+    } as unknown as Env['ALERT_CONFIG_DO'];
+    const { fetchFn, slackMessages } = makeFetch({ mode: 'above', backlog: 0 });
+    vi.stubGlobal('fetch', fetchFn);
+    const env = makeEnv(kv, configNamespace);
+
+    const run = evaluateAlerts(env);
+    try {
+      await vi.waitFor(() => {
+        const ttfbPage = slackMessages.find(
+          message =>
+            message.webhook === PAGE_WEBHOOK &&
+            JSON.stringify(message.body).includes('LLM TTFB Latency SLO Breach')
+        );
+        expect(ttfbPage).toBeDefined();
+      });
+    } finally {
+      releaseConfig();
+      await run;
+    }
+  });
+
+  it('evaluates page burn-rate windows concurrently', async () => {
+    const kv = makeKv();
+    let release: () => void = () => {};
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const { fetchFn, slackMessages } = makeFetch({
+      mode: 'above',
+      backlog: 0,
+      hold: {
+        match: (sql: string) => !sql.includes('double1 >') && sql.includes("INTERVAL '5' MINUTE"),
+        gate,
+      },
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    const env = makeEnv(kv, makeConfigNamespace([errorConfig], []));
+
+    const run = evaluateAlerts(env);
+    try {
+      await vi.waitFor(() => {
+        const errorPage = slackMessages.find(
+          message =>
+            message.webhook === PAGE_WEBHOOK &&
+            JSON.stringify(message.body).includes('LLM Error Rate SLO Breach')
+        );
+        expect(errorPage).toBeDefined();
+      });
+    } finally {
+      release();
+      await run;
+    }
+    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(1);
+  });
+
+  it('pages once when concurrent page windows breach the same dimension', async () => {
+    const kv = makeKv();
+    let release: () => void = () => {};
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let heldLongQueries = 0;
+    const { fetchFn, slackMessages } = makeFetch({
+      mode: 'above',
+      backlog: 0,
+      hold: {
+        match: (sql: string) => {
+          if (sql.includes('double1 >')) return false;
+          if (!/INTERVAL '(5|30)' MINUTE/.test(sql)) return false;
+          heldLongQueries += 1;
+          return true;
+        },
+        gate,
+      },
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    const env = makeEnv(kv, makeConfigNamespace([errorConfig], []));
+
+    const run = evaluateAlerts(env);
+    try {
+      await vi.waitFor(() => {
+        expect(heldLongQueries).toBe(2);
+      });
+    } finally {
+      release();
+      await run;
+    }
+
+    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(1);
+    expect(kv.gets.get(ERROR_EPISODE_KEY)).toBe(1);
+  });
 });

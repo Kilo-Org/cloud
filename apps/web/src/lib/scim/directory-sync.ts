@@ -49,7 +49,8 @@ import {
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { and, eq, inArray, isNotNull, isNull, ne, type SQL } from 'drizzle-orm';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { and, eq, inArray, isNotNull, isNull, ne, or, type SQL } from 'drizzle-orm';
 
 import { getWorkOsClient } from '@/lib/workos';
 import { isValidUUID } from '@/lib/utils';
@@ -67,7 +68,21 @@ import {
 import { runAfterResponse } from '@/lib/after-response';
 import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
 import { extractEmailDomain } from '@/lib/email-domain';
-import { createOrUpdateUser, findUserByNormalizedEmail } from '@/lib/user';
+import {
+  announceWorkosSettlement,
+  createOrUpdateUser,
+  findUserByNormalizedEmail,
+  releaseWorkosSettlement,
+  settleWorkosMethod,
+} from '@/lib/user';
+import {
+  deletionFenceVerdict,
+  precomputeDeletionEmailHmac,
+} from '@/lib/user/deletion-queue/deletion-identity-fence';
+import {
+  classifyExistingDirectoryUserBind,
+  directoryBindDisplayNameBackfill,
+} from '@/lib/scim/directory-user-bind';
 import {
   dnsVerifiedDomains,
   listVerifiedDomains,
@@ -1019,36 +1034,8 @@ export async function upsertDirectorySubOrganization(
   return { id: child.id, created: true };
 }
 
-/**
- * Bind a WorkOS directory user to a Kilo user.
- *
- * Whether the address matches a pre-existing account (which is then taken over)
- * or binds to a freshly created one, it is accepted only when its domain equals
- * the Effective SSO policy domain of the directory's organization. Domain
- * capture is what establishes the enterprise's claim to the address, and the
- * identity provider has asserted that this person holds it, so a takeover is
- * converted to the SSO authority's WorkOS identity rather than refused or
- * duplicated. A non-matching domain is refused: an unverified domain is not the
- * enterprise's to claim. Every SCIM account is expected to be
- * domain-captured, so a refusal means the directory is pushing an address its
- * organization never proved it owns.
- *
- * Both paths go through `createOrUpdateUser` with `provider: 'workos'` and
- * `autoLinkToExistingUser`, which owns the whole settlement: for an existing
- * address it replaces the account's auth providers with the `workos` row and
- * rotates `web_session_pepper` in one transaction, so the prior holder keeps
- * neither a non-SSO login nor a live browser session (Authentication rules 1,
- * 2, and 7); for a new address it owns the Stripe customer, the
- * normalized-email dedup, the soft-delete fence, and the compensating Stripe
- * delete when any of those reject.
- *
- * See `.specs/organization-sso.md`, Directory Sync rule 13.
- */
-export async function upsertDirectoryUser(
-  externalId: string,
-  input: DirectoryUserUpsert
-): Promise<DirectorySyncUpsertResult> {
-  const byExternalId = await db
+async function findBoundDirectoryUser(externalId: string) {
+  const rows = await db
     .select({
       id: kilocode_users.id,
       email: kilocode_users.google_user_email,
@@ -1058,56 +1045,79 @@ export async function upsertDirectoryUser(
     .from(kilocode_users)
     .where(eq(kilocode_users.external_id, externalId))
     .limit(1);
+  return rows.at(0);
+}
 
-  const bound = byExternalId.at(0);
+/**
+ * Bind a WorkOS directory user to a Kilo user.
+ *
+ * Whether the address matches a pre-existing account or binds to a freshly
+ * created one, it is accepted only when its domain equals the Effective SSO
+ * policy domain (or a verified WorkOS domain) of the directory's organization.
+ * Domain capture is what establishes the enterprise's claim to the address, and
+ * the identity provider has asserted that this person holds it. A non-matching
+ * domain is refused: an unverified domain is not the enterprise's to claim.
+ *
+ * Existing accounts that already hold only an interactive verified WorkOS SSO
+ * identity for the directory's domain bind `external_id` in place under a row
+ * lock, preserving their `prof_...` provider row, verified `hosted_domain`,
+ * and live `web_session_pepper`.
+ *
+ * Existing accounts with non-WorkOS (or unverified) auth methods run WorkOS
+ * settlement inside the same locked transaction: removing non-SSO logins,
+ * rotating `web_session_pepper`, and setting `external_id` atomically
+ * (Authentication rules 1, 2, and 7). When an interactive verified WorkOS row
+ * is also present alongside removed methods, settlement preserves that verified
+ * row's identity and `hosted_domain`.
+ *
+ * Brand-new accounts go through `createOrUpdateUser` with `hosted_domain: null`
+ * and `newAccountOnly: true` (owning Stripe customer creation, normalized-email
+ * dedup, soft-delete fence, and compensating Stripe delete) so Pages withholds
+ * `verified_email` until interactive SSO sign-in. If an account races in before
+ * insert, `EMAIL-ALREADY-USED` re-reads and routes through the locked
+ * existing-account path.
+ *
+ * See `.specs/organization-sso.md`, Directory Sync rule 13.
+ */
+export async function upsertDirectoryUser(
+  externalId: string,
+  input: DirectoryUserUpsert
+): Promise<DirectorySyncUpsertResult> {
+  const bound = await findBoundDirectoryUser(externalId);
   if (bound) {
     await applyDirectoryUserChanges(bound, externalId, input);
     return { id: bound.id, created: false };
   }
 
+  // Domain capture establishes the enterprise's claim to the address, so the
+  // gate runs before any lookup or binding: refusing it on the takeover path
+  // alone would let the same uncaptured address mint a new account instead. An
+  // address change cannot reach this point with an unbound account — it went
+  // through `applyDirectoryUserChanges` or this gate on its first bind.
+  const proof = await assertDirectoryOwnsEmailDomain(input.directoryId, input.email);
+  const displayName = [input.firstName, input.lastName].filter(Boolean).join(' ').trim();
+
   // `findUserByNormalizedEmail` matches case variants, `+` aliases, and legacy
   // rows whose `normalized_email` is null, so it resolves the mailbox rather
   // than one spelling of it.
   const existing = await findUserByNormalizedEmail(input.email);
-
-  // Domain capture establishes the enterprise's claim to the address, so the
-  // gate runs before any binding: refusing it on the takeover path alone would
-  // let the same uncaptured address mint a new account instead. An address
-  // change cannot reach this point with an unbound account — it went through
-  // `applyDirectoryUserChanges` or this gate on its first bind.
-  //
-  // It runs first among the address rules, before the rebind refusal below, as
-  // it already did: the domain assertion is the requirement every address must
-  // meet, so it answers before any rule that is scoped to one address.
-  await assertDirectoryOwnsEmailDomain(input.directoryId, input.email);
-
   if (existing) {
-    // One account, one directory user. Overwriting would silently drop the
-    // first binding, and events for that identifier would then resolve to no
-    // user — which the removal routes now report as converged, so it would fail
-    // silently rather than conflict.
-    if (existing.external_id !== null && existing.external_id !== externalId) {
-      throw new DirectorySyncConflictError(
-        'account_bound_to_other_directory_user',
-        `A Kilo account for this address is already bound to directory user ${existing.external_id}`
-      );
+    const boundExisting = await bindExistingDirectoryUser({
+      existing,
+      externalId,
+      input,
+      displayName,
+      proof,
+    });
+    if (boundExisting !== null) {
+      return boundExisting;
     }
-    if (await requiresWebAuthorityHold(existing.id)) throw new WebAuthorityHoldUnavailable();
   }
-
-  const displayName = [input.firstName, input.lastName].filter(Boolean).join(' ').trim();
-
-  // The address is the one the gate resolved, in the spelling the row stores.
-  // `createOrUpdateUser` links an existing WorkOS account only on a match that
-  // ignores case alone, so passing the event's spelling of an alias would miss
-  // the row, fall through to the insert, and either be rejected by the
-  // normalized-email dedup or create a second account for the same mailbox.
-  const settlementEmail = existing?.google_user_email ?? input.email;
 
   const result = await createOrUpdateUser(
     {
-      google_user_email: settlementEmail,
-      google_user_name: displayName === '' ? settlementEmail : displayName,
+      google_user_email: input.email,
+      google_user_name: displayName === '' ? input.email : displayName,
       google_user_image_url: '',
       hosted_domain: null,
       // Keyed on the WorkOS directory user id, never on `idp_id`.
@@ -1145,22 +1155,377 @@ export async function upsertDirectoryUser(
     // not apply. In production the caller sends only an STS `web:scim.sync`
     // token; outside production the receiver also admits the shared secret.
     // An administrator connected the directory.
-    { skipSignupAdmission: true }
+    //
+    // `newAccountOnly: true` ensures a concurrent account creation cannot be
+    // silently settled outside `bindExistingDirectoryUser`'s locked checks.
+    { skipSignupAdmission: true, newAccountOnly: true }
   );
 
   if (!result.success) {
+    if (result.error === 'EMAIL-ALREADY-USED') {
+      const racedBound = await findBoundDirectoryUser(externalId);
+      if (racedBound) {
+        await applyDirectoryUserChanges(racedBound, externalId, input);
+        return { id: racedBound.id, created: false };
+      }
+      const racedExisting = await findUserByNormalizedEmail(input.email);
+      if (racedExisting) {
+        const freshProof = await assertDirectoryOwnsEmailDomain(input.directoryId, input.email);
+        const boundRaced = await bindExistingDirectoryUser({
+          existing: racedExisting,
+          externalId,
+          input,
+          displayName,
+          proof: freshProof,
+        });
+        if (boundRaced !== null) {
+          return boundRaced;
+        }
+      }
+    }
     throw new DirectorySyncConflictError(
       'user_provisioning_failed',
       `Could not provision directory user: ${result.error}`
     );
   }
 
-  await db
+  const boundUpdate = await db
     .update(kilocode_users)
     .set({ external_id: externalId })
-    .where(eq(kilocode_users.id, result.user.id));
+    .where(
+      and(
+        eq(kilocode_users.id, result.user.id),
+        or(isNull(kilocode_users.external_id), eq(kilocode_users.external_id, externalId))
+      )
+    )
+    .returning({ id: kilocode_users.id });
+  if (boundUpdate.length === 0) {
+    throw new DirectorySyncConflictError(
+      'account_bound_to_other_directory_user',
+      'A Kilo account for this address is already bound to another directory user'
+    );
+  }
 
   return { id: result.user.id, created: result.isNew };
+}
+
+/**
+ * Binds or settles an existing Kilo account under canonical row + domain locks
+ * for a first SCIM bind.
+ *
+ * Acquires `kilocode_users FOR UPDATE` before `lockSsoDomainAuthorities`
+ * (matching `createOrUpdateUser` WorkOS settlement and `linkAuthProviderToUser`
+ * without locking `organizations` rows), rechecks `requiresWebAuthorityHold`,
+ * revalidates the directory mailbox proof under the domain lock, enforces
+ * single-account ownership of `externalId` across `kilocode_users` and
+ * `user_auth_provider`, and completes either in-place binding (interactive
+ * verified WorkOS SSO only), mixed-provider settlement (preserving the verified
+ * WorkOS row), or full takeover settlement (`hosted_domain: null`, keyed on
+ * `externalId`) within that same transaction.
+ *
+ * Returns `null` only when the account row disappeared (or moved off the
+ * address) before locking, allowing the caller to continue to brand-new account
+ * creation.
+ */
+async function bindExistingDirectoryUser(params: {
+  existing: { id: string; external_id: string | null; google_user_email: string };
+  externalId: string;
+  input: DirectoryUserUpsert;
+  displayName: string;
+  proof: DirectoryMailboxProof;
+}): Promise<DirectorySyncUpsertResult | null> {
+  const { existing, externalId, input, displayName, proof } = params;
+
+  // One account, one directory user. Overwriting would silently drop the
+  // first binding, and events for that identifier would then resolve to no
+  // user — which the removal routes now report as converged, so it would fail
+  // silently rather than conflict.
+  if (existing.external_id !== null && existing.external_id !== externalId) {
+    throw new DirectorySyncConflictError(
+      'account_bound_to_other_directory_user',
+      `A Kilo account for this address is already bound to directory user ${existing.external_id}`
+    );
+  }
+  if (await requiresWebAuthorityHold(existing.id)) throw new WebAuthorityHoldUnavailable();
+
+  // Precompute the deletion HMAC outside the locked writer so STS secret
+  // revalidation cannot stall the row lock.
+  const precomputedHmac = await precomputeDeletionEmailHmac(existing.google_user_email);
+
+  const outcome = await withWebAuthorityWriter(async tx => {
+    const [locked] = await tx
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, existing.id))
+      .for('update');
+    if (!locked) return { outcome: 'not_found' } as const;
+
+    if (await requiresWebAuthorityHold(locked.id, tx)) {
+      throw new WebAuthorityHoldUnavailable();
+    }
+
+    if (locked.external_id !== null && locked.external_id !== externalId) {
+      return { outcome: 'bound_to_other', otherExternalId: locked.external_id } as const;
+    }
+    if (locked.external_id === externalId) {
+      return {
+        outcome: 'already_bound',
+        bound: {
+          id: locked.id,
+          email: locked.google_user_email,
+          name: locked.google_user_name,
+          displayNameEditedAt: locked.display_name_edited_at,
+        },
+      } as const;
+    }
+    if (normalizeEmail(locked.google_user_email) !== normalizeEmail(input.email)) {
+      return { outcome: 'not_found' } as const;
+    }
+    if (isBlockedAccount(locked)) {
+      return { outcome: 'refused' } as const;
+    }
+    const fence = await deletionFenceVerdict({
+      email: locked.google_user_email,
+      userId: locked.id,
+      executor: tx,
+      precomputed:
+        locked.google_user_email === existing.google_user_email ? precomputedHmac : undefined,
+    });
+    // A fence that could not be evaluated is retryable; only an active deletion refuses.
+    if (fence === 'unavailable') {
+      return { outcome: 'unavailable' } as const;
+    }
+    if (fence === 'active') {
+      return { outcome: 'refused' } as const;
+    }
+
+    await lockSsoDomainAuthorities(tx, [proof.emailDomain]);
+
+    // Revalidate the pre-lock directory mailbox proof under the domain lock so
+    // a directory disconnect, owner-org rebind, or domain release/reassignment
+    // fails closed instead of proceeding on a stale proof.
+    const [ownerRow] = await tx
+      .select({
+        id: organizations.id,
+        externalOrgId: organizations.external_org_id,
+      })
+      .from(organizations)
+      .where(directoryOwner(input.directoryId))
+      .limit(1);
+    if (!ownerRow) {
+      return { outcome: 'directory_not_found' } as const;
+    }
+    const domainSsoAuthority = await resolveSsoAuthorityForDomain(proof.emailDomain, tx);
+    const hasVerifiedDomainProof =
+      proof.verifiedDomains.includes(proof.emailDomain) && ownerRow.externalOrgId !== null;
+    const hasCapturedDomainAuthority =
+      domainSsoAuthority.status === 'required' &&
+      domainSsoAuthority.sourceOrganizationId === ownerRow.id;
+    const domainClaimedByOtherOrg =
+      domainSsoAuthority.status === 'required' &&
+      domainSsoAuthority.sourceOrganizationId !== ownerRow.id;
+    if (
+      ownerRow.id !== proof.ownerId ||
+      ownerRow.externalOrgId !== proof.externalOrgId ||
+      getLowerDomainFromEmail(input.email) !== proof.emailDomain ||
+      domainSsoAuthority.status === 'misconfigured' ||
+      domainClaimedByOtherOrg ||
+      (!hasCapturedDomainAuthority && !hasVerifiedDomainProof)
+    ) {
+      return { outcome: 'proof_stale' } as const;
+    }
+
+    // Enforce single-account ownership of `externalId` across both
+    // `kilocode_users.external_id` and `user_auth_provider` before every bind
+    // branch (preserve, mixed settlement, and full takeover).
+    const [otherBoundUser] = await tx
+      .select({ id: kilocode_users.id })
+      .from(kilocode_users)
+      .where(and(eq(kilocode_users.external_id, externalId), ne(kilocode_users.id, locked.id)))
+      .limit(1);
+    if (otherBoundUser) {
+      return { outcome: 'external_id_owned_by_other' } as const;
+    }
+
+    const [existingExternalProvider] = await tx
+      .select({ kiloUserId: user_auth_provider.kilo_user_id })
+      .from(user_auth_provider)
+      .where(
+        and(
+          eq(user_auth_provider.provider, 'workos'),
+          eq(user_auth_provider.provider_account_id, externalId)
+        )
+      )
+      .limit(1);
+    if (existingExternalProvider && existingExternalProvider.kiloUserId !== locked.id) {
+      return { outcome: 'external_id_owned_by_other' } as const;
+    }
+
+    const providers = await tx
+      .select({
+        provider: user_auth_provider.provider,
+        provider_account_id: user_auth_provider.provider_account_id,
+        email: user_auth_provider.email,
+        avatar_url: user_auth_provider.avatar_url,
+        display_name: user_auth_provider.display_name,
+        hosted_domain: user_auth_provider.hosted_domain,
+        uts_import_proof: user_auth_provider.uts_import_proof,
+      })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, locked.id))
+      .orderBy(user_auth_provider.provider, user_auth_provider.provider_account_id);
+
+    const plan = classifyExistingDirectoryUserBind({
+      user: locked,
+      providers,
+      incomingEmail: input.email,
+      directoryEmailDomain: proof.emailDomain,
+      directoryOwnerOrganizationId: ownerRow.id,
+      directoryExternalOrgId: ownerRow.externalOrgId,
+      domainSsoAuthority,
+    });
+
+    const backfilledName = directoryBindDisplayNameBackfill({
+      existingName: locked.google_user_name,
+      displayNameEditedAt: locked.display_name_edited_at,
+      incomingDisplayName: displayName,
+      existingEmail: locked.google_user_email,
+      incomingEmail: input.email,
+    });
+
+    if (plan.kind === 'preserve_interactive_workos') {
+      await tx
+        .update(kilocode_users)
+        .set({
+          external_id: externalId,
+          ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
+        })
+        .where(eq(kilocode_users.id, locked.id));
+      return { outcome: 'preserved', id: locked.id } as const;
+    }
+
+    if (plan.preserved) {
+      const settled = await settleWorkosMethod(
+        tx,
+        locked,
+        {
+          google_user_email: locked.google_user_email,
+          google_user_name: locked.google_user_name ?? '',
+          google_user_image_url: plan.preserved.provider.avatar_url,
+          hosted_domain: plan.preserved.hostedDomain,
+          provider: 'workos',
+          provider_account_id: plan.preserved.provider.provider_account_id,
+          display_name: plan.preserved.provider.display_name,
+        },
+        {
+          proof: plan.preserved.utsImportProof,
+          retireRemovedMethods: true,
+        }
+      );
+      await tx
+        .update(kilocode_users)
+        .set({
+          external_id: externalId,
+          ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
+        })
+        .where(eq(kilocode_users.id, locked.id));
+      return {
+        outcome: 'settled',
+        settled:
+          backfilledName !== null
+            ? { ...settled, user: { ...settled.user, google_user_name: backfilledName } }
+            : settled,
+        settlementEmail: locked.google_user_email,
+        providerDisplayName: plan.preserved.provider.display_name,
+        announce: settled.replacedProviders.length > 0,
+      } as const;
+    }
+
+    const isNewWorkosLink = !providers.some(
+      row => row.provider === 'workos' && row.provider_account_id === externalId
+    );
+    const settled = await settleWorkosMethod(
+      tx,
+      locked,
+      {
+        google_user_email: locked.google_user_email,
+        google_user_name: locked.google_user_name ?? '',
+        google_user_image_url: '',
+        hosted_domain: null,
+        provider: 'workos',
+        provider_account_id: externalId,
+      },
+      {
+        retireRemovedMethods: true,
+      }
+    );
+    await tx
+      .update(kilocode_users)
+      .set({
+        external_id: externalId,
+        ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
+      })
+      .where(eq(kilocode_users.id, locked.id));
+    return {
+      outcome: 'settled',
+      settled:
+        backfilledName !== null
+          ? { ...settled, user: { ...settled.user, google_user_name: backfilledName } }
+          : settled,
+      settlementEmail: locked.google_user_email,
+      providerDisplayName: null,
+      announce: isNewWorkosLink || settled.replacedProviders.length > 0,
+    } as const;
+  });
+
+  switch (outcome.outcome) {
+    case 'preserved':
+      return { id: outcome.id, created: false };
+    case 'already_bound':
+      await applyDirectoryUserChanges(outcome.bound, externalId, input);
+      return { id: outcome.bound.id, created: false };
+    case 'bound_to_other':
+      throw new DirectorySyncConflictError(
+        'account_bound_to_other_directory_user',
+        `A Kilo account for this address is already bound to directory user ${outcome.otherExternalId}`
+      );
+    case 'external_id_owned_by_other':
+      throw new DirectorySyncConflictError(
+        'account_bound_to_other_directory_user',
+        `Directory user ${externalId} is already bound to another Kilo account`
+      );
+    case 'directory_not_found':
+      throw directoryNotFound(input.directoryId);
+    case 'proof_stale':
+      throw new DirectorySyncConflictError(
+        'domain_not_captured',
+        `Directory ${input.directoryId} no longer holds verified authority for domain ${proof.emailDomain}`
+      );
+    case 'unavailable':
+      throw new DirectorySyncConflictError(
+        'user_provisioning_failed',
+        'Could not provision directory user: SIGNUP-UNAVAILABLE'
+      );
+    case 'refused':
+      throw new DirectorySyncConflictError(
+        'user_provisioning_failed',
+        'Could not provision directory user: BLOCKED'
+      );
+    case 'settled':
+      await releaseWorkosSettlement(outcome.settled);
+      if (outcome.announce) {
+        await announceWorkosSettlement(
+          {
+            google_user_email: outcome.settlementEmail,
+            display_name: outcome.providerDisplayName,
+          },
+          outcome.settled
+        );
+      }
+      return { id: outcome.settled.user.id, created: false };
+    case 'not_found':
+      return null;
+  }
 }
 
 /**
@@ -1207,6 +1572,7 @@ async function applyDirectoryUserChanges(
       : null;
   const mailboxChanges: Partial<typeof kilocode_users.$inferInsert> = {};
   let movedMailbox = false;
+  let movedEmailDomain = false;
   let held = false;
   let proof: DirectoryMailboxProof | undefined;
 
@@ -1217,10 +1583,15 @@ async function applyDirectoryUserChanges(
     proof = await assertDirectoryOwnsEmailDomain(input.directoryId, input.email, held);
 
     movedMailbox = true;
+    movedEmailDomain =
+      getLowerDomainFromEmail(bound.email) !== getLowerDomainFromEmail(input.email);
     mailboxChanges.google_user_email = input.email;
     mailboxChanges.normalized_email = normalizeEmail(input.email);
     mailboxChanges.email_domain = extractEmailDomain(input.email);
     mailboxChanges.web_session_pepper = randomUUID();
+    if (movedEmailDomain) {
+      mailboxChanges.hosted_domain = null;
+    }
   }
 
   if (!movedMailbox && nextDisplayName === null) return;
@@ -1264,7 +1635,10 @@ async function applyDirectoryUserChanges(
     if (effect && updated.rowCount === 1) {
       await tx
         .update(user_auth_provider)
-        .set({ email: input.email })
+        .set({
+          email: input.email,
+          ...(movedEmailDomain ? { hosted_domain: null } : {}),
+        })
         .where(
           and(
             eq(user_auth_provider.kilo_user_id, bound.id),

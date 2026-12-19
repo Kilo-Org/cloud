@@ -38,6 +38,7 @@ import {
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
+import { hasPagesVerifiedPrimaryAddress } from '@/lib/pages-auth/pages-verified-email';
 import { createOrUpdateUser } from '@/lib/user';
 import { PUT as putOrganization } from '@/app/api/internal/scim/organizations/[directoryId]/route';
 import { PUT as putSubOrganization } from '@/app/api/internal/scim/sub-organizations/[directoryGroupId]/route';
@@ -2040,6 +2041,344 @@ describe('upsertDirectoryUser', () => {
 
     const [row] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, created.id));
     expect(row.google_user_email).toBe(`holder-${suffix}@${domain}`);
+  });
+
+  test('preserves interactive WorkOS SSO session, profile id, hosted_domain, and edited display name on first SCIM bind', async () => {
+    const organizationId = await seedOrganization();
+    const domain = `captured-${suffix}.test`;
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
+
+    const ssoEmail = `sso-user-${suffix}@${domain}`;
+    const profileId = `prof_${suffix}`;
+    const ssoUser = await createOrUpdateUser(
+      {
+        google_user_email: ssoEmail,
+        google_user_name: 'Custom Name',
+        google_user_image_url: 'https://example.com/avatar.png',
+        hosted_domain: domain,
+        provider: 'workos',
+        provider_account_id: profileId,
+      },
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { skipSignupAdmission: true }
+    );
+    if (!ssoUser.success) throw new Error(`setup failed: ${ssoUser.error}`);
+    createdUserIds.push(ssoUser.user.id);
+
+    const editedAt = '2026-03-01T12:00:00.000Z';
+    await db
+      .update(kilocode_users)
+      .set({ display_name_edited_at: editedAt })
+      .where(eq(kilocode_users.id, ssoUser.user.id));
+
+    const [before] = await db
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, ssoUser.user.id));
+
+    const bound = await upsertDirectoryUser(externalId, {
+      directoryId,
+      email: ssoEmail,
+      firstName: 'Directory',
+      lastName: 'Overwrite',
+    });
+
+    expect(bound).toEqual({ id: ssoUser.user.id, created: false });
+
+    const [after] = await db
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, ssoUser.user.id));
+    expect(after.external_id).toBe(externalId);
+    expect(after.hosted_domain).toBe(domain);
+    expect(after.web_session_pepper).toBe(before.web_session_pepper);
+    expect(after.google_user_name).toBe('Custom Name');
+    expect(after.display_name_edited_at).toBe(before.display_name_edited_at);
+
+    const providers = await db
+      .select({
+        provider: user_auth_provider.provider,
+        provider_account_id: user_auth_provider.provider_account_id,
+        email: user_auth_provider.email,
+        hosted_domain: user_auth_provider.hosted_domain,
+      })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, ssoUser.user.id));
+    expect(providers).toEqual([
+      {
+        provider: 'workos',
+        provider_account_id: profileId,
+        email: ssoEmail,
+        hosted_domain: domain,
+      },
+    ]);
+    expect(hasPagesVerifiedPrimaryAddress(after.google_user_email, providers)).toBe(true);
+    expect(await securityNoticeKeys(ssoUser.user.id)).toEqual([]);
+  });
+
+  test('backfills an email-fallback display name when binding an unedited interactive WorkOS SSO user', async () => {
+    const organizationId = await seedOrganization();
+    const domain = `captured-${suffix}.test`;
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
+
+    const ssoEmail = `sso-backfill-${suffix}@${domain}`;
+    const profileId = `prof_backfill_${suffix}`;
+    const ssoUser = await createOrUpdateUser(
+      {
+        google_user_email: ssoEmail,
+        google_user_name: ssoEmail,
+        google_user_image_url: '',
+        hosted_domain: domain,
+        provider: 'workos',
+        provider_account_id: profileId,
+      },
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { skipSignupAdmission: true }
+    );
+    if (!ssoUser.success) throw new Error(`setup failed: ${ssoUser.error}`);
+    createdUserIds.push(ssoUser.user.id);
+
+    const [before] = await db
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, ssoUser.user.id));
+
+    await upsertDirectoryUser(externalId, {
+      directoryId,
+      email: ssoEmail,
+      firstName: 'Alice',
+      lastName: 'Smith',
+    });
+
+    const [after] = await db
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, ssoUser.user.id));
+    expect(after.external_id).toBe(externalId);
+    expect(after.google_user_name).toBe('Alice Smith');
+    expect(after.hosted_domain).toBe(domain);
+    expect(after.web_session_pepper).toBe(before.web_session_pepper);
+
+    const providers = await db
+      .select({
+        provider: user_auth_provider.provider,
+        provider_account_id: user_auth_provider.provider_account_id,
+        email: user_auth_provider.email,
+        hosted_domain: user_auth_provider.hosted_domain,
+      })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, ssoUser.user.id));
+    expect(providers).toEqual([
+      {
+        provider: 'workos',
+        provider_account_id: profileId,
+        email: ssoEmail,
+        hosted_domain: domain,
+      },
+    ]);
+  });
+
+  test('removes non-WorkOS methods and rotates sessions while preserving verified WorkOS SSO on mixed accounts', async () => {
+    const organizationId = await seedOrganization();
+    const domain = `captured-${suffix}.test`;
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
+
+    const mixedEmail = `sso-mixed-${suffix}@${domain}`;
+    const profileId = `prof_mixed_${suffix}`;
+    const ssoUser = await createOrUpdateUser(
+      {
+        google_user_email: mixedEmail,
+        google_user_name: 'Mixed User',
+        google_user_image_url: 'https://example.com/mixed.png',
+        hosted_domain: domain,
+        provider: 'workos',
+        provider_account_id: profileId,
+      },
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { skipSignupAdmission: true }
+    );
+    if (!ssoUser.success) throw new Error(`setup failed: ${ssoUser.error}`);
+    createdUserIds.push(ssoUser.user.id);
+
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: ssoUser.user.id,
+      provider: 'github',
+      provider_account_id: `gh_mixed_${suffix}`,
+      email: mixedEmail,
+      avatar_url: '',
+      hosted_domain: '@@github@@',
+    });
+
+    const [before] = await db
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, ssoUser.user.id));
+
+    const result = await upsertDirectoryUser(externalId, {
+      directoryId,
+      email: mixedEmail,
+      firstName: 'Mixed',
+      lastName: 'User',
+    });
+    expect(result).toEqual({ id: ssoUser.user.id, created: false });
+
+    const [after] = await db
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, ssoUser.user.id));
+    expect(after.external_id).toBe(externalId);
+    expect(after.web_session_pepper).not.toBe(before.web_session_pepper);
+    expect(after.hosted_domain).toBe(domain);
+
+    const providers = await db
+      .select({
+        provider: user_auth_provider.provider,
+        provider_account_id: user_auth_provider.provider_account_id,
+        email: user_auth_provider.email,
+        hosted_domain: user_auth_provider.hosted_domain,
+      })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, ssoUser.user.id));
+    expect(providers).toEqual([
+      {
+        provider: 'workos',
+        provider_account_id: profileId,
+        email: mixedEmail,
+        hosted_domain: domain,
+      },
+    ]);
+    expect(hasPagesVerifiedPrimaryAddress(after.google_user_email, providers)).toBe(true);
+    expect(await securityNoticeKeys(ssoUser.user.id)).toHaveLength(1);
+  });
+
+  test('keeps hosted_domain null on brand-new SCIM users so Pages withholds verified_email', async () => {
+    const organizationId = await seedOrganization();
+    const domain = `captured-${suffix}.test`;
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
+
+    const freshEmail = `fresh-scim-${suffix}@${domain}`;
+    const created = await upsertDirectoryUser(externalId, {
+      directoryId,
+      email: freshEmail,
+      firstName: 'Fresh',
+      lastName: 'User',
+    });
+    createdUserIds.push(created.id);
+    expect(created.created).toBe(true);
+
+    const [row] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, created.id));
+    expect(row.hosted_domain).toBeNull();
+
+    const providers = await db
+      .select({
+        provider: user_auth_provider.provider,
+        provider_account_id: user_auth_provider.provider_account_id,
+        email: user_auth_provider.email,
+        hosted_domain: user_auth_provider.hosted_domain,
+      })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, created.id));
+    expect(providers).toEqual([
+      {
+        provider: 'workos',
+        provider_account_id: externalId,
+        email: freshEmail,
+        hosted_domain: null,
+      },
+    ]);
+    expect(hasPagesVerifiedPrimaryAddress(row.google_user_email, providers)).toBe(false);
+  });
+
+  test('refuses to bind an interactive WorkOS SSO account already bound to another directory user', async () => {
+    const organizationId = await seedOrganization();
+    const domain = `captured-${suffix}.test`;
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
+
+    const ssoEmail = `sso-bound-${suffix}@${domain}`;
+    const profileId = `prof_bound_${suffix}`;
+    const ssoUser = await createOrUpdateUser(
+      {
+        google_user_email: ssoEmail,
+        google_user_name: 'Bound SSO User',
+        google_user_image_url: '',
+        hosted_domain: domain,
+        provider: 'workos',
+        provider_account_id: profileId,
+      },
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { skipSignupAdmission: true }
+    );
+    if (!ssoUser.success) throw new Error(`setup failed: ${ssoUser.error}`);
+    createdUserIds.push(ssoUser.user.id);
+
+    const firstExternalId = `directory_user_A_${suffix}`;
+    await upsertDirectoryUser(firstExternalId, {
+      directoryId,
+      email: ssoEmail,
+      firstName: 'Bound',
+      lastName: 'User',
+    });
+
+    const [before] = await db
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, ssoUser.user.id));
+
+    await expect(
+      upsertDirectoryUser(`directory_user_B_${suffix}`, {
+        directoryId,
+        email: ssoEmail,
+        firstName: 'Bound',
+        lastName: 'User',
+      })
+    ).rejects.toMatchObject({ code: 'account_bound_to_other_directory_user' });
+
+    const [after] = await db
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, ssoUser.user.id));
+    expect(after.external_id).toBe(firstExternalId);
+    expect(after.hosted_domain).toBe(domain);
+    expect(after.web_session_pepper).toBe(before.web_session_pepper);
   });
 });
 

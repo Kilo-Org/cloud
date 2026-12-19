@@ -1042,6 +1042,27 @@ export async function deleteEnvironment(
   });
 }
 
+/** Read only the saved sandbox allocation of an environment under its owner. */
+export async function getEnvironmentAllocation(
+  db: WorkerDb,
+  environmentId: string,
+  owner: EnvironmentOwner
+): Promise<string | null> {
+  const [environment] = await db
+    .select({ sandboxAllocation: cloud_agent_environments.sandbox_allocation })
+    .from(cloud_agent_environments)
+    .where(
+      and(eq(cloud_agent_environments.id, environmentId), buildEnvironmentOwnershipCondition(owner))
+    )
+    .limit(1);
+
+  if (!environment) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
+  }
+
+  return environment.sandboxAllocation;
+}
+
 export async function getEnvironment(
   db: WorkerDb,
   environmentId: string,

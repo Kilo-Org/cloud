@@ -16,6 +16,13 @@ import type {
   PersistedTabGroupSession,
 } from './browser-tab-groups';
 
+/** Lets queued persistence work settle before the test clears its mocks. */
+const flushPendingWork = (): Promise<void> =>
+  // eslint-disable-next-line promise/avoid-new -- a macrotask flushes the in-flight write drain
+  new Promise<void>(resolve => {
+    setTimeout(resolve, 0);
+  });
+
 const createGroupMock = (id: number) =>
   vi.fn(async (_options: { readonly tabIds: number[] }) => id);
 
@@ -244,7 +251,7 @@ describe('browser tab groups', () => {
     });
     await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'Report' });
     await controller.shareActiveTab({ sessionHandle: 's1', tabId: 17 });
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await flushPendingWork();
     update.mockClear();
     tabGroupOf.mockClear();
     write.mockClear();
@@ -270,7 +277,8 @@ describe('browser tab groups', () => {
     });
     await closing;
     firstWrite.resolve();
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await flushPendingWork();
+    // eslint-disable-next-line vitest/prefer-called-once -- close persists ended state once.
     expect(write).toHaveBeenCalledTimes(1);
   });
 

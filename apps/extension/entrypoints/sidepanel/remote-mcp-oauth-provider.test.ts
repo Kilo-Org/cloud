@@ -4,7 +4,6 @@ import { setAccountScope, scopedStoreKey } from '../../src/shared/account-scope'
 import type { RemoteMcpServer } from '../../src/shared/remote-mcp';
 import {
   REMOTE_MCP_STORAGE_KEY,
-  saveRemoteMcpStore,
   updateRemoteMcpOAuthState,
   updateRemoteMcpStore,
 } from '../../src/shared/remote-mcp-storage';
@@ -328,7 +327,10 @@ describe('oauth provider creation', () => {
     await expect(provider.tokens()).resolves.toMatchObject({ access_token: 'token-2' });
     expect(getItem).toHaveBeenCalledTimes(1);
 
-    await saveRemoteMcpStore(storage, { servers: [oauthServer('srv-1', 'token-3')] });
+    await updateRemoteMcpStore(storage, () => ({
+      result: undefined,
+      store: { servers: [oauthServer('srv-1', 'token-3')] },
+    }));
     getItem.mockClear();
     await expect(provider.tokens()).resolves.toMatchObject({ access_token: 'token-3' });
     expect(getItem).toHaveBeenCalledTimes(1);

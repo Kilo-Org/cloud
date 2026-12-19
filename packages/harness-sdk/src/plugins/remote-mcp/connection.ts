@@ -1,9 +1,21 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Effect } from 'effect';
-import { authProviderFor, credentialFor, type RemoteMcpOAuthOption } from './credential.js';
+import {
+  authProviderFor,
+  credentialFor,
+  type RemoteMcpOAuthOption,
+  withAuthorizationEndpointValidation,
+} from './credential.js';
 import { failed } from './failure.js';
-import { bounded, defaultCallTimeoutMs, headersFor, makeDeadline, type Deadline } from './http.js';
+import {
+  bounded,
+  defaultCallTimeoutMs,
+  destinationPolicyFor,
+  headersFor,
+  makeDeadline,
+  type Deadline,
+} from './http.js';
 import type { RemoteMcpClientDeps } from './deps.js';
 import type { RemoteMcpError, RemoteMcpServer } from './server.js';
 import type { RemoteMcpTransport } from './transport.js';
@@ -32,8 +44,10 @@ interface Opening {
 }
 
 const open = ({ server, deps, credential, oauth, deadline }: Opening): Connection => {
+  const fetchFn = bounded(deps, deadline, server.url);
   const transport: RemoteMcpTransport = new StreamableHTTPClientTransport(new URL(server.url), {
-    fetch: bounded(deps, deadline, server.url),
+    fetch:
+      oauth.authProvider === undefined ? fetchFn : withAuthorizationEndpointValidation(fetchFn),
     requestInit: { headers: headersFor(server, credential) },
     ...oauth,
   });
@@ -69,7 +83,11 @@ const withServer = <A>(
         made => Effect.sync(made.stop)
       );
       const credential = yield* credentialFor(server, deps.token, deadline);
-      const oauth = yield* authProviderFor(server, deps.authProvider);
+      const oauth = yield* authProviderFor(
+        server,
+        deps.authProvider,
+        destinationPolicyFor(deps, deadline, server.url)
+      );
       const connection = yield* Effect.acquireRelease(
         Effect.sync(() => open({ server, deps, credential, oauth, deadline })),
         closed => Effect.ignore(Effect.tryPromise(() => closed.client.close()))

@@ -4,7 +4,6 @@ import { expect, it } from 'vitest';
 import { SessionStore, type SessionStoreService } from '../../core/storage.js';
 import { migrations } from './migrations.js';
 import { layerNodeStore } from './node.js';
-import './sqlite-inserts-cases.js';
 import { textOf } from '../../core/turn.js';
 
 const database = (): DatabaseSync => new DatabaseSync(':memory:');

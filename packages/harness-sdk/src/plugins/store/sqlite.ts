@@ -6,6 +6,7 @@ import {
   StoreError,
   type SessionStoreService,
   type StoredExchange,
+  type StoredSession,
 } from '../../core/storage.js';
 import type { Turn, TurnPart } from '../../core/turn.js';
 import { connectionOf, transact, type Connection, type SqlDriver } from './driver.js';
@@ -86,6 +87,17 @@ const partRow = (turn: Turn, part: TurnPart) => ({
   kind: part.kind,
   body: part.body,
   ...columnsOf(part),
+});
+
+/** Every session leaves the same columns, so one insert template serves them all. */
+const sessionRow = (session: StoredSession) => ({
+  id: session.id,
+  system: session.system,
+  model: session.model,
+  effort: session.effort ?? null,
+  maxTokens: session.maxTokens ?? null,
+  prompted: session.prompted ?? null,
+  tools: toolsIn(session.tools) ?? null,
 });
 
 /** Most rows one statement carries. A power of two keeps every chunk size distinct. */
@@ -181,7 +193,7 @@ const storeOn = (connection: Connection): SessionStoreService => {
     create: session =>
       attempt('create', () =>
         connection.write(async () => {
-          await db.insert(sessions).values({ ...session, tools: toolsIn(session.tools) });
+          await db.insert(sessions).values(sessionRow(session));
         })
       ),
 

@@ -7,7 +7,7 @@ import { chainSave } from '@/lib/hooks/save-chain';
 
 import { deleteAccountMetadata } from './account-metadata-write';
 import { currentAuthEpoch, isCurrentAuthEpoch } from './auth-epoch';
-import { isSignOutTeardownActive } from './auth-transition-state';
+import { isSignOutActive } from './sign-out-state';
 import { readStoredValueWithRetry } from './secure-store-read';
 import { deleteStoredValue, readStoredValue, writeStoredValue } from './secure-store-value';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
@@ -405,7 +405,7 @@ export function ensureMobileGrantRestored(): Promise<boolean> {
   if (active !== undefined) {
     return Promise.resolve(true);
   }
-  if (isSignOutTeardownActive()) {
+  if (isSignOutActive()) {
     return Promise.resolve(false);
   }
   headlessRestore ??= (async () => {
@@ -417,7 +417,7 @@ export function ensureMobileGrantRestored(): Promise<boolean> {
         if (active !== undefined) {
           return true;
         }
-        if (isSignOutTeardownActive()) {
+        if (isSignOutActive()) {
           return false;
         }
         const epoch = currentAuthEpoch();
@@ -573,7 +573,7 @@ export function widgetGrantOwner(userId: string, epoch: number): string {
     owner.epoch !== epoch ||
     owner.session.subject.userId !== userId ||
     !isCurrentAuthEpoch(epoch) ||
-    isSignOutTeardownActive()
+    isSignOutActive()
   ) {
     throw new MobileUtsError('superseded');
   }
@@ -649,7 +649,7 @@ async function renewOwner(input: {
       refreshToken: session.refreshToken,
       scopes,
     });
-    if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
+    if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutActive()) {
       throw new MobileUtsError('superseded');
     }
     const token = tokens.get(scope);
@@ -685,7 +685,7 @@ async function renewOwner(input: {
       error.code === 'invalid_grant' &&
       active === owner &&
       isCurrentAuthEpoch(epoch) &&
-      !isSignOutTeardownActive()
+      !isSignOutActive()
     ) {
       active = undefined;
       /* No provider may be mounted (a widget, a push, an approval action): retire the refused
@@ -741,7 +741,7 @@ async function awaitScopeToken(owner: Active, scope: string, epoch: number): Pro
     active !== owner ||
     owner.epoch !== epoch ||
     !isCurrentAuthEpoch(epoch) ||
-    isSignOutTeardownActive()
+    isSignOutActive()
   ) {
     throw new MobileUtsError('resource_not_available');
   }
@@ -758,7 +758,7 @@ export async function mobileAccessToken(
   epoch: number
 ): Promise<string> {
   const { environment } = mobileUtsConfig();
-  if (active === undefined && !isSignOutTeardownActive()) {
+  if (active === undefined && !isSignOutActive()) {
     // A headless caller (widget, push, approval action) has no provider to adopt the stored grant.
     await ensureMobileGrantRestored();
   }
@@ -767,7 +767,7 @@ export async function mobileAccessToken(
     !owner ||
     owner.epoch !== epoch ||
     !isCurrentAuthEpoch(epoch) ||
-    isSignOutTeardownActive() ||
+    isSignOutActive() ||
     !MOBILE_SCOPES.includes(scope) ||
     resourceOriginOf(environment, audienceOfScope(scope)) !== origin
   ) {

@@ -26,7 +26,7 @@ import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { Button } from '@/components/ui/button';
 import { i18n } from '@/i18n';
-import { clearActiveToken, setActiveToken, setSignOutTeardownActive } from '@/lib/auth/token-owner';
+import { clearActiveToken, setActiveToken } from '@/lib/auth/token-owner';
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
@@ -463,7 +463,6 @@ function queryInput(): { session_id?: string } | undefined {
 
 function beginReplacement() {
   setSignOutActive(true);
-  setSignOutTeardownActive(true);
   authState.isSigningOut = true;
   authState.token = undefined;
   bumpAuthEpoch();
@@ -477,7 +476,6 @@ function commitCredentials(account: 'A' | 'B') {
   authState.token = account === 'A' ? 'account-a-token' : 'account-b-token';
   setActiveToken(authState.token, null);
   authState.isSigningOut = false;
-  setSignOutTeardownActive(false);
   setSignOutActive(false);
 }
 

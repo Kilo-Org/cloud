@@ -3,7 +3,7 @@ import { httpBatchLink, httpLink, type Operation, splitLink, type TRPCLink } fro
 import { z } from 'zod';
 
 import { isCurrentAuthEpoch } from './auth-epoch';
-import { isSignOutTeardownActive } from './auth-transition-state';
+import { isSignOutActive } from './sign-out-state';
 import { buildAuthHeaders } from './auth-header';
 import { kiloApiOrigin } from './uts-api';
 import { mobileUtsProcedureScopes } from './uts-procedures';
@@ -35,7 +35,7 @@ async function requestHeaders(
   // Resolve the native credential store only when a UTS request is sent.
   const { mobileAccessToken } = await import('./uts-session');
   const token = await mobileAccessToken(scope, kiloApiOrigin(), epoch);
-  if (!isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
+  if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
     throw new MobileUtsError('superseded');
   }
   return { ...buildAuthHeaders(token), ...buildClientMetadataHeaders() };

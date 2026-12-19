@@ -35,11 +35,7 @@ import { clearOrganizationSelection } from '@/lib/organization-selection-storage
 import { tombstoneLegacyUpgradePushRegistration } from '@/lib/auth/legacy-upgrade-retire';
 import { queryClient } from '@/lib/query-client';
 import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import {
-  clearActiveToken,
-  isSignOutTeardownActive,
-  setSignOutTeardownActive,
-} from '@/lib/auth/token-owner';
+import { clearActiveToken } from '@/lib/auth/token-owner';
 import { deleteStoredValueWithRetry } from '@/lib/auth/secure-store-value';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type MobileBrowserSignInHint } from '@/lib/auth/uts-login';
@@ -265,13 +261,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         if (signal.aborted || !isCurrentAuthEpoch(epochAtStart)) {
           throw new MobileUtsError('superseded');
         }
-        const previousTeardown = isSignOutTeardownActive();
         const previousSignOut = isSignOutActive();
         restoreUtsFences = () => {
-          setSignOutTeardownActive(previousTeardown);
           setSignOutActive(previousSignOut);
         };
-        setSignOutTeardownActive(true);
         setSignOutActive(true);
         await utsStore.persistMobileGrant(session, signal, async () => {
           await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
@@ -280,7 +273,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           await Promise.allSettled([releaseChatsForAccountSwitch()]);
         });
         // Close admission before publishing the pending generation.
-        setSignOutTeardownActive(true);
         setSignOutActive(true);
         bumpAuthEpoch();
         beginAuthenticatedOwner();
@@ -305,7 +297,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setCurrentDeepLinkUserId(session.subject.userId);
         setUtsUserId(session.subject.userId);
         await setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
-        setSignOutTeardownActive(false);
         setBlockedAccountExplanation(null);
         setSignOutActive(false);
         restoreUtsFences = undefined;
@@ -372,14 +363,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       isSignedOutReference.current = true;
       setRestoreFailed(false);
       setIsLoading(false);
-      setSignOutTeardownActive(true);
       setSignOutActive(true);
       try {
         const { retireMobileGrant } = await import('@/lib/auth/uts-session');
         await retireMobileGrant();
       } catch {
         isSignedOutReference.current = false;
-        setSignOutTeardownActive(false);
         setSignOutActive(false);
         setRestoreFailed(true);
         return;

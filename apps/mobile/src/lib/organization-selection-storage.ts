@@ -1,6 +1,5 @@
 import * as SecureStore from '@/lib/auth/secure-store';
 import { deleteAccountMetadata, setAccountMetadata } from '@/lib/auth/account-metadata-write';
-import { isSignOutTeardownActive } from '@/lib/auth/auth-transition-state';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { awaitSaveChain, chainSave } from '@/lib/hooks/save-chain';
 import { ORGANIZATION_PERSONAL_STORAGE_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
@@ -22,7 +21,7 @@ let selectionWriteVersion = 0;
 
 /** True while a sign-out or account switch owns the stored account state. */
 function selectionWritesFenced(): boolean {
-  return isSignOutActive() || isSignOutTeardownActive();
+  return isSignOutActive();
 }
 
 export type StoredOrganizationSelection =

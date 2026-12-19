@@ -115,18 +115,35 @@ async function subjectHoldState(tx: UtsDb, subject: string): Promise<'temporary'
   return row.savedStatus === 'active' ? 'temporary' : 'held';
 }
 
+/**
+ * Non-blocking lock upgrade from the refresh's shared row lock to the `FOR NO KEY UPDATE` lock an
+ * opportunistic metadata write needs. A blocking upgrade conflicts with a concurrent refresh or
+ * introspection holding `FOR SHARE` (deadlocking with `40P01` when both upgrade) and waits on a
+ * revocation; `SKIP LOCKED` returns no row while any conflicting lock is held, so the caller skips
+ * the optional metadata write without failing the refresh or refusal.
+ */
+async function tryUpgradeGrantLock(tx: UtsDb, grantId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: refreshGrants.id })
+    .from(refreshGrants)
+    .where(eq(refreshGrants.id, grantId))
+    .for('no key update', { skipLocked: true });
+  return row !== undefined;
+}
+
 export async function refreshFirstParty(
   tx: UtsDb,
   input: FirstPartyRefreshInput,
   authority: OrgAuthorityAnswer | null,
   personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<FirstPartyRefreshResult> {
-  // Every grant, personal ones included, is read under its row lock with a bounded 500 ms wait:
-  // a concurrent refresh or revocation commits in milliseconds and the locked read sees its
-  // committed row (a revoked grant answers `invalid_grant`); a stalled transaction aborts at the
-  // bound with retryable `55P03`. Liveness decided from an unlocked snapshot could still mint
-  // after a revocation commits.
-  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'bounded_update');
+  // Every grant, personal ones included, is read under a bounded 500 ms shared row lock:
+  // concurrent first-party refreshes and introspections only read the grant and proceed in
+  // parallel, while a concurrent revocation still conflicts with FOR SHARE. A revocation commits
+  // in milliseconds and the waiting read then sees its committed row (a revoked grant answers
+  // `invalid_grant`); a stalled transaction aborts at the bound with retryable `55P03`. Liveness
+  // decided from an unlocked snapshot could still mint after a revocation commits.
+  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'bounded_share');
   // The proof check runs on the locked grant row before every other refusal: a grant whose
   // organization authority changed is refused before hold and liveness answers hide it.
   if (grant && grant.clientId === input.clientId) authorityForBoundRow(grant.orgId, authority);
@@ -154,7 +171,14 @@ export async function refreshFirstParty(
   }
   if (!grant.grantLive) return { outcome: 'invalid_grant' };
   if (!grant.jkt.equals(input.proof.jkt)) {
-    if (await claimDeniedAudit(tx, 'first_party', grant.id)) {
+    // The denied-audit claim updates the grant row; take the non-blocking lock upgrade first so
+    // a concurrent refresh or introspection holding FOR SHARE never deadlocks the refusal. When
+    // the upgrade is skipped because another transaction holds the row, still write the denial
+    // and drop only the throttle claim: overlapping mismatches must not silently lose the audit.
+    if (
+      !(await tryUpgradeGrantLock(tx, grant.id)) ||
+      (await claimDeniedAudit(tx, 'first_party', grant.id))
+    ) {
       await writeAuditEvent(tx, {
         environment: input.environment,
         type: 'ai.kilo.uts.token.denied',
@@ -296,7 +320,10 @@ export async function refreshFirstParty(
     if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
   }
 
-  if (grant.due) {
+  // Last-use and idle-window renewal is opportunistic; only the shared read is required for a
+  // refresh. Skip it when another transaction holds a conflicting row lock instead of blocking or
+  // deadlocking on a lock upgrade.
+  if (grant.due && (await tryUpgradeGrantLock(tx, grant.id))) {
     await tx
       .update(refreshGrants)
       .set({

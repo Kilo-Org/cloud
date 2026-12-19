@@ -542,6 +542,61 @@ it('restores the transaction lock timeout after a bounded grant read', async () 
   }
 });
 
+it('lets two concurrent refreshes proceed under a shared grant lock', async () => {
+  const fixture = await firstPartyGrantFixture();
+  try {
+    await fixture.owner.query('BEGIN');
+    try {
+      await fixture.owner.query('SELECT 1 FROM uts.refresh_grants WHERE id = $1 FOR SHARE', [
+        fixture.grant.grantId,
+      ]);
+      const [first, second] = await Promise.all([
+        fixture.grantsA.refreshFirstParty(refreshInput(fixture.grant)),
+        fixture.grantsB.refreshFirstParty(refreshInput(fixture.grant)),
+      ]);
+      expect(first).toMatchObject({ outcome: 'issued' });
+      expect(second).toMatchObject({ outcome: 'issued' });
+    } finally {
+      await fixture.owner.query('ROLLBACK');
+    }
+  } finally {
+    await fixture.db.drop();
+  }
+});
+
+it('audits a mismatched refresh even while another transaction holds the shared grant lock', async () => {
+  const fixture = await firstPartyGrantFixture();
+  try {
+    await fixture.owner.query('BEGIN');
+    try {
+      await fixture.owner.query('SELECT 1 FROM uts.refresh_grants WHERE id = $1 FOR SHARE', [
+        fixture.grant.grantId,
+      ]);
+      const result = await fixture.grantsA.refreshFirstParty({
+        ...refreshInput(fixture.grant),
+        proof: proofOf(randomBytes(32)),
+      });
+      expect(result).toEqual({ outcome: 'dpop_mismatch' });
+    } finally {
+      await fixture.owner.query('ROLLBACK');
+    }
+    const audit = await fixture.owner.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM uts.audit_events
+       WHERE event_type = 'ai.kilo.uts.token.denied'
+         AND event#>>'{data,attributes,grantId}' = $1`,
+      [fixture.grant.grantId]
+    );
+    expect(audit.rows).toEqual([{ count: 1 }]);
+    const stored = await fixture.owner.query<{ denied_audited_at: Date | null }>(
+      'SELECT denied_audited_at FROM uts.refresh_grants WHERE id = $1',
+      [fixture.grant.grantId]
+    );
+    expect(stored.rows).toEqual([{ denied_audited_at: null }]);
+  } finally {
+    await fixture.db.drop();
+  }
+});
+
 it('pins the committed grant effects of two queued Drizzle writers', async () => {
   const baseline = await capture();
   expect(baseline.exchange).toEqual([

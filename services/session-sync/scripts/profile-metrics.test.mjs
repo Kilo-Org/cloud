@@ -13,14 +13,16 @@ test('importing the script has no filesystem side effects', () => {
 
 test('rewrites every relative import to resolve from the generated directory', () => {
   const rewritten = rewriteImports(
-    "import type { Env } from './env';\nimport { x } from './nested/module';\nimport './side-effect';"
+    "import type { Env } from './env';\nimport { x } from './nested/module';\nimport './side-effect';\nconst dynamic = import('./dynamic');"
   );
   assert.match(rewritten, /from '\.\.\/\.\.\/src\/env'/);
   assert.match(rewritten, /from '\.\.\/\.\.\/src\/nested\/module'/);
-  assert.doesNotMatch(rewritten, /from ['"]\.\//);
+  assert.match(rewritten, /import '\.\.\/\.\.\/src\/side-effect'/);
+  assert.match(rewritten, /import\('\.\.\/\.\.\/src\/dynamic'\)/);
+  assert.doesNotMatch(rewritten, /(from\s+|import\s+|import\(\s*)['"]\.\//);
 
   for (const text of Object.values(createVariants(source)))
-    assert.doesNotMatch(text, /from ['"]\.\//);
+    assert.doesNotMatch(text, /(from\s+|import\s+|import\(\s*)['"]\.\//);
   for (const specifier of ['./env', './overload', './protocol'])
     assert.match(
       createVariants(source).on,

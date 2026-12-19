@@ -8,7 +8,7 @@ const directory = `${root}/test/metrics-profile`;
 
 export function rewriteImports(source) {
   return source.replace(
-    /(from\s+)(['"])(\.\/[^'"]+)\2/g,
+    /(from\s+|import\s+|import\(\s*)(['"])(\.\/[^'"]+)\2/g,
     (_, prefix, quote, specifier) => `${prefix}${quote}../../src/${specifier.slice(2)}${quote}`
   );
 }

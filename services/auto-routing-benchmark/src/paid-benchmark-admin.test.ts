@@ -456,9 +456,10 @@ describe('admin request reads', () => {
       kiloCoveredMicrodollars: 1_000,
     });
 
-    // The list read returns each request once with the same shape.
+    // The single-request progress read agrees with the list read.
     for (const expected of [a, b, c]) {
-      expect(await readAdminRequest(expected.id)).toEqual(expected);
+      const progress = await readPaidBenchmarkAdminProgress(db, { requestId: expected.id });
+      expect(progress.request).toEqual(expected);
     }
   });
 
@@ -872,7 +873,9 @@ describe('admin request reads', () => {
     expect(empty?.kiloCoveredModelRequests).toBe(0);
     expect(empty?.kiloCoveredMicrodollars).toBe(0);
 
-    expect(await readAdminRequest(REQUEST)).toEqual(main);
+    expect((await readPaidBenchmarkAdminProgress(db, { requestId: REQUEST })).request).toEqual(
+      main
+    );
   });
 
   it('rejects a cursor that is not this reader’s keyset', async () => {

@@ -233,12 +233,14 @@ function makeFetch(state: {
   hold?: { match: (sql: string) => boolean; gate: Promise<void>; skip?: number };
 }) {
   const slackMessages: Array<{ webhook: string; body: unknown }> = [];
+  const sqlCalls: string[] = [];
   let heldMatches = 0;
   const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
 
     if (url.endsWith('/analytics_engine/sql')) {
       const sql = requestBody(init);
+      sqlCalls.push(sql);
       if (state.hold?.match(sql)) {
         if (heldMatches < (state.hold.skip ?? 0)) heldMatches += 1;
         else await state.hold.gate;
@@ -304,7 +306,7 @@ function makeFetch(state: {
 
     return new Response(null, { status: 404 });
   });
-  return { fetchFn, slackMessages };
+  return { fetchFn, slackMessages, sqlCalls };
 }
 
 afterEach(() => {
@@ -312,6 +314,26 @@ afterEach(() => {
 });
 
 describe('evaluateAlerts SLO page episodes', () => {
+  it('filters error-rate and TTFB Analytics Engine queries by configured models in SQL', async () => {
+    const kv = makeKv();
+    const state = { mode: 'above' as SampleMode, backlog: 0 };
+    const { fetchFn, sqlCalls } = makeFetch(state);
+    vi.stubGlobal('fetch', fetchFn);
+
+    await evaluateAlerts(makeEnv(kv));
+
+    const errorSql = sqlCalls.filter(sql => sql.includes("blob4 = '1'"));
+    const ttfbSql = sqlCalls.filter(sql => sql.includes('double1 >'));
+    expect(errorSql.length).toBeGreaterThan(0);
+    expect(ttfbSql.length).toBeGreaterThan(0);
+    for (const sql of errorSql) {
+      expect(sql).toContain("AND blob2 = 'gpt-4'");
+    }
+    for (const sql of ttfbSql) {
+      expect(sql).toContain("AND blob2 = 'gpt-4'");
+    }
+  });
+
   it('pages once per episode across sustained, empty and below-minimum samples, then reopens after three clear checks', async () => {
     const kv = makeKv();
     const state: { mode: SampleMode; backlog: number } = { mode: 'above', backlog: 0 };

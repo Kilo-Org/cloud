@@ -201,7 +201,12 @@ async function collectErrorRateWindow(
     return;
   }
 
-  const longRows = await queryErrorRates(window.longWindowMinutes, 1, env, ctx);
+  const enabledModels: string[] = [];
+  for (const [model, config] of configByModel) {
+    if (config.enabled) enabledModels.push(model);
+  }
+
+  const longRows = await queryErrorRates(window.longWindowMinutes, 1, env, ctx, enabledModels);
   if (longRows.length === 0) {
     await onOutcome(outcome);
     return;
@@ -239,7 +244,15 @@ async function collectErrorRateWindow(
 
   let shortMap: Map<DimensionKey, ErrorRateRow>;
   try {
-    shortMap = rowsToMap(await queryErrorRates(window.shortWindowMinutes, 1, env, ctx));
+    shortMap = rowsToMap(
+      await queryErrorRates(
+        window.shortWindowMinutes,
+        1,
+        env,
+        ctx,
+        tripped.map(entry => entry.row.model)
+      )
+    );
   } catch (err) {
     // Keep the clears already proven by the long window; the tripped
     // dimensions stay unobserved this tick instead of becoming a breach.
@@ -321,7 +334,14 @@ async function collectTtfbWindow(
     const outcome: WindowOutcome = new Map();
     let longRows: TtfbExceedRow[];
     try {
-      longRows = await queryTtfbExceedRates(window.longWindowMinutes, 1, thresholdMs, env, ctx);
+      longRows = await queryTtfbExceedRates(
+        window.longWindowMinutes,
+        1,
+        thresholdMs,
+        env,
+        ctx,
+        modelSet
+      );
     } catch (err) {
       // One threshold group failing must not discard another group's outcome.
       errors.push(
@@ -365,7 +385,14 @@ async function collectTtfbWindow(
     let shortMap: Map<DimensionKey, TtfbExceedRow>;
     try {
       shortMap = rowsToMap(
-        await queryTtfbExceedRates(window.shortWindowMinutes, 1, thresholdMs, env, ctx)
+        await queryTtfbExceedRates(
+          window.shortWindowMinutes,
+          1,
+          thresholdMs,
+          env,
+          ctx,
+          tripped.map(entry => entry.row.model)
+        )
       );
     } catch (err) {
       // Keep this group's clears; its tripped dimensions stay unobserved.

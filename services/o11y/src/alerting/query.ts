@@ -94,14 +94,37 @@ async function queryWeightedRows<T>(
 }
 
 /**
+ * Build an Analytics Engine SQL predicate restricting rows to the given models.
+ * Returns an empty string when `models` is omitted, and `null` when it is
+ * provided but empty (callers then skip the query entirely).
+ */
+function buildModelFilterSql(models?: Iterable<string>): string | null {
+  if (models === undefined) return '';
+  const seen = new Set<string>();
+  const values: string[] = [];
+  for (const model of models) {
+    const validated = parseModelId(model);
+    if (seen.has(validated)) continue;
+    seen.add(validated);
+    values.push(escapeSqlString(validated));
+  }
+  if (values.length === 0) return null;
+  if (values.length === 1) return `AND blob2 = '${values[0]}'`;
+  return `AND blob2 IN (${values.map(value => `'${value}'`).join(', ')})`;
+}
+
+/**
  * Query error rates grouped by provider, model, and client for a given time window.
  */
-export function queryErrorRates(
+export async function queryErrorRates(
   windowMinutes: number,
   minRequests: number,
   env: AeQueryEnv,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  models?: Iterable<string>
 ): Promise<ErrorRateRow[]> {
+  const modelFilter = buildModelFilterSql(models);
+  if (modelFilter === null) return [];
   const sql = `
 		SELECT
 			blob1 AS provider,
@@ -112,6 +135,7 @@ export function queryErrorRates(
 		FROM o11y_api_metrics
 		WHERE timestamp > NOW() - INTERVAL '${windowMinutes}' MINUTE
 			AND blob6 = '0'
+			${modelFilter}
 		GROUP BY provider, model, client_name
 		HAVING weighted_total >= ${minRequests}
 		FORMAT JSON
@@ -192,13 +216,16 @@ export type TtfbExceedRow = {
  * Only considers successful requests (blob4 = '0') so errored requests
  * with meaningless TTFB values don't pollute the latency signal.
  */
-export function queryTtfbExceedRates(
+export async function queryTtfbExceedRates(
   windowMinutes: number,
   minRequests: number,
   thresholdMs: number,
   env: AeQueryEnv,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  models?: Iterable<string>
 ): Promise<TtfbExceedRow[]> {
+  const modelFilter = buildModelFilterSql(models);
+  if (modelFilter === null) return [];
   const sql = `
 		SELECT
 			blob1 AS provider,
@@ -210,6 +237,7 @@ export function queryTtfbExceedRates(
 		WHERE timestamp > NOW() - INTERVAL '${windowMinutes}' MINUTE
 			AND blob4 = '0'
 			AND blob6 = '0'
+			${modelFilter}
 		GROUP BY provider, model, client_name
 		HAVING weighted_total >= ${minRequests}
 		FORMAT JSON

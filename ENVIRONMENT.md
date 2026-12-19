@@ -881,7 +881,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `DEV_CRUD_MANAGER_IDENTITY_ID_STS` | `worker:sts` (`DEV_CRUD_MANAGER_IDENTITY_ID`) | — | `02399a45-6ecc-497f-89af-24cf4be0ed68` | Cloudflare Worker Wrangler non-secret variable `DEV_CRUD_MANAGER_IDENTITY_ID`. |
 | `DIRECT_INGEST_MAX_BYTES` | `worker:session-ingest` | — | `4194304` | Cloudflare Worker Wrangler non-secret variable `DIRECT_INGEST_MAX_BYTES`. |
 | `DISCORD_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `1476197785752698901` | Production non-secret Vercel config for DISCORD_CLIENT_ID. |
-| `DISCORD_OAUTH_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `1484640207750824058` | Production non-secret Vercel config for DISCORD_OAUTH_CLIENT_ID. |
+| `DISCORD_OAUTH_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `1576007028156006440` | Discord OAuth client ID for NextAuth sign-in; shares Discord Team Kilo's Kilo UTS app. |
 | `DISCORD_PUBLIC_KEY` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `187dcb945aa74a3fc2faa54e7a005a29054014eabf0d95bdd825276bef34e346` | Production non-secret Vercel config for DISCORD_PUBLIC_KEY. |
 | `DISCORD_SERVER_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `1349288496988160052` | Production non-secret Vercel config for DISCORD_SERVER_ID. |
 | `DOLTHUB_APP_CLIENT_ID` | `vercel:kilocode-app` | — | `dhoci.v1.1320r8h7r2baba33m2qhbkcf01l6egorkh2aq18q0c92pdkvtu6g` | DoltHub OAuth application client ID for DoltHub integration. |

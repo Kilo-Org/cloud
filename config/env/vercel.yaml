@@ -280,8 +280,8 @@ vars:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
   DISCORD_OAUTH_CLIENT_ID:
-    description: Production non-secret Vercel config for DISCORD_OAUTH_CLIENT_ID.
-    production: '1484640207750824058'
+    description: Discord OAuth client ID for NextAuth sign-in; shares Discord Team Kilo's Kilo UTS app.
+    production: '1576007028156006440'
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app

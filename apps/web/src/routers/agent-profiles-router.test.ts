@@ -56,8 +56,7 @@ jest.mock('@kilocode/cloud-agent-profile', () => {
   };
 });
 
-const realProfileModule =
-  jest.requireActual<typeof ProfileModule>('@kilocode/cloud-agent-profile');
+const realProfileModule = jest.requireActual<typeof ProfileModule>('@kilocode/cloud-agent-profile');
 const realCreateProfileWithContent = realProfileModule.createProfileWithContent;
 const realCreateCustomSkill = realProfileModule.createCustomSkill;
 const realUpdateSkill = realProfileModule.updateSkill;

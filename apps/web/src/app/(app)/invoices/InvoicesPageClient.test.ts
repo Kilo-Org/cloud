@@ -119,9 +119,8 @@ function installDom(): { container: HTMLElement; cleanup: () => void } {
   try {
     linkedom = requireFromHere('linkedom') as LinkedomModule;
   } catch {
-    linkedom = requireFromHere(
-      '../../../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
-    ) as LinkedomModule;
+    const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+    linkedom = requireFromNext('linkedom') as LinkedomModule;
   }
 
   const { window, document } = linkedom.parseHTML(
@@ -285,6 +284,40 @@ describe('InvoicesPageClient', () => {
       dom.cleanup();
     }
   });
+
+  it('resyncs the visible billing email when the server prop changes', () => {
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      act(() => {
+        root = createRoot(dom.container);
+        root.render(
+          createElement(InvoicesPageClient, {
+            invoices: [],
+            billingEmail: 'first@example.com',
+          })
+        );
+      });
+      expect(dom.container.textContent).toContain('first@example.com');
+
+      act(() => {
+        root?.render(
+          createElement(InvoicesPageClient, {
+            invoices: [],
+            billingEmail: 'second@example.com',
+          })
+        );
+      });
+
+      expect(dom.container.textContent).toContain('second@example.com');
+      expect(dom.container.textContent).not.toContain('first@example.com');
+    } finally {
+      if (root) {
+        act(() => root?.unmount());
+      }
+      dom.cleanup();
+    }
+  });
 });
 
 describe('InvoicesLoading', () => {
@@ -292,8 +325,10 @@ describe('InvoicesLoading', () => {
     const html = renderToStaticMarkup(createElement(InvoicesLoading));
 
     expect(html).toContain('aria-busy="true"');
+    expect(html).toContain('role="status"');
     expect(html).toContain('Loading invoices');
     expect(html).toContain('animate-pulse');
+    expect(html).toContain('flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between');
     expect(html).not.toContain('Change Billing Email');
   });
 });
@@ -388,6 +423,7 @@ describe('InvoicesPage', () => {
     expect(markup).toContain('login@example.com');
     expect(markup).toContain('href="/credits"');
     expect(markup).toContain('href="/subscriptions"');
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it('renders a guided empty state without calling Stripe when no customer is stored', async () => {
@@ -432,6 +468,18 @@ describe('InvoicesPage', () => {
     expect(markup).toContain('role="alert"');
     expect(markup).toContain('Billing profile unavailable');
     expect(markup).toContain('href="https://kilo.ai/support"');
+    expect(markup).not.toContain('Try again');
+  });
+
+  it('renders a non-retryable alert for untyped configuration errors', async () => {
+    mockGetStripeInvoices.mockRejectedValue(
+      new Error('STRIPE_SECRET_KEY environment variable is not set')
+    );
+
+    const markup = renderToStaticMarkup(await InvoicesPage());
+
+    expect(markup).toContain('role="alert"');
+    expect(markup).toContain('Billing profile unavailable');
     expect(markup).not.toContain('Try again');
   });
 });

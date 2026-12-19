@@ -32,15 +32,17 @@ export function ChangeBillingEmailDialog({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const handleOpenChange = (nextOpen: boolean) => {
-    setOpen(nextOpen);
-    if (!nextOpen) {
-      setEmail('');
-      setErrorMessage(null);
+    if (isLoading) {
+      return;
     }
+    setOpen(nextOpen);
+    setEmail('');
+    setErrorMessage(null);
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (isLoading) return;
     const nextEmail = email.trim();
     if (!nextEmail) return;
 
@@ -69,6 +71,7 @@ export function ChangeBillingEmailDialog({
       setOpen(false);
       setEmail('');
       setErrorMessage(null);
+      setIsLoading(false);
       onEmailUpdated?.(nextEmail);
       toast.success('Billing email updated.');
     } catch (err) {
@@ -86,7 +89,16 @@ export function ChangeBillingEmailDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>{children}</DialogTrigger>
-      <DialogContent className="sm:max-w-[425px]">
+      <DialogContent
+        className="sm:max-w-[425px]"
+        showCloseButton={!isLoading}
+        onEscapeKeyDown={event => {
+          if (isLoading) event.preventDefault();
+        }}
+        onPointerDownOutside={event => {
+          if (isLoading) event.preventDefault();
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Mail className="h-5 w-5" aria-hidden="true" />

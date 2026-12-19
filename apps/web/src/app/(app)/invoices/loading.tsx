@@ -6,7 +6,9 @@ export default function InvoicesLoading() {
   return (
     <PageLayout title="Invoices" subtitle={<Skeleton className="h-4 w-64 max-w-full" />}>
       <div className="flex flex-col gap-6" aria-busy="true">
-        <span className="sr-only">Loading invoices…</span>
+        <span role="status" className="sr-only">
+          Loading invoices…
+        </span>
 
         {/* Billing email row skeleton */}
         <div className="bg-card flex flex-col gap-3 rounded-xl border border-border p-4 sm:flex-row sm:items-center sm:justify-between sm:p-6">
@@ -25,8 +27,8 @@ export default function InvoicesLoading() {
           {Array.from({ length: 3 }, (_, index) => (
             <Card key={index}>
               <CardHeader>
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="flex min-w-0 flex-col gap-2">
                     <Skeleton className="h-5 w-40 max-w-full" /> {/* Invoice title */}
                     <Skeleton className="h-4 w-24" /> {/* Date */}
                   </div>

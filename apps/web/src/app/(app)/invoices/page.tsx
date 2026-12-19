@@ -62,7 +62,7 @@ function isRetryableInvoicesError(error: unknown): boolean {
       );
     }
   }
-  return true;
+  return false;
 }
 
 async function getBillingEmail(user: {
@@ -81,10 +81,12 @@ async function getBillingEmail(user: {
       return customer.email;
     }
   } catch (error) {
-    captureException(error, {
-      tags: { section: 'invoices', step: 'billing-email' },
-      extra: { userId: user.id },
-    });
+    if (!isMissingStripeCustomerError(error)) {
+      captureException(error, {
+        tags: { section: 'invoices', step: 'billing-email' },
+        extra: { userId: user.id },
+      });
+    }
   }
 
   return user.google_user_email;

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { AlertCircle, Download, ExternalLink, FileText, Mail, RefreshCw } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -88,6 +88,10 @@ export function InvoicesPageClient({
   billingEmail: string;
 }) {
   const [currentBillingEmail, setCurrentBillingEmail] = useState(billingEmail);
+
+  useEffect(() => {
+    setCurrentBillingEmail(billingEmail);
+  }, [billingEmail]);
 
   return (
     <PageLayout title="Invoices" subtitle="View and download invoices for your Kilo Code account.">

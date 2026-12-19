@@ -1,4 +1,4 @@
-/* eslint-disable import/max-dependencies -- the section reads settings, controllers, status, the pairing notice, and the command channel */
+/* eslint-disable import/max-dependencies, max-lines -- one section reconciles settings, controllers, status, the pairing notice, and the command channel */
 import { browser, storage } from '#imports';
 import type { JSX } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';

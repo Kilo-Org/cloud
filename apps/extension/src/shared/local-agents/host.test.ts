@@ -1,4 +1,4 @@
-/* eslint-disable eslint/id-length, import/max-dependencies, import/no-nodejs-modules, max-expects, max-lines, promise/prefer-await-to-callbacks, vitest/no-conditional-in-test, typescript-eslint/consistent-type-definitions -- one integration harness asserts each protocol step of the flow, and its fetch fake names the wire field `v` */
+/* eslint-disable eslint/id-length, import/max-dependencies, import/no-nodejs-modules, max-expects, max-lines, promise/prefer-await-to-callbacks, vitest/no-conditional-in-test, vitest/prefer-called-once, typescript-eslint/consistent-type-definitions -- one integration harness asserts each protocol step of the flow, and its fetch fake names the wire field `v` */
 import { setTimeout as delay } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';

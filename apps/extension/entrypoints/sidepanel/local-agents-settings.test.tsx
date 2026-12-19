@@ -1,4 +1,4 @@
-/* eslint-disable import/first, jest/no-hooks, jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- the WXT module mock must precede the component import */
+/* eslint-disable import/first, jest/no-hooks, jest/no-untyped-mock-factory, vitest/prefer-import-in-mock, vitest/prefer-called-once -- the WXT module mock must precede the component import; prefer-called-once conflicts with prefer-called-times */
 // @vitest-environment jsdom
 
 import { fireEvent, render } from '@testing-library/react';
@@ -42,6 +42,19 @@ const CONTROLLER_ID = '11111111-2222-4333-8444-555555555555';
 const HUB_ID = '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
 const STOP_ALL_FAILED = "Couldn't stop the agents. Try again.";
 const DISCONNECT_FAILED = "Couldn't disconnect the agent. Try again.";
+
+const seedBlockedNativeMessaging = () => {
+  fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+  fixture.items.set('session:kiloLocalAgentStatus', {
+    endpoints: [
+      {
+        endpointId: 'native',
+        state: { kind: 'host_missing', reason: 'permission_denied' },
+        transport: 'native',
+      },
+    ],
+  });
+};
 
 const seedRunningAgent = () => {
   fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
@@ -202,19 +215,10 @@ describe('local agents settings', () => {
     expect(view.queryByText('Kilo CLI not found. Run any Kilo CLI command once.')).toBeNull();
   });
 
-  it('requests native messaging permission directly without toggling the switch', async () => {
-    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
-    fixture.items.set('session:kiloLocalAgentStatus', {
-      endpoints: [
-        {
-          endpointId: 'native',
-          state: { kind: 'host_missing', reason: 'permission_denied' },
-          transport: 'native',
-        },
-      ],
-    });
+  it('shows the direct permission hint for blocked native messaging', async () => {
+    seedBlockedNativeMessaging();
     const view = render(<LocalAgentsSettings />);
-    const grant = await view.findByRole('button', { name: 'Grant permission' });
+    await view.findByRole('button', { name: 'Grant permission' });
 
     expect(
       view.getByText(
@@ -222,29 +226,23 @@ describe('local agents settings', () => {
       )
     ).toBeDefined();
     expect(view.queryByText(/Turn the switch off and on/)).toBeNull();
+  });
 
-    fireEvent.click(grant);
+  it('requests native messaging permission directly without toggling the switch', async () => {
+    seedBlockedNativeMessaging();
+    const view = render(<LocalAgentsSettings />);
+    fireEvent.click(await view.findByRole('button', { name: 'Grant permission' }));
 
-    expect(fixture.requestPermission).toHaveBeenCalledWith({
+    expect(fixture.requestPermission).toHaveBeenCalledExactlyOnceWith({
       permissions: ['downloads', 'nativeMessaging'],
     });
-    expect(fixture.requestPermission).toHaveBeenCalledTimes(1);
     expect(fixture.items.get('local:kiloLocalAgentSettings')).toStrictEqual({ enabled: true });
     expect(fixture.sendMessage).not.toHaveBeenCalled();
     expect(view.queryByText("Couldn't save the setting. Try again.")).toBeNull();
   });
 
   it('keeps the switch on and shows no error when the direct permission request is denied', async () => {
-    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
-    fixture.items.set('session:kiloLocalAgentStatus', {
-      endpoints: [
-        {
-          endpointId: 'native',
-          state: { kind: 'host_missing', reason: 'permission_denied' },
-          transport: 'native',
-        },
-      ],
-    });
+    seedBlockedNativeMessaging();
     fixture.requestPermission.mockRejectedValue(new Error('Permission denied'));
     const view = render(<LocalAgentsSettings />);
     const grant = await view.findByRole('button', { name: 'Grant permission' });

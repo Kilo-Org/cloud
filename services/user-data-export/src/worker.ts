@@ -14,7 +14,6 @@ import {
   type StateDb,
 } from './databases';
 import { SourceReadError, TerminalExportError } from './errors';
-import { dispatchExport } from './dispatch';
 import {
   STS_WEB_USER_DATA_EXPORT_READY,
   webInternalSender,
@@ -1048,7 +1047,9 @@ export async function reconcile(env: ExportEnv, ctx?: SecretsExecutionContext): 
 export async function processScheduledExportWork(
   env: {
     EXPORT_BUCKET: Pick<R2Bucket, 'delete' | 'resumeMultipartUpload'>;
-    EXPORT_QUEUE: Pick<Queue<ExportQueueMessage>, 'send'>;
+    EXPORT_QUEUE: Pick<Queue<ExportQueueMessage>, 'send'> & {
+      sendBatch?: Queue<ExportQueueMessage>['sendBatch'];
+    };
   },
   state: Pick<
     ReturnType<typeof createStateDb>,
@@ -1056,10 +1057,9 @@ export async function processScheduledExportWork(
     | 'markExpired'
     | 'failedMultipartUploads'
     | 'clearMultipartUpload'
-    | 'pendingOutbox'
-    | 'claimOutboxGeneration'
-    | 'completeOutboxClaim'
-    | 'releaseOutboxClaim'
+    | 'claimPendingOutbox'
+    | 'completeOutboxClaims'
+    | 'releaseOutboxClaims'
   >
 ): Promise<void> {
   for (const item of await state.expiredObjects()) {
@@ -1095,54 +1095,140 @@ export async function processScheduledExportWork(
       });
     }
   }
-  for (const item of await state.pendingOutbox()) {
-    const message = {
-      version: 1,
-      operation: 'generate',
-      exportId: item.export_id,
-      generation: item.generation,
-    } as const;
-    const result = await dispatchExport(message, { kind: 'service' }, state, env.EXPORT_QUEUE);
-    if (result === 'accepted') {
+  const claimed = await state.claimPendingOutbox();
+  if (claimed.length === 0) return;
+  const messages: ExportQueueMessage[] = claimed.map(item => ({
+    version: 1,
+    operation: 'generate',
+    exportId: item.export_id,
+    generation: item.generation,
+  }));
+  const claims = claimed.map(item => ({ id: item.id, version: item.version }));
+
+  if (env.EXPORT_QUEUE.sendBatch) {
+    try {
+      for (let index = 0; index < messages.length; index += 100) {
+        await env.EXPORT_QUEUE.sendBatch(
+          messages.slice(index, index + 100).map(body => ({ body }))
+        );
+      }
+    } catch (error) {
+      await state.releaseOutboxClaims(claims);
+      for (const item of claimed) {
+        logExportEvent('warn', 'export_outbox_dispatch_failed', {
+          exportId: item.export_id,
+          generation: item.generation,
+          ...safeError(error),
+        });
+      }
+      return;
+    }
+    await state.completeOutboxClaims(claims);
+    for (const item of claimed) {
       logExportEvent('info', 'export_outbox_dispatched', {
         exportId: item.export_id,
         generation: item.generation,
       });
     }
+    return;
+  }
+
+  for (let index = 0; index < claimed.length; index++) {
+    const item = claimed[index]!;
+    const message = messages[index]!;
+    try {
+      await env.EXPORT_QUEUE.send(message);
+    } catch (error) {
+      await state.releaseOutboxClaims([{ id: item.id, version: item.version }]);
+      logExportEvent('warn', 'export_outbox_dispatch_failed', {
+        exportId: item.export_id,
+        generation: item.generation,
+        ...safeError(error),
+      });
+      continue;
+    }
+    await state.completeOutboxClaims([{ id: item.id, version: item.version }]);
+    logExportEvent('info', 'export_outbox_dispatched', {
+      exportId: item.export_id,
+      generation: item.generation,
+    });
   }
 }
+
+const MULTIPART_ABORT_CONCURRENCY = 8;
 
 export async function deletePendingObjects(
   bucket: Pick<R2Bucket, 'delete' | 'resumeMultipartUpload'>,
   state: Pick<
     ReturnType<typeof createStateDb>,
-    'pendingObjectDeletions' | 'completeObjectDeletion' | 'recordObjectDeletionFailure'
+    'pendingObjectDeletions' | 'completeObjectDeletions' | 'recordObjectDeletionFailures'
   >
 ): Promise<void> {
-  for (const item of await state.pendingObjectDeletions()) {
-    const exportId = exportIdFromObjectKey(item.object_key);
-    let stage = item.multipart_upload_id ? 'multipart_abort' : 'r2_delete';
-    try {
-      if (item.multipart_upload_id) {
+  const items = await state.pendingObjectDeletions();
+  if (items.length === 0) return;
+
+  const failedAbortKeys = new Set<string>();
+  const abortable = items.filter(item => item.multipart_upload_id !== null);
+  let nextIndex = 0;
+  const workers = Array.from(
+    { length: Math.min(MULTIPART_ABORT_CONCURRENCY, abortable.length) },
+    async () => {
+      while (nextIndex < abortable.length) {
+        const item = abortable[nextIndex++]!;
         try {
-          await bucket.resumeMultipartUpload(item.object_key, item.multipart_upload_id).abort();
+          await abortMultipartUpload(
+            bucket.resumeMultipartUpload(item.object_key, item.multipart_upload_id!)
+          );
         } catch (error) {
-          if (!isMissingMultipartUpload(error)) throw error;
+          failedAbortKeys.add(item.object_key);
+          logExportEvent('warn', 'account_export_object_cleanup_failed', {
+            exportId: exportIdFromObjectKey(item.object_key),
+            stage: 'multipart_abort',
+            ...safeError(error),
+          });
         }
       }
-      stage = 'r2_delete';
-      await bucket.delete(item.object_key);
-      stage = 'state_update';
-      await state.completeObjectDeletion(item.object_key);
-      logExportEvent('info', 'account_export_object_deleted', { exportId });
-    } catch (error) {
-      await state.recordObjectDeletionFailure(item.object_key);
+    }
+  );
+  await Promise.all(workers);
+  if (failedAbortKeys.size > 0) {
+    await state.recordObjectDeletionFailures([...failedAbortKeys]);
+  }
+
+  const ready = items.filter(item => !failedAbortKeys.has(item.object_key));
+  if (ready.length === 0) return;
+  const keys = ready.map(item => item.object_key);
+  try {
+    await bucket.delete(keys);
+  } catch (error) {
+    await state.recordObjectDeletionFailures(keys);
+    for (const item of ready) {
       logExportEvent('warn', 'account_export_object_cleanup_failed', {
-        exportId,
-        stage,
+        exportId: exportIdFromObjectKey(item.object_key),
+        stage: 'r2_delete',
         ...safeError(error),
       });
     }
+    return;
+  }
+
+  try {
+    await state.completeObjectDeletions(keys);
+  } catch (error) {
+    await state.recordObjectDeletionFailures(keys);
+    for (const item of ready) {
+      logExportEvent('warn', 'account_export_object_cleanup_failed', {
+        exportId: exportIdFromObjectKey(item.object_key),
+        stage: 'state_update',
+        ...safeError(error),
+      });
+    }
+    return;
+  }
+  for (const item of ready) {
+    logExportEvent('info', 'account_export_object_deleted', {
+      exportId: exportIdFromObjectKey(item.object_key),
+    });
   }
 }
 

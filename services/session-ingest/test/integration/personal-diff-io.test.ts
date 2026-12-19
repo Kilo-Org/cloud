@@ -38,6 +38,18 @@ vi.mock('@kilocode/db/client', () => {
         },
       }),
     }),
+    execute: async () => ({
+      rows: [
+        {
+          revision: policy.revision,
+          organizationId: null,
+          cloudAgentSessionId: policy.hosted ? 'hosted' : null,
+          cloudAgentSessionScopeId: null,
+          cloudAgentWorktreeId: null,
+          authorized: true,
+        },
+      ],
+    }),
   };
   return {
     getWorkerDb: () => ({

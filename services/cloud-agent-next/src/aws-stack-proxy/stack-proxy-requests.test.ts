@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { describe, expect, it, vi } from 'vitest';
 import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy';
+import type { RedeemedScmHeaders } from '../scm-broker/managed-forwarding.js';
 import type { Env } from '../types.js';
 import { answerStackProxyRequest } from './stack-proxy-requests.js';
 
@@ -15,7 +16,7 @@ const redeemScmCapabilityHeadersMock = vi.hoisted(() =>
       _authority: unknown,
       _containerId: unknown,
       _auth: unknown
-    ) => undefined
+    ): Promise<RedeemedScmHeaders | undefined> => undefined
   )
 );
 const verifyRuntimeCredentialProxyHandleMock = vi.hoisted(() =>
@@ -416,6 +417,7 @@ describe('AWS stack proxy SCM request', () => {
         'x-method-override': 'PUT',
         'x-custom': 'keep',
       },
+      removePrivateToken: false,
     });
     const message = {
       type: 'scm' as const,

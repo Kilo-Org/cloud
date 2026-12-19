@@ -1,11 +1,16 @@
 /* eslint-disable capitalized-comments, import/no-nodejs-modules -- the scans are the test's subject */
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { KILO_EXTENSION_CLIENT_ID, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  KILO_API_UTS_SCOPES,
+  KILO_EXTENSION_CLIENT_ID,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { cloudAgentScopeFor, trpcScopeFor } from './account-credential';
-import { EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
+import { EXTENSION_UTS_SCOPES, EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 
@@ -87,17 +92,51 @@ describe('every product call runs on a UTS token', () => {
 
   it('asks the credential for a registered extension scope at every token mint', () => {
     const granted = new Set<string>(EXTENSION_UTS_SCOPE_LIST);
-    const literals = SOURCE.flatMap(path => {
+    const mints = SOURCE.flatMap(path => {
       const text = readFileSync(path, 'utf8');
-      return [...text.matchAll(/tokenFor\(\s*'([^']+)'/gu)].map(([, scope]) => ({
+      return [...text.matchAll(/tokenFor\(\s*([^)]*)/gu)].map(([, argument]) => ({
+        argument: z.string().parse(argument).trim(),
         path: relative(ROOT, path),
-        scope: z.string().parse(scope),
       }));
     });
-    expect(literals.length).toBeGreaterThan(0);
-    for (const { path, scope } of literals) {
-      expect(granted.has(scope), `${path} mints ${scope}`).toBe(true);
+    expect(mints.length).toBeGreaterThan(0);
+    for (const { argument, path } of mints) {
+      const match = /^EXTENSION_UTS_SCOPES\.([A-Za-z0-9_]+)/u.exec(argument);
+      if (match === null) {
+        // Dynamic scopes (for example `trpcScopeFor(path)`) are resolved and checked above.
+        expect(argument, `${path} mints ${argument}`).not.toMatch(/^['"]/u);
+        continue;
+      }
+      const key = z.string().parse(match[1]);
+      expect(Object.hasOwn(EXTENSION_UTS_SCOPES, key), `${path} mints ${argument}`).toBe(true);
+      expect(granted.has(EXTENSION_UTS_SCOPES[key as keyof typeof EXTENSION_UTS_SCOPES])).toBe(
+        true
+      );
     }
+  });
+
+  it('matches the canonical scopes admitted for the extension', () => {
+    expect(EXTENSION_UTS_SCOPES).toEqual({
+      cloudAgentHistoryHydrate: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+      cloudAgentRead: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      cloudAgentWrite: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+      exaSearch: KILO_API_UTS_SCOPES.exaSearch,
+      gatewayInference: KILO_GATEWAY_INFERENCE_SCOPE,
+      modelPreferencesRead: KILO_API_UTS_SCOPES.modelPreferencesRead,
+      modelPreferencesWrite: KILO_API_UTS_SCOPES.modelPreferencesWrite,
+      organizationsRead: KILO_API_UTS_SCOPES.organizationsRead,
+      profileRead: KILO_API_UTS_SCOPES.profileRead,
+    });
+    for (const scope of EXTENSION_UTS_SCOPE_LIST) {
+      expect(utsScopeEntry(scope)?.allowedClients).toContain(KILO_EXTENSION_CLIENT_ID);
+    }
+  });
+
+  it('no production source hardcodes a Kilo API or gateway scope literal', () => {
+    const offenders = SOURCE.filter(path =>
+      /['"]kilo-(?:api|gateway):[^'"]*['"]/u.test(readFileSync(path, 'utf8'))
+    ).map(path => relative(ROOT, path));
+    expect(offenders).toStrictEqual([]);
   });
 });
 

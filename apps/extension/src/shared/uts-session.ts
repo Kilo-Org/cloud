@@ -262,7 +262,7 @@ async function checkStoredSession(
     ) {
       throw new UtsAuthError('issuer');
     }
-    const profile = minted.tokens.get('kilo-api:profile.read');
+    const profile = minted.tokens.get(EXTENSION_UTS_SCOPES.profileRead);
     if (profile === undefined) {
       throw new UtsAuthError('issuer');
     }
@@ -464,7 +464,7 @@ export async function signInUts(
       }
       throw new UtsAuthError('issuer');
     }
-    const profile = minted.tokens.get('kilo-api:profile.read');
+    const profile = minted.tokens.get(EXTENSION_UTS_SCOPES.profileRead);
     if (profile === undefined) {
       throw new UtsAuthError('issuer');
     }

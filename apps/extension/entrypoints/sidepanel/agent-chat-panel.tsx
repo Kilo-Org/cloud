@@ -48,6 +48,7 @@ import {
   MESSAGE_SENT_EVENT,
 } from '@/src/shared/analytics';
 import type { SignedInAccount } from '@/src/shared/account-credential';
+import { EXTENSION_UTS_SCOPES } from '@/src/shared/uts-scopes';
 import {
   closeStoredConversationTab,
   createNextStoredConversation,
@@ -498,7 +499,7 @@ export const AgentChatPanel = ({
           keepRecentExchanges,
           model: runModel,
           organizationId,
-          token: await credential.tokenFor('kilo-gateway:inference'),
+          token: await credential.tokenFor(EXTENSION_UTS_SCOPES.gatewayInference),
         });
 
         if (compacted !== undefined) {
@@ -966,8 +967,8 @@ export const AgentChatPanel = ({
             storageArea: storage,
           }),
         fetch: fetchFromWindow,
-        getGatewayToken: () => credential.tokenFor('kilo-gateway:inference'),
-        getWebSearchToken: () => credential.tokenFor('kilo-api:exa.search'),
+        getGatewayToken: () => credential.tokenFor(EXTENSION_UTS_SCOPES.gatewayInference),
+        getWebSearchToken: () => credential.tokenFor(EXTENSION_UTS_SCOPES.exaSearch),
         maxToolRounds: maxAgentToolRounds,
         mode: runMode,
         model: runModel,

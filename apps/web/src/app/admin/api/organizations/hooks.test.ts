@@ -68,8 +68,17 @@ function captureHookMutation<T>(useHook: () => T): T {
   return result;
 }
 
-async function runMutation(mutation: unknown, input: unknown) {
-  await (mutation as { mutateAsync: (input: unknown) => Promise<unknown> }).mutateAsync(input);
+const organizationId = '11111111-1111-4111-8111-111111111111';
+const childOrganizationId = '22222222-2222-4222-8222-222222222222';
+const parentOrganizationId = '33333333-3333-4333-8333-333333333333';
+const userId = '44444444-4444-4444-8444-444444444444';
+
+type MutationLike<TInput> = {
+  mutateAsync: (input: TInput) => Promise<unknown>;
+};
+
+async function runMutation<TInput>(mutation: MutationLike<TInput>, input: NoInfer<TInput>) {
+  await mutation.mutateAsync(input);
   await Promise.resolve();
 }
 
@@ -87,20 +96,20 @@ function canonicalOrganizationKeys() {
       has_multiple_users: false,
       trial_ending_in_future: false,
     }),
-    proxy.organizations.admin.getDetails.queryKey({ organizationId: 'org-1' }),
-    proxy.organizations.admin.getHierarchy.queryKey({ organizationId: 'org-1' }),
+    proxy.organizations.admin.getDetails.queryKey({ organizationId }),
+    proxy.organizations.admin.getHierarchy.queryKey({ organizationId }),
     proxy.organizations.admin.getMetrics.queryKey(),
-    proxy.organizations.admin.creditTransactions.queryKey({ organizationId: 'org-1' }),
-    proxy.organizations.admin.nextCreditExpiration.queryKey({ organizationId: 'org-1' }),
-    proxy.organizations.withMembers.queryKey({ organizationId: 'org-1' }),
-    proxy.organizations.seats.queryKey({ organizationId: 'org-1' }),
+    proxy.organizations.admin.creditTransactions.queryKey({ organizationId }),
+    proxy.organizations.admin.nextCreditExpiration.queryKey({ organizationId }),
+    proxy.organizations.withMembers.queryKey({ organizationId }),
+    proxy.organizations.seats.queryKey({ organizationId }),
   ];
 }
 
 const orphanedLegacyKeys = [
   ['admin-organizations'],
-  ['organization', 'org-1'],
-  ['admin-organization-details', 'org-1'],
+  ['organization', organizationId],
+  ['admin-organization-details', organizationId],
 ];
 
 function seedOrganizationQueries() {
@@ -129,61 +138,64 @@ function expectCanonicalKeysInvalidated(
   expect(queryClient.getQueryState(unrelatedKey)?.isInvalidated).toBe(false);
 }
 
-const adminOrganizationMutations: Array<{
+type AdminOrganizationMutationCase = {
   name: string;
-  useMutationHook: () => unknown;
-  input: unknown;
-}> = [
-  {
-    name: 'delete',
-    useMutationHook: () => useDeleteOrganization(),
-    input: { organizationId: 'org-1' },
-  },
-  {
-    name: 'grantCredit',
-    useMutationHook: () => useGrantOrganizationCredit(),
-    input: { organizationId: 'org-1', amountUsd: 10 },
-  },
-  {
-    name: 'nullifyCredits',
-    useMutationHook: () => useNullifyOrganizationCredits(),
-    input: { organizationId: 'org-1' },
-  },
-  {
-    name: 'addMember',
-    useMutationHook: () => useAddMember('org-1'),
-    input: {},
-  },
-  {
-    name: 'setParent',
-    useMutationHook: () => useSetParentOrganization('org-1'),
-    input: { organizationId: 'org-1' },
-  },
-  {
-    name: 'bindDirectoryGroup',
-    useMutationHook: () => useBindDirectoryGroup('org-1'),
-    input: { organizationId: 'child-1' },
-  },
-  {
-    name: 'unbindDirectoryGroup',
-    useMutationHook: () => useUnbindDirectoryGroup('org-1'),
-    input: { organizationId: 'child-1' },
-  },
-  {
-    name: 'createAdminOrganization',
-    useMutationHook: () => useCreateAdminOrganization('org-1'),
-    input: { name: 'New Org' },
-  },
+  run: () => Promise<void>;
+};
+
+function createMutationCase<TInput>(
+  name: string,
+  useMutationHook: () => MutationLike<TInput>,
+  input: NoInfer<TInput>
+): AdminOrganizationMutationCase {
+  return {
+    name,
+    run: async () => {
+      const mutation = captureHookMutation(useMutationHook);
+      await runMutation(mutation, input);
+    },
+  };
+}
+
+const adminOrganizationMutations: AdminOrganizationMutationCase[] = [
+  createMutationCase('delete', () => useDeleteOrganization(), { organizationId }),
+  createMutationCase('grantCredit', () => useGrantOrganizationCredit(), {
+    organizationId,
+    amount_usd: 10,
+    creditKind: 'promotional',
+  }),
+  createMutationCase('nullifyCredits', () => useNullifyOrganizationCredits(), {
+    organizationId,
+  }),
+  createMutationCase('addMember', () => useAddMember(organizationId), {
+    organizationId,
+    userId,
+    role: 'member',
+  }),
+  createMutationCase('setParent', () => useSetParentOrganization(organizationId), {
+    organizationId,
+    parentOrganizationId,
+  }),
+  createMutationCase('bindDirectoryGroup', () => useBindDirectoryGroup(organizationId), {
+    organizationId: childOrganizationId,
+    directoryGroupId: 'group-1',
+  }),
+  createMutationCase('unbindDirectoryGroup', () => useUnbindDirectoryGroup(organizationId), {
+    organizationId: childOrganizationId,
+  }),
+  createMutationCase('createAdminOrganization', () => useCreateAdminOrganization(organizationId), {
+    name: 'New Org',
+    parentOrganizationId: organizationId,
+  }),
 ];
 
 describe('admin organization mutation invalidations', () => {
   it.each(adminOrganizationMutations)(
     '$name invalidates canonical tRPC organization caches only',
-    async ({ useMutationHook, input }) => {
+    async ({ run }) => {
       const { canonicalKeys, unrelatedKey } = seedOrganizationQueries();
-      const mutation = captureHookMutation(useMutationHook);
 
-      await runMutation(mutation, input);
+      await run();
 
       expectCanonicalKeysInvalidated(canonicalKeys, unrelatedKey);
     }
@@ -193,7 +205,10 @@ describe('admin organization mutation invalidations', () => {
     const { canonicalKeys, unrelatedKey } = seedOrganizationQueries();
     const mutation = captureHookMutation(() => useUpdateOrganizationPlan());
 
-    await runMutation(mutation, { organizationId: 'org-1', plan: 'teams' });
+    await runMutation(mutation, {
+      organizationId,
+      plan: 'teams',
+    });
 
     expectCanonicalKeysInvalidated(canonicalKeys, unrelatedKey);
   });
@@ -204,7 +219,13 @@ describe('admin organization mutation invalidations', () => {
     queryClient.setQueryData(sponsorshipsKey, []);
     const mutation = captureHookMutation(() => useEnableOssSponsorship());
 
-    await runMutation(mutation, { organizationId: 'org-1' });
+    await runMutation(mutation, {
+      organizationId,
+      tier: 1,
+      monthlyTopUpDollars: 100,
+      addInitialGrant: false,
+      sendEmail: false,
+    });
 
     expectCanonicalKeysInvalidated(canonicalKeys, unrelatedKey);
     expect(queryClient.getQueryState(sponsorshipsKey)?.isInvalidated).toBe(true);

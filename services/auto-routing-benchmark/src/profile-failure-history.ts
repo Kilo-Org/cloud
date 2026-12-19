@@ -255,6 +255,20 @@ export type ProfileFailurePair = {
  * failures recorded on a sibling repetition row.
  */
 export function profileFailureStreakExpression(pair: ProfileFailurePair): SQL<number> {
+  const latestMarker = (outcome: 'progress' | 'reset', column: 'attempted_at' | 'run_id') => sql`
+    (SELECT marker.${sql.raw(column)}
+     FROM ${profileAttemptHistory} AS marker
+     WHERE marker.router = attempt.router
+       AND marker.model = attempt.model
+       AND marker.variant = attempt.variant
+       AND marker.engine_identity = attempt.engine_identity
+       AND marker.outcome = '${sql.raw(outcome)}'
+     ORDER BY marker.attempted_at DESC, marker.run_id DESC
+     LIMIT 1)`;
+  // Each marker outcome is a separate DESC LIMIT 1 seek so the covering index
+  // (pair, outcome, attempted_at, run_id) supplies the newest marker for both
+  // without a temp sort, and the row-value predicate keeps the failed-attempt scan
+  // on the same index as a (attempted_at, run_id) range seek.
   return sql<number>`(
     SELECT COUNT(*) FROM ${profileAttemptHistory} AS attempt
     WHERE attempt.router = ${pair.router}
@@ -262,17 +276,32 @@ export function profileFailureStreakExpression(pair: ProfileFailurePair): SQL<nu
       AND attempt.variant = ${pair.variant}
       AND attempt.engine_identity = ${pair.engineIdentity}
       AND attempt.outcome = 'failed'
-      AND (attempt.attempted_at || char(31) || attempt.run_id) > COALESCE((
-        SELECT marker.attempted_at || char(31) || marker.run_id
-        FROM ${profileAttemptHistory} AS marker
-        WHERE marker.router = ${pair.router}
-          AND marker.model = ${pair.model}
-          AND marker.variant = ${pair.variant}
-          AND marker.engine_identity = ${pair.engineIdentity}
-          AND marker.outcome IN ('progress', 'reset')
-        ORDER BY marker.attempted_at DESC, marker.run_id DESC
-        LIMIT 1
-      ), '')
+      AND (attempt.attempted_at, attempt.run_id) > (
+        SELECT
+          CASE
+            WHEN p.progress_at IS NULL AND p.reset_at IS NULL THEN ''
+            WHEN p.reset_at IS NULL THEN p.progress_at
+            WHEN p.progress_at IS NULL THEN p.reset_at
+            WHEN (p.progress_at, p.progress_run_id) >= (p.reset_at, p.reset_run_id)
+              THEN p.progress_at
+            ELSE p.reset_at
+          END,
+          CASE
+            WHEN p.progress_at IS NULL AND p.reset_at IS NULL THEN ''
+            WHEN p.reset_at IS NULL THEN p.progress_run_id
+            WHEN p.progress_at IS NULL THEN p.reset_run_id
+            WHEN (p.progress_at, p.progress_run_id) >= (p.reset_at, p.reset_run_id)
+              THEN p.progress_run_id
+            ELSE p.reset_run_id
+          END
+        FROM (
+          SELECT
+            ${latestMarker('progress', 'attempted_at')} AS progress_at,
+            ${latestMarker('progress', 'run_id')} AS progress_run_id,
+            ${latestMarker('reset', 'attempted_at')} AS reset_at,
+            ${latestMarker('reset', 'run_id')} AS reset_run_id
+        ) AS p
+      )
   )`;
 }
 
@@ -606,7 +635,10 @@ export async function settleProfileRunAttempts(
       .select({ model: benchmarkProfiles.model, variant: benchmarkProfiles.variant })
       .from(benchmarkProfiles)
       .where(
-        and(eq(benchmarkProfiles.run_id, input.runId), eq(benchmarkProfiles.status, 'unavailable'))
+        and(
+          eq(benchmarkProfiles.run_id, input.runId),
+          sql`${benchmarkProfiles.status} = 'unavailable'`
+        )
       );
     const permanentKeys = new Set(permanent.map(row => JSON.stringify([row.model, row.variant])));
     for (const item of settled) {

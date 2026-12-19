@@ -2,6 +2,7 @@ import {
   createDeviceSocketAdmission,
   findActiveDeviceSession,
 } from '@kilocode/worker-utils/device-session-auth';
+import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { clientMessageSchema, MAX_CONTEXTS } from '@kilocode/event-service';
@@ -113,6 +114,10 @@ export class UserSessionDO extends DurableObject<Env> {
       const accept = () => {
         if (watermarkRejects()) {
           logger.debug('fetch: rejecting ticket minted before revocation');
+          return new Response('Unauthorized', { status: 401 });
+        }
+        if (utsSession !== null && utsSession.expiresAt * 1000 <= Date.now()) {
+          logger.debug('fetch: rejecting expired UTS ticket');
           return new Response('Unauthorized', { status: 401 });
         }
         const pair = new WebSocketPair();
@@ -262,10 +267,14 @@ export class UserSessionDO extends DurableObject<Env> {
       logger.setTags({ userId: this.ctx.id.name, context, event });
 
       const sockets = this.ctx.getWebSockets();
+      const candidates = sockets.filter(ws => this.getState(ws).contexts.has(context));
+      const liveness = await Promise.allSettled(candidates.map(ws => this.ensureUtsLiveness(ws)));
       let delivered = false;
 
-      for (const ws of sockets) {
-        if (!(await this.ensureUtsLiveness(ws))) continue;
+      for (let index = 0; index < candidates.length; index++) {
+        const outcome = liveness[index];
+        if (outcome.status !== 'fulfilled' || !outcome.value) continue;
+        const ws = candidates[index];
         const state = this.getState(ws);
         if (!state.contexts.has(context)) continue;
 
@@ -299,11 +308,13 @@ export class UserSessionDO extends DurableObject<Env> {
     return withLogTags({ source: 'UserSessionDO.hasContext' }, async () => {
       configureDevLogging(this.env);
       logger.setTags({ userId: this.ctx.id.name, context });
+      const sockets = this.ctx.getWebSockets();
+      const liveness = await Promise.allSettled(sockets.map(ws => this.ensureUtsLiveness(ws)));
       let present = false;
-      for (const ws of this.ctx.getWebSockets()) {
-        if (!(await this.ensureUtsLiveness(ws))) continue;
-        const state = this.getState(ws);
-        if (state.contexts.has(context)) {
+      for (let index = 0; index < sockets.length; index++) {
+        const outcome = liveness[index];
+        if (outcome.status !== 'fulfilled' || !outcome.value) continue;
+        if (this.getState(sockets[index]).contexts.has(context)) {
           present = true;
           break;
         }
@@ -316,10 +327,11 @@ export class UserSessionDO extends DurableObject<Env> {
   async alarm(): Promise<void> {
     return withLogTags({ source: 'UserSessionDO.alarm' }, async () => {
       configureDevLogging(this.env);
-      for (const ws of this.ctx.getWebSockets()) {
-        await this.ensureUtsLiveness(ws);
+      try {
+        await Promise.allSettled(this.ctx.getWebSockets().map(ws => this.ensureUtsLiveness(ws)));
+      } finally {
+        await this.scheduleUtsAlarm();
       }
-      await this.scheduleUtsAlarm();
     });
   }
 
@@ -365,11 +377,11 @@ export class UserSessionDO extends DurableObject<Env> {
     if (ws.readyState !== WebSocket.OPEN) return false;
     const now = Date.now();
     if (utsSocketAuthorizationExpired(state, now)) {
-      ws.close(1008, 'Session expired');
+      closeWebSocketQuietly(ws, 1008, 'Session expired');
       return false;
     }
     if (utsSocketUncheckedGap(state, now)) {
-      ws.close(UTS_SOCKET_RETRY_CLOSE_CODE, 'Session revalidation required');
+      closeWebSocketQuietly(ws, UTS_SOCKET_RETRY_CLOSE_CODE, 'Session revalidation required');
       return false;
     }
     if (!utsSocketRecheckDue(state, now)) return true;
@@ -379,7 +391,7 @@ export class UserSessionDO extends DurableObject<Env> {
     const record = utsSocketRecordFromLiveness(state);
     const pending = (async () => {
       if (record === null) {
-        ws.close(1008, 'Session expired');
+        closeWebSocketQuietly(ws, 1008, 'Session expired');
         return false;
       }
       const result = await gateUtsSocketFrame(state, () =>
@@ -391,7 +403,7 @@ export class UserSessionDO extends DurableObject<Env> {
         )
       );
       if (result.action === 'close') {
-        ws.close(result.closeCode, result.reason);
+        closeWebSocketQuietly(ws, result.closeCode, result.reason);
         return false;
       }
       if (ws.readyState !== WebSocket.OPEN) return false;

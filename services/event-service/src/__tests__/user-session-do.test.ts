@@ -806,6 +806,51 @@ describe('UserSessionDO UTS session enforcement', () => {
     }
   });
 
+  it('rejects a UTS ticket that expires while admission awaits the revocation feed', async () => {
+    const fixture = await createUtsFixture('production');
+    const userId = 'user-uts-expired-during-admission';
+    const before = Date.now();
+    const now = Math.floor(before / 1000);
+    const expiresAt = now + 1;
+    const headers = utsHeaders(userId, { issuedAt: now, expiresAt, kid: 'uts-token-fixture' });
+    let currentNow = before;
+    let advanced = false;
+    const advance = () => {
+      if (advanced) return;
+      advanced = true;
+      currentNow = Math.max(currentNow, expiresAt * 1000);
+    };
+    const feed = {
+      ...fixture.feed,
+      head: async (...args: Parameters<typeof fixture.feed.head>) => {
+        advance();
+        return fixture.feed.head(...args);
+      },
+      list: async (...args: Parameters<typeof fixture.feed.list>) => {
+        advance();
+        return fixture.feed.list(...args);
+      },
+      bootstrap: async (...args: Parameters<typeof fixture.feed.bootstrap>) => {
+        advance();
+        return fixture.feed.bootstrap(...args);
+      },
+      jwks: async (...args: Parameters<typeof fixture.feed.jwks>) => {
+        advance();
+        return fixture.feed.jwks(...args);
+      },
+    };
+    serveFeed(feed);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => currentNow);
+    try {
+      const { res, ws } = await connectUts(userId, headers);
+      expect(advanced).toBe(true);
+      expect(res.status).toBe(401);
+      ws?.close();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('closes with 1013 before pushEvent when the revocation recheck is unavailable', async () => {
     const fixture = await createUtsFixture('production');
     serveFeed(fixture.feed);
@@ -821,7 +866,8 @@ describe('UserSessionDO UTS session enforcement', () => {
     await new Promise(r => setTimeout(r, 50));
 
     const closed = closeEvent(socket);
-    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now + 31) * 1000);
+    const realNow = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 31_000);
     try {
       fixture.setAvailable(false);
       await expect(stub.pushEvent('project:unavailable', 'sample', {})).resolves.toBe(false);

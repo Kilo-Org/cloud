@@ -402,13 +402,28 @@ describe('event-service WebSocket connection tickets', () => {
     const userId = 'user-uts-header-binding';
     const fixture = await createUtsFixture('production');
     const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    const now = Math.floor(Date.now() / 1000);
+    const issuedAt = now - 10;
+    const expiresAt = issuedAt + 600;
     try {
       Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
       const token = await fixture.mint({
         aud: 'event-service',
         scope: 'event-service:events.subscribe',
         sub: userId,
+        sid: FIXTURE_SESSION,
+        iat: issuedAt,
+        exp: expiresAt,
       });
+      const headerSegment = token.split('.')[0] ?? '';
+      const tokenHeader = JSON.parse(
+        atob(
+          headerSegment.replace(/-/g, '+').replace(/_/g, '/') +
+            '='.repeat((4 - (headerSegment.length % 4)) % 4)
+        )
+      ) as { kid?: unknown };
+      const tokenKid = tokenHeader.kid;
+      if (typeof tokenKid !== 'string') throw new Error('expected a token key id');
       const minted = await SELF.fetch('https://events.test/connect-ticket', {
         method: 'POST',
         headers: { authorization: `Bearer ${token}` },
@@ -422,7 +437,7 @@ describe('event-service WebSocket connection tickets', () => {
           'x-kilo-uts-sub': 'spoofed-user',
           'x-kilo-uts-sid': '00000000-0000-4000-8000-000000000000',
           'x-kilo-uts-issued-at': '1',
-          'x-kilo-uts-expires-at': String(Math.floor(Date.now() / 1000) + 3600),
+          'x-kilo-uts-expires-at': String(expiresAt + 3600),
           'x-kilo-uts-kid': 'spoofed-kid',
         },
       });
@@ -431,14 +446,55 @@ describe('event-service WebSocket connection tickets', () => {
       const attachment = await runInDurableObject(stub, (_instance, state) =>
         state.getWebSockets()[0]?.deserializeAttachment()
       );
-      expect(attachment).toMatchObject({ utsSub: userId, utsSid: FIXTURE_SESSION });
-      expect(attachment).not.toMatchObject({ utsKid: 'spoofed-kid' });
+      expect(attachment).toMatchObject({
+        utsSub: userId,
+        utsSid: FIXTURE_SESSION,
+        utsIssuedAt: issuedAt,
+        utsExpiresAt: expiresAt,
+        utsKid: tokenKid,
+      });
       upgrade.webSocket?.accept();
       upgrade.webSocket?.close();
     } finally {
       if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
       else Object.defineProperty(env, 'UTS_FEED', feed);
     }
+  });
+
+  it('drops client-supplied UTS headers on a legacy ticket upgrade', async () => {
+    const userId = 'user-legacy-header-stripping';
+    const now = Math.floor(Date.now() / 1000);
+    const ticket = await mintTicket(userId);
+    const upgrade = await SELF.fetch(`https://events.test/connect?ticket=${ticket}`, {
+      headers: {
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Protocol': ACCEPTED_PROTOCOL,
+        'x-kilo-uts-sub': 'other-user',
+        'x-kilo-uts-sid': FIXTURE_SESSION,
+        'x-kilo-uts-issued-at': String(now),
+        'x-kilo-uts-expires-at': String(now + 3600),
+        'x-kilo-uts-kid': 'client-supplied-kid',
+      },
+    });
+    expect(upgrade.status).toBe(101);
+    const stub = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+    const attachment = await runInDurableObject(stub, (_instance, state) =>
+      state.getWebSockets()[0]?.deserializeAttachment()
+    );
+    expect(attachment).toMatchObject({ contexts: [], seq: 0, acked: 0, ackReceived: false });
+    for (const key of [
+      'utsSid',
+      'utsSub',
+      'utsIssuedAt',
+      'utsExpiresAt',
+      'utsKid',
+      'utsAuthorizedAt',
+      'utsRevocationCheckedAt',
+    ]) {
+      expect(attachment).not.toHaveProperty(key);
+    }
+    upgrade.webSocket?.accept();
+    upgrade.webSocket?.close();
   });
 
   it('rejects invalid tickets', async () => {

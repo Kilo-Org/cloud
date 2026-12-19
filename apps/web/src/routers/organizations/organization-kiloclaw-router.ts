@@ -15,7 +15,7 @@ import {
 import { kiloclawFilePathSchema } from '@/lib/kiloclaw/file-path-schema';
 import { pushPinToWorker } from '@/lib/kiloclaw/pin-sync';
 import { KiloClawUserClient } from '@/lib/kiloclaw/kiloclaw-user-client';
-import { encryptKiloClawSecret } from '@/lib/kiloclaw/encryption';
+import { kiloClawSecretSealer, provisionSandboxId } from '@/lib/kiloclaw/encryption';
 import {
   MORNING_BRIEFING_INTERESTS_MAX_TOPICS,
   MORNING_BRIEFING_INTERESTS_MAX_TOPIC_LENGTH,
@@ -60,7 +60,12 @@ import {
   workerInstanceId,
 } from '@/lib/kiloclaw/instance-registry';
 import { clearSubscriptionLifecycleAfterInstanceDestroy } from '@/lib/kiloclaw/instance-lifecycle';
-import { encryptProvisionSecretsForWorker } from '@/lib/kiloclaw/provision-secrets';
+import {
+  encryptChannelsPatchForWorker,
+  encryptProvisionChannelsForWorker,
+  encryptProvisionSecretsForWorker,
+  encryptSecretsPatchForWorker,
+} from '@/lib/kiloclaw/provision-secrets';
 import { handleProvisionError } from '@/lib/kiloclaw/provision-error-handler';
 import {
   organizationMemberProcedure,
@@ -277,35 +282,6 @@ const patchBotIdentitySchema = z.object({
 });
 
 // ── Helpers ────────────────────────────────────────────────────────
-
-function buildWorkerChannels(channels: z.infer<typeof updateConfigSchema>['channels']) {
-  if (!channels) return undefined;
-  return {
-    telegramBotToken: channels.telegramBotToken
-      ? encryptKiloClawSecret(channels.telegramBotToken)
-      : undefined,
-    discordBotToken: channels.discordBotToken
-      ? encryptKiloClawSecret(channels.discordBotToken)
-      : undefined,
-    slackBotToken: channels.slackBotToken
-      ? encryptKiloClawSecret(channels.slackBotToken)
-      : undefined,
-    slackAppToken: channels.slackAppToken
-      ? encryptKiloClawSecret(channels.slackAppToken)
-      : undefined,
-  };
-}
-
-function buildWorkerChannelsPatch(
-  channels: Omit<z.infer<typeof patchChannelsSchema>, 'organizationId'>
-) {
-  const result: Record<string, ReturnType<typeof encryptKiloClawSecret> | null | undefined> = {};
-  for (const [key, value] of Object.entries(channels)) {
-    if (value === undefined) continue;
-    result[key] = value === null ? null : encryptKiloClawSecret(value);
-  }
-  return result;
-}
 
 type KiloCodeConfigPublicResponse = Pick<
   KiloCodeConfigResponse,
@@ -538,7 +514,13 @@ export const organizationKiloclawRouter = createTRPCRouter({
         throwKiloClawProvisioningUnavailable();
       }
 
-      const encryptedSecrets = encryptProvisionSecretsForWorker(input.secrets);
+      // A fresh provision has no instance id yet: the worker assigns it, and with it the sandbox
+      // a Cloud KMS secret binds, so secrets and channels are saved once the instance exists.
+      const sealer = kiloClawSecretSealer(provisionSandboxId(null));
+      const [encryptedSecrets, channels] = await Promise.all([
+        encryptProvisionSecretsForWorker(input.secrets, sealer),
+        encryptProvisionChannelsForWorker(input.channels, sealer),
+      ]);
       const expiresInSeconds = TOKEN_EXPIRY.thirtyDays;
       const kilocodeApiKey = await generateApiToken(ctx.user, undefined, {
         expiresIn: expiresInSeconds,
@@ -553,7 +535,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
           {
             envVars: input.envVars,
             encryptedSecrets,
-            channels: buildWorkerChannels(input.channels),
+            channels,
             kilocodeApiKey,
             kilocodeApiKeyExpiresAt,
             kilocodeDefaultModel: input.kilocodeDefaultModel ?? undefined,
@@ -586,7 +568,12 @@ export const organizationKiloclawRouter = createTRPCRouter({
       // Re-provision: same as provision but expects existing instance
       const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
 
-      const encryptedSecrets = encryptProvisionSecretsForWorker(input.secrets);
+      // The worker binds every secret to the sandbox it derives from this instance id.
+      const sealer = kiloClawSecretSealer(provisionSandboxId(instance.id));
+      const [encryptedSecrets, channels] = await Promise.all([
+        encryptProvisionSecretsForWorker(input.secrets, sealer),
+        encryptProvisionChannelsForWorker(input.channels, sealer),
+      ]);
 
       const expiresInSeconds = TOKEN_EXPIRY.thirtyDays;
       const kilocodeApiKey = await generateApiToken(ctx.user, undefined, {
@@ -607,7 +594,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
           {
             envVars: input.envVars,
             encryptedSecrets,
-            channels: buildWorkerChannels(input.channels),
+            channels,
             kilocodeApiKey,
             kilocodeApiKeyExpiresAt,
             kilocodeDefaultModel: input.kilocodeDefaultModel ?? undefined,
@@ -720,12 +707,12 @@ export const organizationKiloclawRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
       const { organizationId: _, ...channelFields } = input;
-      const client = new KiloClawInternalClient();
-      return client.patchChannels(
-        ctx.user.id,
-        { channels: buildWorkerChannelsPatch(channelFields) },
-        workerInstanceId(instance)
+      const channels = await encryptChannelsPatchForWorker(
+        channelFields,
+        kiloClawSecretSealer(instance.sandboxId)
       );
+      const client = new KiloClawInternalClient();
+      return client.patchChannels(ctx.user.id, { channels }, workerInstanceId(instance));
     }),
 
   patchExecPreset: organizationMemberMutationProcedure
@@ -815,12 +802,11 @@ export const organizationKiloclawRouter = createTRPCRouter({
         }
       }
 
-      const encryptedPatch: Record<string, ReturnType<typeof encryptKiloClawSecret> | null> = {};
-      for (const [key, value] of Object.entries(input.secrets)) {
-        encryptedPatch[key] = value === null ? null : encryptKiloClawSecret(value);
-      }
-
       const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
+      const encryptedPatch = await encryptSecretsPatchForWorker(
+        input.secrets,
+        kiloClawSecretSealer(instance.sandboxId)
+      );
       const client = new KiloClawInternalClient();
       try {
         return await client.patchSecrets(

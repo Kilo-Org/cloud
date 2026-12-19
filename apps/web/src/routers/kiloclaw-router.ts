@@ -21,7 +21,7 @@ import {
 import { kiloclawFilePathSchema } from '@/lib/kiloclaw/file-path-schema';
 import { pushPinToWorker } from '@/lib/kiloclaw/pin-sync';
 import { KiloClawUserClient } from '@/lib/kiloclaw/kiloclaw-user-client';
-import { encryptKiloClawSecret } from '@/lib/kiloclaw/encryption';
+import { kiloClawSecretSealer, provisionSandboxId } from '@/lib/kiloclaw/encryption';
 import {
   ALL_SECRET_FIELD_KEYS,
   FIELD_KEY_TO_ENTRY,
@@ -98,7 +98,12 @@ import {
   workerInstanceId,
   type ActiveKiloClawInstance,
 } from '@/lib/kiloclaw/instance-registry';
-import { encryptProvisionSecretsForWorker } from '@/lib/kiloclaw/provision-secrets';
+import {
+  encryptChannelsPatchForWorker,
+  encryptProvisionChannelsForWorker,
+  encryptProvisionSecretsForWorker,
+  encryptSecretsPatchForWorker,
+} from '@/lib/kiloclaw/provision-secrets';
 import { handleProvisionError } from '@/lib/kiloclaw/provision-error-handler';
 import {
   clearSubscriptionLifecycleAfterInstanceDestroy,
@@ -972,42 +977,6 @@ const patchBotIdentitySchema = z.object({
   botEmoji: z.string().trim().min(1).max(16).nullable().optional(),
 });
 
-/**
- * Build the worker provision payload from plaintext channel tokens.
- * The worker expects the flat encrypted envelope shape for channels.
- */
-function buildWorkerChannels(channels: z.infer<typeof updateConfigSchema>['channels']) {
-  if (!channels) return undefined;
-  return {
-    telegramBotToken: channels.telegramBotToken
-      ? encryptKiloClawSecret(channels.telegramBotToken)
-      : undefined,
-    discordBotToken: channels.discordBotToken
-      ? encryptKiloClawSecret(channels.discordBotToken)
-      : undefined,
-    slackBotToken: channels.slackBotToken
-      ? encryptKiloClawSecret(channels.slackBotToken)
-      : undefined,
-    slackAppToken: channels.slackAppToken
-      ? encryptKiloClawSecret(channels.slackAppToken)
-      : undefined,
-  };
-}
-
-/**
- * Encrypt channel tokens for a PATCH (supports null for removal).
- */
-function buildWorkerChannelsPatch(channels: z.infer<typeof patchChannelsSchema>) {
-  const result: Record<string, ReturnType<typeof encryptKiloClawSecret> | null | undefined> = {};
-
-  for (const [key, value] of Object.entries(channels)) {
-    if (value === undefined) continue;
-    result[key] = value === null ? null : encryptKiloClawSecret(value);
-  }
-
-  return result;
-}
-
 type KiloCodeConfigPublicResponse = Pick<
   KiloCodeConfigResponse,
   | 'kilocodeApiKeyExpiresAt'
@@ -1196,7 +1165,12 @@ async function provisionInstance(
   params: { instanceId: string | null; bootstrapSubscription: boolean },
   executor: typeof db | DrizzleTransaction = db
 ) {
-  const encryptedSecrets = encryptProvisionSecretsForWorker(input.secrets);
+  // The worker binds every secret to the sandbox it derives from this instance id.
+  const sealer = kiloClawSecretSealer(provisionSandboxId(params.instanceId));
+  const [encryptedSecrets, channels] = await Promise.all([
+    encryptProvisionSecretsForWorker(input.secrets, sealer),
+    encryptProvisionChannelsForWorker(input.channels, sealer),
+  ]);
 
   const expiresInSeconds = TOKEN_EXPIRY.thirtyDays;
   const kilocodeApiKey = await generateApiToken(user, undefined, {
@@ -1221,7 +1195,7 @@ async function provisionInstance(
       {
         envVars: input.envVars,
         encryptedSecrets,
-        channels: buildWorkerChannels(input.channels),
+        channels,
         kilocodeApiKey,
         kilocodeApiKeyExpiresAt,
         kilocodeDefaultModel: input.kilocodeDefaultModel ?? undefined,
@@ -3613,12 +3587,12 @@ export const kiloclawRouter = createTRPCRouter({
 
   patchChannels: clawAccessProcedure.input(patchChannelsSchema).mutation(async ({ ctx, input }) => {
     const instance = await getActiveInstance(ctx.user.id);
-    const client = new KiloClawInternalClient();
-    return client.patchChannels(
-      ctx.user.id,
-      { channels: buildWorkerChannelsPatch(input) },
-      workerInstanceId(instance)
+    const channels = await encryptChannelsPatchForWorker(
+      input,
+      kiloClawSecretSealer(instance?.sandboxId ?? null)
     );
+    const client = new KiloClawInternalClient();
+    return client.patchChannels(ctx.user.id, { channels }, workerInstanceId(instance));
   }),
 
   patchExecPreset: clawAccessProcedure
@@ -3717,14 +3691,14 @@ export const kiloclawRouter = createTRPCRouter({
         // Custom keys: no pattern validation — the blanket zod .max() is sufficient
       }
 
-      // 3. Encrypt non-null values
-      const encryptedPatch: Record<string, ReturnType<typeof encryptKiloClawSecret> | null> = {};
-      for (const [key, value] of Object.entries(secrets)) {
-        encryptedPatch[key] = value === null ? null : encryptKiloClawSecret(value);
-      }
+      // 3. Encrypt non-null values, bound to the active instance's sandbox
+      const instance = await getActiveInstance(ctx.user.id);
+      const encryptedPatch = await encryptSecretsPatchForWorker(
+        secrets,
+        kiloClawSecretSealer(instance?.sandboxId ?? null)
+      );
 
       // 4. Forward to worker — translate 4xx responses into TRPCErrors
-      const instance = await getActiveInstance(ctx.user.id);
       const client = new KiloClawInternalClient();
       try {
         return await client.patchSecrets(

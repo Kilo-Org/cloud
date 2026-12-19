@@ -633,7 +633,8 @@ it('cancels a pending idle stop on new container work but not on a probe', async
   });
   const container = createContainer();
 
-  await container.fetch(runRequest());
+  const initial = await container.fetch(runRequest());
+  await initial.text();
   const token = schedule.mock.calls[0][2];
   deleteSchedules.mockClear();
 
@@ -668,7 +669,8 @@ it('does not stop a container while another container request is active', async 
   });
   const container = createContainer();
 
-  await container.fetch(runRequest());
+  const initial = await container.fetch(runRequest());
+  await initial.text();
   const token = schedule.mock.calls[0][2];
   const inFlight = container.fetch(runRequest());
   await vi.waitFor(() => expect(containerFetch).toHaveBeenCalledTimes(2));
@@ -689,7 +691,8 @@ it('leaves a container that is no longer running untouched when the idle callbac
   const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
   const container = createContainer();
 
-  await container.fetch(runRequest());
+  const initial = await container.fetch(runRequest());
+  await initial.text();
   await container.postRunIdleStop(schedule.mock.calls[0][2]);
 
   expect(stop).not.toHaveBeenCalled();
@@ -1212,9 +1215,7 @@ it('rejects a headerless /run with a malformed isolation scope', async () => {
 });
 
 it('runs a debug /run with a per-run isolation scope when the object has no name', async () => {
-  const forwarded = vi
-    .spyOn(Container.prototype, 'fetch')
-    .mockResolvedValue(settledRunResponse());
+  const forwarded = vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
   const destroy = vi.mocked(Container.prototype.destroy);
   destroy.mockClear();
   const container = createContainer();
@@ -1235,6 +1236,63 @@ it('runs a debug /run with a per-run isolation scope when the object has no name
   await response.text();
   expect(forwarded).toHaveBeenCalledOnce();
   expect(destroy).toHaveBeenCalledOnce();
+});
+
+it('persists a work deadline before forwarding so a restarted object refuses a recycle', async () => {
+  const storage = fakeStorage();
+  const forwardStarted = Promise.withResolvers<void>();
+  const forwardGate = Promise.withResolvers<Response>();
+  vi.spyOn(Container.prototype, 'fetch').mockImplementation(() => {
+    forwardStarted.resolve();
+    return forwardGate.promise;
+  });
+  const destroy = vi.mocked(Container.prototype.destroy);
+  const container = createContainer({ storage });
+
+  const running = container.fetch(paidRunRequest());
+  await forwardStarted.promise;
+  const stored = await storage.get('container-work-until');
+  expect(typeof stored).toBe('number');
+  expect(stored).toBeGreaterThan(Date.now());
+
+  destroy.mockClear();
+  const restarted = createContainer({ storage });
+  const refused = await restarted.fetch(paidRunRequest({ runId: 'run-2' }));
+
+  expect(refused.status).toBe(503);
+  expect(destroy).not.toHaveBeenCalled();
+
+  forwardGate.resolve(settledRunResponse());
+  const response = await running;
+  await response.text();
+});
+
+it('persists the longer work deadline when marks race', async () => {
+  const base = fakeStorage();
+  const firstGetGate = Promise.withResolvers<void>();
+  let workGets = 0;
+  const storage: FakeStorage = {
+    get: async key => {
+      const value = await base.get(key);
+      if (key === 'container-work-until' && workGets++ === 0) await firstGetGate.promise;
+      return value;
+    },
+    put: base.put,
+    delete: base.delete,
+    list: base.list,
+  };
+  const container = createContainer({ storage });
+  const worker = container as unknown as {
+    markContainerWorkPending: (durationMs: number) => Promise<void>;
+  };
+  const startedAt = Date.now();
+  const shorter = worker.markContainerWorkPending(420_000);
+  const longer = worker.markContainerWorkPending(600_000);
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  firstGetGate.resolve();
+  await Promise.all([shorter, longer]);
+
+  expect(await base.get('container-work-until')).toBeGreaterThanOrEqual(startedAt + 600_000);
 });
 
 it('refuses a cross-scope recycle while a result delivery is still retrying', async () => {

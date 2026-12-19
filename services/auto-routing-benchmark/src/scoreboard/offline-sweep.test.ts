@@ -16,27 +16,30 @@ it('requires a control token before starting agentic container cases', async () 
     KILO_CLI_API_URL: 'https://api.example.test',
   };
   delete env.KILO_BENCHMARK_CONTROL_TOKEN;
-  const fetchSpy = vi.spyOn(globalThis, 'fetch');
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
 
-  await expect(
-    runOfflineSweep(
-      [
-        '--pairs',
-        'pairs.json',
-        '--catalog',
-        'catalog.json',
-        '--container-url',
-        'https://container.example.test',
-        '--max-usd',
-        '0',
-        '--out',
-        'sweep.json',
-      ],
-      env
-    )
-  ).rejects.toThrow('KILO_BENCHMARK_CONTROL_TOKEN');
-  expect(fetchSpy).not.toHaveBeenCalled();
-  fetchSpy.mockRestore();
+  try {
+    await expect(
+      runOfflineSweep(
+        [
+          '--pairs',
+          'pairs.json',
+          '--catalog',
+          'catalog.json',
+          '--container-url',
+          'https://container.example.test',
+          '--max-usd',
+          '0',
+          '--out',
+          'sweep.json',
+        ],
+        env
+      )
+    ).rejects.toThrow('KILO_BENCHMARK_CONTROL_TOKEN');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    fetchSpy.mockRestore();
+  }
 });
 
 it('sends the configured control token on agentic container runs', async () => {

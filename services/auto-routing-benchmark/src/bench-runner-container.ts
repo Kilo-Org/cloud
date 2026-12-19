@@ -52,6 +52,8 @@ const UNSCOPED_CONTAINER_SCOPE = 'unscoped';
 const CONTAINER_DELIVERY_WINDOW_MS = 420_000;
 const CONTAINER_ABORTED_WORK_WINDOW_MS = DECIDER_CLI_TIMEOUT_MS + CONTAINER_DELIVERY_WINDOW_MS;
 const CONTAINER_WORK_UNTIL_STORAGE_KEY = 'container-work-until';
+const PERSISTED_WORK_DEADLINE_ID = 0;
+const BACKGROUND_WORK_DEADLINE_ID = 1;
 
 function randomControlToken(): string {
   const bytes = new Uint8Array(32);
@@ -165,8 +167,12 @@ export class BenchRunnerContainer extends Container<Env> {
   // controller survives while another isolate asks to cancel it.
   private readonly probeRuns = new Map<string, AbortController>();
   private readonly activeResponseStreams = new Set<() => void>();
+  private readonly containerWorkDeadlines = new Map<number, number>();
   private activeContainerRequests = 0;
-  private containerWorkUntil = 0;
+  private containerRequestEpoch = 0;
+  private nextContainerWorkDeadlineId = 2;
+  private containerWorkBaselineLoaded = false;
+  private workDeadlineTransactions: Promise<void> = Promise.resolve();
   private idleStopTransactions: Promise<void> = Promise.resolve();
   private scopeTransactions: Promise<void> = Promise.resolve();
   private controlToken: string | null = null;
@@ -221,6 +227,7 @@ export class BenchRunnerContainer extends Container<Env> {
     // its admission check is still pending.
     this.activeContainerRequests += 1;
     let response: Response;
+    let requestEpoch = 0;
     try {
       const refused = options.admission === undefined ? null : await options.admission();
       if (refused !== null) return refused;
@@ -230,6 +237,7 @@ export class BenchRunnerContainer extends Container<Env> {
       // and empty-output retries keep a warm container. This runs only once work is certain to
       // be forwarded: a refused `/run` and an early `/cancel` return must not clear a pending
       // idle stop.
+      requestEpoch = ++this.containerRequestEpoch;
       if (options.clearIdleStopBeforeRun !== false) await this.cancelScheduledIdleStop();
       response = await run();
     } finally {
@@ -238,7 +246,11 @@ export class BenchRunnerContainer extends Container<Env> {
     if (options.trackResponseStream === true) response = this.trackResponseStream(response);
     if (options.idleStopRequest !== undefined) {
       try {
-        await this.schedulePostRequestIdleStopIfEligible(options.idleStopRequest, response);
+        await this.schedulePostRequestIdleStopIfEligible(
+          options.idleStopRequest,
+          response,
+          requestEpoch
+        );
       } catch (error) {
         // The caller will never receive this response, so release a tracked stream here
         // instead of letting it pin the container to the old isolation scope forever.
@@ -356,34 +368,119 @@ export class BenchRunnerContainer extends Container<Env> {
     return null;
   }
 
-  private async containerWorkPending(): Promise<boolean> {
-    let stored = 0;
-    try {
-      const value = await this.ctx.storage.get<number>(CONTAINER_WORK_UNTIL_STORAGE_KEY);
-      if (typeof value === 'number' && Number.isFinite(value)) stored = value;
-    } catch {
-      return true;
-    }
-    const until = Math.max(this.containerWorkUntil, stored);
-    if (until > Date.now()) return true;
-    if (until > 0) {
-      this.containerWorkUntil = 0;
+  private containerWorkPending(): Promise<boolean> {
+    return this.serializeWorkDeadlineTransaction(async () => {
+      try {
+        await this.adoptStoredWorkDeadline();
+      } catch {
+        return true;
+      }
+      const now = Date.now();
+      for (const [id, deadline] of this.containerWorkDeadlines) {
+        if (deadline <= now) this.containerWorkDeadlines.delete(id);
+      }
+      if (this.currentContainerWorkDeadline() > now) return true;
       await this.ctx.storage.delete(CONTAINER_WORK_UNTIL_STORAGE_KEY).catch(() => {});
+      return false;
+    });
+  }
+
+  private async adoptStoredWorkDeadline(): Promise<void> {
+    if (this.containerWorkBaselineLoaded) return;
+    const stored = await this.ctx.storage.get<number>(CONTAINER_WORK_UNTIL_STORAGE_KEY);
+    this.containerWorkBaselineLoaded = true;
+    if (typeof stored === 'number' && Number.isFinite(stored) && stored > 0) {
+      this.containerWorkDeadlines.set(PERSISTED_WORK_DEADLINE_ID, stored);
     }
-    return false;
+  }
+
+  private currentContainerWorkDeadline(): number {
+    let until = 0;
+    for (const deadline of this.containerWorkDeadlines.values()) {
+      if (deadline > until) until = deadline;
+    }
+    return until;
+  }
+
+  private async persistContainerWorkDeadline(): Promise<void> {
+    const now = Date.now();
+    for (const [id, deadline] of this.containerWorkDeadlines) {
+      if (deadline <= now) this.containerWorkDeadlines.delete(id);
+    }
+    const until = this.currentContainerWorkDeadline();
+    if (until > 0) {
+      await this.ctx.storage.put(CONTAINER_WORK_UNTIL_STORAGE_KEY, until);
+    } else {
+      await this.ctx.storage.delete(CONTAINER_WORK_UNTIL_STORAGE_KEY);
+    }
+  }
+
+  private async beginContainerWork(durationMs: number): Promise<number> {
+    const leaseId = this.nextContainerWorkDeadlineId++;
+    const until = Date.now() + durationMs;
+    try {
+      await this.serializeWorkDeadlineTransaction(async () => {
+        await this.adoptStoredWorkDeadline();
+        this.containerWorkDeadlines.set(leaseId, until);
+        await this.persistContainerWorkDeadline();
+      });
+    } catch (error) {
+      this.containerWorkDeadlines.delete(leaseId);
+      throw error;
+    }
+    return leaseId;
+  }
+
+  private async settleContainerWork(leaseId: number, durationMs: number | null): Promise<void> {
+    const until = durationMs === null ? 0 : Date.now() + durationMs;
+    try {
+      await this.serializeWorkDeadlineTransaction(async () => {
+        await this.adoptStoredWorkDeadline();
+        const previous = this.containerWorkDeadlines.get(leaseId);
+        if (until > 0) {
+          this.containerWorkDeadlines.set(leaseId, until);
+        } else {
+          this.containerWorkDeadlines.delete(leaseId);
+        }
+        try {
+          await this.persistContainerWorkDeadline();
+        } catch (error) {
+          if (previous === undefined) {
+            this.containerWorkDeadlines.delete(leaseId);
+          } else {
+            this.containerWorkDeadlines.set(leaseId, previous);
+          }
+          throw error;
+        }
+      });
+    } catch {
+      // Keep the provisional deadline in memory and storage; it expires on its own.
+    }
   }
 
   private async markContainerWorkPending(durationMs: number): Promise<void> {
     const until = Date.now() + durationMs;
-    if (until <= this.containerWorkUntil) return;
-    this.containerWorkUntil = until;
+    const existing = this.containerWorkDeadlines.get(BACKGROUND_WORK_DEADLINE_ID) ?? 0;
+    if (until > existing) this.containerWorkDeadlines.set(BACKGROUND_WORK_DEADLINE_ID, until);
     try {
-      const stored = await this.ctx.storage.get<number>(CONTAINER_WORK_UNTIL_STORAGE_KEY);
-      if (typeof stored === 'number' && stored >= until) return;
-      await this.ctx.storage.put(CONTAINER_WORK_UNTIL_STORAGE_KEY, until);
+      await this.serializeWorkDeadlineTransaction(async () => {
+        await this.adoptStoredWorkDeadline();
+        const current = this.containerWorkDeadlines.get(BACKGROUND_WORK_DEADLINE_ID) ?? 0;
+        if (until > current) this.containerWorkDeadlines.set(BACKGROUND_WORK_DEADLINE_ID, until);
+        await this.persistContainerWorkDeadline();
+      });
     } catch {
       // The in-memory deadline still guards this live object; expiry unblocks the slot.
     }
+  }
+
+  private serializeWorkDeadlineTransaction<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.workDeadlineTransactions.then(run, run);
+    this.workDeadlineTransactions = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
   }
 
   private serializeScopeTransaction<T>(run: () => Promise<T>): Promise<T> {
@@ -439,13 +536,17 @@ export class BenchRunnerContainer extends Container<Env> {
   // the clear is in progress.
   private async clearPersistedContainerStateLocked(): Promise<void> {
     this.controlToken = null;
-    this.containerWorkUntil = 0;
     for (const release of [...this.activeResponseStreams]) release();
     this.envVars = { KILO_CLI_API_URL: this.env.KILO_CLI_API_URL };
     await Promise.all([
+      this.serializeWorkDeadlineTransaction(async () => {
+        this.containerWorkDeadlines.clear();
+        this.containerWorkBaselineLoaded = false;
+        await this.ctx.storage.delete(CONTAINER_WORK_UNTIL_STORAGE_KEY);
+        this.containerWorkBaselineLoaded = true;
+      }),
       this.ctx.storage.delete(CONTROL_TOKEN_STORAGE_KEY),
       this.ctx.storage.delete(CONTAINER_SCOPE_STORAGE_KEY),
-      this.ctx.storage.delete(CONTAINER_WORK_UNTIL_STORAGE_KEY),
     ]);
   }
 
@@ -457,38 +558,52 @@ export class BenchRunnerContainer extends Container<Env> {
   }
 
   private async forwardTrackedRun(request: Request): Promise<Response> {
+    const lease = await this.beginContainerWork(CONTAINER_ABORTED_WORK_WINDOW_MS);
     try {
       const response = await this.forwardToContainer(request);
-      await this.recordRunResponse(response, request.signal.aborted);
+      await this.recordRunResponse(lease, response, request.signal.aborted);
       return response;
     } catch (error) {
       const notReached = error instanceof Error && isContainerNotReachedBody(error.message);
-      if (request.signal.aborted || !notReached) {
-        await this.markContainerWorkPending(CONTAINER_ABORTED_WORK_WINDOW_MS);
-      }
+      await this.settleContainerWork(
+        lease,
+        request.signal.aborted || !notReached ? CONTAINER_ABORTED_WORK_WINDOW_MS : null
+      );
       throw error;
     }
   }
 
-  private async recordRunResponse(response: Response, callerGone: boolean): Promise<void> {
+  private async recordRunResponse(
+    lease: number,
+    response: Response,
+    callerGone: boolean
+  ): Promise<void> {
     if (callerGone) {
-      await this.markContainerWorkPending(CONTAINER_ABORTED_WORK_WINDOW_MS);
+      await this.settleContainerWork(lease, CONTAINER_ABORTED_WORK_WINDOW_MS);
       return;
     }
-    await this.recordDeliveryWork(response);
+    await this.recordRunDeliveryWork(lease, response);
   }
 
   private async recordCancelResponse(response: Response): Promise<void> {
-    await this.recordDeliveryWork(response);
+    if (this.deliveryWorkPending(response)) {
+      await this.markContainerWorkPending(CONTAINER_DELIVERY_WINDOW_MS);
+    }
   }
 
-  // A settled response only says this request has no pending delivery. It must not clear a
-  // deadline left by an earlier request whose background delivery may still be running.
-  private async recordDeliveryWork(response: Response): Promise<void> {
+  private deliveryWorkPending(response: Response): boolean {
     const deliveryState = response.headers.get(RUN_DELIVERY_STATE_HEADER);
-    if (deliveryState === RUN_DELIVERY_SETTLED) return;
-    if (deliveryState === 'retrying' || response.ok || response.status === 409) {
-      await this.markContainerWorkPending(CONTAINER_DELIVERY_WINDOW_MS);
+    if (deliveryState === RUN_DELIVERY_SETTLED) return false;
+    return deliveryState === 'retrying' || response.ok || response.status === 409;
+  }
+
+  // A settled response only says this request has no pending delivery. Settling its lease
+  // leaves any deadline from earlier work untouched.
+  private async recordRunDeliveryWork(lease: number, response: Response): Promise<void> {
+    if (this.deliveryWorkPending(response)) {
+      await this.settleContainerWork(lease, CONTAINER_DELIVERY_WINDOW_MS);
+    } else {
+      await this.settleContainerWork(lease, null);
     }
   }
 
@@ -514,7 +629,8 @@ export class BenchRunnerContainer extends Container<Env> {
 
   private async schedulePostRequestIdleStopIfEligible(
     request: Request,
-    response: Response
+    response: Response,
+    requestEpoch: number
   ): Promise<void> {
     try {
       if (request.method !== 'POST') return;
@@ -529,14 +645,26 @@ export class BenchRunnerContainer extends Container<Env> {
       // rolling deploy; keep the full `sleepAfter` fallback for them.
       if (response.headers.get(RUN_DELIVERY_STATE_HEADER) !== RUN_DELIVERY_SETTLED) return;
       await this.serializeIdleStopTransaction(async () => {
-        if (callerGone() || this.activeContainerRequests !== 0) return;
+        if (
+          callerGone() ||
+          this.activeContainerRequests !== 0 ||
+          requestEpoch !== this.containerRequestEpoch
+        ) {
+          return;
+        }
         // Earlier work in this scope may still be delivering its result; keep the full
         // `sleepAfter` fallback instead of stopping the container under that delivery.
         if (await this.containerWorkPending()) return;
         const token = await this.nextIdleStopToken();
         // New work may have arrived while the token was persisted; that request cancels the
         // schedule, and arming one here would leave a live callback matching storage.
-        if (callerGone() || this.activeContainerRequests !== 0) return;
+        if (
+          callerGone() ||
+          this.activeContainerRequests !== 0 ||
+          requestEpoch !== this.containerRequestEpoch
+        ) {
+          return;
+        }
         await this.schedule(POST_RUN_IDLE_STOP_DELAY_SECONDS, POST_RUN_IDLE_STOP_CALLBACK, token);
       });
     } catch {

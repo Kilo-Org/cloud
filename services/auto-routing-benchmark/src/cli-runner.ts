@@ -408,12 +408,23 @@ export async function runDeciderCaseViaCli(
 
   const startedAt = Date.now();
   const generation = encodePaidGenerationHeader(params.resultCallback?.execution);
+  // A paid run derives its isolation scope from the generation; an ad-hoc run without one
+  // gets a fresh per-run scope, matching the debug endpoint.
+  const scope =
+    generation === null
+      ? encodeContainerScopeHeader({
+          runId: `run:${crypto.randomUUID()}`,
+          model,
+          variant: variant ?? '',
+        })
+      : null;
   const response = await stub.fetch(
     new Request('http://container/run', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         ...(generation === null ? {} : { [PAID_GENERATION_HEADER]: generation }),
+        ...(scope === null ? {} : { [CONTAINER_SCOPE_HEADER]: scope }),
       },
       body: JSON.stringify(containerRunBody({ ...params, variant })),
     })

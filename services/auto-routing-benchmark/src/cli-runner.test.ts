@@ -864,6 +864,36 @@ const generation = {
   attemptStartedAt: 1_700_000_000_000,
 };
 
+describe('runDeciderCaseViaCli isolation scope', () => {
+  it('sends a distinct per-run scope when there is no result callback', async () => {
+    const fetch = vi.fn(async (_request: Request) =>
+      Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
+    );
+    const { env } = createEnv(fetch);
+    const params = {
+      instanceName: 'run:model:0',
+      model: 'vendor/model',
+      benchCase,
+      kiloToken: 'kilo-user-token',
+      kiloApiUrl: 'https://api.example.com',
+    };
+
+    await runDeciderCaseViaCli(env, params);
+    await runDeciderCaseViaCli(env, params);
+
+    const requests = fetch.mock.calls.map(call => call[0]);
+    const scopes = requests.map(request =>
+      decodeContainerScopeHeader(request.headers.get(CONTAINER_SCOPE_HEADER))
+    );
+    expect(scopes[0]).not.toBeNull();
+    expect(scopes[1]).not.toBeNull();
+    expect(scopes[0]).not.toBe(scopes[1]);
+    for (const request of requests) {
+      expect(request.headers.get(PAID_GENERATION_HEADER)).toBeNull();
+    }
+  });
+});
+
 describe('paid generation header', () => {
   it('round-trips the ledger generation without dropping claim or fence details', () => {
     const execution = { ...generation, token: 'claim-token', canonicalGeneration: 4 };

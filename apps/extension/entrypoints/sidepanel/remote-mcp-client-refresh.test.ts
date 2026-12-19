@@ -327,7 +327,12 @@ describe('remote MCP mount refresh batching', () => {
     expect(storage.writes.filter(key => key === REMOTE_MCP_STORAGE_KEY)).toHaveLength(1);
     const transports = vi.mocked(mocks.connect).mock.calls.map(([transport]) => transport);
     expect(new Set(transports.map(transport => transport.url.href)).size).toBe(5);
-    expect(transports.every(transport => transport.opts.fetch === noopFetch)).toBe(true);
+    expect(
+      transports.every(
+        transport =>
+          typeof transport.opts.fetch === 'function' && transport.opts.fetch !== noopFetch
+      )
+    ).toBe(true);
   });
 
   it('merges onto latest records, preserving OAuth tokens and edits while skipping changed servers', async () => {

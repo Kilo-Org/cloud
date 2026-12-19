@@ -90,14 +90,12 @@ describe('usage receipts route phase bounds', () => {
       executed = query;
       return { rows: [] };
     });
-    const transaction = jest
-      .spyOn(db, 'transaction')
-      .mockImplementation(async callback =>
-        callback({
-          execute,
-          select: () => ({ from: () => ({ where: async () => [] }) }),
-        } as never)
-      );
+    const transaction = jest.spyOn(db, 'transaction').mockImplementation(async callback =>
+      callback({
+        execute,
+        select: () => ({ from: () => ({ where: async () => [] }) }),
+      } as never)
+    );
 
     const response = await handleBenchmarkUsageReceipts(
       request({ usageIds: [USAGE_ID] }),

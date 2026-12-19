@@ -62,7 +62,7 @@ export type AiCatalogDocument = {
 
 const DISCOVERY_CORS_HEADERS: Readonly<Record<string, string>> = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Accept, If-None-Match',
   'Access-Control-Expose-Headers': 'ETag',
 };
@@ -144,10 +144,10 @@ async function serveDiscoveryDocument(
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: DISCOVERY_CORS_HEADERS });
   }
-  if (request.method !== 'GET') {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('Method not allowed', {
       status: 405,
-      headers: { ...DISCOVERY_CORS_HEADERS, Allow: 'GET, OPTIONS' },
+      headers: { ...DISCOVERY_CORS_HEADERS, Allow: 'GET, HEAD, OPTIONS' },
     });
   }
   const body = JSON.stringify(payload);
@@ -160,7 +160,7 @@ async function serveDiscoveryDocument(
   if (ifNoneMatchMatches(request.headers.get('If-None-Match'), etag)) {
     return new Response(null, { status: 304, headers });
   }
-  return new Response(body, {
+  return new Response(request.method === 'HEAD' ? null : body, {
     status: 200,
     headers: { ...headers, 'Content-Type': contentType },
   });

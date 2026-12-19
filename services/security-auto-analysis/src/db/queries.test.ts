@@ -6,6 +6,7 @@ import {
   claimRowsForOwner,
   parseSecurityConfig,
   reconcileStaleAnalysisQueueRows,
+  resolveAutoAnalysisActor,
 } from './queries.js';
 
 const dialect = new PgDialect();
@@ -25,6 +26,27 @@ function createClaimDb(responses: Array<{ rows: unknown[] }>) {
 
 function render(execute: ReturnType<typeof createClaimDb>['execute'], index: number) {
   return dialect.sqlToQuery(execute.mock.calls[index]![0]);
+}
+
+function createSelectDb(rows: unknown[]) {
+  const query: { where?: SQL; orderBy: SQL[] } = { orderBy: [] };
+  const select = vi.fn(() => {
+    const builder = {
+      from: vi.fn(() => builder),
+      innerJoin: vi.fn(() => builder),
+      where: vi.fn((condition: SQL) => {
+        query.where = condition;
+        return builder;
+      }),
+      orderBy: vi.fn((...conditions: SQL[]) => {
+        query.orderBy = conditions;
+        return builder;
+      }),
+      limit: vi.fn(async () => rows),
+    };
+    return builder;
+  });
+  return { db: { select } as never, select, query };
 }
 
 describe('parseSecurityConfig', () => {
@@ -303,6 +325,83 @@ describe('claimRowsForOwner', () => {
     expect(result.rows).toEqual([]);
     expect(result.isAgentEnabled).toBe(true);
     expect(result.config.auto_analysis_enabled).toBe(true);
+  });
+});
+
+describe('resolveAutoAnalysisActor', () => {
+  const orgId = '00000000-0000-4000-8000-000000000001';
+
+  function expectCombinedOrgLookup(select: ReturnType<typeof createSelectDb>['select']) {
+    expect(select).toHaveBeenCalledTimes(1);
+    const query = select.mock.results[0]!.value;
+    return query;
+  }
+
+  it('resolves an org owner with one prioritized query', async () => {
+    const actorRow = { id: 'user-owner', api_token_pepper: 'pepper-owner', role: 'owner' };
+    const { db, select, query } = createSelectDb([actorRow]);
+
+    const result = await resolveAutoAnalysisActor(db, { type: 'org', id: orgId });
+
+    expectCombinedOrgLookup(select);
+    expect(result).toEqual({
+      user: { id: 'user-owner', api_token_pepper: 'pepper-owner' },
+      mode: 'owner',
+    });
+    expect(result?.user).not.toHaveProperty('role');
+
+    const where = dialect.sqlToQuery(query.where!);
+    expect(where.sql).toContain('"organization_memberships"."role" in (');
+    expect(where.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(where.sql).toContain('"kilocode_users"."blocked_reason" is null');
+    expect(where.params).toContain(orgId);
+    expect(where.params).toContain('owner');
+    expect(where.params).toContain('member');
+
+    expect(query.orderBy).toHaveLength(3);
+    const priority = dialect.sqlToQuery(query.orderBy[0]!);
+    expect(priority.sql).toContain('case when');
+    expect(priority.sql).toContain("= 'owner' then 0 else 1 end");
+    expect(dialect.sqlToQuery(query.orderBy[1]!).sql).toContain(
+      '"kilocode_users"."created_at" asc'
+    );
+    expect(dialect.sqlToQuery(query.orderBy[2]!).sql).toContain('"kilocode_users"."id" asc');
+  });
+
+  it('keeps the user-owned lookup as a single select', async () => {
+    const actorRow = {
+      id: 'user-owner',
+      email: 'owner@example.com',
+      name: 'Owner',
+      api_token_pepper: 'pepper-owner',
+    };
+    const { db, select } = createSelectDb([actorRow]);
+
+    await expect(
+      resolveAutoAnalysisActor(db, { type: 'user', id: 'user-owner' })
+    ).resolves.toEqual({ user: actorRow, mode: 'owner' });
+    expect(select).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to a member with the same single query', async () => {
+    const actorRow = { id: 'user-member', api_token_pepper: null, role: 'member' };
+    const { db, select } = createSelectDb([actorRow]);
+
+    const result = await resolveAutoAnalysisActor(db, { type: 'org', id: orgId });
+
+    expectCombinedOrgLookup(select);
+    expect(result).toEqual({
+      user: { id: 'user-member', api_token_pepper: null },
+      mode: 'member_fallback',
+    });
+    expect(result?.user).not.toHaveProperty('role');
+  });
+
+  it('returns null when no eligible org actor exists', async () => {
+    const { db, select } = createSelectDb([]);
+
+    await expect(resolveAutoAnalysisActor(db, { type: 'org', id: orgId })).resolves.toBeNull();
+    expectCombinedOrgLookup(select);
   });
 });
 

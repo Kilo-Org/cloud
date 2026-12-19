@@ -658,51 +658,38 @@ export async function resolveAutoAnalysisActor(
     return user ? { user, mode: 'owner' } : null;
   }
 
-  // Org: try owner first
-  const ownerRows = await db
+  // Org: prefer an eligible owner, then fall back to the first eligible member.
+  const rows = await db
     .select({
       id: kilocode_users.id,
       api_token_pepper: kilocode_users.api_token_pepper,
+      role: organization_memberships.role,
     })
     .from(organization_memberships)
     .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
     .where(
       and(
         eq(organization_memberships.organization_id, owner.id),
-        eq(organization_memberships.role, 'owner'),
+        inArray(organization_memberships.role, ['owner', 'member']),
         isNull(kilocode_users.blocked_at),
         isNull(kilocode_users.blocked_reason)
       )
     )
-    .orderBy(asc(kilocode_users.created_at), asc(kilocode_users.id))
+    .orderBy(
+      sql`case when ${organization_memberships.role} = 'owner' then 0 else 1 end`,
+      asc(kilocode_users.created_at),
+      asc(kilocode_users.id)
+    )
     .limit(1);
 
-  const ownerUser = ownerRows[0];
-  if (ownerUser) {
-    return { user: ownerUser, mode: 'owner' };
+  const actor = rows[0];
+  if (!actor) {
+    return null;
   }
-
-  // Org: fall back to first member
-  const memberRows = await db
-    .select({
-      id: kilocode_users.id,
-      api_token_pepper: kilocode_users.api_token_pepper,
-    })
-    .from(organization_memberships)
-    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-    .where(
-      and(
-        eq(organization_memberships.organization_id, owner.id),
-        eq(organization_memberships.role, 'member'),
-        isNull(kilocode_users.blocked_at),
-        isNull(kilocode_users.blocked_reason)
-      )
-    )
-    .orderBy(asc(kilocode_users.created_at), asc(kilocode_users.id))
-    .limit(1);
-
-  const memberUser = memberRows[0];
-  return memberUser ? { user: memberUser, mode: 'member_fallback' } : null;
+  return {
+    user: { id: actor.id, api_token_pepper: actor.api_token_pepper },
+    mode: actor.role === 'owner' ? 'owner' : 'member_fallback',
+  };
 }
 
 export async function markOwnerActorResolutionFailure(

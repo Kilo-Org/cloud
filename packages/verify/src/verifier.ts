@@ -536,6 +536,25 @@ function stsKeySetFor(jwks: JwksSource): KeySetCache {
   return keySet;
 }
 
+/** A verified STS token kept until just before its `exp`, bounded in TTL and entry count. */
+type CachedStsVerification = {
+  kid: string;
+  key: CryptoKey;
+  claims: VerifiedAccessTokenClaims;
+  caller: Caller;
+  expiresAt: number;
+};
+
+const STS_VERIFICATION_CACHE_MAX_ENTRIES = 64;
+const STS_VERIFICATION_CACHE_MAX_TTL_MS = 5 * 60_000;
+const STS_VERIFICATION_CACHE_EXPIRY_MARGIN_MS = 1_000;
+let stsVerificationCacheGeneration = 0;
+
+/** Invalidates every verifier's positive STS verification cache in this isolate. */
+export function clearStsCache(): void {
+  stsVerificationCacheGeneration += 1;
+}
+
 /**
  * One verifier per isolate: create it at module scope so its caches are shared by every request.
  * It does no I/O until the first `warm` or `verify`.
@@ -594,6 +613,104 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
   const validatedScopes = new Set<string>();
   /** Bound of `validatedScopes`; past it the memo starts over. */
   const MAX_VALIDATED_SCOPES = 256;
+
+  /** Positive STS verification results for this verifier, keyed by audience, route scope, token. */
+  const stsVerificationCache = new Map<string, CachedStsVerification>();
+  let stsVerificationCacheGenerationSeen = stsVerificationCacheGeneration;
+
+  function syncStsVerificationCache(): void {
+    if (stsVerificationCacheGenerationSeen !== stsVerificationCacheGeneration) {
+      stsVerificationCache.clear();
+      stsVerificationCacheGenerationSeen = stsVerificationCacheGeneration;
+    }
+  }
+
+  function stsVerificationCacheKey(token: string, route: Route): string {
+    return `${audience}\u0000${route.scope}\u0000${token}`;
+  }
+
+  function cachedStsVerification(
+    token: string,
+    route: Route,
+    issuer: StsIssuer,
+    scope: CallScope
+  ): null | VerifySuccess | Promise<VerifySuccess | null> {
+    syncStsVerificationCache();
+    const cacheKey = stsVerificationCacheKey(token, route);
+    const entry = stsVerificationCache.get(cacheKey);
+    if (entry === undefined) return null;
+    if (Date.now() >= entry.expiresAt) {
+      stsVerificationCache.delete(cacheKey);
+      return null;
+    }
+    return revalidatedStsVerification(cacheKey, entry, issuer, scope);
+  }
+
+  async function revalidatedStsVerification(
+    cacheKey: string,
+    entry: CachedStsVerification,
+    issuer: StsIssuer,
+    scope: CallScope
+  ): Promise<VerifySuccess | null> {
+    // The key set stays authoritative: rotation, removal, expiry and unavailability invalidate
+    // the entry immediately, and a known kid still participates in background refreshes.
+    const found = await issuer.keySet.key(entry.kid, scope);
+    syncStsVerificationCache();
+    if (stsVerificationCache.get(cacheKey) !== entry) return null;
+    if (found.status !== 'key' || found.key !== entry.key || Date.now() >= entry.expiresAt) {
+      stsVerificationCache.delete(cacheKey);
+      return null;
+    }
+    // Refresh LRU order on every hit.
+    stsVerificationCache.delete(cacheKey);
+    stsVerificationCache.set(cacheKey, entry);
+    return {
+      ok: true,
+      credential: 'access_token',
+      issuerKind: 'sts',
+      claims: { ...entry.claims },
+      caller: { ...entry.caller },
+    };
+  }
+
+  function rememberStsVerification(
+    token: string,
+    route: Route,
+    kid: string,
+    key: CryptoKey,
+    claims: VerifiedAccessTokenClaims,
+    caller: Caller
+  ): void {
+    syncStsVerificationCache();
+    const now = Date.now();
+    const tokenExpiresAt = claims.exp * 1000;
+    // Never cache a token that is expired, within the clock-skew window, or has <= 1 s left.
+    if (
+      tokenExpiresAt - now <=
+      Math.max(TOKEN_CLOCK_SKEW_SECONDS * 1000, STS_VERIFICATION_CACHE_EXPIRY_MARGIN_MS)
+    ) {
+      return;
+    }
+    const expiresAt = Math.min(
+      tokenExpiresAt - STS_VERIFICATION_CACHE_EXPIRY_MARGIN_MS,
+      now + STS_VERIFICATION_CACHE_MAX_TTL_MS
+    );
+    if (expiresAt <= now) return;
+    const cacheKey = stsVerificationCacheKey(token, route);
+    if (stsVerificationCache.has(cacheKey)) stsVerificationCache.delete(cacheKey);
+    stsVerificationCache.set(cacheKey, {
+      kid,
+      key,
+      claims: { ...claims },
+      caller: { ...caller },
+      expiresAt,
+    });
+    while (stsVerificationCache.size > STS_VERIFICATION_CACHE_MAX_ENTRIES) {
+      const oldest = stsVerificationCache.keys().next().value;
+      if (oldest === undefined) break;
+      stsVerificationCache.delete(oldest);
+    }
+  }
 
   function assertRoute(route: Route): void {
     if (!validatedScopes.has(route.scope)) {
@@ -695,7 +812,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     inspected: { kid: string; jws: DecodedJws },
     issuer: StsIssuer | UtsIssuer,
     scope: CallScope
-  ): Promise<{ ok: true; kid: string; payload: unknown } | VerifyFailure> {
+  ): Promise<{ ok: true; kid: string; key: CryptoKey; payload: unknown } | VerifyFailure> {
     const found = await issuer.keySet.key(inspected.kid, scope);
     if (found.status === 'unknown_kid') return failures.invalidToken('unknown_kid');
     if (found.status === 'unavailable') {
@@ -705,7 +822,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (!(await verifyEd25519(found.key, inspected.jws))) {
       return failures.invalidToken('signature');
     }
-    return { ok: true, kid: inspected.kid, payload: inspected.jws.payload };
+    return { ok: true, kid: inspected.kid, key: found.key, payload: inspected.jws.payload };
   }
 
   /**
@@ -735,8 +852,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     source: SignedTokenSource,
     route: Route,
     issuer: StsIssuer,
-    scope: CallScope
+    scope: CallScope,
+    token: string
   ): Promise<VerifyResult> {
+    const cached = cachedStsVerification(token, route, issuer, scope);
+    if (cached !== null) {
+      const hit = await cached;
+      if (hit !== null) return hit;
+    }
     const inspected = inspectSignedToken(source, issuer, uts?.acceptedIssuers ?? null);
     if (!inspected.ok) return inspected;
     const signed = await verifyTokenSignature(inspected, issuer, scope);
@@ -761,12 +884,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
 
     // Rows 10, 11 and 13 do not apply: STS tokens name service subjects and are expiry-bound
     // (decision Q4); row 9 does not apply, as an STS route cannot be org-scoped.
+    const caller: Caller = { kind: 'service', workload: claims.client_id };
+    rememberStsVerification(token, route, inspected.kid, signed.key, claims, caller);
     return {
       ok: true,
       credential: 'access_token',
       issuerKind: 'sts',
       claims,
-      caller: { kind: 'service', workload: claims.client_id },
+      caller,
     };
   }
 
@@ -1141,7 +1266,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       // Row 14: a PAT and an org bot key are UTS credentials.
       if (hasPatPrefix(token) || hasBotKeyPrefix(token))
         return Promise.resolve(failures.invalidToken('issuer_per_route'));
-      return verifyStsToken(signedToken, route, sts, scope);
+      return verifyStsToken(signedToken, route, sts, scope, token);
     }
     if (uts === null) throw new Error('unreachable: assertRoute checked the UTS issuer');
     if (hasBotKeyPrefix(token)) return verifyBotKey(token, route, uts, ctx, scope);

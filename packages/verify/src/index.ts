@@ -1,6 +1,7 @@
 export {
   MAX_AUTHORIZATION_LENGTH,
   RECORD_FUTURE_SKEW_SECONDS,
+  clearStsCache,
   createVerifier,
   inspectBearerScope,
   type AcceptsPats,

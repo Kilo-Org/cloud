@@ -79,12 +79,17 @@ export async function inspectPreviewEntry(
   hash: Buffer,
   resource: string,
   authority: OrgAuthorityAnswer | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  prefetchedBinding?: { accountId: string; orgId: string | null }
 ) {
-  const [bound] = await db
-    .select({ accountId: tickets.accountId, orgId: tickets.orgId })
-    .from(tickets)
-    .where(eq(tickets.ticketHash, hash));
+  let bound = prefetchedBinding;
+  if (!bound) {
+    const [row] = await db
+      .select({ accountId: tickets.accountId, orgId: tickets.orgId })
+      .from(tickets)
+      .where(eq(tickets.ticketHash, hash));
+    bound = row;
+  }
   if (!bound) return null;
   if (bound.orgId !== null) await lockSelectedOrgAuthority(db, bound.accountId, authority);
   const [owner] = await db
@@ -102,7 +107,14 @@ export async function inspectPreviewEntry(
         sql`${parentDeadline} > statement_timestamp()`
       )
     );
-  return owner && (await canPreview(db, owner, authority, sessionSso))
+  if (
+    !owner ||
+    owner.accountId !== bound.accountId ||
+    (owner.organizationId ?? null) !== bound.orgId
+  ) {
+    return null;
+  }
+  return (await canPreview(db, owner, authority, sessionSso))
     ? PreviewSessionOwnerSchema.parse({
         userId: owner.accountId,
         organizationId: owner.organizationId ?? undefined,

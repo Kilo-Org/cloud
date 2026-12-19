@@ -314,6 +314,7 @@ describe('ticket and preview-session authority prefetch', () => {
         const args = mocks.inspectPreviewEntry.mock.calls[0] ?? [];
         expect(args[3]).toMatchObject({ kind: 'member', organization: { id: ORG_ID } });
         expect(args[4]).toMatchObject({ kind: 'ok', workosConnectionId: 'conn_ticket' });
+        expect(args[5]).toEqual({ accountId: 'acc-1', orgId: ORG_ID });
       } else {
         const args = mocks.issuePreviewSession.mock.calls[0] ?? [];
         expect(args[5]).toMatchObject({ kind: 'member', organization: { id: ORG_ID } });
@@ -374,7 +375,7 @@ describe('ticket and preview-session authority prefetch', () => {
     expect(args[5]).toMatchObject({ kind: 'ok', workosConnectionId: 'conn_session' });
   });
 
-  it('preserves missing and null-parent outcomes for preview-session handlers', async () => {
+  it('short-circuits missing preview bindings without transactions or store queries', async () => {
     for (const mode of ['inspect', 'issue', 'verify'] as const) {
       mocks.inspectPreviewEntry.mockClear();
       mocks.issuePreviewSession.mockClear();
@@ -400,24 +401,59 @@ describe('ticket and preview-session authority prefetch', () => {
               }
             : { credential: CREDENTIAL, host: 'acme.example' };
 
-      await handlePreviewSessionRequest(previewRequest(body, mode === 'verify'), deps(orgs, sso));
+      const response = await handlePreviewSessionRequest(
+        previewRequest(body, mode === 'verify'),
+        deps(orgs, sso)
+      );
 
+      expect(response.status).toBe(403);
       expect(queries).toHaveLength(1);
-      expect(txCalls()).toBe(1);
+      expect(txCalls()).toBe(0);
+      expect(orgs).not.toHaveBeenCalled();
+      expect(sso).not.toHaveBeenCalled();
+      expect(mocks.inspectPreviewEntry).not.toHaveBeenCalled();
+      expect(mocks.issuePreviewSession).not.toHaveBeenCalled();
+      expect(mocks.verifyPreviewSession).not.toHaveBeenCalled();
+    }
+  });
+
+  it('runs personal preview inspect and verify outside a transaction', async () => {
+    for (const mode of ['inspect', 'verify'] as const) {
+      mocks.inspectPreviewEntry.mockClear();
+      mocks.verifyPreviewSession.mockClear();
+      const queries: QueryRecord[] = [];
+      const orgs = vi.fn<OrgsDirectory>();
+      const sso = vi.fn<SsoAuthority>();
+      const row =
+        mode === 'inspect'
+          ? { accountId: 'acc-1', orgId: null, connection: null }
+          : { accountId: 'acc-1', orgId: null, sessionId: null, connection: null };
+      const { store, txCalls } = fakeStore(fakeDb(queries, [row]));
+      mocks.store = store;
+
+      await handlePreviewSessionRequest(
+        previewRequest(
+          mode === 'inspect'
+            ? { ticket: TICKET, target: TARGET }
+            : { credential: CREDENTIAL, host: 'acme.example' },
+          mode === 'verify'
+        ),
+        deps(orgs, sso)
+      );
+
+      expect(txCalls()).toBe(0);
+      expect(queries).toHaveLength(1);
       expect(orgs).not.toHaveBeenCalled();
       expect(sso).not.toHaveBeenCalled();
       if (mode === 'inspect') {
         const args = mocks.inspectPreviewEntry.mock.calls[0] ?? [];
         expect(args[3]).toBeNull();
-        expect(args[4]).toBeUndefined();
-      } else if (mode === 'issue') {
-        const args = mocks.issuePreviewSession.mock.calls[0] ?? [];
-        expect(args[5]).toBeNull();
-        expect(args[6]).toBeUndefined();
+        expect(args[4]).toBeNull();
+        expect(args[5]).toEqual({ accountId: 'acc-1', orgId: null });
       } else {
         const args = mocks.verifyPreviewSession.mock.calls[0] ?? [];
         expect(args[3]).toBeNull();
-        expect(args[4]).toBeNull();
+        expect(args[4]).toEqual({ accountId: 'acc-1', orgId: null });
         expect(args[5]).toBeUndefined();
       }
     }

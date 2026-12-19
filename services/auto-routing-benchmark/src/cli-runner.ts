@@ -314,6 +314,10 @@ type ContainerRunRequest = {
   resultCallback?: {
     url: string;
     execution: PaidLaunchExecutionKey;
+    /** `issueCaseResultCapability().authorization`, i.e. `Bearer <token>`. */
+    authorization: string;
+    /** `issueCaseResultCapability().claimHeader`: base64url JSON execution claim. */
+    claim: string;
   };
 };
 

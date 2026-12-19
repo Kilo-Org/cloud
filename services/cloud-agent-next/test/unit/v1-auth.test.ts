@@ -1694,9 +1694,29 @@ it('allows passive change metadata with read scope and refuses access to file co
     files: [{ path: 'note.txt', revision: 7 }],
     truncated: false,
   });
+  expect(mocks.listWorkspaceChats).not.toHaveBeenCalled();
   expect(
     (await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`)).status
   ).toBe(403);
+});
+
+it('refuses an unsafe change-file path or revision before reading any changes', async () => {
+  const { control } = installWorkspace();
+  const { token } = await personalAccessToken();
+  for (const query of [
+    'path=a%2F%2Fb&revision=1',
+    'path=a%2F..%2Fb&revision=1',
+    'path=..&revision=1',
+    'path=a%00b&revision=1',
+    'path=src%2Fa.ts&revision=9007199254740992',
+    'path=src%2Fa.ts&revision=0',
+  ]) {
+    const response = await http(token, 'GET', `${SANDBOX}/changes/file?${query}`);
+    expect(response.status, query).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: { code: 'invalid_request' } });
+  }
+  expect(control.getSavedWorktreeFile).not.toHaveBeenCalled();
+  expect(mocks.listWorkspaceChats).not.toHaveBeenCalled();
 });
 
 it('binds change-file bytes and the ETag to the captured revision', async () => {
@@ -1762,18 +1782,59 @@ it('answers 409 when the workspace has no captured changes', async () => {
   const { control } = installWorkspace();
   control.getSavedWorktreeChanges.mockResolvedValue({ snapshot: null });
   control.getSavedWorktreeFile.mockResolvedValue({ status: 'not_captured' });
+  mocks.listWorkspaceChats.mockResolvedValue([]);
   const { token } = await personalAccessToken();
   const metadata = await http(token, 'GET', `${SANDBOX}/changes`);
   expect(metadata.status).toBe(409);
   expect(await metadata.json()).toMatchObject({ error: { code: 'changes_not_captured' } });
   const file = await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`);
   expect(file.status).toBe(409);
-  expect(mocks.listWorkspaceChats).not.toHaveBeenCalled();
+  expect(mocks.listWorkspaceChats).toHaveBeenCalledTimes(2);
   expect(control.getSavedWorktreeChanges).toHaveBeenCalledWith(WORKTREE);
   expect(control.getSavedWorktreeFile).toHaveBeenCalledWith(WORKTREE, {
     path: 'note.txt',
     expectedRevision: 7,
   });
+});
+
+it('seeds a legacy session-local capture when the Sandbox object has none', async () => {
+  const { control } = installWorkspace();
+  control.getSavedWorktreeChanges.mockResolvedValue({ snapshot: null });
+  control.getSavedWorktreeFile.mockResolvedValue({ status: 'not_captured' });
+  const getWorktreeChangeStates = vi.fn(async () => ({
+    snapshot: { revision: 7, files: [{ path: 'note.txt', revision: 7 }], truncated: false },
+    states: [],
+  }));
+  const getWorktreeFile = vi.fn(async () => ({
+    status: 'available',
+    file: {
+      schemaVersion: 1,
+      revision: 7,
+      path: 'note.txt',
+      diff: { status: 'available', patch: 'fixture patch' },
+      content: { status: 'available', source: 'current', text: 'fixture file contents' },
+    },
+    capturedAt: '2026-01-01T00:00:00.000Z',
+    comparison: { baseRef: 'main', mergeBase: 'a'.repeat(40), head: 'b'.repeat(40) },
+  }));
+  Object.assign(changesSession, { getWorktreeChangeStates, getWorktreeFile });
+  const { token } = await personalAccessToken();
+
+  const metadata = await http(token, 'GET', `${SANDBOX}/changes`);
+  expect(metadata.status).toBe(200);
+  expect(await metadata.json()).toEqual({
+    revision: 7,
+    files: [{ path: 'note.txt', revision: 7 }],
+    truncated: false,
+  });
+  expect(mocks.listWorkspaceChats).toHaveBeenCalledTimes(1);
+  expect(getWorktreeChangeStates).toHaveBeenCalledTimes(1);
+
+  const file = await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`);
+  expect(file.status).toBe(200);
+  expect(await file.text()).toBe('fixture file contents');
+  expect(getWorktreeFile).toHaveBeenCalledWith({ path: 'note.txt', expectedRevision: 7 });
+  expect(mocks.listWorkspaceChats).toHaveBeenCalledTimes(2);
 });
 
 it('answers the terminal failure observed during Prefer: wait', async () => {

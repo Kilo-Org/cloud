@@ -1,4 +1,4 @@
-import { Clock, Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect';
+import { Clock, Data, Deferred, Duration, Effect, Fiber, Option, Ref, Stream } from 'effect';
 import { compactIfFull } from './compact.js';
 import { exchangeFor, remember, rollback } from './exchange.js';
 import { type Answer, roundsFrom } from './loop.js';
@@ -68,7 +68,15 @@ const askHeld =
     Stream.unwrap(answerOf(wiring, input, options));
 
 /** What waiting needs from a session: its name and the holder in flight. */
-type SessionLock = Pick<Wiring, 'id' | 'busy'>;
+type SessionLock = Pick<Wiring, 'id' | 'busy'> & {
+  /**
+   * Optional observer run once a waiting round has parked on the holder's
+   * release token and its timeout is registered. Tests use it to serialize on
+   * the wait itself rather than guessing at the scheduler; sessions leave it
+   * unset.
+   */
+  readonly onWait?: Effect.Effect<void>;
+};
 
 /** What one wait for the session is waiting to run. */
 interface WaitingRound<A, E> {
@@ -101,11 +109,26 @@ const awaitRelease = (wiring: SessionLock): Effect.Effect<void> =>
   );
 
 /** Waits on the current holder for at most `remaining`, interruptibly. */
-const waitUntil = (wiring: SessionLock, remaining: number): Effect.Effect<boolean> =>
-  Effect.map(
-    Effect.interruptible(Effect.timeoutOption(awaitRelease(wiring), Duration.millis(remaining))),
-    Option.isSome
+const waitUntil = (
+  wiring: SessionLock,
+  remaining: number,
+  onWait: Effect.Effect<void> | undefined
+): Effect.Effect<boolean> => {
+  const waited = Effect.interruptible(
+    Effect.timeoutOption(awaitRelease(wiring), Duration.millis(remaining))
   );
+  if (onWait === undefined) {
+    return Effect.map(waited, Option.isSome);
+  }
+  return Effect.gen(function* () {
+    /* Starting the wait in a child makes the timeout and release subscription
+       exist before the observer runs, so a test that releases the holder or
+       advances the clock on the signal exercises the parked path. */
+    const running = yield* Effect.forkChild(waited, { startImmediately: true });
+    yield* onWait;
+    return Option.isSome(yield* Fiber.join(running));
+  });
+};
 
 /** Ends a wait as cancelled, or as busy if the line still wants the session. */
 const concludeWait = (
@@ -147,7 +170,7 @@ const acquireWaiting = (
           return held;
         }
         const remaining = waitMillis - ((yield* Clock.currentTimeMillis) - started);
-        if (remaining > 0 && (yield* waitUntil(wiring, remaining))) {
+        if (remaining > 0 && (yield* waitUntil(wiring, remaining, wiring.onWait))) {
           return yield* loop();
         }
         return yield* concludeWait(wiring, ready);

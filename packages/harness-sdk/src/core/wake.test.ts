@@ -17,8 +17,7 @@ import { fakeModel } from '../plugins/model/fake.js';
 import { layerAssembler } from '../plugins/prompt/default.js';
 import { whileFreeWaiting } from './ask.js';
 import type { SessionHandle } from './handle.js';
-import { openSession } from './run.js';
-import { silentCatalog } from './session-fixture.js';
+import { openWaiting, silentCatalog } from './session-fixture.js';
 import { type Tool, ToolRegistry } from './tool.js';
 import { wake, cancelQueued, enqueueMessage, makePending } from './queue.js';
 
@@ -124,18 +123,24 @@ it('reports busy after the wait expires without taking the held session', async 
       Effect.scoped(
         Effect.gen(function* () {
           const { wiring, busy } = yield* waitingWiring();
-          const entered = yield* Deferred.make<boolean>();
+          const parked = yield* Deferred.make<boolean>();
           const ran = yield* Ref.make(false);
           const waiting = yield* Effect.forkChild(
             Effect.result(
-              whileFreeWaiting(wiring, {
-                ready: announce(entered),
-                work: Ref.set(ran, true),
-                wait: Duration.minutes(5),
-              })
+              whileFreeWaiting(
+                { ...wiring, onWait: Effect.asVoid(Deferred.succeed(parked, true)) },
+                {
+                  ready: Effect.succeed(true),
+                  work: Ref.set(ran, true),
+                  wait: Duration.minutes(5),
+                }
+              )
             )
           );
-          yield* Deferred.await(entered);
+          /* The signal fires only once the timeout is registered, so advancing
+             the clock here exercises the timer path rather than a remaining
+             budget that already elapsed. */
+          yield* Deferred.await(parked);
           yield* TestClock.adjust(Duration.minutes(5));
           return {
             outcome: yield* Fiber.join(waiting),
@@ -161,16 +166,19 @@ it('does not take the session for a cancelled round when the holder releases', a
       Effect.gen(function* () {
         const { wiring, busy, holder } = yield* waitingWiring();
         const ready = yield* Ref.make(true);
-        const entered = yield* Deferred.make<boolean>();
+        const parked = yield* Deferred.make<boolean>();
         const ran = yield* Ref.make(false);
         const waiting = yield* Effect.forkChild(
-          whileFreeWaiting(wiring, {
-            ready: announce(entered, Ref.get(ready)),
-            work: Ref.set(ran, true),
-            wait: Duration.minutes(5),
-          })
+          whileFreeWaiting(
+            { ...wiring, onWait: Effect.asVoid(Deferred.succeed(parked, true)) },
+            {
+              ready: Ref.get(ready),
+              work: Ref.set(ran, true),
+              wait: Duration.minutes(5),
+            }
+          )
         );
-        yield* Deferred.await(entered);
+        yield* Deferred.await(parked);
         yield* Ref.set(ready, false);
         yield* releaseHolder(wiring, holder);
         return {
@@ -244,9 +252,6 @@ const expireWait = Effect.gen(function* () {
   yield* Effect.yieldNow;
 });
 
-const cancelAfterDriverWaits = (session: SessionHandle, id: string) =>
-  Effect.andThen(Effect.yieldNow, Effect.andThen(Effect.yieldNow, session.cancel(id)));
-
 const watchContinued = (session: SessionHandle) =>
   Effect.tap(
     Effect.forkChild(Stream.runCollect(Stream.take(session.continued, 1)), {
@@ -258,24 +263,31 @@ const watchContinued = (session: SessionHandle) =>
 it('drops a message cancelled while busy without acquiring for an empty round or reporting busy', async () => {
   const started = Effect.runSync(Deferred.make<boolean>());
   const gate = Effect.runSync(Deferred.make<boolean>());
+  const parked = Effect.runSync(Deferred.make<boolean>());
   const layers = cancelledLayers(started, gate);
   const program = Effect.scoped(
-    Effect.flatMap(openSession(sessionOptions), session =>
-      Effect.gen(function* () {
-        const watching = yield* watchContinued(session);
-        const asking = yield* Effect.forkChild(Stream.runDrain(session.ask('start the build')));
-        yield* Deferred.await(started);
-        const dropped = yield* session.queue('never mind');
-        yield* cancelAfterDriverWaits(session, dropped);
-        yield* expireWait;
-        yield* Deferred.succeed(gate, true);
-        yield* Fiber.join(asking);
-        const kept = yield* session.queue('carry on');
-        return {
-          kept,
-          seen: [...(yield* Fiber.join(watching))],
-        };
-      })
+    Effect.flatMap(
+      openWaiting(sessionOptions, Effect.asVoid(Deferred.succeed(parked, true))),
+      session =>
+        Effect.gen(function* () {
+          const watching = yield* watchContinued(session);
+          const asking = yield* Effect.forkChild(Stream.runDrain(session.ask('start the build')));
+          yield* Deferred.await(started);
+          const dropped = yield* session.queue('never mind');
+          /* The driver is parked on the busy holder before the message is
+             cancelled, so the cancellation lands while it waits. */
+          yield* Deferred.await(parked);
+          const cancelled = yield* session.cancel(dropped);
+          yield* expireWait;
+          yield* Deferred.succeed(gate, true);
+          yield* Fiber.join(asking);
+          const kept = yield* session.queue('carry on');
+          return {
+            cancelled,
+            kept,
+            seen: [...(yield* Fiber.join(watching))],
+          };
+        })
     )
   );
   const outcome = await Effect.runPromise(
@@ -285,6 +297,7 @@ it('drops a message cancelled while busy without acquiring for an empty round or
     )
   );
 
+  expect(outcome.cancelled).toBe(true);
   expect(outcome.seen).toHaveLength(1);
   const [first] = outcome.seen;
   expect(first).toBeDefined();

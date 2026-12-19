@@ -5,8 +5,7 @@ import { layerSeededEntropy } from '../plugins/entropy/seeded.js';
 import { fakeModel } from '../plugins/model/fake.js';
 import { layerAssembler } from '../plugins/prompt/default.js';
 import type { ModelEvent } from './model.js';
-import { openSession } from './run.js';
-import { recordingStore, runWith, silentCatalog } from './session-fixture.js';
+import { openWaiting, recordingStore, runWith, silentCatalog } from './session-fixture.js';
 import { type Tool, ToolFailure, ToolRegistry } from './tool.js';
 
 /**
@@ -227,10 +226,14 @@ const layersForRelease = (
 it('starts a queued round when the session releases, without advancing the clock', async () => {
   const started = Effect.runSync(Deferred.make<boolean>());
   const gate = Effect.runSync(Deferred.make<boolean>());
+  const parked = Effect.runSync(Deferred.make<boolean>());
   const layers = layersForRelease(started, gate);
   const program = Effect.scoped(
     Effect.flatMap(
-      openSession({ ...options, tools: ['slow'], inlineFor: Duration.minutes(1) }),
+      openWaiting(
+        { ...options, tools: ['slow'], inlineFor: Duration.minutes(1) },
+        Effect.asVoid(Deferred.succeed(parked, true))
+      ),
       session =>
         Effect.gen(function* () {
           const watching = yield* Effect.forkChild(
@@ -239,10 +242,10 @@ it('starts a queued round when the session releases, without advancing the clock
           const asking = yield* Effect.forkChild(Stream.runDrain(session.ask('start the build')));
           yield* Deferred.await(started);
           yield* session.queue('carry on');
-          /* Let the driver reach the busy wait before the gate opens, so the
-             wakeup has to come from the release itself and not from a poll. */
-          yield* Effect.yieldNow;
-          yield* Effect.yieldNow;
+          /* The driver is parked on the holder's release token before the gate
+             opens, so the wakeup has to come from the release itself and not
+             from a poll. */
+          yield* Deferred.await(parked);
           yield* Deferred.succeed(gate, true);
           yield* Fiber.join(asking);
           return [...(yield* Fiber.join(watching))];

@@ -5,11 +5,11 @@ export function logTRPCError(
   error: TRPCError,
   hint?: Parameters<typeof captureException>[1]
 ): void {
-  console.error('tRPC Error occurred:', error);
-
   if (error.code === 'UNAUTHORIZED' || error.code === 'NOT_FOUND') {
+    console.warn('tRPC Error occurred:', error);
     return;
   }
 
+  console.error('tRPC Error occurred:', error);
   captureException(error, hint);
 }

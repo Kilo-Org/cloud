@@ -670,6 +670,68 @@ test('includes safe S3 diagnostics without logging the raw service error', async
   );
 });
 
+test('includes sanitized non-S3 error code and status without logging URLs, payloads, headers, or credentials', async () => {
+  const failure = Object.assign(
+    new Error(
+      'sensitive https://account.r2.cloudflarestorage.com/bucket/key?X-Amz-Signature=secret-signature'
+    ),
+    {
+      code: 'ECONNRESET',
+      statusCode: 503,
+      request: {
+        headers: { authorization: 'Bearer secret-header' },
+        body: 'secret-payload',
+      },
+    }
+  );
+  jest.spyOn(fakeR2, 'send').mockRejectedValue(failure);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+  capture?.captureRoutingDecision(decision);
+  capture?.captureVercelMetadata({ provider_metadata: { private: 'private metadata' } });
+
+  await expect(runScheduledUpload()).resolves.toBeUndefined();
+
+  expect(errorExceptInTest).toHaveBeenCalledWith(
+    '[kilo-routing-decision] failed to archive metadata',
+    {
+      usageId: USAGE_ID,
+      bucket: 'test-provider-metadata',
+      stage: 'upload',
+      errorType: 'Error',
+      errorCode: 'ECONNRESET',
+      httpStatusCode: 503,
+    }
+  );
+  expect(JSON.stringify(jest.mocked(errorExceptInTest).mock.calls)).not.toMatch(
+    /sensitive|secret|https|X-Amz|Bearer|private metadata|test-metadata/
+  );
+});
+
+test('drops a URL-shaped error code from archive failure diagnostics', async () => {
+  jest.spyOn(fakeR2, 'send').mockRejectedValue(
+    Object.assign(new Error('R2 unavailable'), {
+      code: 'https://account.r2.cloudflarestorage.com/signed?X-Amz-Signature=secret-signature',
+    })
+  );
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+  capture?.captureRoutingDecision(decision);
+
+  await expect(runScheduledUpload()).resolves.toBeUndefined();
+
+  expect(errorExceptInTest).toHaveBeenCalledWith(
+    '[kilo-routing-decision] failed to archive metadata',
+    {
+      usageId: USAGE_ID,
+      bucket: 'test-provider-metadata',
+      stage: 'upload',
+      errorType: 'Error',
+    }
+  );
+  expect(JSON.stringify(jest.mocked(errorExceptInTest).mock.calls)).not.toMatch(
+    /https|X-Amz|secret-signature/
+  );
+});
+
 test('contains deferred serialization failures without sending an object', async () => {
   const metadata: Record<string, unknown> = {};
   metadata.circular = metadata;

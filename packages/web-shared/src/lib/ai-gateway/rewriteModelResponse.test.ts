@@ -3855,7 +3855,43 @@ describe('api_request_log_2 storage', () => {
 
     expect(await selectLoggedRows()).toEqual([]);
     expect(mockedLog).toHaveBeenCalledWith(
-      expect.stringContaining('failed to upload api_request_log_2 blob to R2')
+      expect.stringContaining('failed to upload api_request_log_2 blob to R2'),
+      { errorType: 'Error' }
+    );
+  });
+
+  test('logs sanitized R2 upload diagnostics without the failure message, URL, headers, or credentials', async () => {
+    jest.spyOn(fakeR2, 'send').mockRejectedValue(
+      Object.assign(
+        new Error(
+          'sensitive https://account.r2.cloudflarestorage.com/test-api-request-log/signed?X-Amz-Signature=secret-signature'
+        ),
+        {
+          Code: 'AccessDenied',
+          $metadata: { httpStatusCode: 403, requestId: 'test-r2-request', attempts: 2 },
+          request: {
+            headers: { authorization: 'Bearer secret-header' },
+            body: 'secret-payload',
+          },
+        }
+      )
+    );
+
+    await logUpstreamResponse(jsonResponse({ error: 'upstream error' }, 400), 'all', null);
+
+    expect(await selectLoggedRows()).toEqual([]);
+    expect(mockedLog).toHaveBeenCalledWith(
+      expect.stringContaining('failed to upload api_request_log_2 blob to R2'),
+      {
+        errorType: 'Error',
+        errorCode: 'AccessDenied',
+        httpStatusCode: 403,
+        requestId: 'test-r2-request',
+        attempts: 2,
+      }
+    );
+    expect(JSON.stringify(mockedLog.mock.calls)).not.toMatch(
+      /sensitive|secret|https|X-Amz|Bearer|test-metadata/
     );
   });
 

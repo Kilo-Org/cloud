@@ -1,12 +1,7 @@
-import {
-  GetObjectCommand,
-  NoSuchKey,
-  PutObjectCommand,
-  S3ServiceException,
-  type S3Client,
-} from '@aws-sdk/client-s3';
+import { GetObjectCommand, NoSuchKey, PutObjectCommand, type S3Client } from '@aws-sdk/client-s3';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createR2Client } from '@kilocode/web-shared/lib/r2/create-client';
+import { sanitizedErrorDiagnostics } from '@kilocode/web-shared/lib/r2/error-diagnostics';
 import { readServerSecrets, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { after } from 'next/server';
@@ -121,14 +116,7 @@ export function scheduleAiProviderMetadataArchive({
       ...logContext,
       bucket,
       stage,
-      errorType: error instanceof Error ? error.name : 'unknown',
-      ...(error instanceof S3ServiceException
-        ? {
-            httpStatusCode: error.$metadata.httpStatusCode,
-            requestId: error.$metadata.requestId,
-            attempts: error.$metadata.attempts,
-          }
-        : {}),
+      ...sanitizedErrorDiagnostics(error),
     });
 
   try {

@@ -37,6 +37,13 @@ import {
   isUniqueViolation,
 } from '@/lib/db-errors';
 
+const SKILL_NAME_UNIQUE_CONSTRAINT = 'UQ_agent_env_profile_skills_profile_name';
+
+/** Only the per-profile skill name index earns the duplicate-skill sentence. */
+function isSkillNameConflict(error: unknown): boolean {
+  return getUniqueViolationConstraint(error) === SKILL_NAME_UNIQUE_CONSTRAINT;
+}
+
 /**
  * Mutating anything on an organization-owned profile — its content, its MCP
  * servers, its default flag, or the profile itself — is reserved for
@@ -913,18 +920,28 @@ export const agentProfilesRouter = createTRPCRouter({
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
       const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
-      return profileSkillsService.createCustomSkill(
-        db,
-        input.profileId,
-        {
-          name: input.name,
-          description: input.description,
-          rawMarkdown: input.rawMarkdown,
-          files: input.files,
-          enabled: input.enabled,
-        },
-        owner
-      );
+      try {
+        return await profileSkillsService.createCustomSkill(
+          db,
+          input.profileId,
+          {
+            name: input.name,
+            description: input.description,
+            rawMarkdown: input.rawMarkdown,
+            files: input.files,
+            enabled: input.enabled,
+          },
+          owner
+        );
+      } catch (error) {
+        if (isSkillNameConflict(error)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: `A skill named '${input.name}' already exists in this profile`,
+          });
+        }
+        throw error;
+      }
     }),
 
   /**
@@ -948,7 +965,7 @@ export const agentProfilesRouter = createTRPCRouter({
           owner
         );
       } catch (error) {
-        if (isUniqueViolation(error)) {
+        if (isSkillNameConflict(error)) {
           throw new TRPCError({
             code: 'CONFLICT',
             message: `A skill named '${input.source.skill}' already exists in this profile`,
@@ -972,19 +989,32 @@ export const agentProfilesRouter = createTRPCRouter({
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
       const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
-      await profileSkillsService.updateSkill(
-        db,
-        input.profileId,
-        input.skillId,
-        {
-          name: input.name,
-          description: input.description,
-          rawMarkdown: input.rawMarkdown,
-          files: input.files,
-          enabled: input.enabled,
-        },
-        owner
-      );
+      try {
+        await profileSkillsService.updateSkill(
+          db,
+          input.profileId,
+          input.skillId,
+          {
+            name: input.name,
+            description: input.description,
+            rawMarkdown: input.rawMarkdown,
+            files: input.files,
+            enabled: input.enabled,
+          },
+          owner
+        );
+      } catch (error) {
+        if (isSkillNameConflict(error)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message:
+              input.name !== undefined
+                ? `A skill named '${input.name}' already exists in this profile`
+                : 'A skill with this name already exists in this profile',
+          });
+        }
+        throw error;
+      }
       return { success: true };
     }),
 

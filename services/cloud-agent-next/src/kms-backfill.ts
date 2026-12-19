@@ -359,7 +359,9 @@ function setupRunPlan(row: SetupRunRow): RowPlan<unknown> {
       env: () => buildAgentEnvVarAad(owner(), key),
       network: () => buildAgentNetworkSecretAad(owner(), key),
     });
-    return stored.leaf === null ? [] : [{ index, leaf: stored.leaf, encode: stored.encode }];
+    return stored.leaf === null
+      ? []
+      : [{ index, leaf: stored.leaf, encode: (envelope: GcpKmsEnvelope) => stored.encode(envelope) }];
   });
   return {
     leaves: secrets.map(secret => secret.leaf),
@@ -392,8 +394,12 @@ function planned<Row extends { id: string }, Column>(
 ): TableSource['scan'] {
   return async (after, limit) =>
     (await store.scan(after, limit)).map(row => {
-      const { leaves, rebuild } = plan(row);
-      return { id: row.id, leaves, write: sealed => store.update(row, rebuild(sealed)) };
+      const rowPlan = plan(row);
+      return {
+        id: row.id,
+        leaves: rowPlan.leaves,
+        write: sealed => store.update(row, rowPlan.rebuild(sealed)),
+      };
     });
 }
 

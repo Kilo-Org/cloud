@@ -105,6 +105,67 @@ function widestPlan(
   };
 }
 
+/** Insert one paid-benchmark quote and its linked request, returning the request id. */
+function insertPaidRequest(
+  sqlite: DatabaseSync,
+  options: {
+    plan: PaidBenchmarkPlan;
+    status: 'preparing' | 'active';
+    ownerId: string;
+  }
+): string {
+  const { plan, status, ownerId } = options;
+  const requestId = crypto.randomUUID();
+  const quoteId = crypto.randomUUID();
+  const engine = plan.engineIdentity;
+  const planCases = plan.pairs.length * plan.caseIds.length * plan.repetitions;
+  sqlite
+    .prepare(
+      `INSERT INTO paid_benchmark_quotes
+        (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+          engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+          plan_cases, expires_at, started_request_id, created_at, updated_at)
+      VALUES (?, 'user', ?, NULL, ?, ?, 'pool-v1', ?, '{}', ?, 0, 0, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      quoteId,
+      ownerId,
+      plan.router,
+      crypto.randomUUID(),
+      engine,
+      JSON.stringify(plan),
+      planCases,
+      new Date(NOW + 30 * 60_000).toISOString(),
+      requestId,
+      AT,
+      AT
+    );
+  sqlite
+    .prepare(
+      `INSERT INTO paid_benchmark_requests
+        (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+          engine_identity, status, quote_id, estimate_microdollars, maximum_microdollars,
+          charged_microdollars, plan_cases, staged_cases, pause_reason, actor_user_id,
+          context, created_at, updated_at)
+      VALUES (?, 'user', ?, NULL, ?, ?, 'pool-v1', ?, ?, ?, 0, 0, 0, ?, 0, NULL,
+        ?, '{}', ?, ?)`
+    )
+    .run(
+      requestId,
+      ownerId,
+      plan.router,
+      crypto.randomUUID(),
+      engine,
+      status,
+      quoteId,
+      planCases,
+      ownerId,
+      AT,
+      AT
+    );
+  return requestId;
+}
+
 /**
  * One `preparing` request per router shape, plus an `active` one to reconcile. `platformCovered`
  * makes every slot Kilo-paid AND gives every pair a live platform registry row, so the covered
@@ -112,41 +173,7 @@ function widestPlan(
  */
 function seedPaidRequests(sqlite: DatabaseSync, platformCovered = false): void {
   const insert = (status: 'preparing' | 'active', plan: PaidBenchmarkPlan) => {
-    const requestId = crypto.randomUUID();
-    const quoteId = crypto.randomUUID();
-    const engine = plan.engineIdentity;
-    const planCases = plan.pairs.length * plan.caseIds.length * plan.repetitions;
-    sqlite
-      .prepare(
-        `INSERT INTO paid_benchmark_quotes
-          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
-            engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
-            plan_cases, expires_at, started_request_id, created_at, updated_at)
-        VALUES (?, 'user', 'user-1', NULL, ?, ?, 'pool-v1', ?, '{}', ?, 0, 0, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        quoteId,
-        plan.router,
-        crypto.randomUUID(),
-        engine,
-        JSON.stringify(plan),
-        planCases,
-        new Date(NOW + 30 * 60_000).toISOString(),
-        requestId,
-        AT,
-        AT
-      );
-    sqlite
-      .prepare(
-        `INSERT INTO paid_benchmark_requests
-          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
-            engine_identity, status, quote_id, estimate_microdollars, maximum_microdollars,
-            charged_microdollars, plan_cases, staged_cases, pause_reason, actor_user_id,
-            context, created_at, updated_at)
-        VALUES (?, 'user', 'user-1', NULL, ?, ?, 'pool-v1', ?, ?, ?, 0, 0, 0, ?, 0, NULL,
-          'user-1', '{}', ?, ?)`
-      )
-      .run(requestId, plan.router, crypto.randomUUID(), engine, status, quoteId, planCases, AT, AT);
+    const requestId = insertPaidRequest(sqlite, { plan, status, ownerId: 'user-1' });
     if (platformCovered)
       // `readPlatformRequestedPairs` reads exactly this column: without it the covered branch
       // aborts on its first slot and the fixture measures nothing.
@@ -158,7 +185,15 @@ function seedPaidRequests(sqlite: DatabaseSync, platformCovered = false): void {
                 updated_at, platform_requested, user_requested)
             VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, 1, 0)`
           )
-          .run(plan.router, pair.model, pair.variant, engine, plan.repetitions, AT, AT);
+          .run(
+            plan.router,
+            pair.model,
+            pair.variant,
+            plan.engineIdentity,
+            plan.repetitions,
+            AT,
+            AT
+          );
     return requestId;
   };
   // Both router shapes: an 88-slot efficient slice names about 30 distinct cases over 3
@@ -250,52 +285,8 @@ function seedAliasSync(sqlite: DatabaseSync): void {
  */
 function seedWidePreparingRequests(sqlite: DatabaseSync, count: number): void {
   const plan = widestPlan('efficient');
-  const planCases = plan.pairs.length * plan.caseIds.length * plan.repetitions;
-  for (let index = 0; index < count; index += 1) {
-    const requestId = crypto.randomUUID();
-    const quoteId = crypto.randomUUID();
-    sqlite
-      .prepare(
-        `INSERT INTO paid_benchmark_quotes
-          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
-            engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
-            plan_cases, expires_at, started_request_id, created_at, updated_at)
-        VALUES (?, 'user', ?, NULL, 'efficient', ?, 'pool-v1', ?, '{}', ?, 0, 0, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        quoteId,
-        `user-${index}`,
-        crypto.randomUUID(),
-        ENGINE,
-        JSON.stringify(plan),
-        planCases,
-        new Date(NOW + 30 * 60_000).toISOString(),
-        requestId,
-        AT,
-        AT
-      );
-    sqlite
-      .prepare(
-        `INSERT INTO paid_benchmark_requests
-          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
-            engine_identity, status, quote_id, estimate_microdollars, maximum_microdollars,
-            charged_microdollars, plan_cases, staged_cases, pause_reason, actor_user_id,
-            context, created_at, updated_at)
-        VALUES (?, 'user', ?, NULL, 'efficient', ?, 'pool-v1', ?, 'preparing', ?, 0, 0, 0, ?, 0,
-          NULL, ?, '{}', ?, ?)`
-      )
-      .run(
-        requestId,
-        `user-${index}`,
-        crypto.randomUUID(),
-        ENGINE,
-        quoteId,
-        planCases,
-        `user-${index}`,
-        AT,
-        AT
-      );
-  }
+  for (let index = 0; index < count; index += 1)
+    insertPaidRequest(sqlite, { plan, status: 'preparing', ownerId: `user-${index}` });
 }
 
 /**
@@ -327,51 +318,8 @@ function seedManyPreparingRequests(sqlite: DatabaseSync, count: number): void {
     aliases: [],
     projectId: 'bench-pool-project',
   };
-  for (let index = 0; index < count; index += 1) {
-    const requestId = crypto.randomUUID();
-    const quoteId = crypto.randomUUID();
-    sqlite
-      .prepare(
-        `INSERT INTO paid_benchmark_quotes
-          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
-            engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
-            plan_cases, expires_at, started_request_id, created_at, updated_at)
-        VALUES (?, 'user', ?, NULL, 'efficient', ?, 'pool-v1', ?, '{}', ?, 0, 0, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        quoteId,
-        `user-${index}`,
-        crypto.randomUUID(),
-        ENGINE,
-        JSON.stringify(plan),
-        caseCount,
-        new Date(NOW + 30 * 60_000).toISOString(),
-        requestId,
-        AT,
-        AT
-      );
-    sqlite
-      .prepare(
-        `INSERT INTO paid_benchmark_requests
-          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
-            engine_identity, status, quote_id, estimate_microdollars, maximum_microdollars,
-            charged_microdollars, plan_cases, staged_cases, pause_reason, actor_user_id,
-            context, created_at, updated_at)
-        VALUES (?, 'user', ?, NULL, 'efficient', ?, 'pool-v1', ?, 'preparing', ?, 0, 0, 0, ?, 0,
-          NULL, ?, '{}', ?, ?)`
-      )
-      .run(
-        requestId,
-        `user-${index}`,
-        crypto.randomUUID(),
-        ENGINE,
-        quoteId,
-        caseCount,
-        `user-${index}`,
-        AT,
-        AT
-      );
-  }
+  for (let index = 0; index < count; index += 1)
+    insertPaidRequest(sqlite, { plan, status: 'preparing', ownerId: `user-${index}` });
 }
 
 describe('scheduled tick D1 budget (production migrations, real handler)', () => {

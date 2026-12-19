@@ -46,7 +46,7 @@ export function CreateDemoOrganizationDialog({
     trpc.admin.salesDemo.create.mutationOptions({
       onSuccess: data => {
         toast.success(`Demo organization "${data.organizationName}" created`);
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
+        void queryClient.invalidateQueries({ queryKey: trpc.organizations.admin.list.pathKey() });
         setEmail('');
         setFieldError(null);
         setConflictLink(null);

@@ -339,18 +339,37 @@ export function register(
     logHostedRefusal('register', 'source_unbound');
     raise('session_not_found', 'The hosted session was not precreated');
   }
-  const row = {
+  const row = createSession(db, principal, sessionID, now, { source_id: sourceID });
+  return { created: true, state: toState(db, row) };
+}
+
+export type SessionRowOverrides = Partial<
+  Omit<Meta, 'key' | 'session_id' | 'tenant_type' | 'tenant_id' | 'creator_id'>
+>;
+
+/**
+ * The single persisted shape for every new session row, plus the creator's owner grant.
+ * Each creation flow supplies only its flow-specific overrides.
+ */
+export function createSession(
+  db: Db,
+  principal: Principal,
+  sessionID: string,
+  now: number,
+  overrides: SessionRowOverrides = {}
+): Meta {
+  const row: Meta = {
     key: KEY,
     session_id: sessionID,
     tenant_type: principal.tenant.type,
     tenant_id: principal.tenant.id,
     creator_id: principal.userID,
-    source_id: sourceID,
+    source_id: null,
     producer_epoch: 0,
     hosted_allocation_id: null,
     last_transition_id: null,
     run_batches: 0,
-    retention_policy: 'idle_90d' as const,
+    retention_policy: 'idle_90d',
     cloud_agent_session_id: null,
     created_on_platform: null,
     title_override: null,
@@ -367,10 +386,11 @@ export function register(
     last_write_at: now,
     last_activity_at: now,
     deleted_at: null,
+    ...overrides,
   };
   db.insert(session).values(row).run();
   db.insert(sessionRoles).values({ principal_id: principal.userID, role: 'owner' }).run();
-  return { created: true, state: toState(db, row) };
+  return row;
 }
 
 /**

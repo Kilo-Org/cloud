@@ -295,6 +295,10 @@ describe('deletion queue contracts', () => {
 
   it('keeps step labels exhaustive over the canonical step keys', () => {
     expect(Object.keys(STEP_LABELS).sort()).toEqual(Object.values(UserDeletionStepKey).sort());
+    expect(deletionStepLabel('toString')).toBe('ToString');
+    expect(deletionStepDescription('toString')).toBe('');
+    expect(deletionStepLabel('__proto__')).toBe(' proto ');
+    expect(deletionStepDescription('__proto__')).toBe('');
   });
 
   it('keeps badge classes exhaustive over request and step statuses', () => {
@@ -310,6 +314,15 @@ describe('deletion queue contracts', () => {
       'border-border bg-secondary text-secondary-foreground'
     );
     expect(statusBadgeClass('not_a_status')).toBe(
+      'border-border bg-secondary text-secondary-foreground'
+    );
+    expect(statusBadgeClass('toString')).toBe(
+      'border-border bg-secondary text-secondary-foreground'
+    );
+    expect(statusBadgeClass('__proto__')).toBe(
+      'border-border bg-secondary text-secondary-foreground'
+    );
+    expect(statusBadgeClass('constructor')).toBe(
       'border-border bg-secondary text-secondary-foreground'
     );
   });

@@ -73,9 +73,9 @@ export const STEP_LABELS: Record<UserDeletionStepKey, { label: string; descripti
 };
 
 function lookupStepLabels(stepKey: string) {
-  return (STEP_LABELS as Record<string, { label: string; description: string } | undefined>)[
-    stepKey
-  ];
+  return Object.hasOwn(STEP_LABELS, stepKey)
+    ? STEP_LABELS[stepKey as UserDeletionStepKey]
+    : undefined;
 }
 
 export function deletionStepLabel(stepKey: string): string {
@@ -224,10 +224,9 @@ export const STATUS_BADGE_CLASSES: Record<
 };
 
 export function statusBadgeClass(status: string): string {
-  return (
-    (STATUS_BADGE_CLASSES as Record<string, string | undefined>)[status] ??
-    DEFAULT_STATUS_BADGE_CLASS
-  );
+  return Object.hasOwn(STATUS_BADGE_CLASSES, status)
+    ? STATUS_BADGE_CLASSES[status as keyof typeof STATUS_BADGE_CLASSES]
+    : DEFAULT_STATUS_BADGE_CLASS;
 }
 
 export const DELETION_QUEUE_TAB_LABELS: Record<DeletionQueueTab, string> = {

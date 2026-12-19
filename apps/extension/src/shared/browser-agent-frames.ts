@@ -9,6 +9,7 @@ import {
 } from './browser-agent-checks';
 import type { AgentSnapshotLine } from './browser-agent-checks';
 import { readFrameAgentProbes, readFrameSensitiveBoxes } from './browser-agent-probes';
+import type { FrameSensitiveBoxes } from './browser-agent-probes';
 import { readIsolatedFrames } from './browser-agent-isolated-probe';
 import type {
   BrowserConsoleMessage,
@@ -981,15 +982,6 @@ const boxModelSchema = z.object({
     .optional(),
 });
 
-/** A fail-closed return can leave probes in flight; consume any rejection they could report. */
-const discardRejection = async (promise: Promise<unknown>): Promise<void> => {
-  try {
-    await promise;
-  } catch {
-    // The caller has already returned the measurement failure.
-  }
-};
-
 /** One frame's content box in its parent's viewport coordinates. */
 const readFrameContentBox = async (
   session: Pick<BrowserToolPageSession, 'send'>,
@@ -1103,7 +1095,7 @@ export const readWithheldFrameBoxes = async (
   withheld: readonly WithheldFrame[],
   options: {
     readonly offset?: { readonly x: number; readonly y: number };
-    /** Owners the caller already read for this frame list; a screenshot reads them once for every box it paints. */
+    /** Owners the caller already read for this frame list, so a box reader does not query them again. */
     readonly owners?: ReadonlyMap<string, number> | undefined;
   } = {}
 ): Promise<{ readonly boxes: readonly ScreenshotBox[] } | { readonly error: string }> => {
@@ -1111,16 +1103,10 @@ export const readWithheldFrameBoxes = async (
     return { boxes: [] };
   }
 
-  const owners =
-    options.owners ??
-    (await readFrameOwners(
-      session,
-      frames.filter(frame => frame.parentId !== undefined).map(frame => frame.id)
-    ));
   const offset = options.offset ?? { x: 0, y: 0 };
   const parents = frameParentMap(frames);
   const chains: { readonly chain: readonly string[]; readonly frame: WithheldFrame }[] = [];
-  const ownerBackendNodeIds = new Set<number>();
+  const neededFrameIds = new Set<string>();
 
   for (const frame of withheld) {
     const chain = frameChain(parents, frame.frameId);
@@ -1131,6 +1117,17 @@ export const readWithheldFrameBoxes = async (
       };
     }
 
+    chains.push({ chain, frame });
+
+    for (const frameId of chain) {
+      neededFrameIds.add(frameId);
+    }
+  }
+
+  const owners = options.owners ?? (await readFrameOwners(session, [...neededFrameIds]));
+  const ownerBackendNodeIds = new Set<number>();
+
+  for (const { chain, frame } of chains) {
     for (const frameId of chain) {
       const ownerBackendNodeId = owners.get(frameId);
 
@@ -1142,8 +1139,6 @@ export const readWithheldFrameBoxes = async (
 
       ownerBackendNodeIds.add(ownerBackendNodeId);
     }
-
-    chains.push({ chain, frame });
   }
 
   const boxByOwner = await readFrameContentBoxes(session, ownerBackendNodeIds);
@@ -1410,7 +1405,7 @@ export const readSensitiveFieldBoxes = async (
     readonly offset?: { readonly x: number; readonly y: number };
     /** Flattened child session per out-of-process iframe, so its own document is probed. */
     readonly childSessions?: ReadonlyMap<string, string>;
-    /** Owners the caller already read for this frame list, so a screenshot reads them once. */
+    /** Owners the caller already read for this frame list, so a box reader does not query them again. */
     readonly owners?: ReadonlyMap<string, number> | undefined;
   } = {}
 ): Promise<{ readonly boxes: readonly ScreenshotBox[] } | { readonly error: string }> => {
@@ -1423,11 +1418,21 @@ export const readSensitiveFieldBoxes = async (
   }
 
   const offset = options.offset ?? { x: 0, y: 0 };
+  const probes = await Promise.all(
+    readable.map(frame =>
+      readFrameSensitiveBoxes(session, frame.id, options.childSessions?.get(frame.id))
+    )
+  );
+
   const parents = frameParentMap(frames);
-  const chains: { readonly chain: readonly string[]; readonly frame: BrowserAgentFrame }[] = [];
+  const chains: {
+    readonly chain: readonly string[];
+    readonly frame: BrowserAgentFrame;
+    readonly probe: FrameSensitiveBoxes;
+  }[] = [];
   const neededFrameIds = new Set<string>();
 
-  for (const frame of readable) {
+  for (const [index, frame] of readable.entries()) {
     const chain = frameChain(parents, frame.id);
 
     if (chain === undefined) {
@@ -1436,19 +1441,20 @@ export const readSensitiveFieldBoxes = async (
       };
     }
 
-    chains.push({ chain, frame });
+    const probe = probes[index] ?? { boxes: [], scrollX: 0, scrollY: 0 };
 
-    for (const frameId of chain) {
-      neededFrameIds.add(frameId);
+    if (probe.boxes.length > 0) {
+      chains.push({ chain, frame, probe });
+
+      for (const frameId of chain) {
+        neededFrameIds.add(frameId);
+      }
     }
   }
 
-  const probePromise = Promise.all(
-    readable.map(frame =>
-      readFrameSensitiveBoxes(session, frame.id, options.childSessions?.get(frame.id))
-    )
-  );
-  void discardRejection(probePromise);
+  if (chains.length === 0) {
+    return { boxes: [] };
+  }
 
   const owners = options.owners ?? (await readFrameOwners(session, [...neededFrameIds]));
   const ownerBackendNodeIds = new Set<number>();
@@ -1468,11 +1474,9 @@ export const readSensitiveFieldBoxes = async (
   }
 
   const boxByOwner = await readFrameContentBoxes(session, ownerBackendNodeIds);
-  const probes = await probePromise;
   const boxes: ScreenshotBox[] = [];
 
-  for (const [index, { chain, frame }] of chains.entries()) {
-    const probe = probes[index] ?? { boxes: [], scrollX: 0, scrollY: 0 };
+  for (const { chain, frame, probe } of chains) {
     let frameOriginX = 0;
     let frameOriginY = 0;
 
@@ -1497,15 +1501,13 @@ export const readSensitiveFieldBoxes = async (
       frameOriginY += box.top;
     }
 
-    if (probe.boxes.length > 0) {
-      for (const box of probe.boxes) {
-        boxes.push({
-          height: box.height,
-          left: frameOriginX + box.x + probe.scrollX + offset.x,
-          top: frameOriginY + box.y + probe.scrollY + offset.y,
-          width: box.width,
-        });
-      }
+    for (const box of probe.boxes) {
+      boxes.push({
+        height: box.height,
+        left: frameOriginX + box.x + probe.scrollX + offset.x,
+        top: frameOriginY + box.y + probe.scrollY + offset.y,
+        width: box.width,
+      });
     }
   }
 

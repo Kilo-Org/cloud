@@ -44,6 +44,26 @@ export function setBounded<K, V>(map: Map<K, V>, key: K, value: V, max: number):
 }
 
 /**
+ * Sets `key` as the newest entry of `map` after dropping entries at the front
+ * whose `expiresAt <= now`. Entries are expected in expiry order (each inserted
+ * with the same TTL and a non-decreasing clock), so sweeping stops at the first
+ * unexpired entry.
+ */
+export function setBoundedExpiring<K, V extends { expiresAt: number }>(
+  map: Map<K, V>,
+  key: K,
+  value: V,
+  max: number,
+  now: number
+): void {
+  for (const [candidate, entry] of map) {
+    if (entry.expiresAt > now) break;
+    map.delete(candidate);
+  }
+  setBounded(map, key, value, max);
+}
+
+/**
  * Sets `key` as the newest entry of `map` and evicts the oldest entry that is
  * neither `key` nor `protectedKey`, once `map` grows past `max`. A caller that
  * keeps live state in a record entry — the active session's record — passes it

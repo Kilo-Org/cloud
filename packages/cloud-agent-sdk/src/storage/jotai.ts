@@ -24,6 +24,7 @@ import {
   messageIdsKey,
   publishPartsChanged,
   readPartsSnapshot,
+  structurallyEqual,
   upsertPartDroppingStaleSyntheticParts,
 } from './helpers';
 
@@ -315,6 +316,7 @@ function createJotaiStorage(
     upsertMessage(info) {
       flushPendingDeltas();
       const existing = messagesMap.get(info.id);
+      if (existing && structurallyEqual(existing, info)) return;
       messagesMap.set(info.id, info);
       markMessagesRevision();
       if (existing) {

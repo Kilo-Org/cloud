@@ -649,6 +649,29 @@ describe('upsertPartDroppingStaleSyntheticParts', () => {
     expect(inserted[3]).toBe(existingD);
   });
 
+  test('returns the existing array unchanged for a structurally equal part update', () => {
+    const existing = makePart('p-1', 'hello', 'msg-1');
+    const arr = Object.freeze([existing]) as unknown as Part[];
+    const structuredCloneSpy = jest.spyOn(globalThis, 'structuredClone');
+    try {
+      const incoming = makePart('p-1', 'hello', 'msg-1');
+      expect(incoming).not.toBe(existing);
+      expect(upsert(arr, incoming, 100)).toBe(arr);
+      expect(structuredCloneSpy).not.toHaveBeenCalled();
+    } finally {
+      structuredCloneSpy.mockRestore();
+    }
+  });
+
+  test('still drops stale synthetic parts when the updated part itself is unchanged', () => {
+    const existing = makePart('p-1', 'hello', 'msg-1');
+    const synthetic = { ...makePart('p-1-text', 'hello', 'msg-1'), synthetic: true };
+    const incoming = makePart('p-1', 'hello', 'msg-1');
+    const result = upsert([existing, synthetic], incoming);
+    expect(result.map(part => part.id)).toEqual(['p-1']);
+    expect(result[0]).toBe(incoming);
+  });
+
   test('stores tool part updates and inserts without cloning or copying untouched parts', () => {
     const structuredCloneSpy = jest.spyOn(globalThis, 'structuredClone');
     try {

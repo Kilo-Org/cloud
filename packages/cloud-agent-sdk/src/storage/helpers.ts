@@ -11,6 +11,38 @@ function messageIdKey(value: string): string {
 const partIdKey = (part: Part): string => part.id;
 
 /**
+ * Deep structural equality for the plain JSON-like data stored in messages and
+ * parts. Identity is checked first so unchanged references are O(1); distinct
+ * equal values are compared key by key so an identical update can be skipped.
+ */
+function structurallyEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) {
+    return false;
+  }
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!structurallyEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  const aKeys = Object.keys(aRecord);
+  const bKeys = Object.keys(bRecord);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(bRecord, key)) return false;
+    if (!structurallyEqual(aRecord[key], bRecord[key])) return false;
+  }
+  return true;
+}
+
+/**
  * Insert `item` before the first element whose sort key is not less than the
  * item's key, so equal keys keep their arriving order. Returns a new array and
  * leaves `arr` untouched.
@@ -363,6 +395,19 @@ function upsertPartDroppingStaleSyntheticParts(
       isPreviewOfStoredTool(existing, part)
     )
       return arr;
+    if (
+      existing !== undefined &&
+      structurallyEqual(existing, part) &&
+      !(shouldDropSynthetic && arr.some(dropsSynthetic))
+    ) {
+      rememberPartUpdateTime(
+        evidence,
+        messageId,
+        part.id,
+        eventTime ?? partSettledAt(part) ?? storedEventTime
+      );
+      return arr;
+    }
     // The rejection paths above drop the incoming part, so they must not pay
     // for an allocation or a payload read. Accepted parts are immutable and
     // stored as is; build the next array in a single allocation.
@@ -654,6 +699,7 @@ export {
   applyMessageIdBatch,
   insertSortedBy,
   isSupportedDeltaField,
+  structurallyEqual,
   messageIdsKey,
   messageKey,
   messageIdKey,

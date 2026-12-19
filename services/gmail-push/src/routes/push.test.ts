@@ -4,12 +4,12 @@ import type { AppEnv, HonoContext } from '../types';
 import { pushRoute } from './push';
 
 vi.mock('../auth/oidc', () => ({
-  validateOidcToken: vi.fn(),
+  verifyOidcToken: vi.fn(),
 }));
 
-import { validateOidcToken } from '../auth/oidc';
+import { verifyOidcToken } from '../auth/oidc';
 
-const mockValidateOidc = vi.mocked(validateOidcToken);
+const mockValidateOidc = vi.mocked(verifyOidcToken);
 
 const TEST_USER = 'user123';
 const TEST_SA_EMAIL = 'gmail-push@my-project.iam.gserviceaccount.com';
@@ -34,7 +34,7 @@ function createApp(
   app.use('*', async (c, next) => {
     c.env = {
       KILOCLAW: { fetch: kiloFetch ?? defaultKiloFetch } as unknown as Fetcher,
-      OIDC_AUDIENCE_BASE: 'https://kiloclaw-gmail.kiloapps.io',
+      OIDC_AUDIENCE_BASE: 'https://example.test',
       INTERNAL_API_SECRET: { get: () => Promise.resolve('test-internal-secret') },
       GMAIL_PUSH_QUEUE: mockQueue as unknown as Queue,
       IDEMPOTENCY: {} as unknown as DurableObjectNamespace,
@@ -79,7 +79,7 @@ describe('POST /push/user/:userId', () => {
     expect(res.status).toBe(200);
   });
 
-  it('passes audience and allowedEmail to OIDC validator', async () => {
+  it('passes authorization and per-user audience to OIDC verifier', async () => {
     mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
     const { app } = createApp();
 
@@ -91,9 +91,59 @@ describe('POST /push/user/:userId', () => {
 
     expect(mockValidateOidc).toHaveBeenCalledWith(
       'Bearer valid-token',
-      `https://kiloclaw-gmail.kiloapps.io/push/user/${TEST_USER}`,
-      TEST_SA_EMAIL
+      `https://example.test/push/user/${TEST_USER}`
     );
+  });
+
+  it('verifies the OIDC token concurrently with the platform email lookup', async () => {
+    let resolveVerifyStarted!: () => void;
+    const verifyStarted = new Promise<void>(resolve => {
+      resolveVerifyStarted = resolve;
+    });
+    mockValidateOidc.mockImplementation(async () => {
+      resolveVerifyStarted();
+      return { valid: true, email: TEST_SA_EMAIL };
+    });
+
+    let resolveFetch!: (response: Response) => void;
+    const kiloFetch = () =>
+      new Promise<Response>(resolve => {
+        resolveFetch = resolve;
+      });
+    const { app, mockQueue } = createApp(kiloFetch);
+
+    const requestPromise = app.request(`/push/user/${TEST_USER}`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid-token' },
+      body: JSON.stringify({ message: { data: 'dGVzdA==', messageId: 'concurrent' } }),
+    });
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(
+            new Error('OIDC verification did not start while the platform lookup was pending')
+          ),
+        500
+      );
+    });
+
+    try {
+      await Promise.race([verifyStarted, timedOut]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      resolveFetch?.(
+        new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      );
+    }
+
+    const res = await requestPromise;
+    expect(res.status).toBe(200);
+    expect(mockQueue.send).toHaveBeenCalledOnce();
   });
 
   it('enqueues message and returns 200 for valid OIDC with matching email', async () => {
@@ -120,7 +170,10 @@ describe('POST /push/user/:userId', () => {
   });
 
   it('acks when OIDC email does not match stored email', async () => {
-    mockValidateOidc.mockResolvedValue({ valid: false, error: 'Unexpected email' });
+    mockValidateOidc.mockResolvedValue({
+      valid: true,
+      email: 'attacker@evil-project.iam.gserviceaccount.com',
+    });
     const { app, mockQueue } = createApp();
 
     const res = await app.request(`/push/user/${TEST_USER}`, {
@@ -151,7 +204,7 @@ describe('POST /push/user/:userId', () => {
 
     expect(res.status).toBe(200);
     expect(mockQueue.send).not.toHaveBeenCalled();
-    expect(mockValidateOidc).not.toHaveBeenCalled();
+    expect(mockValidateOidc).toHaveBeenCalledOnce();
   });
 
   it('acks when OIDC email lookup fails', async () => {
@@ -166,7 +219,7 @@ describe('POST /push/user/:userId', () => {
 
     expect(res.status).toBe(200);
     expect(mockQueue.send).not.toHaveBeenCalled();
-    expect(mockValidateOidc).not.toHaveBeenCalled();
+    expect(mockValidateOidc).toHaveBeenCalledOnce();
   });
 
   it('acks oversized payload without enqueuing', async () => {
@@ -281,8 +334,7 @@ describe('POST /push/user/:userId in production', () => {
     expect(kiloFetch.mock.calls[0][0].headers.get('x-internal-api-key')).toBeNull();
     expect(mockValidateOidc).toHaveBeenCalledWith(
       'Bearer valid-token',
-      `https://kiloclaw-gmail.kiloapps.io/push/user/${TEST_USER}`,
-      TEST_SA_EMAIL
+      `https://example.test/push/user/${TEST_USER}`
     );
     expect(mockQueue.send).toHaveBeenCalledExactlyOnceWith({
       userId: TEST_USER,
@@ -329,8 +381,7 @@ describe('POST /push/user/:userId in production', () => {
       expect(kiloFetch.mock.calls[0][0].headers.get('x-internal-api-key')).toBeNull();
       expect(mockValidateOidc).toHaveBeenCalledExactlyOnceWith(
         authorization,
-        `https://kiloclaw-gmail.kiloapps.io/push/user/${TEST_USER}`,
-        TEST_SA_EMAIL
+        `https://example.test/push/user/${TEST_USER}`
       );
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ ok: true });
@@ -396,7 +447,7 @@ describe('POST /push/user/:userId in production', () => {
     expect(kiloFetch.mock.calls[0][0].headers.get('x-internal-api-key')).toBeNull();
     expect(sts.getBundle).not.toHaveBeenCalled();
     expect(sts.legacyGet).not.toHaveBeenCalled();
-    expect(mockValidateOidc).not.toHaveBeenCalled();
+    expect(mockValidateOidc).toHaveBeenCalledOnce();
     expect(mockQueue.send).not.toHaveBeenCalled();
   });
 
@@ -421,7 +472,7 @@ describe('POST /push/user/:userId in production', () => {
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ ok: true });
       expect(sts.legacyGet).not.toHaveBeenCalled();
-      expect(mockValidateOidc).not.toHaveBeenCalled();
+      expect(mockValidateOidc).toHaveBeenCalledOnce();
       expect(mockQueue.send).not.toHaveBeenCalled();
     }
   );

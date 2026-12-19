@@ -22,7 +22,7 @@ export type GitLabCredentialCryptoEnv = GitTokenServiceSecretsEnv & {
   KMS_GCP?: GcpFederatedBinding;
 };
 
-type GitLabCredentialEnvelopeScheme =
+export type GitLabCredentialEnvelopeScheme =
   | typeof GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME
   | typeof GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME
   | typeof GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME;

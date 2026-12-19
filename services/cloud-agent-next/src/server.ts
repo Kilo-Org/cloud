@@ -40,7 +40,6 @@ import { resumePendingWorktreeDeletions } from './router/handlers/worktree-delet
 import { authMiddleware, sessionReaderResourceMetadata } from './middleware/auth.js';
 import { hostedCliAuth } from './middleware/hosted-cli-auth.js';
 import { balanceMiddleware } from './middleware/balance.js';
-import { requestMethodAllowsBody } from './shared/http-proxy.js';
 import { projectSessionAccessHttpError, requireCurrentSessionAccess } from './session-access.js';
 import { and, eq, isNotNull } from 'drizzle-orm';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
@@ -489,7 +488,8 @@ function createSanitizedForwardRequest(
     method: request.method,
     headers,
   };
-  if ((body !== undefined || request.body) && requestMethodAllowsBody(request.method)) {
+  const method = request.method.toUpperCase();
+  if ((body !== undefined || request.body) && method !== 'GET' && method !== 'HEAD') {
     init.body = body ?? request.body;
     init.duplex = 'half';
   }

@@ -182,7 +182,7 @@ export const createBrowserTabGroupController = ({
 
   const trimPendingAdopted = (): void => {
     while (pendingAdopted.size > ENDED_SESSION_LIMIT) {
-      let oldestHandle: string | undefined;
+      let oldestHandle: string | undefined = undefined;
       let oldestEndedAt = Number.POSITIVE_INFINITY;
 
       for (const [sessionHandle, endedAt] of pendingAdopted) {

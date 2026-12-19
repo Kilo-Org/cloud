@@ -759,7 +759,7 @@ describe('browser tab groups across a service-worker restart', () => {
     let failWrites = true;
     const writes: (readonly string[] | undefined)[] = [];
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const restored = Array.from({ length: 64 }, (_, index) => ({
+    const restored = Array.from({ length: 64 }, (_unused, index) => ({
       ended: true,
       endedAt: index + 1,
       sessionHandle: `restored-${index + 1}`,

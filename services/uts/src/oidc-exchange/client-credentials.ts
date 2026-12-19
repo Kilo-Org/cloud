@@ -1,8 +1,10 @@
 import {
   UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+  UTS_CLIENT_AUTHENTICATION_JWT_TYPE,
   UTS_ID_JAG_JWT_TYPE,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
+import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
 import { sha256 } from '../token/credentials';
@@ -26,6 +28,11 @@ import {
 
 /** Maximum lifetime of a `private_key_jwt` client assertion (5 minutes). */
 const MAX_CLIENT_ASSERTION_LIFETIME_SECONDS = 300;
+/**
+ * Ledger retention buffer past `exp` (jose `clockTolerance` is 30 s, plus 5 s margin so the
+ * every-minute `dpop_proofs` prune never deletes a row while the assertion is still verifiable).
+ */
+const ASSERTION_REPLAY_CLOCK_MARGIN_SECONDS = 35;
 
 /**
  * OAuth 2.0 Client Credentials grant authenticated with a `private_key_jwt` assertion (RFC 6749
@@ -93,11 +100,19 @@ export async function exchangeClientCredentialsAssertion(params: {
       `client_assertion_type must be ${UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER}`
     );
   }
-  if (decodeUnverifiedJwtType(request.clientAssertion) === UTS_ID_JAG_JWT_TYPE) {
+  const unverifiedTyp = decodeUnverifiedJwtType(request.clientAssertion);
+  if (unverifiedTyp === UTS_ID_JAG_JWT_TYPE) {
     return refusal(
       400,
       'invalid_grant',
       'an ID-JAG is redeemed with the JWT bearer grant, not client_credentials'
+    );
+  }
+  if (unverifiedTyp !== UTS_CLIENT_AUTHENTICATION_JWT_TYPE) {
+    return refusal(
+      401,
+      'invalid_client',
+      `client_assertion typ must be ${UTS_CLIENT_AUTHENTICATION_JWT_TYPE} (RFC 10070)`
     );
   }
 
@@ -151,7 +166,6 @@ export async function exchangeClientCredentialsAssertion(params: {
 
   const claimsSchema = clientAssertionClaimsSchema(utsIssuer);
   const policies = await listActiveOidcPoliciesForBot(store, serviceAccountId);
-  const replayKey = await sha256(`client_assertion:${serviceAccountId}:${unverifiedIssuer}`);
   return await mintForTrustPolicies({
     store,
     utsIssuer,
@@ -160,7 +174,7 @@ export async function exchangeClientCredentialsAssertion(params: {
     policies: policies.filter(
       p => p.issuer === unverifiedIssuer && (p.audience ?? utsIssuer) === utsIssuer
     ),
-    verify: { requireIat: true },
+    verify: { requireIat: true, typ: UTS_CLIENT_AUTHENTICATION_JWT_TYPE },
     accepts: payload => {
       const parsed = claimsSchema.safeParse(payload);
       if (!parsed.success) return false;
@@ -169,11 +183,21 @@ export async function exchangeClientCredentialsAssertion(params: {
       if (parsed.data.jti !== unverified.data.jti) return false;
       return true;
     },
-    assertionReplay: {
-      jkt: replayKey,
-      jti: unverified.data.jti,
-      iat: Math.floor(unverified.data.iat),
+    // Key replay strictly on verified `iss` + SHA-256 hex of verified `jti` (always 64 chars,
+    // satisfying `dpop_proofs_jti_check` 16..128) and retain past `exp + clockTolerance`.
+    assertionReplay: async verified => {
+      const parsed = claimsSchema.parse(verified);
+      const [jkt, jtiDigest] = await Promise.all([
+        sha256(`client_assertion:${parsed.iss}`),
+        sha256(parsed.jti),
+      ]);
+      return {
+        jkt,
+        jti: Buffer.from(jtiDigest).toString('hex'),
+        expiresAt: new Date((Math.ceil(parsed.exp) + ASSERTION_REPLAY_CLOCK_MARGIN_SECONDS) * 1000),
+      };
     },
+    authFailure: { status: 401, error: 'invalid_client' },
     targetScope,
     signInferenceToken: params.signInferenceToken,
     isServiceAccountActive: params.isServiceAccountActive,

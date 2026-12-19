@@ -1,3 +1,13 @@
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import {
+  KILO_MCP_AUDIENCE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+  KILO_MCP_CATALOG_READ_SCOPE,
+  UTS_ACCESS_TOKEN_TYPE,
+  UTS_SCOPE_REGISTRY,
+  WORKLOAD_OIDC_CLIENT_ID,
+} from '@kilocode/uts-contracts';
+import { FEED_HEAD_TYPE, UTS_FEED_KID_PREFIX } from '@kilocode/verify';
 import { describe, expect, it } from 'vitest';
 import { createKiloMcpUts } from './reader';
 
@@ -26,11 +36,142 @@ async function reasonFor(url: string) {
   return decision.kind === 'refused' ? decision.reason : decision.kind;
 }
 
+function b64url(input: Uint8Array | string): string {
+  return Buffer.from(input).toString('base64url');
+}
+
+function signEd25519Jwt(
+  privateKey: ReturnType<typeof generateKeyPairSync>['privateKey'],
+  header: Record<string, unknown>,
+  payload: Record<string, unknown>
+): string {
+  const signingInput = `${b64url(JSON.stringify(header))}.${b64url(JSON.stringify(payload))}`;
+  const sig = sign(null, Buffer.from(signingInput), privateKey);
+  return `${signingInput}.${b64url(sig)}`;
+}
+
 describe('UTS reader resource match', () => {
   it('accepts the resource with a query string and refuses other paths or origins', async () => {
     // Past the resource check the unscoped token is refused for its scope, not its resource.
     expect(await reasonFor('http://localhost:8815/mcp?codemode=false')).toBe('scope_unregistered');
     expect(await reasonFor('http://localhost:8815/mcp/extra?codemode=false')).toBe('resource');
     expect(await reasonFor('https://evil.example/mcp?codemode=false')).toBe('resource');
+  });
+});
+
+describe('UTS reader workload-oidc service account admission', () => {
+  it('admits org-bound bot-sa-* workload-oidc tokens and refuses personal or non-bot subjects', async () => {
+    const issuer = 'http://localhost:8790';
+    const tokenKeys = generateKeyPairSync('ed25519');
+    const feedKeys = generateKeyPairSync('ed25519');
+    const tokenKid = 'uts-token-00-k1';
+    const feedKid = `${UTS_FEED_KID_PREFIX}1`;
+    const tokenJwk = {
+      ...(tokenKeys.publicKey.export({ format: 'jwk' }) as Record<string, unknown>),
+      kid: tokenKid,
+      alg: 'EdDSA',
+      use: 'sig',
+    };
+    const feedJwk = {
+      ...(feedKeys.publicKey.export({ format: 'jwk' }) as Record<string, unknown>),
+      kid: feedKid,
+      alg: 'EdDSA',
+      use: 'sig',
+    };
+    const now = Math.floor(Date.now() / 1000);
+    const listBytes = new Uint8Array(
+      new TextEncoder().encode(
+        JSON.stringify({
+          revoked_before: {},
+          revoked_sids: [],
+          revoked_kids: [],
+          revoked_pat_ids: [],
+          blocked_accounts: [],
+        })
+      )
+    );
+    const listHash = createHash('sha256').update(listBytes).digest('base64url');
+    const headJws = signEd25519Jwt(
+      feedKeys.privateKey,
+      { alg: 'EdDSA', kid: feedKid, typ: FEED_HEAD_TYPE },
+      { iat: now, list_hash: listHash }
+    );
+
+    const signedReader = createKiloMcpUts(() => ({
+      environment: 'development',
+      issuer,
+      sources: {
+        jwks: async () => ({
+          body: { keys: [tokenJwk, feedJwk] },
+          age: 0,
+          oldestAge: 0,
+        }),
+        revocation: {
+          head: async () => ({ head: headJws, list: listBytes }),
+          list: async () => listBytes,
+          lists: unavailable,
+        },
+      },
+      scopeRegistry: scope => UTS_SCOPE_REGISTRY[scope] ?? null,
+      delegation: unavailable,
+    }));
+
+    const mint = (claims: Record<string, unknown>) =>
+      signEd25519Jwt(
+        tokenKeys.privateKey,
+        { alg: 'EdDSA', kid: tokenKid, typ: UTS_ACCESS_TOKEN_TYPE },
+        {
+          iss: issuer,
+          env: 'development',
+          aud: KILO_MCP_AUDIENCE,
+          scope: KILO_MCP_CATALOG_READ_SCOPE,
+          client_id: WORKLOAD_OIDC_CLIENT_ID,
+          sid: '11111111-1111-4111-8111-111111111112',
+          iat: now,
+          exp: now + 300,
+          jti: crypto.randomUUID(),
+          amr: ['oidc'],
+          ...claims,
+        }
+      );
+
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const botSub = 'bot-sa-22222222-2222-4222-8222-222222222222';
+    const validRead = await signedReader.read(
+      mint({ sub: botSub, org: orgId }),
+      new Request('http://localhost:8815/mcp', { method: 'POST' }),
+      {},
+      () => {}
+    );
+    expect(validRead.kind).toBe('accepted');
+    if (validRead.kind === 'accepted') {
+      expect(validRead.props.clientId).toBe(WORKLOAD_OIDC_CLIENT_ID);
+      expect(validRead.props.organizationId).toBe(orgId);
+      expect(validRead.props.catalogScope).toBe(KILO_MCP_CATALOG_READ_SCOPE);
+    }
+
+    const validInvoke = await signedReader.read(
+      mint({ sub: botSub, org: orgId, scope: KILO_MCP_CATALOG_INVOKE_SCOPE }),
+      new Request('http://localhost:8815/mcp', { method: 'POST' }),
+      {},
+      () => {}
+    );
+    expect(validInvoke.kind).toBe('accepted');
+
+    const noOrg = await signedReader.read(
+      mint({ sub: botSub }),
+      new Request('http://localhost:8815/mcp', { method: 'POST' }),
+      {},
+      () => {}
+    );
+    expect(noOrg).toMatchObject({ kind: 'refused', reason: 'client_not_allowed' });
+
+    const humanSub = await signedReader.read(
+      mint({ sub: 'user-human-123', org: orgId }),
+      new Request('http://localhost:8815/mcp', { method: 'POST' }),
+      {},
+      () => {}
+    );
+    expect(humanSub).toMatchObject({ kind: 'refused', reason: 'client_not_allowed' });
   });
 });

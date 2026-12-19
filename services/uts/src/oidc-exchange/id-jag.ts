@@ -191,8 +191,12 @@ export async function exchangeIdJagAssertion(params: {
       const parsed = claims.safeParse(payload);
       if (!parsed.success) return false;
       const named = resourcesOfClaim(parsed.data.resource);
+      const scopeExplicitlyAuthorized =
+        inferredScope === WORKLOAD_OIDC_EXT_AUTH_SCOPES[0]
+          ? parsed.data.scope === undefined || parsed.data.scope.split(' ').includes(inferredScope)
+          : parsed.data.scope !== undefined && parsed.data.scope.split(' ').includes(inferredScope);
       return (
-        (parsed.data.scope === undefined || parsed.data.scope.split(' ').includes(inferredScope)) &&
+        scopeExplicitlyAuthorized &&
         namesWorkloadTarget(inferredScope, named, environment) &&
         request.resources.every(resource => named.includes(resource))
       );

@@ -72,6 +72,9 @@ export const WORKLOAD_OIDC_CLIENT_ID = 'workload-oidc';
 /** The `typ` header of an Identity Assertion JWT Authorization Grant (ID-JAG). */
 export const UTS_ID_JAG_JWT_TYPE = 'oauth-id-jag+jwt';
 
+/** RFC 10070 `typ` header required for `private_key_jwt` client authentication assertions. */
+export const UTS_CLIENT_AUTHENTICATION_JWT_TYPE = 'client-authentication+jwt';
+
 /** The DPoP proof algorithms UTS accepts (RFC 9449): asymmetric only. */
 export const UTS_DPOP_ALGORITHMS = ['EdDSA', 'ES256'] as const;
 

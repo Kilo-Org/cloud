@@ -41,7 +41,7 @@ import type { SignerAccess } from '../token/mint';
 import { type WorkGrantService, exchangeWorkSource } from '../workflow-grants/work-source';
 import type { IsServiceAccountActive } from '../oidc-exchange/endpoint';
 import type { WorkloadOidcStoreAccess } from '../oidc-exchange/http-handler';
-import { isActiveOidcPolicyForBot } from '../oidc-exchange/store';
+import { exchangeWorkloadOidcDelegated } from '../oidc-exchange/store';
 import { type ExchangeLimit, type ExchangeWindows, exchangeRetryAfter } from './limits';
 import type { PepperProof, RuntimeDelegations } from './delegations';
 
@@ -412,17 +412,25 @@ export async function handleTokenExchange(
     const workloadExchange = deps.workloadOidcExchange;
     const orgId = claims.org;
     try {
-      const [policyActive, accountStatus] = await Promise.all([
-        workloadExchange.withStore(store =>
-          isActiveOidcPolicyForBot(store, claims.sid, orgId, claims.sub)
-        ),
-        workloadExchange.isServiceAccountActive(orgId, claims.sub),
-      ]);
+      const accountStatus = await workloadExchange.isServiceAccountActive(orgId, claims.sub);
       if (accountStatus === 'unavailable') return temporarilyUnavailable();
-      stored =
-        policyActive && accountStatus === 'active'
-          ? { outcome: 'issued', tokenId: crypto.randomUUID() }
-          : { outcome: 'invalid_grant' };
+      stored = await workloadExchange.withStore(store =>
+        exchangeWorkloadOidcDelegated(store, {
+          environment: config.environment,
+          policyId: claims.sid,
+          orgId,
+          botUserId: claims.sub,
+          clientId: claims.client_id,
+          subjectScope: claims.scope,
+          subjectIssuedAt: new Date(claims.iat * 1000),
+          subjectTokenId: claims.jti,
+          subjectKid: kid,
+          scope,
+          actor,
+          lifetimeSeconds: lifetime,
+          serviceAccountActive: accountStatus === 'active',
+        })
+      );
     } catch (error) {
       return failureResponse(error, 'token_exchange');
     }

@@ -498,11 +498,11 @@ describe('RFC 8414 discovery of the ID-JAG grant', () => {
       { webClientReady: false, deviceServed: false, parServed: false }
     );
 
-  it('mints a kilo-mcp token with policy sid when an ID-JAG targets the MCP resource (SEP-990)', async () => {
+  it('mints a kilo-mcp token with policy sid only when both policy and ID-JAG explicitly authorize the MCP scope (SEP-990)', async () => {
     let signedClaims: Record<string, unknown> | undefined;
     const mcpResource = 'https://mcp.kiloapps.io/mcp';
     const result = await exchangeIdJagAssertion({
-      store: fakeStore([policy()]).store,
+      store: fakeStore([policy({ extraClaims: { scope: 'kilo-mcp:catalog.read' } })]).store,
       utsIssuer: UTS_ISSUER,
       environment: 'production',
       request: {
@@ -535,6 +535,48 @@ describe('RFC 8414 discovery of the ID-JAG grant', () => {
       scope: 'kilo-mcp:catalog.read',
       sid: 'pol-idjag',
     });
+
+    // Existing inference-only policy (no extraClaims.scope) must NOT mint MCP tokens
+    const noOptIn = await exchangeIdJagAssertion({
+      store: fakeStore([policy({ extraClaims: {} })]).store,
+      utsIssuer: UTS_ISSUER,
+      environment: 'production',
+      request: {
+        assertion: await idJag({
+          resource: mcpResource,
+          scope: 'kilo-mcp:catalog.invoke',
+        }),
+        clientId: BOT,
+        scope: 'kilo-mcp:catalog.invoke',
+        resources: [mcpResource],
+        dpop: VALID_DPOP,
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => 'never',
+      fetchImpl: jwksFetcher().fetcher,
+    });
+    expect(noOptIn).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+
+    // ID-JAG omitting scope claim must NOT mint MCP invoke even when policy opted in
+    const omittedScope = await exchangeIdJagAssertion({
+      store: fakeStore([policy({ extraClaims: { scope: 'kilo-mcp:catalog.invoke' } })]).store,
+      utsIssuer: UTS_ISSUER,
+      environment: 'production',
+      request: {
+        assertion: await idJag({
+          resource: mcpResource,
+          scope: undefined,
+        }),
+        clientId: BOT,
+        scope: 'kilo-mcp:catalog.invoke',
+        resources: [mcpResource],
+        dpop: VALID_DPOP,
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => 'never',
+      fetchImpl: jwksFetcher().fetcher,
+    });
+    expect(omittedScope).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
   });
 
   it('refuses an ID-JAG whose scope and RFC 8707 resource disagree', async () => {

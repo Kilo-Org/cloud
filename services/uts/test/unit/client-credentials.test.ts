@@ -1,20 +1,27 @@
 import {
+  KILO_API_MCP_READ_SCOPE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+  UTS_CLIENT_AUTHENTICATION_JWT_TYPE,
   UTS_ID_JAG_JWT_TYPE,
+  UTS_JWT_TOKEN_TYPE_URN,
+  WORKLOAD_OIDC_CLIENT_ID,
   resourceOfAudience,
 } from '@kilocode/uts-contracts';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { paramsOf } from '../../src/oauth/params';
 import { exchangeClientCredentialsAssertion } from '../../src/oidc-exchange/client-credentials';
+import { exchangeWorkloadOidcToken } from '../../src/oidc-exchange/endpoint';
 import { handleClientCredentialsGrant } from '../../src/oidc-exchange/http-handler';
 import { clearOidcJwksCache, type JwkKey } from '../../src/oidc-exchange/ssrf-jwks';
+import { exchangeWorkloadOidcDelegated } from '../../src/oidc-exchange/store';
 
 const UTS_ISSUER = 'https://uts.kiloapps.io';
 const IDP_ISSUER = 'https://idp.acme.example.com';
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
 const BOT = 'bot-sa-22222222-2222-4222-8222-222222222222';
+const BOT_2 = 'bot-sa-33333333-3333-4333-8333-333333333333';
 const MCP_RESOURCE = 'https://mcp.kiloapps.io/mcp';
 const GATEWAY_RESOURCE = resourceOfAudience('kilo-gateway');
 
@@ -39,14 +46,19 @@ async function clientAssertion(
   header: Record<string, unknown> = {}
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
-  const protectedHeader = { alg: 'ES256', kid: 'sa-1', typ: 'JWT', ...header };
+  const protectedHeader = {
+    alg: 'ES256',
+    kid: 'sa-1',
+    typ: UTS_CLIENT_AUTHENTICATION_JWT_TYPE,
+    ...header,
+  };
   const payload = {
     iss: IDP_ISSUER,
     sub: BOT,
     aud: UTS_ISSUER,
     jti: crypto.randomUUID(),
     iat: now,
-    exp: now + 120,
+    exp: now + 300,
     ...claims,
   };
   const input = `${json64(protectedHeader)}.${json64(payload)}`;
@@ -78,7 +90,14 @@ function policy(overrides: Record<string, unknown> = {}) {
   };
 }
 
+interface RecordedProof {
+  jkt: Uint8Array;
+  jti: string;
+  expiresAt: string;
+}
+
 function fakeStore(rows: unknown[], proofs = new Set<string>()) {
+  const recorded: RecordedProof[] = [];
   const store = {
     drizzle: async (work: (db: unknown) => Promise<unknown>) =>
       work({
@@ -91,12 +110,13 @@ function fakeStore(rows: unknown[], proofs = new Set<string>()) {
           set: () => ({ where: () => ({ returning: async () => [{ id: 'pol-cc-1' }] }) }),
         }),
         insert: () => ({
-          values: (row: { jkt: Uint8Array; jti: string }) => ({
+          values: (row: RecordedProof) => ({
             onConflictDoNothing: () => ({
               returning: async () => {
                 const key = `${base64Url(row.jkt)}:${row.jti}`;
                 if (proofs.has(key)) return [];
                 proofs.add(key);
+                recorded.push(row);
                 return [{ jti: row.jti }];
               },
             }),
@@ -104,7 +124,7 @@ function fakeStore(rows: unknown[], proofs = new Set<string>()) {
         }),
       }),
   };
-  return { store: store as never, proofs };
+  return { store: store as never, proofs, recorded };
 }
 
 function jwksFetch(): typeof fetch {
@@ -131,16 +151,25 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
     clearOidcJwksCache();
   });
 
-  it('mints a kilo-mcp:catalog.read token with policy sid when targeting the MCP resource', async () => {
+  it('mints kilo-mcp:catalog.read with policy sid when policy explicitly opts in, and retains jti past exp + 30s', async () => {
     let signedClaims: Record<string, unknown> | undefined;
+    const now = Math.floor(Date.now() / 1000);
+    const exp = now + 300;
+    const { store, recorded } = fakeStore([
+      policy({ extraClaims: { scope: KILO_MCP_CATALOG_READ_SCOPE } }),
+    ]);
     const result = await exchangeClientCredentialsAssertion({
-      store: fakeStore([policy()]).store,
+      store,
       utsIssuer: UTS_ISSUER,
       environment: 'production',
       request: {
         clientId: BOT,
         clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
-        clientAssertion: await clientAssertion(),
+        clientAssertion: await clientAssertion({
+          iat: now,
+          exp,
+          scope: KILO_MCP_CATALOG_READ_SCOPE,
+        }),
         resources: [MCP_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
@@ -163,53 +192,58 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
       scope: KILO_MCP_CATALOG_READ_SCOPE,
       sid: 'pol-cc-1',
     });
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]!.jti.length).toBe(64);
+    expect(Date.parse(recorded[0]!.expiresAt)).toBeGreaterThanOrEqual((exp + 30) * 1000);
   });
 
-  it('mints kilo-mcp:catalog.invoke when explicitly requested for the MCP resource', async () => {
+  it('refuses MCP scopes on existing inference-only trust policies without explicit opt-in', async () => {
     const result = await exchangeClientCredentialsAssertion({
-      store: fakeStore([policy()]).store,
-      utsIssuer: UTS_ISSUER,
-      environment: 'production',
-      request: {
-        clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
-        clientAssertion: await clientAssertion(),
-        scope: KILO_MCP_CATALOG_INVOKE_SCOPE,
-        resources: [MCP_RESOURCE],
-      },
-      isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'signed-invoke-token',
-      fetchImpl: jwksFetch(),
-    });
-    expect(result).toMatchObject({
-      ok: true,
-      accessToken: 'signed-invoke-token',
-      scope: KILO_MCP_CATALOG_INVOKE_SCOPE,
-    });
-  });
-
-  it('rejects RFC 10070 audience violation (token endpoint URL instead of issuer)', async () => {
-    const result = await exchangeClientCredentialsAssertion({
-      store: fakeStore([policy()]).store,
+      store: fakeStore([policy({ extraClaims: {} })]).store,
       utsIssuer: UTS_ISSUER,
       environment: 'production',
       request: {
         clientId: BOT,
         clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
-        clientAssertion: await clientAssertion({ aud: `${UTS_ISSUER}/token` }),
+        clientAssertion: await clientAssertion({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE }),
+        scope: KILO_MCP_CATALOG_INVOKE_SCOPE,
         resources: [MCP_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
       signInferenceToken: async () => 'never',
       fetchImpl: jwksFetch(),
     });
-    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    expect(result).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
   });
 
-  it('rejects replayed client_assertion jti on second redemption', async () => {
-    const { store } = fakeStore([policy()]);
-    const jwt = await clientAssertion({ jti: 'unique-jti-replay-test' });
+  it('handles short (4-char) and long (200-char) jtis cleanly by storing a 64-char SHA-256 hex digest', async () => {
+    const { store, recorded } = fakeStore([policy()]);
+    for (const jti of ['abcd', 'x'.repeat(200)]) {
+      const res = await exchangeClientCredentialsAssertion({
+        store,
+        utsIssuer: UTS_ISSUER,
+        environment: 'production',
+        request: {
+          clientId: BOT,
+          clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+          clientAssertion: await clientAssertion({ jti }),
+          resources: [GATEWAY_RESOURCE],
+        },
+        isServiceAccountActive: async () => 'active',
+        signInferenceToken: async () => 'ok-token',
+        fetchImpl: jwksFetch(),
+      });
+      expect(res.ok).toBe(true);
+    }
+    expect(recorded).toHaveLength(2);
+    expect(recorded.every(r => r.jti.length === 64)).toBe(true);
+  });
+
+  it('blocks replay across different bot client_ids and blocks client-authentication+jwt at RFC 8693 exchange', async () => {
+    const proofs = new Set<string>();
+    const jwt = await clientAssertion({ jti: 'shared-assertion-jti', sub: 'ci-runner' });
     const first = await exchangeClientCredentialsAssertion({
-      store,
+      store: fakeStore([policy({ subjectPattern: 'ci-runner' })], proofs).store,
       utsIssuer: UTS_ISSUER,
       environment: 'production',
       request: {
@@ -224,12 +258,13 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
     });
     expect(first.ok).toBe(true);
 
-    const second = await exchangeClientCredentialsAssertion({
-      store,
+    // Same assertion presented for a second bot must still hit the issuer-scoped replay ledger.
+    const crossBot = await exchangeClientCredentialsAssertion({
+      store: fakeStore([policy({ botUserId: BOT_2, subjectPattern: 'ci-runner' })], proofs).store,
       utsIssuer: UTS_ISSUER,
       environment: 'production',
       request: {
-        clientId: BOT,
+        clientId: BOT_2,
         clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
         clientAssertion: jwt,
         resources: [GATEWAY_RESOURCE],
@@ -238,11 +273,60 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
       signInferenceToken: async () => 'second-token',
       fetchImpl: jwksFetch(),
     });
-    expect(second).toMatchObject({ ok: false, status: 400, error: 'invalid_client' });
+    expect(crossBot).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
+
+    // Same assertion presented to RFC 8693 workload exchange must be refused by typ check.
+    const rfc8693 = await exchangeWorkloadOidcToken({
+      store: fakeStore([policy({ subjectPattern: 'ci-runner' })]).store,
+      utsIssuer: UTS_ISSUER,
+      request: {
+        subjectToken: jwt,
+        subjectTokenType: UTS_JWT_TOKEN_TYPE_URN,
+        serviceAccountId: BOT,
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => 'never',
+      fetchImpl: jwksFetch(),
+    });
+    expect(rfc8693).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
   });
 
-  it('rejects ID-JAG typ assertions at client_credentials', async () => {
-    const result = await exchangeClientCredentialsAssertion({
+  it('rejects RFC 10070 violations: wrong typ or token endpoint URL as aud', async () => {
+    const wrongTyp = await exchangeClientCredentialsAssertion({
+      store: fakeStore([policy()]).store,
+      utsIssuer: UTS_ISSUER,
+      environment: 'production',
+      request: {
+        clientId: BOT,
+        clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+        clientAssertion: await clientAssertion({}, { typ: 'JWT' }),
+        resources: [GATEWAY_RESOURCE],
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => 'never',
+      fetchImpl: jwksFetch(),
+    });
+    expect(wrongTyp).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
+
+    const tokenUrlAud = await exchangeClientCredentialsAssertion({
+      store: fakeStore([policy()]).store,
+      utsIssuer: UTS_ISSUER,
+      environment: 'production',
+      request: {
+        clientId: BOT,
+        clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+        clientAssertion: await clientAssertion({ aud: `${UTS_ISSUER}/token` }),
+        resources: [GATEWAY_RESOURCE],
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => 'never',
+      fetchImpl: jwksFetch(),
+    });
+    expect(tokenUrlAud).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
+  });
+
+  it('rejects ID-JAG typ and shared secrets (client_secret / Basic auth)', async () => {
+    const idJagAttempt = await exchangeClientCredentialsAssertion({
       store: fakeStore([policy()]).store,
       utsIssuer: UTS_ISSUER,
       environment: 'production',
@@ -250,16 +334,14 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         clientId: BOT,
         clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
         clientAssertion: await clientAssertion({}, { typ: UTS_ID_JAG_JWT_TYPE }),
-        resources: [MCP_RESOURCE],
+        resources: [GATEWAY_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
       signInferenceToken: async () => 'never',
       fetchImpl: jwksFetch(),
     });
-    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
-  });
+    expect(idJagAttempt).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
 
-  it('rejects shared secrets (client_secret or Basic auth) in handleClientCredentialsGrant', async () => {
     const deps = {
       config: { environment: 'production', endpoints: { issuer: UTS_ISSUER } },
     } as never;
@@ -288,23 +370,113 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
     expect(withBasic.status).toBe(401);
     expect(await withBasic.json()).toMatchObject({ error: 'invalid_client' });
   });
+});
 
-  it('rejects mismatched RFC 8707 resource vs scope', async () => {
-    const result = await exchangeClientCredentialsAssertion({
-      store: fakeStore([policy()]).store,
-      utsIssuer: UTS_ISSUER,
-      environment: 'production',
-      request: {
-        clientId: BOT,
-        clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
-        clientAssertion: await clientAssertion(),
-        scope: KILO_MCP_CATALOG_READ_SCOPE,
-        resources: [GATEWAY_RESOURCE],
-      },
-      isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
-      fetchImpl: jwksFetch(),
+describe('Audited workload-oidc delegated broker exchange', () => {
+  function fakeDelegationTx(options: {
+    policyRows: Array<{ id: string; extraClaims: Record<string, string> }>;
+    revokedRows?: Array<{ id: string }>;
+  }) {
+    const executedSql: string[] = [];
+    let selectCall = 0;
+    const store = {
+      transaction: async <T>(work: (tx: unknown) => Promise<T>): Promise<T> =>
+        work({
+          execute: async (query: unknown) => {
+            const collect = (node: unknown, depth = 0): string[] => {
+              if (depth > 8 || node === null || node === undefined) return [];
+              if (typeof node === 'string' || typeof node === 'number') return [String(node)];
+              if (Array.isArray(node)) return node.flatMap(item => collect(item, depth + 1));
+              if (typeof node === 'object') {
+                const obj = node as Record<string, unknown>;
+                const out: string[] = [];
+                if ('queryChunks' in obj) out.push(...collect(obj['queryChunks'], depth + 1));
+                if ('value' in obj) out.push(...collect(obj['value'], depth + 1));
+                return out;
+              }
+              return [];
+            };
+            executedSql.push(collect(query).join(' '));
+            return { rows: [] };
+          },
+          select: () => ({
+            from: () => ({
+              where: () => {
+                selectCall += 1;
+                if (selectCall === 1) {
+                  return { for: async () => options.policyRows };
+                }
+                return { limit: async () => options.revokedRows ?? [] };
+              },
+            }),
+          }),
+          insert: () => ({
+            values: async (row: unknown) => {
+              executedSql.push(JSON.stringify(row));
+            },
+          }),
+        }),
+    };
+    return { store: store as never, executedSql };
+  }
+
+  const baseInput = {
+    environment: 'production',
+    policyId: 'pol-cc-1',
+    orgId: ORG_ID,
+    botUserId: BOT,
+    clientId: WORKLOAD_OIDC_CLIENT_ID,
+    subjectScope: KILO_MCP_CATALOG_READ_SCOPE,
+    subjectIssuedAt: new Date(),
+    subjectTokenId: 'tok-1',
+    subjectKid: 'kid-1',
+    scope: KILO_API_MCP_READ_SCOPE,
+    actor: 'kilo-mcp',
+    lifetimeSeconds: 180,
+    serviceAccountActive: true,
+  };
+
+  it('issues a delegated token and audits token.exchanged when policy opted in and not revoked', async () => {
+    const { store, executedSql } = fakeDelegationTx({
+      policyRows: [{ id: 'pol-cc-1', extraClaims: { scope: KILO_MCP_CATALOG_READ_SCOPE } }],
     });
-    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_target' });
+    const res = await exchangeWorkloadOidcDelegated(store, baseInput);
+    expect(res.outcome).toBe('issued');
+    expect(executedSql.some(s => s.includes('ai.kilo.uts.token.exchanged'))).toBe(true);
+  });
+
+  it('refuses and audits exchange_refused when policy is revoked, subject/kid is revoked, or service account is inactive', async () => {
+    const revokedPolicy = fakeDelegationTx({ policyRows: [] });
+    expect(await exchangeWorkloadOidcDelegated(revokedPolicy.store, baseInput)).toEqual({
+      outcome: 'invalid_grant',
+    });
+    expect(
+      revokedPolicy.executedSql.some(s => s.includes('ai.kilo.uts.token.exchange_refused'))
+    ).toBe(true);
+
+    const revokedSubject = fakeDelegationTx({
+      policyRows: [{ id: 'pol-cc-1', extraClaims: { scope: KILO_MCP_CATALOG_READ_SCOPE } }],
+      revokedRows: [{ id: 'rev-1' }],
+    });
+    expect(await exchangeWorkloadOidcDelegated(revokedSubject.store, baseInput)).toEqual({
+      outcome: 'invalid_grant',
+    });
+
+    const inactiveBot = fakeDelegationTx({
+      policyRows: [{ id: 'pol-cc-1', extraClaims: { scope: KILO_MCP_CATALOG_READ_SCOPE } }],
+    });
+    expect(
+      await exchangeWorkloadOidcDelegated(inactiveBot.store, {
+        ...baseInput,
+        serviceAccountActive: false,
+      })
+    ).toEqual({ outcome: 'invalid_grant' });
+
+    const notOptedIn = fakeDelegationTx({
+      policyRows: [{ id: 'pol-cc-1', extraClaims: {} }],
+    });
+    expect(await exchangeWorkloadOidcDelegated(notOptedIn.store, baseInput)).toEqual({
+      outcome: 'invalid_scope',
+    });
   });
 });

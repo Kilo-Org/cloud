@@ -1,11 +1,16 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { and, desc, eq, or, sql } from 'drizzle-orm';
 import {
   UTS_OIDC_DEFAULT_TTL_SECONDS,
   UTS_OIDC_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { IdentityStore } from '../db/client';
-import { oidcTrustPolicies } from '../db/tables';
+import { oidcTrustPolicies, revocations } from '../db/tables';
+import { lockSubjectShared } from '../subjects/authority-locks';
+import { grantFeedExpiry } from '../revocation/entries';
 import { isValidOidcSubjectPattern } from './match';
 import { isAllowedOidcHttpsUrl } from './ssrf-jwks';
 
@@ -140,27 +145,132 @@ export async function listActiveOidcPoliciesForBot(
   return rows.map(toStoredPolicy);
 }
 
-export async function isActiveOidcPolicyForBot(
+export interface WorkloadOidcDelegatedExchangeInput {
+  environment: string;
+  policyId: string;
+  orgId: string;
+  botUserId: string;
+  clientId: string;
+  subjectScope: string;
+  subjectIssuedAt: Date;
+  subjectTokenId: string;
+  subjectKid: string;
+  scope: string;
+  actor: string;
+  lifetimeSeconds: number;
+  serviceAccountActive: boolean;
+}
+
+/**
+ * Audited, subject-locked delegated exchange for a `workload-oidc` MCP subject token.
+ * Mirrors `exchangeDelegated` in `src/token/delegated-store.ts`:
+ * 1. Acquires `lockSubjectShared(tx, botUserId)` before locking the trust policy row `FOR UPDATE`.
+ * 2. Re-verifies policy liveness + explicit MCP `extraClaims.scope` opt-in + service-account status.
+ * 3. Runs a fresh post-lock statement against `uts.revocations` for subject `revokedBefore` and `kid`.
+ * 4. Writes `ai.kilo.uts.token.exchanged` or `ai.kilo.uts.token.exchange_refused` audit rows.
+ */
+export async function exchangeWorkloadOidcDelegated(
   store: IdentityStore,
-  policyId: string,
-  orgId: string,
-  botUserId: string
-): Promise<boolean> {
-  if (!botUserId.startsWith('bot-sa-')) return false;
-  const rows = await store.drizzle(db =>
-    db
-      .select({ id: oidcTrustPolicies.id })
-      .from(oidcTrustPolicies)
-      .where(
-        and(
-          eq(oidcTrustPolicies.id, policyId),
-          eq(oidcTrustPolicies.orgId, orgId),
-          eq(oidcTrustPolicies.botUserId, botUserId),
-          eq(oidcTrustPolicies.status, 'active')
+  input: WorkloadOidcDelegatedExchangeInput
+): Promise<
+  { outcome: 'issued'; tokenId: string } | { outcome: 'invalid_grant' | 'invalid_scope' }
+> {
+  return await store.transaction(async tx => {
+    await lockSubjectShared(tx, input.botUserId);
+    let refusal: 'invalid_grant' | 'invalid_scope' | undefined;
+    if (!input.botUserId.startsWith('bot-sa-') || !input.serviceAccountActive) {
+      refusal = 'invalid_grant';
+    } else {
+      const [policyRow] = await tx
+        .select({
+          id: oidcTrustPolicies.id,
+          extraClaims: oidcTrustPolicies.extraClaims,
+        })
+        .from(oidcTrustPolicies)
+        .where(
+          and(
+            eq(oidcTrustPolicies.id, input.policyId),
+            eq(oidcTrustPolicies.orgId, input.orgId),
+            eq(oidcTrustPolicies.botUserId, input.botUserId),
+            eq(oidcTrustPolicies.status, 'active')
+          )
         )
-      )
-  );
-  return rows.length > 0;
+        .for('update');
+      if (!policyRow) {
+        refusal = 'invalid_grant';
+      } else {
+        // Post-lock fresh statement so concurrent subject/kid revocations are always visible.
+        const [revoked] = await tx
+          .select({ id: revocations.id })
+          .from(revocations)
+          .where(
+            or(
+              and(
+                eq(revocations.kind, 'subject'),
+                eq(revocations.subjectId, input.botUserId),
+                sql`date_trunc('second', ${revocations.revokedBefore}) >= ${input.subjectIssuedAt.toISOString()}::timestamptz`
+              ),
+              and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, input.subjectKid))
+            )
+          )
+          .limit(1);
+        const pinnedScope = parseExtraClaims(policyRow.extraClaims)['scope'];
+        const policyOptedIn =
+          typeof pinnedScope === 'string' &&
+          pinnedScope.trim().split(/\s+/).includes(input.subjectScope);
+        if (revoked !== undefined) {
+          refusal = 'invalid_grant';
+        } else if (
+          !policyOptedIn ||
+          !utsScopeEntry(input.subjectScope)?.delegatesTo.includes(input.scope)
+        ) {
+          refusal = 'invalid_scope';
+        }
+      }
+    }
+
+    const clientId = await auditClientId(input.clientId);
+    const attributes = {
+      grantType: 'token_exchange',
+      clientId,
+      clientKind: 'workload_oidc',
+      grantId: input.policyId,
+      actor: input.actor,
+      subjectTokenRef: input.subjectTokenId,
+      scopes: [input.scope],
+    };
+    if (refusal) {
+      await writeAuditEvent(tx, {
+        environment: input.environment,
+        type: 'ai.kilo.uts.token.exchange_refused',
+        classUid: 6003,
+        activityId: 1,
+        outcome: 'denied',
+        outcomeDetail: refusal,
+        accountId: input.botUserId,
+        attributes,
+      });
+      return { outcome: refusal };
+    }
+    const tokenId = randomUUID();
+    await writeAuditEvent(tx, {
+      environment: input.environment,
+      type: 'ai.kilo.uts.token.exchanged',
+      classUid: 6003,
+      activityId: 1,
+      outcome: 'success',
+      accountId: input.botUserId,
+      attributes: {
+        ...attributes,
+        subjectScope: input.subjectScope,
+        tokenRefs: [tokenId],
+        audiences: [input.scope.split(':', 1)[0]],
+        tokenLifetimeSeconds: [String(input.lifetimeSeconds)],
+        org: input.orgId,
+      },
+    });
+    return { outcome: 'issued', tokenId };
+  });
 }
 
 export async function listOidcPoliciesForOrg(
@@ -288,8 +398,8 @@ export async function revokeOidcTrustPolicy(
   policyId: string,
   revokedBy: string
 ): Promise<boolean> {
-  const updated = await store.drizzle(db =>
-    db
+  const updated = await store.transaction(async tx => {
+    const rows = await tx
       .update(oidcTrustPolicies)
       .set({
         status: 'revoked',
@@ -303,8 +413,16 @@ export async function revokeOidcTrustPolicy(
           eq(oidcTrustPolicies.status, 'active')
         )
       )
-      .returning({ id: oidcTrustPolicies.id })
-  );
+      .returning({ id: oidcTrustPolicies.id });
+    if (rows.length > 0) {
+      // Publish a `grant` revocation entry keyed by `policyId` (used as `sid` on MCP tokens)
+      // so `requiresSession: true` verifiers stop revoked-policy tokens on the feed.
+      await tx.execute(sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+        VALUES ('grant', ${policyId}, ${grantFeedExpiry})
+        ON CONFLICT (kind, subject_id) DO NOTHING`);
+    }
+    return rows;
+  });
   if (updated.length > 0) {
     oidcPolicyTouchCache.delete(policyId);
   }

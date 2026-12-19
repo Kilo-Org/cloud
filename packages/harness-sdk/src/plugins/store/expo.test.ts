@@ -168,6 +168,33 @@ it('reuses prepared writes across part kinds and exchange sizes', async () => {
   expect(counts.partsAfter).toBe(counts.partsBefore);
 });
 
+it('writes power-of-two batches capped at 32 rows and reuses their statements', async () => {
+  const { database, prepared } = standIn();
+  const sizes = [1, 2, 3, 32, 64, 40, 16, 48];
+  const counts: number[] = [];
+
+  await use(database, store =>
+    Effect.gen(function* () {
+      yield* store.create(session);
+      for (const size of sizes) {
+        const parts = Array.from({ length: size }, (_, index) =>
+          textPart(`prt_${String(size)}_${String(index)}`, `body ${String(size)} ${String(index)}`)
+        );
+        yield* store.append({
+          sessionId: session.id,
+          turns: [turnOf(`trn_${String(size)}`, parts)],
+          prompted: size,
+        });
+        counts.push(prepared('insert into "parts"'));
+      }
+    })
+  );
+
+  /* Each power-of-two shape through 32 is prepared once, and larger exchanges
+     reuse those shapes instead of preparing a new one of their own. */
+  expect(counts).toEqual([1, 2, 2, 3, 3, 4, 5, 5]);
+});
+
 it('prepares each SQL text once and runs it again for the next load', async () => {
   const { database, prepared } = standIn();
   const counts: number[] = [];

@@ -53,23 +53,28 @@ const partRow = (turn: Turn, part: TurnPart) => ({
 });
 
 /**
- * Writes rows in power-of-two batches so the number of distinct SQL shapes a
- * table sees stays bounded, however many rows an exchange carries. Order is
- * kept, and each batch finishes before the next one starts.
+ * Writes rows in power-of-two batches of at most 32 rows so the number of
+ * distinct SQL shapes a table sees stays bounded, however many rows an exchange
+ * carries. Order is kept, each batch finishes before the next one starts, and
+ * every row is copied once.
  */
 const writeChunks = async <A>(
   rows: readonly A[],
   write: (batch: A[]) => Promise<unknown>
 ): Promise<void> => {
-  if (rows.length === 0) {
-    return;
-  }
-  let size = 32;
-  while (size > rows.length) {
-    size /= 2;
-  }
-  await write(rows.slice(0, size));
-  await writeChunks(rows.slice(size), write);
+  const writeFrom = async (offset: number, size: number): Promise<void> => {
+    if (offset >= rows.length) {
+      return;
+    }
+    let batch = size;
+    while (batch > rows.length - offset) {
+      batch /= 2;
+    }
+    const next = offset + batch;
+    await write(rows.slice(offset, next));
+    await writeFrom(next, batch);
+  };
+  await writeFrom(0, 32);
 };
 
 /**

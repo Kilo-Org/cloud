@@ -186,7 +186,7 @@ it('round-trips every part kind and optional field across write chunks', async (
     { id: 'prt_006', kind: 'summary', body: 'sum' },
     { id: 'prt_007', kind: 'redacted', body: 'enc' },
   ];
-  const filler: readonly TurnPart[] = Array.from({ length: 25 }, (_, index) => ({
+  const filler: readonly TurnPart[] = Array.from({ length: 96 }, (_, index) => ({
     id: `prt_${String(index + varied.length).padStart(3, '0')}`,
     kind: 'text' as const,
     body: `filler ${String(index)}`,
@@ -208,6 +208,39 @@ it('round-trips every part kind and optional field across write chunks', async (
   );
 
   expect(loaded).toEqual(written);
+});
+
+it('copies each inserted row once while splitting an exchange into chunks', async () => {
+  class CountingRows<T> extends Array<T> {
+    static copied = 0;
+
+    override slice(start?: number, end?: number): CountingRows<T> {
+      const result = super.slice(start, end);
+      CountingRows.copied += result.length;
+      return result;
+    }
+  }
+
+  const db = database();
+  const parts: readonly TurnPart[] = Array.from({ length: 129 }, (_, index) => ({
+    id: `prt_${String(index).padStart(3, '0')}`,
+    kind: 'text' as const,
+    body: `row ${String(index)}`,
+  }));
+  const turns = new CountingRows<Turn>();
+  turns.push({ id: 'trn_1', sessionId: session.id, role: 'user', parts });
+  CountingRows.copied = 0;
+
+  await use(db, store =>
+    Effect.gen(function* () {
+      yield* store.create(session);
+      yield* store.append({ sessionId: session.id, turns, prompted: 0 });
+    })
+  );
+
+  /* The turn row and each of the 129 part rows copied exactly once; re-slicing
+     the tail each time would copy every remaining row again on every batch. */
+  expect(CountingRows.copied).toBe(parts.length + 1);
 });
 
 it('rolls back every chunk of an exchange when a later part fails', async () => {

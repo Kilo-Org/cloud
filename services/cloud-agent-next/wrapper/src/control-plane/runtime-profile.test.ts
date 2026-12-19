@@ -16,6 +16,7 @@ import {
   RuntimeProfileMismatchError,
   withRuntimeProfileEnvironment,
 } from './runtime-profile.js';
+import { closePinnedDescriptor, pinTrustedHome } from './sandbox-files.js';
 
 async function captureRejection(promise: Promise<unknown>): Promise<unknown> {
   return promise.then(
@@ -944,6 +945,293 @@ describe('runtime profile permission narrowing', () => {
       expect(bash?.['*']).not.toBe('allow');
     } finally {
       await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('runtime profile trusted staging', () => {
+  const profile = {
+    runtimeAgents: [{ slug: 'trusted-agent', name: 'Trusted agent', config: {} }],
+  };
+
+  it('rejects a symlinked HOME without writing through it', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-symlink-home-'));
+    try {
+      const target = path.join(root, 'target');
+      await fs.mkdir(target);
+      const home = path.join(root, 'home');
+      await fs.symlink(target, home);
+      const error = await captureRejection(materializeRuntimeProfile(home, profile));
+      expect(error).toMatchObject({ code: 'ELOOP' });
+      expect(await fs.readdir(target)).toEqual([]);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects non-sticky writable ancestors and writable HOMEs', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-untrusted-'));
+    try {
+      const shared = path.join(root, 'shared');
+      await fs.mkdir(shared);
+      await fs.chmod(shared, 0o777);
+      const nestedHome = path.join(shared, 'home');
+      await fs.mkdir(nestedHome);
+      expect(await captureRejection(materializeRuntimeProfile(nestedHome, profile))).toMatchObject({
+        code: 'EACCES',
+      });
+
+      const stickyHome = path.join(root, 'sticky-home');
+      await fs.mkdir(stickyHome);
+      await fs.chmod(stickyHome, 0o1777);
+      expect(await captureRejection(materializeRuntimeProfile(stickyHome, profile))).toMatchObject({
+        code: 'EACCES',
+      });
+    } finally {
+      await fs.chmod(path.join(root, 'shared'), 0o700).catch(() => undefined);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects symlinked internal config directories under HOME', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-symlink-config-'));
+    try {
+      const home = path.join(root, 'home');
+      const outside = path.join(root, 'outside');
+      await fs.mkdir(home);
+      await fs.mkdir(outside);
+      await fs.symlink(outside, path.join(home, '.config'));
+      expect(await captureRejection(materializeRuntimeProfile(home, profile))).toMatchObject({
+        code: 'ELOOP',
+      });
+      expect(await fs.readdir(outside)).toEqual([]);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects the filesystem root and parent traversal as HOME', async () => {
+    let rootError: unknown;
+    try {
+      const pin = pinTrustedHome('/');
+      closePinnedDescriptor(pin.fd);
+    } catch (error) {
+      rootError = error;
+    }
+    expect(rootError).toMatchObject({
+      code: 'EACCES',
+      message: 'Refusing filesystem root as home',
+    });
+    expect(await captureRejection(materializeRuntimeProfile('/tmp/../', profile))).toMatchObject({
+      code: 'EACCES',
+    });
+  });
+
+  it('does not remove an unverified staging path when it is replaced after creation', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-unverified-staging-'));
+    try {
+      const home = path.join(root, 'home');
+      const outside = path.join(root, 'outside');
+      await fs.mkdir(home);
+      await fs.mkdir(outside);
+      await fs.writeFile(path.join(outside, 'keep.txt'), 'Keep');
+      const realMkdtemp = fs.mkdtemp.bind(fs);
+      const realRm = fs.rm.bind(fs);
+      let stagingPath = '';
+      const mkdtempSpy = spyOn(fs, 'mkdtemp').mockImplementation((async (prefix: string) => {
+        const created = await realMkdtemp(prefix);
+        stagingPath = created;
+        await realRm(created, { recursive: true, force: true });
+        await fs.symlink(outside, created);
+        return created;
+      }) as unknown as typeof fs.mkdtemp);
+      const rmSpy = spyOn(fs, 'rm').mockImplementation((target, options) =>
+        realRm(target, options)
+      );
+      try {
+        const error = await captureRejection(materializeRuntimeProfile(home, profile));
+        expect(error).toMatchObject({ code: 'ELOOP' });
+        expect(stagingPath).not.toBe('');
+        expect(rmSpy.mock.calls.some(([target]) => target === stagingPath)).toBe(false);
+        expect(await fs.readFile(path.join(outside, 'keep.txt'), 'utf8')).toBe('Keep');
+      } finally {
+        mkdtempSpy.mockRestore();
+        rmSpy.mockRestore();
+      }
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not delete through a symlinked .kilocode during rollback', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-rollback-link-'));
+    try {
+      const home = path.join(root, 'home');
+      const outside = path.join(root, 'outside');
+      const kilocode = path.join(home, '.kilocode');
+      const moved = path.join(root, 'moved-kilocode');
+      await fs.mkdir(home);
+      await fs.mkdir(path.join(outside, 'skills'), { recursive: true });
+      await fs.writeFile(path.join(outside, 'skills', 'keep.txt'), 'Keep');
+      await materializeRuntimeProfile(home, previousProfile);
+      const config = profileConfigPath(home);
+      const rename = fs.rename.bind(fs);
+      const configError = new Error('config commit failed');
+      const renameSpy = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (to === config) {
+          await rename(kilocode, moved);
+          await fs.symlink(outside, kilocode);
+          throw configError;
+        }
+        await rename(from, to);
+      });
+      try {
+        const error = await captureRejection(materializeRuntimeProfile(home, nextProfile));
+        expect(error).toBeInstanceOf(AggregateError);
+        expect(
+          (error as AggregateError).errors.some(
+            item => (item as { code?: string } | undefined)?.code === 'ELOOP'
+          )
+        ).toBe(true);
+        expect(await fs.readFile(path.join(outside, 'skills', 'keep.txt'), 'utf8')).toBe('Keep');
+        expect(existsSync(path.join(outside, 'skills', 'next'))).toBe(false);
+      } finally {
+        renameSpy.mockRestore();
+      }
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects replacing HOME during async skill installation', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-race-'));
+    try {
+      const home = path.join(root, 'home');
+      const moved = path.join(root, 'moved-home');
+      await fs.mkdir(home);
+      let swapped = false;
+      const run: NonNullable<RuntimeSkillInstallOptions['run']> = async (
+        _command,
+        args,
+        options
+      ) => {
+        await fs.rename(home, moved);
+        await fs.symlink(moved, home);
+        swapped = true;
+        const name = args[args.indexOf('--skill') + 1]!;
+        const directory = path.join(String(options?.env?.HOME), '.agents/skills', name);
+        await fs.mkdir(directory, { recursive: true });
+        await fs.writeFile(path.join(directory, 'SKILL.md'), `# ${name}`);
+        return { exitCode: 0, stdout: '', stderr: '' };
+      };
+      const error = await captureRejection(
+        materializeRuntimeProfile(
+          home,
+          { runtimeSkills: [{ name: 'race', source: 'vercel-labs/skills' }] },
+          { run }
+        )
+      );
+      expect(swapped).toBe(true);
+      expect(error).toMatchObject({ code: 'ELOOP' });
+      expect(existsSync(profileConfigPath(moved))).toBe(false);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects pnpm cache directories with parent traversal before resolving', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-cache-traversal-'));
+    try {
+      const home = path.join(root, 'home');
+      const outside = path.join(root, 'outside');
+      await fs.mkdir(home);
+      await fs.mkdir(outside);
+      await fs.symlink(outside, path.join(home, 'link'));
+      const installer = skillsInstaller();
+      const error = await captureRejection(
+        materializeRuntimeProfile(home, skillsShProfile, {
+          run: installer.run,
+          pnpmCacheDir: `${home}${path.sep}link${path.sep}..${path.sep}cache`,
+        })
+      );
+      expect(error).toMatchObject({ code: 'EACCES' });
+      expect(installer.installs()).toBe(0);
+      expect(await fs.readdir(outside)).toEqual([]);
+      expect(existsSync(path.join(home, 'cache'))).toBe(false);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects symlinked and untrusted pnpm cache directories', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-cache-untrusted-'));
+    const shared = path.join(root, 'shared');
+    try {
+      const home = path.join(root, 'home');
+      const outside = path.join(root, 'outside');
+      await fs.mkdir(home);
+      await fs.mkdir(outside);
+      await fs.mkdir(shared);
+      await fs.chmod(shared, 0o777);
+      const cacheLink = path.join(home, 'cache');
+      await fs.symlink(outside, cacheLink);
+      const installer = skillsInstaller();
+      expect(
+        await captureRejection(
+          materializeRuntimeProfile(home, skillsShProfile, {
+            run: installer.run,
+            pnpmCacheDir: cacheLink,
+          })
+        )
+      ).toMatchObject({ code: 'ELOOP' });
+      expect(
+        await captureRejection(
+          materializeRuntimeProfile(home, skillsShProfile, {
+            run: installer.run,
+            pnpmCacheDir: shared,
+          })
+        )
+      ).toMatchObject({ code: 'EACCES' });
+      expect(installer.installs()).toBe(0);
+      expect(await fs.readdir(outside)).toEqual([]);
+      expect(await fs.readdir(shared)).toEqual([]);
+    } finally {
+      await fs.chmod(shared, 0o700).catch(() => undefined);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves the rollback AggregateError when HOME is replaced during rollback', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-rollback-home-'));
+    try {
+      const home = path.join(root, 'home');
+      const moved = path.join(root, 'moved-home');
+      await materializeRuntimeProfile(home, previousProfile);
+      const config = profileConfigPath(home);
+      const rename = fs.rename.bind(fs);
+      const configError = new Error('config commit failed');
+      const renameSpy = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (to === config) {
+          await rename(home, moved);
+          await fs.symlink(moved, home);
+          throw configError;
+        }
+        await rename(from, to);
+      });
+      try {
+        const error = await captureRejection(materializeRuntimeProfile(home, nextProfile));
+        expect(error).toBeInstanceOf(AggregateError);
+        expect((error as AggregateError).errors[0]).toBe(configError);
+        expect(
+          (error as AggregateError).errors.some(
+            item => (item as { code?: string } | undefined)?.code === 'ELOOP'
+          )
+        ).toBe(true);
+      } finally {
+        renameSpy.mockRestore();
+      }
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
     }
   });
 });

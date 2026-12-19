@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+import fs, { type Stats } from 'node:fs';
 import path from 'node:path';
 import type * as BunFFI from 'bun:ffi';
 import {
@@ -455,6 +455,397 @@ export function closePinnedDescriptor(fd: number): void {
   } catch {
     // Already closed.
   }
+}
+
+export type TrustedDirectoryPin = {
+  fd: number;
+  path: string;
+  dev: number;
+  ino: number;
+};
+
+type TrustedDirectoryRole = 'ancestor' | 'home' | 'internal';
+
+export type TrustedFileOptions = {
+  lexicalParent?: string;
+  createMode?: number;
+};
+
+function trustedPathError(code: string, message: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(message), { code });
+}
+
+function currentEuid(): number {
+  return typeof process.geteuid === 'function' ? process.geteuid() : 0;
+}
+
+function currentEgid(): number {
+  return typeof process.getegid === 'function' ? process.getegid() : 0;
+}
+
+function assertTrustedDirectoryStat(info: Stats, role: TrustedDirectoryRole, label: string): void {
+  if (!info.isDirectory()) {
+    throw trustedPathError('ENOTDIR', `Refusing non-directory path ${label}`);
+  }
+  const euid = currentEuid();
+  const egid = currentEgid();
+  if (role === 'ancestor') {
+    if (info.uid !== 0 && info.uid !== euid) {
+      throw trustedPathError('EACCES', `Refusing foreign-owned path ${label}`);
+    }
+  } else if (info.uid !== euid) {
+    throw trustedPathError('EACCES', `Refusing foreign-owned path ${label}`);
+  }
+  const sticky = (info.mode & 0o1000) !== 0;
+  if (role === 'ancestor' && sticky) return;
+  if ((info.mode & 0o002) !== 0) {
+    throw trustedPathError('EACCES', `Refusing writable path ${label}`);
+  }
+  if ((info.mode & 0o020) !== 0 && (euid === 0 || info.gid !== egid)) {
+    throw trustedPathError('EACCES', `Refusing writable path ${label}`);
+  }
+}
+
+function assertSafeComponent(name: string): void {
+  if (
+    name.length === 0 ||
+    name === '.' ||
+    name === '..' ||
+    name.includes('/') ||
+    name.includes('\\') ||
+    name.includes('\0')
+  ) {
+    throw trustedPathError('EACCES', 'Refusing unsafe path component');
+  }
+}
+
+function trustedChildTargetPath(
+  parentFd: number,
+  name: string,
+  lexicalParent: string | undefined
+): string {
+  if (lexicalParent !== undefined) return path.join(lexicalParent, name);
+  return path.join(pinnedDescriptorPath(parentFd), name);
+}
+
+function inspectTrustedChild(parentFd: number, name: string, message: string): Stats | null {
+  try {
+    return fs.lstatSync(path.join(pinnedDescriptorPath(parentFd), name));
+  } catch (error) {
+    if (error instanceof Error && 'code' in error) {
+      if (error.code === 'ENOENT') return null;
+      throw trustedPathError(String(error.code), message);
+    }
+    throw trustedPathError('EACCES', message);
+  }
+}
+
+function trustedChildOpenError(
+  info: Stats | null,
+  kind: 'directory' | 'file',
+  message: string
+): NodeJS.ErrnoException {
+  if (info === null) return trustedPathError('ENOENT', message);
+  if (info.isSymbolicLink()) return trustedPathError('ELOOP', message);
+  if (kind === 'directory' && !info.isDirectory()) return trustedPathError('ENOTDIR', message);
+  if (kind === 'file' && info.isDirectory()) return trustedPathError('EISDIR', message);
+  return trustedPathError('EACCES', message);
+}
+
+/**
+ * Bun's FFI reports no errno for a failed `*at` create. When the target is
+ * missing the creation itself failed (read-only parent, full disk, long name),
+ * which is a permission/capacity error rather than ENOENT.
+ */
+function trustedChildCreateError(name: string, message: string): NodeJS.ErrnoException {
+  if (Buffer.byteLength(name) > NAME_MAX) return trustedPathError('ENAMETOOLONG', message);
+  return trustedPathError('EACCES', message);
+}
+
+function isDarwinRootOwnedSymlink(targetPath: string): boolean {
+  try {
+    const info = fs.lstatSync(targetPath);
+    return info.isSymbolicLink() && info.uid === 0;
+  } catch {
+    return false;
+  }
+}
+
+function walkTrustedHome(home: string, create: boolean): TrustedDirectoryPin {
+  if (home.length === 0 || home.includes('\0')) {
+    throw trustedPathError('EINVAL', 'Invalid home path');
+  }
+  if (home.split(/[\\/]/).some(segment => segment === '..')) {
+    throw trustedPathError('EACCES', 'Refusing traversal in home path');
+  }
+  const resolved = path.resolve(home);
+  const segments = resolved.split(path.sep).filter(segment => segment.length > 0);
+  if (segments.length === 0) {
+    throw trustedPathError('EACCES', 'Refusing filesystem root as home');
+  }
+  const libc = loadLibc();
+  if (libc === null) {
+    throw trustedPathError('ENOSYS', 'Pinned directory traversal is unavailable');
+  }
+  const flags = flagsForArch();
+  let current: number;
+  try {
+    current = fs.openSync('/', O_RDONLY | fs.constants.O_DIRECTORY | flags.O_CLOEXEC);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error) throw error;
+    throw trustedPathError('EACCES', `Unable to open /`);
+  }
+  try {
+    for (let index = 0; index < segments.length; index++) {
+      const segment = segments[index]!;
+      const partialPath = path.join('/', ...segments.slice(0, index + 1));
+      const isDarwinSystemLink =
+        process.platform === 'darwin' &&
+        index === 0 &&
+        index < segments.length - 1 &&
+        (segment === 'var' || segment === 'tmp') &&
+        isDarwinRootOwnedSymlink(partialPath);
+      const noFollowFlags =
+        O_RDONLY |
+        flags.O_DIRECTORY |
+        flags.O_CLOEXEC |
+        (isDarwinSystemLink ? 0 : flags.O_NOFOLLOW);
+      let next = libc.openat(current, cstring(segment), noFollowFlags, 0);
+      let created = false;
+      let createAttempted = false;
+      if (next < 0 && create) {
+        createAttempted = true;
+        created = libc.mkdirat(current, cstring(segment), 0o700) === 0;
+        next = libc.openat(current, cstring(segment), noFollowFlags, 0);
+      }
+      if (next < 0) {
+        const message = `Refusing untrusted directory ${partialPath}`;
+        const info = inspectTrustedChild(current, segment, message);
+        if (info === null && createAttempted) throw trustedChildCreateError(segment, message);
+        throw trustedChildOpenError(info, 'directory', message);
+      }
+      if (created) libc.fchmod(next, 0o700);
+      const info = fs.fstatSync(next);
+      try {
+        assertTrustedDirectoryStat(
+          info,
+          index === segments.length - 1 ? 'home' : 'ancestor',
+          partialPath
+        );
+      } catch (error) {
+        closePinnedDescriptor(next);
+        throw error;
+      }
+      closePinnedDescriptor(current);
+      current = next;
+    }
+    const info = fs.fstatSync(current);
+    return { fd: current, path: resolved, dev: info.dev, ino: info.ino };
+  } catch (error) {
+    closePinnedDescriptor(current);
+    throw error;
+  }
+}
+
+/** Pins HOME by walking from / with descriptor-relative no-follow opens. */
+export function pinTrustedHome(home: string): TrustedDirectoryPin {
+  return walkTrustedHome(home, true);
+}
+
+/** Re-walks HOME and rejects a path replacement or untrusted identity. */
+export function verifyTrustedHome(home: string, expected?: { dev: number; ino: number }): void {
+  const pin = walkTrustedHome(home, false);
+  try {
+    if (expected !== undefined && (pin.dev !== expected.dev || pin.ino !== expected.ino)) {
+      throw trustedPathError('EACCES', `Refusing replaced home path ${pin.path}`);
+    }
+  } finally {
+    closePinnedDescriptor(pin.fd);
+  }
+}
+
+/** Opens a trusted child directory relative to a pinned parent without following symlinks. */
+export function openTrustedChildDirectory(
+  parentFd: number,
+  name: string,
+  options: { lexicalParent?: string } = {}
+): number | null {
+  assertSafeComponent(name);
+  const libc = loadLibc();
+  if (libc === null) {
+    throw trustedPathError('ENOSYS', 'Pinned directory traversal is unavailable');
+  }
+  const flags = flagsForArch();
+  const openFlags = O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC;
+  const fd = libc.openat(parentFd, cstring(name), openFlags, 0);
+  if (fd < 0) {
+    const targetPath = trustedChildTargetPath(parentFd, name, options.lexicalParent);
+    const message = `Refusing untrusted directory ${targetPath}`;
+    const info = inspectTrustedChild(parentFd, name, message);
+    if (info === null) return null;
+    throw trustedChildOpenError(info, 'directory', message);
+  }
+  try {
+    const info = fs.fstatSync(fd);
+    assertTrustedDirectoryStat(info, 'internal', name);
+    return fd;
+  } catch (error) {
+    closePinnedDescriptor(fd);
+    throw error;
+  }
+}
+
+/** Opens or creates a trusted child directory relative to a pinned parent. */
+export function ensureTrustedChildDirectory(
+  parentFd: number,
+  name: string,
+  options: { lexicalParent?: string } = {}
+): number {
+  assertSafeComponent(name);
+  const libc = loadLibc();
+  if (libc === null) {
+    throw trustedPathError('ENOSYS', 'Pinned directory traversal is unavailable');
+  }
+  const flags = flagsForArch();
+  const openFlags = O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC;
+  let fd = libc.openat(parentFd, cstring(name), openFlags, 0);
+  let created = false;
+  let createAttempted = false;
+  if (fd < 0) {
+    createAttempted = true;
+    created = libc.mkdirat(parentFd, cstring(name), 0o700) === 0;
+    fd = libc.openat(parentFd, cstring(name), openFlags, 0);
+  }
+  if (fd < 0) {
+    const targetPath = trustedChildTargetPath(parentFd, name, options.lexicalParent);
+    const message = `Refusing untrusted directory ${targetPath}`;
+    const info = inspectTrustedChild(parentFd, name, message);
+    if (info === null && createAttempted) throw trustedChildCreateError(name, message);
+    throw trustedChildOpenError(info, 'directory', message);
+  }
+  if (created) libc.fchmod(fd, 0o700);
+  try {
+    const info = fs.fstatSync(fd);
+    assertTrustedDirectoryStat(info, 'internal', name);
+    return fd;
+  } catch (error) {
+    closePinnedDescriptor(fd);
+    throw error;
+  }
+}
+
+/** Opens a file relative to a pinned parent without following symlinks. */
+export function openTrustedFileAt(
+  parentFd: number,
+  name: string,
+  options: { mode: 'read' | 'write' } & TrustedFileOptions
+): number {
+  assertSafeComponent(name);
+  const libc = loadLibc();
+  if (libc === null) {
+    throw trustedPathError('ENOSYS', 'Pinned directory traversal is unavailable');
+  }
+  const flags = flagsForArch();
+  const openFlags =
+    options.mode === 'read'
+      ? O_RDONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK | flags.O_CLOEXEC
+      : O_WRONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK | flags.O_CLOEXEC | flags.O_CREAT;
+  const fd = libc.openat(
+    parentFd,
+    cstring(name),
+    openFlags,
+    options.mode === 'write' ? (options.createMode ?? 0o600) : 0
+  );
+  if (fd < 0) {
+    const targetPath = trustedChildTargetPath(parentFd, name, options.lexicalParent);
+    const message = `Refusing untrusted file ${targetPath}`;
+    const info = inspectTrustedChild(parentFd, name, message);
+    if (info === null && options.mode === 'write') throw trustedChildCreateError(name, message);
+    throw trustedChildOpenError(info, 'file', message);
+  }
+  try {
+    const info = fs.fstatSync(fd);
+    if (info.isDirectory()) {
+      throw trustedPathError('EISDIR', `Refusing directory as file ${name}`);
+    }
+    if (!info.isFile()) {
+      throw trustedPathError('EACCES', `Refusing non-regular file ${name}`);
+    }
+    const euid = currentEuid();
+    const egid = currentEgid();
+    if (info.uid !== euid) {
+      throw trustedPathError('EACCES', `Refusing foreign-owned file ${name}`);
+    }
+    if (
+      (info.mode & 0o002) !== 0 ||
+      ((info.mode & 0o020) !== 0 && (euid === 0 || info.gid !== egid))
+    ) {
+      throw trustedPathError('EACCES', `Refusing writable file ${name}`);
+    }
+    if (options.mode === 'write') fs.ftruncateSync(fd, 0);
+    return fd;
+  } catch (error) {
+    closePinnedDescriptor(fd);
+    throw error;
+  }
+}
+
+/** Reads a trusted file relative to a pinned parent, returning null when absent. */
+export function readTrustedFileAt(
+  parentFd: number,
+  name: string,
+  options: TrustedFileOptions = {}
+): string | null {
+  let fd: number;
+  try {
+    fd = openTrustedFileAt(parentFd, name, { ...options, mode: 'read' });
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
+    throw error;
+  }
+  try {
+    return fs.readFileSync(fd, 'utf8');
+  } finally {
+    closePinnedDescriptor(fd);
+  }
+}
+
+/** Writes a trusted file relative to a pinned parent without following symlinks. */
+export function writeTrustedFileAt(
+  parentFd: number,
+  name: string,
+  data: string,
+  options: TrustedFileOptions = {}
+): void {
+  const mode = options.createMode ?? 0o600;
+  const fd = openTrustedFileAt(parentFd, name, { ...options, mode: 'write', createMode: mode });
+  try {
+    fs.writeFileSync(fd, data);
+    fs.fchmodSync(fd, mode);
+  } finally {
+    closePinnedDescriptor(fd);
+  }
+}
+
+/** Unlinks a file relative to a pinned parent without following symlinks. */
+export function unlinkTrustedFileAt(
+  parentFd: number,
+  name: string,
+  options: { lexicalParent?: string } = {}
+): 'removed' | 'missing' {
+  assertSafeComponent(name);
+  const libc = loadLibc();
+  if (libc === null) {
+    throw trustedPathError('ENOSYS', 'Pinned directory traversal is unavailable');
+  }
+  if (libc.unlinkat(parentFd, cstring(name), 0) === 0) return 'removed';
+  const targetPath = trustedChildTargetPath(parentFd, name, options.lexicalParent);
+  const message = `Refusing to remove untrusted file ${targetPath}`;
+  const info = inspectTrustedChild(parentFd, name, message);
+  if (info === null) return 'missing';
+  if (info.isDirectory()) throw trustedPathError('EISDIR', message);
+  if (info.isSymbolicLink()) throw trustedPathError('ELOOP', message);
+  throw trustedPathError('EACCES', message);
 }
 
 export type SandboxFilesOptions = {

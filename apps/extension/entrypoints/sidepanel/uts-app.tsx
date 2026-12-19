@@ -25,6 +25,7 @@ import {
   LEGACY_ACCOUNT_FENCE_KEY,
   migrateAccountStorage,
   quarantineAccountStorage,
+  RETIRED_AUTH_STORAGE_KEY,
 } from '@/src/shared/account-storage';
 import { resetAnalyticsUser } from '@/src/shared/analytics';
 import { retireUtsOrgSessions, revokeRetiredUtsOrgSessions } from '@/src/shared/uts-org-session';
@@ -704,6 +705,16 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
       async () => {
         try {
           await withStoresLock(async () => {
+            /*
+             * The device-code credential of an older build is removed, never used. Its unkeyed
+             * stores belong to an account UTS cannot name, so admission must clear them instead
+             * of adopting them.
+             */
+            const retired = await storage.getItem<unknown>(RETIRED_AUTH_STORAGE_KEY);
+            if (retired !== null && retired !== undefined) {
+              await storage.setItem(LEGACY_ACCOUNT_FENCE_KEY, true);
+              await storage.removeItem(RETIRED_AUTH_STORAGE_KEY);
+            }
             const pending = await readPendingIntent();
             if (pending === 'unreadable') {
               update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });

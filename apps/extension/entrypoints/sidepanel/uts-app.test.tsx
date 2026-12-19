@@ -23,11 +23,15 @@ const state = vi.hoisted(() => ({
   clearAccountScopedState:
     vi.fn<(queryClient?: unknown, subject?: string | null) => Promise<void>>(),
   corrupt: false,
+  failingGets: new Set<string>(),
   failingRemovals: new Set<string>(),
+  failingSets: new Set<string>(),
   heldLocks: new Set<string>(),
   lockNames: [] as string[],
   migrate: vi.fn<() => Promise<void>>(),
   nextChecks: [] as unknown[],
+  ops: [] as string[],
+  quarantine: vi.fn<() => Promise<void>>(),
   retireOrgSessions: vi.fn<() => Promise<void>>(),
   revokeOrgSessions: vi.fn<() => Promise<void>>(),
   session: undefined as unknown,
@@ -40,8 +44,15 @@ const state = vi.hoisted(() => ({
 vi.mock('#imports', () => ({
   browser: { identity: {} },
   storage: {
-    getItem: (key: string) => Promise.resolve(state.storageValues.get(key)),
+    getItem: (key: string) => {
+      if (state.failingGets.has(key)) {
+        state.failingGets.delete(key);
+        return Promise.reject(new Error('storage unavailable'));
+      }
+      return Promise.resolve(state.storageValues.get(key));
+    },
     removeItem: (key: string) => {
+      state.ops.push(`remove:${key}`);
       if (state.failingRemovals.has(key)) {
         state.failingRemovals.delete(key);
         return Promise.reject(new Error('storage unavailable'));
@@ -56,6 +67,11 @@ vi.mock('#imports', () => ({
       return Promise.resolve();
     },
     setItem: (key: string, value: unknown) => {
+      state.ops.push(`set:${key}`);
+      if (state.failingSets.has(key)) {
+        state.failingSets.delete(key);
+        return Promise.reject(new Error('storage unavailable'));
+      }
       state.storageValues.set(key, value);
       return Promise.resolve();
     },
@@ -76,7 +92,8 @@ vi.mock('./account-state', () => ({
 vi.mock('@/src/shared/account-storage', () => ({
   LEGACY_ACCOUNT_FENCE_KEY: 'local:kiloLegacyAccountFence',
   migrateAccountStorage: () => state.migrate(),
-  quarantineAccountStorage: () => Promise.resolve(),
+  quarantineAccountStorage: () => state.quarantine(),
+  RETIRED_AUTH_STORAGE_KEY: 'local:kiloAuth',
 }));
 
 vi.mock('@/src/shared/uts-org-session', () => ({
@@ -152,14 +169,19 @@ const renderApp = () => {
 beforeEach(() => {
   state.channel = undefined;
   state.corrupt = false;
+  state.failingGets = new Set();
   state.failingRemovals = new Set();
+  state.failingSets = new Set();
   state.heldLocks = new Set();
   state.lockNames = [];
+  state.ops = [];
   state.clearAccountScopedState.mockReset();
   state.clearAccountScopedState.mockResolvedValue();
   state.migrate.mockReset();
   state.migrate.mockResolvedValue();
   state.nextChecks = [];
+  state.quarantine.mockReset();
+  state.quarantine.mockResolvedValue();
   state.retireOrgSessions.mockReset();
   state.retireOrgSessions.mockResolvedValue();
   state.revokeOrgSessions.mockReset();
@@ -174,6 +196,100 @@ beforeEach(() => {
 });
 
 describe('UTS panel account lifecycle', () => {
+  it('writes nothing when no retired credential exists', async () => {
+    state.session = { kind: 'signedOut' };
+    state.stored = undefined;
+
+    renderApp();
+
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(state.ops).toStrictEqual([]);
+    expect(state.storageValues.has('local:kiloLegacyAccountFence')).toBe(false);
+  });
+
+  it('writes nothing when the retired credential is null', async () => {
+    state.session = { kind: 'signedOut' };
+    state.stored = undefined;
+    state.storageValues.set('local:kiloAuth', null);
+
+    renderApp();
+
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(state.ops).toStrictEqual([]);
+    expect(state.storageValues.has('local:kiloLegacyAccountFence')).toBe(false);
+    expect(state.storageValues.has('local:kiloAuth')).toBe(true);
+  });
+
+  it('fences an older device-code account before removing its credential', async () => {
+    state.session = { kind: 'signedOut' };
+    state.stored = undefined;
+    state.storageValues.set('local:kiloAuth', { token: 'token-1' });
+
+    renderApp();
+
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(state.ops).toStrictEqual(['set:local:kiloLegacyAccountFence', 'remove:local:kiloAuth']);
+    expect(state.storageValues.get('local:kiloLegacyAccountFence')).toBe(true);
+    expect(state.storageValues.has('local:kiloAuth')).toBe(false);
+  });
+
+  it('retries retired-credential cleanup when the credential cannot be read', async () => {
+    state.storageValues.set('local:kiloAuth', { token: 'token-1' });
+    state.failingGets.add('local:kiloAuth');
+
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
+    expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
+    expect(state.ops).toStrictEqual([]);
+    expect(state.storageValues.has('local:kiloAuth')).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    expect(state.storageValues.has('local:kiloAuth')).toBe(false);
+    expect(state.storageValues.has('local:kiloLegacyAccountFence')).toBe(false);
+    expect(state.quarantine).toHaveBeenCalled();
+  });
+
+  it('keeps the retired credential when its ownership fence cannot be written', async () => {
+    state.storageValues.set('local:kiloAuth', { token: 'token-1' });
+    state.failingSets.add('local:kiloLegacyAccountFence');
+
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
+    expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
+    expect(state.ops).toStrictEqual(['set:local:kiloLegacyAccountFence']);
+    expect(state.storageValues.has('local:kiloAuth')).toBe(true);
+    expect(state.storageValues.has('local:kiloLegacyAccountFence')).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    expect(state.storageValues.has('local:kiloAuth')).toBe(false);
+    expect(state.storageValues.has('local:kiloLegacyAccountFence')).toBe(false);
+  });
+
+  it('retries retired-credential cleanup when its removal fails', async () => {
+    state.storageValues.set('local:kiloAuth', { token: 'token-1' });
+    state.failingRemovals.add('local:kiloAuth');
+
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
+    expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
+    expect(state.ops).toStrictEqual(['set:local:kiloLegacyAccountFence', 'remove:local:kiloAuth']);
+    expect(state.storageValues.has('local:kiloAuth')).toBe(true);
+    expect(state.storageValues.get('local:kiloLegacyAccountFence')).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    expect(state.storageValues.has('local:kiloAuth')).toBe(false);
+    expect(state.storageValues.has('local:kiloLegacyAccountFence')).toBe(false);
+  });
+
   it('mounts the grant-keyed panel for a confirmed session', async () => {
     renderApp();
 

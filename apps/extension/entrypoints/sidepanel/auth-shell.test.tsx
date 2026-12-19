@@ -29,29 +29,18 @@ const SAVE_ERROR_COPY = "Couldn't save the setting. Try again.";
 const FIREFOX_HINT = 'Firefox is blocking usage data collection.';
 const TOGGLE_NAME = 'Share usage analytics';
 
-const createDeferred = <T,>(): {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-} => {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>(res => {
-    resolve = res;
-  });
-  return { promise, resolve };
-};
-
 const renderRow = (userEmail: string | undefined = 'user@example.com') => {
   const view = render(<AnalyticsSettingsRow userEmail={userEmail} />);
   const toggle = view.getByLabelText(TOGGLE_NAME) as HTMLButtonElement;
   return { ...view, toggle };
 };
 
-describe('AnalyticsSettingsRow', () => {
+describe('analytics settings row', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetFirefoxUsageDataGranted.mockResolvedValue(true);
     mockLoadAnalyticsOptOut.mockResolvedValue(false);
-    mockSetAnalyticsOptOut.mockResolvedValue(undefined);
+    mockSetAnalyticsOptOut.mockResolvedValue();
   });
 
   afterEach(() => {
@@ -59,7 +48,7 @@ describe('AnalyticsSettingsRow', () => {
   });
 
   it('renders enabled and disabled while loading without hints or errors', () => {
-    const load = createDeferred<boolean>();
+    const load = Promise.withResolvers<boolean>();
     mockLoadAnalyticsOptOut.mockReturnValueOnce(load.promise);
 
     const { queryByText, toggle } = renderRow();
@@ -96,7 +85,7 @@ describe('AnalyticsSettingsRow', () => {
   });
 
   it('optimistically disables while saving opt-out and sends no identity', async () => {
-    const save = createDeferred<void>();
+    const save = Promise.withResolvers<void>();
     mockSetAnalyticsOptOut.mockReturnValueOnce(save.promise);
     const { toggle } = renderRow();
     await waitFor(() => {
@@ -108,7 +97,7 @@ describe('AnalyticsSettingsRow', () => {
     expect(toggle.disabled).toBe(true);
     expect(mockSetAnalyticsOptOut).toHaveBeenCalledWith(storage, true, undefined);
 
-    save.resolve(undefined);
+    save.resolve();
     await waitFor(() => {
       expect(toggle.disabled).toBe(false);
     });
@@ -116,7 +105,7 @@ describe('AnalyticsSettingsRow', () => {
   });
 
   it('ignores clicks while saving', async () => {
-    const save = createDeferred<void>();
+    const save = Promise.withResolvers<void>();
     mockSetAnalyticsOptOut.mockReturnValueOnce(save.promise);
     const { toggle } = renderRow();
     await waitFor(() => {
@@ -125,9 +114,10 @@ describe('AnalyticsSettingsRow', () => {
 
     fireEvent.click(toggle);
     fireEvent.click(toggle);
-    expect(mockSetAnalyticsOptOut).toHaveBeenCalledTimes(1);
+    // eslint-disable-next-line vitest/prefer-called-times -- current linter also requires CalledOnce.
+    expect(mockSetAnalyticsOptOut).toHaveBeenCalledOnce();
 
-    save.resolve(undefined);
+    save.resolve();
     await waitFor(() => {
       expect(toggle.disabled).toBe(false);
     });
@@ -177,7 +167,7 @@ describe('AnalyticsSettingsRow', () => {
     expect(toggle.disabled).toBe(false);
     expect(mockSetAnalyticsOptOut).toHaveBeenCalledWith(storage, true, undefined);
 
-    mockSetAnalyticsOptOut.mockResolvedValueOnce(undefined);
+    mockSetAnalyticsOptOut.mockResolvedValueOnce();
     fireEvent.click(toggle);
     await waitFor(() => {
       expect(toggle.disabled).toBe(false);
@@ -196,9 +186,9 @@ describe('AnalyticsSettingsRow', () => {
   });
 
   it('does not update state when unmounted before the initial load resolves', async () => {
-    const load = createDeferred<boolean>();
+    const load = Promise.withResolvers<boolean>();
     mockLoadAnalyticsOptOut.mockReturnValueOnce(load.promise);
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(console, 'error').mockReturnValue();
 
     const { unmount } = renderRow();
     unmount();

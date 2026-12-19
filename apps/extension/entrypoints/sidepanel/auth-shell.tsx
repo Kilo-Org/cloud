@@ -25,6 +25,9 @@ import { WorkflowSettings } from './workflow-settings';
 const iconButtonClassName =
   'flex size-8 items-center justify-center rounded-md border border-border bg-surface-overlay text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background';
 
+const ANALYTICS_SAVE_ERROR_MESSAGE = "Couldn't save the setting. Try again.";
+const FIREFOX_USAGE_DATA_BLOCKED_HINT = 'Firefox is blocking usage data collection.';
+
 const IconButton = ({
   ariaLabel,
   children,
@@ -122,14 +125,14 @@ export const AnalyticsSettingsRow = ({
           <p className="type-label mt-0.5 leading-4 text-foreground-muted">
             Helps improve Kilo. No page content is collected.
           </p>
-          {!firefoxUsageDataGranted ? (
+          {firefoxUsageDataGranted ? null : (
             <p className="type-label mt-1 leading-4 text-foreground-muted">
-              Firefox is blocking usage data collection.
+              {FIREFOX_USAGE_DATA_BLOCKED_HINT}
             </p>
-          ) : null}
+          )}
           {saveError ? (
             <p className="type-label mt-1 leading-4 text-status-red-400">
-              Couldn't save the setting. Try again.
+              {ANALYTICS_SAVE_ERROR_MESSAGE}
             </p>
           ) : null}
         </div>

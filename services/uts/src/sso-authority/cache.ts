@@ -195,5 +195,6 @@ export const { memoize: memoizeOrgsDirectory, reset: resetOrgsDirectoryCache } =
     request.appOrganizationId === undefined
       ? null
       : `${request.appUserId}:${request.appOrganizationId.toLowerCase()}`,
-  () => 'skip'
+  () => 'skip',
+  () => ({ outcome: 'retry' })
 );

@@ -266,6 +266,7 @@ import {
 import { createPreparationProgressRecorder } from '../../session/preparation-progress.js';
 import { isControlSession, sessionIdFromDoName } from '../../session-identity.js';
 import {
+  createPreparationOutputBuffer,
   finalizePreparationAttempt,
   getPreparationSnapshots,
   listPreparationAttempts,
@@ -1286,6 +1287,20 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     string,
     ReturnType<typeof createPreparationProgressRecorder>
   >();
+  /**
+   * Coalesces streamed setup-command output snapshots: live chunks broadcast
+   * immediately, while SQLite upserts and 64 KB tail compaction run once per
+   * interval, lifecycle transition, or preparation snapshot read.
+   */
+  private readonly preparationOutputBuffer: ReturnType<typeof createPreparationOutputBuffer>;
+  /**
+   * Resolved command step ids for the fast output path, keyed by attempt,
+   * phase, and command. Cleared on every preparation lifecycle transition.
+   */
+  private readonly setupOutputSteps = new Map<
+    string,
+    { stepId: string; triggerMessageId: string; step: PreparingStep }
+  >();
 
   /**
    * Sandbox-peer factory. The default resolves the production `SANDBOX_CONTROL`
@@ -1384,6 +1399,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         logger
           .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
           .error('Streamed part text flush failed'),
+    });
+    this.preparationOutputBuffer = createPreparationOutputBuffer({
+      eventQueries: this.eventQueries,
+      sessionId: this.sessionId,
+      broadcast: event => this.broadcast(event),
     });
     this.reportOutbox = createReportOutbox({
       storage: ctx.storage,
@@ -5147,6 +5167,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // The prepare may already have accepted the turn, so any open turn owns it.
     const head = oldestOpenMessage(this.messages);
     if (head === undefined) return false;
+    this.clearSetupOutputState(parsed.attemptId);
     const recorder = this.preparationRecorder(parsed.attemptId, head.messageId);
     recorder.recordNotice('workspace_reset', parsed.detail);
     // A branch operation can prepare a ready route before the first turn, so
@@ -7339,6 +7360,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     completed?: PersonalSessionDeletionReceipt,
     consumedBotLaunch = this.metadata?.auth.botRuntime === true
   ): Promise<void> {
+    // Cancel before any await so a timer cannot write back into wiped storage.
+    this.cancelPreparationOutput();
     const locator = await this.acceptedHandleLocatorForWipe();
     // A later flush must not write buffered text back into wiped storage.
     this.partText.clear();
@@ -7469,6 +7492,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.historyHydrations.clear();
     this.worktreePreparationGeneration = undefined;
     this.preparationRecorders.clear();
+    this.cancelPreparationOutput();
   }
 
   /** Worker-facing terminal RPC (spec §10); routing/handler wiring is C1. */
@@ -7988,6 +8012,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           head !== undefined &&
           (!stepless || readPreparationAttempt(this.eventQueries, route.attemptId) === null)
         ) {
+          this.clearSetupOutputState(route.attemptId);
           this.preparationRecorder(route.attemptId, head.messageId).onProgress(
             publicStep,
             (view.state === 'preparing' ? view.detail : undefined) ??
@@ -8580,6 +8605,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * is the oldest queued message. The recorder owns step continuity and the
    * materialized attempt snapshots that a stream reconnect replays.
    */
+  /** Persist pending setup output and drop its cached step resolution for an attempt. */
+  private clearSetupOutputState(attemptId: string): void {
+    this.preparationOutputBuffer.invalidateAttempt(attemptId);
+    const prefix = `${attemptId}\u0000`;
+    for (const key of this.setupOutputSteps.keys()) {
+      if (key.startsWith(prefix)) this.setupOutputSteps.delete(key);
+    }
+  }
+
+  /** Drop all buffered preparation output without writing it back. */
+  private cancelPreparationOutput(): void {
+    this.preparationOutputBuffer.cancel();
+    this.setupOutputSteps.clear();
+  }
+
   private preparationRecorder(
     attemptId: string,
     triggerMessageId: string
@@ -8609,10 +8649,33 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private recordSetupEvent(event: ControlPlaneSetupEvent): void {
     if (this.route.state !== 'preparing') return;
     const attemptId = this.route.attemptId;
-    const attempt = readPreparationAttempt(this.eventQueries, attemptId);
-    if (attempt?.status !== 'running') return;
     const kind = event.properties.kind;
     const phaseKey = setupCommandPhase(kind);
+    const command = event.properties.command;
+    const isOutput = event.type === CONTROL_PLANE_SETUP_EVENTS.output;
+    const mappingKey = `${attemptId}\u0000${phaseKey}\u0000${command}`;
+    if (isOutput) {
+      const cached = this.setupOutputSteps.get(mappingKey);
+      if (cached !== undefined) {
+        this.preparationOutputBuffer.recordOutput({
+          attemptId,
+          triggerMessageId: cached.triggerMessageId,
+          step: cached.step,
+          message: `${setupCommandLabel(kind, command, undefined)} output`,
+          stepId: cached.stepId,
+          output: event.properties.output,
+          timestamp: Date.now(),
+        });
+        return;
+      }
+      // A slow output path after eviction/no cached step: flush pending output
+      // before reading so the snapshots and revision base are current.
+      this.preparationOutputBuffer.flush();
+    } else {
+      this.clearSetupOutputState(attemptId);
+    }
+    const attempt = readPreparationAttempt(this.eventQueries, attemptId);
+    if (attempt?.status !== 'running') return;
     let steps = readPreparationSteps(this.eventQueries, attemptId);
     let phase = steps.findLast(step => step.kind === 'phase' && (step.key as string) === phaseKey);
     const latestPhase = steps.findLast(step => step.kind === 'phase');
@@ -8622,6 +8685,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         (event.type === CONTROL_PLANE_SETUP_EVENTS.started ||
           event.type === CONTROL_PLANE_SETUP_EVENTS.output))
     ) {
+      this.clearSetupOutputState(attemptId);
       this.preparationRecorder(attemptId, attempt.triggerMessageId).onProgress(
         phaseKey,
         setupCommandPhaseTitle(kind)
@@ -8630,7 +8694,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       phase = steps.findLast(step => step.kind === 'phase' && (step.key as string) === phaseKey);
     }
     if (phase === undefined) return;
-    const command = event.properties.command;
     const commandId = `setup_command:${command - 1}`;
     const stepId =
       phase.id === `phase:${phaseKey}` && phaseKey === 'setup_commands'
@@ -8685,13 +8748,28 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       base.revision += 1;
     }
 
-    if (event.type === CONTROL_PLANE_SETUP_EVENTS.output) {
-      apply({
-        ...base,
+    if (isOutput) {
+      this.setupOutputSteps.set(mappingKey, {
+        stepId,
+        triggerMessageId: attempt.triggerMessageId,
+        step: phaseKey as PreparingStep,
+      });
+      this.preparationOutputBuffer.recordOutput({
+        attemptId,
+        triggerMessageId: attempt.triggerMessageId,
+        step: phaseKey as PreparingStep,
         message: `${setupCommandLabel(kind, command, undefined)} output`,
-        action: 'step_output',
         stepId,
         output: event.properties.output,
+        timestamp: base.timestamp,
+      });
+      return;
+    }
+    if (event.type === CONTROL_PLANE_SETUP_EVENTS.started) {
+      this.setupOutputSteps.set(mappingKey, {
+        stepId,
+        triggerMessageId: attempt.triggerMessageId,
+        step: phaseKey as PreparingStep,
       });
     }
 
@@ -8721,6 +8799,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     outcome: PreparationOutcome,
     diagnosticReason?: string
   ): void {
+    this.clearSetupOutputState(attemptId);
     this.preparationRecorders.delete(attemptId);
     const attempt = readPreparationAttempt(this.eventQueries, attemptId);
     const timestamp = Date.now();

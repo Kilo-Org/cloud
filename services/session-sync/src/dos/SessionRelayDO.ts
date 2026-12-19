@@ -65,6 +65,9 @@ const attachmentSchema = z.strictObject({
 });
 type Attachment = z.infer<typeof attachmentSchema>;
 type CommandRow = typeof relayCommands.$inferSelect;
+type CommandOutcome =
+  | { ok: true; body: { commandID: string; status: CommandRow['status'] } }
+  | { ok: false; error: { status: number; code: string; message: string } };
 type EventEntry = { seq: number; at: number; encoded: string; bytes: number };
 type WatchSubject = { userID: string; tenant: Tenant; sessionID: string };
 
@@ -82,6 +85,10 @@ function error(status: number, code: string, message: string): Response {
       String(Math.max(1, Math.ceil((60_000 - (Date.now() % 60_000)) / 1000)))
     );
   return Response.json({ error: { code, message } }, { status, headers });
+}
+
+function failure(status: number, code: string, message: string): CommandOutcome {
+  return { ok: false, error: { status, code, message } };
 }
 
 /** One authenticated, opaque live stream and bounded offline mailbox per tenant/session. */
@@ -235,9 +242,10 @@ export class SessionRelayDO extends DurableObject<Env> {
     this.sweep();
     if (!this.takeRate(ticket))
       return error(429, 'rate_limit_exceeded', 'Relay rate limit exceeded');
-    const response = this.acceptCommand(ticket, input.command);
+    const outcome = this.acceptCommand(ticket, input.command);
     await this.schedule();
-    return response;
+    if (!outcome.ok) return error(outcome.error.status, outcome.error.code, outcome.error.message);
+    return Response.json(outcome.body);
   }
 
   async commandStatus(input: { ticket: string; commandID: string }): Promise<Response> {
@@ -334,16 +342,13 @@ export class SessionRelayDO extends DurableObject<Env> {
       else this.control(ws, 'error', { code: 'invalid_request' });
       return;
     } else if (state.ticket.role === 'controller') {
-      const response = this.acceptCommand(state.ticket, value);
-      const body: unknown = await response.json();
-      const failure = z
-        .object({ error: z.object({ code: z.string(), message: z.string() }) })
-        .safeParse(body);
-      this.control(
-        ws,
-        response.ok ? 'command_status' : 'error',
-        failure.success ? failure.data.error : body
-      );
+      const outcome = this.acceptCommand(state.ticket, value);
+      if (outcome.ok) this.control(ws, 'command_status', outcome.body);
+      else
+        this.control(ws, 'error', {
+          code: outcome.error.code,
+          message: outcome.error.message,
+        });
     } else {
       this.control(ws, 'error', { code: 'forbidden' });
     }
@@ -911,9 +916,9 @@ export class SessionRelayDO extends DurableObject<Env> {
     });
   }
 
-  private acceptCommand(ticket: LiveTicket, input: unknown): Response {
+  private acceptCommand(ticket: LiveTicket, input: unknown): CommandOutcome {
     const parsed = commandSchema.safeParse(input);
-    if (!parsed.success) return error(400, 'invalid_request', 'Invalid command frame');
+    if (!parsed.success) return failure(400, 'invalid_request', 'Invalid command frame');
     const command = parsed.data;
     const payload = JSON.stringify(command.body);
     const bytes = encoder.encode(JSON.stringify(command)).byteLength;
@@ -935,16 +940,16 @@ export class SessionRelayDO extends DurableObject<Env> {
       )
     ).byteLength;
     if (bytes > LIVE_LIMITS.messageBytes || worstCase > LIVE_LIMITS.messageBytes)
-      return error(413, 'message_too_large', 'Command exceeds the relay limit');
+      return failure(413, 'message_too_large', 'Command exceeds the relay limit');
     const prior = this.db
       .select()
       .from(relayCommands)
       .where(eq(relayCommands.command_id, command.commandID))
       .get();
-    if (prior) return Response.json({ commandID: command.commandID, status: prior.status });
+    if (prior) return { ok: true, body: { commandID: command.commandID, status: prior.status } };
     const runner = this.runner();
     if (command.liveOnly && !runner)
-      return error(409, 'runner_offline', 'This command requires a connected runner');
+      return failure(409, 'runner_offline', 'This command requires a connected runner');
     const active = this.db
       .select({ items: count(), bytes: sum(relayCommands.bytes) })
       .from(relayCommands)
@@ -954,11 +959,11 @@ export class SessionRelayDO extends DurableObject<Env> {
       (active?.items ?? 0) >= LIVE_LIMITS.mailboxItems ||
       Number(active?.bytes ?? 0) + bytes > LIVE_LIMITS.mailboxBytes
     )
-      return error(503, 'service_overloaded', 'The command mailbox is full');
+      return failure(503, 'service_overloaded', 'The command mailbox is full');
     this.makeReceiptRoom();
     const expiresAt = now + ttl;
     const liveOnly = command.liveOnly ?? false;
-    this.db
+    const row = this.db
       .insert(relayCommands)
       .values({
         command_id: command.commandID,
@@ -973,13 +978,9 @@ export class SessionRelayDO extends DurableObject<Env> {
         status: 'queued',
         finished_at: null,
       })
-      .run();
-    this.noteCommandInserted(expiresAt, liveOnly);
-    const row = this.db
-      .select()
-      .from(relayCommands)
-      .where(eq(relayCommands.command_id, command.commandID))
+      .returning()
       .get();
+    this.noteCommandInserted(expiresAt, liveOnly);
     const delivered =
       runner && row && row.payload !== null ? this.deliverCommand(runner, row, row.payload) : false;
     liveMetric(this.env, {
@@ -988,10 +989,10 @@ export class SessionRelayDO extends DurableObject<Env> {
       bytes,
       fanout: runner ? 1 : 0,
     });
-    return Response.json({
-      commandID: command.commandID,
-      status: delivered ? 'delivered' : 'queued',
-    });
+    return {
+      ok: true,
+      body: { commandID: command.commandID, status: delivered ? 'delivered' : 'queued' },
+    };
   }
 
   private commandText(row: CommandRow, payload: string): string {

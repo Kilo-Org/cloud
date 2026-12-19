@@ -37,6 +37,7 @@ interface Grants {
 interface Context {
   origin: string;
   readonly grants: Grants;
+  readonly authorizationEndpoint: string | undefined;
 }
 
 type Handler = (request: IncomingMessage, response: ServerResponse, context: Context) => unknown;
@@ -118,10 +119,10 @@ const register: Handler = async (request, response) => {
   json(response, 201, { ...(typeof asked === 'object' ? asked : {}), client_id: 'client-1' });
 };
 
-const authorizationServer: Handler = (_request, response, { origin }) => {
+const authorizationServer: Handler = (_request, response, { origin, authorizationEndpoint }) => {
   json(response, 200, {
     issuer: origin,
-    authorization_endpoint: `${origin}/authorize`,
+    authorization_endpoint: authorizationEndpoint ?? `${origin}/authorize`,
     token_endpoint: `${origin}/token`,
     registration_endpoint: `${origin}/register`,
     response_types_supported: ['code'],
@@ -188,14 +189,14 @@ const listening = async (server: Server): Promise<string> => {
   return `http://127.0.0.1:${String(address.port)}`;
 };
 
-const serveOAuth = async (): Promise<OAuthServer> => {
+const serveOAuth = async (authorizationEndpoint?: string): Promise<OAuthServer> => {
   const grants: Grants = {
     access: new Set(),
     refresh: new Set(),
     challenges: new Map(),
     minted: 0,
   };
-  const context: Context = { origin: '', grants };
+  const context: Context = { origin: '', grants, authorizationEndpoint };
   const server = createServer((request, response) => {
     void route(request, response, context);
   });

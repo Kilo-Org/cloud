@@ -1,5 +1,6 @@
 import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import { Effect } from 'effect';
+import { guardAuthorizationProvider } from './authorization-url.js';
 import type { Deadline } from './http.js';
 import { RemoteMcpError, type RemoteMcpServer } from './server.js';
 
@@ -88,7 +89,7 @@ const authProviderFor = (
       })
     );
   }
-  return Effect.succeed({ authProvider: provider });
+  return Effect.succeed({ authProvider: guardAuthorizationProvider(provider, server.url) });
 };
 
 export type { RemoteMcpOAuthOption, RemoteMcpToken };

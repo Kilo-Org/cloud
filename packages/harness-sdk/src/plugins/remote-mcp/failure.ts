@@ -1,6 +1,7 @@
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { McpError } from '@modelcontextprotocol/sdk/types.js';
+import { RemoteMcpAuthorizationUrlError } from './authorization-url.js';
 import { RemoteMcpError, type RemoteMcpFailure, type RemoteMcpServer } from './server.js';
 
 /** Whether a thrown value is one of the library's own schema refusals. */
@@ -33,6 +34,10 @@ const kindOf = (cause: unknown): RemoteMcpFailure => {
 };
 
 const failed = (server: RemoteMcpServer, cause: unknown): RemoteMcpError =>
-  new RemoteMcpError({ serverId: server.id, kind: kindOf(cause), cause });
+  new RemoteMcpError({
+    serverId: server.id,
+    kind: cause instanceof RemoteMcpAuthorizationUrlError ? 'protocol' : kindOf(cause),
+    cause,
+  });
 
 export { failed };

@@ -4,6 +4,7 @@ import {
   UnauthorizedError,
 } from '@modelcontextprotocol/sdk/client/auth.js';
 import { Effect } from 'effect';
+import { guardAuthorizationProvider } from './authorization-url.js';
 import { ended } from './credential.js';
 import { failed } from './failure.js';
 import { bounded, makeDeadline, type RemoteMcpAbort, type RemoteMcpRequest } from './http.js';
@@ -47,18 +48,19 @@ const remoteMcpSignIn = (
         made => Effect.sync(made.stop)
       );
       const options = { serverUrl: server.url, fetchFn: bounded(deps, deadline) };
+      const authProvider = guardAuthorizationProvider(deps.authProvider, server.url);
       /* Raced against the deadline, because the browser wait inside
          `redirectToAuthorization` is the caller's and no request signal reaches it. */
       const signedIn = Effect.tryPromise({
         try: async () => {
-          if ((await auth(deps.authProvider, options)) === 'AUTHORIZED') {
+          if ((await auth(authProvider, options)) === 'AUTHORIZED') {
             return;
           }
           const authorizationCode = deps.authProvider.takeAuthorizationCode();
           if (authorizationCode === undefined) {
             throw new UnauthorizedError('the sign-in ended without an authorization code');
           }
-          if ((await auth(deps.authProvider, { ...options, authorizationCode })) !== 'AUTHORIZED') {
+          if ((await auth(authProvider, { ...options, authorizationCode })) !== 'AUTHORIZED') {
             throw new UnauthorizedError('the authorization server did not issue a token');
           }
         },

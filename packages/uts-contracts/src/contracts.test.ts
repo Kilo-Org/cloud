@@ -79,6 +79,10 @@ import {
   aaguidOrNull,
   rfc9562AaguidOrNull,
   CredentialResetRequestSchema,
+  GrantsLiveAnswerSchema,
+  GrantsLiveHeldAnswerSchema,
+  GrantsLiveHeldRequestSchema,
+  GrantsLiveRequestSchema,
   MembershipRemovedRequestSchema,
   reasonAllowed,
   SsoDomainSchema,
@@ -86,6 +90,7 @@ import {
   SubjectOperationRequestSchema,
   UTS_ACCOUNT_CHECK_PATH,
   UTS_ACCOUNT_CHECK_SCOPE,
+  UTS_GRANTS_LIVE_MAX_PAIRS,
   UTS_SUBJECT_OPERATIONS,
   WebMirrorImportRequestSchema,
 } from './subjects';
@@ -2384,6 +2389,45 @@ describe('the account check contract', () => {
       { exists: true, app_user_id: 'x' },
     ]) {
       expect(AccountCheckAnswerSchema.safeParse(body).success).toBe(false);
+    }
+  });
+});
+
+describe('the grant liveness contract', () => {
+  const SID = '0b0e7c1e-4a5c-4f43-9a51-5b3c8f6f0a11';
+  const pair = { user_id: 'user-a', sid: SID };
+
+  it('keeps the base request and answer strict without held', () => {
+    expect(GrantsLiveRequestSchema.parse({ pairs: [pair] })).toEqual({ pairs: [pair] });
+    expect(GrantsLiveAnswerSchema.parse({ live: [pair] })).toEqual({ live: [pair] });
+    expect(GrantsLiveRequestSchema.safeParse({ pairs: [pair], held: true }).success).toBe(false);
+    expect(GrantsLiveAnswerSchema.safeParse({ live: [], held: [] }).success).toBe(false);
+  });
+
+  it('parses held through the canonical extensions and still rejects unknown fields', () => {
+    expect(GrantsLiveHeldRequestSchema.parse({ pairs: [pair], held: true })).toEqual({
+      pairs: [pair],
+      held: true,
+    });
+    expect(GrantsLiveHeldRequestSchema.parse({ pairs: [pair] })).toEqual({ pairs: [pair] });
+    expect(GrantsLiveHeldAnswerSchema.parse({ live: [pair], held: [pair] })).toEqual({
+      live: [pair],
+      held: [pair],
+    });
+    // An earlier producer omits held; its answer remains valid.
+    expect(GrantsLiveHeldAnswerSchema.parse({ live: [] })).toEqual({ live: [] });
+    for (const body of [
+      { pairs: [pair], held: 'yes' },
+      { pairs: [pair], extra: true },
+    ]) {
+      expect(GrantsLiveHeldRequestSchema.safeParse(body).success).toBe(false);
+    }
+    for (const body of [
+      { live: [], held: 'yes' },
+      { live: [], held: [], extra: true },
+      { live: [], held: Array(UTS_GRANTS_LIVE_MAX_PAIRS + 1).fill(pair) },
+    ]) {
+      expect(GrantsLiveHeldAnswerSchema.safeParse(body).success).toBe(false);
     }
   });
 });

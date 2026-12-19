@@ -426,6 +426,24 @@ export const GrantsLiveAnswerSchema = z.strictObject({
   live: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS),
 });
 
+/**
+ * The request with the request-gated `held` opt-in, so a caller of an earlier release, which
+ * parses strictly, never receives a field it rejects.
+ */
+export const GrantsLiveHeldRequestSchema = GrantsLiveRequestSchema.extend({
+  held: z.boolean().optional(),
+});
+export type GrantsLiveHeldRequest = z.infer<typeof GrantsLiveHeldRequestSchema>;
+
+/**
+ * The answer with the request-gated `held` separation. `held` is optional so an earlier producer
+ * that omits the field still parses; the caller treats its absence as retryable.
+ */
+export const GrantsLiveHeldAnswerSchema = GrantsLiveAnswerSchema.extend({
+  held: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS).optional(),
+});
+export type GrantsLiveHeldAnswer = z.infer<typeof GrantsLiveHeldAnswerSchema>;
+
 const AuthorityCommon = {
   operation_id: z.uuid(),
   actor: OperationActorSchema,

@@ -105,7 +105,7 @@ function createMcpServiceDb(options: {
         set(values: Record<string, unknown>) {
           state.updateSets.push(values);
           return {
-            where: () => Promise.resolve(),
+            where: () => ({ returning: () => Promise.resolve([{ id: SERVER_ID }]) }),
           };
         },
       };

@@ -1,7 +1,6 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_mcp_servers,
-  agent_environment_profiles,
   type AgentEnvironmentProfileMcpServer,
 } from '@kilocode/db/schema';
 import { and, eq, count } from 'drizzle-orm';
@@ -14,7 +13,8 @@ import {
   type ProfileMcpServerResponse,
   type ProfileOwner,
 } from './types';
-import { verifyProfileOwnership } from './profile-utils';
+import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
+import { withProfileTransaction } from './database';
 
 export const MAX_PROFILE_MCP_SERVERS = 20;
 export const MAX_MCP_SERVER_NAME_LENGTH = 100;
@@ -337,19 +337,10 @@ export async function createMcpServer(
   input: McpServerInput,
   owner: ProfileOwner
 ): Promise<{ id: string }> {
-  await verifyProfileOwnership(db, profileId, owner);
-
   const config = buildStoredConfig(publicKeyBase64, input);
 
-  return await db.transaction(async tx => {
-    // Lock the owning profile row so the cap count and the insert are one
-    // serialized unit, keeping concurrent creates within the per-profile cap.
-    await tx
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(eq(agent_environment_profiles.id, profileId))
-      .for('update');
-
+  return await withProfileTransaction(db, async tx => {
+    await lockProfileOwnership(tx, profileId, owner);
     await assertMcpServerLimit(tx, profileId);
 
     const [server] = await tx
@@ -381,7 +372,7 @@ export async function updateMcpServer(
 
   const config = buildStoredConfig(publicKeyBase64, input, existing.config as StoredMcpConfig);
 
-  await db
+  const updated = await db
     .update(agent_environment_profile_mcp_servers)
     .set({
       name: input.name,
@@ -390,7 +381,16 @@ export async function updateMcpServer(
       timeout: input.timeout ?? null,
       config,
     })
-    .where(eq(agent_environment_profile_mcp_servers.id, mcpServerId));
+    .where(
+      and(
+        eq(agent_environment_profile_mcp_servers.id, mcpServerId),
+        eq(agent_environment_profile_mcp_servers.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_mcp_servers.id });
+  if (updated.length === 0) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'MCP server not found' });
+  }
 }
 
 export async function deleteMcpServer(
@@ -400,10 +400,18 @@ export async function deleteMcpServer(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchMcpServer(db, mcpServerId, profileId);
-  await db
+  const deleted = await db
     .delete(agent_environment_profile_mcp_servers)
-    .where(eq(agent_environment_profile_mcp_servers.id, mcpServerId));
+    .where(
+      and(
+        eq(agent_environment_profile_mcp_servers.id, mcpServerId),
+        eq(agent_environment_profile_mcp_servers.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_mcp_servers.id });
+  if (deleted.length === 0) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'MCP server not found' });
+  }
 }
 
 export async function setMcpEnabled(
@@ -414,11 +422,19 @@ export async function setMcpEnabled(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchMcpServer(db, mcpServerId, profileId);
-  await db
+  const updated = await db
     .update(agent_environment_profile_mcp_servers)
     .set({ enabled })
-    .where(eq(agent_environment_profile_mcp_servers.id, mcpServerId));
+    .where(
+      and(
+        eq(agent_environment_profile_mcp_servers.id, mcpServerId),
+        eq(agent_environment_profile_mcp_servers.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_mcp_servers.id });
+  if (updated.length === 0) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'MCP server not found' });
+  }
 }
 
 /**

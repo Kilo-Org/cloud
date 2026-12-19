@@ -230,10 +230,19 @@ export async function updateSkill(
     return;
   }
 
-  await db
+  const updated = await db
     .update(agent_environment_profile_skills)
     .set(updates)
-    .where(eq(agent_environment_profile_skills.id, skillId));
+    .where(
+      and(
+        eq(agent_environment_profile_skills.id, skillId),
+        eq(agent_environment_profile_skills.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_skills.id });
+  if (updated.length === 0) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Skill not found' });
+  }
 }
 
 export async function deleteSkill(
@@ -243,10 +252,18 @@ export async function deleteSkill(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchSkill(db, skillId, profileId);
-  await db
+  const deleted = await db
     .delete(agent_environment_profile_skills)
-    .where(eq(agent_environment_profile_skills.id, skillId));
+    .where(
+      and(
+        eq(agent_environment_profile_skills.id, skillId),
+        eq(agent_environment_profile_skills.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_skills.id });
+  if (deleted.length === 0) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Skill not found' });
+  }
 }
 
 export async function setSkillEnabled(
@@ -257,11 +274,19 @@ export async function setSkillEnabled(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchSkill(db, skillId, profileId);
-  await db
+  const updated = await db
     .update(agent_environment_profile_skills)
     .set({ enabled })
-    .where(eq(agent_environment_profile_skills.id, skillId));
+    .where(
+      and(
+        eq(agent_environment_profile_skills.id, skillId),
+        eq(agent_environment_profile_skills.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_skills.id });
+  if (updated.length === 0) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Skill not found' });
+  }
 }
 
 /**

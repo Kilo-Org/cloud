@@ -138,21 +138,23 @@ export async function liveBotRuntimeLease(
   id: string,
   authority: OrgAuthorityAnswer | null
 ) {
-  const pepperGeneration = await lockRuntimePepper(tx, environment);
-  if (pepperGeneration === null) return null;
   const [lease] = await tx
     .select({
       grantId: leases.workGrantId,
       scope: leases.launchScope,
       issuedAt: leases.launchIssuedAt,
       deadline: leases.deadline,
+      pepperGeneration: peppers.generation,
     })
     .from(leases)
+    .innerJoin(
+      peppers,
+      and(eq(peppers.environment, environment), eq(peppers.generation, leases.pepperGeneration))
+    )
     .where(
       and(
         eq(leases.id, id),
         eq(leases.environment, environment),
-        eq(leases.pepperGeneration, pepperGeneration),
         isNull(leases.revokedAt),
         gt(leases.deadline, sql`clock_timestamp()`),
         isNull(leases.automationSource),
@@ -170,5 +172,10 @@ export async function liveBotRuntimeLease(
     lease.issuedAt
   );
   if (source === null) return null;
-  return { ...source, grantId: lease.grantId, deadline: lease.deadline, pepperGeneration };
+  return {
+    ...source,
+    grantId: lease.grantId,
+    deadline: lease.deadline,
+    pepperGeneration: lease.pepperGeneration,
+  };
 }

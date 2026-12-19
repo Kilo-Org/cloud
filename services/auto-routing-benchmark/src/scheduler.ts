@@ -1749,16 +1749,23 @@ export async function getPaidCasePromptRevision(
   return row?.prompt_revision ?? null;
 }
 
+/** Reads the ledgered paid call's start; batchable for callers already in a D1 transaction. */
+export function getPaidCaseStartedAtStatement(
+  db: D1Database,
+  key: Omit<PaidExecutionKey, 'token'>
+): D1PreparedStatement {
+  return db
+    .prepare(`SELECT started_at FROM scheduler_executions
+    WHERE run_id = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?`)
+    .bind(key.runId, key.model, key.variant, key.rep, key.caseId);
+}
+
 /** When the ledgered paid call for this case started, whichever claim token opened it. */
 export async function getPaidCaseStartedAt(
   db: D1Database,
   key: Omit<PaidExecutionKey, 'token'>
 ): Promise<number | null> {
-  const row = await db
-    .prepare(`SELECT started_at FROM scheduler_executions
-    WHERE run_id = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?`)
-    .bind(key.runId, key.model, key.variant, key.rep, key.caseId)
-    .first<{ started_at: number }>();
+  const row = await getPaidCaseStartedAtStatement(db, key).first<{ started_at: number }>();
   return row?.started_at ?? null;
 }
 

@@ -64,7 +64,11 @@ import { logRuntimeProxyReceipt } from '../../runtime-credential-proxy-receipt.j
 
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { readCloudAgentNextSecret } from '../../secrets.js';
-import { cloudAgentEnvelopeKeys, openStoredEnvelope, type EnvelopeKeys } from '../../kms-envelope.js';
+import {
+  cloudAgentEnvelopeKeys,
+  openStoredEnvelope,
+  type EnvelopeKeys,
+} from '../../kms-envelope.js';
 import { type WorkspaceMcpBinding } from '../../cloud-agent-authority.js';
 
 import { getWorkspaceStub } from '../workspace/workspace-stub.js';

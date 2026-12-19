@@ -80,7 +80,10 @@ describe('openStoredEnvelope', () => {
     const legacy = encryptWithPublicKey('legacy-value', rsa.publicKey);
 
     await expect(
-      openStoredEnvelope(legacy, cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => rsa.privateKey))
+      openStoredEnvelope(
+        legacy,
+        cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => rsa.privateKey)
+      )
     ).resolves.toBe('legacy-value');
   });
 

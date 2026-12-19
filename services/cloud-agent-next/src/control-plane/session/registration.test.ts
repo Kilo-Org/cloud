@@ -15,7 +15,10 @@ import { buildGitHubReviewBashRules } from '../../shared/github-review-bash-rule
 import { encryptWithPublicKey } from '../../utils/encryption.js';
 import { getSessionWorkspacePath, getWorktreeWorkspacePath } from '../../workspace.js';
 import { parseSessionAttachMcpServers } from '../../mcp-config.js';
-import { buildControlPlaneSessionRegistration, openRegistrationMcpServers } from './registration.js';
+import {
+  buildControlPlaneSessionRegistration,
+  openRegistrationMcpServers,
+} from './registration.js';
 import { cloudAgentEnvelopeKeys, type EnvelopeKeys } from '../../kms-envelope.js';
 import { projectStoredRouteSpec } from '../../shared/runtime-profile.js';
 import { controlPlaneSandboxSelectionSchema } from './sandbox-selection.js';

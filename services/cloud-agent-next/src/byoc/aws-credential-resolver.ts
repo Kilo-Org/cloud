@@ -1,5 +1,9 @@
 import { ByocAwsProviderError } from './aws-errors.js';
-import { decryptDualEnvelope, decryptKeyedEnvelope, GcpKmsTransientError } from '@kilocode/encryption';
+import {
+  decryptDualEnvelope,
+  decryptKeyedEnvelope,
+  GcpKmsTransientError,
+} from '@kilocode/encryption';
 import { AwsRequestError, readAwsResponse } from '@kilocode/worker-utils/aws-client';
 import {
   awsEc2ByocConfigurationSchema,

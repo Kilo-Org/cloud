@@ -74,7 +74,11 @@ export function fakeKmsBinding() {
   };
 
   /** Seals as the Wave 2 writer will: the encrypt side lives in Web, never in this Worker. */
-  async function seal(key: CloudAgentKmsKey, plaintext: string, aad: string): Promise<GcpKmsEnvelope> {
+  async function seal(
+    key: CloudAgentKmsKey,
+    plaintext: string,
+    aad: string
+  ): Promise<GcpKmsEnvelope> {
     const raw = await createGcpKmsEncrypter({
       keyName: KEY_NAMES[key],
       federatedBinding: binding,

@@ -54,9 +54,7 @@ export function storedAwsNetworkSecret(value: string): AwsNetworkSecretRef | und
 }
 
 function storeShape(value: StoredNetworkValue, aad: () => string) {
-  return 'aws' in value
-    ? { aws: value.aws }
-    : { envelope: bindEnvelopeAad(value.network, aad) };
+  return 'aws' in value ? { aws: value.aws } : { envelope: bindEnvelopeAad(value.network, aad) };
 }
 
 /**

@@ -98,7 +98,9 @@ export async function openStoredEnvelope(
     case 'gcp-kms': {
       const parsed = aadBoundGcpKmsEnvelopeSchema.safeParse(value);
       if (!parsed.success) {
-        throw new GcpKmsFormatError('Invalid GCP KMS secret: expected an envelope with its row AAD');
+        throw new GcpKmsFormatError(
+          'Invalid GCP KMS secret: expected an envelope with its row AAD'
+        );
       }
       const { aad, ...envelope } = parsed.data;
       return keys.kms.decrypt(envelope, aad);

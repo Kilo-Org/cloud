@@ -175,7 +175,9 @@ export function controlPlaneRouteSpecFromAttachPayload(
   };
 }
 
-function mcpConfigurationFailure(error: McpConfigurationError): RegistrationBuilderConfigurationError {
+function mcpConfigurationFailure(
+  error: McpConfigurationError
+): RegistrationBuilderConfigurationError {
   return new RegistrationBuilderConfigurationError(
     mcpValidationMessage(mcpConfigurationFailureReason(error))
   );

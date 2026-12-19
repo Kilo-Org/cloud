@@ -4,8 +4,8 @@ import {
   deleteProfile,
   getProfile,
   listProfiles,
+  profileExistsForOwner,
   updateProfile,
-  verifyProfileOwnership,
   type ProfileOwner,
 } from '@kilocode/cloud-agent-profile';
 import { environmentActorAccess } from '../environment-build/access.js';
@@ -54,25 +54,11 @@ async function requireProfileAccess(
   if (!isUuid(profileId)) throw notFound('No such profile');
   const owner = profileOwner(auth);
   if (owner.type === 'organization') {
-    // Membership and ownership are independent reads; settle both so the access
-    // verdict keeps precedence over a missing-row or database error. Each client
-    // owns a max-1 pool, so sharing one would serialize the two reads.
-    const [accessResult, ownershipResult] = await Promise.all([
-      environmentActorAccess(
-        getPgDb(env),
-        { type: 'organization', id: owner.id },
-        auth.principal.userId
-      ).then(
-        value => ({ ok: true as const, value }),
-        (error: unknown) => ({ ok: false as const, error })
-      ),
-      verifyProfileOwnership(getPgDb(env), profileId, owner).then(
-        value => ({ ok: true as const, value }),
-        (error: unknown) => ({ ok: false as const, error })
-      ),
-    ]);
-    if (!accessResult.ok) throw accessResult.error;
-    const access = accessResult.value;
+    const access = await environmentActorAccess(
+      getPgDb(env),
+      { type: 'organization', id: owner.id },
+      auth.principal.userId
+    );
     if (access === 'none') throw notFound('No such profile');
     if (required === 'manage' && access !== 'manage') {
       throw forbidden(
@@ -80,16 +66,7 @@ async function requireProfileAccess(
         'Managing an organization profile requires an organization owner or admin'
       );
     }
-    if (!ownershipResult.ok) {
-      if (isNotFound(ownershipResult.error)) throw notFound('No such profile');
-      mapConfigServiceFailure(ownershipResult.error);
-    }
-    return owner;
   }
-  await verifyProfileOwnership(getPgDb(env), profileId, owner).catch(error => {
-    if (isNotFound(error)) throw notFound('No such profile');
-    mapConfigServiceFailure(error);
-  });
   return owner;
 }
 
@@ -169,13 +146,7 @@ export const profileHandlers = {
     if (claim.kind === 'replay') {
       if (claim.status !== 201 || claim.resourceId === null) return replayResponse(claim);
       // A create replay must not advertise a resource that was deleted in between.
-      const exists = await verifyProfileOwnership(getPgDb(c.env), claim.resourceId, owner).then(
-        () => true,
-        error => {
-          if (isTrpcNotFound(error)) return false;
-          throw error;
-        }
-      );
+      const exists = await profileExistsForOwner(getPgDb(c.env), claim.resourceId, owner);
       if (!exists) throw notFound('No such profile');
       return replayResponse(claim, `/v1/profiles/${claim.resourceId}`);
     }
@@ -184,13 +155,7 @@ export const profileHandlers = {
       if (!claim.isNew) {
         // A lost acknowledgement or takeover leaves the claimed id behind; only a claim that
         // admitted this request may have already created the row. A generated UUID cannot.
-        const exists = await verifyProfileOwnership(database, claim.resourceId, owner).then(
-          () => true,
-          error => {
-            if (isTrpcNotFound(error)) return false;
-            throw error;
-          }
-        );
+        const exists = await profileExistsForOwner(database, claim.resourceId, owner);
         if (exists) {
           const createdBody = { id: claim.resourceId };
           await claim.complete({ status: 201, body: createdBody, resourceId: claim.resourceId });
@@ -277,6 +242,7 @@ export const profileHandlers = {
       if (uniqueViolation(error)) {
         throw conflict('profile_exists', 'A profile with this name already exists');
       }
+      if (isNotFound(error)) throw notFound('No such profile');
       mapConfigServiceFailure(error);
     });
     return json(successResponseSchema.parse({ success: true }));
@@ -289,6 +255,7 @@ export const profileHandlers = {
     await deleteProfile(getPgDb(c.env), id, owner).catch(error => {
       const state = sqlState(error);
       if (state === '23001' || state === '23503') profileInUse();
+      if (isNotFound(error)) throw notFound('No such profile');
       mapConfigServiceFailure(error);
     });
     return json(successResponseSchema.parse({ success: true }));

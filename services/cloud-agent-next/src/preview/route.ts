@@ -449,7 +449,10 @@ function revalidatePreviewCredentialCoalesced(
 }
 
 function fixed(status: number, message: string, retryAfter = false): Response {
-  const headers = new Headers({ 'Content-Type': 'text/plain; charset=utf-8' });
+  const headers = new Headers({
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+  });
   if (retryAfter) headers.set('Retry-After', '1');
   return new Response(message, { status, headers });
 }
@@ -868,6 +871,7 @@ function sanitizedResponse(
   }
   headers.append('Content-Security-Policy', "frame-ancestors 'none'");
   headers.set('X-Frame-Options', 'DENY');
+  headers.set('Cross-Origin-Resource-Policy', 'same-origin');
   if (response.webSocket !== null && response.webSocket !== undefined) {
     return new Response(null, { status: response.status, headers, webSocket: response.webSocket });
   }
@@ -924,8 +928,32 @@ async function handleProxy(
   }
 
   const origin = request.headers.get('Origin');
-  if ((websocket || (method !== 'GET' && method !== 'HEAD')) && origin !== url.origin) {
-    return fixed(403, 'Cross-origin preview request rejected');
+  const secFetchSite = request.headers.get('Sec-Fetch-Site');
+  if (websocket || (method !== 'GET' && method !== 'HEAD')) {
+    if (origin !== url.origin) {
+      return fixed(403, 'Cross-origin preview request rejected');
+    }
+    if (secFetchSite !== null && secFetchSite.trim().toLowerCase() !== 'same-origin') {
+      return fixed(403, 'Cross-origin preview request rejected');
+    }
+  } else {
+    if (origin !== null && origin !== url.origin) {
+      return fixed(403, 'Cross-origin preview request rejected');
+    }
+    if (secFetchSite !== null) {
+      const site = secFetchSite.trim().toLowerCase();
+      if (site !== 'same-origin' && site !== 'none') {
+        const topLevelNavigation =
+          (site === 'same-site' || site === 'cross-site') &&
+          method === 'GET' &&
+          origin === null &&
+          request.headers.get('Sec-Fetch-Mode')?.trim().toLowerCase() === 'navigate' &&
+          request.headers.get('Sec-Fetch-Dest')?.trim().toLowerCase() === 'document';
+        if (!topLevelNavigation) {
+          return fixed(403, 'Cross-origin preview request rejected');
+        }
+      }
+    }
   }
 
   const secure = url.protocol === 'https:';

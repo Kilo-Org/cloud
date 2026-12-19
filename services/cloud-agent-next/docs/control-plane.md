@@ -2597,8 +2597,13 @@ per-port hostname. It handles ordinary HTTP and WebSocket upgrades.
   exact `http://localhost:<port>` URL. Legacy writers and the V2 wrapper (through
   `CONTROL_SANDBOX_PROVIDER` in its launch env) write the same `~/.kilocode/rules/cloud-agent.md`.
 - **Origin and WebSocket.** A WebSocket upgrade, and any non-GET/HEAD request, is admitted only when
-  `Origin` equals the preview origin; a foreign, `null` or missing `Origin` is 403 before the
-  resolver or fetch. Ordinary GET/HEAD requests do not use `Origin` for admission. Upstream requests
+  `Origin` equals the preview origin and, when `Sec-Fetch-Site` is present, it is `same-origin`; a
+  foreign, `null` or missing `Origin`, or any other `Sec-Fetch-Site` value, is 403 before the
+  resolver or fetch. Ordinary GET/HEAD requests with an `Origin` are admitted only when it equals
+  the preview origin. When `Sec-Fetch-Site` is present on GET/HEAD, only `same-origin` or `none`
+  is admitted, except that a top-level GET document navigation (`Sec-Fetch-Mode: navigate`,
+  `Sec-Fetch-Dest: document`, no `Origin`) may carry `same-site` or `cross-site`; every other value
+  is 403. Upstream requests
   always carry `Host: localhost:<port>`. Every upstream request also forces `Origin:
   http://localhost:<port>`, not only when the browser sent the preview origin; this is a recorded
   deviation from the original plan (which rewrote only a matching origin) and is safer, because a
@@ -2616,7 +2621,7 @@ Request and response bodies stream; there is no body-size cap.
 | Ticket nonce store (`StreamTicketNonceDO`) throws on entry | 503 + `Retry-After: 1` | `Preview is temporarily unavailable` |
 | Missing, invalid, expired or wrong-audience/type session token, or a derived label that does not name the host | 401 | `Preview session is missing or expired. Open the preview again from the chat.` |
 | Proxied `/.kilo-preview/*` path | 404 | `Not found` |
-| WebSocket upgrade or non-`GET`/`HEAD` with a foreign, `null` or missing `Origin` | 403 | `Cross-origin preview request rejected` |
+| WebSocket upgrade or non-`GET`/`HEAD` with a foreign, `null` or missing `Origin`, or a present `Sec-Fetch-Site` other than `same-origin`; `GET`/`HEAD` with a foreign `Origin`, or with a present `Sec-Fetch-Site` other than `same-origin`, `none`, or an admitted top-level document navigation | 403 | `Cross-origin preview request rejected` |
 | Access denied | 403 | `Session access denied` |
 | Reserved port (`cloudflare` 3000), refused by the physical DO; on the tunnel, the provider port or a `kilo serve` port, refused by the wrapper | 403 | `That port is reserved` |
 | Access database unavailable | 503 | `Session access is temporarily unavailable` |

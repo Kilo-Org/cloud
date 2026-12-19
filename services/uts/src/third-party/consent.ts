@@ -68,6 +68,10 @@ export type ConsentDeps = {
   scopes: ScopeRegistry;
   orgs?: OrgsDirectory;
   createServiceAccount?: ServiceAccountCreator;
+  /** Runs the page's sequential identity-store operations in one reuse scope. */
+  withStoreScope?: <Result>(work: () => Promise<Result>) => Promise<Result>;
+  /** Ends the request session's held store connection before external HTTP or Feed DO calls. */
+  releaseStore?: () => void;
   /** The clock the consent screen reads to decide whether the sign-in is recent; tests fix it. */
   now?: () => number;
 };
@@ -154,7 +158,7 @@ export async function consentOrganizationPicker(
 
 export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentStep {
   const now = deps.now ?? Date.now;
-  return async (request, pending, session) => {
+  const run: ConsentStep = async (request, pending, session) => {
     const lines = consentLines(pending.scopes, deps.scopes);
     if (lines === null || pending.client.kind !== 'third_party') {
       console.error(JSON.stringify({ event: 'uts.consent.no_consent_line' }));
@@ -512,6 +516,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       }
       let callerMembership;
       try {
+        deps.releaseStore?.();
         callerMembership = await orgMembershipOf(deps.orgs, session.accountId, orgId);
         if (callerMembership.kind === 'unavailable') {
           return failed(
@@ -589,6 +594,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
               );
             }
           }
+          deps.releaseStore?.();
           const created = await deps.createServiceAccount({
             appUserId: session.accountId,
             organizationId: orgId,
@@ -630,6 +636,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           }
           serviceAccountId = created.serviceAccount.kiloUserId;
         } else {
+          deps.releaseStore?.();
           const saMembership = await orgMembershipOf(deps.orgs, rawSa, orgId);
           if (saMembership.kind === 'unavailable') {
             return failed(
@@ -692,6 +699,9 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         return { status: 'denied' };
     }
   };
+  return deps.withStoreScope === undefined
+    ? run
+    : (request, pending, session) => deps.withStoreScope!(() => run(request, pending, session));
 }
 
 function signInAgainUrl(requestUrl: string): string {
@@ -776,6 +786,12 @@ function encodeCursor(cursor: ConsentCursor): string {
 
 /** GET /signin/apps lists the account's apps; POST withdraws one, from this page only. */
 export async function handleAppsPage(request: Request, deps: AppsPageDeps): Promise<Response> {
+  return deps.withStoreScope === undefined
+    ? await appsPageFor(request, deps)
+    : await deps.withStoreScope(() => appsPageFor(request, deps));
+}
+
+async function appsPageFor(request: Request, deps: AppsPageDeps): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'POST') {
     const response = messagePage('Apps with access', 'Use the apps page.', 405, UTS_APPS_PAGE_PATH);
     response.headers.set('Allow', 'GET, POST');
@@ -853,17 +869,20 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
       }
       if (withdrawn.outcome === 'not_found') {
         message = 'That access was already withdrawn.';
-      } else if ((await deps.publish(withdrawn.feedEntries)) === 'published') {
-        message =
-          withdrawn.remainingForClient > 0
-            ? 'That access was withdrawn. The app still has other access you allowed.'
-            : 'Access withdrawn. The app can no longer act for you.';
       } else {
-        message =
-          withdrawn.remainingForClient > 0
-            ? 'That access was withdrawn. It can take a few minutes to stop everywhere. The app still has other access you allowed.'
-            : 'Access withdrawn. It can take a few minutes to stop everywhere.';
-        status = 202;
+        deps.releaseStore?.();
+        if ((await deps.publish(withdrawn.feedEntries)) === 'published') {
+          message =
+            withdrawn.remainingForClient > 0
+              ? 'That access was withdrawn. The app still has other access you allowed.'
+              : 'Access withdrawn. The app can no longer act for you.';
+        } else {
+          message =
+            withdrawn.remainingForClient > 0
+              ? 'That access was withdrawn. It can take a few minutes to stop everywhere. The app still has other access you allowed.'
+              : 'Access withdrawn. It can take a few minutes to stop everywhere.';
+          status = 202;
+        }
       }
     }
     const listing = await deps.thirdParty(store => store.listConsents(sessionTokenHash, cursor));

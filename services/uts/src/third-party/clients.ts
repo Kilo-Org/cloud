@@ -117,6 +117,8 @@ export type ThirdPartyClientsDeps = {
   store: ThirdPartyAccess;
   fetcher: MetadataFetcher;
   now: () => number;
+  /** Ends the request session's held store connection before metadata HTTP or Feed DO calls. */
+  releaseStore?: () => void;
   /** Per isolate: the time until which a client id is not fetched, by id, with its run of failures. */
   failures: Map<string, { until: number; consecutive: number; outcome: ClientResolution }>;
   /** Null when `address` may start one more fetch now (and counts it), else the seconds to wait. */
@@ -197,6 +199,7 @@ async function refresh(
   // The version the fetch started from: the save replaces only that row, so an answer that
   // commits after another fetch's newer document never overwrites it.
   const expectedFetchedAt = cached?.status === 'active' ? cached.fetchedAt : null;
+  deps.releaseStore?.();
   const fetched: MetadataFetchOutcome = await fetchClientMetadata(clientId, etag, deps.fetcher);
   switch (fetched.kind) {
     case 'not_modified': {
@@ -246,6 +249,7 @@ async function refresh(
         console.warn(
           JSON.stringify({ event: 'uts.client_metadata.mismatch_revoked', entries: entries.length })
         );
+        deps.releaseStore?.();
         await deps.publish(entries);
       }
       return remember(

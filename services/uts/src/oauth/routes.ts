@@ -284,7 +284,7 @@ export function oauthService(
     );
   const orgs = memoizeOrgsDirectory(freshOrgs);
   const ports: AuthorityPorts = { orgs, sso };
-  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso);
+  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso, session);
   const signInOptions = {
     freshSso: liveSso,
     freshOrgs,
@@ -375,6 +375,8 @@ export function oauthService(
           thirdParty,
           scopes,
           orgs: ports.orgs,
+          withStoreScope: work => session.scope(work),
+          releaseStore: () => session.release(),
           ...(createServiceAccount === undefined ? {} : { createServiceAccount }),
         },
         signIn.methods
@@ -457,6 +459,7 @@ export function oauthService(
         budget: metadataBudget,
         fetchRetryAfter: address => anonymousWriteRetryAfter(address, 'client_metadata_fetch'),
         publish,
+        releaseStore: () => session.release(),
       }),
       thirdParty,
       exchange:
@@ -743,6 +746,8 @@ async function handleOtherOAuthRequest(
         scopes: deps.scopes,
         methods: signIn.methods,
         publish: deps.publish,
+        ...(deps.withStoreScope === undefined ? {} : { withStoreScope: deps.withStoreScope }),
+        ...(deps.releaseStore === undefined ? {} : { releaseStore: deps.releaseStore }),
       });
     case UTS_DEVICE_AUTHORIZATION_PATH: {
       const device = servedDevice(secret.device);

@@ -2,6 +2,8 @@ import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getStreamDOStub } from '../src/dos/StreamDO';
 import type { StreamDO } from '../src/dos/StreamDO';
+import { hold } from '../src/dos/stream/dead-letter-backup';
+import type { BackupContext } from '../src/dos/stream/dead-letter-backup';
 import { deadLetterKey } from '../src/relay/archive';
 import {
   axiomOk,
@@ -310,6 +312,52 @@ describe('dead-letter backup legacy drain', () => {
       })
     ).resolves.toEqual({ kind: 'invalid' });
     expect((await backupState(stub)).active).toEqual([]);
+  });
+
+  it('persists nothing when custody registration fails and registers again on retry', async () => {
+    const stream = uniqueStream('backup-registration-retry');
+    const stub = getStreamDOStub(env, stream);
+    const enqueuedAt = Date.now();
+    const messageId = crypto.randomUUID();
+    const input = {
+      key: deadLetterKey(stream, new Date(enqueuedAt), messageId),
+      owner: stream,
+      enqueuedAt,
+      messageId,
+      queue: 'kilo-audit-dlq',
+      bytes: bodyOf('retry registration'),
+      disposition: {
+        fate: 'waiting' as const,
+        reason: 'final_dlq_attempt' as const,
+        attempts: 101,
+        final: true,
+        stream,
+        fromSeq: 1,
+        toSeq: 1,
+      },
+    };
+    await runInDurableObject(stub, async (_instance, state) => {
+      let registrations = 0;
+      const ctx: BackupContext = {
+        storage: state.storage,
+        bucket: env.AUDIT_ARCHIVE,
+        ownsStream: name => name === stream,
+        noteStream: async () => {
+          registrations += 1;
+          if (registrations === 1) throw new Error('registry unavailable');
+        },
+        serialiseState: work => work(),
+        backoffMs: () => 1_000,
+      };
+
+      await expect(hold(ctx, input)).rejects.toThrow('registry unavailable');
+      expect(await state.storage.get('dead_letter_backup_counters')).toBeUndefined();
+      expect((await state.storage.list({ prefix: 'dead_letter_backup:' })).size).toBe(0);
+
+      await expect(hold(ctx, input)).resolves.toEqual({ kind: 'held' });
+      expect(registrations).toBe(2);
+      expect(await state.storage.get('dead_letter_backup_counters')).toMatchObject({ rows: 1 });
+    });
   });
 
   it('never reads or replays a historical dead-letter object that no custody row names', async () => {

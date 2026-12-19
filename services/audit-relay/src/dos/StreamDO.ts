@@ -119,7 +119,10 @@ type LegacyDrained = { stream: string; at: number };
 export class StreamDO extends DurableObject<Env> {
   // Serialises alarm runs and stray previous-build calls inside the instance: R2 and fetch
   // awaits open the input gate, so without it two runs could deliver and delete the same row.
-  private tail: Promise<unknown> = Promise.resolve();
+  private drainTail: Promise<unknown> = Promise.resolve();
+  // Serialises dead-letter backup state read-modify-writes and alarm arming without ever
+  // holding the lock across external network awaits.
+  private backupStateTail: Promise<unknown> = Promise.resolve();
   /** The stream this instance already registered in the registry custody inventory. */
   private registeredStream: string | null = null;
 
@@ -150,7 +153,7 @@ export class StreamDO extends DurableObject<Env> {
    * object, and a misrouted call changes and marks nothing.
    */
   resumeLegacyDrain(stream?: string): Promise<void> {
-    return this.serialised(async () => {
+    return this.serialiseDrain(async () => {
       if (stream !== undefined) {
         if (!this.ownsStream(stream)) {
           console.error(JSON.stringify({ event: 'audit_relay.legacy_resume_misrouted', stream }));
@@ -161,9 +164,11 @@ export class StreamDO extends DurableObject<Env> {
       if (!(await this.registerCustodyStreams())) throw new Error('custody_registration_failed');
       if (await this.hasLegacyWork()) {
         // A retry of this wake must not replace a failed delivery's scheduled backoff.
-        if ((await this.ctx.storage.getAlarm()) === null) {
-          await this.ctx.storage.setAlarm(Date.now());
-        }
+        await this.serialiseBackupState(async () => {
+          if ((await this.ctx.storage.getAlarm()) === null) {
+            await this.ctx.storage.setAlarm(Date.now());
+          }
+        });
       } else {
         await this.noteDrainedIfDone();
       }
@@ -171,7 +176,7 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    await this.serialised(async () => {
+    await this.serialiseDrain(async () => {
       // Before any I/O, keep a watchdog wake while rows remain: the alarm that woke this run is
       // already consumed, and a kill mid-run must not strand custody.
       if (await this.hasLegacyWork()) {
@@ -248,13 +253,23 @@ export class StreamDO extends DurableObject<Env> {
       noteStream: async name => {
         await this.registerCustody(name);
       },
+      serialiseState: work => this.serialiseBackupState(work),
       backoffMs,
     };
   }
 
-  private serialised<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.tail.then(work, work);
-    this.tail = run.then(
+  private serialiseDrain<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.drainTail.then(work, work);
+    this.drainTail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private serialiseBackupState<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.backupStateTail.then(work, work);
+    this.backupStateTail = run.then(
       () => undefined,
       () => undefined
     );
@@ -601,17 +616,18 @@ export class StreamDO extends DurableObject<Env> {
    * proved no R2 write, and acks only on a `held` outcome. On admission this actor remembers
    * the stream and arms an immediate alarm, so the shared drain writes the exact bytes to R2.
    */
-  holdDeadLetterBackup(
+  async holdDeadLetterBackup(
     input: backup.DeadLetterBackupInput
   ): Promise<backup.DeadLetterBackupAdmission> {
-    return this.serialised(async () => {
-      const outcome = await backup.hold(this.backupContext(), input);
-      if (outcome.kind === 'held') {
+    const outcome = await backup.hold(this.backupContext(), input);
+    if (outcome.kind === 'held') {
+      try {
         if (input.owner !== null) await this.noteStream(input.owner);
+      } finally {
         await this.armAt(Date.now());
       }
-      return outcome;
-    });
+    }
+    return outcome;
   }
 
   /**
@@ -620,22 +636,20 @@ export class StreamDO extends DurableObject<Env> {
    * proven — owed hot copies, held pending batches and dead-letter backup rows. Counts
    * are capped; only zero-vs-nonzero is consumed.
    */
-  custodyCounts(): Promise<{ hotCopyParked: number; axiomOwed: number }> {
-    return this.serialised(async () => {
-      const [parked, pendingParked, hot, pending, counters] = await Promise.all([
-        this.ctx.storage.list({ prefix: HOT_COPY_PARKED_PREFIX, limit: CUSTODY_COUNT_CAP }),
-        this.ctx.storage.list({ prefix: PENDING_PARKED_PREFIX, limit: CUSTODY_COUNT_CAP }),
-        this.ctx.storage.list({ prefix: HOT_COPY_PREFIX, limit: CUSTODY_COUNT_CAP }),
-        this.ctx.storage.list({ prefix: PENDING_PREFIX, limit: CUSTODY_COUNT_CAP }),
-        this.ctx.storage.get<backup.BackupCounters>(backup.DEAD_LETTER_BACKUP_COUNTERS_KEY),
-      ]);
-      return {
-        // Both parked lanes are retained evidence barring class removal; the field name is
-        // the pre-existing gate total over parked rows.
-        hotCopyParked: parked.size + pendingParked.size,
-        axiomOwed: hot.size + pending.size + (counters?.rows ?? 0),
-      };
-    });
+  async custodyCounts(): Promise<{ hotCopyParked: number; axiomOwed: number }> {
+    const [parked, pendingParked, hot, pending, counters] = await Promise.all([
+      this.ctx.storage.list({ prefix: HOT_COPY_PARKED_PREFIX, limit: CUSTODY_COUNT_CAP }),
+      this.ctx.storage.list({ prefix: PENDING_PARKED_PREFIX, limit: CUSTODY_COUNT_CAP }),
+      this.ctx.storage.list({ prefix: HOT_COPY_PREFIX, limit: CUSTODY_COUNT_CAP }),
+      this.ctx.storage.list({ prefix: PENDING_PREFIX, limit: CUSTODY_COUNT_CAP }),
+      this.ctx.storage.get<backup.BackupCounters>(backup.DEAD_LETTER_BACKUP_COUNTERS_KEY),
+    ]);
+    return {
+      // Both parked lanes are retained evidence barring class removal; the field name is
+      // the pre-existing gate total over parked rows.
+      hotCopyParked: parked.size + pendingParked.size,
+      axiomOwed: hot.size + pending.size + (counters?.rows ?? 0),
+    };
   }
 
   /**
@@ -735,10 +749,12 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /** Moves the one alarm earlier when `due` is sooner; never delays an earlier wake. */
-  private async armAt(due: number): Promise<void> {
-    if (!Number.isFinite(due)) return;
-    const scheduled = await this.ctx.storage.getAlarm();
-    if (scheduled === null || scheduled > due) await this.ctx.storage.setAlarm(due);
+  private armAt(due: number): Promise<void> {
+    if (!Number.isFinite(due)) return Promise.resolve();
+    return this.serialiseBackupState(async () => {
+      const scheduled = await this.ctx.storage.getAlarm();
+      if (scheduled === null || scheduled > due) await this.ctx.storage.setAlarm(due);
+    });
   }
 }
 

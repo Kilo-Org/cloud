@@ -1,13 +1,9 @@
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import {
-  checkUtsSocketRevocation,
-  revalidateUtsSocket,
-  UTS_SOCKET_RECHECK_INTERVAL_MS,
-  type UtsSocketLivenessState,
-} from '../../src/uts-socket-revocation.js';
+import { checkUtsSocketRevocation, revalidateUtsSocket } from '../../src/uts-socket-revocation.js';
 import type { SentryDurableObjectProbe } from './helpers/sentry-durable-object.js';
-import { UTS_FEED_PROBE_RECORD, type UtsFeedProbeEnv } from './helpers/sentry-durable-object.js';
+import { type UtsFeedProbeEnv } from './helpers/sentry-durable-object.js';
+import { fakeUtsSocket, readerReads } from './helpers/uts-session-stream.js';
 
 type ProbeNamespace = DurableObjectNamespace<SentryDurableObjectProbe>;
 const probes = env as typeof env & { SENTRY_SESSION_PROBE: ProbeNamespace };
@@ -16,46 +12,12 @@ const probesStub = () => probes.SENTRY_SESSION_PROBE.getByName('uts-feed-probe')
 
 const liveFeed = (env as typeof env & UtsFeedProbeEnv).UTS_FEED;
 
-/** The feed Worker's own head reads, which a verifier's warm refresh reaches. */
-async function readerReads(): Promise<{ head: number }> {
-  const reader = (env as typeof env & { UTS_FEED: { reads(): Promise<{ head: number }> } })
-    .UTS_FEED;
-  return await reader.reads();
-}
-
 const checkLive = (record: Parameters<typeof checkUtsSocketRevocation>[2]) =>
   checkUtsSocketRevocation(
     { ENVIRONMENT: 'development', UTS_FEED: liveFeed },
     promise => void promise,
     record
   );
-
-/** A stream socket holding one UTS grant that is due a revocation recheck now. */
-function dueState(): UtsSocketLivenessState {
-  const now = Date.now();
-  return {
-    utsSid: UTS_FEED_PROBE_RECORD.sid,
-    utsSub: UTS_FEED_PROBE_RECORD.sub,
-    utsIssuedAt: UTS_FEED_PROBE_RECORD.issuedAt,
-    utsExpiresAt: UTS_FEED_PROBE_RECORD.issuedAt + 3_600,
-    utsAuthorizedAt: now,
-    utsRevocationCheckedAt: now - UTS_SOCKET_RECHECK_INTERVAL_MS,
-  };
-}
-
-/** The socket surface `revalidateUtsSocket` reads and patches. */
-function fakeSocket() {
-  const state = dueState();
-  let held: unknown = state;
-  const socket = {
-    readyState: WebSocket.OPEN,
-    deserializeAttachment: () => held,
-    serializeAttachment: (value: unknown) => {
-      held = value;
-    },
-  } as unknown as WebSocket;
-  return { socket, state, held: () => held as UtsSocketLivenessState };
-}
 
 describe('UTS socket recheck over a real feed binding', () => {
   it('passes the feed binding only the arguments its RPC methods declare', async () => {
@@ -88,7 +50,7 @@ describe('UTS socket recheck over a real feed binding', () => {
   });
 
   it('keeps a socket whose due recheck answers live', async () => {
-    const { socket, state, held } = fakeSocket();
+    const { socket, state, held } = fakeUtsSocket();
     const closed: Array<{ code: number; reason: string }> = [];
     const open = await revalidateUtsSocket(socket, state, checkLive, (code, reason) =>
       closed.push({ code, reason })

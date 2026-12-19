@@ -42,6 +42,7 @@ import { cloudAgentNextFeedbackRouter } from '@/routers/cloud-agent-next-feedbac
 import { kiloChatRouter } from '@/routers/kilo-chat-router';
 import { appShellRouter } from '@/routers/app-shell-router';
 import { maintenanceRouter } from '@/routers/maintenance-router';
+import { marketplaceRouter } from '@/routers/marketplace-router';
 import { kiloclawRouter } from '@/routers/kiloclaw-router';
 import { modelsRouter } from '@/routers/models-router';
 import { codingPlansRouter } from '@/routers/coding-plans-router';
@@ -106,6 +107,7 @@ export const rootRouter = createTRPCRouter({
   // exposes the same procedure to its own bundled pages.
   appShell: appShellRouter,
   maintenance: maintenanceRouter,
+  marketplace: marketplaceRouter,
   kiloclaw: kiloclawRouter,
   models: modelsRouter,
   codingPlans: codingPlansRouter,

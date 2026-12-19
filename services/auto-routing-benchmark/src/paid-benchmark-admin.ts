@@ -7,6 +7,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { drainPaidBillingOutbox, type PaidBillingEnv } from './paid-billing';
+import { deliverPaidCaseCancellations } from './run';
 import {
   pausePaidBenchmarkRequestStatements,
   readPaidBenchmarkProgress,
@@ -582,7 +583,7 @@ export type AdminPauseOutcome = 'paused' | 'already_paused' | 'not_active' | 'no
  * call changed anything. Usage already billed stays billed — the pause cannot unspend it.
  */
 export async function pausePaidBenchmarkAdminRequest(
-  env: PaidBillingEnv,
+  env: PaidBillingEnv & Pick<Env, 'BENCH_RUNNER'>,
   requestId: string,
   options: { fetchImpl?: typeof fetch; ctx?: SecretsExecutionContext } = {}
 ): Promise<AdminPauseOutcome> {
@@ -594,12 +595,31 @@ export async function pausePaidBenchmarkAdminRequest(
   const [closed] = await db.batch(
     pausePaidBenchmarkRequestStatements(db, { requestId, reason: 'owner' })
   );
+  const paused = (closed.meta.changes ?? 0) > 0;
+  // The pause is already committed: the batch fenced the payer set and wrote the durable
+  // cancellation intents. Signal the live runners now, scoped to this request, so an admin
+  // pause stops a running container without waiting for the next cron or wake dispatch.
+  // Delivery is best effort; a failure leaves the intent pending for the next pass and never
+  // fails the committed pause.
+  if (paused) {
+    try {
+      await deliverPaidCaseCancellations(env, { requestId });
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          event: 'benchmark_paid_pause_cancel_delivery_failed',
+          requestId,
+          error: error instanceof Error ? error.message : 'unknown',
+        })
+      );
+    }
+  }
   await drainPaidBillingOutbox(env, {
     requestId,
     fetchImpl: options.fetchImpl,
     ctx: options.ctx,
   });
-  if ((closed.meta.changes ?? 0) > 0) return 'paused';
+  if (paused) return 'paused';
   const after = await readPaidBenchmarkRequest(db, requestId);
   return after?.status === 'paused' ? 'already_paused' : 'not_active';
 }

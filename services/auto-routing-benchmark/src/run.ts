@@ -1930,10 +1930,12 @@ async function dispatchClaims(
         );
       } catch (error) {
         for (const unsent of claims.slice(i)) {
-          // The claim never reached a worker, so no execution happened on it. A release that
-          // reaches the no-model-call bound fails the block in place; the run's next dispatch
-          // pass records its lane failure with the other terminal chunks.
-          await deferNoModelCallChunk(env.BENCH_DB, unsent.id, unsent.token, Date.now());
+          // A rejected batch can deliver part of its slice, and a delivered claim can already
+          // have moved to `active`. Release only claims that are still `queued`, so a live
+          // execution's claim is never reset underneath it. A release that reaches the
+          // no-model-call bound fails the block in place; the run's next dispatch pass
+          // records its lane failure with the other terminal chunks.
+          await deferNoModelCallChunk(env.BENCH_DB, unsent.id, unsent.token, Date.now(), true);
         }
         throw error;
       }
@@ -1944,7 +1946,9 @@ async function dispatchClaims(
         await env.BENCH_QUEUE.send(toMessage(claim));
       } catch (error) {
         for (const unsent of claims.slice(index)) {
-          await deferNoModelCallChunk(env.BENCH_DB, unsent.id, unsent.token, Date.now());
+          // An ambiguous send failure can still have enqueued the claim, so only a claim
+          // that is still `queued` is released.
+          await deferNoModelCallChunk(env.BENCH_DB, unsent.id, unsent.token, Date.now(), true);
         }
         throw error;
       }
@@ -2185,6 +2189,8 @@ async function retireLegacyRuns(env: Env, cutoverAt: string): Promise<number> {
   return ids.length;
 }
 
+export type PaidCancellationDeliveryEnv = Pick<Env, 'BENCH_DB' | 'BENCH_RUNNER'>;
+
 /**
  * Deliver durable cancellation intents to the container that runs them. The payer set and
  * the case run were already fenced in the transaction that wrote the intent, so this pass
@@ -2197,7 +2203,7 @@ async function retireLegacyRuns(env: Env, cutoverAt: string): Promise<number> {
  * only leaves the intent pending — nothing here can create new work.
  */
 export async function deliverPaidCaseCancellations(
-  env: Env,
+  env: PaidCancellationDeliveryEnv,
   scope: {
     requestId?: string;
     executorRunId?: string;

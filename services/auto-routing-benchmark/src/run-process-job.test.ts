@@ -2172,11 +2172,14 @@ describe('processJob — scheduler-owned execution', () => {
     expect(deferChunk).not.toHaveBeenCalled();
     expect(deferNoModelCallChunk).toHaveBeenCalledTimes(3);
     for (const suffix of ['a', 'b', 'c']) {
+      // Only claims still queued are released: a rejected batch can partially deliver and
+      // its delivered message may already have started.
       expect(deferNoModelCallChunk).toHaveBeenCalledWith(
         env.BENCH_DB,
         `chunk-${suffix}`,
         `token-${suffix}`,
-        expect.any(Number)
+        expect.any(Number),
+        true
       );
     }
   });
@@ -2206,14 +2209,16 @@ describe('processJob — scheduler-owned execution', () => {
       env.BENCH_DB,
       'chunk-100',
       'token-100',
-      expect.any(Number)
+      expect.any(Number),
+      true
     );
     for (let index = 0; index < 100; index += 1) {
       expect(deferNoModelCallChunk).not.toHaveBeenCalledWith(
         env.BENCH_DB,
         `chunk-${index}`,
         `token-${index}`,
-        expect.any(Number)
+        expect.any(Number),
+        true
       );
     }
   });

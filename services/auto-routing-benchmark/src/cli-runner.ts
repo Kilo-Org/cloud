@@ -715,7 +715,7 @@ function parseCancelDeciderCaseResponse(body: string): CancelDeciderCaseResult {
  * Rejects when the runner object cannot be reached or answers unexpectedly.
  */
 export async function cancelDeciderCase(
-  env: Env,
+  env: Pick<Env, 'BENCH_RUNNER'>,
   params: { instanceName: string; execution: PaidLaunchExecutionKey }
 ): Promise<CancelDeciderCaseResult> {
   const { instanceName, execution } = params;

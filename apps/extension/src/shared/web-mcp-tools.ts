@@ -1,7 +1,11 @@
 import { z } from 'zod';
+import {
+  isBuiltinGatewayToolName,
+  isKiloBrowserToolCallName,
+  isRemoteMcpToolName,
+} from './agent-conversation';
 import type { WebMcpToolCallEvent } from './agent-conversation';
 import { originPatternMatches, toBrowserOrigin } from './browser-agent-checks';
-import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type { KiloGatewayToolDefinition, WebMcpGatewayToolName } from './kilo-gateway-chat-client';
 import { discoverWebMcpToolsInTab, executeWebMcpToolInTab } from './tab-debugger';
 import type {
@@ -89,18 +93,6 @@ export interface WebMcpToolBuildResult {
 const MAX_WEB_MCP_TOOLS = 128;
 const pageNamePattern = /^[A-Za-z0-9_-]+$/;
 
-const RESERVED_GATEWAY_TOOL_NAMES = new Set([
-  'delete_workflow',
-  'get_memory',
-  'get_workflow',
-  'run_workflow',
-  'save_memory',
-  'save_workflow',
-  'search_memories',
-  'search_workflows',
-  'web_search',
-]);
-
 const stringSchema = z.string();
 const jsonRecordSchema = z.record(z.string(), z.unknown());
 
@@ -125,11 +117,9 @@ const normalizeInputSchema = (inputSchema: unknown): Record<string, unknown> | u
   return asRecord.success ? asRecord.data : undefined;
 };
 
+// A page must never offer a name owned by a built-in, remote MCP, or browser tool: it would collide in the gateway request and shadow the real effect.
 const isReservedName = (name: string): boolean =>
-  RESERVED_GATEWAY_TOOL_NAMES.has(name) ||
-  name.startsWith('mcp_') ||
-  // A page must never offer a tool the browser set owns: the name would collide in the gateway request and shadow the real effect.
-  name.startsWith(`${KILO_BROWSER_TOOL_PREFIX}browser_`);
+  isBuiltinGatewayToolName(name) || isRemoteMcpToolName(name) || isKiloBrowserToolCallName(name);
 
 const buildDescription = (title: string, description: string): string => {
   if (title !== '' && description !== '') {

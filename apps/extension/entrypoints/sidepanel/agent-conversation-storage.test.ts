@@ -11,10 +11,11 @@ import {
   createWebMcpToolCall,
   createWorkflowToolCall,
 } from '@/src/shared/agent-conversation';
+import { SAFE_TOOL_NAMES, WORKFLOW_TOOL_NAMES } from '@/src/shared/agent-conversation';
 import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
-import { conversationEventsSchema } from './agent-conversation-schemas';
+import { LEGACY_PAGE_TOOL_NAMES, conversationEventsSchema } from './agent-conversation-schemas';
 
 // This module transitively imports the WXT '#imports' virtual module; stub it so the graph loads under vitest.
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
@@ -571,6 +572,20 @@ describe('schema rejection of unknown workflow-shaped tool', () => {
       },
     ]);
     expect(result.success).toBe(false);
+  });
+
+  it('accepts every canonical safe, workflow, and retired page tool name', () => {
+    const names = [
+      ...SAFE_TOOL_NAMES,
+      ...WORKFLOW_TOOL_NAMES,
+      ...Object.keys(LEGACY_PAGE_TOOL_NAMES),
+    ];
+    for (const name of names) {
+      const result = conversationEventsSchema.safeParse([
+        { arguments: {}, id: 'ev-canonical', name, tabId: 7, type: 'tool-call' },
+      ]);
+      expect(result.success, name).toBe(true);
+    }
   });
 });
 

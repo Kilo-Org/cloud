@@ -7,18 +7,20 @@ import {
   createToolResult,
   createWebMcpToolCall,
   createWorkflowToolCall,
+  isKiloBrowserToolCallName,
+  isRemoteMcpToolName,
+  isSafeToolName,
+  isWorkflowToolName,
 } from '@/src/shared/agent-conversation';
 import type {
   AgentConversationEvent,
   AgentMode,
   KiloBrowserToolCallEvent,
   KiloBrowserToolName,
-  RemoteMcpAgentToolName,
   RemoteMcpToolCallEvent,
   SafeToolName,
   WebMcpToolCallEvent,
   WorkflowToolCallEvent,
-  WorkflowToolName,
 } from '@/src/shared/agent-conversation';
 import {
   KILO_BROWSER_TOOL_PREFIX,
@@ -46,21 +48,7 @@ const getStringArgument = (args: Record<string, unknown>, name: string): string 
   return parsed.success ? parsed.data : undefined;
 };
 
-const isSafeToolName = (name: string): name is SafeToolName =>
-  name === 'get_memory' || name === 'search_memories' || name === 'web_search';
-
-export const isWorkflowToolName = (name: string): name is WorkflowToolName =>
-  name === 'delete_workflow' ||
-  name === 'get_workflow' ||
-  name === 'run_workflow' ||
-  name === 'save_memory' ||
-  name === 'save_workflow' ||
-  name === 'search_workflows';
-
-const KILO_BROWSER_TOOL_CALL_PREFIX = `${KILO_BROWSER_TOOL_PREFIX}browser_`;
-
-export const isKiloBrowserToolCallName = (name: string): name is KiloBrowserToolName =>
-  name.startsWith(KILO_BROWSER_TOOL_CALL_PREFIX);
+export { isKiloBrowserToolCallName, isRemoteMcpToolName, isWorkflowToolName };
 
 export const isKiloBrowserToolCallEvent = (toolCall: {
   readonly name: string;
@@ -73,9 +61,6 @@ const toUpstreamToolName = (name: KiloBrowserToolName): string =>
 // Pinned verbatim: the end-to-end spec asserts this text.
 const toSafeModeRefusal = (name: KiloBrowserToolName): string =>
   `${name} is not read-only: safe mode exposes only the Playwright MCP tools the upstream server marks with readOnlyHint, and this tool does not carry it. Switch to danger mode to run it.`;
-
-export const isRemoteMcpToolName = (name: string): name is RemoteMcpAgentToolName =>
-  name.startsWith('mcp_');
 
 export const isRemoteMcpToolCallEvent = (toolCall: {
   readonly name: string;

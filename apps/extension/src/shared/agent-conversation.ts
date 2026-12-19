@@ -1,24 +1,54 @@
+import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type { KiloBrowserToolName } from './browser-tool-contract';
 
 export type { KiloBrowserToolName };
 
-export type AgentMode = 'dangerous' | 'safe';
+export const SAFE_TOOL_NAMES = ['get_memory', 'search_memories', 'web_search'] as const;
+export const WORKFLOW_TOOL_NAMES = [
+  'delete_workflow',
+  'get_workflow',
+  'run_workflow',
+  'save_memory',
+  'save_workflow',
+  'search_workflows',
+] as const;
+export const BUILTIN_GATEWAY_TOOL_NAMES = [...SAFE_TOOL_NAMES, ...WORKFLOW_TOOL_NAMES] as const;
+export const AGENT_MODES = ['dangerous', 'safe'] as const;
 /** What a retried error re-runs: the failed turn, or the failed compaction. */
-export type ErrorRetryKind = 'compaction' | 'turn';
-export type SafeToolName = 'get_memory' | 'search_memories' | 'web_search';
-export type WorkflowToolName =
-  | 'delete_workflow'
-  | 'get_workflow'
-  | 'run_workflow'
-  | 'save_memory'
-  | 'save_workflow'
-  | 'search_workflows';
-export type RemoteMcpAgentToolName = `mcp_${string}`;
+export const ERROR_RETRY_KINDS = ['compaction', 'turn'] as const;
+export const REMOTE_MCP_TOOL_PREFIX = 'mcp_';
+export const KILO_BROWSER_TOOL_CALL_PREFIX = `${KILO_BROWSER_TOOL_PREFIX}browser_`;
+
+export type AgentMode = (typeof AGENT_MODES)[number];
+export type ErrorRetryKind = (typeof ERROR_RETRY_KINDS)[number];
+export type SafeToolName = (typeof SAFE_TOOL_NAMES)[number];
+export type WorkflowToolName = (typeof WORKFLOW_TOOL_NAMES)[number];
+export type BuiltinGatewayToolName = (typeof BUILTIN_GATEWAY_TOOL_NAMES)[number];
+export type RemoteMcpAgentToolName = `${typeof REMOTE_MCP_TOOL_PREFIX}${string}`;
 export type AgentToolName =
   | KiloBrowserToolName
   | RemoteMcpAgentToolName
   | SafeToolName
   | WorkflowToolName;
+
+const safeToolNameSet = new Set<string>(SAFE_TOOL_NAMES);
+const workflowToolNameSet = new Set<string>(WORKFLOW_TOOL_NAMES);
+const builtinGatewayToolNameSet = new Set<string>(BUILTIN_GATEWAY_TOOL_NAMES);
+const agentModeSet = new Set<string>(AGENT_MODES);
+const errorRetryKindSet = new Set<string>(ERROR_RETRY_KINDS);
+
+export const isSafeToolName = (name: string): name is SafeToolName => safeToolNameSet.has(name);
+export const isWorkflowToolName = (name: string): name is WorkflowToolName =>
+  workflowToolNameSet.has(name);
+export const isBuiltinGatewayToolName = (name: string): name is BuiltinGatewayToolName =>
+  builtinGatewayToolNameSet.has(name);
+export const isRemoteMcpToolName = (name: string): name is RemoteMcpAgentToolName =>
+  name.startsWith(REMOTE_MCP_TOOL_PREFIX);
+export const isKiloBrowserToolCallName = (name: string): name is KiloBrowserToolName =>
+  name.startsWith(KILO_BROWSER_TOOL_CALL_PREFIX);
+export const isAgentMode = (mode: string): mode is AgentMode => agentModeSet.has(mode);
+export const isErrorRetryKind = (kind: string): kind is ErrorRetryKind =>
+  errorRetryKindSet.has(kind);
 
 export type AgentConversationEvent =
   | {

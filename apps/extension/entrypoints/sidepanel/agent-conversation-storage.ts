@@ -13,6 +13,8 @@ import type {
   ParsedConversationEvent,
   StoredConversationIndex,
 } from './agent-conversation-schemas';
+import { LEGACY_PAGE_TOOL_NAMES } from './agent-conversation-schemas';
+import type { LegacyPageToolName } from './agent-conversation-schemas';
 import {
   accountScope,
   accountScopeGeneration,
@@ -55,14 +57,7 @@ const legacyConversationStoreKey = (): `local:${string}` =>
   scopedStoreKey(legacyConversationStorageKey);
 const conversationStoreQueryKey = ['side-panel', 'agent-conversations'] as const;
 
-// The retired page tools, mapped to the Playwright MCP tool that replaced each.
-const LEGACY_PAGE_TOOL_NAMES = {
-  find_in_page: 'kilo_browser_find',
-  get_element_details: 'kilo_browser_snapshot',
-  get_page_snapshot: 'kilo_browser_snapshot',
-  get_viewport_screenshot: 'kilo_browser_take_screenshot',
-} as const;
-type LegacyPageToolName = keyof typeof LEGACY_PAGE_TOOL_NAMES;
+// The retired page tools table is shared with the persisted schema so migration and validation stay in lockstep.
 const isLegacyPageToolName = (name: string): name is LegacyPageToolName =>
   Object.hasOwn(LEGACY_PAGE_TOOL_NAMES, name);
 

@@ -265,6 +265,17 @@ export const DOWNLOAD_PERMISSION_MISSING_ERROR =
 export const downloadStoppedWithoutPermissionError = (filename: string): string =>
   `The download of ${filename} was stopped before it was saved. Granting the optional Downloads permission lets this download be approved and repeated.`;
 
+/** The same refusal when one call or one armed interceptor stopped more than one file: every name is reported. */
+export const downloadsStoppedWithoutPermissionError = (filenames: readonly string[]): string => {
+  const names = [...new Set(filenames)];
+
+  if (names.length <= 1) {
+    return downloadStoppedWithoutPermissionError(names[0] ?? 'the downloaded file');
+  }
+
+  return `The downloads of ${names.join(', ')} were stopped before they were saved. Granting the optional Downloads permission lets these downloads be approved and repeated.`;
+};
+
 /**
  * The line for the files one call started besides the file its approval bought:
  * one click can start several, and the approval names exactly one of them. The

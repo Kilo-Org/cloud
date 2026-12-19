@@ -6,6 +6,7 @@ import { savePendingAgentMemoryDraft } from '@/src/shared/agent-memories-storage
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import type { DownloadHold } from '@/src/shared/browser-download-hold';
 import type { DownloadHoldPermissionsApi } from '@/src/shared/browser-download-hold-listener';
+import { createStorageSessionResponseInterceptPersistence } from '@/src/shared/browser-download-intercept-state';
 import { createBrowserRuntime } from '@/src/shared/browser-runtime';
 import type { BrowserDownloadsApi, BrowserRuntime } from '@/src/shared/browser-runtime';
 import {
@@ -58,6 +59,9 @@ import type {
 interface ChromeRuntimeApi {
   readonly id?: string;
   readonly onInstalled?: {
+    readonly addListener: (listener: () => void) => void;
+  };
+  readonly onSuspend?: {
     readonly addListener: (listener: () => void) => void;
   };
   readonly onMessage?: {
@@ -180,6 +184,7 @@ export const getBrowserRuntime = ({
     leases: createTabLeaseRegistry({
       persistence: createStorageSessionLeasePersistence(storage),
     }),
+    responseInterceptPersistence: createStorageSessionResponseInterceptPersistence(storage),
     scriptingApi,
     // Every session gets its group `Kilo · <title>`; an ended one collapses, greys and stays adoptable (D12).
     // `tabs.group` lives on the tabs API and the rest of the group surface on `chrome.tabGroups`.
@@ -568,6 +573,13 @@ export default defineBackground(() => {
   const runtimeApi = browserGlobal?.runtime ?? chromeApi?.runtime;
   runtimeApi?.onInstalled?.addListener(() => {
     void registerAddToMemoryMenu(menusApi);
+  });
+  runtimeApi?.onSuspend?.addListener(() => {
+    if (tabsApi === undefined) {
+      return;
+    }
+
+    void browserRuntimes.get(tabsApi)?.suspend();
   });
 
   menusApi?.onClicked.addListener((info, tab) => {

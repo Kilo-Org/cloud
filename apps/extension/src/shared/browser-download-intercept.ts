@@ -26,76 +26,11 @@ export const DOWNLOAD_RESPONSE_PATTERNS = [
 export const DOWNLOAD_FAIL_REASON = 'Aborted';
 
 /**
- * How long a call keeps its Document pauses armed after the tool answered. A link click's attachment response arrives
- * a few milliseconds after the click returns — measured at 9 ms on real Chrome — so a guard that disarmed with the
- * call would continue the response nobody had answered yet and the file would land.
+ * How long the tab's interceptor may stay idle before it is disarmed. Chrome stops an idle MV3 service worker after
+ * about 30 seconds; disarming before that keeps a still-armed Fetch domain from pausing a document with no watcher
+ * left in the sleeping worker. The next call of the session, and any woken worker's restore, arms it again.
  */
-export const INTERCEPT_WAIT_MS = 1500;
-
-/** How long one settle poll waits before reading the tab again. */
-export const INTERCEPT_POLL_MS = 10;
-
-/**
- * How a call's own Document read, for the settle that decides whether its pause stays armed: the Documents the tab
- * started during the call, and which of them the interceptor has already answered.
- */
-export interface InterceptWaitReading {
-  /** The request ids the interceptor has already answered. */
-  readonly answeredIds: ReadonlySet<string>;
-  /** The Documents this call started: the only responses the interceptor could still fail for it. */
-  readonly documents: readonly { readonly requestId: string }[];
-  readonly now: number;
-}
-
-/** What the interceptor's settle is waiting for, as one state rather than a pair of flags. */
-export type InterceptWaitState =
-  /** The settle has just begun: the step's own Document request can be recorded after the tool already answered. */
-  | { readonly kind: 'entered'; readonly since: number }
-  /**
-   * A Document this call started has no answer yet: the pause stays armed until the interceptor answers it or
-   * `deadline` passes. The response that becomes a file is one of these, and its pause arrives after the tool returned.
-   */
-  | { readonly deadline: number; readonly kind: 'owed' }
-  /** Every one of the call's Documents is answered, or the bound is spent: the pauses are released. */
-  | { readonly kind: 'released' };
-
-/** One step of the settle: whether the pause stays armed, and the state it waits in. */
-export interface InterceptWaitStep {
-  readonly state: InterceptWaitState;
-  readonly step: 'hold' | 'release';
-}
-
-/**
- * The sign is a Document the call started that the interceptor has not answered yet. A plain click's `element.click()`
- * starts none — nothing on the fixture page is an attachment — so such a call releases after one confirming poll. A
- * link click on an attachment starts one, and its pause arrives a few milliseconds later; releasing there would answer
- * it with `continueResponse` and let the file land.
- */
-export const interceptWait = (
-  state: InterceptWaitState,
-  reading: InterceptWaitReading
-): InterceptWaitStep => {
-  if (state.kind === 'released') {
-    return { state, step: 'release' };
-  }
-
-  if (reading.documents.some(document => !reading.answeredIds.has(document.requestId))) {
-    // The bound runs from the settle's own entry, never from this poll: a call that keeps seeing its Document
-    // Unanswered must still release inside {@link INTERCEPT_WAIT_MS}, or the page hangs behind a pause nobody answers.
-    const deadline = state.kind === 'owed' ? state.deadline : reading.now + INTERCEPT_WAIT_MS;
-
-    return reading.now < deadline
-      ? { state: { deadline, kind: 'owed' }, step: 'hold' }
-      : { state: { kind: 'released' }, step: 'release' };
-  }
-
-  // The first poll after the tool answered confirms: the call's own navigation request can be recorded last.
-  if (state.kind === 'entered' && reading.now < state.since + INTERCEPT_POLL_MS) {
-    return { state, step: 'hold' };
-  }
-
-  return { state: { kind: 'released' }, step: 'release' };
-};
+export const INTERCEPT_IDLE_DISARM_MS = 20_000;
 
 /** Media types Chrome renders inline as a document; anything else with a body is a file. */
 const RENDERED_CONTENT_TYPES = new Set([
@@ -135,15 +70,20 @@ const RENDERED_CONTENT_TYPES = new Set([
 /** One RFC 9110 media type: a token, a slash, and a token. */
 const MIME_TYPE = /^[!#$%&'*+\-.^_`|~0-9a-z]+\/[!#$%&'*+\-.^_`|~0-9a-z]+$/u;
 
+/** The redirect statuses Chromium follows; another 3xx with a Location is a final response, not a hop. */
+const FOLLOWED_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
 /** One response header, as the protocol's `Fetch.requestPaused` reports it. */
 const headerSchema = z.object({ name: z.string(), value: z.string() });
 
 /** The pause's own fields: the request to answer, and what names the file it would write. */
 const pauseSchema = z.object({
   documentURL: z.string().optional(),
+  networkId: z.string().optional(),
   request: z.object({ url: z.string().optional() }).optional(),
   requestId: z.string(),
   responseHeaders: z.array(headerSchema).optional(),
+  responseStatusCode: z.number().optional(),
 });
 
 /** One paused response head: what the interceptor's decision reads. */
@@ -154,7 +94,14 @@ export interface DownloadResponsePause {
   readonly dispositions?: readonly string[] | undefined;
   /** The response's media type, without parameters. */
   readonly mediaType?: string | undefined;
+  /** The CDP Network request id, when Chrome reports it: it matches `Network.requestWillBeSent`. */
+  readonly networkId?: string | undefined;
   readonly requestId: string;
+  /**
+   * Whether this response redirects: the follow-up request reuses the same `networkId`, so continuing a redirect does
+   * not answer the Document that network request still owes.
+   */
+  readonly redirect?: boolean | undefined;
   /** The response's url: the name the report falls back to, and what the approval would name. */
   readonly url: string;
 }
@@ -204,13 +151,21 @@ export const downloadResponsePause = (
     return undefined;
   }
 
-  const { documentURL, request, requestId, responseHeaders } = parsed.data;
+  const { documentURL, networkId, request, requestId, responseHeaders, responseStatusCode } =
+    parsed.data;
   const dispositions = headersOf(responseHeaders, 'content-disposition');
+  const status = responseStatusCode;
+  const redirect =
+    status !== undefined &&
+    FOLLOWED_REDIRECT_STATUSES.has(status) &&
+    headersOf(responseHeaders, 'location').some(value => value.trim() !== '');
 
   return {
     disposition: dispositions[0],
     dispositions,
     mediaType: contentTypeOf(responseHeaders),
+    ...(networkId === undefined ? {} : { networkId }),
+    redirect,
     requestId,
     url: documentURL ?? request?.url ?? '',
   };

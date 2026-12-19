@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'vitest';
 
 import {
+  ENKRYPT_DETECTOR_IDS,
+  ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS,
   ENKRYPT_USAGE_WRITE_PATH,
   EnkryptUsageQueueMessageSchema,
   EnkryptUsageWriteResponseSchema,
@@ -53,6 +56,33 @@ describe('EnkryptUsageWriteSchema', () => {
     expect(EnkryptUsageWriteSchema.parse(writeWithout('guardrail'))).toStrictEqual(
       writeWith({ guardrail: 'input' })
     );
+  });
+
+  test('derives its guardrail enums from the canonical constants', () => {
+    expect(ENKRYPT_GUARDRAIL_DECISIONS).toEqual(['allowed', 'blocked', 'error']);
+    expect(ENKRYPT_GUARDRAIL_DIRECTIONS).toEqual(['input', 'output']);
+    expect(ENKRYPT_DETECTOR_IDS).toEqual([
+      'injection_attack',
+      'pii',
+      'keyword_detector',
+      'topic_detector',
+      'policy_violation',
+      'toxicity',
+      'nsfw',
+      'bias',
+      'sponge_attack',
+    ]);
+    expect(
+      EnkryptUsageWriteSchema.safeParse(
+        writeWith({ decision: 'error', guardrail: 'input', detectorsFired: ['pii'] })
+      ).success
+    ).toBe(true);
+    expect(EnkryptUsageWriteSchema.safeParse(writeWith({ decision: 'unknown' })).success).toBe(
+      false
+    );
+    expect(
+      EnkryptUsageWriteSchema.safeParse(writeWith({ detectorsFired: ['unknown_detector'] })).success
+    ).toBe(false);
   });
 
   test('accepts a write without credits, latency or a session', () => {

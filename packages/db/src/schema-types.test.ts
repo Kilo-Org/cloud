@@ -1,7 +1,15 @@
 import { describe, expect, it, test } from '@jest/globals';
+import {
+  ENKRYPT_DETECTOR_IDS as CONTRACT_ENKRYPT_DETECTOR_IDS,
+  ENKRYPT_GUARDRAIL_DECISIONS as CONTRACT_ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS as CONTRACT_ENKRYPT_GUARDRAIL_DIRECTIONS,
+} from '@kilocode/usage-contracts';
 import { z } from 'zod';
 import {
   BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,
+  ENKRYPT_DETECTOR_IDS,
+  ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS,
   ByokPrivateProviderConnectionSchema,
   ByokPrivateProviderDefinitionSchema,
   ByokPrivateProviderIdSchema,
@@ -68,6 +76,14 @@ describe('OpenRouterProvider', () => {
     );
     expect(parsed.dataPolicy.privacyPolicyURL).toBe('https://www.anthropic.com/legal/privacy');
     expect(parsed.headquarters).toBe('US');
+  });
+});
+
+describe('Enkrypt guardrail contracts', () => {
+  it('re-exports the canonical usage-contracts constants by reference', () => {
+    expect(ENKRYPT_DETECTOR_IDS).toBe(CONTRACT_ENKRYPT_DETECTOR_IDS);
+    expect(ENKRYPT_GUARDRAIL_DECISIONS).toBe(CONTRACT_ENKRYPT_GUARDRAIL_DECISIONS);
+    expect(ENKRYPT_GUARDRAIL_DIRECTIONS).toBe(CONTRACT_ENKRYPT_GUARDRAIL_DIRECTIONS);
   });
 });
 

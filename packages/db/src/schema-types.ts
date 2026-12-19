@@ -10,6 +10,14 @@ import {
 } from '@kilocode/app-shared/code-review';
 import { RESERVED_AGENT_SLUGS } from '@kilocode/app-shared/agent-profile';
 import { AUDIT_REGION_TAGS } from '@kilocode/app-shared/organizations';
+import {
+  ENKRYPT_DETECTOR_IDS,
+  ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS,
+  type EnkryptDetectorId,
+  type EnkryptGuardrailDecision,
+  type EnkryptGuardrailDirection,
+} from '@kilocode/usage-contracts';
 import * as z from 'zod';
 
 export const watchPrPolicySchema = z
@@ -1702,24 +1710,13 @@ export const EnkryptInputDetectorsSchema = z
     nsfw: EnkryptToggleDetectorSchema,
     bias: EnkryptActionDetectorSchema,
     sponge_attack: EnkryptToggleDetectorSchema,
-  })
+  } satisfies Record<EnkryptDetectorId, z.ZodType>)
   .superRefine(refineEnkryptDetectors);
 
 export type EnkryptInputDetectors = z.infer<typeof EnkryptInputDetectorsSchema>;
 
-export type EnkryptDetectorId = keyof EnkryptInputDetectors;
-
-export const ENKRYPT_DETECTOR_IDS = [
-  'injection_attack',
-  'pii',
-  'keyword_detector',
-  'topic_detector',
-  'policy_violation',
-  'toxicity',
-  'nsfw',
-  'bias',
-  'sponge_attack',
-] as const satisfies readonly EnkryptDetectorId[];
+export { ENKRYPT_DETECTOR_IDS, ENKRYPT_GUARDRAIL_DECISIONS, ENKRYPT_GUARDRAIL_DIRECTIONS };
+export type { EnkryptDetectorId, EnkryptGuardrailDecision, EnkryptGuardrailDirection };
 
 /**
  * The Enkrypt output detectors once stored in `settings.enkrypt.output_guardrail.detectors`.
@@ -3299,10 +3296,8 @@ export type EnkryptGuardrailApiKind =
   | 'responses'
   | 'generate_content';
 
-export type EnkryptGuardrailDecision = 'allowed' | 'blocked' | 'error';
-
-/** Which guardrail made an Enkrypt call: the request scan or the response scan. */
-export type EnkryptGuardrailDirection = 'input' | 'output';
+// EnkryptGuardrailDecision and EnkryptGuardrailDirection are re-exported from
+// `@kilocode/usage-contracts` above as the single source of truth.
 
 export const ENKRYPT_STALE_AFTER_MS = 26 * 60 * 60 * 1000;
 

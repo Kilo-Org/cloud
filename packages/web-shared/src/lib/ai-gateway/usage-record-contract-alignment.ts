@@ -10,8 +10,8 @@ import type { CoreUsage, UsageMetaData } from './processUsage.types';
  * Compile-time proof that the wire schemas stay aligned with the database types.
  * If a column is added to `microdollar_usage` (and so to `CoreUsage`) or a field to `UsageMetaData`
  * without updating the shared wire schemas, these assignments stop type-checking.
- * The Enkrypt enums are literals in the contract, which cannot depend on the
- * database package, so a value added on either side also stops type-checking.
+ * The Enkrypt enums are canonical in the usage-contracts package and re-exported
+ * by the database package, so a value changed on either side also stops type-checking.
  */
 type AssertExact<Actual, Expected> = [Actual] extends [Expected]
   ? [Expected] extends [Actual]

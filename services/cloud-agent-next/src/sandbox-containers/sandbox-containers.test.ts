@@ -1,5 +1,6 @@
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { supervisorStartup } from '../../test/fixtures/supervisor-startup.js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const { DurableObjectMock } = vi.hoisted(() => ({
   DurableObjectMock: class DurableObject {
@@ -275,8 +276,40 @@ function setup(
   const pendingTasks: Promise<unknown>[] = [];
   let putGate: ((value: unknown) => PutDecision) | undefined;
   let releaseHeldPut: (() => void) | undefined;
+  const sqlite = new DatabaseSync(':memory:');
+  onTestFinished(() => sqlite.close());
+  const sqlStatements = new Map<string, ReturnType<DatabaseSync['prepare']>>();
   const storage = {
     map: new Map<string, unknown>(),
+    sql: {
+      exec(query: string, ...params: SQLInputValue[]) {
+        let statement = sqlStatements.get(query);
+        if (statement === undefined) {
+          statement = sqlite.prepare(query);
+          sqlStatements.set(query, statement);
+        }
+        const columns = statement.columns();
+        const rows = statement.all(...params);
+        return {
+          toArray: () => rows,
+          raw: () => ({
+            toArray: () => rows.map(row => columns.map(column => row[column.name])),
+          }),
+          [Symbol.iterator]: () => rows[Symbol.iterator](),
+        };
+      },
+    },
+    transactionSync(action: () => unknown): unknown {
+      sqlite.exec('BEGIN');
+      try {
+        const result = action();
+        sqlite.exec('COMMIT');
+        return result;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    },
     async get<T>(key: string | string[]): Promise<T | undefined | Map<string, T>> {
       if (Array.isArray(key)) {
         return new Map(

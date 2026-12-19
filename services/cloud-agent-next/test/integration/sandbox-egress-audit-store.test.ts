@@ -24,7 +24,6 @@ const { appRouter } = await import('../../src/router.js');
 
 // A logical sandbox of a provider without a Containers allocation (for example AWS).
 const logicalSandboxId = 'ses-egress-store-0001';
-const PREFIX = 'containers:egress-audit:chunk:';
 
 function request(decision: EgressAuditRequest['decision']): EgressAuditRequest {
   return {
@@ -108,8 +107,11 @@ describe('egress audit store of a logical sandbox', () => {
     expect(start).not.toHaveBeenCalled();
     await runInDurableObject(store, async (_instance, state) => {
       await expect(state.storage.getAlarm()).resolves.toBeNull();
-      const keys = [...(await state.storage.list()).keys()];
-      expect(keys).toEqual([`${PREFIX}0000000000000000`]);
+      expect((await state.storage.list()).size).toBe(0);
+      const rows = [
+        ...state.storage.sql.exec<{ id: number }>('SELECT id FROM egress_audit ORDER BY id ASC'),
+      ];
+      expect(rows.map(row => row.id)).toEqual([allowed.id, denied.id]);
     });
   });
 
@@ -163,7 +165,11 @@ describe('egress audit store of a logical sandbox', () => {
     expect(start).not.toHaveBeenCalled();
     await runInDurableObject(store, async (_instance, state) => {
       await expect(state.storage.getAlarm()).resolves.toBeNull();
-      expect([...(await state.storage.list()).keys()]).toEqual([`${PREFIX}0000000000000000`]);
+      expect((await state.storage.list()).size).toBe(0);
+      const rows = [
+        ...state.storage.sql.exec<{ id: number }>('SELECT id FROM egress_audit ORDER BY id ASC'),
+      ];
+      expect(rows.map(row => row.id)).toEqual([allowed.id, denied.id]);
     });
   });
 });

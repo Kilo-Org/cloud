@@ -83,9 +83,6 @@ export function createAllocation(
       write(state, previous),
     /** Stores an adopted allocation as it is, without the event reducer. */
     adopt: async (state: AllocationState): Promise<void> => write(state),
-    /** Consumes a reconnect deadline: the next authenticated hello opens a new window. */
-    clearLastFrame: async (state: AllocationState): Promise<void> =>
-      write({ ...state, lastFrameAt: null }, state),
     /**
      * Moves the idle clock of a connected allocation to `at` and returns what it stored; an
      * allocation that is not connected has no idle clock and is left as it is.

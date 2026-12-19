@@ -39,6 +39,7 @@ import { drizzle } from 'drizzle-orm/d1';
 import * as z from 'zod';
 import { settledPendingRecoveryCutoffIso } from './settled-pending-recovery';
 import {
+  activePlatformRequestedProfileSql,
   benchmarkConfig,
   benchmarkProfiles,
   benchmarkRuns,
@@ -1240,15 +1241,8 @@ export async function isPlatformPoolPair(
     .prepare(
       `SELECT 1 FROM benchmark_profiles
       WHERE router = ? AND model = ? AND variant = ? AND engine_identity = ?
-        AND repetitions = ? AND platform_requested = 1
-        AND requested_at > '${PARKED_REQUESTED_AT}'
-        AND (
-          status = 'ready'
-          OR COALESCE(
-            requested_at >= (SELECT cutover_at FROM benchmark_cutover WHERE id = 1),
-            1
-          ) = 1
-        )
+        AND repetitions = ?
+        AND ${activePlatformRequestedProfileSql('benchmark_profiles')}
       LIMIT 1`
     )
     .bind(
@@ -3192,19 +3186,7 @@ export async function markProfilesRunningForRun(
   if (entries.length === 0) return [];
   const orm = drizzle(db);
   const router = current.router ?? 'efficient';
-  const activePlatformRequested = sql`(
-    ${benchmarkProfiles.platform_requested} = 1
-    AND ${benchmarkProfiles.requested_at} > ${PARKED_REQUESTED_AT}
-    AND (
-      ${benchmarkProfiles.status} = 'ready'
-      OR COALESCE(
-        ${benchmarkProfiles.requested_at} >= (
-          SELECT cutover_at FROM benchmark_cutover WHERE id = 1
-        ),
-        1
-      ) = 1
-    )
-  )`;
+  const activePlatformRequested = activePlatformRequestedProfileCondition();
   // Returns the entries this run actually claimed, in input order. An entry
   // already claimed by another run updates 0 rows and is dropped, so the pair
   // is measured once instead of being benchmarked (and billed) twice.
@@ -3258,6 +3240,10 @@ export async function markProfilesRunningForRun(
     const remeasureStatements = remeasureIndices.flatMap(index => {
       const entry = entries[index];
       if (!entry) return [];
+      const allowParkedPlatform =
+        typeof options.allowParkedPlatform === 'function'
+          ? options.allowParkedPlatform(entry)
+          : options.allowParkedPlatform === true;
       return [
         orm
           .update(profileRemeasures)
@@ -3270,7 +3256,7 @@ export async function markProfilesRunningForRun(
               eq(profileRemeasures.engine_identity, current.engineIdentity),
               eq(profileRemeasures.repetitions, current.repetitions),
               isNull(profileRemeasures.run_id),
-              readyProfileForRemeasure()
+              readyProfileForRemeasure(allowParkedPlatform)
             )
           ),
       ];
@@ -3288,7 +3274,33 @@ export async function markProfilesRunningForRun(
   return entries.filter((_, index) => claimed[index]);
 }
 
-function readyProfileForRemeasure() {
+function activePlatformRequestedProfileCondition() {
+  return sql`(
+    ${benchmarkProfiles.platform_requested} = 1
+    AND ${benchmarkProfiles.requested_at} > ${PARKED_REQUESTED_AT}
+    AND (
+      (
+        ${benchmarkProfiles.status} = 'ready'
+        AND ${benchmarkProfiles.run_id} IS NOT NULL
+        AND ${benchmarkProfiles.run_id} <> ''
+      )
+      OR COALESCE(
+        ${benchmarkProfiles.requested_at} >= (
+          SELECT cutover_at FROM benchmark_cutover WHERE id = 1
+        ),
+        1
+      ) = 1
+    )
+  )`;
+}
+
+function readyProfileForRemeasure(allowParkedPlatform = false) {
+  const activePlatformGuard = allowParkedPlatform
+    ? sql``
+    : sql`AND (
+        ${benchmarkProfiles.platform_requested} = 0
+        OR ${activePlatformRequestedProfileCondition()}
+      )`;
   return sql`EXISTS (
     SELECT 1 FROM ${benchmarkProfiles}
     WHERE ${benchmarkProfiles.router} = ${profileRemeasures.router}
@@ -3298,6 +3310,8 @@ function readyProfileForRemeasure() {
       AND ${benchmarkProfiles.repetitions} = ${profileRemeasures.repetitions}
       AND ${benchmarkProfiles.status} = 'ready'
       AND ${benchmarkProfiles.run_id} IS NOT NULL
+      AND ${benchmarkProfiles.run_id} <> ''
+      ${activePlatformGuard}
   )`;
 }
 
@@ -3890,8 +3904,9 @@ export async function listQueuedRemeasures(
           ? gte(profileRemeasures.requested_at, current.requestedAfter)
           : undefined,
         eq(benchmarkProfiles.status, 'ready'),
+        sql`${benchmarkProfiles.run_id} IS NOT NULL AND ${benchmarkProfiles.run_id} <> ''`,
         queue === 'platform'
-          ? eq(benchmarkProfiles.platform_requested, true)
+          ? activePlatformRequestedProfileCondition()
           : eq(benchmarkProfiles.user_requested, true)
       )
     )

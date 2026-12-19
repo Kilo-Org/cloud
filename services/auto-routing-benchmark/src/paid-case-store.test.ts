@@ -3081,24 +3081,33 @@ describe('platform membership latch ordering', () => {
   function seedProfile(
     platformRequested: number,
     repetitions = 1,
-    options: { status?: string; requestedAt?: string } = {}
+    options: { status?: string; requestedAt?: string; runId?: string | null } = {}
   ) {
+    const status = options.status ?? 'pending';
+    const runId =
+      options.runId !== undefined
+        ? options.runId
+        : status === 'ready'
+          ? 'run-measured'
+          : null;
     sqlite
       .prepare(
         `INSERT INTO benchmark_profiles (
-          router, model, variant, engine_identity, repetitions, status,
+          router, model, variant, engine_identity, repetitions, status, run_id,
           requested_at, updated_at, platform_requested, user_requested
-        ) VALUES ('efficient', ?, '', ?, ?, ?,
+        ) VALUES ('efficient', ?, '', ?, ?, ?, ?,
           ?, '2026-11-20T00:00:00.000Z', ?, 0)
         ON CONFLICT (router, model, variant, engine_identity, repetitions)
         DO UPDATE SET platform_requested = excluded.platform_requested,
-          status = excluded.status, requested_at = excluded.requested_at`
+          status = excluded.status, run_id = excluded.run_id,
+          requested_at = excluded.requested_at`
       )
       .run(
         MODEL,
         ENGINE,
         repetitions,
-        options.status ?? 'pending',
+        status,
+        runId,
         options.requestedAt ?? '2026-11-20T00:00:00.000Z',
         platformRequested
       );
@@ -3182,6 +3191,10 @@ describe('platform membership latch ordering', () => {
     expect(await caseRun(db)).toMatchObject({ platform_covered: 0 });
 
     seedProfile(1, 1, { status: 'ready', requestedAt: PARKED_REQUESTED_AT });
+    await db.batch(latch(db));
+    expect(await caseRun(db)).toMatchObject({ platform_covered: 0 });
+
+    seedProfile(1, 1, { status: 'ready', requestedAt: '2026-10-15T00:00:00.000Z', runId: null });
     await db.batch(latch(db));
     expect(await caseRun(db)).toMatchObject({ platform_covered: 0 });
 

@@ -759,6 +759,8 @@ async function launchPaidRun(
     return outcome.skipped.includes('run_exists') ? 'already_running' : 'started';
   // The unavailable-plan close already failed the request durably, inside its own guard.
   if (outcome.skipped.includes('plan_unavailable')) return 'failed';
+  // The stale-coverage close already failed the request durably with a fresh-estimate reason.
+  if (outcome.skipped.includes('plan_coverage_lost')) return 'failed';
   if (outcome.skipped.includes('pairs_claimed')) return 'attached';
   // Every other skip is benign for this request: it is already settled (`nothing_left`,
   // `already_ready`), not live (`request_not_active` — including a request a reconcile guard

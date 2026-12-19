@@ -1085,19 +1085,20 @@ describe('platform ownership', () => {
       .run();
     const insert = sqlite.prepare(
       `INSERT INTO benchmark_profiles
-        (router, model, variant, engine_identity, repetitions, status, requested_at,
+        (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
           updated_at, platform_requested, user_requested)
-      VALUES ('efficient', ?, 'high', ?, 3, ?, ?, ?, 1, 0)`
+      VALUES ('efficient', ?, 'high', ?, 3, ?, ?, ?, ?, 1, 0)`
     );
     const profiles = [
-      ['parked', 'pending', PARKED_REQUESTED_AT],
-      ['parked-ready', 'ready', PARKED_REQUESTED_AT],
-      ['pre-cutover', 'pending', '2026-01-15T00:00:00.000Z'],
-      ['ready-pre-cutover', 'ready', '2026-01-15T00:00:00.000Z'],
-      ['live', 'pending', '2026-02-15T00:00:00.000Z'],
+      ['parked', 'pending', null, PARKED_REQUESTED_AT],
+      ['parked-ready', 'ready', 'run-parked', PARKED_REQUESTED_AT],
+      ['pre-cutover', 'pending', null, '2026-01-15T00:00:00.000Z'],
+      ['ready-pre-cutover', 'ready', null, '2026-01-15T00:00:00.000Z'],
+      ['ready-pre-cutover-ranked', 'ready', 'run-ranked', '2026-01-15T00:00:00.000Z'],
+      ['live', 'pending', null, '2026-02-15T00:00:00.000Z'],
     ] as const;
-    for (const [model, status, requestedAt] of profiles)
-      insert.run(model, ENGINE, status, requestedAt, requestedAt);
+    for (const [model, status, runId, requestedAt] of profiles)
+      insert.run(model, ENGINE, status, runId, requestedAt, requestedAt);
     const platform = await readPlatformRequestedPairs(db, {
       router: 'efficient',
       engineIdentity: ENGINE,
@@ -1105,7 +1106,7 @@ describe('platform ownership', () => {
       pairs: profiles.map(([model]) => ({ model, variant: 'high' as const })),
     });
     expect([...platform].toSorted()).toEqual(
-      [exactPairKey('ready-pre-cutover', 'high'), exactPairKey('live', 'high')].toSorted()
+      [exactPairKey('ready-pre-cutover-ranked', 'high'), exactPairKey('live', 'high')].toSorted()
     );
   });
 
@@ -1143,6 +1144,11 @@ describe('platform ownership', () => {
       { status: 'pending', requestedAt: PARKED_REQUESTED_AT },
       {
         status: 'pending',
+        requestedAt: '2026-01-15T00:00:00.000Z',
+        cutoverAt: '2026-02-01T00:00:00.000Z',
+      },
+      {
+        status: 'ready',
         requestedAt: '2026-01-15T00:00:00.000Z',
         cutoverAt: '2026-02-01T00:00:00.000Z',
       },

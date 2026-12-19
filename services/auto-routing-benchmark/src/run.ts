@@ -121,6 +121,8 @@ import {
   completePaidBenchmarkRequestStatements,
   enqueuePaidPoolPinsStatement,
   failUnavailablePaidRequestStatements,
+  failCoverageLostPaidRequestStatements,
+  readCoveredPairsNeedingOwnership,
   markServingPairReusedStatements,
   readLiveRequestPairStatement,
   readOrphanedRunningCaseGenerations,
@@ -272,7 +274,12 @@ import { applyProbeActivations } from './probe-activation';
 import { BenchmarkProbeFamilyError, runCancellableProbeCase } from './probe/executor';
 import { agenticEligibilityView, pairsMissingProbeResults } from './probe/eligibility';
 import { pauseUnfundedPaidRequests } from './paid-benchmark';
-import { PaidBenchmarkPlanSchema, decodePlanPairBits } from './paid-benchmark-plan';
+import { activePlatformRequestedProfileSql } from './db-schema';
+import {
+  PaidBenchmarkPlanSchema,
+  decodePlanPairBits,
+  readPlatformRequestedPairs,
+} from './paid-benchmark-plan';
 import { readAutoRoutingBenchmarkSecret } from './secrets';
 import { SummaryGroup } from './summary-stats';
 
@@ -6122,6 +6129,14 @@ export const PAID_PLAN_UNAVAILABLE_REASON =
   'One or more models in this benchmark plan are permanently unavailable.';
 
 /**
+ * User-facing refusal for a confirmed plan whose covered slots lost platform ownership before
+ * the paid run could claim them. Retryable so the owner can take a fresh estimate priced at
+ * user cost.
+ */
+export const PAID_PLAN_COVERAGE_LOST_REASON =
+  'Kilo platform coverage for a covered model changed. Request a new estimate.';
+
+/**
  * Hand a `ready` registry row with no measuring run (`run_id` missing or empty) back to the
  * queue for one exact pair.
  *
@@ -6217,7 +6232,13 @@ function reopenRetryableFailedPairStatements(
       .prepare(
         `UPDATE benchmark_profiles
         SET status = 'pending', run_id = NULL, failure_reason = NULL, retry_after = NULL,
-          requested_at = ?1, updated_at = ?1, completed_at = NULL
+          requested_at = CASE
+            WHEN platform_requested = 1
+              AND NOT (${activePlatformRequestedProfileSql('benchmark_profiles')})
+            THEN requested_at
+            ELSE ?1
+          END,
+          updated_at = ?1, completed_at = NULL
         WHERE router = ?2 AND model = ?3 AND engine_identity = ?4 AND repetitions = ?5
           AND status = 'failed'
           AND variant IN (SELECT value FROM json_each(?6))
@@ -6483,14 +6504,74 @@ export async function startPaidRequestRun(
     reusedPairKeys.add(exactPairKey(row.model, variantFromStorage(row.variant)));
   }
   const measured = entries.filter(entry => !reusedPairKeys.has(entryKey(entry)));
-  // A pair whose frozen plan contains no covered slot is a user-funded measurement, even
-  // when the registry row still carries a parked platform flag; only a pair the quote
-  // promised or reused as Kilo-covered must never reclaim a parked platform row.
-  const coveredPlanPairs = new Set(
-    frozenPlan.data.pairs
-      .filter(pair => decodePlanPairBits(pair).covered.some(byte => byte !== 0))
-      .map(pair => exactPairKey(pair.model, variantFromStorage(pair.variant)))
-  );
+  // Decode each frozen pair once and split its slots: a pair with uncovered missing slots has
+  // user-funded work that must be claimable even when the registry row is parked, while a
+  // pair whose missing slots are all covered still needs live platform ownership or an
+  // already-latched case run to pay for them.
+  const coveredPlanPairs = new Set<string>();
+  for (const pair of frozenPlan.data.pairs) {
+    const bits = decodePlanPairBits(pair);
+    let hasCoveredSlot = false;
+    for (let index = 0; index < bits.covered.length; index += 1) {
+      if (bits.covered[index] !== 0) {
+        hasCoveredSlot = true;
+        break;
+      }
+    }
+    if (hasCoveredSlot)
+      coveredPlanPairs.add(exactPairKey(pair.model, variantFromStorage(pair.variant)));
+  }
+  const coveredEntries = measured.filter(entry => coveredPlanPairs.has(entryKey(entry)));
+  const activeCoveredPairs = new Set<string>();
+  if (coveredEntries.length > 0) {
+    const coveredPairs = coveredEntries.map(entry => ({
+      model: entry.model,
+      variant: variantToStorage(entry.variant),
+    }));
+    const [activePlatformPairs, needingOwnership] = await Promise.all([
+      readPlatformRequestedPairs(env.BENCH_DB, {
+        router,
+        engineIdentity,
+        repetitions: policy.deciderRepetitions,
+        pairs: coveredEntries,
+      }),
+      readCoveredPairsNeedingOwnership(env.BENCH_DB, {
+        requestId: request.id,
+        engineIdentity,
+        pairs: coveredPairs,
+      }),
+    ]);
+    const needingOwnershipKeys = new Set(
+      needingOwnership.map(row => exactPairKey(row.model, variantFromStorage(row.variant)))
+    );
+    const coverageLost = coveredEntries.filter(entry => {
+      const key = entryKey(entry);
+      return !activePlatformPairs.has(key) && needingOwnershipKeys.has(key);
+    });
+    if (coverageLost.length > 0) {
+      const closed = await env.BENCH_DB.batch(
+        failCoverageLostPaidRequestStatements(env.BENCH_DB, {
+          requestId: request.id,
+          runId,
+          reason: PAID_PLAN_COVERAGE_LOST_REASON,
+        })
+      ).then(
+        result => Number(result[0]?.meta.changes ?? 0) > 0,
+        () => false
+      );
+      if (closed) return { runId: null, claimed: 0, skipped: ['plan_coverage_lost'] };
+      const winner = await env.BENCH_DB.prepare('SELECT 1 FROM benchmark_runs WHERE id = ?')
+        .bind(runId)
+        .first();
+      return winner !== null
+        ? { runId, claimed: 0, skipped: ['run_exists'] }
+        : { runId: null, claimed: 0, skipped: ['pairs_claimed'] };
+    }
+    for (const entry of coveredEntries) {
+      const key = entryKey(entry);
+      if (activePlatformPairs.has(key)) activeCoveredPairs.add(key);
+    }
+  }
   if (measured.length === 0) {
     // Every quoted pair is serving now: the request is fully reused, so it completes with its
     // pin intent instead of starting a run nobody needs.
@@ -6550,7 +6631,7 @@ export async function startPaidRequestRun(
       // A paid launch measures only the fresh slots this request paid for; remeasures are the
       // platform's path to refresh a serving pair and must never be claimed here.
       includeRemeasures: false,
-      allowParkedPlatform: entry => !coveredPlanPairs.has(entryKey(entry)),
+      allowParkedPlatform: entry => !activeCoveredPairs.has(entryKey(entry)),
     }
   );
   if (claimed.length < measured.length) {

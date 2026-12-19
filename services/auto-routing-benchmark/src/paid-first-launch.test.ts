@@ -4,12 +4,17 @@ import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import {
   BenchmarkPaidPlanError,
+  PAID_PLAN_COVERAGE_LOST_REASON,
   PAID_PLAN_UNAVAILABLE_REASON,
   computeEngineIdentity,
   startPaidRequestRun,
 } from './run';
 import { reconcilePaidBenchmarkRequests } from './paid-benchmark';
-import { SERVING_RECONCILE_INCOMPLETE_REASON, SERVING_REUSE_CASE_MARKER } from './paid-case-store';
+import {
+  platformCoverageStatements,
+  SERVING_RECONCILE_INCOMPLETE_REASON,
+  SERVING_REUSE_CASE_MARKER,
+} from './paid-case-store';
 import {
   PARKED_REQUESTED_AT,
   insertRun,
@@ -81,10 +86,11 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
   });
 
   /** Register an active request whose plan has `pairs` fully staged as queued slots. */
-  /** A bitset of `bits` bits with every bit set to `value`. */
-  function bitset(bits: number, value: boolean): string {
+  /** A bitset of `bits` bits set for every bit `isSet` accepts. */
+  function bitsetFrom(bits: number, isSet: (bit: number) => boolean): string {
     const bytes = new Uint8Array(Math.max(1, Math.ceil(bits / 8)));
-    if (value) bytes.fill(0xff);
+    for (let bit = 0; bit < bits; bit += 1)
+      if (isSet(bit)) bytes[bit >> 3] = (bytes[bit >> 3] ?? 0) | (1 << (bit & 7));
     return Buffer.from(bytes).toString('base64');
   }
 
@@ -94,6 +100,8 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
       status?: string;
       serving?: readonly string[];
       covered?: readonly string[];
+      slotCovered?: (model: string, caseId: string, rep: number) => boolean;
+      latchedCovered?: boolean;
       stage?: boolean;
     } = {}
   ): string {
@@ -104,6 +112,12 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
     // from here, and are what the launch is compared against.
     const serving = new Set(options.serving ?? []);
     const covered = new Set(options.covered ?? []);
+    const slotCovered = (model: string, caseIndex: number, rep: number) => {
+      if (serving.has(model)) return false;
+      if (!options.slotCovered) return covered.has(model);
+      const caseId = cases[caseIndex]?.id;
+      return caseId === undefined ? false : options.slotCovered(model, caseId, rep);
+    };
     const plan = {
       version: 1,
       router: 'efficient',
@@ -111,14 +125,25 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
       revision: ACTIVE_MEASUREMENT_REVISION,
       repetitions: REPETITIONS,
       caseIds: cases.map(benchCase => benchCase.id),
-      pairs: pairs.map(pair => ({
-        model: pair.model,
-        variant: pair.variant,
-        serving: serving.has(pair.model),
-        missing: bitset(cases.length * REPETITIONS, !serving.has(pair.model)),
-        covered: bitset(cases.length * REPETITIONS, covered.has(pair.model)),
-        cost: cases.map(() => (serving.has(pair.model) || covered.has(pair.model) ? 0 : 1)),
-      })),
+      pairs: pairs.map(pair => {
+        const bitCount = cases.length * REPETITIONS;
+        return {
+          model: pair.model,
+          variant: pair.variant,
+          serving: serving.has(pair.model),
+          missing: bitsetFrom(bitCount, () => !serving.has(pair.model)),
+          covered: bitsetFrom(
+            bitCount,
+            bit => slotCovered(pair.model, Math.floor(bit / REPETITIONS), bit % REPETITIONS)
+          ),
+          cost: cases.map((_, caseIndex) => {
+            if (serving.has(pair.model)) return 0;
+            for (let rep = 0; rep < REPETITIONS; rep += 1)
+              if (!slotCovered(pair.model, caseIndex, rep)) return 1;
+            return 0;
+          }),
+        };
+      }),
       counts: { reused: 0, covered: 0, shared: 0, exclusive: 0 },
       estimateMicrodollars: 0,
       maximumMicrodollars: 0,
@@ -150,22 +175,41 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
       `INSERT INTO paid_benchmark_request_cases
         (request_id, engine_identity, model, variant, rep, case_id, status,
           covered_by_kilo, charged_microdollars, reason, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, 0, NULL, ?)`
+      VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, 0, NULL, ?)`
     );
     const stageRun = sqlite.prepare(
       `INSERT INTO benchmark_case_runs
         (engine_identity, model, variant, rep, case_id, status, generation,
           platform_covered, result_usable, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'queued', 1, 0, 0, ?, ?)`
+      VALUES (?, ?, ?, ?, ?, 'queued', 1, ?, 0, ?, ?)`
     );
     // The plan freezes its repetition count, and the engine measures efficient pools three
     // times, so a confirmed plan stages every rep 0..2 — not just rep 0.
     if (options.stage === false) return requestId;
     for (const pair of pairs.filter(candidate => !serving.has(candidate.model)))
-      for (const benchCase of cases)
+      for (const [caseIndex, benchCase] of cases.entries())
         for (let rep = 0; rep < REPETITIONS; rep += 1) {
-          stage.run(requestId, engineIdentity, pair.model, pair.variant, rep, benchCase.id, at);
-          stageRun.run(engineIdentity, pair.model, pair.variant, rep, benchCase.id, at, at);
+          const isCovered = slotCovered(pair.model, caseIndex, rep);
+          stage.run(
+            requestId,
+            engineIdentity,
+            pair.model,
+            pair.variant,
+            rep,
+            benchCase.id,
+            isCovered ? 1 : 0,
+            at
+          );
+          stageRun.run(
+            engineIdentity,
+            pair.model,
+            pair.variant,
+            rep,
+            benchCase.id,
+            options.latchedCovered && isCovered ? 1 : 0,
+            at,
+            at
+          );
         }
     sqlite
       .prepare('UPDATE paid_benchmark_requests SET plan_cases = ?, staged_cases = ? WHERE id = ?')
@@ -1517,7 +1561,18 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
     expect(sent).toEqual([]);
   });
 
-  it('refuses a stale covered quote on a parked platform pair', async () => {
+  const latchMembership = (model = 'vendor/alpha') =>
+    platformCoverageStatements(env.BENCH_DB, {
+      membership: {
+        router: 'efficient',
+        engineIdentity,
+        model,
+        variant: '',
+        repetitions: REPETITIONS,
+      },
+    });
+
+  it('fails a stale covered quote on a parked platform pair with a fresh estimate', async () => {
     const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }], {
       covered: ['vendor/alpha'],
     });
@@ -1532,15 +1587,167 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
 
     const result = await startPaidRequestRun(env, requestId);
 
-    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['plan_coverage_lost'] });
     expect(profileRow('vendor/alpha')).toEqual({
       status: 'pending',
       run_id: null,
       platform_requested: 1,
       user_requested: 0,
     });
+    expect(
+      sqlite
+        .prepare(
+          'SELECT status, failure_reason, failure_retryable FROM paid_benchmark_requests WHERE id = ?'
+        )
+        .get(requestId)
+    ).toEqual({
+      status: 'failed',
+      failure_reason: PAID_PLAN_COVERAGE_LOST_REASON,
+      failure_retryable: 1,
+    });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(0);
     expect(runCount()).toBe(0);
     expect(sent).toEqual([]);
+  });
+
+  it('preserves a parked failed platform request time when a paid launch reopens it', async () => {
+    const requestId = seedActiveRequest([
+      { model: 'vendor/parked', variant: '' },
+      { model: 'vendor/precutover', variant: '' },
+    ]);
+    const insertFailed = sqlite.prepare(
+      `INSERT INTO benchmark_profiles
+        (router, model, variant, engine_identity, repetitions, status, run_id,
+          failure_class, failure_attempts, first_failed_at, requested_at, updated_at,
+          platform_requested, user_requested)
+      VALUES ('efficient', ?, '', ?, 3, 'failed', NULL,
+        'run_init_failed', 1, '2026-11-20T00:00:00.000Z', ?, '2026-11-20T00:00:00.000Z', 1, 0)`
+    );
+    insertFailed.run('vendor/parked', engineIdentity, PARKED_REQUESTED_AT);
+    insertFailed.run('vendor/precutover', engineIdentity, '2025-12-01T00:00:00.000Z');
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    const runId = `user-paid-${requestId}`;
+    expect(result).toEqual({ runId, claimed: 2, skipped: [] });
+    for (const [model, expectedRequestedAt] of [
+      ['vendor/parked', PARKED_REQUESTED_AT],
+      ['vendor/precutover', '2025-12-01T00:00:00.000Z'],
+    ] as const) {
+      expect(profileRow(model)).toEqual({
+        status: 'running',
+        run_id: runId,
+        platform_requested: 1,
+        user_requested: 0,
+      });
+      expect(
+        sqlite
+          .prepare(
+            `SELECT requested_at FROM benchmark_profiles
+            WHERE router = 'efficient' AND model = ? AND variant = '' AND engine_identity = ?
+              AND repetitions = 3`
+          )
+          .get(model, engineIdentity)
+      ).toEqual({ requested_at: expectedRequestedAt });
+      // The user claim's membership latch must not cover the reopened parked row.
+      await env.BENCH_DB.batch(latchMembership(model));
+    }
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM benchmark_case_runs
+        WHERE model IN ('vendor/parked', 'vendor/precutover') AND platform_covered = 1`
+      )
+    ).toBe(0);
+    expect(sent).toEqual([
+      { runId, kind: 'decider', model: 'vendor/parked', schedulerWake: true },
+    ]);
+  });
+
+  it('claims a pre-cutover ready unranked platform row at user cost without latching coverage', async () => {
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }]);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+            updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'ready', NULL, ?, ?, 1, 0)`
+      )
+      .run(engineIdentity, '2025-12-01T00:00:00.000Z', '2026-11-20T00:00:00.000Z');
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    const runId = `user-paid-${requestId}`;
+    expect(result).toEqual({ runId, claimed: 1, skipped: [] });
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'running',
+      run_id: runId,
+      platform_requested: 1,
+      user_requested: 0,
+    });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT requested_at FROM benchmark_profiles
+          WHERE router = 'efficient' AND model = 'vendor/alpha' AND variant = ''
+            AND engine_identity = ? AND repetitions = 3`
+        )
+        .get(engineIdentity)
+    ).toEqual({ requested_at: '2025-12-01T00:00:00.000Z' });
+    await env.BENCH_DB.batch(latchMembership());
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM benchmark_case_runs
+        WHERE model = 'vendor/alpha' AND platform_covered = 1`
+      )
+    ).toBe(0);
+    expect(sent).toEqual([{ runId, kind: 'decider', model: 'vendor/alpha', schedulerWake: true }]);
+  });
+
+  it('claims the user-paid slots of a mixed quote on a parked platform pair', async () => {
+    const coveredCase = cases[0];
+    if (!coveredCase) throw new Error('expected at least one decider case');
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }], {
+      slotCovered: (_model, caseId, rep) => caseId === coveredCase.id && rep === 0,
+      latchedCovered: true,
+    });
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+            updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'pending', NULL, ?, ?, 1, 0)`
+      )
+      .run(engineIdentity, PARKED_REQUESTED_AT, '2026-11-20T00:00:00.000Z');
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    const runId = `user-paid-${requestId}`;
+    expect(result).toEqual({ runId, claimed: 1, skipped: [] });
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'running',
+      run_id: runId,
+      platform_requested: 1,
+      user_requested: 0,
+    });
+    await env.BENCH_DB.batch(latchMembership());
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM benchmark_case_runs
+        WHERE model = 'vendor/alpha' AND platform_covered = 1`
+      )
+    ).toBe(1);
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM benchmark_case_runs
+        WHERE model = 'vendor/alpha' AND platform_covered = 0`
+      )
+    ).toBe(cases.length * REPETITIONS - 1);
   });
 
   it('lets a user-funded request measure a parked platform pair without latching coverage', async () => {
@@ -1564,6 +1771,17 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
       platform_requested: 1,
       user_requested: 0,
     });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT requested_at FROM benchmark_profiles
+          WHERE router = 'efficient' AND model = 'vendor/alpha' AND variant = ''
+            AND engine_identity = ? AND repetitions = 3`
+        )
+        .get(engineIdentity)
+    ).toEqual({ requested_at: PARKED_REQUESTED_AT });
+    // Exercise the same membership latch a user case claim adds to its batch.
+    await env.BENCH_DB.batch(latchMembership());
     expect(
       countRows(
         `SELECT COUNT(*) AS n FROM benchmark_case_runs

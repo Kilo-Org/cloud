@@ -6,6 +6,7 @@
  * the index it was introduced for. The plan checks are the load bound: a scan is the bug.
  */
 import { Hono } from 'hono';
+import { drizzle } from 'drizzle-orm/d1';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
@@ -45,8 +46,15 @@ import {
   releaseProfileClaims,
   releaseProfileClaimsForEntries,
   releaseUncommittedRunClaimsStatement,
+  requeueRetryableCurrentProfiles,
   syncPlatformRegistryRows,
 } from './db';
+import {
+  buildPendingUpsertValues,
+  chargedEventInsertStatement,
+  pendingRegisterUpsertStatement,
+} from './profiles';
+import { applyProbeActivations } from './probe-activation';
 import { COPIED_VALID_CASE_SLOTS_SQL } from './profile-failure-history';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import { dispatchScheduler, paidRunIdForRequest } from './run';
@@ -627,6 +635,114 @@ describe('paid case-run writes', () => {
 });
 
 describe('new indexes serve their production queries', () => {
+  it('live-chunk guards use the live-pair partial index before and after ANALYZE', async () => {
+    const index = sqlite
+      .prepare(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'IX_scheduler_chunks_live_pair'"
+      )
+      .get() as { sql: string } | undefined;
+    expect(index?.sql).toContain(
+      'CREATE INDEX `IX_scheduler_chunks_live_pair` ON `scheduler_chunks` (`model`,`variant`,`run_id`,`status`)'
+    );
+    expect(index?.sql).toContain(`WHERE "scheduler_chunks"."status" IN ('queued', 'active')`);
+
+    // Seed representative history so ANALYZE has statistics to plan with.
+    for (let i = 0; i < 20; i++) {
+      insertRun(`history-run-${i}`, { status: 'completed' });
+      insertChunk(`history-chunk-${i}`, {
+        runId: `history-run-${i}`,
+        model: 'vendor/unrelated',
+        caseIds: '[]',
+        status: i % 2 === 0 ? 'completed' : 'failed',
+      });
+    }
+    for (let i = 0; i < 4; i++) {
+      insertRun(`live-run-${i}`, { status: 'running' });
+      insertChunk(`live-chunk-${i}`, {
+        runId: `live-run-${i}`,
+        model: 'vendor/unrelated',
+        caseIds: '[]',
+        status: 'queued',
+      });
+    }
+    sqlite
+      .prepare(
+        `INSERT INTO probe_activations (router, action, required_revision, model, variant,
+          engine_identity, repetitions, requested_at)
+         VALUES ('efficient', 'readmit', 0, 'vendor/alpha', '', ?, 1, ?)`
+      )
+      .run(ENGINE, AT);
+
+    const current = { router: 'efficient' as const, engineIdentity: ENGINE, repetitions: 1 };
+    const countCaptured: string[] = [];
+    await countRequeueableCurrentProfiles(capturingD1(countCaptured), current, 'both');
+    const requeueCaptured: string[] = [];
+    await requeueRetryableCurrentProfiles(capturingD1(requeueCaptured), current, 'both');
+    const activationCaptured: string[] = [];
+    await applyProbeActivations(capturingD1(activationCaptured));
+    const closeCaptured: string[] = [];
+    closeTerminalIncompletePaidRequestStatements(capturingD1(closeCaptured), {
+      requestId: 'request-1',
+      router: 'efficient',
+      runId: 'run-1',
+      currentEngineIdentity: ENGINE,
+      reason: 'terminal',
+      now: Date.parse(AT),
+    });
+
+    const orm = drizzle({} as D1Database);
+    const values = buildPendingUpsertValues({ model: 'vendor/alpha', variant: '' }, current, AT);
+    const upsertSql = pendingRegisterUpsertStatement(orm, values).toSQL().sql;
+    const chargedSql = chargedEventInsertStatement(orm, {
+      owner_type: 'user',
+      owner_id: 'owner-a',
+      router: 'efficient',
+      model: 'vendor/alpha',
+      variant: '',
+      engine_identity: ENGINE,
+      repetitions: 1,
+      admitted_at: AT,
+    }).toSQL().sql;
+
+    const noLiveStatements = [
+      countCaptured.find(sql => sql.includes('live_chunk')),
+      requeueCaptured.find(sql => sql.includes('live_chunk')),
+      activationCaptured.find(
+        sql => sql.toLowerCase().includes('update') && sql.includes('live_chunk')
+      ),
+      upsertSql,
+      chargedSql,
+    ];
+    const closeSql = closeCaptured.find(sql => sql.includes('live_chunk'));
+    for (const statement of [...noLiveStatements, closeSql]) {
+      expect(statement).toBeDefined();
+      expect(statement).toContain('scheduler_chunks AS live_chunk');
+    }
+
+    for (const analyzed of [false, true]) {
+      if (analyzed) sqlite.exec('ANALYZE');
+      for (const statement of noLiveStatements) {
+        const detail = plan(statement as string);
+        expect(detail).toContain(
+          'SEARCH live_chunk USING COVERING INDEX IX_scheduler_chunks_live_pair ' +
+            '(model=? AND variant=?)'
+        );
+        expect(detail).toContain(
+          'SEARCH live_run USING INDEX sqlite_autoindex_benchmark_runs_1 (id=?)'
+        );
+        expect(detail).not.toMatch(/\bSCAN live_chunk\b/);
+      }
+      const closeDetail = plan(closeSql as string);
+      expect(closeDetail).toContain(
+        'SEARCH live_chunk USING COVERING INDEX IX_scheduler_chunks_live_pair ' +
+          '(model=? AND variant=?)'
+      );
+      expect(closeDetail).toContain(
+        'SEARCH chunk_run USING INDEX sqlite_autoindex_benchmark_runs_1 (id=?)'
+      );
+      expect(closeDetail).not.toMatch(/\bSCAN live_chunk\b/);
+    }
+  });
   it('receipt acceptance uses the assignment index', () => {
     const captured: string[] = [];
     const db = capturingD1(captured);

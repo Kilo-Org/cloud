@@ -353,6 +353,11 @@ export const schedulerChunks = sqliteTable(
     index('IX_scheduler_chunks_pending_attempts')
       .on(table.status, table.attempts)
       .where(sql`${table.status} = 'pending'`),
+    // Live-chunk pair guard: `noLiveBenchmarkChunks` seeks the small live-only B-tree by
+    // `(model, variant)` and probes the run by primary key only when a live chunk matches.
+    index('IX_scheduler_chunks_live_pair')
+      .on(table.model, table.variant, table.run_id, table.status)
+      .where(sql`${table.status} IN ('queued', 'active')`),
   ]
 );
 

@@ -50,12 +50,12 @@ function installDom(): { container: HTMLElement; cleanup: () => void } {
     IS_REACT_ACT_ENVIRONMENT: true,
   };
   const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Test root missing');
   const previous = new Map(
     Object.keys(replacements).map(key => [key, Object.getOwnPropertyDescriptor(globals, key)])
   );
   Object.assign(globals, replacements);
-  const container = document.getElementById('root');
-  if (!container) throw new Error('Test root missing');
   return {
     container,
     cleanup: () => {
@@ -77,33 +77,41 @@ async function mountProfileNetworkSecrets(
   cleanup: () => void;
 }> {
   const dom = installDom();
-  const [{ createRoot }, { ProfileNetworkSecrets }] = await Promise.all([
-    import('react-dom/client'),
-    import('./ProfileNetworkSecrets'),
-  ]);
-  const root = createRoot(dom.container);
-  const render = async (nextVars: ProfileVar[]) => {
-    await act(() =>
-      root.render(
-        createElement(ProfileNetworkSecrets, {
-          profileId: 'test-profile',
-          vars: nextVars,
-          mutations,
-          readOnly: false,
-        })
-      )
-    );
-  };
-  await render(vars);
-  return {
-    container: dom.container,
-    root,
-    render,
-    cleanup: () => {
-      act(() => root.unmount());
-      dom.cleanup();
-    },
-  };
+  try {
+    const [{ createRoot }, { ProfileNetworkSecrets }] = await Promise.all([
+      import('react-dom/client'),
+      import('./ProfileNetworkSecrets'),
+    ]);
+    const root = createRoot(dom.container);
+    const render = async (nextVars: ProfileVar[]) => {
+      await act(() =>
+        root.render(
+          createElement(ProfileNetworkSecrets, {
+            profileId: 'test-profile',
+            vars: nextVars,
+            mutations,
+            readOnly: false,
+          })
+        )
+      );
+    };
+    await render(vars);
+    return {
+      container: dom.container,
+      root,
+      render,
+      cleanup: () => {
+        try {
+          act(() => root.unmount());
+        } finally {
+          dom.cleanup();
+        }
+      },
+    };
+  } catch (error) {
+    dom.cleanup();
+    throw error;
+  }
 }
 
 it('only deletes the selected network secret when the profile refetches during an edit', async () => {

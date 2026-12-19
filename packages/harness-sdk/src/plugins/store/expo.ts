@@ -283,6 +283,7 @@ const expoDriver = (database: ExpoDatabase): SqlDriver => {
     });
 
   return Object.assign(driver, {
+    handle: database,
     close: () => {
       released = true;
       return release(cache.pools);

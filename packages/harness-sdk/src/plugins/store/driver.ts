@@ -25,6 +25,8 @@ type SqlMethod = 'run' | 'all' | 'values' | 'get';
 interface SqlDriver {
   (sql: string, params: readonly SqlValue[], method: SqlMethod): Promise<{ rows: unknown[] }>;
   readonly close?: () => Promise<void>;
+  /** The open database this driver wraps, so stores over it share one write queue. */
+  readonly handle?: object;
 }
 
 /**
@@ -45,10 +47,19 @@ interface Connection {
   readonly write: <A>(work: () => Promise<A>) => Promise<A>;
 }
 
-const connectionOf = (driver: SqlDriver): Connection => {
+interface WriteQueue {
+  readonly write: <A>(work: () => Promise<A>) => Promise<A>;
+}
+
+const queues = new WeakMap<object, WriteQueue>();
+
+const queueFor = (key: object): WriteQueue => {
+  const held = queues.get(key);
+  if (held !== undefined) {
+    return held;
+  }
   let tail: Promise<unknown> = Promise.resolve();
-  return {
-    driver,
+  const made: WriteQueue = {
     write: <A>(work: () => Promise<A>): Promise<A> => {
       const next = tail.then(work, work);
       /* The line goes on after a write that failed, and the failure belongs to
@@ -57,6 +68,13 @@ const connectionOf = (driver: SqlDriver): Connection => {
       return next;
     },
   };
+  queues.set(key, made);
+  return made;
+};
+
+const connectionOf = (driver: SqlDriver): Connection => {
+  const queue = queueFor(driver.handle ?? driver);
+  return { driver, write: queue.write };
 };
 
 /** Runs the work as one unit, so a process that dies part way leaves nothing half done. */

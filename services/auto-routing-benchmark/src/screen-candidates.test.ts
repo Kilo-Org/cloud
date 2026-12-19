@@ -358,6 +358,29 @@ describe('candidate screening', () => {
     expect(screenMetrics([{ ...result, ttftMs: null }], pricing, null).p50TtftMs).toBeNull();
   });
 
+  it('grades container empty-answer failures consistently with sweep summaries', () => {
+    const metrics = screenMetrics(
+      [
+        result,
+        {
+          ...result,
+          score: 0,
+          costUsd: null,
+          error: 'Container response is missing answer content',
+        },
+      ],
+      pricing,
+      null
+    );
+    expect(metrics).toMatchObject({
+      cases: 2,
+      pricedCases: 1,
+      errors: 0,
+      accuracy: 0.5,
+      avgCostUsd: 0.001,
+    });
+  });
+
   it('requires one variant to beat two routes instead of combining one win per variant', () => {
     expect(
       screenRecommendation([

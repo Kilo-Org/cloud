@@ -112,7 +112,7 @@ export async function connectProvidedGitHubToken(
         credential_source: 'provided_token',
         github_user_id: user.id.toString(),
         github_login: user.login,
-        access_token_encrypted: encryptUserGithubTokenEnvelope(input.token, {
+        access_token_encrypted: await encryptUserGithubTokenEnvelope(input.token, {
           kiloUserId: userId,
           githubUserId: user.id.toString(),
           tokenType: 'access',

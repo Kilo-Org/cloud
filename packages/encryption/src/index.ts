@@ -73,6 +73,7 @@ export type {
   AgentEnvironmentAadOwner,
   GcpKmsEnvelope,
   GcpKmsEncrypter,
+  PreparedGcpKmsSeal,
   GcpKmsDecrypter,
   GcpKmsCommonOptions,
   GcpKmsAuthOptions,

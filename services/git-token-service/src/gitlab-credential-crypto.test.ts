@@ -47,6 +47,23 @@ const scheme: GitLabCredentialEnvelopeScheme = GITLAB_PERSONAL_ACCESS_TOKEN_ENVE
 // With the broker key present, a stray RSA read reaches `forbiddenSts` and is recorded.
 const STS_BROKER_CALLER_HMAC_KEY = 'synthetic-sts-worker-test-broker-key';
 
+/** Seals one value through a prepared seal, as the refresher does for each secret. */
+async function sealOne(
+  crypto: GitLabCredentialCrypto,
+  plaintext: string,
+  aad: string,
+  sealScheme: GitLabCredentialEnvelopeScheme = scheme
+) {
+  const prepared = await crypto.prepareSeals({ scheme: sealScheme, aads: { value: aad } });
+  if (prepared.status !== 'available') return prepared;
+  try {
+    const ciphertext = await prepared.seals.seal('value', plaintext);
+    return { status: 'available' as const, ciphertext };
+  } finally {
+    prepared.seals.wipe();
+  }
+}
+
 describe('GitLabCredentialCrypto dual-read', () => {
   it('opens a KMS row in decrypt and audit without loading an RSA key', async () => {
     const kms = fakeKmsBinding();
@@ -161,6 +178,74 @@ describe('GitLabCredentialCrypto dual-read', () => {
   });
 });
 
+describe('GitLabCredentialCrypto KMS writer', () => {
+  it('seals a refreshed token that the dual reader opens with no RSA key', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const crypto = new GitLabCredentialCrypto({
+      STS_BROKER_CALLER_HMAC_KEY,
+      KMS_GCP: kms.binding,
+      STS: sts,
+    });
+
+    const encrypted = await sealOne(crypto, 'glpat-next', kmsAad(2));
+    if (encrypted.status !== 'available') throw new Error('expected a sealed credential');
+
+    expect(JSON.parse(encrypted.ciphertext)).toMatchObject({ scheme: 'gcp-kms-aes-256-gcm' });
+    await expect(
+      crypto.decrypt({ ciphertext: encrypted.ciphertext, scheme, aad: kmsAad(2) })
+    ).resolves.toEqual({ status: 'available', token: 'glpat-next' });
+    await expect(
+      crypto.decrypt({ ciphertext: encrypted.ciphertext, scheme, aad: kmsAad(1) })
+    ).resolves.toEqual({ status: 'unreadable' });
+    expect(reads).toEqual([]);
+  });
+
+  it.each([403, 503])(
+    'fails a KMS write closed on %s and never falls back to the RSA key',
+    async status => {
+      const keys = keyConfiguration();
+      const kms = fakeKmsBinding();
+      kms.failWith(status);
+      const crypto = new GitLabCredentialCrypto({ ...keys.env, KMS_GCP: kms.binding });
+
+      await expect(sealOne(crypto, 'glpat-next', kmsAad(2))).resolves.toEqual({
+        status: 'temporarily_unavailable',
+      });
+    }
+  );
+
+  it('wraps every DEK at prepare time so sealing makes no Cloud KMS call', async () => {
+    const kms = fakeKmsBinding();
+    const crypto = new GitLabCredentialCrypto({
+      STS_BROKER_CALLER_HMAC_KEY,
+      KMS_GCP: kms.binding,
+    });
+
+    const prepared = await crypto.prepareSeals({
+      scheme,
+      aads: { access: kmsAad(2), refresh: `${kmsAad(2)}:refresh` },
+    });
+    if (prepared.status !== 'available') throw new Error('expected prepared seals');
+    expect(kms.calls).toHaveLength(2);
+    await prepared.seals.seal('access', 'glpat-next');
+    prepared.seals.wipe();
+
+    expect(kms.calls).toHaveLength(2);
+    await expect(prepared.seals.seal('refresh', 'too-late')).rejects.toThrow();
+  });
+
+  it('keeps the RSA writer where the KMS binding is absent', async () => {
+    const keys = keyConfiguration();
+    const crypto = new GitLabCredentialCrypto(keys.env);
+
+    const encrypted = await sealOne(crypto, 'glpat-rsa', kmsAad(2));
+    if (encrypted.status !== 'available') throw new Error('expected an RSA envelope');
+
+    expect(JSON.parse(encrypted.ciphertext)).toMatchObject({ scheme, keyId: 'active' });
+  });
+});
+
 describe('GitLabCredentialCrypto', () => {
   it('returns only the active key ID and derived public-key fingerprint for audit preflight', async () => {
     const keys = keyConfiguration();
@@ -217,7 +302,7 @@ describe('GitLabCredentialCrypto', () => {
     ).resolves.toEqual({ status: 'available', token: 'glpat-secret' });
   });
 
-  it('encrypts a refreshed GitLab token for the active platform credential key', async () => {
+  it('seals a refreshed GitLab token for the active platform credential key', async () => {
     const keys = keyConfiguration();
     const aad = buildGitLabPersonalAccessTokenAad({
       credentialId: 'credential-1',
@@ -229,11 +314,12 @@ describe('GitLabCredentialCrypto', () => {
     });
     const crypto = new GitLabCredentialCrypto(keys.env);
 
-    const encrypted = await crypto.encrypt({
-      plaintext: 'refreshed-secret',
-      scheme: GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
+    const encrypted = await sealOne(
+      crypto,
+      'refreshed-secret',
       aad,
-    });
+      GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME
+    );
     expect(encrypted.status).toBe('available');
     if (encrypted.status !== 'available') throw new Error('expected encrypted credential');
     await expect(
@@ -257,11 +343,12 @@ describe('GitLabCredentialCrypto', () => {
       })
     ).resolves.toEqual({ status: 'invalid_envelope' });
 
-    const encrypted = await crypto.encrypt({
-      plaintext: 'secret-value',
-      scheme: GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
-      aad: 'original-aad',
-    });
+    const encrypted = await sealOne(
+      crypto,
+      'secret-value',
+      'original-aad',
+      GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME
+    );
     expect(encrypted.status).toBe('available');
     if (encrypted.status !== 'available') throw new Error('expected encrypted credential');
     await expect(

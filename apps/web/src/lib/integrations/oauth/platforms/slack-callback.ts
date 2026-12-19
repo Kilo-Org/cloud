@@ -7,9 +7,11 @@ import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
 import {
   exchangeSlackOAuthCode,
   getConflictingSlackInstallation,
+  prepareSlackInstallation,
   SlackWorkspaceAlreadyConnectedError,
   upsertSlackInstallation,
 } from '@/lib/integrations/slack-service';
+import { retryStaleCredentialSeal } from '@/lib/gcp/kms-envelope';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getBot } from '@/lib/bot';
@@ -210,48 +212,59 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       )
     );
 
-    return await withWorkspaceInstallationLock(PLATFORM.SLACK, owner, installationId, async tx => {
-      const conflicting = await getConflictingSlackInstallation(owner, installationId, tx);
-      if (conflicting) {
-        return conflictRedirect;
-      }
-
-      const previousInstallation = await slackAdapter.getInstallation(installationId);
-      await slackAdapter.setInstallation(installationId, installation);
-
-      try {
-        await upsertSlackInstallation(
-          {
-            owner,
-            teamId: installationId,
-            installation,
-            allowWorkspaceRebind: owner.type === 'org',
-            defaultModel,
-          },
-          tx
-        );
-      } catch (error) {
-        // The installation store is not part of the database transaction, so a
-        // rolled-back write must put back what this install replaced.
-        await restoreProviderInstallation({
-          provider: 'slack',
-          previousInstallation,
-          setInstallation: restored => slackAdapter.setInstallation(installationId, restored),
-          deleteInstallation: () => slackAdapter.deleteInstallation(installationId),
-        });
-
-        if (error instanceof SlackWorkspaceAlreadyConnectedError) {
+    // Seal the bot credential before taking the workspace locks, so the Cloud KMS round
+    // trip never holds them. A seal a concurrent install made stale fails the locked
+    // write, which restores the installation store; the whole attempt then repeats.
+    return await retryStaleCredentialSeal(async () => {
+      const prepared = await prepareSlackInstallation({
+        owner,
+        teamId: installationId,
+        installation,
+      });
+      return withWorkspaceInstallationLock(PLATFORM.SLACK, owner, installationId, async tx => {
+        const conflicting = await getConflictingSlackInstallation(owner, installationId, tx);
+        if (conflicting) {
           return conflictRedirect;
         }
 
-        throw error;
-      }
+        const previousInstallation = await slackAdapter.getInstallation(installationId);
+        await slackAdapter.setInstallation(installationId, installation);
 
-      const successPath = verified.returnTo
-        ? appendIntegrationOAuthRedirectQuery(verified.returnTo, 'success=slack_installed')
-        : buildIntegrationOAuthRedirectPath(PLATFORM.SLACK, owner, 'success=installed');
+        try {
+          await upsertSlackInstallation(
+            {
+              owner,
+              teamId: installationId,
+              installation,
+              allowWorkspaceRebind: owner.type === 'org',
+              defaultModel,
+              prepared,
+            },
+            tx
+          );
+        } catch (error) {
+          // The installation store is not part of the database transaction, so a
+          // rolled-back write must put back what this install replaced.
+          await restoreProviderInstallation({
+            provider: 'slack',
+            previousInstallation,
+            setInstallation: restored => slackAdapter.setInstallation(installationId, restored),
+            deleteInstallation: () => slackAdapter.deleteInstallation(installationId),
+          });
 
-      return NextResponse.redirect(new URL(successPath, APP_URL));
+          if (error instanceof SlackWorkspaceAlreadyConnectedError) {
+            return conflictRedirect;
+          }
+
+          throw error;
+        }
+
+        const successPath = verified.returnTo
+          ? appendIntegrationOAuthRedirectQuery(verified.returnTo, 'success=slack_installed')
+          : buildIntegrationOAuthRedirectPath(PLATFORM.SLACK, owner, 'success=installed');
+
+        return NextResponse.redirect(new URL(successPath, APP_URL));
+      });
     });
   } catch (error) {
     const searchParams = request.nextUrl.searchParams;

@@ -56,6 +56,11 @@ jest.mock('@/lib/integrations/slack-service', () => {
     SlackWorkspaceAlreadyConnectedError,
     exchangeSlackOAuthCode: (...args: unknown[]) => mockExchangeSlackOAuthCode(...args),
     getConflictingSlackInstallation: jest.fn(async () => null),
+    prepareSlackInstallation: jest.fn(async () => ({
+      integrationId: 'integration-1',
+      integrationExisted: false,
+      credential: {},
+    })),
     upsertSlackInstallation: (...args: unknown[]) => mockUpsertSlackInstallation(...args),
   };
 });

@@ -1,4 +1,5 @@
 import 'server-only';
+import { randomUUID } from 'node:crypto';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { PlatformIntegration, SlackOAuthCredential } from '@kilocode/db/schema';
 import { platform_integrations } from '@kilocode/db/schema';
@@ -19,8 +20,11 @@ import { isOrganizationModelUpdateAllowed } from '@kilocode/web-shared/lib/organ
 import {
   decryptSlackBotToken,
   getSlackCredentialByIntegrationId,
-  writeSlackCredential,
+  sealSlackCredential,
+  writeSealedSlackCredential,
+  type SealedSlackCredential,
 } from '@/lib/integrations/platforms/slack/credential-store';
+import { retryStaleCredentialSeal, StaleCredentialSealError } from '@/lib/gcp/kms-envelope';
 import {
   SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE,
   SLACK_DISCONNECT_UNCONFIRMED_MESSAGE,
@@ -508,6 +512,67 @@ export async function getSlackBotToken(integration: PlatformIntegration): Promis
 }
 
 /**
+ * The bot credential of one install, sealed before any lock: the integration row it
+ * names (the owner's existing row, or a new id the install inserts) and its tokens.
+ */
+export type PreparedSlackInstallation = {
+  integrationId: string;
+  integrationExisted: boolean;
+  credential: SealedSlackCredential;
+};
+
+type SlackInstallationInput = {
+  owner: Owner;
+  teamId: string;
+  installation: SlackInstallation;
+  allowWorkspaceRebind?: boolean;
+  /**
+   * Model resolved by the caller before the install transaction. `null` means
+   * the owner's policy allows no candidate model; `undefined` resolves it here.
+   */
+  defaultModel?: string | null;
+  /**
+   * Credential sealed by `prepareSlackInstallation` before the caller took its locks.
+   * A stale seal throws `StaleCredentialSealError`; the caller retries outside
+   * its locks. Without it, the install seals before its own transaction.
+   */
+  prepared?: PreparedSlackInstallation;
+};
+
+type SlackInstallationTarget = Pick<SlackInstallationInput, 'owner' | 'teamId' | 'installation'>;
+
+async function sealSlackInstallation(
+  { owner, teamId, installation }: SlackInstallationTarget,
+  existing: PlatformIntegration | null,
+  database: typeof db | DrizzleTransaction
+): Promise<PreparedSlackInstallation> {
+  const integrationId = existing?.id ?? randomUUID();
+  const credential = await sealSlackCredential(
+    {
+      integrationId,
+      slackTeamId: teamId,
+      owner,
+      botToken: installation.botToken,
+      botUserId: installation.botUserId ?? null,
+    },
+    database
+  );
+  return { integrationId, integrationExisted: existing !== null, credential };
+}
+
+/**
+ * Seals an install's bot credential outside any lock, so the Cloud KMS round trip never
+ * holds the workspace installation lock or a row lock. Pass the result to
+ * `upsertSlackInstallation` inside the locked transaction.
+ */
+export async function prepareSlackInstallation(
+  input: SlackInstallationTarget,
+  database: typeof db | DrizzleTransaction = db
+): Promise<PreparedSlackInstallation> {
+  return sealSlackInstallation(input, await getInstallation(input.owner, database), database);
+}
+
+/**
  * Create or update Slack installation from the Chat SDK OAuth callback result.
  *
  * An organization connection holds a shared bot token and model policy, so moving
@@ -515,24 +580,24 @@ export async function getSlackBotToken(integration: PlatformIntegration): Promis
  * `allowWorkspaceRebind` after verifying organization-management authority.
  */
 export async function upsertSlackInstallation(
+  input: SlackInstallationInput,
+  database: typeof db | DrizzleTransaction = db
+): Promise<PlatformIntegration> {
+  return input.prepared
+    ? writeSlackInstallation(input, database)
+    : retryStaleCredentialSeal(() => writeSlackInstallation(input, database));
+}
+
+async function writeSlackInstallation(
   {
     owner,
     teamId,
     installation,
     allowWorkspaceRebind = false,
     defaultModel: suppliedDefaultModel,
-  }: {
-    owner: Owner;
-    teamId: string;
-    installation: SlackInstallation;
-    allowWorkspaceRebind?: boolean;
-    /**
-     * Model resolved by the caller before the install transaction. `null` means
-     * the owner's policy allows no candidate model; `undefined` resolves it here.
-     */
-    defaultModel?: string | null;
-  },
-  database: typeof db | DrizzleTransaction = db
+    prepared: suppliedPrepared,
+  }: SlackInstallationInput,
+  database: typeof db | DrizzleTransaction
 ): Promise<PlatformIntegration> {
   const existing = await getInstallation(owner, database);
   const teamName = installation.teamName || 'Unknown Team';
@@ -589,6 +654,18 @@ export async function upsertSlackInstallation(
   delete metadata.duplicate_slack_platform_installation_id;
   delete metadata.duplicate_slack_platform_installation_detached_at;
 
+  // Seal before the transaction, so no Cloud KMS call runs under its row locks.
+  const prepared =
+    suppliedPrepared ??
+    (await sealSlackInstallation({ owner, teamId, installation }, existing, database));
+  if (
+    (existing?.id ?? null) !== (prepared.integrationExisted ? prepared.integrationId : null) ||
+    prepared.credential.input.slackTeamId !== teamId
+  ) {
+    // The installation row changed since the credential was sealed.
+    throw new StaleCredentialSealError();
+  }
+
   if (existing) {
     try {
       return await database.transaction(async tx => {
@@ -610,16 +687,7 @@ export async function upsertSlackInstallation(
 
         // Both writes commit together: the integration row and its credential row
         // form one unit, and each is incomplete without the other.
-        await writeSlackCredential(
-          {
-            integrationId: updated.id,
-            slackTeamId: teamId,
-            owner,
-            botToken: installation.botToken,
-            botUserId: installation.botUserId ?? null,
-          },
-          tx
-        );
+        await writeSealedSlackCredential(prepared.credential, tx);
 
         return updated;
       });
@@ -636,6 +704,7 @@ export async function upsertSlackInstallation(
       const [created] = await tx
         .insert(platform_integrations)
         .values({
+          id: prepared.integrationId,
           owned_by_user_id: owner.type === 'user' ? owner.id : null,
           owned_by_organization_id: owner.type === 'org' ? owner.id : null,
           platform: PLATFORM.SLACK,
@@ -650,16 +719,7 @@ export async function upsertSlackInstallation(
         })
         .returning();
 
-      await writeSlackCredential(
-        {
-          integrationId: created.id,
-          slackTeamId: teamId,
-          owner,
-          botToken: installation.botToken,
-          botUserId: installation.botUserId ?? null,
-        },
-        tx
-      );
+      await writeSealedSlackCredential(prepared.credential, tx);
 
       return created;
     });

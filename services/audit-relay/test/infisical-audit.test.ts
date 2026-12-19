@@ -1753,9 +1753,10 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
   it('exchanges the OIDC token once per run and exports every window with the access token', async () => {
     await resetCursor();
     const getToken = vi.fn(async () => 'workers-oidc-jwt');
-    const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }), [
-      rawLog(LOG_A, '2026-12-08T09:10:00.000Z'),
-    ]);
+    const mock = oidcSink(
+      () => Response.json({ accessToken: 'short-lived-access' }),
+      [rawLog(LOG_A, '2026-12-08T09:10:00.000Z')]
+    );
 
     const result = await runInfisicalAuditExport(oidcEnv(getToken, IDENTITY_ID), NOW, mock.impl);
 
@@ -1790,9 +1791,13 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
     await resetCursor();
     const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));
     const result = await runInfisicalAuditExport(
-      oidcEnv(async () => {
-        throw new Error('binding unavailable');
-      }, IDENTITY_ID, TOKEN),
+      oidcEnv(
+        async () => {
+          throw new Error('binding unavailable');
+        },
+        IDENTITY_ID,
+        TOKEN
+      ),
       NOW,
       mock.impl
     );

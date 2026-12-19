@@ -933,7 +933,12 @@ export async function runInfisicalAuditExport(
     }
     try {
       secret = {
-        token: await exchangeInfisicalOidcToken(baseUrl, identityId, env.INFISICAL_AUDIT_OIDC, http),
+        token: await exchangeInfisicalOidcToken(
+          baseUrl,
+          identityId,
+          env.INFISICAL_AUDIT_OIDC,
+          http
+        ),
       };
     } catch (error) {
       const detail = infisicalExportErrorDetail(error);

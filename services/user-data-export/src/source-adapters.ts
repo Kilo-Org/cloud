@@ -284,6 +284,48 @@ function subjectPageQueries(input: {
   };
 }
 
+/**
+ * The journal sources share one composite keyset page over
+ * `(most_significant_position, least_significant_position)`. Defining it once keeps the
+ * cursor predicate, table-qualified ordering, and `$1`–`$4` bind positions from drifting
+ * between sources.
+ *
+ * The ORDER BY must stay table-qualified: both position columns are selected through a
+ * `::text` cast under their own names, so a bare name there sorts the page as text while
+ * the cursor compares as bigint. See the note on `SCOPE_COLUMNS`.
+ *
+ * `table` and `columns` are module constants, never caller input; `scope` is indexed out of
+ * `SCOPE_COLUMNS` rather than passed as a string. The subject id, both cursor values, and
+ * the limit are always bind parameters.
+ */
+function compositePositionPageQuery(input: {
+  table: string;
+  columns: string;
+  scope: keyof typeof SCOPE_COLUMNS;
+}): string {
+  return `SELECT ${input.columns},
+  most_significant_position::text AS most_significant_position,
+  least_significant_position::text AS least_significant_position
+FROM ${input.table}
+WHERE ${SCOPE_COLUMNS[input.scope]} = $1
+  AND ($2::bigint IS NULL
+    OR (most_significant_position, least_significant_position) > ($2::bigint, $3::bigint))
+ORDER BY ${input.table}.most_significant_position,
+  ${input.table}.least_significant_position
+LIMIT $4`;
+}
+
+/** Both subject variants of one composite-position journal source. */
+function compositePositionQueries(input: {
+  table: string;
+  columns: string;
+}): Record<ExportSubject['type'], string> {
+  return {
+    user: compositePositionPageQuery({ ...input, scope: 'user' }),
+    organization: compositePositionPageQuery({ ...input, scope: 'organization' }),
+  };
+}
+
 /** No sync metadata in the projection, by request. See `messageQueries` below. */
 const projectQueries = subjectPageQueries({
   table: 'app_builder_projects',
@@ -309,21 +351,12 @@ const messageQueries = subjectPageQueries({
  * timeline instead of looking like duplication, and session_id is exported so rows
  * belonging to one session can be grouped.
  *
- * The ORDER BY must stay table-qualified: both position columns are selected through a
- * `::text` cast under their own names, so a bare name there sorts the page as text while
- * the cursor above compares as bigint. See the note on `SCOPE_COLUMNS`.
+ * The shared builder keeps the ORDER BY table-qualified; see `compositePositionPageQuery`.
  */
-function cliSessionPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
-  return `SELECT session_id, title, git_url, git_branch,
-  most_significant_position::text AS most_significant_position,
-  least_significant_position::text AS least_significant_position
-FROM cli_sessions
-WHERE ${SCOPE_COLUMNS[scope]} = $1
-  AND ($2::bigint IS NULL
-    OR (most_significant_position, least_significant_position) > ($2::bigint, $3::bigint))
-ORDER BY cli_sessions.most_significant_position, cli_sessions.least_significant_position
-LIMIT $4`;
-}
+const cliSessionQueries = compositePositionQueries({
+  table: 'cli_sessions',
+  columns: 'session_id, title, git_url, git_branch',
+});
 
 /**
  * The export's third journal, and the one whose repeating key is worst: `payload_id`
@@ -340,10 +373,7 @@ LIMIT $4`;
  * account-deletion transaction erasing these rows by `owned_by_user_id`
  * (`user/index.ts:1338`). Rows carrying no user belong to an organization alone.
  *
- * The ORDER BY is table-qualified, the fifth table where that matters. Both positions are
- * bigints selected through a `::text` cast under their own names, so a bare name there
- * binds to the text output column and the page would sort lexicographically while the
- * cursor compares numerically. See the note on `SCOPE_COLUMNS`.
+ * The ORDER BY stays table-qualified through `compositePositionPageQuery`.
  *
  * The `ddl` row needs no special handling, and that is measured rather than assumed. The
  * journal envelope — `event_type`, `seen_at`, `sf_metadata` — was dropped when the table
@@ -355,29 +385,10 @@ LIMIT $4`;
  * since neither matches NULL. It reaches nobody, and no filter stands in for the column
  * that was dropped.
  */
-function cloudAgentCodeReviewPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
-  return `SELECT payload_id, repo_full_name, pr_url, pr_title, base_ref,
-  previous_summary_body,
-  most_significant_position::text AS most_significant_position,
-  least_significant_position::text AS least_significant_position
-FROM cloud_agent_code_reviews
-WHERE ${SCOPE_COLUMNS[scope]} = $1
-  AND ($2::bigint IS NULL
-    OR (most_significant_position, least_significant_position) > ($2::bigint, $3::bigint))
-ORDER BY cloud_agent_code_reviews.most_significant_position,
-  cloud_agent_code_reviews.least_significant_position
-LIMIT $4`;
-}
-
-const cloudAgentCodeReviewQueries: Record<ExportSubject['type'], string> = {
-  user: cloudAgentCodeReviewPageQuery('user'),
-  organization: cloudAgentCodeReviewPageQuery('organization'),
-};
-
-const cliSessionQueries: Record<ExportSubject['type'], string> = {
-  user: cliSessionPageQuery('user'),
-  organization: cliSessionPageQuery('organization'),
-};
+const cloudAgentCodeReviewQueries = compositePositionQueries({
+  table: 'cloud_agent_code_reviews',
+  columns: 'payload_id, repo_full_name, pr_url, pr_title, base_ref, previous_summary_body',
+});
 
 /**
  * System prompts and user prompts ship as two independent sets.
@@ -792,32 +803,15 @@ const orbCustomerQuery = singleKeyPageQuery({
  * The position pair is unique by construction, so that is the cursor. `payload_id` is
  * exported as a field instead, where its uniqueness does not have to hold.
  *
- * The ORDER BY is table-qualified, the fourth table where that matters and the second where
- * the columns are this exact pair. Both positions are bigints selected through a `::text`
- * cast under their own names, so a bare name there binds to the text output column: the
- * page would sort lexicographically while the cursor compares numerically, and no index
- * could serve it. See the note on `SCOPE_COLUMNS`.
+ * The ORDER BY stays table-qualified through `compositePositionPageQuery`.
  *
  * Both warehouse indexes are `(owner, most_significant_position,
  * least_significant_position)`, so this ordering is the one they already cover.
  */
-function microdollarJournalPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
-  return `SELECT payload_id, project_id,
-  most_significant_position::text AS most_significant_position,
-  least_significant_position::text AS least_significant_position
-FROM microdollar_usage_journal
-WHERE ${SCOPE_COLUMNS[scope]} = $1
-  AND ($2::bigint IS NULL
-    OR (most_significant_position, least_significant_position) > ($2::bigint, $3::bigint))
-ORDER BY microdollar_usage_journal.most_significant_position,
-  microdollar_usage_journal.least_significant_position
-LIMIT $4`;
-}
-
-const microdollarJournalQueries: Record<ExportSubject['type'], string> = {
-  user: microdollarJournalPageQuery('user'),
-  organization: microdollarJournalPageQuery('organization'),
-};
+const microdollarJournalQueries = compositePositionQueries({
+  table: 'microdollar_usage_journal',
+  columns: 'payload_id, project_id',
+});
 
 /**
  * User or org, never both — `organization_id` is set exactly when `kilo_user_id` is not.

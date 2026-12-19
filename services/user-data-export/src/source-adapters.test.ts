@@ -2429,3 +2429,42 @@ describe('usage daily', () => {
     expect(fields).not.toContain('organization_id');
   });
 });
+
+describe('composite position journal queries', () => {
+  const sources = [
+    'cli_sessions',
+    'cloud_agent_code_reviews',
+    'microdollar_usage_journal',
+  ] as const;
+
+  it.each(sources)(
+    '%s pages on the qualified position pair for both subject variants',
+    async source => {
+      const { adapters, warehouseCalls } = harness([]);
+      const adapter = requireAdapter(adapters, source);
+
+      await adapter.readPage?.({ ...READ_PAGE_INPUT, cursor: { key: ['4', '9'] } });
+      await adapter.readPage?.(ORG_READ_PAGE_INPUT);
+
+      const [userQuery, orgQuery] = warehouseCalls;
+      expect(userQuery.values).toEqual(['owner-user', '4', '9', 100]);
+      expect(orgQuery.values).toEqual(['org-1', null, null, 100]);
+      expect(userQuery.text).toContain('WHERE kilo_user_id = $1');
+      expect(orgQuery.text).toContain('WHERE organization_id = $1');
+
+      for (const call of [userQuery, orgQuery]) {
+        expect(call.text).toContain(
+          'AND ($2::bigint IS NULL\n' +
+            '    OR (most_significant_position, least_significant_position) > ($2::bigint, $3::bigint))'
+        );
+        // A bare position name here would bind to the `::text` output column rather than
+        // the bigint input, sorting lexicographically while the cursor compares numerically.
+        expect(call.text).toContain(
+          `ORDER BY ${source}.most_significant_position,\n` +
+            `  ${source}.least_significant_position`
+        );
+        expect(call.text).toContain('LIMIT $4');
+      }
+    }
+  );
+});

@@ -2965,6 +2965,9 @@ importers:
       jscpd:
         specifier: 5.0.16
         version: 5.0.16
+      oxc-parser:
+        specifier: 0.157.0
+        version: 0.157.0
       tsx:
         specifier: 'catalog:'
         version: 4.23.15

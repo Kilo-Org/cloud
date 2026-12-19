@@ -23,6 +23,7 @@ import {
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
 import {
   JsonRpcFailure,
+  ProtocolAuthorityFailure,
   type Catalog,
   type CatalogRow,
   type ForwardedAuth,
@@ -68,7 +69,7 @@ function assertScopedCall(
       throw new Error('Cloud Agent authority kind does not match the catalog');
     }
   } catch {
-    throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
+    throw new ProtocolAuthorityFailure(AUTHORITY_REFUSAL);
   }
 }
 
@@ -231,7 +232,10 @@ function extractSchemaLocations(
  * decoded value still goes through `assertInputMatchesSchema`, so an invalid
  * object is refused with its own violations instead of a bare `type` mismatch.
  */
-function decodeStringifiedInput(inputSchema: Record<string, unknown>, input: unknown): unknown {
+export function decodeStringifiedInput(
+  inputSchema: Record<string, unknown>,
+  input: unknown
+): unknown {
   if (typeof input !== 'string') return input;
   if (validatorFor(inputSchema).validate(input).valid) return input;
   let parsed: unknown;
@@ -723,13 +727,13 @@ export async function callCatalogEndpoint(options: {
         !auth.cloudAgentAuthority.environmentSetup ||
         !Object.hasOwn(environmentSetupAgentOperations, operation)
       ) {
-        throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
+        throw new ProtocolAuthorityFailure(AUTHORITY_REFUSAL);
       }
     } else {
       try {
         scopedSchema = scopedSchemaFor(auth.cloudAgentAuthority, path);
       } catch {
-        throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
+        throw new ProtocolAuthorityFailure(AUTHORITY_REFUSAL);
       }
     }
   }

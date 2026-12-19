@@ -889,49 +889,58 @@ async function finishTerminalPaidRequest(
   return readPaidBenchmarkRequest(env.BENCH_DB, request.id);
 }
 
+type StagePreparingOutcome =
+  | { status: 'aborted'; reason: string }
+  | { status: 'continued'; request: PaidBenchmarkRequestRow };
+
 /**
- * Read a request's progress, advancing its durable continuation first: stage the next slice,
- * activate once fully staged, and settle when every slot is terminal. This never creates a
- * request; it only continues one the owner already confirmed.
+ * Stage one bounded slice of a preparing request and activate it when that pass filled the
+ * plan. A staging abort fails the request durably and reports why; the caller decides whether
+ * that is a blocked start or a progress read.
  */
-export async function progressFor(
+async function stageAndActivatePreparingRequest(
   env: PaidBenchmarkEnv,
   request: PaidBenchmarkRequestRow,
-  plan: PaidBenchmarkPlan | null,
-  options: { cursor?: string; budgetSlots?: number; now?: number }
-): Promise<PaidBenchmarkProgress> {
-  let current = request;
-  if (current.status === 'preparing') {
-    if (!plan)
-      return readPaidBenchmarkProgress(env.BENCH_DB, {
+  plan: PaidBenchmarkPlan,
+  options: { budgetSlots?: number; now?: number }
+): Promise<StagePreparingOutcome> {
+  const staged = await stagePaidBenchmarkRequest(env, request, plan, {
+    budgetSlots: options.budgetSlots,
+    now: options.now,
+  });
+  if (staged.status === 'aborted') {
+    await env.BENCH_DB.batch(
+      failPaidBenchmarkRequestStatements(env.BENCH_DB, {
         requestId: request.id,
-        cursor: options.cursor,
-      });
-    const staged = await stagePaidBenchmarkRequest(env, current, plan, {
-      budgetSlots: options.budgetSlots,
-      now: options.now,
-    });
-    if (staged.status === 'aborted') {
-      await env.BENCH_DB.batch(
-        failPaidBenchmarkRequestStatements(env.BENCH_DB, {
-          requestId: current.id,
-          reason: staged.reason,
-          retryable: true,
-          now: options.now,
-        })
-      );
-      current = (await readPaidBenchmarkRequest(env.BENCH_DB, current.id)) ?? current;
-    } else current = await activateIfFullyStaged(env, current, plan, options.now, staged.staged);
+        reason: staged.reason,
+        retryable: true,
+        now: options.now,
+      })
+    );
+    return { status: 'aborted', reason: staged.reason };
   }
+  return {
+    status: 'continued',
+    request: await activateIfFullyStaged(env, request, plan, options.now, staged.staged),
+  };
+}
+
+/** Report a request's progress from its current durable state, settling a finished active one. */
+async function describePaidBenchmarkProgress(
+  env: PaidBenchmarkEnv,
+  current: PaidBenchmarkRequestRow,
+  plan: PaidBenchmarkPlan | null,
+  options: { cursor?: string; now?: number }
+): Promise<PaidBenchmarkProgress> {
   // Any other status is honestly reported from one atomic snapshot: its status, counts and
   // cases must agree while another invocation may be committing rows.
   if (current.status !== 'active')
     return readPaidBenchmarkProgress(env.BENCH_DB, {
-      requestId: request.id,
+      requestId: current.id,
       cursor: options.cursor,
     });
   let snapshotResult = await readPaidBenchmarkProgressSnapshot(env.BENCH_DB, {
-    requestId: request.id,
+    requestId: current.id,
     cursor: options.cursor,
   });
   let snapshot = snapshotResult.progress;
@@ -960,11 +969,11 @@ export async function progressFor(
   // so a stale failed display row can never fail a request that already has a usable result.
   if (snapshotResult.displayBackfillQueued) {
     await backfillPaidRequestDisplaysIfQueued(env.BENCH_DB, {
-      requestId: request.id,
+      requestId: current.id,
       now: options.now,
     });
     snapshotResult = await readPaidBenchmarkProgressSnapshot(env.BENCH_DB, {
-      requestId: request.id,
+      requestId: current.id,
       cursor: options.cursor,
     });
     snapshot = snapshotResult.progress;
@@ -982,9 +991,39 @@ export async function progressFor(
   // settle that did write is reported from a fresh atomic read of the committed rows.
   if (settled === current) return snapshot;
   return readPaidBenchmarkProgress(env.BENCH_DB, {
-    requestId: request.id,
+    requestId: current.id,
     cursor: options.cursor,
   });
+}
+
+/**
+ * Read a request's progress, advancing its durable continuation first: stage the next slice,
+ * activate once fully staged, and settle when every slot is terminal. This never creates a
+ * request; it only continues one the owner already confirmed.
+ */
+export async function progressFor(
+  env: PaidBenchmarkEnv,
+  request: PaidBenchmarkRequestRow,
+  plan: PaidBenchmarkPlan | null,
+  options: { cursor?: string; budgetSlots?: number; now?: number }
+): Promise<PaidBenchmarkProgress> {
+  let current = request;
+  if (current.status === 'preparing') {
+    if (!plan)
+      return readPaidBenchmarkProgress(env.BENCH_DB, {
+        requestId: current.id,
+        cursor: options.cursor,
+      });
+    const outcome = await stageAndActivatePreparingRequest(env, current, plan, {
+      budgetSlots: options.budgetSlots,
+      now: options.now,
+    });
+    current =
+      outcome.status === 'aborted'
+        ? ((await readPaidBenchmarkRequest(env.BENCH_DB, current.id)) ?? current)
+        : outcome.request;
+  }
+  return describePaidBenchmarkProgress(env, current, plan, options);
 }
 
 /** The quoted alias targets must still resolve to what the quote priced. */
@@ -1146,25 +1185,15 @@ async function startPaidBenchmark(
   const request = await readPaidBenchmarkRequest(db, requestId);
   if (!request)
     return { status: 'blocked', reason: 'Benchmark request was not stored.', retryable: true };
-  const staged = await stagePaidBenchmarkRequest(env, request, plan, {
+  const outcome = await stageAndActivatePreparingRequest(env, request, plan, {
     budgetSlots: STAGE_BUDGET_SLOTS,
     now,
   });
-  if (staged.status === 'aborted') {
-    await db.batch(
-      failPaidBenchmarkRequestStatements(db, {
-        requestId,
-        reason: staged.reason,
-        retryable: true,
-        now,
-      })
-    );
-    return { status: 'blocked', reason: staged.reason, retryable: true };
-  }
-  const current = (await readPaidBenchmarkRequest(db, requestId)) ?? request;
+  if (outcome.status === 'aborted')
+    return { status: 'blocked', reason: outcome.reason, retryable: true };
   return {
     status: 'started',
-    request: await progressFor(env, current, plan, { now }),
+    request: await describePaidBenchmarkProgress(env, outcome.request, plan, { now }),
   };
 }
 

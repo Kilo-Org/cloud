@@ -1,6 +1,7 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
 import type {} from '../worker-configuration.d.ts';
 import type { MintBinding } from '@kilocode/service-token-client';
+import type { GcpFederatedBinding } from '@kilocode/encryption';
 
 declare global {
   interface CloudflareEnv extends Omit<GitTokenServiceBindings, 'STS' | 'UTS_FEED'> {
@@ -12,5 +13,7 @@ declare global {
     GITHUB_EGRESS_ORG_IDS?: string;
     /** The shared GitHub egress HTTPS origin, required once an organization is enabled. */
     GITHUB_EGRESS_ORIGIN?: string;
+    /** Production-only `federated_credentials` binding for GCP Cloud KMS; absent in dev. */
+    KMS_GCP?: GcpFederatedBinding;
   }
 }

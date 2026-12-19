@@ -263,13 +263,13 @@ async function setup(): Promise<Harness> {
         decryptSecrets: () => ({ TOKEN: 'secret-value' }),
       }),
       billingInput: ({ sandboxId, buildId }) => ({
-        sandboxId: sandboxId as never,
+        sandboxId: sandboxId,
         subject: { type: 'org', id: OWNER.id },
         actor: { type: 'user', id: 'user-1' },
         sessionId: `environment-build:${buildId}`,
         metadata: { origin: 'environment-build' },
       }),
-      builderSandboxId: 'sbx-' + '0'.repeat(48),
+      builderSandboxId: `sbx-${'0'.repeat(48)}`,
       unsupportedReason: () => harness.unsupportedReason,
       log: (message, fields) => harness.logs.push({ message, fields }),
     };

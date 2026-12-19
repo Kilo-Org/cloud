@@ -4,9 +4,12 @@ import {
   REQUIRED_AA_HEADERS,
   auditPlatformPools,
   computeAaSnapshotHash,
+  computeArenaSnapshotHash,
   isWithinParetoBand,
   parseAaRows,
   validateAaSnapshot,
+  validateArenaSnapshot,
+  type ArenaRow,
   type PoolAuditCatalogSchema,
 } from './pool-audit';
 import type * as z from 'zod';
@@ -372,5 +375,156 @@ describe('pool-audit', () => {
         1.0
       )
     ).toBe(false);
+  });
+
+  it('validates Arena snapshots fail-closed and unions AA + Arena Pareto sets with Elo shift invariance', () => {
+    const makeArenaSnap = (eloOffset: number) => {
+      const overall: ArenaRow[] = [
+        {
+          // Cheaper on Overall ($11.01) but $22.70 on Coding — must NOT board-shop past the $15 cap
+          modelName: 'Expensive Flagship (Max)',
+          slug: 'expensive-flagship-max',
+          eloScore: 1448 + eloOffset,
+          costPerTaskUsd: 11.01,
+          timePerTaskMin: 25.0,
+        },
+        {
+          modelName: 'Balanced Flagship (Max)',
+          slug: 'balanced-flagship-max',
+          eloScore: 1428 + eloOffset,
+          costPerTaskUsd: 8.23,
+          timePerTaskMin: 20.7,
+        },
+        {
+          modelName: 'Balanced Flagship (Medium)',
+          slug: 'balanced-flagship-medium',
+          eloScore: 1367 + eloOffset,
+          costPerTaskUsd: 1.59,
+          timePerTaskMin: 4.1,
+        },
+        {
+          modelName: 'Arena Only Specialist (High)',
+          slug: 'arena-only-high',
+          eloScore: 1320 + eloOffset,
+          costPerTaskUsd: 1.4,
+          timePerTaskMin: null,
+        },
+        {
+          modelName: 'Ultra Cheap (Max)',
+          slug: 'ultra-cheap-max',
+          eloScore: 1113 + eloOffset,
+          costPerTaskUsd: 0.04,
+          timePerTaskMin: 1.0,
+        },
+      ];
+      const coding: ArenaRow[] = overall.map(r =>
+        r.slug === 'expensive-flagship-max'
+          ? { ...r, eloScore: 1492 + eloOffset, costPerTaskUsd: 22.7, timePerTaskMin: 46.9 }
+          : r
+      );
+      const multimodal = [overall[0]!, overall[1]!, overall[2]!];
+      return {
+        scrapedAt: '2026-12-19T00:00:00.000Z',
+        source: 'arena-agent' as const,
+        overall,
+        coding,
+        multimodal,
+        sha256: computeArenaSnapshotHash({ overall, coding, multimodal }),
+      };
+    };
+
+    const arena1 = makeArenaSnap(0);
+    // Fail-closed on sha256 mismatch, truncated boards, and duplicate slugs; key-order invariant
+    expect(() => validateArenaSnapshot({ ...arena1, sha256: 'bad' }, 1)).toThrow(/sha256 mismatch/);
+    expect(() => validateArenaSnapshot(arena1, 10)).toThrow(/below minimum/);
+    expect(() =>
+      validateArenaSnapshot({ ...arena1, overall: [arena1.overall[0]!, arena1.overall[0]!] }, 1)
+    ).toThrow(/duplicate slug/);
+    const reorderedOverall = arena1.overall.map(r => ({
+      timePerTaskMin: r.timePerTaskMin,
+      slug: r.slug,
+      costPerTaskUsd: r.costPerTaskUsd,
+      modelName: r.modelName,
+      eloScore: r.eloScore,
+    }));
+    expect(
+      computeArenaSnapshotHash({
+        overall: reorderedOverall,
+        coding: arena1.coding,
+        multimodal: arena1.multimodal,
+      })
+    ).toBe(arena1.sha256);
+
+    const aaRows = [
+      ['Expensive Flagship Max', '62', '$32.63', '51.4', '263.28', '1M'],
+      ['Balanced Flagship Max', '59', '$8.06', '21.3', '53.46', '1M'],
+      ['Ultra Cheap Max', '37', '$0.09', '1.9', '2.44', '256k'],
+    ];
+    const aaSnap = makeSnapshot(aaRows);
+    const parsedAa = parseAaRows(aaSnap);
+    const matchedAa = [
+      { kiloId: 'expensive/flagship', aaRow: parsedAa[0]! },
+      { kiloId: 'balanced/flagship', aaRow: parsedAa[1]! },
+      { kiloId: 'ultra/cheap', aaRow: parsedAa[2]! },
+    ];
+
+    const runWithOffset = (offset: number, arenaMultimodalTopN = 15) => {
+      const snap = makeArenaSnap(offset);
+      const matchedArena = (['overall', 'coding', 'multimodal'] as const).flatMap(board =>
+        snap[board].map(arenaRow => ({
+          kiloId: arenaRow.slug.startsWith('expensive')
+            ? 'expensive/flagship'
+            : arenaRow.slug.startsWith('balanced')
+              ? 'balanced/flagship'
+              : arenaRow.slug.startsWith('arena-only')
+                ? 'concise/cached-mid'
+                : 'ultra/cheap',
+          board,
+          arenaRow,
+        }))
+      );
+      return auditPlatformPools({
+        aaSnapshot: aaSnap,
+        arenaSnapshot: snap,
+        catalog: makeCatalog(),
+        matchedCandidates: matchedAa,
+        matchedArenaCandidates: matchedArena,
+        efficientTable: null,
+        frontierTable: null,
+        currentEfficientModels: [],
+        currentFrontierModels: [],
+        options: { minAaRows: 1, minArenaRows: 1, arenaMultimodalTopN },
+      });
+    };
+
+    const r1 = runWithOffset(0);
+    const r2 = runWithOffset(200);
+
+    // Balanced Flagship was excluded from AA efficient ($8.06/task), but Arena Medium ($1.59/task) admits it with Arena cost!
+    const effBalanced = r1.efficient.selected.find(c => c.kiloId === 'balanced/flagship');
+    expect(effBalanced).toBeDefined();
+    expect(effBalanced?.admittedBy).toContain('arena-coding');
+    expect(effBalanced?.costPerTaskUsd).toBe(1.59);
+    // Arena-only model (concise/cached-mid, absent from matchedAa, null time) is admitted to both pools!
+    expect(r1.efficient.selected.map(c => c.kiloId)).toContain('concise/cached-mid');
+    expect(r1.frontier.selected.map(c => c.kiloId)).toContain('concise/cached-mid');
+    // Expensive Flagship ($11.01 on Overall, $22.70 on Coding) remains excluded from BOTH pools (no board-shopping)
+    expect(r1.efficient.selected.map(c => c.kiloId)).not.toContain('expensive/flagship');
+    expect(r1.frontier.selected.map(c => c.kiloId)).not.toContain('expensive/flagship');
+    // Multimodal top-N quality check passes at top-15 and warns at top-1 (rank-1 expensive/flagship is excluded)
+    expect(r1.efficient.capabilityCoverage.arenaTopMultimodal).toBe(true);
+    expect(r1.frontier.capabilityCoverage.arenaTopMultimodal).toBe(true);
+    const strictMm = runWithOffset(0, 1);
+    expect(strictMm.efficient.capabilityCoverage.arenaTopMultimodal).toBe(false);
+    expect(strictMm.efficient.warnings).toContain(
+      'efficient pool has no top-ranked Arena Multimodal Index model'
+    );
+    // Elo shift invariance (+200 Elo across all rows produces identical pools AND identical sort order, including Arena-only!)
+    expect(r2.efficient.selected.map(c => c.kiloId)).toEqual(
+      r1.efficient.selected.map(c => c.kiloId)
+    );
+    expect(r2.frontier.selected.map(c => c.kiloId)).toEqual(
+      r1.frontier.selected.map(c => c.kiloId)
+    );
   });
 });

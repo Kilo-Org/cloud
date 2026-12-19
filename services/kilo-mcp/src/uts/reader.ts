@@ -175,7 +175,8 @@ export function createKiloMcpUts<ReaderEnv>(
             error === 'insufficient_scope' ? `, scope="${scope}"` : ''
           }, resource_metadata="${resourceMetadataUrlOf(resource)}"`,
         });
-      if (request.url !== resource) {
+      const requestUrl = new URL(request.url);
+      if (`${requestUrl.origin}${requestUrl.pathname}` !== resource) {
         return challenged(401, 'invalid_token', 'resource');
       }
 

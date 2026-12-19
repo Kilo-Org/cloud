@@ -6,7 +6,6 @@ import {
   LOCAL_AGENT_PROTOCOL_VERSION,
   buildExtensionHello,
   buildRpcEnvelope,
-  parseExtensionHello,
   parseHubHello,
   parseIncomingEnvelope,
 } from './envelope';
@@ -38,7 +37,6 @@ describe('contract identity', () => {
     });
 
     expect(hello.protocol).toStrictEqual([LOCAL_AGENT_PROTOCOL_VERSION]);
-    expect(parseExtensionHello(hello)).not.toBeNull();
   });
 });
 

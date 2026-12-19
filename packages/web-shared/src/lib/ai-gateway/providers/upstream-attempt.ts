@@ -20,9 +20,11 @@ import {
   recordClaudeBillingRefusal,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import {
+  isChatGptTokenRevoked,
   isChatGptUserNotEligible,
   OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility';
+import { OPENAI_CHATGPT_RECONNECT_MESSAGE } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/refresh';
 import { OPENAI_ON_BEHALF_OF_TOKEN_HEADER } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import {
   clearOpenAiChatGptUsageLimit,
@@ -299,7 +301,7 @@ export async function sendUpstreamAttempt({
           accessToken,
           error ?? observedLimit
         );
-        await recordChatGptNotEligible(
+        await recordChatGptCredentialRefusal(
           result.response,
           provider.chatGptOwner,
           accessToken,
@@ -440,26 +442,35 @@ async function syncChatGptUsageLimit(
 }
 
 /**
- * Disables the connection when OpenAI refuses the connected account. OpenAI
- * says the same account fails every later request and every reconnect, so the
- * card must explain the restriction instead of letting the person retry. The
- * refused response still reaches the caller unchanged. Best-effort, like the
- * usage-limit record above.
+ * Marks the connection errored when OpenAI refuses the credential for good, so
+ * routing tells every later request to reconnect instead of sending it again.
+ * A not-eligible account fails every later request and every reconnect, so the
+ * card explains the restriction. A revoked access token fails every later
+ * request until the person signs in again, so the card asks them to reconnect.
+ * Any other 401 or 403 leaves the connection alone. The refused response still
+ * reaches the caller unchanged. Best-effort, like the usage-limit record above.
  */
-async function recordChatGptNotEligible(
+async function recordChatGptCredentialRefusal(
   response: Response,
   owner: OpenAiChatGptOwner | undefined,
   accessToken: string | undefined,
   credentialKeyId: string | undefined
 ): Promise<void> {
-  if (!owner || !accessToken || response.status !== 403) return;
+  const { status } = response;
+  if (!owner || !accessToken || (status !== 401 && status !== 403)) return;
 
   try {
-    if (!isChatGptUserNotEligible(response.status, await response.clone().json())) return;
+    const body: unknown = await response.clone().json();
+    const message = isChatGptUserNotEligible(status, body)
+      ? OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE
+      : isChatGptTokenRevoked(status, body)
+        ? OPENAI_CHATGPT_RECONNECT_MESSAGE
+        : null;
+    if (!message) return;
     await markOpenAiChatGptNotEligible(owner, {
       accessToken,
       credentialKeyId: credentialKeyId ?? null,
-      message: OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
+      message,
     });
   } catch {
     // Best-effort: the caller still receives the upstream response.

@@ -35,7 +35,7 @@ const GatewayRefusalSchema = z.strictObject({
   success: z.literal(false),
   error: z.string().optional(),
 });
-const gatewayPath = '/api/openrouter';
+const gatewayPath = '/api/v1';
 const refreshMarginSeconds = 15;
 
 export class BotInferenceReconnectRequired extends Error {

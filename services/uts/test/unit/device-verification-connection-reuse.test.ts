@@ -28,6 +28,7 @@ import {
   type SignInAccess,
   type SignInStore,
 } from '../../src/signin/store';
+import type { OrgsDirectory } from '../../src/sso-authority/ports';
 import {
   thirdPartyClients,
   type ThirdPartyClients,
@@ -582,6 +583,100 @@ describe('thirdPartyAccess request scope reuse', () => {
       { id: 1, ended: true },
       { id: 2, ended: true },
     ]);
+  });
+
+  it('reuses one pg.Client for sequential statements in one call without a session', async () => {
+    const { context, promises } = waitUntilCollector();
+    const access = thirdPartyAccess('unused', context, null, null);
+    await access(async store => {
+      await store.readClient(THIRD_PARTY_CLIENT);
+      await store.readClient(THIRD_PARTY_CLIENT);
+    });
+    expect(clients).toHaveLength(1);
+    expect(queries).toHaveLength(2);
+    expect(queries.every(query => query.clientId === 1)).toBe(true);
+    await drain(promises);
+    expect(clients).toEqual([{ id: 1, ended: true }]);
+  });
+
+  it('opens no pg.Client when a thirdPartyAccess call executes no database statement', async () => {
+    const { context, promises } = waitUntilCollector();
+    const session = createIdentityStoreSession('unused', context);
+    const withSession = thirdPartyAccess('unused', context, null, null, session);
+    await session.scope(() =>
+      withSession(store =>
+        store.readConsentView({
+          accountId: ACCOUNT_ID,
+          clientId: THIRD_PARTY_CLIENT,
+          browserSessionId: SESSION_ID,
+          rpId: 'app.example.com',
+          scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+          organizations: false,
+          freshGateStepUp: false,
+          passkey: false,
+          exactConsentedOrganizations: false,
+        })
+      )
+    );
+    const withoutSession = thirdPartyAccess('unused', context, null, null);
+    await expect(
+      withoutSession(store => store.consentOrganizations(ACCOUNT_ID, THIRD_PARTY_CLIENT))
+    ).rejects.toMatchObject({ failure: 'retryable' });
+    expect(clients).toHaveLength(0);
+    expect(queries).toHaveLength(0);
+    await drain(promises);
+  });
+
+  it('releases the held connection before the organizations directory lookup', async () => {
+    const { context, promises } = waitUntilCollector();
+    const session = createIdentityStoreSession('unused', context);
+    let endedDuringDirectory: boolean | undefined;
+    const orgs: OrgsDirectory = async () => {
+      endedDuringDirectory = clients[0]?.ended;
+      return { outcome: 'ok', organizations: [] };
+    };
+    const access = thirdPartyAccess('unused', context, orgs, null, session);
+    await session.scope(async () => {
+      await access(store => store.readClient(THIRD_PARTY_CLIENT));
+      await access(store => store.consentOrganizations(ACCOUNT_ID, THIRD_PARTY_CLIENT));
+    });
+    expect(endedDuringDirectory).toBe(true);
+    expect(clients).toHaveLength(1);
+    await drain(promises);
+    expect(clients).toEqual([{ id: 1, ended: true }]);
+  });
+
+  it('releases the held connection before the consent view organizations lookup', async () => {
+    const { context, promises } = waitUntilCollector();
+    const session = createIdentityStoreSession('unused', context);
+    let endedDuringDirectory: boolean | undefined;
+    const orgs: OrgsDirectory = async () => {
+      endedDuringDirectory = clients[0]?.ended;
+      return { outcome: 'ok', organizations: [] };
+    };
+    const access = thirdPartyAccess('unused', context, orgs, null, session);
+    const view = await session.scope(async () => {
+      await access(store => store.readClient(THIRD_PARTY_CLIENT));
+      return await access(store =>
+        store.readConsentView({
+          accountId: ACCOUNT_ID,
+          clientId: THIRD_PARTY_CLIENT,
+          browserSessionId: SESSION_ID,
+          rpId: 'app.example.com',
+          scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+          organizations: true,
+          freshGateStepUp: false,
+          passkey: true,
+          exactConsentedOrganizations: false,
+        })
+      );
+    });
+    expect(view.organizations).toEqual([]);
+    expect(endedDuringDirectory).toBe(true);
+    expect(queries.filter(query => /WITH gate AS/i.test(query.text))).toHaveLength(1);
+    expect(clients).toHaveLength(1);
+    await drain(promises);
+    expect(clients).toEqual([{ id: 1, ended: true }]);
   });
 });
 

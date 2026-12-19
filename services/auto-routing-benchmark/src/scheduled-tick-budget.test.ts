@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { DEFAULT_BENCHMARK_USER_ID } from '@kilocode/auto-routing-contracts';
 import { mintingStsBinding, utsBotTokenAnswer } from './test-support/uts-bot-token';
 import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
@@ -376,12 +376,12 @@ function seedManyPreparingRequests(sqlite: DatabaseSync, count: number): void {
 
 describe('scheduled tick D1 budget (production migrations, real handler)', () => {
   const opened: Array<{ directory: string; sqlite: DatabaseSync }> = [];
-  let send: ReturnType<typeof vi.fn>;
+  let send: Mock<(body: unknown) => Promise<void>>;
 
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
-    send = vi.fn(async () => undefined);
+    send = vi.fn<(body: unknown) => Promise<void>>(async () => undefined);
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input instanceof Request ? input.url : input));
       if (url.pathname.endsWith('/api/openrouter/models'))
@@ -443,7 +443,12 @@ describe('scheduled tick D1 budget (production migrations, real handler)', () =>
         batch: counting.batch,
         exec: counting.exec,
       } as D1Database,
-      BENCH_QUEUE: { send },
+      BENCH_QUEUE: {
+        send,
+        sendBatch: async (messages: { body: unknown }[]) => {
+          for (const message of messages) await send(message.body);
+        },
+      },
       KILO_WEB_API_BASE_URL: 'https://web.test',
       KILO_CLI_API_URL: 'http://localhost:3000',
       BENCH_RESULT_URL: 'https://bench.test/container/case-result',

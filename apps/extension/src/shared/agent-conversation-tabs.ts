@@ -25,7 +25,6 @@ type StoredConversationSettings = Partial<
   readonly selectedTabId?: number | undefined;
 };
 interface CreateStoredConversationOptions {
-  readonly defaultEvents?: AgentConversationEvent[];
   readonly number: number;
   readonly settings?: StoredConversationSettings;
   readonly titleNumber?: number;
@@ -182,14 +181,13 @@ export const createDefaultStoredConversations = (
 };
 
 const createStoredConversation = ({
-  defaultEvents = [],
   number,
   settings = {},
   titleNumber = number,
 }: CreateStoredConversationOptions): StoredAgentConversation =>
   applyStoredConversationSettings(
     {
-      events: defaultEvents,
+      events: [],
       id: createConversationId(number),
       title: createConversationTitle(titleNumber),
       updatedAt: nowIso(),
@@ -198,12 +196,11 @@ const createStoredConversation = ({
   );
 
 const createFallbackOpenConversation = (
-  store: StoredAgentConversationStore,
-  defaultEvents: AgentConversationEvent[] = []
+  store: StoredAgentConversationStore
 ): StoredAgentConversation => {
   const nextNumber = getNextConversationNumber(store);
 
-  return createStoredConversation({ defaultEvents, number: nextNumber, titleNumber: 1 });
+  return createStoredConversation({ number: nextNumber, titleNumber: 1 });
 };
 
 export const getOpenStoredConversations = (
@@ -231,8 +228,7 @@ export const isStoredConversationEmpty = (conversation: StoredAgentConversation)
   !conversation.events.some(isUserMessage);
 
 const ensureOpenConversation = (
-  store: StoredAgentConversationStore,
-  defaultEvents: AgentConversationEvent[] = []
+  store: StoredAgentConversationStore
 ): StoredAgentConversationStore => {
   const openConversationIds = getOpenConversationIds(store);
 
@@ -242,7 +238,7 @@ const ensureOpenConversation = (
       : { ...store, activeConversationId: openConversationIds[0] ?? '', openConversationIds };
   }
 
-  const conversation = createFallbackOpenConversation(store, defaultEvents);
+  const conversation = createFallbackOpenConversation(store);
 
   return {
     ...store,
@@ -254,11 +250,10 @@ const ensureOpenConversation = (
 
 export const createNextStoredConversation = (
   store: StoredAgentConversationStore,
-  defaultEvents: AgentConversationEvent[] = [],
   settings: StoredConversationSettings = {}
 ): StoredAgentConversationStore => {
   const nextNumber = getNextConversationNumber(store);
-  const conversation = createStoredConversation({ defaultEvents, number: nextNumber, settings });
+  const conversation = createStoredConversation({ number: nextNumber, settings });
 
   return {
     ...store,
@@ -324,8 +319,7 @@ export const updateActiveStoredConversationEvents = (
 
 export const closeStoredConversationTab = (
   store: StoredAgentConversationStore,
-  conversationId: string,
-  defaultEvents: AgentConversationEvent[] = []
+  conversationId: string
 ): StoredAgentConversationStore => {
   if (!isStoredConversationOpen(store, conversationId)) {
     return store;
@@ -351,13 +345,12 @@ export const closeStoredConversationTab = (
     openConversationIds,
   };
 
-  return ensureOpenConversation(nextStore, defaultEvents);
+  return ensureOpenConversation(nextStore);
 };
 
 export const deleteStoredConversation = (
   store: StoredAgentConversationStore,
-  conversationId: string,
-  defaultEvents: AgentConversationEvent[] = []
+  conversationId: string
 ): StoredAgentConversationStore => {
   if (!store.conversations.some(conversation => conversation.id === conversationId)) {
     return store;
@@ -371,7 +364,7 @@ export const deleteStoredConversation = (
   );
 
   if (conversations.length === 0) {
-    const conversation = createFallbackOpenConversation(store, defaultEvents);
+    const conversation = createFallbackOpenConversation(store);
 
     return {
       ...store,
@@ -391,7 +384,7 @@ export const deleteStoredConversation = (
     openConversationIds,
   };
 
-  return ensureOpenConversation(nextStore, defaultEvents);
+  return ensureOpenConversation(nextStore);
 };
 
 export const openStoredConversation = ({
@@ -437,17 +430,14 @@ export const openStoredConversation = ({
 
 export const closeStoredConversation = (
   store: StoredAgentConversationStore,
-  conversationId: string,
-  defaultEvents: AgentConversationEvent[] = []
-): StoredAgentConversationStore => deleteStoredConversation(store, conversationId, defaultEvents);
+  conversationId: string
+): StoredAgentConversationStore => deleteStoredConversation(store, conversationId);
 
 export const normalizeStoredConversations = ({
-  defaultEvents = [],
   legacyEvents,
   reservedConversationIds,
   store,
 }: {
-  readonly defaultEvents?: AgentConversationEvent[];
   readonly legacyEvents?: AgentConversationEvent[] | undefined;
   readonly reservedConversationIds?: readonly string[] | undefined;
   readonly store?: StoredAgentConversationStore | undefined;
@@ -485,7 +475,7 @@ export const normalizeStoredConversations = ({
   }
 
   return createDefaultStoredConversations(
-    stripLegacyLeadingGreeting(legacyEvents ?? defaultEvents),
+    stripLegacyLeadingGreeting(legacyEvents ?? []),
     mergedReservedConversationIds
   );
 };

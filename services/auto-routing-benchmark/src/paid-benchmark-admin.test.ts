@@ -9,6 +9,7 @@ import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import type { PaidBillingEnv } from './paid-billing';
 import {
   admitPaidModelRequestStatements,
+  paidCoveragePairsCteSql,
   paidModelRequestOutcome,
   selectPaidModelRequestPayerStatements,
   type PaidCaseKey,
@@ -476,6 +477,48 @@ describe('admin request reads', () => {
     expect(request?.kiloCoveredModelRequests).toBe(0);
     expect(request?.kiloCoveredMicrodollars).toBe(0);
     expect(request?.chargedMicrodollars).toBe(0);
+  });
+
+  it('shared coverage CTE returns the same live pairs for single and listed filters', async () => {
+    insertRequest();
+    insertRequest({ id: 'request-b', ownerId: 'u2', routerId: 'router-2' });
+    insertCase(REQUEST, 'case-live', 'running', { covered: 1 });
+    insertCase(REQUEST, 'case-reused', 'reused');
+    insertCase('request-b', 'case-live', 'done', { covered: 1 });
+    insertModelRequest('model-request-cov', 'case-live', {
+      platformCovered: true,
+      state: 'completed',
+    });
+    insertUsage('usage-cov', 'model-request-cov', 'case-live', {
+      microdollars: 250,
+      platformCovered: true,
+      requestId: '',
+    });
+
+    const pairs = async (filter: string, ...params: string[]) =>
+      (
+        await db
+          .prepare(
+            `${paidCoveragePairsCteSql(filter)}
+            SELECT request_id, engine_identity, model, variant
+            FROM covered_pairs
+            ORDER BY request_id`
+          )
+          .bind(...params)
+          .all<{ request_id: string; engine_identity: string; model: string; variant: string }>()
+      ).results;
+    expect(await pairs('r.id = ?1', REQUEST)).toEqual([
+      { request_id: REQUEST, engine_identity: ENGINE, model: 'openai/gpt-test', variant: '' },
+    ]);
+    expect(await pairs('r.id IN (?1, ?2)', REQUEST, 'request-b')).toEqual([
+      { request_id: REQUEST, engine_identity: ENGINE, model: 'openai/gpt-test', variant: '' },
+      {
+        request_id: 'request-b',
+        engine_identity: ENGINE,
+        model: 'openai/gpt-test',
+        variant: '',
+      },
+    ]);
   });
 
   it('ties a detach reason to the request that was refused, not the later winner', async () => {

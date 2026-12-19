@@ -3352,6 +3352,42 @@ describe('paid request staging liveness', () => {
     expect(requestState(requestId)).toMatchObject({ status: 'active', staged_cases: planCases });
   });
 
+  it('stages a fresh start only once before a later poll continues the plan', async () => {
+    // Seven pairs exceed one start pass's 400-slot budget, so a single staging pass must
+    // leave the request preparing at 400 and let the next poll stage only one more pass.
+    catalog = {
+      data: [
+        ...WIDE_CATALOG.data,
+        { id: 'vendor/fifth', pricing: { prompt: 1e-6, completion: 2e-6 } },
+        { id: 'vendor/sixth', pricing: { prompt: 1e-6, completion: 2e-6 } },
+        { id: 'vendor/seventh', pricing: { prompt: 1e-6, completion: 2e-6 } },
+      ],
+    };
+    const context = poolContext([
+      'vendor/alpha',
+      'vendor/cheap',
+      'vendor/third',
+      'vendor/fourth',
+      'vendor/fifth',
+      'vendor/sixth',
+      'vendor/seventh',
+    ]);
+    const quoted = await quoteFor(context);
+    if (quoted.status !== 'ready') throw new Error(`quote not ready: ${quoted.status}`);
+    expect(quoted.cases.exclusive).toBeGreaterThan(400);
+    const started = await startResult(await post(startRequest(quoted.id, { context })));
+    if (started.status !== 'started' || started.request.status === 'empty')
+      throw new Error(`start refused: ${started.status}`);
+    const requestId = startedRequestId(started.request);
+    expect(requestState(requestId)).toMatchObject({ status: 'preparing', staged_cases: 400 });
+    const progress = started.request;
+    expect(progress.status).toBe('preparing');
+
+    const continued = await progressBody(await post(progressRequest()));
+    expect(continued.status).toBe('preparing');
+    expect(requestState(requestId)).toMatchObject({ status: 'preparing', staged_cases: 800 });
+  });
+
   it('lets the same owner and router start again after an abandon, and the retry activates', async () => {
     const { requestId } = await startFor([
       'vendor/alpha',

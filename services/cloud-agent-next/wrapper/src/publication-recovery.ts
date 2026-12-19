@@ -494,13 +494,15 @@ export function summaryWriteErrorClass(
 /**
  * Reads a positive Bitbucket publication signal: a completed shell tool whose
  * own command is one direct `bb comments create <pr> --input - < <file>` or
- * `bb comments update <pr> <comment-id> --input - < <file>`, exiting 0, and
- * whose provider response proves a top-level summary. The provider CLI rejects a
- * write to another pull request before it reaches the provider, so a zero exit
- * already proves the trusted target; the command is still compared with it. The
- * JSON body is never read. The web layer owns the real verification (the summary
- * comment and the true author); this only decides whether the wrapper should
- * spend its one recovery prompt.
+ * `bb comments update <pr> <comment-id> --input - < <file>`, exiting 0. For a
+ * create command the provider response must also parse as JSON proving a
+ * top-level Code Review Summary comment; an update command is accepted on its
+ * zero exit without inspecting its response. The wrapper never reads the scratch
+ * input JSON. The provider CLI rejects a write to another pull request before
+ * it reaches the provider, so a zero exit already proves the trusted target; the
+ * command is still compared with it. The web layer owns the real verification
+ * (the summary comment and the true author); this only decides whether the
+ * wrapper should spend its one recovery prompt.
  */
 export function classifyBitbucketPublicationToolPart(
   tool: ActivityTool,

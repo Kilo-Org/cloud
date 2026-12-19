@@ -25,17 +25,32 @@ const NOT_ELIGIBLE_CODE = 'subscription_sharing_user_not_eligible';
 export const OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE =
   "OpenAI doesn't allow this ChatGPT account or workspace to share its plan. Connect a different ChatGPT account. Until then, requests it would serve fail, unless Fall back to Kilo credits is on.";
 
+/**
+ * OpenAI returns `401 token_revoked` once it has invalidated the delegated
+ * access token, for example after the person disconnects the app in ChatGPT
+ * settings. OpenAI sends no notice of the disconnect; its "Errors and recovery"
+ * reference says a request that confirms it must stop the token set from being
+ * used and ask the person to sign in again. The gateway serves a stored token
+ * without refreshing it until it nears expiry, so it would otherwise send the
+ * revoked token on every request until then.
+ */
+const TOKEN_REVOKED_STATUS = 401;
+const TOKEN_REVOKED_CODE = 'token_revoked';
+
+function readErrorCode(body: unknown): unknown {
+  if (typeof body !== 'object' || body === null || !('error' in body)) return undefined;
+  const error = body.error;
+  return typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+}
+
 /** Whether an upstream failure says the connected account is not eligible. */
 export function isChatGptUserNotEligible(status: number, body: unknown): boolean {
-  if (status !== NOT_ELIGIBLE_STATUS) return false;
-  if (typeof body !== 'object' || body === null || !('error' in body)) return false;
-  const error = body.error;
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    error.code === NOT_ELIGIBLE_CODE
-  );
+  return status === NOT_ELIGIBLE_STATUS && readErrorCode(body) === NOT_ELIGIBLE_CODE;
+}
+
+/** Whether an upstream failure says OpenAI revoked the delegated access token. */
+export function isChatGptTokenRevoked(status: number, body: unknown): boolean {
+  return status === TOKEN_REVOKED_STATUS && readErrorCode(body) === TOKEN_REVOKED_CODE;
 }
 
 /**

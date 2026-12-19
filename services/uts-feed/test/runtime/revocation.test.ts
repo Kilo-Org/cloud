@@ -1,4 +1,5 @@
 import { createExecutionContext, env as poolEnv, waitOnExecutionContext } from 'cloudflare:test';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   decodeBase64Url,
   encodeBase64Url,
@@ -1655,6 +1656,18 @@ function stsReader(
   return { ctx, reader };
 }
 
+/**
+ * Production `FeedReader` auth for `caller`: the env vars naming the production STS issuer and
+ * a token of that issuer for `scope`, its key set served by the stand-in in `./sts`.
+ */
+async function productionAuth(caller: string, scope: string = UTS_FEED_READ_SCOPE) {
+  const issuer = STS_ISSUERS.production;
+  resetFeedVerifier();
+  await serveStsKeySet({ issuer });
+  const token = await stsToken({ workload: caller, scope, issuer, environment: 'production' });
+  return { vars: { STS_URL: issuer }, token };
+}
+
 describe('FeedReader entrypoint', () => {
   const allowed = [
     'cloud-agent-next',
@@ -1675,17 +1688,20 @@ describe('FeedReader entrypoint', () => {
     ...allowed.map(caller => ({ environment: 'production', caller })),
     { environment: 'development', caller: 'o11y' },
   ])('serves a well-formed $caller in $environment', async ({ environment, caller }) => {
+    // Production requires the caller's STS token; development still admits a tokenless call.
+    const auth = environment === 'production' ? await productionAuth(caller) : undefined;
     const ctx = Object.assign(createExecutionContext(), { props: { caller } });
     const reader = new FeedReader(ctx, {
       UTS_ENVIRONMENT: environment,
+      ...auth?.vars,
       UTS_MINT: { signerKeys: async () => null },
       UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
       CF_VERSION_METADATA: { ...VERSION, id: `reader-${environment}-${caller}` },
     });
-    const head = await reader.head();
+    const head = await reader.head(undefined, auth?.token);
     expect(head).toMatchObject({ status: 'ok', head: named('headoffeed') });
-    expect(await reader.list(listHash)).toMatchObject({ status: 'ok' });
-    expect(await reader.lists([listHash])).toMatchObject({ status: 'ok' });
+    expect(await reader.list(listHash, auth?.token)).toMatchObject({ status: 'ok' });
+    expect(await reader.lists([listHash], auth?.token)).toMatchObject({ status: 'ok' });
     await waitOnExecutionContext(ctx);
   });
 
@@ -1723,16 +1739,24 @@ describe('FeedReader entrypoint', () => {
     'serves $caller its verifier methods in $environment but refuses widgetRevocations',
     async ({ environment, caller }) => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const auth = environment === 'production' ? await productionAuth(caller) : undefined;
       const ctx = Object.assign(createExecutionContext(), { props: { caller } });
       const reader = new FeedReader(ctx, {
         UTS_ENVIRONMENT: environment,
+        ...auth?.vars,
         UTS_MINT: { signerKeys: async () => null },
         UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
         CF_VERSION_METADATA: { ...VERSION, id: `reader-limited-${environment}-${caller}` },
       });
-      expect(await reader.head()).toMatchObject({ status: 'ok' });
-      expect(await reader.lists([listHash])).toMatchObject({ status: 'ok' });
-      expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      expect(await reader.head(undefined, auth?.token)).toMatchObject({ status: 'ok' });
+      expect(await reader.lists([listHash], auth?.token)).toMatchObject({ status: 'ok' });
+      expect(
+        await reader.widgetRevocations(
+          ['00000000-0000-4000-8000-000000000001'],
+          undefined,
+          auth?.token
+        )
+      ).toEqual({
         status: 'refused',
       });
       expect(warn).toHaveBeenCalledWith(
@@ -1898,18 +1922,24 @@ describe('FeedReader entrypoint', () => {
     { caller: 'session-sync', answer: { status: 'refused' } },
   ])('serves production widgetRevocations to $caller only if it reads them', async args => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const auth = await productionAuth(args.caller, UTS_FEED_WIDGET_SCOPE);
     const status = vi.fn(async () => ({ status: 'ok', revoked: [] }));
     const ctx = Object.assign(createExecutionContext(), { props: { caller: args.caller } });
     const reader = new FeedReader(ctx, {
       UTS_ENVIRONMENT: 'production',
+      ...auth.vars,
       UTS_MINT: { signerKeys: async () => null },
       UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
       UTS_WIDGET_GRANTS: { status },
       CF_VERSION_METADATA: { ...VERSION, id: `reader-widget-${args.caller}` },
     });
-    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual(
-      args.answer
-    );
+    expect(
+      await reader.widgetRevocations(
+        ['00000000-0000-4000-8000-000000000001'],
+        undefined,
+        auth.token
+      )
+    ).toEqual(args.answer);
     expect(status).toHaveBeenCalledTimes(args.answer.status === 'ok' ? 1 : 0);
     await waitOnExecutionContext(ctx);
   });
@@ -1997,17 +2027,62 @@ describe('FeedReader entrypoint', () => {
     await waitOnExecutionContext(ctx);
   });
 
-  it('still admits an omitted auth (dual-accept) and counts the legacy tokenless path', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const { ctx, reader } = stsReader('notifications', 'reader-sts-legacy');
+  it('refuses a tokenless call in production on every method before reading', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const objects = feedReads([okHead()], [okList]);
+    const signerKeys = vi.fn(async () => null);
+    const widgetStatus = vi.fn(async () => ({ status: 'ok' as const, revoked: [] }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'production',
+      STS_URL: STS_ISSUERS.production,
+      UTS_MINT: { signerKeys },
+      UTS_FEED_READS: objects.binding,
+      UTS_WIDGET_GRANTS: { status: widgetStatus },
+      CF_VERSION_METADATA: { ...VERSION, id: 'reader-tokenless-production' },
+    });
+    expect(await reader.jwks()).toEqual({ status: 'refused' });
+    expect(await reader.head()).toEqual({ status: 'refused' });
+    expect(await reader.list(listHash)).toEqual({ status: 'refused' });
+    expect(await reader.lists([listHash])).toEqual({ status: 'refused' });
+    expect(await reader.bootstrap()).toEqual({ status: 'refused' });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      status: 'refused',
+    });
+    for (const method of ['jwks', 'head', 'list', 'lists', 'bootstrap', 'widgetRevocations']) {
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'uts_feed.reader.auth_refused',
+          method,
+          caller: 'notifications',
+          reason: 'missing_token',
+        })
+      );
+    }
+    expect(signerKeys).not.toHaveBeenCalled();
+    expect(objects.calls).toEqual([]);
+    expect(widgetStatus).not.toHaveBeenCalled();
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('admits a production sts self-minted token for its verifier reads', async () => {
+    const auth = await productionAuth('sts');
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'sts' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'production',
+      ...auth.vars,
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      CF_VERSION_METADATA: { ...VERSION, id: 'reader-sts-production' },
+    });
+    expect(await reader.head(undefined, auth.token)).toMatchObject({ status: 'ok' });
+    expect(await reader.list(listHash, auth.token)).toMatchObject({ status: 'ok' });
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('still admits a tokenless call outside production', async () => {
+    const { ctx, reader } = stsReader('notifications', 'reader-sts-dev-tokenless');
     expect(await reader.head()).toMatchObject({ status: 'ok' });
-    expect(log).toHaveBeenCalledWith(
-      JSON.stringify({
-        event: 'uts_feed.reader.legacy_tokenless',
-        method: 'head',
-        caller: 'notifications',
-      })
-    );
     await waitOnExecutionContext(ctx);
   });
 

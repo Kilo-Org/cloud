@@ -14,7 +14,13 @@ import {
   fetchCatalogCall,
   MAX_RESULT_BYTES,
 } from './call';
-import { JsonRpcFailure, UnknownToolFailure, type Catalog, type ForwardedAuth } from './types';
+import {
+  JsonRpcFailure,
+  ProtocolAuthorityFailure,
+  UnknownToolFailure,
+  type Catalog,
+  type ForwardedAuth,
+} from './types';
 import type { TraceContext } from './trace';
 
 const childOperations = [
@@ -561,7 +567,7 @@ export async function runChildSessionTool(options: {
     authority.organizationId !== (auth.organizationId ?? null) ||
     authority.expiresAt <= Math.floor(Date.now() / 1000)
   ) {
-    throw new JsonRpcFailure(-32602, 'Cloud Agent authority does not permit this request');
+    throw new ProtocolAuthorityFailure('Cloud Agent authority does not permit this request');
   }
   if (name === 'generate_message_id') {
     if (!generateMessageIdArgs.safeParse(args).success) {

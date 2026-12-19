@@ -99,6 +99,7 @@ vi.mock('./db', async importOriginal => {
     insertRun: vi.fn(),
     markStaleRunsFailed: vi.fn(),
     listStaleRunningDeciderRuns: vi.fn(),
+    listPendingOutputRecoveries: vi.fn(),
     listPendingCurrentProfiles: vi.fn(),
     markProfilesFailedForEntries: vi.fn(),
     failPendingProfiles: vi.fn(),
@@ -164,6 +165,7 @@ import {
   listReadyCurrentProfilesForEntries,
   listQueuedRemeasures,
   listStaleRunningDeciderRuns,
+  listPendingOutputRecoveries,
   failOrphanedRunningProfiles,
   failPendingProfiles,
   recordLaneFailure,
@@ -446,6 +448,7 @@ beforeEach(() => {
   vi.mocked(reuseDeciderCaseResults).mockReset().mockResolvedValue(0);
   vi.mocked(markStaleRunsFailed).mockResolvedValue(undefined);
   vi.mocked(listStaleRunningDeciderRuns).mockResolvedValue([]);
+  vi.mocked(listPendingOutputRecoveries).mockResolvedValue([]);
   vi.mocked(listPendingCurrentProfiles).mockResolvedValue([]);
   vi.mocked(listQueuedRemeasures).mockResolvedValue([]);
   vi.mocked(markProfilesRunningForRun).mockImplementation(async (_db, _runId, entries) => [
@@ -2181,6 +2184,41 @@ describe('sweepStaleRunsAndDrain', () => {
     expect(markProfilesReadyForRun).toHaveBeenCalledWith(env.BENCH_DB, runId);
     // The run completed with partial results rather than being failed wholesale.
     expect(markRunCompleted).toHaveBeenCalledWith(env.BENCH_DB, runId);
+  });
+
+  it('sends pending output recoveries in a single queue batch', async () => {
+    vi.mocked(listPendingOutputRecoveries).mockResolvedValue([
+      { run_id: 'run-1', model: 'platform/a', variant: '', rep: 0, case_id: 'case-1' },
+      { run_id: 'run-2', model: 'platform/b', variant: 'high', rep: 1, case_id: 'case-2' },
+    ]);
+
+    await sweepStaleRunsAndDrain(env, 'efficient', undefined, { skipSchedulerDispatch: true });
+
+    expect(queueSend).not.toHaveBeenCalled();
+    expect(queueSendBatch).toHaveBeenCalledExactlyOnceWith([
+      {
+        body: {
+          runId: 'run-1',
+          kind: 'decider',
+          model: 'platform/a',
+          variant: null,
+          rep: 0,
+          caseIds: ['case-1'],
+          recoverOutput: true,
+        },
+      },
+      {
+        body: {
+          runId: 'run-2',
+          kind: 'decider',
+          model: 'platform/b',
+          variant: 'high',
+          rep: 1,
+          caseIds: ['case-2'],
+          recoverOutput: true,
+        },
+      },
+    ]);
   });
 
   it('does not throw when a queue is still starting a run after the sweep', async () => {

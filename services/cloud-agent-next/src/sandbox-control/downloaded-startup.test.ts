@@ -800,6 +800,40 @@ describe('startup failure admission', () => {
       ).toBe(status);
     expect(dispatches).toBe(5);
   });
+  it('propagates Durable Object RPC failures to the app error handler', async () => {
+    const app = new Hono<HonoContext>();
+    let handled: unknown;
+    app.onError((err, c) => {
+      handled = err;
+      return c.text('Internal error', 500);
+    });
+    registerStartupFailureRoute(app);
+    const failure = new Error('Durable Object unavailable');
+    const env = {
+      NEXTAUTH_SECRET: secret,
+      SANDBOX_CONTROL: {
+        getByName() {
+          throw failure;
+        },
+      },
+    } as unknown as Env;
+    const allocationId = crypto.randomUUID();
+    const token = mintSandboxLaunchCredential(
+      { sandboxId: 'sbx_test', allocationId, credential: 'a'.repeat(64) },
+      secret
+    );
+    const response = await app.request(
+      '/sandbox-control/sbx_test/startup-failure',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ allocationId, code: 'artifact_invalid' }),
+      },
+      env
+    );
+    expect(response.status).toBe(500);
+    expect(handled).toBe(failure);
+  });
   it('forwards the bounded lock diagnostic for the failure line', async () => {
     const app = new Hono<HonoContext>();
     registerStartupFailureRoute(app);

@@ -74,22 +74,26 @@ function stampBenchmarkHeaders(
  * The internal request the normal LLM proxy receives for one signed case call.
  *
  * Exported as the seam the handler uses, so the rebuild is unit-testable without the whole
- * proxy chain. It carries the hop's own transport `x-forwarded-for` and nothing else from the
- * inbound request: the proxy derives the client IP from that header only and refuses before
- * any admission work without it, while every identity fact belongs to the signed assignment.
- * The value is forwarded verbatim and never synthesized — with no header the rebuilt request
- * has none, and the proxy's ordinary missing-IP refusal still applies.
+ * proxy chain. It carries the hop's own transport `x-forwarded-for` and `host` and nothing else
+ * from the inbound request: the proxy derives the client IP from `x-forwarded-for` only and
+ * refuses before any admission work without it, while every identity fact belongs to the
+ * signed assignment. The firewall rate limit check resolves its host from the request, so the
+ * transport `host` is forwarded too; both values are forwarded verbatim and never synthesized —
+ * with no header the rebuilt request has none, and the proxy's ordinary missing-IP refusal
+ * still applies.
  */
 export function rebuildBenchmarkProxyRequest(
   api: BenchmarkInferenceApi,
   requestBody: unknown,
-  transportForwardedFor: string | null
+  transportForwardedFor: string | null,
+  transportHost: string | null = null
 ): NextRequest {
   return new NextRequest(`https://ai-gateway.internal${API_PATH[api]}`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       ...(transportForwardedFor === null ? {} : { 'x-forwarded-for': transportForwardedFor }),
+      ...(transportHost === null ? {} : { host: transportHost }),
     },
     body: JSON.stringify(requestBody),
   });
@@ -220,13 +224,14 @@ export async function handleBenchmarkCaseInference(request: Request): Promise<Re
   }
 
   // The proxy requires a client IP before it does any admission work, and this route is called
-  // server-to-server by the benchmark Worker, so the hop's own `x-forwarded-for` is the only
-  // transport fact carried into the rebuild. Nothing else from the inbound request is copied,
-  // so a caller header cannot influence it — the signed assignment is its only identity.
+  // server-to-server by the benchmark Worker, so the hop's own `x-forwarded-for` and `host` are
+  // the only transport facts carried into the rebuild. Nothing else from the inbound request is
+  // copied, so a caller header cannot influence it — the signed assignment is its only identity.
   const rebuilt = rebuildBenchmarkProxyRequest(
     api.data,
     body.request,
-    request.headers.get('x-forwarded-for')
+    request.headers.get('x-forwarded-for'),
+    request.headers.get('host')
   );
 
   const benchmark: BenchmarkCaseContext = { assignment, state: { admitted: false } };

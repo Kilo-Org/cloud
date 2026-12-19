@@ -109,7 +109,11 @@ type RegistryCounts = {
 };
 
 /** Counts RegistryDO stub lookups and ack RPC calls made by the queue delivery path. */
-function instrumentRegistry(target: Env, counts: RegistryCounts, failAckBatch = false): Env {
+function instrumentRegistry(
+  target: Env,
+  counts: RegistryCounts,
+  ackFailure: 'none' | 'before' | 'after' = 'none'
+): Env {
   const binding = new Proxy(target.AUDIT_REGISTRY, {
     get(inner, property) {
       if (property === 'getByName') {
@@ -125,11 +129,17 @@ function instrumentRegistry(target: Env, counts: RegistryCounts, failAckBatch = 
                     if (method === 'noteAxiomAcked') counts.noteAxiomAcked += 1;
                     else {
                       counts.noteAxiomAckedBatch += 1;
-                      if (failAckBatch) {
+                      if (ackFailure === 'before') {
                         return Promise.reject(new Error('registry ack unavailable'));
                       }
                     }
-                    return (call as (...args: unknown[]) => unknown)(...callArgs);
+                    const result = (call as (...args: unknown[]) => unknown)(...callArgs);
+                    if (method === 'noteAxiomAckedBatch' && ackFailure === 'after') {
+                      return Promise.resolve(result).then(() => {
+                        throw new Error('registry ack response lost');
+                      });
+                    }
+                    return result;
                   };
                 }
               }
@@ -320,7 +330,7 @@ describe('audit-relay direct hot path', () => {
     const { result } = await runDelivery(
       'kilo-audit',
       bodies.map(body => ({ body, attempts: 1 })),
-      instrumentRegistry(instrumentR2(env, emptyCounters()), registry, true)
+      instrumentRegistry(instrumentR2(env, emptyCounters()), registry, 'before')
     );
 
     expect(result.explicitAcks).toEqual([]);
@@ -340,6 +350,56 @@ describe('audit-relay direct hot path', () => {
     }
   });
 
+  it('settles redelivered messages after the batched ack RPC commits but loses its response', async () => {
+    const stream = uniqueStream('ack-partial-commit');
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const first = auditBatch(1, 1, stream);
+    const firstDelivery = await runDelivery('kilo-audit', [
+      { body: await encoded(first), attempts: 1 },
+    ]);
+    expect(firstDelivery.result.retryMessages).toEqual([]);
+    expect(firstDelivery.result.explicitAcks).toHaveLength(1);
+
+    const batch = auditBatch(2, 3, stream);
+    const body = await encoded(batch);
+    const registry: RegistryCounts = {
+      getByName: 0,
+      noteAxiomAcked: 0,
+      noteAxiomAckedBatch: 0,
+    };
+    const failed = await runDelivery(
+      'kilo-audit',
+      [{ body, attempts: 1 }],
+      instrumentRegistry(instrumentR2(env, emptyCounters()), registry, 'after')
+    );
+    expect(failed.result.explicitAcks).toEqual([]);
+    expect(failed.result.retryMessages).toHaveLength(1);
+
+    const registryStub = getRegistryDOStub(env);
+    const committed = await runInDurableObject(registryStub, async (_instance, state) => ({
+      ack: await state.storage.get<{ through: number }>(`axiom_acked:${stream}`),
+      receipt: await state.storage.get(`axiom_receipt:${stream}:2:3`),
+    }));
+    expect(committed.ack).toMatchObject({ through: 3 });
+    expect(committed.receipt).toEqual({
+      digest: await sha256Hex(canonicalJson(batch)),
+      key: await directBatchKey(stream, batch),
+      ackedAt: expect.any(Number),
+    });
+
+    const logs = captureLogs();
+    const messageId = failed.batch.messages[0].id;
+    const redelivered = await runDelivery('kilo-audit', [{ body, attempts: 2, id: messageId }]);
+    expect(redelivered.result.explicitAcks).toEqual([messageId]);
+    expect(redelivered.result.retryMessages).toEqual([]);
+    expect(logs.events()).not.toContain('audit_relay.ack_conflict');
+    const receipts = await runInDurableObject(registryStub, async (_instance, state) => [
+      ...(await state.storage.list({ prefix: `axiom_receipt:${stream}:` })).keys(),
+    ]);
+    expect(receipts.sort()).toEqual([`axiom_receipt:${stream}:1:1`, `axiom_receipt:${stream}:2:3`]);
+  });
+
   it('final DLQ attempt acks as dead_letter_axiom_owed when the batched ack RPC fails', async () => {
     const stream = uniqueStream('ack-rpc-fail-final');
     const body = await encoded(auditBatch(1, 1, stream));
@@ -355,7 +415,7 @@ describe('audit-relay direct hot path', () => {
     const { batch, result } = await runDelivery(
       'kilo-audit-dlq',
       [{ body, attempts: 101 }],
-      instrumentRegistry(instrumentR2(env, emptyCounters()), registry, true)
+      instrumentRegistry(instrumentR2(env, emptyCounters()), registry, 'before')
     );
 
     expect(result.explicitAcks).toEqual([batch.messages[0].id]);

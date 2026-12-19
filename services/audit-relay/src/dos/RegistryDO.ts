@@ -123,7 +123,19 @@ type AxiomAckState = {
 /** The per-stream receipt prune clock, kept outside an unmaterialized ack row. */
 type ReceiptPruneThrottle = { lastPruneAt?: number; acksSincePrune?: number };
 
-type AckPruneRequest = { through: number; now: number; materialized: boolean };
+type AckPruneRequest = { through: number; now: number };
+
+/** Merges deferred prune requests for one stream without losing the furthest fold/clock. */
+function mergePruneRequest(
+  existing: AckPruneRequest | undefined,
+  next: AckPruneRequest
+): AckPruneRequest {
+  if (existing === undefined) return next;
+  return {
+    through: Math.max(existing.through, next.through),
+    now: Math.max(existing.now, next.now),
+  };
+}
 
 type AckStoreResult =
   | { outcome: 'conflict' | 'overflow' }
@@ -393,9 +405,9 @@ export class RegistryDO extends DurableObject<Env> {
       // Advance the clock only after a prune pass succeeds: a failed pass leaves the
       // stream due so the next ack retries instead of suppressing it until the interval.
       const pruneState = { lastPruneAt: priorLastPruneAt, acksSincePrune };
-      const pruneResult = (through: number, materialized: boolean): AckStoreResult => ({
+      const pruneResult = (through: number): AckStoreResult => ({
         outcome: 'ok',
-        prune: pruneDue ? { through, now, materialized } : undefined,
+        prune: pruneDue ? { through, now } : undefined,
       });
       const startThrough = Math.max(current.through, floor);
       if (toSeq <= startThrough && current.ahead.length === 0) {
@@ -416,7 +428,7 @@ export class RegistryDO extends DurableObject<Env> {
           // in its own key and still throttles repeated legacy deliveries.
           kv.put(throttleKey, pruneState);
         }
-        return pruneResult(startThrough, stored !== undefined);
+        return pruneResult(startThrough);
       }
       const { through, ahead } = foldAck(startThrough, [
         ...current.ahead,
@@ -440,26 +452,12 @@ export class RegistryDO extends DurableObject<Env> {
         // The row now carries the migrated clock, so the standalone throttle is obsolete.
         kv.delete(throttleKey);
       }
-      return pruneResult(through, true);
+      return pruneResult(through);
     };
 
     const prune = (stored: AckStoreResult): void => {
       if (stored.outcome !== 'ok' || stored.prune === undefined) return;
-      const { through, now: prunedAt, materialized } = stored.prune;
-      try {
-        this.#pruneExpiredReceipts(stream, through, prunedAt);
-        this.#recordPruneSuccess(stream, prunedAt, materialized);
-      } catch (error) {
-        // The ack and receipt are already durable; a failed prune must never reject it.
-        // The clock stays unadvanced so the next ack retries the pass.
-        console.warn(
-          JSON.stringify({
-            event: 'audit_relay.receipt_prune_failed',
-            stream,
-            error: errorName(error),
-          })
-        );
-      }
+      this.#applyPruneRequest(stream, stored.prune);
     };
     if (existing !== undefined) {
       const stored = this.ctx.storage.transactionSync(() => storeAck(0, existing));
@@ -649,11 +647,13 @@ export class RegistryDO extends DurableObject<Env> {
           kv.put(throttleKey, separateThrottle);
         }
         if (pruneDueAny && lastThrough !== undefined) {
-          pruneRequests.set(stream, {
-            through: lastThrough,
-            now: pruneNow,
-            materialized: stored !== undefined,
-          });
+          pruneRequests.set(
+            stream,
+            mergePruneRequest(pruneRequests.get(stream), {
+              through: lastThrough,
+              now: pruneNow,
+            })
+          );
         }
       }
     };
@@ -707,18 +707,7 @@ export class RegistryDO extends DurableObject<Env> {
     }
 
     for (const [stream, request] of pruneRequests) {
-      try {
-        this.#pruneExpiredReceipts(stream, request.through, request.now);
-        this.#recordPruneSuccess(stream, request.now, request.materialized);
-      } catch (error) {
-        console.warn(
-          JSON.stringify({
-            event: 'audit_relay.receipt_prune_failed',
-            stream,
-            error: errorName(error),
-          })
-        );
-      }
+      this.#applyPruneRequest(stream, request);
     }
     return outcomes;
   }
@@ -775,19 +764,62 @@ export class RegistryDO extends DurableObject<Env> {
     });
   }
 
-  /** Advances the prune clock only after the pass that scanned the receipts succeeded. */
-  #recordPruneSuccess(stream: string, now: number, materialized: boolean): void {
-    this.ctx.storage.transactionSync(() => {
-      const kv = this.ctx.storage.kv;
-      if (!materialized) {
-        kv.put(pruneThrottleKey(stream), { lastPruneAt: now, acksSincePrune: 0 });
-        return;
+  /**
+   * Runs bounded prune passes until the stream's receipt backlog is accounted for, then
+   * advances the prune clock only after each pass that scanned the receipts succeeded.
+   */
+  #applyPruneRequest(stream: string, request: AckPruneRequest): void {
+    try {
+      for (;;) {
+        const stored = this.ctx.storage.kv.get<AxiomAckState>(`axiom_acked:${stream}`);
+        const through =
+          stored === undefined ? request.through : Math.max(request.through, stored.through);
+        this.#pruneExpiredReceipts(stream, through, request.now);
+        const remaining = this.#recordPruneSuccess(stream, request.now);
+        if (remaining < RECEIPT_PRUNE_ACK_INTERVAL) return;
       }
+    } catch (error) {
+      // The ack and receipt are already durable; a failed prune must never reject it.
+      // The clock stays unadvanced so the next ack retries the pass.
+      console.warn(
+        JSON.stringify({
+          event: 'audit_relay.receipt_prune_failed',
+          stream,
+          error: errorName(error),
+        })
+      );
+    }
+  }
+
+  /**
+   * Advances the prune clock only after the pass that scanned the receipts succeeded, keeping
+   * any excess receipts that a single bounded scan could not account for so the next pass is
+   * due. Re-reads the current rows because concurrent acks may have advanced the clock/count
+   * while the caller awaited a verifier floor.
+   */
+  #recordPruneSuccess(stream: string, now: number): number {
+    return this.ctx.storage.transactionSync(() => {
+      const kv = this.ctx.storage.kv;
       const key = `axiom_acked:${stream}`;
+      const throttleKey = pruneThrottleKey(stream);
       const current = kv.get<AxiomAckState>(key);
       if (current !== undefined) {
-        kv.put(key, { ...current, lastPruneAt: now, acksSincePrune: 0 });
+        const remaining = Math.max(0, (current.acksSincePrune ?? 0) - RECEIPT_PRUNE_SCAN_LIMIT);
+        kv.put(key, {
+          ...current,
+          lastPruneAt: Math.max(current.lastPruneAt ?? 0, now),
+          acksSincePrune: remaining,
+        });
+        if (kv.get<ReceiptPruneThrottle>(throttleKey) !== undefined) kv.delete(throttleKey);
+        return remaining;
       }
+      const throttle = kv.get<ReceiptPruneThrottle>(throttleKey);
+      const remaining = Math.max(0, (throttle?.acksSincePrune ?? 0) - RECEIPT_PRUNE_SCAN_LIMIT);
+      kv.put(throttleKey, {
+        lastPruneAt: Math.max(throttle?.lastPruneAt ?? 0, now),
+        acksSincePrune: remaining,
+      });
+      return remaining;
     });
   }
 

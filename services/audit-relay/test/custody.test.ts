@@ -548,6 +548,87 @@ it('isolates per-entry conflict and overflow outcomes in one ack batch', async (
   expect(stored.overflowReceipt).toBeUndefined();
 });
 
+it("keeps the newest prune clock when pass 2 merges a stream's deferred prune request", async () => {
+  const stream = uniqueStream('batch-prune-merge');
+  const registry = getRegistryDOStub(env);
+  const ackKey = `axiom_acked:${stream}`;
+  const digest = '9'.repeat(64);
+  const firstAt = 5_000_000;
+  const secondAt = 4_000_000;
+  await runInDurableObject(registry, async (_instance, state) => {
+    await state.storage.put(ackKey, {
+      through: 1,
+      ahead: Array.from({ length: 64 }, (_, index) => {
+        const seq = 3 + index * 2;
+        return [seq, seq];
+      }),
+      baselineSeq: 0,
+      baselineAt: 0,
+      baselineSeeded: false,
+    });
+  });
+  await runInDurableObject(getVerifierDOStub(env, stream), (_instance, state) =>
+    state.storage.put('legacy_floor', 130)
+  );
+  const outcomes = await registry.noteAxiomAckedBatch([
+    { stream, fromSeq: 1, toSeq: 1, receipt: { digest, key: 'k1', ackedAt: firstAt } },
+    { stream, fromSeq: 131, toSeq: 131, receipt: { digest, key: 'k131', ackedAt: secondAt } },
+  ]);
+  expect(outcomes).toEqual([{ outcome: 'ok' }, { outcome: 'ok' }]);
+  const ack = await runInDurableObject(registry, (_instance, state) =>
+    state.storage.get<{ through: number; lastPruneAt?: number; acksSincePrune?: number }>(ackKey)
+  );
+  expect(ack).toMatchObject({ through: 131, lastPruneAt: firstAt, acksSincePrune: 0 });
+});
+
+it('carries receipts beyond one bounded prune scan into a follow-up pass', async () => {
+  const stream = uniqueStream('batch-prune-excess');
+  const registry = getRegistryDOStub(env);
+  const ackKey = `axiom_acked:${stream}`;
+  const digest = '8'.repeat(64);
+  const freshAt = RECEIPT_RETENTION_MS + 10_000;
+  await runInDurableObject(registry, (_instance, state) =>
+    state.storage.put(ackKey, {
+      through: 0,
+      ahead: [],
+      baselineSeq: 0,
+      baselineAt: 0,
+      baselineSeeded: false,
+    })
+  );
+  const entries = Array.from({ length: 100 }, (_, index) => {
+    const seq = index + 1;
+    return {
+      stream,
+      fromSeq: seq,
+      toSeq: seq,
+      receipt: {
+        digest,
+        key: `k${seq}`,
+        ackedAt: seq === 100 ? freshAt : 1_000 + seq,
+      },
+    };
+  });
+  const outcomes = await registry.noteAxiomAckedBatch(entries);
+  expect(outcomes.every(result => result.outcome === 'ok')).toBe(true);
+  const stored = await runInDurableObject(registry, async (_instance, state) => ({
+    ack: await state.storage.get<{
+      through: number;
+      lastPruneAt?: number;
+      acksSincePrune?: number;
+    }>(ackKey),
+    receipts: [...(await state.storage.list({ prefix: `axiom_receipt:${stream}:` })).keys()],
+    cursor: await state.storage.get(`axiom_receipt_prune_cursor:${stream}`),
+  }));
+  expect(stored.ack).toMatchObject({
+    through: 100,
+    lastPruneAt: freshAt,
+    acksSincePrune: 0,
+  });
+  expect(stored.receipts).toEqual([`axiom_receipt:${stream}:100:100`]);
+  expect(stored.cursor).toBeUndefined();
+});
+
 it('deduplicates pass-2 legacyFloor per stream and isolates a failed stream', async () => {
   const registry = getRegistryDOStub(env);
   const good = uniqueStream('batch-floor-good');
@@ -1088,6 +1169,43 @@ it('refreshes the saved verifier floor before refusing an overflowing ack', asyn
   await expect(registry.noteAxiomAcked(stream, 131, 131)).resolves.toBe('ok');
   const ack = await runInDurableObject(registry, (_instance, state) => state.storage.get(key));
   expect(ack).toMatchObject({ through: 131, ahead: [] });
+});
+
+it('refreshes the saved verifier floor so a batched overflowing ack folds and persists its receipt', async () => {
+  const stream = uniqueStream('batch-ahead-refresh');
+  const registry = getRegistryDOStub(env);
+  const key = `axiom_acked:${stream}`;
+  await runInDurableObject(registry, (_instance, state) =>
+    state.storage.put(key, {
+      through: 1,
+      ahead: Array.from({ length: 64 }, (_, index) => {
+        const seq = 3 + index * 2;
+        return [seq, seq];
+      }),
+      baselineSeq: 0,
+      baselineAt: 0,
+      baselineSeeded: false,
+    })
+  );
+  await runInDurableObject(getVerifierDOStub(env, stream), (_instance, state) =>
+    state.storage.put('legacy_floor', 130)
+  );
+  const digest = '5'.repeat(64);
+  const outcomes = await registry.noteAxiomAckedBatch([
+    {
+      stream,
+      fromSeq: 131,
+      toSeq: 131,
+      receipt: { digest, key: 'refresh-key', ackedAt: 123 },
+    },
+  ]);
+  expect(outcomes).toEqual([{ outcome: 'ok' }]);
+  const stored = await runInDurableObject(registry, async (_instance, state) => ({
+    ack: await state.storage.get<{ through: number; ahead: [number, number][] }>(key),
+    receipt: await state.storage.get(`axiom_receipt:${stream}:131:131`),
+  }));
+  expect(stored.ack).toMatchObject({ through: 131, ahead: [] });
+  expect(stored.receipt).toEqual({ digest, key: 'refresh-key', ackedAt: 123 });
 });
 
 it('an ack before the first sweep seeds above the legacy registry head', async () => {

@@ -559,9 +559,7 @@ describe('mintBrowserToken browser session touch concurrency', () => {
       return undefined;
     });
 
-    await expect(
-      mintBrowserToken(db, { ...input, orgId }, authority)
-    ).rejects.toMatchObject({
+    await expect(mintBrowserToken(db, { ...input, orgId }, authority)).rejects.toMatchObject({
       failure: 'retryable',
       sqlState: '40001',
     });

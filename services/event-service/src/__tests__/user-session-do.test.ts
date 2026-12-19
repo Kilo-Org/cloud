@@ -1,6 +1,8 @@
 import { selectAccountRows } from './setup';
-import { env, runInDurableObject } from 'cloudflare:test';
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { describe, it, expect, vi } from 'vitest';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
+import { setUtsSessionHeaders, type UtsSessionMetadata } from '../uts-session';
 
 // Helper: connect a WebSocket to a DO stub for a given userId
 async function connectWs(
@@ -574,5 +576,220 @@ describe('UserSessionDO device session closure', () => {
       code: 1000,
       reason: 'device session revoked',
     });
+  });
+});
+
+describe('UserSessionDO UTS session enforcement', () => {
+  function record(userId: string, overrides: Partial<UtsSessionMetadata> = {}): UtsSessionMetadata {
+    const now = Math.floor(Date.now() / 1000);
+    return {
+      sub: userId,
+      sid: crypto.randomUUID(),
+      issuedAt: now,
+      expiresAt: now + 600,
+      ...overrides,
+    };
+  }
+
+  async function withUtsFeed<T>(
+    fixture: Awaited<ReturnType<typeof createUtsFixture>>,
+    run: () => Promise<T>
+  ): Promise<T> {
+    const previous = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+    try {
+      return await run();
+    } finally {
+      if (previous === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', previous);
+    }
+  }
+
+  async function connectUts(
+    fixture: Awaited<ReturnType<typeof createUtsFixture>>,
+    userId: string,
+    uts: UtsSessionMetadata
+  ) {
+    const id = env.USER_SESSION_DO.idFromName(userId);
+    const stub = env.USER_SESSION_DO.get(id);
+    await runInDurableObject(stub, instance => {
+      Object.defineProperty(instance, 'env', {
+        configurable: true,
+        // The test pool's STS is a bundle stub without `mintTokens`; omitting it makes the
+        // revocation check read the fixture feed directly, as UTS_FEED does without feed auth.
+        value: { ...env, STS: undefined, UTS_FEED: fixture.feed },
+      });
+    });
+    const headers = new Headers({ Upgrade: 'websocket' });
+    setUtsSessionHeaders(headers, uts);
+    return { stub, pending: stub.fetch('https://do/connect', { headers }) };
+  }
+
+  function closeEvent(ws: WebSocket): Promise<{ code: number; reason: string }> {
+    return new Promise(resolve => {
+      ws.addEventListener('close', event => resolve({ code: event.code, reason: event.reason }));
+    });
+  }
+
+  it('rejects a revoked UTS session at admission', async () => {
+    const fixture = await createUtsFixture();
+    const userId = 'user-uts-revoked-admission';
+    const uts = record(userId);
+    await fixture.setRevokedSessions([uts.sid]);
+
+    await withUtsFeed(fixture, async () => {
+      const { pending } = await connectUts(fixture, userId, uts);
+      expect((await pending).status).toBe(401);
+    });
+  });
+
+  it('rejects an expired UTS token at admission', async () => {
+    const fixture = await createUtsFixture();
+    const userId = 'user-uts-expired-admission';
+    const now = Math.floor(Date.now() / 1000);
+    const uts = record(userId, { issuedAt: now - 60, expiresAt: now - 1 });
+
+    await withUtsFeed(fixture, async () => {
+      const { pending } = await connectUts(fixture, userId, uts);
+      expect((await pending).status).toBe(401);
+    });
+  });
+
+  it('rejects a UTS session for another subject at admission', async () => {
+    const fixture = await createUtsFixture();
+
+    await withUtsFeed(fixture, async () => {
+      const { pending } = await connectUts(
+        fixture,
+        'user-uts-subject-a',
+        record('user-uts-subject-b')
+      );
+      expect((await pending).status).toBe(401);
+    });
+  });
+
+  it('rejects a UTS upgrade with 503 and Retry-After when the feed is unavailable', async () => {
+    const fixture = await createUtsFixture();
+    const userId = 'user-uts-feed-unavailable';
+    fixture.setAvailable(false);
+
+    await withUtsFeed(fixture, async () => {
+      const { pending } = await connectUts(fixture, userId, record(userId));
+      const res = await pending;
+      expect(res.status).toBe(503);
+      expect(res.headers.get('retry-after')).toBe('5');
+    });
+  });
+
+  it('closes a UTS socket with 1008 when its session is revoked before an event push', async () => {
+    const fixture = await createUtsFixture();
+    const userId = 'user-uts-revoked-push';
+    const uts = record(userId);
+    const realNow = Date.now;
+    const clock = vi.spyOn(Date, 'now');
+
+    try {
+      await withUtsFeed(fixture, async () => {
+        const { stub, pending } = await connectUts(fixture, userId, uts);
+        const res = await pending;
+        expect(res.status).toBe(101);
+        const ws = res.webSocket!;
+        ws.accept();
+        ws.send(JSON.stringify({ type: 'context.subscribe', contexts: ['project:uts'] }));
+        await expect.poll(() => stub.hasContext('project:uts')).toBe(true);
+
+        await fixture.setRevokedSessions([uts.sid]);
+        clock.mockImplementation(() => realNow() + 31_000);
+        const closed = closeEvent(ws);
+        await expect(stub.pushEvent('project:uts', 'sample', {})).resolves.toBe(false);
+        await expect(closed).resolves.toEqual({ code: 1008, reason: 'Session revoked' });
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('closes a UTS socket with 1008 on push after the token expires', async () => {
+    const fixture = await createUtsFixture();
+    const userId = 'user-uts-expired-push';
+    const now = Math.floor(Date.now() / 1000);
+    const uts = record(userId, { issuedAt: now, expiresAt: now + 1 });
+    const realNow = Date.now;
+    const clock = vi.spyOn(Date, 'now');
+
+    try {
+      await withUtsFeed(fixture, async () => {
+        const { stub, pending } = await connectUts(fixture, userId, uts);
+        const res = await pending;
+        expect(res.status).toBe(101);
+        const ws = res.webSocket!;
+        ws.accept();
+        ws.send(JSON.stringify({ type: 'context.subscribe', contexts: ['project:uts-exp'] }));
+        await expect.poll(() => stub.hasContext('project:uts-exp')).toBe(true);
+
+        clock.mockImplementation(() => realNow() + 2_000);
+        const closed = closeEvent(ws);
+        await expect(stub.pushEvent('project:uts-exp', 'sample', {})).resolves.toBe(false);
+        await expect(closed).resolves.toEqual({ code: 1008, reason: 'Session expired' });
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('closes a stale UTS socket with 1013 after the maximum unchecked gap', async () => {
+    const fixture = await createUtsFixture();
+    const userId = 'user-uts-stale-push';
+    const uts = record(userId);
+    const realNow = Date.now;
+    const clock = vi.spyOn(Date, 'now');
+
+    try {
+      await withUtsFeed(fixture, async () => {
+        const { stub, pending } = await connectUts(fixture, userId, uts);
+        const res = await pending;
+        expect(res.status).toBe(101);
+        const ws = res.webSocket!;
+        ws.accept();
+        ws.send(JSON.stringify({ type: 'context.subscribe', contexts: ['project:uts-stale'] }));
+        await expect.poll(() => stub.hasContext('project:uts-stale')).toBe(true);
+
+        clock.mockImplementation(() => realNow() + 5 * 60_000 + 1);
+        const closed = closeEvent(ws);
+        await expect(stub.pushEvent('project:uts-stale', 'sample', {})).resolves.toBe(false);
+        await expect(closed).resolves.toEqual({
+          code: 1013,
+          reason: 'Session revalidation required',
+        });
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('closes a revoked UTS socket when the Durable Object alarm runs', async () => {
+    const fixture = await createUtsFixture();
+    const userId = 'user-uts-revoked-alarm';
+    const uts = record(userId);
+    const realNow = Date.now;
+    const clock = vi.spyOn(Date, 'now');
+
+    try {
+      await withUtsFeed(fixture, async () => {
+        const { stub, pending } = await connectUts(fixture, userId, uts);
+        const res = await pending;
+        expect(res.status).toBe(101);
+        const ws = res.webSocket!;
+        ws.accept();
+
+        await fixture.setRevokedSessions([uts.sid]);
+        clock.mockImplementation(() => realNow() + 31_000);
+        const closed = closeEvent(ws);
+        await expect(runDurableObjectAlarm(stub)).resolves.toBe(true);
+        await expect(closed).resolves.toEqual({ code: 1008, reason: 'Session revoked' });
+      });
+    } finally {
+      clock.mockRestore();
+    }
   });
 });

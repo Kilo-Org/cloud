@@ -25,10 +25,15 @@ import {
   type GuardRoute,
   type SecretRefusal,
 } from './secrets';
+import type { UtsSessionMetadata } from './uts-session';
 
 export class DeviceSessionCheckError extends Error {}
 
-export type AuthResult = { userId: string; deviceSessionId?: string };
+export type AuthResult = {
+  userId: string;
+  deviceSessionId?: string;
+  uts?: UtsSessionMetadata;
+};
 export type AuthEnv = Pick<Env, 'WORKER_ENV'> &
   EventServiceSecretsEnv & {
     HYPERDRIVE: Pick<Env['HYPERDRIVE'], 'connectionString'>;
@@ -226,5 +231,16 @@ export async function authenticateBearer(
       ),
     };
   }
-  return account && !account.blocked ? { outcome: 'user', userId } : { outcome: 'unauthorized' };
+  if (!account || account.blocked) return { outcome: 'unauthorized' };
+  return {
+    outcome: 'user',
+    userId,
+    uts: {
+      sub: decision.caller.userId,
+      sid: decision.caller.sessionId,
+      issuedAt: decision.claims.iat,
+      expiresAt: decision.claims.exp,
+      ...(decision.kid !== undefined ? { kid: decision.kid } : {}),
+    },
+  };
 }

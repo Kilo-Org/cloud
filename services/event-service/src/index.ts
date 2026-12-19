@@ -32,6 +32,7 @@ import {
 import { TICKET_MINT_BUDGET_MS } from './ticket-mint-budget';
 import { configureDevLogging, logger, withLogTags } from './util/logger';
 import { type ConnectionTicketDO, type TicketMintRequest } from './do/connection-ticket-do';
+import { setUtsSessionHeaders, type UtsSessionMetadata } from './uts-session';
 
 export { UserSessionDO } from './do/user-session-do';
 export { ConnectionTicketDO } from './do/connection-ticket-do';
@@ -301,11 +302,13 @@ type ConnectionTicketMint =
 async function mintConnectionTicket(
   env: Env,
   userId: string,
-  deviceSessionId?: string
+  deviceSessionId?: string,
+  uts?: UtsSessionMetadata
 ): Promise<ConnectionTicketMint> {
   const body = {
     userId,
     ...(deviceSessionId ? { deviceSessionId } : {}),
+    ...(uts ? { uts } : {}),
     secret: crypto.randomUUID(),
     expiresAt: Date.now() + CONNECTION_TICKET_TTL_MS,
   } satisfies TicketMintRequest;
@@ -322,7 +325,7 @@ async function mintConnectionTicket(
 }
 
 type ConnectionTicketConsume =
-  | { kind: 'ok'; userId: string; deviceSessionId?: string }
+  | { kind: 'ok'; userId: string; deviceSessionId?: string; uts?: UtsSessionMetadata }
   | { kind: 'invalid' }
   | { kind: 'unavailable'; reason: DurableObjectFailureReason };
 
@@ -383,7 +386,7 @@ async function authenticateAndMintTicket(
       }
 
       progress.stage = 'do_mint';
-      const minted = await mintConnectionTicket(env, auth.userId, auth.deviceSessionId);
+      const minted = await mintConnectionTicket(env, auth.userId, auth.deviceSessionId, auth.uts);
       if (minted.kind === 'unavailable') {
         return {
           outcome: 'mint_unavailable',
@@ -532,7 +535,7 @@ app.get('/connect', async c => {
     logger.debug('connect: ticket consume failed');
     return c.json({ error: 'Unauthorized' }, 401);
   }
-  const { userId, deviceSessionId } = consumed;
+  const { userId, deviceSessionId, uts } = consumed;
   logger.setTags({ userId });
   logger.debug('connect: websocket upgrade', { userId });
 
@@ -551,6 +554,8 @@ app.get('/connect', async c => {
   } else {
     upstreamHeaders.delete('Sec-WebSocket-Protocol');
   }
+  // Never trust client-supplied internal UTS headers: forward only the consumed ticket's metadata.
+  setUtsSessionHeaders(upstreamHeaders, uts);
   const upstreamRequest = new Request(upstreamUrl.toString(), {
     method: c.req.raw.method,
     headers: upstreamHeaders,

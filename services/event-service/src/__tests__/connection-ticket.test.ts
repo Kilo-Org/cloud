@@ -30,7 +30,18 @@ function ticketNamespace(): DurableObjectNamespace<ConnectionTicketDO> {
     .CONNECTION_TICKET_DO;
 }
 
-type StoredTicket = { userId: string; deviceSessionId?: string; expiresAt: number };
+type StoredTicket = {
+  userId: string;
+  deviceSessionId?: string;
+  uts?: {
+    sub: string;
+    sid: string;
+    issuedAt: number;
+    expiresAt: number;
+    kid?: string;
+  };
+  expiresAt: number;
+};
 
 /** Stores a ticket the way `/connect-ticket` does and returns its wire form. */
 async function storeTicket(state: StoredTicket): Promise<{
@@ -333,6 +344,13 @@ describe('event-service WebSocket connection tickets', () => {
       expect(mint).toHaveBeenCalledTimes(3);
 
       const { ticket } = await response.json<{ ticket: string }>();
+      const user = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+      await runInDurableObject(user, instance => {
+        Object.defineProperty(instance, 'env', {
+          configurable: true,
+          value: { ...env, UTS_FEED: testFeed },
+        });
+      });
       const upgrade = await connect(ticket);
       expect(upgrade.status).toBe(101);
       expect(upgrade.headers.get('Sec-WebSocket-Protocol')).toBe(ACCEPTED_PROTOCOL);
@@ -341,7 +359,6 @@ describe('event-service WebSocket connection tickets', () => {
       ws.accept();
       try {
         const context = 'fixture:uts-ticket';
-        const user = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
         const other = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(otherId));
         const { promise: message, resolve } = Promise.withResolvers<MessageEvent>();
         ws.addEventListener('message', resolve, { once: true });
@@ -367,6 +384,53 @@ describe('event-service WebSocket connection tickets', () => {
       if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
       else Object.defineProperty(env, 'UTS_FEED', feed);
     }
+  });
+
+  it('persists and returns UTS session metadata on ticket consumption', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const uts = {
+      sub: 'user-uts-metadata',
+      sid: crypto.randomUUID(),
+      issuedAt: now,
+      expiresAt: now + 600,
+      kid: 'uts-token-00-test',
+    };
+    const { stub, secret } = await storeTicket({
+      userId: 'user-uts-metadata',
+      uts,
+      expiresAt: Date.now() + 30_000,
+    });
+
+    await expect(stub.consume(secret)).resolves.toEqual({ userId: 'user-uts-metadata', uts });
+    await expect(ticketStorage(stub)).resolves.toEqual({
+      ticket: undefined,
+      sentinel: undefined,
+      alarm: null,
+      keys: [],
+    });
+  });
+
+  it('strips client-supplied internal UTS headers on connect', async () => {
+    const { ticket } = await storeTicket({
+      userId: 'user-uts-header-spoof',
+      expiresAt: Date.now() + 30_000,
+    });
+
+    const res = await SELF.fetch(`https://events.test/connect?ticket=${ticket}`, {
+      headers: {
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Protocol': ACCEPTED_PROTOCOL,
+        'x-kilo-uts-sub': 'attacker',
+        'x-kilo-uts-sid': crypto.randomUUID(),
+        'x-kilo-uts-issued-at': '1',
+        'x-kilo-uts-expires-at': '2',
+        'x-kilo-uts-kid': 'uts-token-00-spoofed',
+      },
+    });
+
+    expect(res.status).toBe(101);
+    res.webSocket?.accept();
+    res.webSocket?.close();
   });
 
   it('rejects invalid tickets', async () => {

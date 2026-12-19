@@ -23,6 +23,8 @@ import {
   BenchmarkUsageReceiptResponseSchema,
   PAID_BENCHMARK_PATH,
   PaidBenchmarkWorkerRequestSchema,
+  POLICY_SETTINGS,
+  benchmarkPairKey,
   benchmarkProjectId,
   type CustomRouterBenchmarkContext,
   type PaidBenchmarkProgress,
@@ -54,6 +56,7 @@ import {
   closeTerminalIncompletePaidRequestStatements,
   completePaidBenchmarkRequestStatements,
   createPaidBenchmarkQuote,
+  deleteExpiredPaidBenchmarkQuotes,
   drainPaidDisplayBackfill,
   enqueuePaidCaseBatchStatements,
   enqueuePaidPoolPinsStatement,
@@ -85,20 +88,26 @@ import {
   ownerOf,
   planBitsetHasSlot,
   planSlotAt,
+  openCaseRunsStatement,
+  pairPendingOutputsStatement,
+  pairStoredDrawsStatement,
   planSlotCount,
   planSlotKey,
-  readOpenCaseRuns,
-  readPairPendingOutputs,
-  readPairStoredDraws,
   readPlatformRequestedPairs,
   readServingPairsStillReady,
   stableStringify,
   type DecodedPlanPairBits,
+  type OpenCaseRun,
   type PaidBenchmarkPlan,
+  type StoredDraw,
 } from './paid-benchmark-plan';
 import { drainPaidBillingOutbox } from './paid-billing';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
-import { minimumCaseRevisions } from './measurement-revision';
+import {
+  ACTIVE_MEASUREMENT_REVISION,
+  deciderCaseCountForRouter,
+  minimumCaseRevisions,
+} from './measurement-revision';
 import { variantFromStorage } from './reasoning-effort';
 import { stsBrokerProof, readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
 
@@ -336,14 +345,12 @@ export async function stagePaidBenchmarkRequest(
     }
     return filters;
   };
-  const pairEvidence = new Map<
-    number,
-    {
-      draws: Awaited<ReturnType<typeof readPairStoredDraws>>;
-      pendings: Awaited<ReturnType<typeof readPairPendingOutputs>>;
-      runs: Awaited<ReturnType<typeof readOpenCaseRuns>> | null;
-    }
-  >();
+  type PairEvidence = {
+    draws: StoredDraw[];
+    pendings: Array<{ case_id: string; rep: number }>;
+    runs: OpenCaseRun[] | null;
+  };
+  const pairEvidence = new Map<number, PairEvidence>();
   // One primary-key read before the loop, then the advance statement's `RETURNING` row
   // after every slice. The per-slice COUNT(*) over every staged row is gone.
   let stagedCount = await readStoredStagedCount(db, request.id, request.staged_cases);
@@ -388,19 +395,51 @@ export async function stagePaidBenchmarkRequest(
       requireEvidence: boolean;
     }[] = [];
     let reuseStatement: { index: number; count: number } | null = null;
+
+    type PairSlice = {
+      pairIndex: number;
+      group: typeof slice;
+      pair: PaidBenchmarkPlan['pairs'][number];
+      serving: boolean;
+      bits: DecodedPlanPairBits | null;
+      resolvedPair: { model: string; variant: ReturnType<typeof variantFromStorage> } | null;
+      passCaseIds: string[];
+      passReps: number[];
+      hasMissingCovered: boolean;
+      evidence: PairEvidence | undefined;
+    };
+    let hasNonServingPair = false;
+    for (const pairIndex of byPairIndex.keys()) {
+      const pair = plan.pairs[pairIndex];
+      if (!pair) throw new Error('paid benchmark plan slice lost its pair');
+      if (!pair.serving) hasNonServingPair = true;
+    }
+    // Concurrent staging can jump the cursor past the window this pass planned for; widen
+    // the window and drop stale evidence rather than resolving a slot with incomplete data.
+    const windowEnd = Math.min(total, start + budget);
+    if (hasNonServingPair && (start < passWindowStart || windowEnd > passWindowEnd)) {
+      passWindowStart = start;
+      passWindowEnd = windowEnd;
+      passFilters = buildPassFilters(start, budget);
+      pairEvidence.clear();
+    }
+    const pairSlices: PairSlice[] = [];
     for (const [pairIndex, group] of byPairIndex) {
       const pair = plan.pairs[pairIndex];
       if (!pair) throw new Error('paid benchmark plan slice lost its pair');
       if (pair.serving) {
-        // The quote recorded this pair as already serving: every slot is a free reuse and the
-        // store is never asked about it, so a v3 probe draw or a new revision cannot create a
-        // new measured job here.
-        for (const slot of group)
-          reusedBatch.push({
-            key: planSlotKey(plan, slot),
-            coveredByKilo: false,
-            requireEvidence: false,
-          });
+        pairSlices.push({
+          pairIndex,
+          group,
+          pair,
+          serving: true,
+          bits: null,
+          resolvedPair: null,
+          passCaseIds: [],
+          passReps: [],
+          hasMissingCovered: false,
+          evidence: undefined,
+        });
         continue;
       }
       let bits = pairBits.get(pairIndex);
@@ -409,15 +448,6 @@ export async function stagePaidBenchmarkRequest(
         pairBits.set(pairIndex, bits);
       }
       const resolvedPair = { model: pair.model, variant: variantFromStorage(pair.variant) };
-      // Concurrent staging can jump the cursor past the window this pass planned for; widen
-      // the window and drop stale evidence rather than resolving a slot with incomplete data.
-      const windowEnd = Math.min(total, start + budget);
-      if (start < passWindowStart || windowEnd > passWindowEnd) {
-        passWindowStart = start;
-        passWindowEnd = windowEnd;
-        passFilters = buildPassFilters(start, budget);
-        pairEvidence.clear();
-      }
       const pairFilter = passFilters.get(pairIndex);
       const passCaseIds = pairFilter
         ? [...pairFilter.caseIds]
@@ -427,31 +457,6 @@ export async function stagePaidBenchmarkRequest(
       const passReps = pairFilter
         ? [...pairFilter.reps]
         : [...new Set(group.map(slot => slot.rep))];
-      let evidence = pairEvidence.get(pairIndex);
-      if (!evidence) {
-        const [draws, pendings] = await Promise.all([
-          readPairStoredDraws(db, {
-            router: plan.router,
-            engineIdentity: plan.engineIdentity,
-            repetitions: plan.repetitions,
-            pair: resolvedPair,
-            minimumRevisions: minimums,
-            caseIds: passCaseIds,
-            reps: passReps,
-          }),
-          readPairPendingOutputs(db, {
-            router: plan.router,
-            engineIdentity: plan.engineIdentity,
-            repetitions: plan.repetitions,
-            pair: resolvedPair,
-            minimumRevisions: minimums,
-            caseIds: passCaseIds,
-            reps: passReps,
-          }),
-        ]);
-        evidence = { draws, pendings, runs: null };
-        pairEvidence.set(pairIndex, evidence);
-      }
       // Only a slice that contains a missing covered slot needs the open case runs (for
       // the sticky platform latch check); everything else skips that read entirely.
       const hasMissingCovered = group.some(
@@ -459,34 +464,126 @@ export async function stagePaidBenchmarkRequest(
           planBitsetHasSlot(bits.covered, slot.caseIndex, plan.repetitions, slot.rep) &&
           planBitsetHasSlot(bits.missing, slot.caseIndex, plan.repetitions, slot.rep)
       );
-      if (hasMissingCovered && evidence.runs === null) {
-        evidence.runs = await readOpenCaseRuns(db, {
-          engineIdentity: plan.engineIdentity,
-          pair: resolvedPair,
-          caseIds: passCaseIds,
-          reps: passReps,
-          includePayers: false,
-        });
+      pairSlices.push({
+        pairIndex,
+        group,
+        pair,
+        serving: false,
+        bits,
+        resolvedPair,
+        passCaseIds,
+        passReps,
+        hasMissingCovered,
+        evidence: pairEvidence.get(pairIndex),
+      });
+    }
+    // Read all uncached per-pair evidence in one D1 batch instead of O(pairs) sequential
+    // round trips, and reuse the pair-scoped cache across slices of the same pass.
+    const evidenceStatements: D1PreparedStatement[] = [];
+    const evidencePlan: Array<{
+      entry: PairSlice;
+      drawsIndex?: number;
+      pendingsIndex?: number;
+      runsIndex?: number;
+    }> = [];
+    for (const entry of pairSlices) {
+      if (entry.serving || !entry.resolvedPair || !entry.bits) continue;
+      const evidenceEntry: (typeof evidencePlan)[number] = { entry };
+      if (!entry.evidence) {
+        evidenceEntry.drawsIndex = evidenceStatements.length;
+        evidenceStatements.push(
+          pairStoredDrawsStatement(db, {
+            router: plan.router,
+            engineIdentity: plan.engineIdentity,
+            repetitions: plan.repetitions,
+            pair: entry.resolvedPair,
+            minimumRevisions: minimums,
+            caseIds: entry.passCaseIds,
+            reps: entry.passReps,
+          })
+        );
+        evidenceEntry.pendingsIndex = evidenceStatements.length;
+        evidenceStatements.push(
+          pairPendingOutputsStatement(db, {
+            router: plan.router,
+            engineIdentity: plan.engineIdentity,
+            repetitions: plan.repetitions,
+            pair: entry.resolvedPair,
+            minimumRevisions: minimums,
+            caseIds: entry.passCaseIds,
+            reps: entry.passReps,
+          })
+        );
       }
-      const draws = evidence.draws;
-      const runs = evidence.runs ?? [];
-      const pendings = evidence.pendings;
+      if (entry.hasMissingCovered && (entry.evidence?.runs ?? null) === null) {
+        evidenceEntry.runsIndex = evidenceStatements.length;
+        evidenceStatements.push(
+          openCaseRunsStatement(db, {
+            engineIdentity: plan.engineIdentity,
+            pair: entry.resolvedPair,
+            caseIds: entry.passCaseIds,
+            reps: entry.passReps,
+            includePayers: false,
+          })
+        );
+      }
+      if (
+        evidenceEntry.drawsIndex !== undefined ||
+        evidenceEntry.pendingsIndex !== undefined ||
+        evidenceEntry.runsIndex !== undefined
+      )
+        evidencePlan.push(evidenceEntry);
+    }
+    if (evidenceStatements.length > 0) {
+      const batchRows = await db.batch(evidenceStatements);
+      const rowsOf = <T>(index: number | undefined): T[] => {
+        if (index === undefined) return [];
+        const result = batchRows[index] as unknown as { results?: T[] } | undefined;
+        return result?.results ?? [];
+      };
+      for (const planEntry of evidencePlan) {
+        let evidence = planEntry.entry.evidence;
+        if (!evidence) {
+          evidence = {
+            draws: rowsOf<StoredDraw>(planEntry.drawsIndex),
+            pendings: rowsOf<{ case_id: string; rep: number }>(planEntry.pendingsIndex),
+            runs: null,
+          };
+        }
+        if (planEntry.runsIndex !== undefined)
+          evidence.runs = rowsOf<OpenCaseRun>(planEntry.runsIndex);
+        pairEvidence.set(planEntry.entry.pairIndex, evidence);
+        planEntry.entry.evidence = evidence;
+      }
+    }
+
+    type PairDerived = PairSlice & {
+      reusable: Set<number>;
+      openBySlot: Map<number, OpenCaseRun>;
+      needsOwnership: boolean;
+      ownershipKey: string;
+    };
+    const derivedPairs: PairDerived[] = [];
+    for (const entry of pairSlices) {
+      if (entry.serving || !entry.resolvedPair || !entry.bits) continue;
+      const evidence = entry.evidence;
+      if (!evidence) throw new Error('paid benchmark staging lost its pair evidence');
       // Only a valid stored draw proves a result exists. The case-run `result_usable` flag
       // carries no revision and is not cleared by a later invalidation, so the canonical
       // draw query (minimum revision + invalidation) is the reuse authority.
       const reusable = new Set<number>();
-      for (const draw of draws) {
+      for (const draw of evidence.draws) {
         const caseIndex = caseIndexById.get(draw.case_id);
         if (caseIndex !== undefined) reusable.add(caseIndex * plan.repetitions + draw.rep);
       }
       // Same live source as the quote: a recoverable pending output is adopted and graded by
       // the run, so it must never be staged as a new paid measurement.
-      for (const pending of pendings) {
+      for (const pending of evidence.pendings) {
         const caseIndex = caseIndexById.get(pending.case_id);
         if (caseIndex !== undefined) reusable.add(caseIndex * plan.repetitions + pending.rep);
       }
       const openBySlot = new Map(
-        runs
+        (evidence.runs ?? [])
           .filter(run => run.status === 'queued' || run.status === 'running')
           .flatMap(run => {
             const caseIndex = caseIndexById.get(run.case_id);
@@ -495,18 +592,14 @@ export async function stagePaidBenchmarkRequest(
               : [[caseIndex * plan.repetitions + run.rep, run] as const];
           })
       );
-
-      // Covered slots join the same batch as measurable ones: the store's enqueue writes
-      // the row either way, and the quote's covered bit rides on the case itself.
-      const measurable: (PaidCaseKey & { coveredByKilo?: boolean })[] = [];
       // Kilo's ownership of this pair is one fact about the pair, read once per slice: asking
       // it per covered slot cost one D1 query per slot (thousands in a wide covered pool), which
       // alone could exhaust an invocation's query budget. Only a slice that has a covered slot
       // without its latched platform run needs the answer at all.
-      const needsOwnership = group.some(slot => {
-        if (!planBitsetHasSlot(bits.covered, slot.caseIndex, plan.repetitions, slot.rep))
+      const needsOwnership = entry.group.some(slot => {
+        if (!planBitsetHasSlot(entry.bits!.covered, slot.caseIndex, plan.repetitions, slot.rep))
           return false;
-        if (!planBitsetHasSlot(bits.missing, slot.caseIndex, plan.repetitions, slot.rep))
+        if (!planBitsetHasSlot(entry.bits!.missing, slot.caseIndex, plan.repetitions, slot.rep))
           return false;
         const bit = slot.caseIndex * plan.repetitions + slot.rep;
         // A reusable slot is written as reuse without ever asking about ownership, and a
@@ -515,30 +608,68 @@ export async function stagePaidBenchmarkRequest(
         const open = openBySlot.get(bit);
         return !open || open.platform_covered !== 1;
       });
-      const ownershipKey = `${resolvedPair.model}\u001f${resolvedPair.variant}`;
-      let pairIsPlatformOwned = platformOwnership.get(ownershipKey) ?? false;
-      if (needsOwnership && !platformOwnership.has(ownershipKey)) {
-        pairIsPlatformOwned =
-          (
-            await readPlatformRequestedPairs(db, {
-              router: plan.router,
-              engineIdentity: plan.engineIdentity,
-              repetitions: plan.repetitions,
-              pairs: [resolvedPair],
-            })
-          ).size > 0;
-        platformOwnership.set(ownershipKey, pairIsPlatformOwned);
+      derivedPairs.push({
+        ...entry,
+        reusable,
+        openBySlot,
+        needsOwnership,
+        ownershipKey: benchmarkPairKey(entry.resolvedPair),
+      });
+    }
+    const ownershipPairs = new Map<string, { model: string; variant: string | null }>();
+    for (const derived of derivedPairs) {
+      if (
+        derived.needsOwnership &&
+        !platformOwnership.has(derived.ownershipKey) &&
+        !ownershipPairs.has(derived.ownershipKey) &&
+        derived.resolvedPair
+      )
+        ownershipPairs.set(derived.ownershipKey, derived.resolvedPair);
+    }
+    if (ownershipPairs.size > 0) {
+      const owned = await readPlatformRequestedPairs(db, {
+        router: plan.router,
+        engineIdentity: plan.engineIdentity,
+        repetitions: plan.repetitions,
+        pairs: [...ownershipPairs.values()],
+      });
+      for (const key of ownershipPairs.keys()) platformOwnership.set(key, owned.has(key));
+    }
+
+    for (const entry of pairSlices) {
+      if (entry.serving) {
+        // The quote recorded this pair as already serving: every slot is a free reuse and the
+        // store is never asked about it, so a v3 probe draw or a new revision cannot create a
+        // new measured job here.
+        for (const slot of entry.group)
+          reusedBatch.push({
+            key: planSlotKey(plan, slot),
+            coveredByKilo: false,
+            requireEvidence: false,
+          });
+        continue;
       }
+      const derived = derivedPairs.find(candidate => candidate.pairIndex === entry.pairIndex);
+      if (!derived || !entry.bits || !entry.resolvedPair)
+        throw new Error('paid benchmark staging lost its pair evidence');
+      const { pair, reusable, openBySlot, ownershipKey, group } = derived;
+      const pairIsPlatformOwned = platformOwnership.get(ownershipKey) ?? false;
+      const measurable: (PaidCaseKey & { coveredByKilo?: boolean })[] = [];
       for (const slot of group) {
         const key = planSlotKey(plan, slot);
         const bit = slot.caseIndex * plan.repetitions + slot.rep;
         const missingSlot = planBitsetHasSlot(
-          bits.missing,
+          entry.bits.missing,
           slot.caseIndex,
           plan.repetitions,
           slot.rep
         );
-        const covered = planBitsetHasSlot(bits.covered, slot.caseIndex, plan.repetitions, slot.rep);
+        const covered = planBitsetHasSlot(
+          entry.bits.covered,
+          slot.caseIndex,
+          plan.repetitions,
+          slot.rep
+        );
         if (!missingSlot) {
           if (!reusable.has(bit))
             return {
@@ -1702,6 +1833,19 @@ export async function reconcilePaidBenchmarkRequests(
       })
     );
   }
+  // Expired quotes can no longer be started, so their serialized plan blobs are dead weight.
+  // Prune them in one bounded batch; a prune fault is infrastructure, not evidence about any
+  // request, so log it and keep reconciling.
+  try {
+    await deleteExpiredPaidBenchmarkQuotes(db, { before: now, limit: 100 });
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'benchmark_paid_expired_quotes_prune_failed',
+        error: error instanceof Error ? error.message : String(error),
+      })
+    );
+  }
   // Preparing requests are served stalest-first: the request that has gone longest without
   // staging a slot is the one this tick offers budget to, so a request can never be starved
   // behind newer work. Active requests are served in their own pass (they stage nothing), and
@@ -1744,25 +1888,7 @@ export async function reconcilePaidBenchmarkRequests(
   // Only preceding requests need their frozen plan JSON. Active requests settle from
   // stored plan_cases and O(1) status probes, so their quote blobs are never read/decoded.
   const served = preparingRows.results;
-  let chunks: PaidBenchmarkRequestRow[][];
-  try {
-    chunks = planReadChunks(
-      served,
-      await readPlanSizes(
-        db,
-        served.map(request => request.quote_id)
-      )
-    );
-  } catch (error) {
-    console.error(
-      JSON.stringify({
-        event: 'benchmark_paid_plan_sizes_failed',
-        requests: served.length,
-        error: error instanceof Error ? error.message : String(error),
-      })
-    );
-    chunks = [];
-  }
+  const chunks = planReadChunks(served);
   const reconcileSafely = async (
     request: PaidBenchmarkRequestRow,
     plan: PaidBenchmarkPlan | null,
@@ -1879,39 +2005,38 @@ export async function reconcilePaidBenchmarkRequests(
  */
 const PLAN_READ_BYTE_BUDGET = 2 * 1024 * 1024;
 
-/** The stored byte length of each quote's plan, so the read can be sized before it runs. */
-async function readPlanSizes(
-  db: D1Database,
-  quoteIds: readonly string[]
-): Promise<Map<string, number>> {
-  const sizes = new Map<string, number>();
-  if (quoteIds.length === 0) return sizes;
-  const rows = await db
-    .prepare(
-      `SELECT id, length(plan) AS bytes FROM paid_benchmark_quotes
-      WHERE id IN (SELECT value FROM json_each(?))`
-    )
-    .bind(JSON.stringify([...new Set(quoteIds)]))
-    .all<{ id: string; bytes: number }>();
-  for (const row of rows.results) sizes.set(row.id, Number(row.bytes));
-  return sizes;
+/**
+ * Conservative stored-plan byte estimate from the request row alone: the router fixes its
+ * repetition count and case list, so `plan_cases` already implies the number of
+ * (pair, case) cost entries and bitset bytes the frozen JSON carries. This avoids reading
+ * every plan's LENGTH (which walks its overflow pages) before the plan itself is fetched.
+ */
+export function estimatePlanReadBytes(request: { plan_cases: number; router: string }): number {
+  const router = request.router === 'frontier' ? 'frontier' : 'efficient';
+  const repetitions = POLICY_SETTINGS.deciderRepetitions.fixedByRouter[router];
+  const pairCases = Math.ceil(Math.max(0, request.plan_cases) / repetitions);
+  const caseCount = deciderCaseCountForRouter(router, ACTIVE_MEASUREMENT_REVISION);
+  const caseIds = Math.min(pairCases, caseCount ?? 0);
+  // 16 bytes per (pair, case) cost entry/envelope, 64 bytes per case id, and a fixed
+  // per-plan JSON envelope; deliberately conservative so a chunk never exceeds the budget.
+  return 4_096 + pairCases * 16 + caseIds * 64;
 }
 
 /**
- * Split the served requests into consecutive chunks whose plans fit `PLAN_READ_BYTE_BUDGET`.
+ * Split the served requests into consecutive chunks whose estimated plans fit
+ * `PLAN_READ_BYTE_BUDGET`.
  *
  * A single plan larger than the budget still gets its own chunk, so a pathological quote can
  * never make a request unreachable; it is just read alone.
  */
-export function planReadChunks<T extends { quote_id: string }>(
-  requests: readonly T[],
-  bytes: ReadonlyMap<string, number>
+export function planReadChunks<T extends { plan_cases: number; router: string }>(
+  requests: readonly T[]
 ): T[][] {
   const chunks: T[][] = [];
   let current: T[] = [];
   let currentBytes = 0;
   for (const request of requests) {
-    const size = bytes.get(request.quote_id) ?? 0;
+    const size = estimatePlanReadBytes(request);
     if (current.length > 0 && currentBytes + size > PLAN_READ_BYTE_BUDGET) {
       chunks.push(current);
       current = [];

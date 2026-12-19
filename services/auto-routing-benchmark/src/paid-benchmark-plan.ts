@@ -529,14 +529,18 @@ function paidSlotBindings(input: PaidPairSlotInput): Array<string | number> {
   ];
 }
 
+export function pairStoredDrawsStatement(
+  db: D1Database,
+  input: PaidPairSlotInput
+): D1PreparedStatement {
+  return db.prepare(paidReuseDrawsSql(paidSlotFilters(input))).bind(...paidSlotBindings(input));
+}
+
 export async function readPairStoredDraws(
   db: D1Database,
   input: PaidPairSlotInput
 ): Promise<StoredDraw[]> {
-  const rows = await db
-    .prepare(paidReuseDrawsSql(paidSlotFilters(input)))
-    .bind(...paidSlotBindings(input))
-    .all<StoredDraw>();
+  const rows = await pairStoredDrawsStatement(db, input).all<StoredDraw>();
   return rows.results;
 }
 
@@ -553,18 +557,22 @@ export type OpenCaseRun = {
 /** Live (or usable) case runs for one concrete pair, with their current payer count. */
 
 /** Slots whose only live evidence is a recoverable pending output (free, not a new job). */
+export function pairPendingOutputsStatement(
+  db: D1Database,
+  input: PaidPairSlotInput
+): D1PreparedStatement {
+  return db.prepare(paidPendingOutputsSql(paidSlotFilters(input))).bind(...paidSlotBindings(input));
+}
+
 export async function readPairPendingOutputs(
   db: D1Database,
   input: PaidPairSlotInput
 ): Promise<Array<{ case_id: string; rep: number }>> {
-  const rows = await db
-    .prepare(paidPendingOutputsSql(paidSlotFilters(input)))
-    .bind(...paidSlotBindings(input))
-    .all<{ case_id: string; rep: number }>();
+  const rows = await pairPendingOutputsStatement(db, input).all<{ case_id: string; rep: number }>();
   return rows.results;
 }
 
-export async function readOpenCaseRuns(
+export function openCaseRunsStatement(
   db: D1Database,
   input: {
     engineIdentity: string;
@@ -579,7 +587,7 @@ export async function readOpenCaseRuns(
      */
     includePayers?: boolean;
   }
-): Promise<OpenCaseRun[]> {
+): D1PreparedStatement {
   const caseIds = input.caseIds ?? [];
   const reps = input.reps ?? [];
   const caseFilter =
@@ -594,7 +602,7 @@ export async function readOpenCaseRuns(
             AND payer.variant = run.variant AND payer.rep = run.rep
             AND payer.case_id = run.case_id
             AND payer.status IN ('eligible', 'accepted')) AS payers`;
-  const rows = await db
+  return db
     .prepare(
       `SELECT run.case_id, run.rep, run.status, run.platform_covered, run.result_usable,
         ${payersColumn}
@@ -607,8 +615,14 @@ export async function readOpenCaseRuns(
       variantToStorage(input.pair.variant),
       ...(caseIds.length > 0 ? [JSON.stringify(caseIds)] : []),
       ...(reps.length > 0 ? [JSON.stringify(reps)] : [])
-    )
-    .all<OpenCaseRun>();
+    );
+}
+
+export async function readOpenCaseRuns(
+  db: D1Database,
+  input: Parameters<typeof openCaseRunsStatement>[1]
+): Promise<OpenCaseRun[]> {
+  const rows = await openCaseRunsStatement(db, input).all<OpenCaseRun>();
   return rows.results;
 }
 

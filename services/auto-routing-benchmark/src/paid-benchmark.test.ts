@@ -23,6 +23,7 @@ import type { HonoEnv } from './hono-env';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import {
   PAID_RUN_TERMINAL_INCOMPLETE_REASON,
+  estimatePlanReadBytes,
   pauseUnfundedPaidRequests,
   planReadChunks,
   stagePaidBenchmarkRequest,
@@ -302,11 +303,16 @@ describe('paid benchmark endpoint', () => {
 
     const polled = await progressBody(await post(progressRequest()));
     expect(polled.status).toBe('active');
-    expect(captured.some(sql => /FROM\s+paid_benchmark_quotes\b/i.test(sql))).toBe(false);
+    expect(
+      captured.some(sql => /^\s*SELECT\b[\s\S]*FROM\s+paid_benchmark_quotes\b/i.test(sql))
+    ).toBe(false);
 
     captured.length = 0;
     await reconcilePaidBenchmarkRequests(paidBindings(db));
-    expect(captured.some(sql => /FROM\s+paid_benchmark_quotes\b/i.test(sql))).toBe(false);
+    // Pruning dead quotes issues DELETE (with a nested SELECT), never a plan read.
+    expect(
+      captured.some(sql => /^\s*SELECT\b[\s\S]*FROM\s+paid_benchmark_quotes\b/i.test(sql))
+    ).toBe(false);
   });
 
   it('is idempotent when the same click is retried', async () => {
@@ -3094,23 +3100,32 @@ describe('terminal unusable measurement', () => {
 });
 
 describe('bounded plan reads', () => {
-  it('splits the served set so one plan query stays inside its byte budget', () => {
-    const rows = (count: number) =>
-      Array.from({ length: count }, (_, index) => ({ quote_id: `q${index}` }));
-    // Wide plans (~250 KB each) never share a query beyond the 2 MB budget.
-    const wide = new Map(rows(12).map(row => [row.quote_id, 250_000]));
-    const wideChunks = planReadChunks(rows(12), wide);
-    expect(wideChunks.map(chunk => chunk.length)).toEqual([8, 4]);
+  it('splits the served set by estimated plan bytes from request metadata alone', () => {
+    const rows = (count: number, planCases: number, router = 'efficient') =>
+      Array.from({ length: count }, (_, index) => ({
+        quote_id: `q${index}`,
+        plan_cases: planCases,
+        router,
+      }));
+    // Wide plans (68 pairs x every case x 3 repetitions) never share a query beyond the
+    // 2 MB budget, and the estimate needs only plan_cases and router.
+    const wideRows = rows(12, 68 * SLOTS);
+    const wideChunks = planReadChunks(wideRows);
+    expect(wideChunks.length).toBeGreaterThan(1);
     for (const chunk of wideChunks)
-      expect(
-        chunk.reduce((sum, row) => sum + (wide.get(row.quote_id) ?? 0), 0)
-      ).toBeLessThanOrEqual(2 * 1024 * 1024);
-    // Typical plans (~18 KB) all fit in one read.
-    const typical = new Map(rows(50).map(row => [row.quote_id, 18_000]));
-    expect(planReadChunks(rows(50), typical)).toHaveLength(1);
+      expect(chunk.reduce((sum, row) => sum + estimatePlanReadBytes(row), 0)).toBeLessThanOrEqual(
+        2 * 1024 * 1024
+      );
+    // Typical single-pair plans all fit in one read.
+    expect(planReadChunks(rows(10, SLOTS))).toHaveLength(1);
     // A single oversized plan still gets its own chunk, so it can never be unreachable.
-    const huge = new Map([['q0', 9_000_000]]);
-    expect(planReadChunks(rows(1), huge)).toHaveLength(1);
+    const huge = rows(1, 68 * SLOTS * 20);
+    expect(planReadChunks(huge)).toHaveLength(1);
+    // Router metadata matters: frontier measures one repetition per case, so the same slot
+    // count implies three times the stored pair-case entries that efficient does.
+    expect(estimatePlanReadBytes({ plan_cases: 300, router: 'frontier' })).toBeGreaterThan(
+      estimatePlanReadBytes({ plan_cases: 300, router: 'efficient' })
+    );
   });
 });
 
@@ -4130,7 +4145,8 @@ describe('paid request staging liveness', () => {
       { budgetSlots: SLOTS }
     );
     expect(staged).toMatchObject({ status: 'staged', staged: 0 });
-    expect(batches).toBe(1);
+    // One batched evidence read, then the guarded write batch whose advance returned no row.
+    expect(batches).toBe(2);
   });
 
   it('stops a staging pass when a slice does not advance the cursor', async () => {
@@ -4146,7 +4162,8 @@ describe('paid request staging liveness', () => {
             batches += 1;
             const results = await target.batch(statements);
             const last = results[results.length - 1];
-            return batches === 1 && last
+            // Batch 1 is the batched evidence read; batch 2 is the slice write.
+            return batches === 2 && last
               ? [...results.slice(0, -1), { ...last, results: [{ staged_cases: 0 }] }]
               : results;
           };
@@ -4161,7 +4178,7 @@ describe('paid request staging liveness', () => {
       { budgetSlots: SLOTS }
     );
     expect(staged).toMatchObject({ status: 'staged', staged: 0 });
-    expect(batches).toBe(1);
+    expect(batches).toBe(2);
   });
 
   it('aborts quoted reuse when its evidence is invalidated between staging slices', async () => {
@@ -4233,7 +4250,8 @@ describe('paid request staging liveness', () => {
       status: 'aborted',
       reason: 'A reused result for vendor/shared is no longer available; request a new estimate.',
     });
-    expect(batches).toBe(2);
+    // Evidence reads for both slices plus the fresh evidence read on recheck.
+    expect(batches).toBe(4);
   });
 
   it('re-evaluates a missing slot invalidated between slices as a measurement', async () => {
@@ -4301,7 +4319,9 @@ describe('paid request staging liveness', () => {
       { budgetSlots: 264 }
     );
     expect(staged).toMatchObject({ status: 'staged', staged: 264 });
-    expect(batches).toBe(4);
+    // Three slice writes, one fresh evidence batch after the suppressed slice, and the initial
+    // batched evidence read.
+    expect(batches).toBe(6);
     // One evidence read before the first slice and one fresh read after the suppressed slice;
     // the widened recheck window keeps the remaining slice from refreshing it again.
     expect(evidenceReads).toHaveLength(2);
@@ -4314,6 +4334,175 @@ describe('paid request staging liveness', () => {
         )
         .get(requestId!, slot.rep, caseId)
     ).toEqual({ status: 'queued' });
+  });
+
+  it('prunes expired unstarted quotes and keeps unexpired or started ones', async () => {
+    const expiredAt = '2026-05-01T00:00:00.000Z';
+    const futureAt = '2026-07-01T00:00:00.000Z';
+    const createdAt = '2026-01-01T00:00:00.000Z';
+    const insert = (id: string, expiresAt: string, startedRequestId: string | null) =>
+      sqlite
+        .prepare(
+          `INSERT INTO paid_benchmark_quotes
+            (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+              engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+              plan_cases, expires_at, started_request_id, created_at, updated_at)
+          VALUES (?, 'user', 'user-1', NULL, 'efficient', ?, 'pool-v1', ?, '{}', '{}', 0, 0, 0,
+            ?, ?, ?, ?)`
+        )
+        .run(id, crypto.randomUUID(), ENGINE, expiresAt, startedRequestId, createdAt, createdAt);
+    insert('expired-unstarted', expiredAt, null);
+    insert('unexpired-unstarted', futureAt, null);
+    insert('expired-started', expiredAt, 'request-1');
+
+    await reconcilePaidBenchmarkRequests(paidBindings(db), {
+      now: Date.parse('2026-06-01T00:00:00.000Z'),
+    });
+    expect(
+      sqlite.prepare('SELECT id FROM paid_benchmark_quotes ORDER BY id').all() as Array<{
+        id: string;
+      }>
+    ).toEqual([{ id: 'expired-started' }, { id: 'unexpired-unstarted' }]);
+  });
+
+  it('keeps reconciling when expired quote pruning fails', async () => {
+    const [requestId] = seedPreparingRequests(1);
+    const faulty = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            if (sql.includes('DELETE FROM paid_benchmark_quotes'))
+              throw new Error('D1_ERROR: quote prune unavailable');
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(faulty));
+    expect(summary.failed).toEqual([]);
+    expect(requestState(requestId!).staged_cases).toBeGreaterThan(0);
+  });
+
+  it('uses the partial index for expired unstarted quote pruning', () => {
+    expect(
+      sqlite
+        .prepare(
+          `SELECT name FROM sqlite_master
+          WHERE type = 'index' AND name = 'IX_paid_benchmark_quotes_unstarted_expires'`
+        )
+        .all()
+    ).toEqual([{ name: 'IX_paid_benchmark_quotes_unstarted_expires' }]);
+    const details = sqlite
+      .prepare(
+        `EXPLAIN QUERY PLAN
+        SELECT id FROM paid_benchmark_quotes
+        WHERE expires_at < ? AND started_request_id IS NULL LIMIT ?`
+      )
+      .all('2026-06-01T00:00:00.000Z', 100) as Array<{ detail: string }>;
+    expect(details.map(row => row.detail).join('\n')).toContain(
+      'IX_paid_benchmark_quotes_unstarted_expires'
+    );
+  });
+
+  it('sizes plan reads from request rows without a length(plan) pre-pass', async () => {
+    const [requestId] = seedPreparingRequests(1);
+    const prepared: string[] = [];
+    const recording = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            prepared.push(sql);
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    await reconcilePaidBenchmarkRequests(paidBindings(recording));
+    expect(prepared.some(sql => /length\s*\(\s*plan\s*\)/i.test(sql))).toBe(false);
+    expect(prepared.some(sql => sql.includes('SELECT id, plan FROM paid_benchmark_quotes'))).toBe(
+      true
+    );
+    expect(requestState(requestId!).staged_cases).toBeGreaterThan(0);
+  });
+
+  it('batches per-pair evidence and ownership reads across a multi-pair slice', async () => {
+    const [requestId] = seedPreparingRequests(1);
+    const caseIds = ['case-a', 'case-b'];
+    const models = ['vendor/multi-a', 'vendor/multi-b', 'vendor/multi-c'];
+    const full = btoa(String.fromCharCode(0xff));
+    const plan: PaidBenchmarkPlan = {
+      version: 1,
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      revision: ACTIVE_MEASUREMENT_REVISION,
+      repetitions: 1,
+      caseIds,
+      pairs: models.map(model => ({
+        model,
+        variant: '',
+        serving: false,
+        missing: full,
+        covered: full,
+        cost: [1, 1],
+      })),
+      counts: { reused: 0, covered: 6, shared: 0, exclusive: 0 },
+      estimateMicrodollars: 6,
+      maximumMicrodollars: 6,
+      aliases: [],
+      projectId: 'bench-pool-project',
+    };
+    const at = '2026-01-01T00:00:00.000Z';
+    for (const model of models)
+      sqlite
+        .prepare(
+          `INSERT INTO benchmark_profiles
+            (router, model, variant, engine_identity, repetitions, status, requested_at,
+              updated_at, platform_requested, user_requested)
+          VALUES ('efficient', ?, '', ?, 1, 'pending', ?, ?, 1, 0)`
+        )
+        .run(model, ENGINE, at, at);
+    sqlite
+      .prepare('UPDATE paid_benchmark_requests SET plan_cases = 6 WHERE id = ?')
+      .run(requestId!);
+    const request = sqlite
+      .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
+      .get(requestId!) as never;
+
+    const prepared: string[] = [];
+    let batches = 0;
+    const instrumented = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            prepared.push(sql);
+            return target.prepare(sql);
+          };
+        if (property === 'batch')
+          return (statements: D1PreparedStatement[]) => {
+            batches += 1;
+            return target.batch(statements);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const staged = await stagePaidBenchmarkRequest(
+      paidBindings(instrumented) as never,
+      request,
+      plan,
+      { budgetSlots: 6 }
+    );
+    expect(staged).toMatchObject({ status: 'staged', staged: 6, complete: true });
+    expect(prepared.filter(sql => sql.includes('PARTITION BY source.case_id'))).toHaveLength(3);
+    expect(
+      prepared.filter(sql => sql.includes('FROM pending_decider_outputs AS source'))
+    ).toHaveLength(3);
+    expect(prepared.filter(sql => sql.includes('FROM benchmark_case_runs AS run'))).toHaveLength(3);
+    expect(prepared.filter(sql => sql.includes('FROM json_each(?) AS wanted'))).toHaveLength(1);
+    // One batched evidence read, then the slice write batch.
+    expect(batches).toBe(2);
   });
 
   it('closes one unreadable plan, frees its live slot and still drains the outbox', async () => {

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readBoundedJsonBody } from './publish-body';
 import { handleFetch, MAX_USAGE_BYTES, type Env } from './publish-usage';
 import { usage } from './usage.test-fixture';
 
@@ -189,5 +190,51 @@ describe('production ingress timing', () => {
     );
     expect(response.status).toBe(fail ? 503 : 202);
     expect(send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('readBoundedJsonBody', () => {
+  function request(body?: BodyInit) {
+    return new Request('https://test.invalid/usage', { method: 'POST', body });
+  }
+
+  it('returns the parsed value and raw UTF-8 byte length', async () => {
+    const bytes = new TextEncoder().encode('{"x":"é"}');
+    const result = await readBoundedJsonBody(request(bytes), MAX_USAGE_BYTES, vi.fn());
+    expect(result).toEqual({ ok: true, value: { x: 'é' }, byteLength: bytes.byteLength });
+    expect(bytes.byteLength).toBeGreaterThan('{"x":"é"}'.length);
+  });
+
+  it.each([
+    ['missing body', undefined, 'missing_body', 'TypeError'],
+    ['invalid UTF-8', new Uint8Array([0xff]), 'invalid_utf8', 'TypeError'],
+    ['malformed JSON', '{"x":', 'malformed_json', 'SyntaxError'],
+  ])(
+    'rejects %s with 400 and classifies the failure stage',
+    async (_label, body, category, name) => {
+      const logRejected = vi.fn();
+      const result = await readBoundedJsonBody(request(body), MAX_USAGE_BYTES, logRejected);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.response.status).toBe(400);
+      await expect(result.response.json()).resolves.toEqual({ error: 'Invalid JSON' });
+      expect(logRejected.mock.calls).toEqual(
+        category === 'missing_body' ? [[category]] : [[category, { error_name: name }]]
+      );
+    }
+  );
+
+  it('returns 413 without logging when the body exceeds the byte limit', async () => {
+    const logRejected = vi.fn();
+    const result = await readBoundedJsonBody(
+      request('x'.repeat(MAX_USAGE_BYTES + 1)),
+      MAX_USAGE_BYTES,
+      logRejected
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.response.status).toBe(413);
+    await expect(result.response.json()).resolves.toEqual({ error: 'Usage payload too large' });
+    expect(logRejected).not.toHaveBeenCalled();
   });
 });

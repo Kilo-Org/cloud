@@ -775,11 +775,11 @@ describe('dispatch isolation and completion accounting', () => {
         .prepare("SELECT status, run_id FROM benchmark_profiles WHERE model = 'vendor/alpha'")
         .get()
     ).toEqual({ status: 'pending', run_id: null });
-    // One cancelled-slot accounting read per run (the healthy sibling and the isolated
-    // bad one), one scheduled-slot shortfall read for the healthy run only, and none of
+    // One batched accounting read per run (the healthy sibling and the isolated bad one),
+    // carrying both the cancelled-slot and scheduled-slot shortfall queries, and none of
     // the retired per-model probes.
     expect(captured.filter(sql => sql === LANE_CANCELLED_CASE_COUNTS_SQL)).toHaveLength(2);
-    expect(captured.filter(sql => sql === LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL)).toHaveLength(1);
+    expect(captured.filter(sql => sql === LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL)).toHaveLength(2);
     expect(captured.filter(sql => sql.includes('AND chunk.model = ?'))).toHaveLength(0);
   });
 });
@@ -1001,32 +1001,56 @@ describe('paid settlement races', () => {
   function lateGradingD1(lateGrade: () => void, cancelledReads: string[]): D1Database {
     const base = sqliteD1(sqlite);
     let fired = false;
-    const wrap = (statement: D1PreparedStatement): D1PreparedStatement =>
-      new Proxy(statement, {
+    const sqlByStatement = new WeakMap<D1PreparedStatement, string>();
+    const originals = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
+    const fire = () => {
+      if (fired) return;
+      fired = true;
+      lateGrade();
+    };
+    const wrap = (statement: D1PreparedStatement): D1PreparedStatement => {
+      const wrapped = new Proxy(statement, {
         get(target, property) {
           if (property === 'bind')
-            return (...values: unknown[]) =>
-              wrap((target.bind as (...args: unknown[]) => D1PreparedStatement)(...values));
+            return (...values: unknown[]) => {
+              const bound = (target.bind as (...args: unknown[]) => D1PreparedStatement)(...values);
+              sqlByStatement.set(bound, sqlByStatement.get(statement) ?? '');
+              return wrap(bound);
+            };
           if (property === 'all')
             return async () => {
               cancelledReads.push('lane-cancelled');
               const result = await target.all();
-              if (!fired) {
-                fired = true;
-                lateGrade();
-              }
+              fire();
               return result;
             };
           const value = Reflect.get(target, property);
           return typeof value === 'function' ? value.bind(target) : value;
         },
       });
+      originals.set(wrapped, statement);
+      return wrapped;
+    };
     return new Proxy(base, {
       get(target, property) {
         if (property === 'prepare')
           return (sql: string) => {
             const statement = target.prepare(sql);
+            sqlByStatement.set(statement, sql);
             return sql === LANE_CANCELLED_CASE_COUNTS_SQL ? wrap(statement) : statement;
+          };
+        if (property === 'batch')
+          return async (statements: D1PreparedStatement[]) => {
+            const unwrapped = statements.map(statement => originals.get(statement) ?? statement);
+            const hasCancelledRead = unwrapped.some(
+              statement => sqlByStatement.get(statement) === LANE_CANCELLED_CASE_COUNTS_SQL
+            );
+            const results = await target.batch(unwrapped);
+            if (hasCancelledRead) {
+              cancelledReads.push('lane-cancelled');
+              fire();
+            }
+            return results;
           };
         const value = Reflect.get(target, property);
         return typeof value === 'function' ? value.bind(target) : value;

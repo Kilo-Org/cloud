@@ -35,7 +35,6 @@ import type { RunModelRow, RunRow } from './db';
 import {
   adoptReusableCaseResult,
   completePaidCaseStatements,
-  countCaseResultsByLane,
   exactPairKey,
   ensureBenchmarkCutover,
   existsNewerCompletedRun,
@@ -44,7 +43,6 @@ import {
   getExistingCaseResultIds,
   LANE_CANCELLED_CASE_COUNTS_SQL,
   laneCancelledCaseCounts,
-  laneCaseExpectations,
   LIST_LANE_FAILURES_SQL,
   listPaidRequestCasePlan,
   recordPublishedDesiredPairs,
@@ -54,6 +52,7 @@ import {
   queuePaidCancellationIntentStatements,
   readBenchmarkCutover,
   readOwnedCaseGeneration,
+  readRunLaneAccounting,
   deferPaidCancellation,
   restartPaidCaseRunStatement,
   reuseDeciderCaseResults,
@@ -75,7 +74,6 @@ import {
   getRoutingCaseResultsForEntries,
   insertRun,
   MAX_RUNNING_RUNS_PER_QUEUE,
-  listLaneFailures,
   listPendingCurrentProfiles,
   listReadyCurrentProfilesForEntries,
   listStaleRunningDeciderRuns,
@@ -3422,6 +3420,18 @@ export async function processJob(
     );
   }
 
+  if (message.kind === 'classifier') {
+    const expectedTotal =
+      expectedCaseCount(message.kind, state.router, state.measurementRevision) *
+      state.models.filter(m => m.enqueued).length *
+      state.repetitions;
+    if (
+      !(await isClassifierRunReadyToCheckFinalization(env.BENCH_DB, message.runId, expectedTotal))
+    ) {
+      return;
+    }
+  }
+
   await finalizeRunIfComplete(env, message.runId, message.kind, state, ctx);
 }
 
@@ -5050,23 +5060,8 @@ async function loadLaneAccounting(
   state: RunState,
   caseCount: number
 ): Promise<LaneAccounting & { initialized: boolean }> {
-  const [laneCounts, laneFailures, expectations, cancelled, marker] = await Promise.all([
-    countCaseResultsByLane(db, runId),
-    listLaneFailures(db, runId),
-    laneCaseExpectations(db, runId),
-    laneCancelledCaseCounts(db, runId),
-    db.prepare('SELECT 1 AS ok FROM scheduler_runs WHERE run_id = ?').bind(runId).first(),
-  ]);
-  const initialized = marker !== null;
-  // Mocked unit tests never reach this read: it exists only once the run really is
-  // scheduler-initialized.
-  const missingScheduled = initialized
-    ? new Map(
-        (
-          await db.prepare(LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL).bind(runId).all<LaneCaseCount>()
-        ).results.map(row => [laneKey(row.model, row.variant, row.rep), Number(row.n)])
-      )
-    : undefined;
+  const { initialized, laneCounts, laneFailures, expectations, cancelled, missingScheduled } =
+    await readRunLaneAccounting(db, runId);
   return {
     ...computeLaneAccounting({
       state,
@@ -5080,6 +5075,24 @@ async function loadLaneAccounting(
     }),
     initialized,
   };
+}
+
+/** One primary-key-prefix read that gates classifier finalization between single-case messages. */
+export const CLASSIFIER_RUN_FINALIZATION_GATE_SQL = `SELECT
+  (SELECT COUNT(*) FROM case_results WHERE run_id = ?) AS total,
+  EXISTS(SELECT 1 FROM run_lane_failures WHERE run_id = ?) AS has_lane_failures`;
+
+export async function isClassifierRunReadyToCheckFinalization(
+  db: D1Database,
+  runId: string,
+  expectedTotal: number
+): Promise<boolean> {
+  if (expectedTotal <= 0) return true;
+  const row = await db
+    .prepare(CLASSIFIER_RUN_FINALIZATION_GATE_SQL)
+    .bind(runId, runId)
+    .first<{ total: number; has_lane_failures: number }>();
+  return Number(row?.total ?? 0) >= expectedTotal || Number(row?.has_lane_failures ?? 0) !== 0;
 }
 
 type SettledLaneAccountingSnapshot =

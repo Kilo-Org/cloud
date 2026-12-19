@@ -1407,6 +1407,11 @@ export type ParsedTabDebuggerResponse<Type extends TabDebuggerSuccessResponse['t
   | { readonly ok: true; readonly response: TabDebuggerResponseOfType<Type> }
   | { readonly error: string; readonly ok: false };
 
+const isTabDebuggerResponseOfType = <Type extends TabDebuggerSuccessResponse['type']>(
+  response: TabDebuggerSuccessResponse,
+  expectedType: Type
+): response is TabDebuggerResponseOfType<Type> => response.type === expectedType;
+
 export const parseTabDebuggerResponse = <Type extends TabDebuggerSuccessResponse['type']>(
   value: unknown,
   expectedType: Type
@@ -1419,9 +1424,9 @@ export const parseTabDebuggerResponse = <Type extends TabDebuggerSuccessResponse
     return { error: value.error, ok: false };
   }
 
-  if (value.type !== expectedType) {
+  if (!isTabDebuggerResponseOfType(value, expectedType)) {
     return { error: 'Extension background returned the wrong response.', ok: false };
   }
 
-  return { ok: true, response: value as TabDebuggerResponseOfType<Type> };
+  return { ok: true, response: value };
 };

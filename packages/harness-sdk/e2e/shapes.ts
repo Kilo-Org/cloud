@@ -14,6 +14,7 @@
  * - `chat_completions` has no cache control at all, so the only thing worth
  *   asserting is that the call works and the conversation carries.
  */
+import { pathToFileURL } from 'node:url';
 import { Effect, Stream } from 'effect';
 import type { ApiKind } from '../src/core/catalog.js';
 import type { ModelUsage } from '../src/core/model.js';
@@ -154,8 +155,16 @@ const run = async (): Promise<void> => {
   );
 };
 
-export { shouldRetry };
+/**
+ * Whether this module is the process entry point. `import.meta.main` needs
+ * Node 24.2, and the workspace admits older 24 releases where this guard would
+ * silently skip the run.
+ */
+const isMainModule = (moduleUrl: string, invokedPath: string | undefined): boolean =>
+  invokedPath !== undefined && moduleUrl === pathToFileURL(invokedPath).href;
 
-if (import.meta.main) {
+export { isMainModule, shouldRetry };
+
+if (isMainModule(import.meta.url, process.argv[1])) {
   await run();
 }

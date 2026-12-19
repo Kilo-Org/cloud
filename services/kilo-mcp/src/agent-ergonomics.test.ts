@@ -101,6 +101,13 @@ describe('agent-friendliness ergonomics', () => {
     expect(stemToken('moved')).toBe(stemToken('move'));
     expect(stemToken('using')).toBe(stemToken('use'));
     expect(stemToken('used')).toBe(stemToken('use'));
+    expect(stemToken('renaming')).toBe(stemToken('rename'));
+    expect(stemToken('resuming')).toBe(stemToken('resume'));
+    expect(stemToken('subscribing')).toBe(stemToken('subscribe'));
+    expect(stemToken('padding')).toBe(stemToken('pad'));
+    expect(stemToken('padded')).toBe(stemToken('pad'));
+    expect(stemToken('adding')).toBe(stemToken('add'));
+    expect(stemToken('added')).toBe(stemToken('add'));
     expect(stemToken('running')).toBe(stemToken('run'));
     expect(stemToken('applied')).toBe(stemToken('apply'));
     expect(stemToken('settings')).toBe(stemToken('setting'));

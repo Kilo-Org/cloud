@@ -220,8 +220,7 @@ function stripDoubledFinalConsonant(base: string): string {
     last !== 's' &&
     last !== 'l' &&
     last !== 'f' &&
-    last !== 'z' &&
-    last !== 'd'
+    last !== 'z'
   ) {
     return base.slice(0, -1);
   }
@@ -254,7 +253,12 @@ export function stemToken(token: string): string {
   if (current.endsWith('ed') && current.length >= 4) {
     return stripDoubledFinalConsonant(current.slice(0, -2));
   }
-  if (current.endsWith('e') && current.length >= 3 && !/(?:ee|ie|ye|he|me|we|be)$/.test(current)) {
+  if (
+    current.endsWith('e') &&
+    current.length >= 3 &&
+    !/(?:ee|ie|ye)$/.test(current) &&
+    !(current.length === 3 && current === 'the')
+  ) {
     return current.slice(0, -1);
   }
   return current;

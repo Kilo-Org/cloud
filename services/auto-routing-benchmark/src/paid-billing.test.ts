@@ -13,6 +13,7 @@ import {
   publishPaidPoolPins,
 } from './paid-billing';
 import {
+  claimPaidBillingOutbox,
   completePaidBenchmarkRequestStatements,
   enqueuePaidPoolPinsStatement,
   readPaidBenchmarkRequest,
@@ -132,13 +133,36 @@ function refusedPins(
   }) as typeof fetch;
 }
 
-function env() {
+function env(dbOverride: D1Database = db) {
   return {
     STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-    BENCH_DB: db,
+    BENCH_DB: dbOverride,
     KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
     STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
   };
+}
+
+/** A D1 binding that records every statement it is asked to prepare. */
+function capturingDb(captured: string[]): D1Database {
+  const base = sqliteD1(sqlite);
+  const proxy = new Proxy(base, {
+    get(target, property) {
+      if (property === 'prepare')
+        return (sql: string) => {
+          captured.push(sql);
+          return target.prepare(sql);
+        };
+      return Reflect.get(target, property);
+    },
+  });
+  return proxy as D1Database;
+}
+
+/** The `EXPLAIN QUERY PLAN` details of one statement, newline-joined. */
+function queryPlan(sql: string): string {
+  return (sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[])
+    .map(row => row.detail)
+    .join('\n');
 }
 
 function seedRequest(
@@ -287,6 +311,24 @@ afterEach(() => {
 });
 
 describe('paid billing outbox', () => {
+  it('claims pending intents through the request index and skips closed predecessors', async () => {
+    seedOutbox('intent-1');
+    seedOutbox('intent-2');
+    seedOutbox('intent-other', '44444444-4444-4444-8444-444444444444');
+    sqlite
+      .prepare(
+        "UPDATE paid_benchmark_billing_outbox SET status = 'delivered' WHERE id = 'intent-1'"
+      )
+      .run();
+    const captured: string[] = [];
+    const rows = await claimPaidBillingOutbox(capturingDb(captured), { limit: 10, now: 1 });
+    expect(rows.map(row => row.id)).toEqual(['intent-2', 'intent-other']);
+    const claimSql = captured.find(sql => sql.includes('paid_benchmark_billing_outbox AS intent'));
+    expect(claimSql).toBeDefined();
+    const detail = queryPlan(claimSql as string);
+    expect(detail).toContain('IX_paid_benchmark_billing_outbox_request_pending');
+  });
+
   it('delivers a pin intent and leaves no monetary intent to send', async () => {
     seedRequest('completed');
     sqlite
@@ -825,6 +867,36 @@ describe('paid billing outbox', () => {
 });
 
 describe('paid pool pins', () => {
+  it('probes only deduplicated alias targets through the covering pair index', async () => {
+    seedRequest('completed');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+        VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 20000, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+    seedReadyProfile('vendor/alpha', 'run-ready');
+    const request = await readPaidBenchmarkRequest(db, REQUEST_ID);
+    if (!request) throw new Error('request missing');
+    const captured: string[] = [];
+    expect(await publishPaidPoolPins(env(capturingDb(captured)), request)).toEqual({
+      outcome: 'delivered',
+      applied: 1,
+    });
+    const usableSql = captured.find(
+      sql => sql.includes('json_each') && sql.includes('paid_benchmark_request_cases')
+    );
+    expect(usableSql).toBeDefined();
+    const detail = queryPlan(usableSql as string);
+    expect(detail).toContain('IX_paid_benchmark_request_cases_pair');
+    expect(detail).toContain('request_id=?');
+    expect(detail).toContain('model=?');
+    expect(detail).not.toContain('TEMP B-TREE');
+    expect(detail).not.toMatch(/^SCAN (?:request_case|paid_benchmark_request_cases)\b/m);
+  });
+
   it('publishes only aliases whose confirmed target has a usable result, after completion', async () => {
     seedRequest('completed');
     sqlite

@@ -32,6 +32,7 @@ import { isGatewayModelId } from '@/src/shared/model-picker-rows';
 import {
   activeSessionsQueryKey,
   cliInstancesQueryKey,
+  MODEL_PREFERENCES_QUERY_ROOT,
   sessionHistoryQueryKey,
   sessionRepositoriesQueryKey,
 } from '@/src/shared/side-panel-query-options';
@@ -233,6 +234,7 @@ export const AgentsNewSession = ({
     mutationFn: (input: { model: string; variant?: string }) =>
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC mutation input union
       trpcClient.modelPreferences.setLastSelected.mutate(input as never),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: MODEL_PREFERENCES_QUERY_ROOT }),
   });
 
   const {

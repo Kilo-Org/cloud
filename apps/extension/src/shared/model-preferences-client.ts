@@ -56,19 +56,18 @@ type ModelPreferencesRequestOptions<Data> = {
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 
-export type ModelPreferencesLastSelected = {
+export interface ModelPreferencesLastSelected {
   readonly model: string;
   readonly variant?: string | undefined;
-};
+}
 
+/* eslint-disable promise/prefer-await-to-then, unicorn/prefer-top-level-await -- Zod .catch() is schema parsing, not a Promise chain. */
 const lastSelectedSchema = z
-  .object({
-    model: z.string(),
-    variant: z.string().optional(),
-  })
-  .strict()
+  .object({ model: z.string(), variant: z.string().optional() })
   .nullable()
+  .default(null)
   .catch(null);
+/* eslint-enable promise/prefer-await-to-then, unicorn/prefer-top-level-await */
 
 const favoritesDataSchema = z.object({
   favorites: z.array(z.string()),
@@ -119,13 +118,8 @@ const buildProcedureUrl = (
   return `${base}?input=${encodeURIComponent(JSON.stringify(input))}`;
 };
 
-const getQueryInput = (organizationId: string | undefined): Record<string, unknown> | undefined => {
-  if (organizationId === undefined || organizationId === '') {
-    return undefined;
-  }
-
-  return { organizationId };
-};
+const getQueryInput = (organizationId: string | undefined): Record<string, unknown> | undefined =>
+  organizationId === undefined || organizationId === '' ? undefined : { organizationId };
 
 const performModelPreferencesFetch = async ({
   body,

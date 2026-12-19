@@ -3002,6 +3002,34 @@ describe('request lifecycle', () => {
     expect(progress.pausedModels).toEqual([MODEL, 'zzz/later-model']);
   });
 
+  it('reads paused models in the same snapshot round trip without leaking another request', async () => {
+    await seedRequest(db, 'request-b', bob);
+    await db.batch(
+      enqueuePaidCaseStatements(db, {
+        key: { ...key(), model: 'only/other-request' },
+        requestId: 'request-b',
+      })
+    );
+    await db.batch(activatePaidBenchmarkRequestStatements(db, { requestId: 'request-b' }));
+    await db.batch(
+      pausePaidBenchmarkRequestStatements(db, { requestId: 'request-b', reason: 'owner' })
+    );
+    await seedRequest(db, 'request-a', alice);
+    await enqueue(db, 'request-a');
+    await db.batch(
+      pausePaidBenchmarkRequestStatements(db, { requestId: 'request-a', reason: 'no_funds' })
+    );
+
+    let roundTrips = 0;
+    const counted = sqliteD1(sqlite, () => {
+      roundTrips++;
+    });
+    const progress = await readPaidBenchmarkProgress(counted, { requestId: 'request-a' });
+    if (progress.status !== 'paused') throw new Error('expected paused progress');
+    expect(progress.pausedModels).toEqual([MODEL]);
+    expect(roundTrips).toBe(1);
+  });
+
   it("does not leak another request's paused models", async () => {
     await seedRequest(db, 'request-b', bob);
     await db.batch(

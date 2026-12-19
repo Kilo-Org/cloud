@@ -65,10 +65,13 @@ async function confirmPointer(
  */
 export async function syncRoutingTableVersionPointer(
   env: RoutingTableResponseEnv,
-  router: AutoRouter
+  router: AutoRouter,
+  latest?: LatestRoutingTable
 ): Promise<void> {
   try {
-    await confirmPointer(env, router, await getLatestRoutingTable(env.BENCH_DB, router));
+    const publication =
+      latest === undefined ? await getLatestRoutingTable(env.BENCH_DB, router) : latest;
+    await confirmPointer(env, router, publication);
   } catch (error) {
     console.warn(
       JSON.stringify({

@@ -22,6 +22,7 @@ import {
 } from './client-eval';
 import {
   deleteClientCaseUpload,
+  ensureClientProfile,
   listOwnerClientProfiles,
   materializeOwnerClientProfiles,
   refreshClientProfileRollup,
@@ -223,6 +224,38 @@ describe('client eval (real SQLite)', () => {
       writeUsage,
       now: () => new Date('2026-10-16T12:00:00.000Z'),
     };
+  });
+
+  it('creates or fetches a client profile in one statement without resetting its state', async () => {
+    const identity = {
+      ownerType: context.ownerType,
+      ownerId: context.ownerId,
+      router: 'efficient' as const,
+      entry: toCustomRouterEntryRef(localModel),
+      variant: 'low',
+      engineIdentity: ENGINE,
+      repetitions: 3,
+    };
+    const created = await ensureClientProfile(db, identity, '2026-01-01T00:00:00.000Z');
+    expect(created.status).toBe('pending');
+    sqlite
+      .prepare(
+        `UPDATE client_profiles SET status = 'ready', updated_at = '2026-01-02T00:00:00.000Z' WHERE id = ?`
+      )
+      .run(created.id);
+
+    let roundTrips = 0;
+    const counted = sqliteD1(sqlite, () => {
+      roundTrips++;
+    });
+    const existing = await ensureClientProfile(counted, identity, '2026-10-16T12:00:00.000Z');
+
+    expect(existing).toEqual({
+      ...created,
+      status: 'ready',
+      updated_at: '2026-01-02T00:00:00.000Z',
+    });
+    expect(roundTrips).toBe(1);
   });
 
   it('plans every variant, case and repetition until uploaded, then only what is missing', async () => {

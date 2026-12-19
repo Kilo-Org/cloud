@@ -4115,6 +4115,15 @@ export async function readPaidBenchmarkProgressSnapshot(
           AND model.pool_request_id = ?`
       )
       .bind(input.requestId),
+    // Paused models belong to the same snapshot as the request status above, so a
+    // request that pauses during this read never misses its affected models.
+    db
+      .prepare(
+        `SELECT DISTINCT model FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'paused'
+        ORDER BY model`
+      )
+      .bind(input.requestId),
   ]);
   const request = batchResults[0]?.results[0] as
     | (PaidBenchmarkRequestRow & { display_backfill_queued?: number | null })
@@ -4127,6 +4136,7 @@ export async function readPaidBenchmarkProgressSnapshot(
   const cases = batchResults[2] as { results: ProgressCaseRow[] } | undefined;
   const usage = batchResults[3] as { results: ProgressUsageRow[] } | undefined;
   const pending = batchResults[4] as { results: { owner_pending: number | null }[] } | undefined;
+  const pausedModels = batchResults[5] as { results: { model: string }[] } | undefined;
   const usageRows = usage?.results ?? [];
   const caseRows = cases?.results ?? [];
   const pendingRows = pending?.results ?? [];
@@ -4222,19 +4232,11 @@ export async function readPaidBenchmarkProgressSnapshot(
     case 'paused': {
       // Every affected model, not only the first case page: the UI needs the full set
       // to explain a payment pause. Bounded by the request index, no extra storage.
-      const models = await db
-        .prepare(
-          `SELECT DISTINCT model FROM paid_benchmark_request_cases
-          WHERE request_id = ? AND status = 'paused'
-          ORDER BY model`
-        )
-        .bind(input.requestId)
-        .all<{ model: string }>();
       progress = {
         status: 'paused',
         ...fields,
         reason: request.pause_reason === 'no_funds' ? 'insufficient funds' : null,
-        pausedModels: models.results.map(row => row.model),
+        pausedModels: (pausedModels?.results ?? []).map(row => row.model),
       };
       break;
     }

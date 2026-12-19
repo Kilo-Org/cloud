@@ -224,7 +224,7 @@ export async function ensureClientProfile(
 ): Promise<ClientProfileRow> {
   const orm = drizzle(db);
   const columns = identityColumns(identity);
-  await orm
+  const [row] = await orm
     .insert(clientProfiles)
     .values({
       id: crypto.randomUUID(),
@@ -233,23 +233,21 @@ export async function ensureClientProfile(
       created_at: nowIso,
       updated_at: nowIso,
     })
-    .onConflictDoNothing();
-  const [row] = await orm
-    .select()
-    .from(clientProfiles)
-    .where(
-      and(
-        eq(clientProfiles.owner_type, columns.owner_type),
-        eq(clientProfiles.owner_id, columns.owner_id),
-        eq(clientProfiles.router, columns.router),
-        eq(clientProfiles.entry_kind, columns.entry_kind),
-        eq(clientProfiles.provider, columns.provider),
-        eq(clientProfiles.model, columns.model),
-        eq(clientProfiles.variant, columns.variant),
-        eq(clientProfiles.engine_identity, columns.engine_identity),
-        eq(clientProfiles.repetitions, columns.repetitions)
-      )
-    );
+    .onConflictDoUpdate({
+      target: [
+        clientProfiles.owner_type,
+        clientProfiles.owner_id,
+        clientProfiles.router,
+        clientProfiles.entry_kind,
+        clientProfiles.provider,
+        clientProfiles.model,
+        clientProfiles.variant,
+        clientProfiles.engine_identity,
+        clientProfiles.repetitions,
+      ],
+      set: { updated_at: clientProfiles.updated_at },
+    })
+    .returning();
   if (!row) throw new Error('client profile was not persisted');
   return row;
 }

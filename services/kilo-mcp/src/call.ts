@@ -9,7 +9,10 @@ import {
   mcpInvokeTenantMatches,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { ENVIRONMENT_SETUP_PROCEDURE_PREFIX } from '../../../packages/worker-utils/src/environment-setup-authority';
+import {
+  ENVIRONMENT_SETUP_PROCEDURE_PREFIX,
+  environmentSetupAgentOperations,
+} from '../../../packages/worker-utils/src/environment-setup-authority';
 import { ORGANIZATION_ID_HEADER } from './auth';
 import { isGuardedRow } from './search';
 import {
@@ -703,18 +706,30 @@ export async function callCatalogEndpoint(options: {
   // models.list takes no input there, and cloudEnvironments.list is narrower —
   // and it carries the organization constraint. Building it refuses a procedure
   // outside the grant, and that refusal is the canned authority answer: the
-  // builder's own error never reaches the caller.
+  // builder's own error never reaches the caller. Environment setup procedures
+  // use the catalog row's schema instead, so only the grant membership is
+  // checked here.
   let scopedSchema: Record<string, unknown> | undefined;
   if (auth.cloudAgentAuthority !== undefined) {
-    try {
-      scopedSchema = scopedSchemaFor(auth.cloudAgentAuthority, path);
-    } catch {
-      throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
+    if (path.startsWith(ENVIRONMENT_SETUP_PROCEDURE_PREFIX)) {
+      const operation = path.slice(ENVIRONMENT_SETUP_PROCEDURE_PREFIX.length);
+      if (
+        !auth.cloudAgentAuthority.environmentSetup ||
+        !Object.hasOwn(environmentSetupAgentOperations, operation)
+      ) {
+        throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
+      }
+    } else {
+      try {
+        scopedSchema = scopedSchemaFor(auth.cloudAgentAuthority, path);
+      } catch {
+        throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
+      }
     }
   }
 
   let inputSchema: Record<string, unknown>;
-  if (scopedSchema !== undefined && !path.startsWith(ENVIRONMENT_SETUP_PROCEDURE_PREFIX)) {
+  if (scopedSchema !== undefined) {
     inputSchema = scopedSchema;
   } else {
     if (!row) {

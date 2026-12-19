@@ -66,16 +66,61 @@ export const ENVIRONMENT_SETUP_TOOL_NAMES = new Set<string>(
   environmentSetupOperations.map(operation => operation.name)
 );
 
+const environmentSetupOperationByName = new Map<
+  string,
+  (typeof environmentSetupOperations)[number]
+>(environmentSetupOperations.map(operation => [operation.name, operation]));
+
+const environmentSetupUpdateDraftToolSchema =
+  environmentSetupAgentOperations.updateDraft.schema.omit({
+    runId: true,
+    requiredHosts: true,
+  });
+
+const ENVIRONMENT_SETUP_TOOL_SCHEMA_CACHE_MAX_ENTRIES = 32;
+const ENVIRONMENT_SETUP_TOOL_SCHEMA_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type CachedSetupToolSchema = {
+  inputSchema: Record<string, unknown>;
+  expiresAt: number;
+};
+
+const environmentSetupToolSchemaCache = new Map<string, CachedSetupToolSchema>();
+
+/** Drop every cached environment setup tool schema; used by tests and scope invalidation. */
+export function clearEnvironmentSetupToolSchemaCache(): void {
+  environmentSetupToolSchemaCache.clear();
+}
+
 function setupToolInputSchema(
   authority: CloudAgentAuthority,
   procedure: (typeof environmentSetupOperations)[number]['procedure']
-) {
-  const schema = cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure(procedure));
-  if (procedure !== 'updateDraft') return schema;
-  return z.toJSONSchema(
-    environmentSetupAgentOperations.updateDraft.schema.omit({ runId: true, requiredHosts: true }),
-    { io: 'input' }
-  );
+): Record<string, unknown> {
+  if (!authority.environmentSetup) {
+    throw new Error('Cloud Agent authority does not permit this procedure');
+  }
+  const now = Date.now();
+  const cached = environmentSetupToolSchemaCache.get(procedure);
+  if (cached && cached.expiresAt > now) {
+    // Refresh recency so the Map insertion order remains a bounded LRU.
+    environmentSetupToolSchemaCache.delete(procedure);
+    environmentSetupToolSchemaCache.set(procedure, cached);
+    return cached.inputSchema;
+  }
+  if (cached) environmentSetupToolSchemaCache.delete(procedure);
+  const inputSchema =
+    procedure === 'updateDraft'
+      ? z.toJSONSchema(environmentSetupUpdateDraftToolSchema, { io: 'input' })
+      : cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure(procedure));
+  if (environmentSetupToolSchemaCache.size >= ENVIRONMENT_SETUP_TOOL_SCHEMA_CACHE_MAX_ENTRIES) {
+    const oldestKey = environmentSetupToolSchemaCache.keys().next().value;
+    if (oldestKey !== undefined) environmentSetupToolSchemaCache.delete(oldestKey);
+  }
+  environmentSetupToolSchemaCache.set(procedure, {
+    inputSchema,
+    expiresAt: now + ENVIRONMENT_SETUP_TOOL_SCHEMA_CACHE_TTL_MS,
+  });
+  return inputSchema;
 }
 
 export function environmentSetupTools(authority: CloudAgentAuthority) {
@@ -102,7 +147,7 @@ export async function runEnvironmentSetupTool(options: {
   fetchImpl?: typeof fetch;
 }): Promise<{ text: string; truncated: boolean }> {
   const { name, args, auth, catalog } = options;
-  const operation = environmentSetupOperations.find(operation => operation.name === name);
+  const operation = environmentSetupOperationByName.get(name);
   if (!operation) throw new JsonRpcFailure(-32602, 'Unknown environment setup tool.');
   const authority = auth.cloudAgentAuthority;
   if (
@@ -113,8 +158,7 @@ export async function runEnvironmentSetupTool(options: {
   ) {
     throw new JsonRpcFailure(-32602, 'Environment setup authority required.');
   }
-  const tool = environmentSetupTools(authority).find(tool => tool.name === name);
-  if (!tool) throw new JsonRpcFailure(-32602, 'Unknown environment setup tool.');
+  const inputSchema = setupToolInputSchema(authority, operation.procedure);
   const path = environmentSetupProcedure(operation.procedure);
   const row = catalog[path];
   if (!row)
@@ -122,7 +166,7 @@ export async function runEnvironmentSetupTool(options: {
       -32000,
       'Environment setup operation is unavailable in the Kilo catalog.'
     );
-  assertInputMatchesSchema({ ...row, inputSchema: tool.inputSchema }, name, args);
+  assertInputMatchesSchema({ ...row, inputSchema }, name, args);
   return callCatalogEndpoint({
     ...options,
     path,

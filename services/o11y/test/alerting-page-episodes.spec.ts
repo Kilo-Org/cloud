@@ -969,8 +969,8 @@ describe('evaluateAlerts SLO page episodes', () => {
       .filter(message => message.webhook === TICKET_WEBHOOK)
       .map(message => JSON.stringify(message.body));
     expect(ticketBodies).toHaveLength(2);
-    expect(ticketBodies.some(body => body.includes('gpt-4'))).toBe(true);
-    expect(ticketBodies.some(body => body.includes('gpt-4o'))).toBe(true);
+    expect(ticketBodies.some(body => body.includes('Model:\\ngpt-4"'))).toBe(true);
+    expect(ticketBodies.some(body => body.includes('Model:\\ngpt-4o"'))).toBe(true);
   });
 
   it('does not repeat an already-active page as a ticket when its recovery reset write fails', async () => {

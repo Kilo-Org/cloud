@@ -34,6 +34,8 @@ type FakeDbOptions = {
   conflictRuntimeState?: Record<string, unknown> | null;
   /** Default false; true makes getOwnerConfig's first select return no row. */
   configMissing?: boolean;
+  /** GitHub App type returned by the integration select; default `'standard'`. */
+  githubAppType?: 'standard' | 'lite';
 };
 
 function createFakeDb(options: FakeDbOptions = {}) {
@@ -76,6 +78,7 @@ function createFakeDb(options: FakeDbOptions = {}) {
               full_name,
             })),
             authInvalidAt: options.authInvalidAt ?? null,
+            githubAppType: options.githubAppType ?? 'standard',
           },
         ];
       }
@@ -349,6 +352,38 @@ describe('Worker GitHub auth-invalid sync', () => {
 
     expect(invalidate).toHaveBeenCalledWith('installation-1', 'standard', 'integration-1', true);
     await gitTokenService.getToken('installation-1', 'standard', 'integration-1', true);
+    expect(service.getToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates the cached lite installation token after a GitHub 401', async () => {
+    const { db } = createFakeDb({
+      repositories: ['acme/widgets', 'acme/api'],
+      githubAppType: 'lite',
+    });
+    const service = createGitTokenService();
+    const gitTokenService = gitTokenServiceWithAuth({ GIT_TOKEN_SERVICE: service as never });
+    const invalidate = vi.spyOn(gitTokenService, 'invalidateToken');
+    stubFetch(() => new Response('Bad credentials', { status: 401 }));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).resolves.toMatchObject({ authInvalid: 1 });
+
+    expect(service.getToken).toHaveBeenCalledTimes(1);
+    expect(service.getToken).toHaveBeenNthCalledWith(
+      1,
+      'installation-1',
+      'lite',
+      'integration-1',
+      true
+    );
+    expect(invalidate).toHaveBeenCalledWith('installation-1', 'lite', 'integration-1', true);
+    await gitTokenService.getToken('installation-1', 'lite', 'integration-1', true);
     expect(service.getToken).toHaveBeenCalledTimes(2);
   });
 

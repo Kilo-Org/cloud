@@ -89,11 +89,13 @@ describe('gitTokenServiceWithAuth', () => {
 
     await tokens.getToken('installation-1', 'standard', 'integration-1');
     await tokens.getToken('installation-1', 'standard', 'integration-1', true);
+    await tokens.getToken('installation-2', 'standard', 'integration-1', false);
     await tokens.getRepositoryToken('installation-1', 'standard', 'integration-1', 4242);
 
     expect(service.getToken.mock.calls).toEqual([
       ['installation-1', 'standard', 'integration-1'],
       ['installation-1', 'standard', 'integration-1', true],
+      ['installation-2', 'standard', 'integration-1', false],
     ]);
     expect(service.getRepositoryToken).toHaveBeenCalledExactlyOnceWith(
       'installation-1',
@@ -105,7 +107,17 @@ describe('gitTokenServiceWithAuth', () => {
   });
 
   it('memoizes repeated getToken calls within an invocation and isolates distinct keys', async () => {
-    const service = tokenService();
+    const service = {
+      getToken: vi.fn(
+        async (
+          installationId: string,
+          appType?: 'standard' | 'lite',
+          expectedIntegrationId?: string,
+          allowAuthenticationRecovery?: boolean
+        ) => `${installationId}:${appType}:${expectedIntegrationId}:${allowAuthenticationRecovery}`
+      ),
+      getRepositoryToken: vi.fn(async () => 'repository-token'),
+    };
     const STS = issuingSts();
     const tokens = gitTokenServiceWithAuth({
       GIT_TOKEN_SERVICE: service,
@@ -114,16 +126,41 @@ describe('gitTokenServiceWithAuth', () => {
     });
 
     await expect(tokens.getToken('installation-1', 'lite', 'integration-1')).resolves.toBe(
-      'installation-token'
+      'installation-1:lite:integration-1:false'
     );
     await expect(tokens.getToken('installation-1', 'lite', 'integration-1')).resolves.toBe(
-      'installation-token'
+      'installation-1:lite:integration-1:false'
     );
-    await tokens.getToken('installation-1', 'lite', 'integration-1', true);
-    await tokens.getToken('installation-2', 'lite', 'integration-1');
-    await tokens.getToken('installation-1', 'standard', 'integration-1');
-    await tokens.getToken('installation-1', 'lite', 'integration-2');
-    await tokens.getToken('installation-1', 'lite', 'integration-1', false);
+    await expect(tokens.getToken('installation-1', 'lite', 'integration-1', true)).resolves.toBe(
+      'installation-1:lite:integration-1:true'
+    );
+    await expect(tokens.getToken('installation-2', 'lite', 'integration-1')).resolves.toBe(
+      'installation-2:lite:integration-1:false'
+    );
+    await expect(tokens.getToken('installation-1', 'standard', 'integration-1')).resolves.toBe(
+      'installation-1:standard:integration-1:false'
+    );
+    await expect(tokens.getToken('installation-1', undefined, 'integration-1')).resolves.toBe(
+      'installation-1:standard:integration-1:false'
+    );
+    await expect(tokens.getToken('installation-1', 'lite', 'integration-2')).resolves.toBe(
+      'installation-1:lite:integration-2:false'
+    );
+    await expect(tokens.getToken('installation-1', 'lite', 'integration-1', false)).resolves.toBe(
+      'installation-1:lite:integration-1:false'
+    );
+    await expect(tokens.getToken('installation-1', undefined, 'integration-1')).resolves.toBe(
+      'installation-1:standard:integration-1:false'
+    );
+    await expect(tokens.getToken('installation-3', undefined, 'integration-1')).resolves.toBe(
+      'installation-3:standard:integration-1:false'
+    );
+    await expect(tokens.getToken('installation-1', 'standard', 'integration-1')).resolves.toBe(
+      'installation-1:standard:integration-1:false'
+    );
+    await expect(tokens.getToken('installation-3', 'standard', 'integration-1')).resolves.toBe(
+      'installation-3:standard:integration-1:false'
+    );
 
     expect(service.getToken.mock.calls).toEqual([
       ['installation-1', 'lite', 'integration-1', false, READ_TOKEN],
@@ -131,7 +168,9 @@ describe('gitTokenServiceWithAuth', () => {
       ['installation-2', 'lite', 'integration-1', false, READ_TOKEN],
       ['installation-1', 'standard', 'integration-1', false, READ_TOKEN],
       ['installation-1', 'lite', 'integration-2', false, READ_TOKEN],
+      ['installation-3', 'standard', 'integration-1', false, READ_TOKEN],
     ]);
+    expect(STS.mintTokens).toHaveBeenCalledTimes(1);
   });
 
   it('scopes the cache to one invocation', async () => {
@@ -148,6 +187,8 @@ describe('gitTokenServiceWithAuth', () => {
   });
 
   it('expires cached tokens after the TTL', async () => {
+    expect(GIT_TOKEN_CACHE_TTL_MS).toBeGreaterThan(0);
+    expect(GIT_TOKEN_CACHE_TTL_MS).toBeLessThan(5 * 60 * 1000);
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
     const service = tokenService();
@@ -257,6 +298,47 @@ describe('gitTokenServiceWithAuth', () => {
     expect(service.getToken).toHaveBeenCalledTimes(2);
 
     tokens.clearTokenCache();
+    await expect(tokens.getToken('installation-1', 'standard', 'integration-1')).resolves.toBe(
+      'fresh-token'
+    );
+    expect(service.getToken).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps a fresh token cached when a replaced in-flight call rejects', async () => {
+    let rejectOld!: (error: Error) => void;
+    const service = {
+      getToken: vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise<string>((_resolve, reject) => {
+              rejectOld = reject;
+            })
+        )
+        .mockResolvedValueOnce('fresh-token')
+        .mockResolvedValue('other-token'),
+      getRepositoryToken: vi.fn(async () => 'repository-token'),
+    };
+    const tokens = gitTokenServiceWithAuth({ GIT_TOKEN_SERVICE: service });
+
+    const oldCall = tokens.getToken('installation-1', 'standard', 'integration-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(service.getToken).toHaveBeenCalledTimes(1);
+
+    tokens.invalidateToken('installation-1', 'standard', 'integration-1');
+    await expect(tokens.getToken('installation-1', 'standard', 'integration-1')).resolves.toBe(
+      'fresh-token'
+    );
+    expect(service.getToken).toHaveBeenCalledTimes(2);
+
+    await expect(tokens.getToken('installation-2', 'standard', 'integration-1')).resolves.toBe(
+      'other-token'
+    );
+    expect(service.getToken).toHaveBeenCalledTimes(3);
+
+    rejectOld(new Error('stale failure'));
+    await expect(oldCall).rejects.toThrow('stale failure');
     await expect(tokens.getToken('installation-1', 'standard', 'integration-1')).resolves.toBe(
       'fresh-token'
     );

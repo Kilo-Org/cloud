@@ -124,7 +124,7 @@ describe('getModelCapabilities', () => {
       const env = makeEnv(null);
       const result = await getModelCapabilities(env, { router: requestedRouter });
       expect(result.get(model)?.inputModalities).toEqual(new Set(['image', 'file']));
-      expect(mockGetRoutingTable).toHaveBeenCalledTimes(2);
+      expect(mockGetRoutingTable).toHaveBeenCalledTimes(1);
       expect(
         mockGetRoutingTable.mock.calls.every(
           ([calledEnv, selectedRouter]) => calledEnv === env && selectedRouter === router
@@ -166,6 +166,59 @@ describe('getModelCapabilities', () => {
     // No `waitUntil` was passed, so the read carries no invocation context.
     expect(mockGetRoutingTable).toHaveBeenLastCalledWith(env, 'frontier', undefined);
     expect(dbWhere).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses a provided routing table without calling getRoutingTable', async () => {
+    dbWhere.mockResolvedValue([
+      { openrouterId: 'a/chat', inputModalities: ['image'], contextLength: 8192 },
+    ]);
+    const env = makeEnv(null);
+
+    const fromValue = await getModelCapabilities(env, { routingTable: SAMPLE_ROUTING_TABLE });
+    expect(fromValue.get('a/chat')?.inputModalities.has('image')).toBe(true);
+    expect(mockGetRoutingTable).not.toHaveBeenCalled();
+
+    clearModelCapabilitiesCache();
+    const fromPromise = await getModelCapabilities(env, {
+      routingTable: Promise.resolve(SAMPLE_ROUTING_TABLE),
+    });
+    expect(fromPromise.get('a/chat')?.inputModalities.has('image')).toBe(true);
+    expect(mockGetRoutingTable).not.toHaveBeenCalled();
+
+    clearModelCapabilitiesCache();
+    const fromNull = await getModelCapabilities(env, { routingTable: null });
+    expect(fromNull.size).toBe(0);
+    expect(mockGetRoutingTable).not.toHaveBeenCalled();
+  });
+
+  it('skips re-scanning routes for an already-verified routing table on warm hits', async () => {
+    const { kv } = makeKv({
+      model_capabilities_v2: JSON.stringify({
+        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
+        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
+      }),
+    });
+    const env = makeEnv(null);
+    env.AUTO_ROUTING_CONFIG = kv;
+    let routeReads = 0;
+    const routes = SAMPLE_ROUTING_TABLE.routes;
+    const table = { ...SAMPLE_ROUTING_TABLE } as RoutingTable;
+    Object.defineProperty(table, 'routes', {
+      enumerable: true,
+      get() {
+        routeReads += 1;
+        return routes;
+      },
+    });
+
+    const first = await getModelCapabilities(env, { routingTable: table });
+    expect(first.size).toBe(2);
+    expect(routeReads).toBe(1);
+
+    const second = await getModelCapabilities(env, { routingTable: table });
+    expect(second).toBe(first);
+    expect(routeReads).toBe(1);
+    expect(kv.get).toHaveBeenCalledTimes(1);
   });
 
   it('folds image_url to image in the capability set', async () => {

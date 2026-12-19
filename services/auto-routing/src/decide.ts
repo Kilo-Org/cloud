@@ -387,12 +387,16 @@ async function loadPlatformRouting(
   timings?: DecisionTimings
 ): Promise<RoutingPrerequisites> {
   const router = payload.router ?? DEFAULT_AUTO_ROUTER;
+  // Start one routing-table read for the whole request and share it with the
+  // capability lookup, so a cold or expired table is fetched, parsed, and
+  // validated once rather than once per consumer.
+  const routingTablePromise = getRoutingTable(c.env, router, requestContext(c));
   const [configuredMode, [routingTable, shadowRoutingTable], capabilities] = await Promise.all([
     resolveAutoRoutingMode(c.env, payload),
     (async () => {
       const startedAt = performance.now();
       const tables = await Promise.all([
-        getRoutingTable(c.env, router, requestContext(c)),
+        routingTablePromise,
         router === 'efficient' && timings ? getShadowRoutingTable(c.env) : null,
       ]);
       if (timings) timings.tableMs = performance.now() - startedAt;
@@ -404,6 +408,7 @@ async function loadPlatformRouting(
           const startedAt = performance.now();
           const result = await getModelCapabilities(c.env, {
             router,
+            routingTable: routingTablePromise,
             waitUntil: promise => c.executionCtx.waitUntil(promise),
           });
           if (timings) timings.capabilitiesMs = performance.now() - startedAt;

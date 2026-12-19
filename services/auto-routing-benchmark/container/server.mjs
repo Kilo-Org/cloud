@@ -107,10 +107,19 @@ const CASE_STOP_REASONS = new Set([
 const PROXY_DROPPED_HEADERS = new Set([
   'authorization',
   'x-api-key',
+  'cookie',
+  'proxy-authorization',
+  'forwarded',
+  'x-internal-api-key',
   'host',
   'connection',
-  'content-length',
+  'keep-alive',
+  'proxy-connection',
+  'te',
+  'trailer',
   'transfer-encoding',
+  'upgrade',
+  'content-length',
   'accept-encoding',
   'expect',
   'x-kilo-benchmark-case',
@@ -120,6 +129,9 @@ const PROXY_DROPPED_HEADERS = new Set([
   'x-kilo-benchmark-stop',
   'x-kilo-benchmark-admission',
 ]);
+// Untrusted CLI headers in these families can carry tenant routing, forwarding or internal
+// credentials; no legitimate CLI protocol header uses them.
+const PROXY_DROPPED_HEADER_PREFIXES = ['x-kilocode-', 'x-kilo-', 'x-forwarded-'];
 const PROXY_BODY_CAP_BYTES = 8 * 1024 * 1024;
 const DEBUG_ROUTER_LIST_PATH = '/api/auto-routing/custom-routers';
 // Matches DEFAULT_BENCHMARK_ORG_ID in @kilocode/auto-routing-contracts.
@@ -163,7 +175,13 @@ function proxyHeaders(req, extra) {
   const headers = {};
   for (const [name, value] of Object.entries(req.headers)) {
     const lowered = name.toLowerCase();
-    if (PROXY_DROPPED_HEADERS.has(lowered) || !PROXY_HEADER_NAME.test(lowered)) continue;
+    if (
+      PROXY_DROPPED_HEADERS.has(lowered) ||
+      PROXY_DROPPED_HEADER_PREFIXES.some(prefix => lowered.startsWith(prefix)) ||
+      !PROXY_HEADER_NAME.test(lowered)
+    ) {
+      continue;
+    }
     if (typeof value !== 'string') continue;
     headers[lowered] = value;
   }

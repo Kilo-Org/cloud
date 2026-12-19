@@ -119,20 +119,23 @@ export async function writeDirectBatch(
   return { archive, key, digest };
 }
 
+export type DeliverBatchSinksResult = {
+  archive: 'written' | 'existing';
+  r2Ms: number;
+  axiomMs: number;
+  key: string;
+  digest: string;
+};
+
 /**
- * The hot path for one valid batch: the create-only immutable R2 write and the same events to
- * Axiom with their original `id`s overlap concurrently. The legacy ingest endpoint documents no
- * idempotency header and no event-id dedup, so this is at-least-once delivery and deduplication
- * is a query-time responsibility on `id`, not physical exactly-once. Axiom is attempted on every
- * delivery, including when R2 already holds the object, because an earlier post may not have
- * completed. Any Axiom answer other than a receipt proving every event ingested throws, and the
- * queue retries with nothing acked. Both sinks settle before delivery settles, and an R2 failure
- * takes precedence over an Axiom failure so a final DLQ attempt preserves the dead letter.
+ * Runs only the two idempotent sinks for one valid batch. Callers that persist ack receipts in
+ * bulk (the queue delivery path) settle those separately after every sink in the delivery has
+ * succeeded; `deliverBatch` keeps the single-batch behavior for StreamDO and direct callers.
  */
-export async function deliverBatch(
+export async function deliverBatchSinks(
   env: Env,
   batch: AuditBatch
-): Promise<{ archive: 'written' | 'existing'; r2Ms: number; axiomMs: number }> {
+): Promise<DeliverBatchSinksResult> {
   const started = Date.now();
   const [r2Outcome, axiomOutcome] = await Promise.allSettled([
     (async () => {
@@ -148,6 +151,24 @@ export async function deliverBatch(
   if (axiomOutcome.status === 'rejected') throw axiomOutcome.reason;
   const { archive, key, digest, ms: r2Ms } = r2Outcome.value;
   const axiomMs = axiomOutcome.value;
+  return { archive, r2Ms, axiomMs, key, digest };
+}
+
+/**
+ * The hot path for one valid batch: the create-only immutable R2 write and the same events to
+ * Axiom with their original `id`s overlap concurrently. The legacy ingest endpoint documents no
+ * idempotency header and no event-id dedup, so this is at-least-once delivery and deduplication
+ * is a query-time responsibility on `id`, not physical exactly-once. Axiom is attempted on every
+ * delivery, including when R2 already holds the object, because an earlier post may not have
+ * completed. Any Axiom answer other than a receipt proving every event ingested throws, and the
+ * queue retries with nothing acked. Both sinks settle before delivery settles, and an R2 failure
+ * takes precedence over an Axiom failure so a final DLQ attempt preserves the dead letter.
+ */
+export async function deliverBatch(
+  env: Env,
+  batch: AuditBatch
+): Promise<{ archive: 'written' | 'existing'; r2Ms: number; axiomMs: number }> {
+  const { archive, r2Ms, axiomMs, key, digest } = await deliverBatchSinks(env, batch);
   try {
     await noteAxiomAcked(env, batch.stream, batch.fromSeq, batch.toSeq, {
       digest,

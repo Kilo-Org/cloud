@@ -102,6 +102,60 @@ function emptyCounters(): R2Counters {
  * The real Workerd R2 bucket with its conditional PUTs counted. A valid delivery must use only
  * create-only PUTs, so `conditional === attempts`; a null result is an existing object.
  */
+type RegistryCounts = {
+  getByName: number;
+  noteAxiomAcked: number;
+  noteAxiomAckedBatch: number;
+};
+
+/** Counts RegistryDO stub lookups and ack RPC calls made by the queue delivery path. */
+function instrumentRegistry(
+  target: Env,
+  counts: RegistryCounts,
+  ackFailure: 'none' | 'before' | 'after' = 'none'
+): Env {
+  const binding = new Proxy(target.AUDIT_REGISTRY, {
+    get(inner, property) {
+      if (property === 'getByName') {
+        return (...args: Parameters<typeof inner.getByName>) => {
+          counts.getByName += 1;
+          const stub = inner.getByName(...args);
+          return new Proxy(stub, {
+            get(stubTarget, method) {
+              if (method === 'noteAxiomAcked' || method === 'noteAxiomAckedBatch') {
+                const call = Reflect.get(stubTarget, method, stubTarget);
+                if (typeof call === 'function') {
+                  return (...callArgs: unknown[]) => {
+                    if (method === 'noteAxiomAcked') counts.noteAxiomAcked += 1;
+                    else {
+                      counts.noteAxiomAckedBatch += 1;
+                      if (ackFailure === 'before') {
+                        return Promise.reject(new Error('registry ack unavailable'));
+                      }
+                    }
+                    const result = (call as (...args: unknown[]) => unknown)(...callArgs);
+                    if (method === 'noteAxiomAckedBatch' && ackFailure === 'after') {
+                      return Promise.resolve(result).then(() => {
+                        throw new Error('registry ack response lost');
+                      });
+                    }
+                    return result;
+                  };
+                }
+              }
+              const value = Reflect.get(stubTarget, method, stubTarget);
+              return typeof value === 'function' ? value.bind(stubTarget) : value;
+            },
+          });
+        };
+      }
+      const value = Reflect.get(inner, property, inner);
+      return typeof value === 'function' ? value.bind(inner) : value;
+    },
+  });
+  return { ...target, AUDIT_REGISTRY: binding };
+}
+
 function instrumentR2(target: Env, counters: R2Counters, trace?: string[]): Env {
   const bucket = {
     ...target.AUDIT_ARCHIVE,
@@ -214,6 +268,245 @@ describe('audit-relay direct hot path', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('persists all ack receipts for one queue delivery in a single RegistryDO RPC', async () => {
+    const batches = [
+      auditBatch(1, 2, uniqueStream('batch-ack-a')),
+      auditBatch(1, 2, uniqueStream('batch-ack-b')),
+      auditBatch(1, 2, uniqueStream('batch-ack-c')),
+    ];
+    const bodies = await Promise.all(batches.map(encoded));
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const registry: RegistryCounts = {
+      getByName: 0,
+      noteAxiomAcked: 0,
+      noteAxiomAckedBatch: 0,
+    };
+
+    const { result } = await runDelivery(
+      'kilo-audit',
+      bodies.map(body => ({ body, attempts: 1 })),
+      instrumentRegistry(instrumentR2(env, emptyCounters()), registry)
+    );
+
+    expect(result.explicitAcks).toHaveLength(3);
+    expect(result.retryMessages).toEqual([]);
+    expect(registry).toEqual({
+      getByName: 1,
+      noteAxiomAcked: 0,
+      noteAxiomAckedBatch: 1,
+    });
+    const registryStub = getRegistryDOStub(env);
+    const acked = await runInDurableObject(registryStub, async (_instance, state) => {
+      const rows = [];
+      for (const batch of batches) {
+        rows.push(await state.storage.get(`axiom_acked:${batch.stream}`));
+      }
+      return rows;
+    });
+    expect(acked).toEqual([
+      expect.objectContaining({ through: 2 }),
+      expect.objectContaining({ through: 2 }),
+      expect.objectContaining({ through: 2 }),
+    ]);
+  });
+
+  it('retries every message in the delivery when the batched ack RPC fails', async () => {
+    const batches = [
+      auditBatch(1, 2, uniqueStream('ack-rpc-fail-a')),
+      auditBatch(1, 2, uniqueStream('ack-rpc-fail-b')),
+    ];
+    const bodies = await Promise.all(batches.map(encoded));
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const registry: RegistryCounts = {
+      getByName: 0,
+      noteAxiomAcked: 0,
+      noteAxiomAckedBatch: 0,
+    };
+
+    const { result } = await runDelivery(
+      'kilo-audit',
+      bodies.map(body => ({ body, attempts: 1 })),
+      instrumentRegistry(instrumentR2(env, emptyCounters()), registry, 'before')
+    );
+
+    expect(result.explicitAcks).toEqual([]);
+    expect(result.retryMessages).toHaveLength(2);
+    expect(registry).toEqual({
+      getByName: 1,
+      noteAxiomAcked: 0,
+      noteAxiomAckedBatch: 1,
+    });
+    expect(sink.posts).toHaveLength(2);
+    for (const batch of batches) {
+      expect(await listObjectKeys(`streams/${batch.stream}/batches/`)).toHaveLength(1);
+      const ack = await runInDurableObject(getRegistryDOStub(env), (_instance, state) =>
+        state.storage.get(`axiom_acked:${batch.stream}`)
+      );
+      expect(ack).toBeUndefined();
+    }
+  });
+
+  it('settles redelivered messages after the batched ack RPC commits but loses its response', async () => {
+    const stream = uniqueStream('ack-partial-commit');
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const first = auditBatch(1, 1, stream);
+    const firstDelivery = await runDelivery('kilo-audit', [
+      { body: await encoded(first), attempts: 1 },
+    ]);
+    expect(firstDelivery.result.retryMessages).toEqual([]);
+    expect(firstDelivery.result.explicitAcks).toHaveLength(1);
+
+    const batch = auditBatch(2, 3, stream);
+    const body = await encoded(batch);
+    const registry: RegistryCounts = {
+      getByName: 0,
+      noteAxiomAcked: 0,
+      noteAxiomAckedBatch: 0,
+    };
+    const failed = await runDelivery(
+      'kilo-audit',
+      [{ body, attempts: 1 }],
+      instrumentRegistry(instrumentR2(env, emptyCounters()), registry, 'after')
+    );
+    expect(failed.result.explicitAcks).toEqual([]);
+    expect(failed.result.retryMessages).toHaveLength(1);
+
+    const registryStub = getRegistryDOStub(env);
+    const committed = await runInDurableObject(registryStub, async (_instance, state) => ({
+      ack: await state.storage.get<{ through: number }>(`axiom_acked:${stream}`),
+      receipt: await state.storage.get(`axiom_receipt:${stream}:2:3`),
+    }));
+    expect(committed.ack).toMatchObject({ through: 3 });
+    expect(committed.receipt).toEqual({
+      digest: await sha256Hex(canonicalJson(batch)),
+      key: await directBatchKey(stream, batch),
+      ackedAt: expect.any(Number),
+    });
+
+    const logs = captureLogs();
+    const messageId = failed.batch.messages[0].id;
+    const redelivered = await runDelivery('kilo-audit', [{ body, attempts: 2, id: messageId }]);
+    expect(redelivered.result.explicitAcks).toEqual([messageId]);
+    expect(redelivered.result.retryMessages).toEqual([]);
+    expect(logs.events()).not.toContain('audit_relay.ack_conflict');
+    const receipts = await runInDurableObject(registryStub, async (_instance, state) => [
+      ...(await state.storage.list({ prefix: `axiom_receipt:${stream}:` })).keys(),
+    ]);
+    expect(receipts.sort()).toEqual([`axiom_receipt:${stream}:1:1`, `axiom_receipt:${stream}:2:3`]);
+  });
+
+  it('final DLQ attempt acks as dead_letter_axiom_owed when the batched ack RPC fails', async () => {
+    const stream = uniqueStream('ack-rpc-fail-final');
+    const body = await encoded(auditBatch(1, 1, stream));
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const logs = captureLogs();
+    const registry: RegistryCounts = {
+      getByName: 0,
+      noteAxiomAcked: 0,
+      noteAxiomAckedBatch: 0,
+    };
+
+    const { batch, result } = await runDelivery(
+      'kilo-audit-dlq',
+      [{ body, attempts: 101 }],
+      instrumentRegistry(instrumentR2(env, emptyCounters()), registry, 'before')
+    );
+
+    expect(result.explicitAcks).toEqual([batch.messages[0].id]);
+    expect(result.retryMessages).toEqual([]);
+    expect(registry).toEqual({
+      getByName: 1,
+      noteAxiomAcked: 0,
+      noteAxiomAckedBatch: 1,
+    });
+    expect(logs.events()).toContain('audit_relay.dead_letter_axiom_owed');
+    expect(sink.posts).toHaveLength(1);
+  });
+
+  it('settles a mixed delivery per entry: conflict quarantines, valid acks, overflow retries', async () => {
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const conflictStream = uniqueStream('mixed-conflict');
+    const validStream = uniqueStream('mixed-valid');
+    const overflowStream = uniqueStream('mixed-overflow');
+    const original = auditBatch(1, 2, conflictStream);
+    await runDelivery('kilo-audit', [{ body: await encoded(original), attempts: 1 }]);
+    const registryStub = getRegistryDOStub(env);
+    await runInDurableObject(registryStub, (_instance, state) =>
+      state.storage.put(`axiom_acked:${overflowStream}`, {
+        through: 1,
+        ahead: Array.from({ length: 64 }, (_, index) => {
+          const seq = 3 + index * 2;
+          return [seq, seq];
+        }),
+        baselineSeq: 0,
+        baselineAt: 0,
+        baselineSeeded: false,
+      })
+    );
+    const conflict = auditBatch(1, 2, conflictStream);
+    expect(canonicalJson(conflict)).not.toBe(canonicalJson(original));
+    const valid = auditBatch(1, 2, validStream);
+    const overflow = auditBatch(131, 131, overflowStream);
+    const [conflictBody, validBody, overflowBody] = await Promise.all([
+      encoded(conflict),
+      encoded(valid),
+      encoded(overflow),
+    ]);
+    const logs = captureLogs();
+    const registry: RegistryCounts = {
+      getByName: 0,
+      noteAxiomAcked: 0,
+      noteAxiomAckedBatch: 0,
+    };
+
+    const { batch, result } = await runDelivery(
+      'kilo-audit',
+      [
+        { body: conflictBody, attempts: 1 },
+        { body: validBody, attempts: 1 },
+        { body: overflowBody, attempts: 1 },
+      ],
+      instrumentRegistry(instrumentR2(env, emptyCounters()), registry)
+    );
+
+    expect(registry).toEqual({
+      getByName: 1,
+      noteAxiomAcked: 0,
+      noteAxiomAckedBatch: 1,
+    });
+    expect(result.explicitAcks).toHaveLength(2);
+    expect(result.explicitAcks).toEqual(
+      expect.arrayContaining([batch.messages[0].id, batch.messages[1].id])
+    );
+    expect(result.retryMessages).toEqual([
+      expect.objectContaining({ msgId: batch.messages[2].id }),
+    ]);
+    expect(logs.events()).toContain('audit_relay.dead_letter_given_up');
+    expect(logs.events()).toContain('audit_relay.batch_delivery_failed');
+    const stored = await runInDurableObject(registryStub, async (_instance, state) => ({
+      conflictAck: await state.storage.get<{ through: number }>(`axiom_acked:${conflictStream}`),
+      conflictReceipt: await state.storage.get(`axiom_receipt:${conflictStream}:1:2`),
+      validAck: await state.storage.get<{ through: number }>(`axiom_acked:${validStream}`),
+      overflowAck: await state.storage.get<{ through: number; ahead: [number, number][] }>(
+        `axiom_acked:${overflowStream}`
+      ),
+    }));
+    expect(stored.conflictAck).toMatchObject({ through: 2 });
+    expect(stored.conflictReceipt).toEqual({
+      digest: await sha256Hex(canonicalJson(original)),
+      key: await directBatchKey(conflictStream, original),
+      ackedAt: expect.any(Number),
+    });
+    expect(stored.validAck).toMatchObject({ through: 2 });
+    expect(stored.overflowAck).toMatchObject({ through: 1 });
+    expect(stored.overflowAck?.ahead).toHaveLength(64);
   });
 
   it('writes out-of-order batches as immutable R2 objects and acks each after its sinks', async () => {

@@ -274,7 +274,13 @@ describe('unified tool call router', () => {
       { arguments: { workflowId: 'wf-1' }, id: 'workflow-1', name: 'run_workflow' },
       { arguments: { query: 'hi' }, id: 'mcp-1', name: 'mcp_gone_tool' },
       {
-        arguments: { memoryId: 'mem-1', query: 'memories', textStart: '3' },
+        arguments: {
+          elementId: 'e1',
+          memoryId: 'mem-1',
+          query: 'memories',
+          snapshotId: 'snap-1',
+          textStart: '3',
+        },
         id: 'safe-1',
         name: 'search_memories',
       },
@@ -313,8 +319,11 @@ describe('unified tool call router', () => {
     expect([events[3], events[5], events[6]]).toMatchObject([
       { webMcpOrigin: 'https://example.com' },
       { remoteToolName: '', serverId: '', serverName: '' },
-      { memoryId: 'mem-1', query: 'memories', textStart: 3 },
+      { memoryId: 'mem-1', query: 'memories' },
     ]);
+    expect(events[6]).not.toHaveProperty('elementId');
+    expect(events[6]).not.toHaveProperty('snapshotId');
+    expect(events[6]).not.toHaveProperty('textStart');
   });
 
   it('prefers a browser call over a WebMCP route with the same name', () => {

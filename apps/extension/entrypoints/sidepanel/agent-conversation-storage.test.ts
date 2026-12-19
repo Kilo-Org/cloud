@@ -121,6 +121,46 @@ describe('safe memory tool-call persistence round-trip', () => {
       type: 'tool-call',
     });
   });
+
+  it('drops retired page-tool fields from a stored safe tool call', () => {
+    const store = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [
+            {
+              elementId: 'e12',
+              id: 'ev-memory-query',
+              memoryId: 'memory-42',
+              name: 'search_memories',
+              query: 'release notes',
+              snapshotId: 'snapshot-1',
+              tabId: 7,
+              textStart: 100,
+              type: 'tool-call',
+            },
+          ],
+          id: 'conversation-1',
+          title: 'Legacy memory chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+
+    const reloaded = normalizeStoredConversationStore(store);
+
+    expect(reloaded?.conversations[0]?.events).toStrictEqual([
+      {
+        id: 'ev-memory-query',
+        memoryId: 'memory-42',
+        name: 'search_memories',
+        query: 'release notes',
+        tabId: 7,
+        type: 'tool-call',
+      },
+    ]);
+  });
 });
 
 describe('workflow tool-call persistence round-trip', () => {

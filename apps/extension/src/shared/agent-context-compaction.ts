@@ -101,10 +101,8 @@ const getToolCallDetail = (
     return stringifyToolValue(event.arguments);
   }
 
-  // What remains are the safe read tools, whose input is the query or element reference.
-  return 'elementId' in event || 'memoryId' in event || 'query' in event || 'snapshotId' in event
-    ? (event.query ?? event.elementId ?? event.memoryId ?? event.snapshotId)
-    : undefined;
+  // What remains are the safe read tools, whose input is the query or memory id.
+  return event.query ?? event.memoryId;
 };
 
 const renderEvent = (event: AgentConversationEvent): string | undefined => {

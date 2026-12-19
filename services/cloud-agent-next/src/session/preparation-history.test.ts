@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  createPreparationOutputBuffer,
   finalizeOtherRunningAttemptsForMessage,
   finalizePreparationAttempt,
   getPreparationSnapshots,
@@ -326,6 +327,356 @@ describe('readPreparationAttempt', () => {
     expect(readPreparationAttempt(eventQueries, 'attempt-1')).toBeNull();
     const { attemptId } = seedRunningAttempt(eventQueries);
     expect(readPreparationAttempt(eventQueries, attemptId)?.status).toBe('running');
+  });
+});
+
+describe('preparation output buffering', () => {
+  it('truncates UTF-8 tails at a character boundary without splitting multi-byte sequences', () => {
+    const eventQueries = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries);
+    const output = `a${'é'.repeat(40_000)}😀`;
+    materializePreparationEvent(eventQueries, storedEvent(6000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 3,
+      timestamp: 6000,
+      step: 'kilo_server',
+      message: 'Starting Kilo',
+      action: 'step_output',
+      stepId: 'phase:kilo_server',
+      output,
+    });
+
+    const step = readStep(eventQueries, attemptId, 'phase:kilo_server');
+    const bytes = Buffer.from(output);
+    let start = bytes.length - 65_536;
+    while ((bytes[start] & 0b1100_0000) === 0b1000_0000) start++;
+    expect(step.outputTruncated).toBe(true);
+    expect(step.outputTail).toBe(bytes.subarray(start).toString('utf8'));
+    expect(step.outputTail).not.toContain('\ufffd');
+    expect(Buffer.byteLength(step.outputTail ?? '')).toBeLessThanOrEqual(65_536);
+
+    const surrogateQueries = createMemoryEventQueries();
+    const { attemptId: surrogateAttemptId } = seedRunningAttempt(surrogateQueries);
+    const surrogateOutput = `a${'😀'.repeat(40_000)}b`;
+    materializePreparationEvent(surrogateQueries, storedEvent(6000), {
+      version: 2,
+      attemptId: surrogateAttemptId,
+      triggerMessageId: 'msg-1',
+      revision: 3,
+      timestamp: 6000,
+      step: 'kilo_server',
+      message: 'Starting Kilo',
+      action: 'step_output',
+      stepId: 'phase:kilo_server',
+      output: surrogateOutput,
+    });
+    const surrogateStep = readStep(surrogateQueries, surrogateAttemptId, 'phase:kilo_server');
+    const surrogateBytes = Buffer.from(surrogateOutput);
+    let surrogateStart = surrogateBytes.length - 65_536;
+    while ((surrogateBytes[surrogateStart] & 0b1100_0000) === 0b1000_0000) surrogateStart++;
+    expect(surrogateStep.outputTail).toBe(surrogateBytes.subarray(surrogateStart).toString('utf8'));
+    expect(surrogateStep.outputTail).not.toContain('\ufffd');
+  });
+
+  it('coalesces chunk persistence while broadcasting every chunk with monotonic revisions', () => {
+    const base = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(base);
+    let upserts = 0;
+    const eventQueries = {
+      ...base,
+      upsert: (params: Parameters<typeof base.upsert>[0]) => {
+        upserts++;
+        return base.upsert(params);
+      },
+    } as typeof base;
+    const broadcasts: unknown[] = [];
+    const buffer = createPreparationOutputBuffer({
+      eventQueries,
+      sessionId: 'sess-1',
+      broadcast: event => broadcasts.push(JSON.parse(event.payload)),
+      flushDelayMs: 0,
+    });
+    const chunks = ['first ', 'second ', 'third'];
+    chunks.forEach((chunk, index) =>
+      buffer.recordOutput({
+        attemptId,
+        triggerMessageId: 'msg-1',
+        step: 'kilo_server',
+        message: 'Starting Kilo output',
+        stepId: 'phase:kilo_server',
+        output: chunk,
+        timestamp: 6000 + index,
+      })
+    );
+
+    expect(broadcasts).toHaveLength(3);
+    expect(
+      broadcasts.map(event => {
+        const data = event as { revision: number; output: string; action: string };
+        return [data.action, data.revision, data.output];
+      })
+    ).toEqual([
+      ['step_output', 3, 'first '],
+      ['step_output', 4, 'second '],
+      ['step_output', 5, 'third'],
+    ]);
+    // Coalesced: nothing persisted until flush.
+    expect(upserts).toBe(0);
+    expect(readStep(eventQueries, attemptId, 'phase:kilo_server').outputTail).toBeUndefined();
+
+    buffer.flush();
+
+    expect(upserts).toBe(2);
+    const step = readStep(eventQueries, attemptId, 'phase:kilo_server');
+    expect(step.outputTail).toBe(chunks.join(''));
+    expect(step.outputTruncated).toBe(false);
+    expect(step.revision).toBe(5);
+    expect(readAttempt(eventQueries, attemptId).revision).toBe(5);
+  });
+
+  it('matches sequential utf8Tail output and preserves truncation across compaction', () => {
+    const bufferedQueries = createMemoryEventQueries();
+    const sequentialQueries = createMemoryEventQueries();
+    const { attemptId: bufferedId } = seedRunningAttempt(bufferedQueries, {
+      attemptId: 'buffered',
+    });
+    const { attemptId: sequentialId } = seedRunningAttempt(sequentialQueries, {
+      attemptId: 'sequential',
+    });
+    const chunks = [`x${'é'.repeat(35_000)}`, '😀'.repeat(10_000), 'tail'];
+    const buffer = createPreparationOutputBuffer({
+      eventQueries: bufferedQueries,
+      sessionId: 'sess-1',
+      broadcast: () => {},
+      flushDelayMs: 0,
+    });
+    let revision = 3;
+    for (const chunk of chunks) {
+      buffer.recordOutput({
+        attemptId: bufferedId,
+        triggerMessageId: 'msg-1',
+        step: 'kilo_server',
+        message: 'Starting Kilo output',
+        stepId: 'phase:kilo_server',
+        output: chunk,
+        timestamp: 6000 + revision,
+      });
+      materializePreparationEvent(sequentialQueries, storedEvent(6000 + revision), {
+        version: 2,
+        attemptId: sequentialId,
+        triggerMessageId: 'msg-1',
+        revision,
+        timestamp: 6000 + revision,
+        step: 'kilo_server',
+        message: 'Starting Kilo output',
+        action: 'step_output',
+        stepId: 'phase:kilo_server',
+        output: chunk,
+      });
+      revision++;
+    }
+    // Compaction keeps the per-entry buffer bounded even before flushing.
+    expect(buffer.entryCount()).toBe(1);
+    expect(readStep(bufferedQueries, bufferedId, 'phase:kilo_server').outputTail).toBeUndefined();
+
+    buffer.flush();
+
+    const buffered = readStep(bufferedQueries, bufferedId, 'phase:kilo_server');
+    const sequential = readStep(sequentialQueries, sequentialId, 'phase:kilo_server');
+    expect(buffered.outputTail).toBe(sequential.outputTail);
+    expect(buffered.outputTruncated).toBe(true);
+    expect(sequential.outputTruncated).toBe(true);
+    expect(Buffer.byteLength(buffered.outputTail ?? '')).toBeLessThanOrEqual(65_536);
+  });
+
+  it('flushes pending output before snapshot reads and lifecycle transitions', () => {
+    const eventQueries = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries);
+    const buffer = createPreparationOutputBuffer({
+      eventQueries,
+      sessionId: 'sess-1',
+      broadcast: () => {},
+      flushDelayMs: 0,
+    });
+    buffer.recordOutput({
+      attemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      stepId: 'phase:kilo_server',
+      output: 'pending output',
+      timestamp: 6000,
+    });
+
+    expect(readPreparationSteps(eventQueries, attemptId)[0]?.outputTail).toBe('pending output');
+
+    buffer.recordOutput({
+      attemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      stepId: 'phase:kilo_server',
+      output: ' more',
+      timestamp: 6100,
+    });
+    expect(
+      getPreparationSnapshots(eventQueries).some(row => row.payload.includes('pending output more'))
+    ).toBe(true);
+
+    buffer.recordOutput({
+      attemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      stepId: 'phase:kilo_server',
+      output: ' final',
+      timestamp: 6150,
+    });
+    const attempts = listPreparationAttempts(eventQueries);
+    const stepBeforeLifecycle = attempts[0]?.steps.find(step => step.id === 'phase:kilo_server');
+    expect(stepBeforeLifecycle?.revision).toBe(5);
+
+    // Buffer one more chunk with no read in between: the lifecycle transition
+    // itself must persist it before closing the step.
+    buffer.recordOutput({
+      attemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      stepId: 'phase:kilo_server',
+      output: ' pending',
+      timestamp: 6200,
+    });
+
+    materializePreparationEvent(eventQueries, storedEvent(6200), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 7,
+      timestamp: 6200,
+      step: 'kilo_server',
+      message: 'Starting Kilo',
+      action: 'step_completed',
+      stepId: 'phase:kilo_server',
+    });
+
+    const step = readStep(eventQueries, attemptId, 'phase:kilo_server');
+    expect(step.status).toBe('completed');
+    expect(step.outputTail).toBe('pending output more final pending');
+    expect(step.revision).toBe(7);
+  });
+
+  it('keys warm entry expiry to the wall clock while preserving payload timestamps', () => {
+    const eventQueries = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries);
+    let now = 10_000;
+    const buffer = createPreparationOutputBuffer({
+      eventQueries,
+      sessionId: 'sess-1',
+      broadcast: () => {},
+      flushDelayMs: 0,
+      entryTtlMs: 1000,
+      now: () => now,
+    });
+    buffer.recordOutput({
+      attemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      stepId: 'phase:kilo_server',
+      output: 'hello',
+      timestamp: 6000,
+    });
+    buffer.flush();
+    expect(buffer.entryCount()).toBe(1);
+    const snapshotRow = eventQueries.findByEntityId(
+      `preparation/attempt/${attemptId}/step/phase:kilo_server`
+    );
+    expect(snapshotRow?.timestamp).toBe(6000);
+
+    now += 500;
+    buffer.flush();
+    expect(buffer.entryCount()).toBe(1);
+    now += 1000;
+    buffer.flush();
+    expect(buffer.entryCount()).toBe(0);
+    expect(readStep(eventQueries, attemptId, 'phase:kilo_server').outputTail).toBe('hello');
+  });
+
+  it('bounds entries with LRU eviction, expires warm entries, and cancels on wipe', () => {
+    const eventQueries = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries);
+    const steps = [
+      ['phase:a', 'a'],
+      ['phase:b', 'b'],
+      ['phase:c', 'c'],
+    ] as const;
+    steps.forEach(([stepId, label], index) => {
+      materializePreparationEvent(eventQueries, storedEvent(6000), {
+        version: 2,
+        attemptId,
+        triggerMessageId: 'msg-1',
+        revision: 3 + index,
+        timestamp: 6000,
+        step: 'kilo_server',
+        message: label,
+        action: 'step_started',
+        stepId,
+        kind: 'phase',
+        label,
+      });
+    });
+    let now = 10_000;
+    const buffer = createPreparationOutputBuffer({
+      eventQueries,
+      sessionId: 'sess-1',
+      broadcast: () => {},
+      flushDelayMs: 0,
+      maxEntries: 2,
+      entryTtlMs: 1000,
+      now: () => now,
+    });
+    for (const [stepId, text] of [
+      ['phase:a', 'alpha'],
+      ['phase:b', 'beta'],
+      ['phase:c', 'gamma'],
+    ] as const) {
+      buffer.recordOutput({
+        attemptId,
+        triggerMessageId: 'msg-1',
+        step: 'kilo_server',
+        message: `${stepId} output`,
+        stepId,
+        output: text,
+        timestamp: now,
+      });
+      now += 10;
+    }
+
+    expect(buffer.entryCount()).toBe(2);
+    // The evicted oldest entry was persisted even before a full flush.
+    expect(readStep(eventQueries, attemptId, 'phase:a').outputTail).toBe('alpha');
+
+    buffer.flush();
+    expect(buffer.entryCount()).toBe(2);
+    now += 2000;
+    buffer.flush();
+    expect(buffer.entryCount()).toBe(0);
+
+    buffer.recordOutput({
+      attemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'phase:c output',
+      stepId: 'phase:c',
+      output: 'never written',
+      timestamp: now,
+    });
+    buffer.cancel();
+    expect(buffer.entryCount()).toBe(0);
+    expect(readStep(eventQueries, attemptId, 'phase:c').outputTail).toBe('gamma');
   });
 });
 

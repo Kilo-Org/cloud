@@ -22,6 +22,20 @@ import {
   type HeldRuntimeTokenContainer,
   sessionIngestRuntimeToken,
 } from '../../session-ingest-runtime-token.js';
+import {
+  CONTROL_PLANE_SETUP_EVENTS,
+  type ControlPlaneSetupEvent,
+} from '../../shared/control-plane-protocol.js';
+import {
+  createPreparationOutputBuffer,
+  materializePreparationEvent,
+} from '../../session/preparation-history.js';
+import {
+  createMemoryEventQueries,
+  readStep,
+  seedRunningAttempt,
+  storedEvent,
+} from '../../session/preparation-test-helpers.js';
 import { SandboxSessionV2 } from './session-do.js';
 
 const { UTS_SOCKET_RECHECK_INTERVAL_MS } = utsSocketRevocation;
@@ -134,6 +148,10 @@ it('clears cached session-ingest parent state and the held runtime token on stor
 
   stored.clear();
   const invalidate = vi.fn();
+  const cancelPreparationOutput = vi.fn();
+  const setupOutputSteps = new Map([
+    ['stale', { stepId: 'step', triggerMessageId: 'msg-1', step: 'workspace_setup' as const }],
+  ]);
   const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
     ctx: { storage },
     sessionIngestRuntimeHeld: held,
@@ -143,14 +161,111 @@ it('clears cached session-ingest parent state and the held runtime token on stor
     messageCallbacks: { invalidate },
     historyHydrations: new Map(),
     preparationRecorders: new Map(),
+    preparationOutputBuffer: { cancel: cancelPreparationOutput },
+    setupOutputSteps,
   });
   (instance as unknown as { clearSessionInMemoryState(): void }).clearSessionInMemoryState();
 
   expect(held.current).toBeNull();
   expect(invalidate).toHaveBeenCalled();
+  expect(cancelPreparationOutput).toHaveBeenCalledTimes(1);
+  expect(setupOutputSteps.size).toBe(0);
   await expect(
     sessionIngestRuntimeToken({ env: {} as never, storage, held, beforeMint: async () => false })
   ).resolves.toBeUndefined();
+});
+
+it('keeps buffered preparation output when an aborted deletion fails before wiping', async () => {
+  const eventQueries = createMemoryEventQueries();
+  const { attemptId } = seedRunningAttempt(eventQueries);
+  const buffer = createPreparationOutputBuffer({
+    eventQueries,
+    sessionId: 'sess-1',
+    broadcast: () => {},
+    flushDelayMs: 0,
+  });
+  buffer.recordOutput({
+    attemptId,
+    triggerMessageId: 'msg-1',
+    step: 'kilo_server',
+    message: 'Starting Kilo output',
+    stepId: 'phase:kilo_server',
+    output: 'pending output',
+    timestamp: 6000,
+  });
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    registration: { sandboxId: 'sandbox-1' },
+    sessionId: 'sess-1',
+    eventQueries,
+    preparationOutputBuffer: buffer,
+    setupOutputSteps: new Map(),
+    sandboxPeerFor: () => ({
+      getAcceptedHandleIssuerLocator: async () => {
+        throw new Error('transport failed');
+      },
+    }),
+  }) as unknown as { resetSessionStorage(): Promise<void> };
+
+  await expect(instance.resetSessionStorage()).rejects.toThrow('transport failed');
+
+  expect(buffer.entryCount()).toBe(1);
+  buffer.flush();
+  expect(readStep(eventQueries, attemptId, 'phase:kilo_server').outputTail).toBe('pending output');
+});
+
+it('drops cached setup output after a lifecycle transition settles the command step', () => {
+  const eventQueries = createMemoryEventQueries();
+  const { attemptId } = seedRunningAttempt(eventQueries);
+  const broadcasts: string[] = [];
+  const broadcast = (event: { payload: string }) => broadcasts.push(event.payload);
+  const buffer = createPreparationOutputBuffer({
+    eventQueries,
+    sessionId: 'sess-1',
+    broadcast,
+    flushDelayMs: 0,
+  });
+  const setupOutputSteps = new Map();
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    route: { state: 'preparing', attemptId },
+    eventQueries,
+    sessionId: 'sess-1',
+    setupOutputSteps,
+    preparationRecorders: new Map(),
+    preparationOutputBuffer: buffer,
+    broadcast,
+  }) as unknown as { recordSetupEvent(event: ControlPlaneSetupEvent): void };
+
+  instance.recordSetupEvent({
+    type: CONTROL_PLANE_SETUP_EVENTS.started,
+    properties: { command: 1, commandCount: 1 },
+  });
+  instance.recordSetupEvent({
+    type: CONTROL_PLANE_SETUP_EVENTS.output,
+    properties: { command: 1, output: 'first\n' },
+  });
+  expect(setupOutputSteps.size).toBe(1);
+
+  // A new emitter handoff settles the still-running command step at a newer revision.
+  materializePreparationEvent(eventQueries, storedEvent(9000), {
+    version: 2,
+    attemptId,
+    triggerMessageId: 'msg-1',
+    revision: 10,
+    timestamp: 9000,
+    step: 'workspace_setup',
+    message: 'Preparing environment',
+    action: 'attempt_started',
+  });
+  const broadcastsBefore = broadcasts.length;
+  instance.recordSetupEvent({
+    type: CONTROL_PLANE_SETUP_EVENTS.output,
+    properties: { command: 1, output: 'late\n' },
+  });
+
+  expect(broadcasts.length).toBe(broadcastsBefore);
+  const step = readStep(eventQueries, attemptId, 'setup_command:0');
+  expect(step.status).toBe('completed');
+  expect(step.outputTail).toBe('first\n');
 });
 
 it('forwards the Durable Object waitUntil when revoking a runtime delegation', async () => {

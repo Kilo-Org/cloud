@@ -2,12 +2,24 @@ import type {
   PreparationAttempt,
   PreparationStepSnapshot,
   PreparingEventDataV2,
+  PreparingStep,
 } from '../shared/protocol.js';
 import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
 import type { StoredEvent } from '../websocket/types.js';
 import { logger } from '../logger.js';
 
 const OUTPUT_TAIL_MAX_BYTES = 65_536;
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+
+/** How long streamed setup output may stay newer than its stored snapshot. */
+export const PREPARATION_OUTPUT_FLUSH_MS = 100;
+
+/** Bound on flushed output steps kept warm for the next streamed chunk. */
+export const PREPARATION_OUTPUT_CACHE_MAX_ENTRIES = 64;
+
+/** How long a warm output step stays eligible for reuse without a new chunk. */
+export const PREPARATION_OUTPUT_CACHE_TTL_MS = 60_000;
 
 // attemptId is the value embedded in the `entity_id` key and, via
 // findByEntityPrefix, in a query prefix; triggerMessageId is persisted in the
@@ -93,11 +105,24 @@ function parseSnapshot(payload: string): PreparationSnapshot | null {
 }
 
 function utf8Tail(text: string, maxBytes: number): { text: string; truncated: boolean } {
-  const bytes = new TextEncoder().encode(text);
-  if (bytes.length <= maxBytes) return { text, truncated: false };
+  // A UTF-16 code unit encodes to at most 3 UTF-8 bytes, so this string is
+  // guaranteed to fit without encoding it.
+  if (text.length * 3 <= maxBytes) return { text, truncated: false };
+  let source = text;
+  if (text.length > maxBytes) {
+    // Every UTF-16 code unit encodes to at least one UTF-8 byte, so the last
+    // `maxBytes` bytes cannot start earlier than `maxBytes` code units from the
+    // end. Keep a whole surrogate pair when the cut lands on its low half.
+    let start = text.length - maxBytes;
+    const first = text.charCodeAt(start);
+    if (first >= 0xdc00 && first <= 0xdfff) start--;
+    source = text.slice(start);
+  }
+  const bytes = UTF8_ENCODER.encode(source);
+  if (bytes.length <= maxBytes) return { text: source, truncated: source !== text };
   let start = bytes.length - maxBytes;
   while (start < bytes.length && (bytes[start] & 0b1100_0000) === 0b1000_0000) start++;
-  return { text: new TextDecoder().decode(bytes.subarray(start)), truncated: true };
+  return { text: UTF8_DECODER.decode(bytes.subarray(start)), truncated: true };
 }
 
 function isTerminal(
@@ -145,6 +170,315 @@ function writeSnapshot(
   });
 }
 
+type BufferedOutputEntry = {
+  attemptId: string;
+  stepId: string;
+  timestamp: number;
+  lastRevision: number;
+  lastUsedAt: number;
+  pendingTail: string;
+  pendingTruncated: boolean;
+  dirty: boolean;
+};
+
+export type PreparationOutputBuffer = {
+  /**
+   * Record one live setup-command output chunk. The chunk broadcasts to live
+   * clients immediately with its own revision; the persisted snapshot is
+   * coalesced until a flush, lifecycle transition, or snapshot read.
+   */
+  recordOutput(input: {
+    attemptId: string;
+    triggerMessageId: string;
+    step: PreparingStep;
+    message: string;
+    stepId: string;
+    output: string;
+    timestamp?: number;
+  }): StoredEvent | null;
+  /** Persist buffered output but keep warm entries for the next chunk. */
+  flush(): void;
+  /** Flush and drop every cached entry for one attempt. */
+  invalidateAttempt(attemptId: string): void;
+  /** Drop buffered output without persisting it (session wipe). */
+  cancel(): void;
+  /** Number of per-step entries currently held (buffered or warm). */
+  entryCount(): number;
+};
+
+type RegisteredOutputBuffer = {
+  flush(): void;
+  invalidateAll(): void;
+};
+
+const outputBuffersByQueries = new WeakMap<SessionEventQueries, Set<RegisteredOutputBuffer>>();
+
+function flushOutputBuffers(eventQueries: SessionEventQueries): void {
+  const buffers = outputBuffersByQueries.get(eventQueries);
+  if (buffers === undefined) return;
+  for (const buffer of buffers) buffer.flush();
+}
+
+function invalidateOutputBuffers(eventQueries: SessionEventQueries): void {
+  const buffers = outputBuffersByQueries.get(eventQueries);
+  if (buffers === undefined) return;
+  for (const buffer of buffers) buffer.invalidateAll();
+}
+
+export function createPreparationOutputBuffer(options: {
+  eventQueries: SessionEventQueries;
+  sessionId: string;
+  broadcast: (event: StoredEvent) => void;
+  now?: () => number;
+  flushDelayMs?: number;
+  maxEntries?: number;
+  entryTtlMs?: number;
+  maxBufferedBytes?: number;
+}): PreparationOutputBuffer {
+  const {
+    eventQueries,
+    sessionId,
+    broadcast,
+    flushDelayMs = PREPARATION_OUTPUT_FLUSH_MS,
+    maxEntries = PREPARATION_OUTPUT_CACHE_MAX_ENTRIES,
+    entryTtlMs = PREPARATION_OUTPUT_CACHE_TTL_MS,
+    maxBufferedBytes = OUTPUT_TAIL_MAX_BYTES,
+  } = options;
+  const now = options.now ?? Date.now;
+  const entries = new Map<string, BufferedOutputEntry>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timerDeadline: number | undefined;
+
+  function stopTimer(): void {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    timerDeadline = undefined;
+  }
+
+  function armTimer(): void {
+    if (flushDelayMs <= 0 || entries.size === 0) {
+      stopTimer();
+      return;
+    }
+    const current = now();
+    let deadline = Infinity;
+    for (const entry of entries.values()) {
+      deadline = Math.min(deadline, entry.lastUsedAt + (entry.dirty ? flushDelayMs : entryTtlMs));
+    }
+    if (!Number.isFinite(deadline)) return;
+    if (timer !== undefined && timerDeadline !== undefined && timerDeadline <= deadline) return;
+    stopTimer();
+    timerDeadline = deadline;
+    timer = setTimeout(
+      () => {
+        timer = undefined;
+        timerDeadline = undefined;
+        flush();
+      },
+      Math.max(0, deadline - current)
+    );
+  }
+
+  function persistEntry(entry: BufferedOutputEntry): void {
+    if (!entry.dirty) return;
+    try {
+      const attemptRow = eventQueries.findByEntityId(attemptEntityId(entry.attemptId));
+      const attemptSnapshot = attemptRow ? parseSnapshot(attemptRow.payload) : null;
+      if (attemptRow === null || attemptSnapshot?.action !== 'attempt_snapshot') return;
+      const stepRow = eventQueries.findByEntityId(stepEntityId(entry.attemptId, entry.stepId));
+      const stepSnapshot = stepRow ? parseSnapshot(stepRow.payload) : null;
+      if (stepRow === null || stepSnapshot?.action !== 'step_snapshot') return;
+      const attempt = attemptSnapshot.attempt;
+      const step = stepSnapshot.stepSnapshot;
+      if (entry.lastRevision > step.revision) {
+        const tail = utf8Tail(
+          `${step.outputTail ?? ''}${entry.pendingTail}`,
+          OUTPUT_TAIL_MAX_BYTES
+        );
+        const updatedStep: PreparationStepSnapshot = {
+          ...step,
+          outputTail: tail.text,
+          outputTruncated:
+            step.outputTruncated === true || entry.pendingTruncated || tail.truncated,
+          revision: entry.lastRevision,
+        };
+        const updatedAttempt = {
+          ...attempt,
+          revision: Math.max(attempt.revision, entry.lastRevision),
+        };
+        const event = {
+          execution_id: attemptRow.execution_id,
+          session_id: attemptRow.session_id,
+          timestamp: entry.timestamp,
+        };
+        writeSnapshot(
+          eventQueries,
+          event,
+          stepEntityId(entry.attemptId, entry.stepId),
+          updatedAttempt,
+          { action: 'step_snapshot', stepSnapshot: updatedStep }
+        );
+        writeSnapshot(eventQueries, event, attemptEntityId(entry.attemptId), updatedAttempt, {
+          action: 'attempt_snapshot',
+          attempt: updatedAttempt,
+        });
+      }
+    } catch (error) {
+      logger
+        .withFields({ sessionId, attemptId: entry.attemptId, error: String(error) })
+        .warn('Failed to persist coalesced preparation output');
+    } finally {
+      entry.pendingTail = '';
+      entry.pendingTruncated = false;
+      entry.dirty = false;
+    }
+  }
+
+  function flushEntries(list: BufferedOutputEntry[]): void {
+    list.sort((a, b) => a.lastRevision - b.lastRevision);
+    for (const entry of list) persistEntry(entry);
+  }
+
+  function pruneExpired(): void {
+    const current = now();
+    for (const [key, entry] of entries) {
+      if (!entry.dirty && current - entry.lastUsedAt >= entryTtlMs) entries.delete(key);
+    }
+  }
+
+  function flush(): void {
+    stopTimer();
+    flushEntries([...entries.values()]);
+    pruneExpired();
+    armTimer();
+  }
+
+  function recordOutput(
+    input: Parameters<PreparationOutputBuffer['recordOutput']>[0]
+  ): StoredEvent | null {
+    const key = `${input.attemptId}\u0000${input.stepId}`;
+    const nowMs = now();
+    const timestamp = input.timestamp ?? nowMs;
+    let entry = entries.get(key);
+    if (entry === undefined) {
+      while (entries.size >= maxEntries) {
+        const oldestKey = entries.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldest = entries.get(oldestKey);
+        entries.delete(oldestKey);
+        if (oldest !== undefined) persistEntry(oldest);
+      }
+      const attemptRow = eventQueries.findByEntityId(attemptEntityId(input.attemptId));
+      const attemptSnapshot = attemptRow ? parseSnapshot(attemptRow.payload) : null;
+      if (attemptSnapshot?.action !== 'attempt_snapshot') return null;
+      if (attemptSnapshot.attempt.status !== 'running') return null;
+      const stepRow = eventQueries.findByEntityId(stepEntityId(input.attemptId, input.stepId));
+      const stepSnapshot = stepRow ? parseSnapshot(stepRow.payload) : null;
+      if (stepSnapshot?.action !== 'step_snapshot') return null;
+      if (stepSnapshot.stepSnapshot.status !== 'running') return null;
+      let baseRevision = Math.max(
+        attemptSnapshot.attempt.revision,
+        stepSnapshot.stepSnapshot.revision
+      );
+      for (const candidate of entries.values()) {
+        if (candidate.attemptId === input.attemptId) {
+          baseRevision = Math.max(baseRevision, candidate.lastRevision);
+        }
+      }
+      entry = {
+        attemptId: input.attemptId,
+        stepId: input.stepId,
+        timestamp,
+        lastRevision: baseRevision,
+        lastUsedAt: nowMs,
+        pendingTail: '',
+        pendingTruncated: false,
+        dirty: false,
+      };
+    } else {
+      entries.delete(key);
+      let baseRevision = entry.lastRevision;
+      for (const candidate of entries.values()) {
+        if (candidate.attemptId === entry.attemptId) {
+          baseRevision = Math.max(baseRevision, candidate.lastRevision);
+        }
+      }
+      entry.lastRevision = baseRevision;
+    }
+
+    const revision = entry.lastRevision + 1;
+    entry.lastRevision = revision;
+    entry.lastUsedAt = nowMs;
+    entry.timestamp = timestamp;
+    const tail = utf8Tail(entry.pendingTail + input.output, maxBufferedBytes);
+    entry.pendingTail = tail.text;
+    entry.pendingTruncated = entry.pendingTruncated || tail.truncated;
+    entry.dirty = true;
+    entries.set(key, entry);
+    armTimer();
+
+    const data: PreparingEventDataV2 = {
+      version: 2,
+      attemptId: input.attemptId,
+      triggerMessageId: input.triggerMessageId,
+      revision,
+      timestamp,
+      step: input.step,
+      message: input.message,
+      action: 'step_output',
+      stepId: input.stepId,
+      output: input.output,
+    };
+    const stored: StoredEvent = {
+      id: 0,
+      execution_id: '',
+      session_id: sessionId,
+      stream_event_type: 'preparing',
+      payload: JSON.stringify(data),
+      timestamp,
+    };
+    broadcast(stored);
+    return stored;
+  }
+
+  function invalidateAttempt(attemptId: string): void {
+    const matching: BufferedOutputEntry[] = [];
+    for (const [key, entry] of entries) {
+      if (entry.attemptId !== attemptId) continue;
+      entries.delete(key);
+      matching.push(entry);
+    }
+    flushEntries(matching);
+    armTimer();
+  }
+
+  function invalidateAll(): void {
+    stopTimer();
+    const all = [...entries.values()];
+    entries.clear();
+    flushEntries(all);
+  }
+
+  const buffer: PreparationOutputBuffer = {
+    recordOutput,
+    flush,
+    invalidateAttempt,
+    cancel(): void {
+      stopTimer();
+      entries.clear();
+    },
+    entryCount: () => entries.size,
+  };
+
+  let registered = outputBuffersByQueries.get(eventQueries);
+  if (registered === undefined) {
+    registered = new Set();
+    outputBuffersByQueries.set(eventQueries, registered);
+  }
+  registered.add({ flush, invalidateAll });
+  return buffer;
+}
+
 /**
  * Preparation steps come from two independent emitters (the DO before the
  * wrapper boots, the wrapper after), and each only completes its own previous
@@ -183,6 +517,9 @@ export function materializePreparationEvent(
   event: Pick<StoredEvent, 'execution_id' | 'session_id' | 'timestamp'>,
   data: unknown
 ): boolean {
+  // Any non-buffered preparation event is a lifecycle transition: persist pending
+  // output first and drop warm cache entries so revisions cannot collide.
+  invalidateOutputBuffers(eventQueries);
   if (!isPreparationEvent(data) || data.action.endsWith('_snapshot')) return false;
   if (!isValidPreparationId(data.attemptId) || !isValidPreparationId(data.triggerMessageId)) {
     // Drop the event before it is stored: attemptId becomes part of an
@@ -345,6 +682,7 @@ export function readPreparationAttempt(
   eventQueries: SessionEventQueries,
   attemptId: string
 ): Omit<PreparationAttempt, 'steps'> | null {
+  flushOutputBuffers(eventQueries);
   const row = eventQueries.findByEntityId(attemptEntityId(attemptId));
   const snapshot = row ? parseSnapshot(row.payload) : null;
   return snapshot?.action === 'attempt_snapshot' ? snapshot.attempt : null;
@@ -366,6 +704,7 @@ export function readPreparationSteps(
   eventQueries: SessionEventQueries,
   attemptId: string
 ): PreparationStepSnapshot[] {
+  flushOutputBuffers(eventQueries);
   const steps: PreparationStepSnapshot[] = [];
   for (const row of eventQueries.findByEntityPrefix(`${attemptEntityId(attemptId)}/step/`)) {
     const snapshot = parseSnapshot(row.payload);
@@ -378,6 +717,7 @@ export function readLatestPreparationAttemptForMessage(
   eventQueries: SessionEventQueries,
   triggerMessageId: string
 ): PreparationAttempt | null {
+  flushOutputBuffers(eventQueries);
   const row = eventQueries.findLatestAttemptSnapshotForMessage(
     'preparation/attempt/',
     triggerMessageId
@@ -393,6 +733,7 @@ export function readLatestPreparationAttemptForMessage(
  * Step output is left out: only an opened step shows it, and the stream sends it.
  */
 export function listPreparationAttempts(eventQueries: SessionEventQueries): PreparationAttempt[] {
+  flushOutputBuffers(eventQueries);
   const attempts: PreparationAttempt[] = [];
   const stepsByAttempt = new Map<string, PreparationStepSnapshot[]>();
   for (const row of eventQueries.findByEntityPrefix('preparation/attempt/')) {
@@ -429,6 +770,7 @@ export function finalizePreparationAttempt(
   attemptId: string,
   options: PreparationOutcome & { timestamp: number }
 ): StoredEvent[] {
+  flushOutputBuffers(eventQueries);
   const row = eventQueries.findByEntityId(attemptEntityId(attemptId));
   if (!row) return [];
   const snapshot = parseSnapshot(row.payload);
@@ -532,6 +874,7 @@ export function finalizeOtherRunningAttemptsForMessage(
 }
 
 export function getPreparationSnapshots(eventQueries: SessionEventQueries): StoredEvent[] {
+  flushOutputBuffers(eventQueries);
   const rows = eventQueries.findByEntityPrefix('preparation/attempt/');
   const attempts: StoredEvent[] = [];
   const steps: StoredEvent[] = [];

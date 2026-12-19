@@ -15,7 +15,7 @@ import {
   GITHUB_REVIEW_TARGET_ENV,
   serializeGitHubReviewTarget,
 } from '../../../src/shared/github-review-target.js';
-import { buildGitHubReviewPublishConfigContent } from '../github-review-publish-config.js';
+import { applyGitHubReviewPublishConfig } from '../github-review-publish-config.js';
 
 import {
   type ControlErrorCode,
@@ -149,7 +149,7 @@ export function buildWorktreeKiloEnvironment(
   }
 
   const modelLimitEntries = buildModelContextLimitEntries(runtimeConfig?.modelContextLimits);
-  let config = JSON.stringify({
+  let config: Record<string, unknown> = {
     autoupdate: false,
     snapshot: false,
     permission: {
@@ -190,21 +190,12 @@ export function buildWorktreeKiloEnvironment(
           },
         }
       : {}),
-  });
+  };
   if (runtimeConfig?.githubReviewTarget) {
-    const amended = buildGitHubReviewPublishConfigContent({
-      configContentJson: config,
-      binaryPath: GITHUB_REVIEW_MCP_BINARY,
-    });
-    if (amended === null)
-      throw new WorktreeKiloRuntimeError(
-        'protocol_error',
-        'GitHub review publisher configuration is invalid',
-        false
-      );
-    config = amended;
+    config = applyGitHubReviewPublishConfig(config, GITHUB_REVIEW_MCP_BINARY);
   }
-  if (Buffer.byteLength(config, 'utf8') > MAX_KILO_CONFIG_BYTES) {
+  const configContent = JSON.stringify(config);
+  if (Buffer.byteLength(configContent, 'utf8') > MAX_KILO_CONFIG_BYTES) {
     throw new WorktreeKiloRuntimeError('protocol_error', 'Kilo configuration is too large', false);
   }
 
@@ -244,8 +235,8 @@ export function buildWorktreeKiloEnvironment(
     KILO_API_URL: kilo.targets.backendBaseUrl,
     KILO_OPENROUTER_BASE: kilo.targets.providerBaseUrl,
     KILO_SESSION_INGEST_URL: kilo.targets.sessionIngestBaseUrl,
-    KILO_CONFIG_CONTENT: config,
-    OPENCODE_CONFIG_CONTENT: config,
+    KILO_CONFIG_CONTENT: configContent,
+    OPENCODE_CONFIG_CONTENT: configContent,
     // Every process in the sandbox authenticates git through the platform's
     // read-only helper: the wrapper's own clone/fetch, the Kilo CLI and the
     // workspace terminal. The credential itself lives in the per-session record,

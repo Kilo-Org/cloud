@@ -10,7 +10,7 @@ import {
   CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
   type ControlPlaneWrapperFrame,
 } from '../../../src/shared/control-plane-protocol.js';
-import { buildGitHubReviewPublishConfigContent } from '../github-review-publish-config.js';
+import { applyGitHubReviewPublishConfig } from '../github-review-publish-config.js';
 import { createMessageId } from '../../../src/shared/message-id.js';
 import { createKiloRuntime } from './kilo-runtime.js';
 import { createTurnManager } from './turn.js';
@@ -182,11 +182,7 @@ suite('real Kilo v2 review catalog recovery', () => {
       model: 'kilo/fake-deterministic',
       agents: { title: { disabled: true } },
     };
-    const configContent = buildGitHubReviewPublishConfigContent({
-      configContentJson: JSON.stringify(baseConfig),
-      binaryPath: publishBinary,
-    });
-    if (configContent === null) throw new Error('fixture config failed');
+    const configContent = JSON.stringify(applyGitHubReviewPublishConfig(baseConfig, publishBinary));
     const env = {
       PATH: `${path.dirname(binary)}:${process.env.PATH ?? ''}`,
       HOME: root,

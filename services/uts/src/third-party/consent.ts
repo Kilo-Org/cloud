@@ -45,7 +45,12 @@ import { sessionCookieValue } from '../signin/session';
 import type { BrowserSession } from '../signin/store';
 import { switchAccountFor } from '../signin/switch-account';
 import { sha256 } from '../token/credentials';
-import type { ConsentCursor, ThirdPartyAccess, ThirdPartyStore } from './store';
+import type {
+  ConsentCursor,
+  ConsentOrganization,
+  ThirdPartyAccess,
+  ThirdPartyStore,
+} from './store';
 
 /**
  * The consent screen of third-party clients (design 5.9, 5.11). It runs inside the sign-in pages'
@@ -132,6 +137,21 @@ function interaction(response: Response): HandoffResult {
   return { status: 'interaction', response };
 }
 
+function organizationPickerOf(
+  organizations: readonly ConsentOrganization[],
+  scopes: readonly string[],
+  registry: ScopeRegistry,
+  hint: string | null,
+  submitted?: string | null
+): OrganizationPicker {
+  const allowPersonal = orgScopeRefusal(scopes, null, null, registry) === null;
+  const selected =
+    submitted !== undefined
+      ? submitted
+      : (organizations.find(org => org.lastConsented)?.id ?? hint);
+  return { organizations, selected, allowPersonal };
+}
+
 export async function consentOrganizationPicker(
   readOrganizations: ThirdPartyStore['consentOrganizations'],
   accountId: string,
@@ -141,15 +161,10 @@ export async function consentOrganizationPicker(
   hint: string | null,
   submitted?: string | null
 ): Promise<OrganizationPicker> {
-  const allowPersonal = orgScopeRefusal(scopes, null, null, registry) === null;
   const organizations = scopes.some(scope => registry(scope)?.accountOnly === true)
     ? []
     : await readOrganizations(accountId, clientId);
-  const selected =
-    submitted !== undefined
-      ? submitted
-      : (organizations.find(org => org.lastConsented)?.id ?? hint);
-  return { organizations, selected, allowPersonal };
+  return organizationPickerOf(organizations, scopes, registry, hint, submitted);
 }
 
 export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentStep {
@@ -190,62 +205,70 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       try {
         const showPicker = selected === undefined;
         const stale = state === 'gate' || needsPasskeyStepUp(session.authTime, now());
-        const { picker, sessionNeedsStepUp, hasPasskey, consentedOrgs } =
-          showPicker || stale
-            ? await deps.thirdParty(async store => {
-                const picker = showPicker
-                  ? await consentOrganizationPicker(
-                      (accountId, clientId) => store.consentOrganizations(accountId, clientId),
-                      session.accountId,
-                      client.clientId,
-                      pending.scopes,
-                      deps.scopes,
-                      pending.orgHint,
-                      submitted
-                    )
-                  : undefined;
-                const denyOnly =
-                  picker !== undefined &&
-                  !picker.allowPersonal &&
-                  picker.organizations.length === 0;
-                const sessionNeedsStepUp =
-                  !denyOnly &&
-                  stale &&
-                  (state === 'gate' ||
-                    !(await store.hasFreshGateStepUp(session.accountId, session.sessionId)));
-                if (!sessionNeedsStepUp) {
-                  return { picker, sessionNeedsStepUp, hasPasskey: true, consentedOrgs: undefined };
-                }
-                const hasPasskey = await store.hasPasskey(
-                  session.accountId,
-                  deps.config.relyingParty.rpId
-                );
-                const consentedOrgs =
-                  picker === undefined
-                    ? undefined
-                    : await store.exactConsentedOrganizations(
-                        session.accountId,
-                        client.clientId,
-                        pending.scopes,
-                        pending.resources
-                      );
-                return { picker, sessionNeedsStepUp, hasPasskey, consentedOrgs };
+        const needsOrganizations =
+          showPicker && !pending.scopes.some(scope => deps.scopes(scope)?.accountOnly === true);
+        let picker: OrganizationPicker | undefined;
+        let sessionNeedsStepUp = false;
+        let hasPasskey = true;
+        let consentedOrgs: ReadonlySet<string | null> | undefined;
+        if (needsOrganizations || stale) {
+          try {
+            const viewRead = await deps.thirdParty(store =>
+              store.readConsentView({
+                accountId: session.accountId,
+                clientId: client.clientId,
+                browserSessionId: session.sessionId,
+                rpId: deps.config.relyingParty.rpId,
+                scopes: pending.scopes,
+                ...(pending.resources !== undefined && { resources: pending.resources }),
+                organizations: needsOrganizations,
+                freshGateStepUp: stale && state !== 'gate',
+                passkey: stale,
+                exactConsentedOrganizations: showPicker && stale,
               })
-            : {
-                picker: undefined,
-                sessionNeedsStepUp: false,
-                hasPasskey: true,
-                consentedOrgs: undefined,
-              };
+            );
+            if (showPicker) {
+              picker = organizationPickerOf(
+                needsOrganizations ? viewRead.organizations : [],
+                pending.scopes,
+                deps.scopes,
+                pending.orgHint,
+                submitted
+              );
+            }
+            const denyOnly =
+              picker !== undefined && !picker.allowPersonal && picker.organizations.length === 0;
+            sessionNeedsStepUp =
+              !denyOnly && stale && (state === 'gate' || !viewRead.hasFreshGateStepUp);
+            if (sessionNeedsStepUp) {
+              hasPasskey = viewRead.hasPasskey;
+              consentedOrgs =
+                picker === undefined ? undefined : viewRead.exactConsentedOrganizations;
+            }
+          } catch (error) {
+            return failed(error, submitted);
+          }
+        } else if (showPicker) {
+          picker = organizationPickerOf(
+            [],
+            pending.scopes,
+            deps.scopes,
+            pending.orgHint,
+            submitted
+          );
+        }
         const retryUnavailable =
           picker !== undefined &&
           typeof submitted === 'string' &&
           !picker.organizations.some(org => org.id === submitted);
         const noEligibleChoice =
           picker !== undefined && !picker.allowPersonal && picker.organizations.length === 0;
-        const effectivePicker = retryUnavailable
-          ? { ...picker, selected: null, requireExplicitChoice: true }
-          : picker;
+        const effectivePicker: OrganizationPicker | undefined =
+          picker === undefined
+            ? undefined
+            : retryUnavailable
+              ? { ...picker, selected: null, requireExplicitChoice: true }
+              : picker;
         const warning =
           customWarning ??
           (retryUnavailable

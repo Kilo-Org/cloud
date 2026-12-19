@@ -1,6 +1,8 @@
 import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type UtsEnvironment,
+  type UtsOrgsListItem,
+  type UtsOrgsListResponse,
   UTS_GRANT_TYPES,
 } from '@kilocode/uts-contracts';
 import { and, desc, eq, gt, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
@@ -150,6 +152,38 @@ export type WithdrawConsentResult =
   | { outcome: 'not_found' }
   | { outcome: 'no_session' };
 
+export type ConsentOrganization = {
+  id: string;
+  name: string;
+  lastConsented: boolean;
+  canManageServiceAccounts?: boolean;
+  serviceAccounts?: readonly { kiloUserId: string; name: string }[];
+};
+
+export type ReadConsentViewInput = {
+  accountId: string;
+  clientId: string;
+  browserSessionId: string;
+  rpId: string;
+  scopes: readonly string[];
+  resources?: readonly string[];
+  /** Read the live organizations directory and the most recent active organization consent. */
+  organizations: boolean;
+  /** Test whether this browser session already holds a fresh gate step-up. */
+  freshGateStepUp: boolean;
+  /** Read whether the account has a passkey for the relying party. */
+  passkey: boolean;
+  /** Read the organizations whose active consent the picker can reuse. */
+  exactConsentedOrganizations: boolean;
+};
+
+export type ConsentViewRead = {
+  organizations: readonly ConsentOrganization[];
+  hasFreshGateStepUp: boolean;
+  hasPasskey: boolean;
+  exactConsentedOrganizations: ReadonlySet<string | null>;
+};
+
 export type ThirdPartyStore = {
   /** The cached client, or null when UTS has never stored one under this id. */
   readClient(clientId: string): Promise<CachedClient | null>;
@@ -175,18 +209,12 @@ export type ThirdPartyStore = {
    * consent for this client. The list is the live Web answer; `retry` throws a retryable store
    * error so the page shows its try-again state.
    */
-  consentOrganizations(
-    accountId: string,
-    clientId: string
-  ): Promise<
-    {
-      id: string;
-      name: string;
-      lastConsented: boolean;
-      canManageServiceAccounts?: boolean;
-      serviceAccounts?: readonly { kiloUserId: string; name: string }[];
-    }[]
-  >;
+  consentOrganizations(accountId: string, clientId: string): Promise<ConsentOrganization[]>;
+  /**
+   * The read-only consent screen pre-read: one Postgres statement for the requested subqueries,
+   * run concurrently with the live organizations directory when it is needed.
+   */
+  readConsentView(input: ReadConsentViewInput): Promise<ConsentViewRead>;
   /**
    * The active consent of the account that covers every scope for exactly these resources (none
    * named matches only a consent that named none), or null. A consent written for a request with
@@ -261,6 +289,24 @@ function sameResources(resources: readonly string[] | undefined): SQL {
   return sql`${thirdPartyConsents.resources} IS NOT DISTINCT FROM ${sql.param(resources ?? null)}::text[]`;
 }
 
+/** Maps a live organizations answer and the account's latest organization consent to the picker. */
+function consentOrganizationsOf(
+  organizations: readonly UtsOrgsListItem[],
+  lastOrganization: string | null
+): ConsentOrganization[] {
+  return organizations.map(organization => ({
+    id: organization.id,
+    name: organization.name,
+    lastConsented: organization.id === lastOrganization,
+    ...(organization.role === 'owner' || organization.role === 'admin'
+      ? { canManageServiceAccounts: true }
+      : {}),
+    ...(organization.serviceAccounts !== undefined && organization.serviceAccounts.length > 0
+      ? { serviceAccounts: organization.serviceAccounts }
+      : {}),
+  }));
+}
+
 /**
  * One account's live authority in one organization, read before a consent statement's
  * transaction. Without both ports there is no answer, and only a request that names no
@@ -327,6 +373,13 @@ export function identityStoreThirdParty(
   orgs: OrgsDirectory | null,
   sso: SsoAuthority | null
 ): ThirdPartyStore {
+  const unavailable = () =>
+    new IdentityStoreError('retryable', {
+      sqlState: '40001',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
   /**
    * The live authority of a session's stored WorkOS connection, resolved before a consent
    * statement's transaction: a session through a disabled or rotated connection is not live.
@@ -526,6 +579,98 @@ export function identityStoreThirdParty(
           );
         return new Set(rows.map(row => row.orgId));
       }),
+    async readConsentView(input) {
+      const directory = orgs;
+      if (input.organizations && directory === null) throw unavailable();
+      const fields: SQL[] = [];
+      if (input.organizations) {
+        fields.push(sql`(
+          SELECT ${thirdPartyConsents.orgId}
+          FROM ${thirdPartyConsents}
+          WHERE ${thirdPartyConsents.accountId} = ${input.accountId}
+            AND ${thirdPartyConsents.clientId} = ${input.clientId}
+            AND ${thirdPartyConsents.status} = 'active'
+            AND ${thirdPartyConsents.orgId} IS NOT NULL
+          ORDER BY ${thirdPartyConsents.grantedAt} DESC, ${thirdPartyConsents.id} DESC
+          LIMIT 1
+        ) AS last_organization`);
+      }
+      const gateFresh = input.freshGateStepUp
+        ? sql`EXISTS (
+            SELECT 1
+            FROM ${stepUps}
+            WHERE ${stepUps.accountId} = ${input.accountId}
+              AND ${stepUps.browserSessionId} = ${input.browserSessionId}
+              AND ${stepUps.deviceSessionId} IS NULL
+              AND ${stepUps.purpose} = 'gate'
+              AND ${stepUps.completedAt} > now() - ${recentSignInInterval}
+              AND ${stepUps.expiresAt} > now()
+          )`
+        : sql`false`;
+      if (input.freshGateStepUp) {
+        fields.push(sql`(SELECT fresh FROM gate) AS has_fresh_gate_step_up`);
+      }
+      if (input.passkey) {
+        fields.push(sql`CASE WHEN (SELECT fresh FROM gate) THEN false ELSE EXISTS (
+          SELECT 1
+          FROM ${passkeyCredentials}
+          WHERE ${passkeyCredentials.accountId} = ${input.accountId}
+            AND ${passkeyCredentials.rpId} = ${input.rpId}
+        ) END AS has_passkey`);
+      }
+      if (input.exactConsentedOrganizations) {
+        fields.push(sql`CASE WHEN (SELECT fresh FROM gate) THEN NULL ELSE (
+          SELECT coalesce(jsonb_agg(${thirdPartyConsents.orgId}), '[]'::jsonb)
+          FROM ${thirdPartyConsents}
+          WHERE ${thirdPartyConsents.accountId} = ${input.accountId}
+            AND ${thirdPartyConsents.clientId} = ${input.clientId}
+            AND ${thirdPartyConsents.scopes} = ${sql.param(input.scopes)}::text[]
+            AND ${sameResources(input.resources)}
+            AND ${thirdPartyConsents.selectedSsoActivation} IS NULL
+            AND ${thirdPartyConsents.serviceAccountId} IS NULL
+            AND ${thirdPartyConsents.status} = 'active'
+        ) END AS exact_consented_organizations`);
+      }
+      if (fields.length === 0) {
+        return {
+          organizations: [],
+          hasFreshGateStepUp: false,
+          hasPasskey: true,
+          exactConsentedOrganizations: new Set<string | null>(),
+        };
+      }
+      const query = store.drizzle(db =>
+        db.execute<{
+          last_organization?: string | null;
+          has_fresh_gate_step_up?: boolean;
+          has_passkey?: boolean;
+          exact_consented_organizations?: (string | null)[] | null;
+        }>(sql`WITH gate AS (SELECT ${gateFresh} AS fresh) SELECT ${sql.join(fields, sql`, `)}`)
+      );
+      const listed: Promise<UtsOrgsListResponse | null> = input.organizations
+        ? (async () => directory!({ appUserId: input.accountId }))()
+        : Promise.resolve(null);
+      const [queryResult, listedResult] = await Promise.allSettled([query, listed] as const);
+      let organizations: readonly UtsOrgsListItem[] = [];
+      if (listedResult.status === 'rejected') throw unavailable();
+      if (listedResult.value !== null) {
+        const parsed = orgsListOf(listedResult.value);
+        if (parsed.kind !== 'ok') throw unavailable();
+        organizations = parsed.organizations;
+      }
+      if (queryResult.status === 'rejected') throw queryResult.reason;
+      const row = queryResult.value.rows[0] ?? {};
+      return {
+        organizations: consentOrganizationsOf(organizations, row.last_organization ?? null),
+        hasFreshGateStepUp: row.has_fresh_gate_step_up ?? false,
+        hasPasskey: input.passkey ? (row.has_passkey ?? false) : true,
+        exactConsentedOrganizations: new Set(
+          (row.exact_consented_organizations ?? []).map(orgId =>
+            orgId === null ? null : String(orgId)
+          )
+        ),
+      };
+    },
     hasFreshGateStepUp: (accountId, browserSessionId) =>
       store.drizzle(async db => {
         const [row] = await db
@@ -557,43 +702,32 @@ export function identityStoreThirdParty(
       }),
 
     async consentOrganizations(accountId, clientId) {
-      const unavailable = () =>
-        new IdentityStoreError('retryable', {
-          sqlState: '40001',
-          constraint: undefined,
-          table: undefined,
-          systemCode: undefined,
-        });
       if (orgs === null) throw unavailable();
-      const listed = orgsListOf(await orgs({ appUserId: accountId }));
-      if (listed.kind !== 'ok') throw unavailable();
-      const lastOrganization = await store.drizzle(db =>
-        db
-          .select({ id: thirdPartyConsents.orgId })
-          .from(thirdPartyConsents)
-          .where(
-            and(
-              eq(thirdPartyConsents.accountId, accountId),
-              eq(thirdPartyConsents.clientId, clientId),
-              eq(thirdPartyConsents.status, 'active'),
-              isNotNull(thirdPartyConsents.orgId)
+      const directory = orgs;
+      const [listedResult, lastOrganizationResult] = await Promise.allSettled([
+        directory({ appUserId: accountId }),
+        store.drizzle(db =>
+          db
+            .select({ id: thirdPartyConsents.orgId })
+            .from(thirdPartyConsents)
+            .where(
+              and(
+                eq(thirdPartyConsents.accountId, accountId),
+                eq(thirdPartyConsents.clientId, clientId),
+                eq(thirdPartyConsents.status, 'active'),
+                isNotNull(thirdPartyConsents.orgId)
+              )
             )
-          )
-          .orderBy(desc(thirdPartyConsents.grantedAt), desc(thirdPartyConsents.id))
-          .limit(1)
-          .then(rows => rows[0]?.id ?? null)
-      );
-      return listed.organizations.map(organization => ({
-        id: organization.id,
-        name: organization.name,
-        lastConsented: organization.id === lastOrganization,
-        ...(organization.role === 'owner' || organization.role === 'admin'
-          ? { canManageServiceAccounts: true }
-          : {}),
-        ...(organization.serviceAccounts !== undefined && organization.serviceAccounts.length > 0
-          ? { serviceAccounts: organization.serviceAccounts }
-          : {}),
-      }));
+            .orderBy(desc(thirdPartyConsents.grantedAt), desc(thirdPartyConsents.id))
+            .limit(1)
+            .then(rows => rows[0]?.id ?? null)
+        ),
+      ]);
+      if (listedResult.status === 'rejected') throw unavailable();
+      const listed = orgsListOf(listedResult.value);
+      if (listed.kind !== 'ok') throw unavailable();
+      if (lastOrganizationResult.status === 'rejected') throw lastOrganizationResult.reason;
+      return consentOrganizationsOf(listed.organizations, lastOrganizationResult.value);
     },
 
     checkOrgConsentSso: async (sessionTokenHash, orgId) => {

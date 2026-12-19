@@ -995,6 +995,51 @@ it('reads the latest consent for the same account and client as the organization
   );
 });
 
+it('reads a consent view in one statement with the live organization default and reusable consents', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const clientId = await client();
+  const org = randomUUID();
+  authorityFixture.member(accountId, org, 'member');
+  for (const orgId of [null, org] as const) {
+    expect(
+      await thirdParty.grantConsent({
+        environment,
+        sessionTokenHash,
+        clientId,
+        orgId,
+        scopes: [SCOPE],
+      })
+    ).toMatchObject({ outcome: 'granted' });
+  }
+  const { rows } = await owner.query<{ id: string }>(
+    'SELECT id FROM uts.browser_sessions WHERE token_hash = $1',
+    [sessionTokenHash]
+  );
+  const browserSessionId = rows[0]?.id;
+  if (browserSessionId === undefined) throw new Error('expected the browser session');
+
+  const view = await thirdParty.readConsentView({
+    accountId,
+    clientId,
+    browserSessionId,
+    rpId: RP_ID,
+    scopes: [SCOPE],
+    organizations: true,
+    freshGateStepUp: true,
+    passkey: true,
+    exactConsentedOrganizations: true,
+  });
+  expect(view.organizations).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: org, lastConsented: expect.any(Boolean) }),
+    ])
+  );
+  expect(view.hasFreshGateStepUp).toBe(false);
+  expect(view.hasPasskey).toBe(false);
+  expect(view.exactConsentedOrganizations).toEqual(new Set([null, org]));
+});
+
 it('issues no refresh token when grant_types omits refresh_token, and refuses refresh after the metadata drops it', async () => {
   const accountId = await insertAccount(owner);
   const sessionTokenHash = await browserSession(accountId);

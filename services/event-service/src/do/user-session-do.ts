@@ -14,6 +14,15 @@ const UNACKED_THRESHOLD = 1000;
 /** Close code for a socket that fell too far behind on acknowledgements. */
 const ZOMBIE_CLOSE_CODE = 4002;
 
+/** Monotonic timestamp of the last user-wide socket revocation. */
+const REVOCATION_WATERMARK_KEY = 'revokedAllAt';
+
+function parseMintedAt(raw: string | null): number | null {
+  if (raw === null || !/^\d+$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
 type SerializedState = {
   contexts: string[];
   seq: number;
@@ -45,7 +54,16 @@ export class UserSessionDO extends DurableObject<Env> {
         return new Response('Expected WebSocket upgrade', { status: 426 });
       }
 
-      const deviceSessionId = new URL(request.url).searchParams.get('deviceSessionId');
+      const url = new URL(request.url);
+      const deviceSessionId = url.searchParams.get('deviceSessionId');
+      const revokedAllAt = this.ctx.storage.kv.get<unknown>(REVOCATION_WATERMARK_KEY);
+      if (typeof revokedAllAt === 'number') {
+        const mintedAt = parseMintedAt(url.searchParams.get('mintedAt'));
+        if (mintedAt === null || mintedAt <= revokedAllAt) {
+          logger.debug('fetch: rejecting ticket minted before revocation');
+          return new Response('Unauthorized', { status: 401 });
+        }
+      }
       const accept = () => {
         const pair = new WebSocketPair();
         const [client, server] = [pair[0], pair[1]];
@@ -230,6 +248,9 @@ export class UserSessionDO extends DurableObject<Env> {
 
   /** Close every live socket for the user, including legacy sockets with no device identity. */
   async closeAllSockets(): Promise<number> {
+    const previous = this.ctx.storage.kv.get<unknown>(REVOCATION_WATERMARK_KEY);
+    const previousAt = typeof previous === 'number' ? previous : 0;
+    this.ctx.storage.kv.put(REVOCATION_WATERMARK_KEY, Math.max(previousAt, Date.now()));
     this.deviceAdmission.close();
     const sockets = this.ctx.getWebSockets();
     for (const ws of sockets) {

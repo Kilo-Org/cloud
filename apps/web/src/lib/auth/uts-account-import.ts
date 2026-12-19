@@ -189,7 +189,9 @@ export async function observeUtsAuthMethod(
   account: Account,
   profile: unknown,
   githubEmails: () => Promise<unknown>,
-  receipt: Receipt
+  receipt: Receipt,
+  /** The client that authenticated the callback, when it can differ from the env registration. */
+  clientIdOverride?: string
 ): Promise<UtsAuthMethodObservation | undefined> {
   const provider = method.provider;
   if (
@@ -200,7 +202,10 @@ export async function observeUtsAuthMethod(
   )
     return undefined;
 
-  const registration = registrations[provider];
+  const registration = {
+    ...registrations[provider],
+    ...(clientIdOverride === undefined ? {} : { clientId: clientIdOverride }),
+  };
   const claims = authenticatedClaimSchema.safeParse(profile).data;
   if (account.provider !== provider || !registration.clientId || !claims) return receipt;
   if (

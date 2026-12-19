@@ -10,6 +10,7 @@ import {
   PROBE_REVISION,
 } from '../measurement-revision';
 import type { OfflineSweep } from '../scoreboard/schema';
+import { sqliteD1 } from '../../test/sqlite-d1';
 import {
   PROBE_ROUTE_KEYS,
   agenticRoutesWithoutCandidates,
@@ -46,38 +47,6 @@ const SCHEMA_SQL = `
     PRIMARY KEY (run_id, model, variant, case_id, rep)
   );
 `;
-
-function binding(sqlite: DatabaseSync): D1Database {
-  return {
-    prepare(sqlText: string) {
-      const statement = sqlite.prepare(sqlText);
-      return {
-        bind(...params: unknown[]) {
-          return {
-            async all() {
-              return { results: statement.all(...(params as never[])) };
-            },
-            async run() {
-              const outcome = statement.run(...(params as never[]));
-              return { success: true, results: [], meta: { changes: Number(outcome.changes) } };
-            },
-            async raw() {
-              return statement.all(...(params as never[])).map(row => Object.values(row));
-            },
-          };
-        },
-        async all() {
-          return { results: statement.all() };
-        },
-      };
-    },
-    async batch(statements: { run(): Promise<unknown> }[]) {
-      const results = [];
-      for (const statement of statements) results.push(await statement.run());
-      return results;
-    },
-  } as unknown as D1Database;
-}
 
 const MODEL = 'meta/muse-ember';
 const VARIANT = 'high';
@@ -146,7 +115,7 @@ describe('probe eligibility (real SQLite)', () => {
   beforeEach(() => {
     sqlite = new DatabaseSync(':memory:');
     sqlite.exec(SCHEMA_SQL);
-    db = binding(sqlite);
+    db = sqliteD1(sqlite);
     sqlite
       .prepare(
         `INSERT INTO benchmark_runs (id, router, kind, status, started_at, engine_identity, repetitions)

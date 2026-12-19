@@ -2089,34 +2089,54 @@ export async function getRoutingCaseResultsForEntries(
   db: D1Database,
   entries: readonly { entry: BenchmarkPair; runId: string }[]
 ): Promise<OfflineSweep['pairs']> {
+  if (entries.length === 0) return [];
   const pairs = new Map<string, OfflineSweep['pairs'][number]>();
   const orm = drizzle(db);
+  type RoutingCaseRow = {
+    model: string;
+    variant: string;
+    caseId: string;
+    routeKey: string | null;
+    rep: number;
+    score: number | null;
+    costUsd: number | null;
+    latencyMs: number;
+    error: string | null;
+  };
+  const queries = [];
   for (let offset = 0; offset < entries.length; offset += 30) {
     const chunk = entries.slice(offset, offset + 30);
-    const rows = await orm
-      .select({
-        model: caseResults.model,
-        variant: caseResults.variant,
-        caseId: caseResults.case_id,
-        routeKey: caseResults.route_key,
-        rep: caseResults.rep,
-        score: caseResults.score,
-        costUsd: caseResults.cost_usd,
-        latencyMs: caseResults.latency_ms,
-        error: caseResults.error,
-      })
-      .from(caseResults)
-      .where(
-        or(
-          ...chunk.map(({ entry, runId }) =>
-            and(
-              eq(caseResults.run_id, runId),
-              eq(caseResults.model, entry.model),
-              eq(caseResults.variant, variantToStorage(entry.variant))
+    queries.push(
+      orm
+        .select({
+          model: caseResults.model,
+          variant: caseResults.variant,
+          caseId: caseResults.case_id,
+          routeKey: caseResults.route_key,
+          rep: caseResults.rep,
+          score: caseResults.score,
+          costUsd: caseResults.cost_usd,
+          latencyMs: caseResults.latency_ms,
+          error: caseResults.error,
+        })
+        .from(caseResults)
+        .where(
+          or(
+            ...chunk.map(({ entry, runId }) =>
+              and(
+                eq(caseResults.run_id, runId),
+                eq(caseResults.model, entry.model),
+                eq(caseResults.variant, variantToStorage(entry.variant))
+              )
             )
           )
         )
-      );
+    );
+  }
+  const resultSets = (await orm.batch(
+    queries as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
+  )) as unknown as RoutingCaseRow[][];
+  for (const rows of resultSets) {
     for (const row of rows) {
       if (row.routeKey === null) continue;
       const variant = variantFromStorage(row.variant);
@@ -2193,17 +2213,22 @@ export async function countProbeCaseResults(
   if (params.pairs.length === 0 || params.caseIds.length === 0) return [];
   const caseIds = JSON.stringify(params.caseIds);
   const counts = new Map<string, ProbeCaseCount>();
+  const statements: D1PreparedStatement[] = [];
   for (let offset = 0; offset < params.pairs.length; offset += PROBE_CASE_PAIR_BATCH_SIZE) {
     const batch = params.pairs.slice(offset, offset + PROBE_CASE_PAIR_BATCH_SIZE);
-    const { results } = await db
-      .prepare(probeCaseCountStatement(batch.length))
-      .bind(
-        ...batch.flatMap(pair => [pair.runId, pair.model, pair.variant]),
-        caseIds,
-        params.revision
-      )
-      .all<ProbeCaseCount>();
-    for (const row of results) {
+    statements.push(
+      db
+        .prepare(probeCaseCountStatement(batch.length))
+        .bind(
+          ...batch.flatMap(pair => [pair.runId, pair.model, pair.variant]),
+          caseIds,
+          params.revision
+        )
+    );
+  }
+  const results = await db.batch<ProbeCaseCount>(statements);
+  for (const result of results) {
+    for (const row of result.results) {
       counts.set(`${row.run_id}\u0000${row.model}\u0000${row.variant}`, row);
     }
   }
@@ -2908,12 +2933,13 @@ export async function markProfilesRunningForRun(
 ): Promise<BenchmarkPair[]> {
   if (entries.length === 0) return [];
   const orm = drizzle(db);
-  // Returns the entries this run actually claimed. An entry already claimed by
-  // another run updates 0 rows and is dropped, so the pair is measured once
-  // instead of being benchmarked (and billed) twice.
-  const claimed: BenchmarkPair[] = [];
-  for (const entry of entries) {
-    const result = await orm
+  const router = current.router ?? 'efficient';
+  // Returns the entries this run actually claimed, in input order. An entry
+  // already claimed by another run updates 0 rows and is dropped, so the pair
+  // is measured once instead of being benchmarked (and billed) twice.
+  const claimed = new Array<boolean>(entries.length).fill(false);
+  const claimStatements = entries.map(entry =>
+    orm
       .update(benchmarkProfiles)
       .set({
         status: 'running',
@@ -2926,7 +2952,7 @@ export async function markProfilesRunningForRun(
         and(
           eq(benchmarkProfiles.model, entry.model),
           eq(benchmarkProfiles.variant, variantToStorage(entry.variant)),
-          eq(benchmarkProfiles.router, current.router ?? 'efficient'),
+          eq(benchmarkProfiles.router, router),
           eq(benchmarkProfiles.engine_identity, current.engineIdentity),
           eq(benchmarkProfiles.repetitions, current.repetitions),
           or(
@@ -2934,32 +2960,54 @@ export async function markProfilesRunningForRun(
             and(eq(benchmarkProfiles.status, 'running'), eq(benchmarkProfiles.run_id, runId))
           )
         )
-      );
-    if ((result.meta.changes ?? 0) > 0) {
-      claimed.push(entry);
-      continue;
+      )
+  );
+  const claimResults = (await orm.batch(
+    claimStatements as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
+  )) as Array<{ meta: { changes?: number } }>;
+  // A paid launch never re-measures an already-served pair, and a remeasure it claimed
+  // would be orphaned by the guarded release that only returns `benchmark_profiles` rows.
+  // So a caller that proves it owns only fresh slots opts out of this fallback entirely.
+  const remeasureIndices: number[] = [];
+  for (let index = 0; index < entries.length; index++) {
+    if ((claimResults[index]?.meta.changes ?? 0) > 0) {
+      claimed[index] = true;
+    } else if (options.includeRemeasures !== false) {
+      remeasureIndices.push(index);
     }
-    // A paid launch never re-measures an already-served pair, and a remeasure it claimed
-    // would be orphaned by the guarded release that only returns `benchmark_profiles` rows.
-    // So a caller that proves it owns only fresh slots opts out of this fallback entirely.
-    if (options.includeRemeasures === false) continue;
-    const remeasure = await orm
-      .update(profileRemeasures)
-      .set({ run_id: runId, claimed_at: nowIso })
-      .where(
-        and(
-          eq(profileRemeasures.model, entry.model),
-          eq(profileRemeasures.variant, variantToStorage(entry.variant)),
-          eq(profileRemeasures.router, current.router ?? 'efficient'),
-          eq(profileRemeasures.engine_identity, current.engineIdentity),
-          eq(profileRemeasures.repetitions, current.repetitions),
-          isNull(profileRemeasures.run_id),
-          readyProfileForRemeasure()
-        )
-      );
-    if ((remeasure.meta.changes ?? 0) > 0) claimed.push(entry);
   }
-  return claimed;
+  if (remeasureIndices.length > 0) {
+    const remeasureStatements = remeasureIndices.flatMap(index => {
+      const entry = entries[index];
+      if (!entry) return [];
+      return [
+        orm
+          .update(profileRemeasures)
+          .set({ run_id: runId, claimed_at: nowIso })
+          .where(
+            and(
+              eq(profileRemeasures.model, entry.model),
+              eq(profileRemeasures.variant, variantToStorage(entry.variant)),
+              eq(profileRemeasures.router, router),
+              eq(profileRemeasures.engine_identity, current.engineIdentity),
+              eq(profileRemeasures.repetitions, current.repetitions),
+              isNull(profileRemeasures.run_id),
+              readyProfileForRemeasure()
+            )
+          ),
+      ];
+    });
+    const remeasureResults = (await orm.batch(
+      remeasureStatements as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
+    )) as Array<{ meta: { changes?: number } }>;
+    for (let index = 0; index < remeasureIndices.length; index++) {
+      const entryIndex = remeasureIndices[index];
+      if (entryIndex !== undefined && (remeasureResults[index]?.meta.changes ?? 0) > 0) {
+        claimed[entryIndex] = true;
+      }
+    }
+  }
+  return entries.filter((_, index) => claimed[index]);
 }
 
 function readyProfileForRemeasure() {
@@ -3965,12 +4013,13 @@ export async function listReadyCurrentProfilesForEntries(
   if (entries.length === 0) return [];
   const models = [...new Set(entries.map(e => e.model))];
   const orm = drizzle(db);
+  type ReadyProfileRow = { model: string; variant: string; run_id: string | null };
   // One bound variable per model. The platform decider list is unbounded, so
   // chunk rather than let a long list trip D1's ceiling.
-  const rows: Array<{ model: string; variant: string; run_id: string | null }> = [];
+  const queries = [];
   for (let i = 0; i < models.length; i += PROFILE_ENTRY_FILTER_BATCH_SIZE) {
-    rows.push(
-      ...(await orm
+    queries.push(
+      orm
         .select({
           model: benchmarkProfiles.model,
           variant: benchmarkProfiles.variant,
@@ -3985,9 +4034,13 @@ export async function listReadyCurrentProfilesForEntries(
             eq(benchmarkProfiles.engine_identity, current.engineIdentity),
             eq(benchmarkProfiles.repetitions, current.repetitions)
           )
-        ))
+        )
     );
   }
+  const resultSets = (await orm.batch(
+    queries as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
+  )) as unknown as ReadyProfileRow[][];
+  const rows = resultSets.flat();
   const wanted = new Set(entries.map(e => exactPairKey(e.model, e.variant)));
   return rows
     .filter(row => wanted.has(exactPairKey(row.model, variantFromStorage(row.variant))))
@@ -4014,15 +4067,19 @@ export async function getSummariesForRuns(
   // requeue — chunk it rather than let it trip D1's ceiling and freeze the
   // published table behind a swallowed error.
   const ids = [...runIds];
-  const summaries: BenchmarkModelSummaryWithRun[] = [];
+  const queries = [];
   for (let i = 0; i < ids.length; i += PROFILE_ENTRY_FILTER_BATCH_SIZE) {
-    const rows = await orm
-      .select()
-      .from(modelSummaries)
-      .where(inArray(modelSummaries.run_id, ids.slice(i, i + PROFILE_ENTRY_FILTER_BATCH_SIZE)));
-    summaries.push(...rows.map(mapSummaryRowWithRun));
+    queries.push(
+      orm
+        .select()
+        .from(modelSummaries)
+        .where(inArray(modelSummaries.run_id, ids.slice(i, i + PROFILE_ENTRY_FILTER_BATCH_SIZE)))
+    );
   }
-  return summaries;
+  const resultSets = (await orm.batch(
+    queries as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
+  )) as unknown as ModelSummaryRow[][];
+  return resultSets.flat().map(mapSummaryRowWithRun);
 }
 
 /**

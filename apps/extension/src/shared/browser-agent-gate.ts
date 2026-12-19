@@ -30,7 +30,8 @@ import {
   readFrameOwners,
 } from './browser-agent-frames';
 import type { AgentFrameInventory, BrowserAgentFrame } from './browser-agent-frames';
-import { readIsolatedHostedFrame } from './browser-agent-isolated-probe';
+import { readIsolatedTargetProbe } from './browser-agent-isolated-probe';
+import type { IsolatedTargetProbeAnswer } from './browser-agent-isolated-probe';
 import {
   argumentStringOf as argumentString,
   classifyFocusedElement,
@@ -216,7 +217,36 @@ interface PreflightMemo {
   readonly readFrameOwners: () => Promise<ReadonlyMap<string, number>>;
   /** Target frame resolution by target text. */
   readonly targetFrames: Map<string, Promise<TargetFrame | undefined>>;
+  /** Combined isolated target probe answers by target text; one injection per target. */
+  readonly targetProbes: Map<string, Promise<IsolatedTargetProbeAnswer | undefined>>;
 }
+
+/** Reads a selector target's combined probe answer once, memoized by target text for one preflight. */
+const isolatedTargetProbeOf = (
+  session: GateSession,
+  target: string,
+  selector: string,
+  frameId: number | undefined,
+  memo?: PreflightMemo
+): Promise<IsolatedTargetProbeAnswer | undefined> => {
+  const isolatedProbe = session.isolatedProbe;
+
+  if (isolatedProbe === undefined) {
+    return Promise.resolve(undefined);
+  }
+
+  const cached = memo?.targetProbes.get(target);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const pending = readIsolatedTargetProbe(isolatedProbe, selector, frameId);
+
+  memo?.targetProbes.set(target, pending);
+
+  return pending;
+};
 
 /** Releases a remote handle after its last use; cleanup failures never change the outcome. */
 const releaseRemoteObject = async (session: GateSession, objectId: string): Promise<void> => {
@@ -376,13 +406,18 @@ const resolveTargetFrameOf = async (
 
   // Without a debugger protocol the probe names the frame a frame element hosts (Firefox).
   if (session.isolatedProbe !== undefined && resolved.kind === 'selector') {
-    const hosted = await readIsolatedHostedFrame(
-      session.isolatedProbe,
+    const answer = await isolatedTargetProbeOf(
+      session,
+      target,
       resolved.selector,
-      resolved.frameId
+      resolved.frameId,
+      memo
     );
+    const hosted = answer?.hostedFrame;
     const frame =
-      hosted === undefined ? undefined : frames.find(candidate => candidate.id === hosted.frameId);
+      hosted === undefined || hosted.frameId === undefined
+        ? undefined
+        : frames.find(candidate => candidate.id === hosted.frameId);
 
     // The document holding the element: the tab's own, or the spliced child frame a ref came from.
     const holder =
@@ -578,6 +613,7 @@ const sensitiveStepFor = async (input: {
   readonly framePageUnknown?: boolean;
   /** Handles the main frame's isolated world resolved for ref targets during this preflight. */
   readonly mainNodeObjectIds: ReadonlyMap<number, string>;
+  readonly memo: PreflightMemo;
   readonly origin: string;
   readonly pageUrl: string | undefined;
   readonly resolveTarget: TargetResolver;
@@ -677,7 +713,25 @@ const sensitiveStepFor = async (input: {
           }
         }
 
-        return await classifyTargetElement(input.session, target, mainFrameId, classifiable);
+        const readTargetProbe =
+          input.session.isolatedProbe !== undefined && resolved?.kind === 'selector'
+            ? () =>
+                isolatedTargetProbeOf(
+                  input.session,
+                  target,
+                  resolved.selector,
+                  resolved.frameId,
+                  input.memo
+                )
+            : undefined;
+
+        return await classifyTargetElement(
+          input.session,
+          target,
+          mainFrameId,
+          classifiable,
+          readTargetProbe
+        );
       } catch {
         return { cause: 'the target could not be inspected', kind: 'unknown' } as const;
       }
@@ -766,6 +820,7 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
         frames.filter(frame => frame.parentId !== undefined).map(frame => frame.id)
       )),
     targetFrames: new Map(),
+    targetProbes: new Map(),
   };
 
   // `browser_tabs` is one tool over four actions: list filters per tab and select/close are checked by the handler against the group and `act`; only `new` navigates, so it needs the destination's `navigate` grant here.
@@ -978,6 +1033,7 @@ const evaluateResolvedPreflight = async (
     ...(targetFrame?.frame === true && pageUrl === undefined ? { framePageUnknown: true } : {}),
     frames,
     mainNodeObjectIds: memo.mainNodeObjectIds,
+    memo,
     origin,
     pageUrl,
     resolveTarget,

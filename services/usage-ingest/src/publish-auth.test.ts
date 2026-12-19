@@ -1,4 +1,5 @@
 import { LOCAL_STS_ISSUER, STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
+import { USAGE_INGEST_PRODUCTION_ORIGIN } from '@kilocode/usage-contracts';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from './index';
 import { enkryptRecord } from './enkrypt-usage.test-fixture';
@@ -540,5 +541,9 @@ describe('protected-resource metadata', () => {
     expect(named).toBe(`${USAGE_INGEST_RESOURCE_ORIGINS.production}${RESOURCE_METADATA_PATH}`);
     const served = await worker.fetch(new Request(named ?? 'https://missing.test/'), env);
     expect(served.status).toBe(200);
+  });
+
+  it('uses the shared production usage-ingest origin', () => {
+    expect(USAGE_INGEST_RESOURCE_ORIGINS.production).toBe(USAGE_INGEST_PRODUCTION_ORIGIN);
   });
 });

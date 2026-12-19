@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { ABUSE_CLASSIFICATION, type KiloOrganizationId } from './schema-types';
 import {
   RoutingUsageMetadataSchema,
+  USAGE_INGEST_PRODUCTION_ORIGIN,
   UsageRecordRequestSchema,
   UsageRecordResponseSchema,
   toUsageRecordWireBody,
@@ -511,5 +512,13 @@ describe('UsageRecordResponseSchema', () => {
     const response = validResponse();
     response.result.createdAt = '2026-04-29 01:16:12.945+00';
     expect(UsageRecordResponseSchema.safeParse(response).success).toBe(true);
+  });
+});
+
+describe('USAGE_INGEST_PRODUCTION_ORIGIN', () => {
+  test('is a canonical https origin without trailing path', () => {
+    const origin = new URL(USAGE_INGEST_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(USAGE_INGEST_PRODUCTION_ORIGIN);
   });
 });

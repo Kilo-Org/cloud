@@ -147,7 +147,13 @@ vi.mock('../kms-envelope', async () => {
 
 import { KiloClawInstance } from './kiloclaw-instance';
 import { buildChannelConfigPatch } from './kiloclaw-instance/channel-config';
-import { decryptChannelTokens } from '../kms-envelope';
+import {
+  buildKiloClawChannelSecretAad,
+  createKiloClawKmsEncrypter,
+  decryptChannelTokens,
+} from '../kms-envelope';
+import { EncryptedEnvelopeSchema } from '../schemas/instance-config';
+import { fakeKmsBinding } from '../test-utils';
 import type * as KmsEnvelopeModule from '../kms-envelope';
 import { destroyRetryDelay } from './kiloclaw-instance/log';
 import * as flyClient from '../fly/client';
@@ -3878,6 +3884,11 @@ describe('updateChannels', () => {
 
     await instance.updateChannels({ discordBotToken: discordEnvelope });
 
+    expect(decryptChannelTokens).toHaveBeenLastCalledWith(
+      'sandbox-1',
+      expect.objectContaining({ discordBotToken: discordEnvelope }),
+      expect.anything()
+    );
     const patchCall = fetchMock.mock.calls.find(
       (c: unknown[]) => typeof c[0] === 'string' && c[0].includes('/_kilo/config/patch')
     );
@@ -3932,6 +3943,11 @@ describe('updateChannels', () => {
       discordBotToken: discordEnvelope,
     });
 
+    expect(decryptChannelTokens).toHaveBeenLastCalledWith(
+      'sandbox-1',
+      { discordBotToken: discordEnvelope },
+      expect.anything()
+    );
     const channels = storage._store.get('channels') as Record<string, unknown>;
     expect(channels.telegramBotToken).toBeUndefined();
     expect(channels.discordBotToken).toEqual(discordEnvelope);
@@ -3954,6 +3970,49 @@ describe('updateChannels', () => {
         },
       },
     });
+    expect(storage._store.get('channelsApplyPending')).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it('decrypts a gcp-kms channel token sealed under its sandboxId without the RSA key', async () => {
+    const actual = await vi.importActual<typeof KmsEnvelopeModule>('../kms-envelope');
+    vi.mocked(decryptChannelTokens).mockImplementationOnce(actual.decryptChannelTokens);
+    const { binding, urls } = fakeKmsBinding();
+    const env = {
+      ...createFakeEnv(),
+      FLY_APP_NAME: 'channels-app',
+      AGENT_ENV_VARS_PRIVATE_KEY: '',
+      KMS_GCP: binding,
+    };
+    const sealed = await createKiloClawKmsEncrypter({ KMS_GCP: binding })?.encrypt(
+      'kms-telegram-token',
+      buildKiloClawChannelSecretAad('sandbox-1', 'telegramBotToken')
+    );
+    const kmsEnvelope = EncryptedEnvelopeSchema.parse(JSON.parse(sealed ?? 'null'));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { instance, storage } = createInstance(undefined, env);
+    await seedRunning(storage, { flyMachineId: 'machine-1', sandboxId: 'sandbox-1' });
+
+    await instance.updateChannels({ telegramBotToken: kmsEnvelope });
+
+    const patchCall = fetchMock.mock.calls.find(
+      (c: unknown[]) => typeof c[0] === 'string' && c[0].includes('/_kilo/config/patch')
+    );
+    expect(patchCall).toBeDefined();
+    const [, init] = patchCall as [unknown, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({
+      channels: {
+        telegram: { botToken: 'kms-telegram-token', enabled: true, dmPolicy: 'pairing' },
+      },
+      plugins: { entries: { telegram: { enabled: true } } },
+    });
+    expect(urls.filter(url => url.endsWith(':decrypt'))).toHaveLength(1);
     expect(storage._store.get('channelsApplyPending')).toBe(false);
     vi.unstubAllGlobals();
   });
@@ -11226,6 +11285,11 @@ describe('flushPendingConfigToGateway: alarm retry for pending identity/exec/cha
 
     await instance.alarm();
 
+    expect(decryptChannelTokens).toHaveBeenLastCalledWith(
+      'sandbox-1',
+      expect.objectContaining({ telegramBotToken: expect.anything() }),
+      expect.anything()
+    );
     const patchCall = fetchMock.mock.calls.find(
       (c: unknown[]) => typeof c[0] === 'string' && c[0].includes('/_kilo/config/patch')
     );

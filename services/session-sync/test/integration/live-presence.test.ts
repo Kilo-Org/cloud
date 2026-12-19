@@ -1703,6 +1703,65 @@ describe('live instance commands', () => {
     }
     expect(new Set(unknowns)).toEqual(new Set(commands.map(command => command.commandID)));
   });
+
+  it('wakes an empty command-route table with a single probe query', async () => {
+    const { stub } = await headlessHost();
+    const statements = await runInDurableObject(stub, async (_instance, state) => {
+      const exec = vi.spyOn(state.storage.sql, 'exec');
+      const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+      try {
+        new SessionPresenceDO(state, testEnv);
+        const initialization = initialize.mock.results.at(-1);
+        if (initialization?.type !== 'return')
+          throw new Error('Presence initialization was not captured');
+        await initialization.value;
+        return exec.mock.calls.map(([statement]) => String(statement));
+      } finally {
+        exec.mockRestore();
+        initialize.mockRestore();
+      }
+    });
+    const routeQueries = statements.filter(statement =>
+      statement.includes('presence_command_routes')
+    );
+    expect(routeQueries).toHaveLength(1);
+  });
+
+  it('clears command routes on wake when no sockets are active', async () => {
+    const { stub, runner, controller, instanceID } = await headlessHost();
+    const command = instanceCommand(instanceID, 'orphan_me');
+    controller.ws.send(JSON.stringify(command));
+    await runner.next('orphan_me');
+    await controller.next('command_status');
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (const ws of state.getWebSockets()) ws.serializeAttachment({ corrupt: true });
+    });
+    const statements = await runInDurableObject(stub, async (_instance, state) => {
+      const exec = vi.spyOn(state.storage.sql, 'exec');
+      const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+      try {
+        new SessionPresenceDO(state, testEnv);
+        const initialization = initialize.mock.results.at(-1);
+        if (initialization?.type !== 'return')
+          throw new Error('Presence initialization was not captured');
+        await initialization.value;
+        return exec.mock.calls.map(([statement]) => String(statement));
+      } finally {
+        exec.mockRestore();
+        initialize.mockRestore();
+      }
+    });
+    const routeQueries = statements.filter(statement =>
+      statement.includes('presence_command_routes')
+    );
+    expect(routeQueries.length).toBeGreaterThan(0);
+    expect(routeQueries.length).toBeLessThanOrEqual(2);
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(
+        drizzle(state.storage, { logger: false }).select().from(presenceCommandRoutes).all()
+      ).toEqual([]);
+    });
+  });
 });
 
 describe('Cloud Agent presence runner tickets', () => {

@@ -276,52 +276,62 @@ export class SessionPresenceDO extends DurableObject<Env> {
         const saved = await ctx.storage.get<unknown>('watches');
         if (saved !== undefined) this.watches = z.array(watchSchema).max(WATCH_LIMIT).parse(saved);
         this.alarmAt = await ctx.storage.getAlarm();
-        // Indexed bulk deletes finish expired and orphaned command routes on wake.
+        // An object with no routes pays a single LIMIT 1 probe instead of running the
+        // indexed bulk cleanup on every wake.
         const now = Date.now();
-        if (active.size === 0) {
-          this.notifyUnknown(this.db.delete(presenceCommandRoutes).returning().all());
-        } else {
-          const removed = [
-            ...this.db
-              .delete(presenceCommandRoutes)
-              .where(lte(presenceCommandRoutes.expires_at, now))
-              .returning()
-              .all(),
-            ...this.db
-              .delete(presenceCommandRoutes)
-              .where(isNull(presenceCommandRoutes.controller_connection_id))
-              .returning()
-              .all(),
-          ];
-          const orphanedRunners = this.db
-            .selectDistinct({ id: presenceCommandRoutes.runner_connection_id })
+        const hasRoutes =
+          this.db
+            .select({ commandID: presenceCommandRoutes.command_id })
             .from(presenceCommandRoutes)
-            .all()
-            .map(row => row.id)
-            .filter(id => !active.has(id));
-          const orphanedControllers = this.db
-            .selectDistinct({ id: presenceCommandRoutes.controller_connection_id })
-            .from(presenceCommandRoutes)
-            .all()
-            .map(row => row.id)
-            .filter((id): id is string => id !== null && !active.has(id));
-          for (const chunk of chunks(orphanedRunners))
-            removed.push(
+            .limit(1)
+            .get() !== undefined;
+        if (hasRoutes) {
+          if (active.size === 0) {
+            // No active sockets means no waiters or controllers to notify.
+            this.db.delete(presenceCommandRoutes).run();
+          } else {
+            const removed = [
               ...this.db
                 .delete(presenceCommandRoutes)
-                .where(inArray(presenceCommandRoutes.runner_connection_id, chunk))
+                .where(lte(presenceCommandRoutes.expires_at, now))
                 .returning()
-                .all()
-            );
-          for (const chunk of chunks(orphanedControllers))
-            removed.push(
+                .all(),
               ...this.db
                 .delete(presenceCommandRoutes)
-                .where(inArray(presenceCommandRoutes.controller_connection_id, chunk))
+                .where(isNull(presenceCommandRoutes.controller_connection_id))
                 .returning()
-                .all()
-            );
-          this.notifyUnknown(removed);
+                .all(),
+            ];
+            const orphanedRunners = this.db
+              .selectDistinct({ id: presenceCommandRoutes.runner_connection_id })
+              .from(presenceCommandRoutes)
+              .all()
+              .map(row => row.id)
+              .filter(id => !active.has(id));
+            const orphanedControllers = this.db
+              .selectDistinct({ id: presenceCommandRoutes.controller_connection_id })
+              .from(presenceCommandRoutes)
+              .all()
+              .map(row => row.id)
+              .filter((id): id is string => id !== null && !active.has(id));
+            for (const chunk of chunks(orphanedRunners))
+              removed.push(
+                ...this.db
+                  .delete(presenceCommandRoutes)
+                  .where(inArray(presenceCommandRoutes.runner_connection_id, chunk))
+                  .returning()
+                  .all()
+              );
+            for (const chunk of chunks(orphanedControllers))
+              removed.push(
+                ...this.db
+                  .delete(presenceCommandRoutes)
+                  .where(inArray(presenceCommandRoutes.controller_connection_id, chunk))
+                  .returning()
+                  .all()
+              );
+            this.notifyUnknown(removed);
+          }
         }
         this.db
           .delete(presenceCommandRates)

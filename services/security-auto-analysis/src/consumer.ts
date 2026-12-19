@@ -80,6 +80,7 @@ type TransitionParams = {
   errorMessage?: string;
   incrementAttempt?: boolean;
   nextRetryAt?: Date | null;
+  preserveUnconfirmedRegistrationMarker?: boolean;
   logContext?: Omit<
     QueueTransitionContext,
     'queueId' | 'fromState' | 'toState' | 'failureCode' | 'outcome'
@@ -245,6 +246,7 @@ async function markQueuePendingState(params: TransitionParams): Promise<QueueTra
     errorMessage: params.errorMessage ?? null,
     incrementAttempt: params.incrementAttempt ?? false,
     nextRetryAt: params.nextRetryAt ? params.nextRetryAt.toISOString() : null,
+    preserveUnconfirmedRegistrationMarker: params.preserveUnconfirmedRegistrationMarker ?? false,
   });
 
   const attemptCount =
@@ -272,7 +274,9 @@ async function markQueuePendingState(params: TransitionParams): Promise<QueueTra
  * Returns every claim this message still owns to `queued`, so the message retry can claim the
  * rows again. The claim token fences each write: a row the loop already settled keeps its
  * outcome. A released claim is not a business attempt, so it neither increments `attempt_count`
- * nor records a failure code, matching what reconciliation does for stale pending rows.
+ * nor records a failure code, matching what reconciliation does for stale pending rows. A pending
+ * row carrying the unconfirmed registration marker is left untouched so stale reconciliation fails
+ * it instead of relaunching an ambiguous start.
  */
 async function releasePendingClaims(params: {
   db: WorkerDb;
@@ -287,6 +291,7 @@ async function releasePendingClaims(params: {
         rowId: row.id,
         claimToken: row.claim_token,
         status: 'queued',
+        preserveUnconfirmedRegistrationMarker: true,
         logContext: {
           jobId: params.jobId,
           owner: params.owner,
@@ -485,33 +490,46 @@ async function processOwnerMessage(params: {
   ): Promise<void> => {
     const ownerKey = queueOwnerKey(launchOwner);
 
+    let actorResolution: Awaited<ReturnType<typeof resolveAutoAnalysisActor>>;
     try {
-      const actorResolution = await ensureOwnerActorResolution(launchOwner);
-      if (!actorResolution) {
-        try {
-          await ensureMarkOwnerActorResolutionFailure(launchOwner);
-        } catch (error) {
-          logger.warn('Failed to mark owner actor resolution failure', {
-            owner_type: launchOwner.type,
-            owner_id: launchOwner.id,
-            finding_id: row.finding_id,
-            queue_id: row.id,
-            exception_name: sanitizedExceptionName(error),
-          });
-        }
-        await settleClaim(row, launchOwner, {
-          status: 'queued',
-          failureCode: 'ACTOR_RESOLUTION_FAILED',
-          nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
+      actorResolution = await ensureOwnerActorResolution(launchOwner);
+    } catch (error) {
+      await settleClaim(row, launchOwner, {
+        status: 'queued',
+        failureCode: 'REQUEUE_TEMPORARY_PRECONDITION',
+        errorMessage: error instanceof Error ? error.message : String(error),
+        incrementAttempt: false,
+        nextRetryAt: nextRetryAt(row.attempt_count),
+      });
+      return;
+    }
+
+    if (!actorResolution) {
+      try {
+        await ensureMarkOwnerActorResolutionFailure(launchOwner);
+      } catch (error) {
+        logger.warn('Failed to mark owner actor resolution failure', {
+          owner_type: launchOwner.type,
+          owner_id: launchOwner.id,
+          finding_id: row.finding_id,
+          queue_id: row.id,
+          exception_name: sanitizedExceptionName(error),
         });
-        return;
       }
+      await settleClaim(row, launchOwner, {
+        status: 'queued',
+        failureCode: 'ACTOR_RESOLUTION_FAILED',
+        nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
+      });
+      return;
+    }
 
-      const actorLog = {
-        userId: actorResolution.user.id,
-        mode: actorResolution.mode,
-      };
+    const actorLog = {
+      userId: actorResolution.user.id,
+      mode: actorResolution.mode,
+    };
 
+    try {
       const requeueForCreditGate = () =>
         settleClaim(row, launchOwner, {
           status: 'queued',

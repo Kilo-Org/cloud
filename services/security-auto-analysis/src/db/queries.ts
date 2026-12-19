@@ -332,6 +332,7 @@ export async function updateQueueFromPending(
     errorMessage: string | null;
     incrementAttempt: boolean;
     nextRetryAt: string | null;
+    preserveUnconfirmedRegistrationMarker?: boolean;
   }
 ): Promise<{ updated: boolean; attemptCount: number | null }> {
   const rows = await db.execute<{ attempt_count: number }>(sql`
@@ -361,6 +362,11 @@ export async function updateQueueFromPending(
     WHERE id = ${params.rowId}::uuid
       AND queue_status = 'pending'
       AND claim_token = ${params.claimToken}
+      AND (
+        NOT ${params.preserveUnconfirmedRegistrationMarker ?? false}
+        OR failure_code IS DISTINCT FROM 'START_CALL_AMBIGUOUS'
+        OR last_error_redacted IS DISTINCT FROM ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE}
+      )
     RETURNING attempt_count
   `);
 

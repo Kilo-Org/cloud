@@ -93,8 +93,16 @@ const working = (tool: Tool, call: ToolCall): Effect.Effect<ToolResult> =>
 const under = (wiring: Wiring, tool: Tool, asked: ToolCall): Effect.Effect<ToolResult> =>
   Effect.gen(function* () {
     const { wait: wanting, call } = wanted(asked);
-    const release = yield* Deferred.make<boolean>();
     const wait = Duration.fromInputUnsafe(waitFor(wiring, tool, wanting));
+    if (Duration.isZero(wait)) {
+      yield* Effect.forkIn(
+        Effect.flatMap(working(tool, call), result => report(wiring, call, result)),
+        wiring.scope,
+        { startImmediately: true }
+      );
+      return stillRunning(call);
+    }
+    const release = yield* Deferred.make<boolean>();
     /* The call joins `running` before it starts, so a caller who sees it start
        can always send it away, whatever the fork's own scheduling. */
     const { fiber, ended } = yield* whileWaiting(
@@ -124,6 +132,15 @@ const lateText = (call: ToolCall, result: ToolResult): string =>
   `The ${call.name} call you made earlier (id ${call.id}) has ` +
   `${result.failed ? 'failed' : 'finished'}:\n\n${result.body}`;
 
+/** Puts what a call eventually said in the line for a later round. */
+const report = (wiring: Wiring, call: ToolCall, result: ToolResult): Effect.Effect<void> =>
+  Effect.asVoid(
+    enqueue(wiring.pending, {
+      kind: 'toolResult',
+      parts: [{ kind: 'text', body: lateText(call, result) }],
+    })
+  );
+
 /** Hands the model on, and puts what the call says in the line when it says it. */
 const later = (
   wiring: Wiring,
@@ -132,12 +149,7 @@ const later = (
 ): Effect.Effect<ToolResult> =>
   Effect.as(
     Effect.forkIn(
-      Effect.flatMap(Fiber.join(fiber), result =>
-        enqueue(wiring.pending, {
-          kind: 'toolResult',
-          parts: [{ kind: 'text', body: lateText(call, result) }],
-        })
-      ),
+      Effect.flatMap(Fiber.join(fiber), result => report(wiring, call, result)),
       wiring.scope,
       { startImmediately: true }
     ),

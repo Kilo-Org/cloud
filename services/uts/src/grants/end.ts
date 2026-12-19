@@ -37,8 +37,6 @@ export async function revokeFirstPartyGrants(
 ): Promise<FirstPartyGrantRevocation[]> {
   const g = refreshGrants;
   const d = deviceSessions;
-  const needsFeed =
-    feedMode === 'credential' ? sql`grant_row.idle_expires_at > ${grantFeedCutoff}` : sql`true`;
   const { rows } = await tx.execute<{
     id: string;
     parent_grant_id: string | null;
@@ -46,7 +44,6 @@ export async function revokeFirstPartyGrants(
     client_id: string;
     audit_environment: string | null;
     device_session_id: string;
-    needs_feed: boolean;
     matched: boolean;
     session_amr: string[] | null;
   }>(sql`
@@ -70,8 +67,7 @@ export async function revokeFirstPartyGrants(
         grant_row.audit_environment,
         grant_row.device_session_id,
         grant_row.id IN (SELECT id FROM seeds) AS matched,
-        session.amr::text[] AS session_amr,
-        (${needsFeed}) AS needs_feed
+        session.amr::text[] AS session_amr
       FROM ${g} AS grant_row
       JOIN tree ON tree.id = grant_row.id
       LEFT JOIN ${d} AS session ON session.id = grant_row.device_session_id
@@ -91,8 +87,7 @@ export async function revokeFirstPartyGrants(
       targets.audit_environment,
       targets.device_session_id,
       targets.matched,
-      targets.session_amr,
-      targets.needs_feed
+      targets.session_amr
   `);
   if (rows.length === 0) return [];
   const ended = new Set(rows.map(row => row.id));
@@ -140,7 +135,19 @@ export async function revokeFirstPartyGrants(
         )
     `);
   }
-  const feed = rows.filter(row => row.needs_feed).map(row => row.id);
+  let feed: string[];
+  if (feedMode === 'conservative') {
+    feed = rows.map(row => row.id);
+  } else {
+    // Read the credential evidence only after a matching grant was found, so a role without
+    // SELECT on idle_expires_at (such as uts_import) can still run a no-op revocation.
+    const { rows: live } = await tx.execute<{ id: string }>(sql`
+      SELECT id FROM ${g}
+      WHERE id = ANY(${sql.param(rows.map(row => row.id))}::uuid[])
+        AND idle_expires_at > ${grantFeedCutoff}
+    `);
+    feed = live.map(row => row.id);
+  }
   if (feed.length !== 0) {
     await tx.execute(sql`
       INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)

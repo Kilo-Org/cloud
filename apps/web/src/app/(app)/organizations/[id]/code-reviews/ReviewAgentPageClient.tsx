@@ -348,6 +348,7 @@ export function ReviewAgentPageClient({
                 councilUiEnabled={councilUiEnabled}
                 conversionUiEnabled={conversionUiEnabled}
                 canManage={canManageGitLab}
+                localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
               />
             </TabsContent>
 
@@ -455,6 +456,7 @@ export function ReviewAgentPageClient({
                 councilUiEnabled={councilUiEnabled}
                 conversionUiEnabled={conversionUiEnabled}
                 canManage={canManageGitLab}
+                localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
               />
             </TabsContent>
 

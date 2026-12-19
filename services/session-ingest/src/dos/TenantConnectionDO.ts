@@ -8,7 +8,7 @@ import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { claimLiveRoster, readInterruptFence, releaseLiveRoster } from '../services/live-roster';
 import {
   rosterGrantSchema,
-  type InterruptTicket,
+  type InterruptDispatch,
   type RosterSelection,
 } from '../types/tenant-roster';
 import { checkUtsSession } from '../uts-user-gate';
@@ -97,7 +97,7 @@ export class TenantConnectionDO extends DurableObject<Env> {
     return this.selectedSocket(sub, target)?.instanceId ?? null;
   }
 
-  async dispatchInterrupt(ticket: InterruptTicket): Promise<DispatchResult> {
+  async dispatchInterrupt(ticket: InterruptDispatch): Promise<DispatchResult> {
     const { grant, target } = ticket;
     if (grant.organizationId !== target.organizationId) {
       return 'denied';

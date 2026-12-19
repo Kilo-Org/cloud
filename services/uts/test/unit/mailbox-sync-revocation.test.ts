@@ -425,6 +425,10 @@ describe('revokeFirstPartyGrants', () => {
         const compiled = dialect.sqlToQuery(query);
         queries.push({ text: compiled.sql, params: compiled.params });
         if (/WITH RECURSIVE/i.test(compiled.sql)) return { rows, rowCount: rows.length } as never;
+        if (/idle_expires_at/.test(compiled.sql)) {
+          const live = rows.filter(row => row.needs_feed).map(row => ({ id: row.id }));
+          return { rows: live, rowCount: live.length } as never;
+        }
         return { rows: [], rowCount: 0 } as never;
       },
     } as unknown as UtsDb;
@@ -491,7 +495,7 @@ describe('revokeFirstPartyGrants', () => {
     expect(revoke?.text).toMatch(/ORDER BY grant_row\.parent_grant_id NULLS FIRST, grant_row\.id/);
     expect(revoke?.text).toMatch(/FOR NO KEY UPDATE OF grant_row/);
     expect(revoke?.text).toContain('session.amr::text[] AS session_amr');
-    expect(revoke?.text).toContain('idle_expires_at');
+    expect(queries.some(query => query.text.includes('idle_expires_at'))).toBe(true);
 
     expect(result).toEqual([
       { id: 'parent', root: true, sessionAmr: ['email_code'] },
@@ -534,6 +538,6 @@ describe('revokeFirstPartyGrants', () => {
 
   it('never reads idle_expires_at in conservative feed mode', async () => {
     const { queries } = await run(rows, 'conservative');
-    expect(queries[0]?.text).not.toContain('idle_expires_at');
+    expect(queries.some(query => query.text.includes('idle_expires_at'))).toBe(false);
   });
 });

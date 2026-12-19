@@ -494,6 +494,9 @@ export const gatePasses = uts.table(
     index('gate_passes_browser_session_idx')
       .using('btree', table.browserSessionId)
       .where(sql`(browser_session_id IS NOT NULL)`),
+    index('gate_passes_open_session_action_idx')
+      .using('btree', table.browserSessionId, table.accountId, table.action, table.passedAt)
+      .where(sql`((status = 'open'::uts.gate_pass_status) AND (browser_session_id IS NOT NULL))`),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],

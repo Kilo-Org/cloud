@@ -1,6 +1,7 @@
 /* eslint-disable import/max-dependencies, max-lines, typescript-eslint/consistent-type-definitions -- One coordinator owns the settings watch, pairing watcher, transports, registry, and status; splitting it would spread a single state machine across modules. AGENTS.md prefers type over interface. */
 import { z } from 'zod';
 import { storage as extensionStorage } from '#imports';
+import { createSerialAsyncChain } from '../serial-async-chain';
 import {
   LOCAL_AGENTS_WATCHDOG_ALARM,
   STOP_ALL_LOCAL_AGENTS_COMMAND,
@@ -43,7 +44,6 @@ import type { LocalAgentPairingConsumption } from './pairing-consumption';
 import type { LocalAgentPairingEndpoint } from './pairing';
 import { createLocalAgentControllerRegistry } from './registry';
 import { LOCAL_AGENT_SETTINGS_STORAGE_KEY, loadLocalAgentSettings } from './settings';
-import { createSerialTaskQueue } from './storage';
 import type { LocalAgentStorageArea, LocalAgentStorageWatch } from './storage';
 import { saveLocalAgentStatus } from './status';
 import type { LocalAgentEndpointStatus } from './status';
@@ -287,7 +287,7 @@ export const startLocalAgentsHost = (
   /* Per loopback hub, the last time it was reachable, for the settings section's reconnecting/unreachable split. */
   const lastConnectedAt = new Map<string, number>();
   const cleanup: (() => void)[] = [];
-  const publish = createSerialTaskQueue();
+  const publish = createSerialAsyncChain();
   /* Pairing navigations can arrive before the first settings read answers. */
   const pendingPairings: { endpoint: LocalAgentPairingEndpoint; tabId: number }[] = [];
   /* One fragment pairs once, and only once its handshake succeeded. */
@@ -303,7 +303,7 @@ export const startLocalAgentsHost = (
   let publishedStatus = '';
 
   const publishStatus = (): Promise<void> =>
-    publish(async () => {
+    publish.enqueue(async () => {
       const endpoints = statusOf(connections, lastConnectedAt);
       const serialized = JSON.stringify(endpoints);
 

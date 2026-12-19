@@ -333,6 +333,20 @@ describe('environment setup tool execution', () => {
     await expect(
       run('get_environment_draft', {}, { ...auth, kiloUserId: 'other-user' })
     ).rejects.toMatchObject({ code: -32602 });
+    const unpublishedRpc = await rpc(
+      'tools/call',
+      { name: 'get_environment_draft', arguments: {} },
+      { ...auth, cloudAgentAuthority: normalAuthority }
+    );
+    expect(unpublishedRpc.error).toMatchObject({ code: -32602 });
+    expect(unpublishedRpc.result).toBeUndefined();
+    const mismatchRpc = await rpc(
+      'tools/call',
+      { name: 'get_environment_draft', arguments: {} },
+      { ...auth, kiloUserId: 'other-user' }
+    );
+    expect(mismatchRpc.error).toMatchObject({ code: -32602 });
+    expect(mismatchRpc.result).toBeUndefined();
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

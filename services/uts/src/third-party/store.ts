@@ -11,8 +11,9 @@ import {
   type IdentityStore,
   type IdentityStoreRun,
   type IdentityStoreSession,
+  type UtsDb,
   type WaitUntil,
-  withIdentityStore,
+  createIdentityStoreSession,
 } from '../db/client';
 import {
   accounts,
@@ -377,12 +378,30 @@ function cachedClient(
   };
 }
 
+type ThirdPartyStatementRunner = {
+  run: IdentityStoreRun;
+  release?: () => void;
+};
+
 /** Every third-party statement over one identity-store connection. */
 export function identityStoreThirdParty(
   store: IdentityStore,
   orgs: OrgsDirectory | null,
   sso: SsoAuthority | null
 ): ThirdPartyStore {
+  return identityStoreThirdPartyWithRunner({ run: work => work(store) }, orgs, sso);
+}
+
+function identityStoreThirdPartyWithRunner(
+  runner: ThirdPartyStatementRunner,
+  orgs: OrgsDirectory | null,
+  sso: SsoAuthority | null
+): ThirdPartyStore {
+  const drizzle = <Result>(work: (db: UtsDb) => PromiseLike<Result>): Promise<Result> =>
+    runner.run(store => store.drizzle(work));
+  const transaction = <Result>(work: (tx: UtsDb) => PromiseLike<Result>): Promise<Result> =>
+    runner.run(store => store.transaction(work));
+  const release = (): void => runner.release?.();
   const unavailable = () =>
     new IdentityStoreError('retryable', {
       sqlState: '40001',
@@ -400,9 +419,11 @@ export function identityStoreThirdParty(
     sessionTokenHash: Uint8Array
   ): Promise<OrgAuthority | null | undefined> => {
     if (sso === null) return undefined;
-    const target = await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    const target = await drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
     const connection = target?.connection ?? null;
-    return connection === null ? null : await ssoAuthorityForConnection(sso, connection);
+    if (connection === null) return null;
+    release();
+    return await ssoAuthorityForConnection(sso, connection);
   };
   /**
    * The consent pre-reads: one browser-session target for both the organization authority and
@@ -415,8 +436,12 @@ export function identityStoreThirdParty(
     requireSsoAuthority: boolean
   ): Promise<[OrgAuthorityAnswer | null, OrgAuthority | null | undefined]> => {
     if (sso === null) return [null, undefined];
-    const target = await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    const target = await drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
     const connection = target?.connection ?? null;
+    // Release only when an external lookup is pending; otherwise the next statement reuses it.
+    if (connection !== null || (orgs !== null && target?.accountId != null && orgId !== null)) {
+      release();
+    }
     return await Promise.all([
       consentAuthority(orgs, sso, target?.accountId ?? null, orgId, requireSsoAuthority),
       connection === null ? null : ssoAuthorityForConnection(sso, connection),
@@ -424,7 +449,7 @@ export function identityStoreThirdParty(
   };
   return {
     async readClient(clientId) {
-      return store.drizzle(async db => {
+      return drizzle(async db => {
         const [row] = await db
           .select({ ...clientFields, fresh: sql<boolean>`${clientFresh}` })
           .from(thirdPartyClients)
@@ -436,7 +461,7 @@ export function identityStoreThirdParty(
     async saveClient(input) {
       const { clientId, metadata, etag, cacheSeconds, expectedFetchedAt } = input;
       const { fetchedAt, cacheExpiresAt } = cacheWindow(cacheSeconds);
-      return store.transaction(async tx => {
+      return transaction(async tx => {
         // The write replaces only the version the fetch started from: a row that another fetch
         // committed first is the newer document, and the older answer leaves it alone.
         const written =
@@ -491,7 +516,7 @@ export function identityStoreThirdParty(
 
     async extendClient(clientId, cacheSeconds, expectedEtag) {
       const { cacheExpiresAt } = cacheWindow(cacheSeconds);
-      return store.transaction(async tx => {
+      return transaction(async tx => {
         const [extended] = await tx
           .update(thirdPartyClients)
           // A 304 says the document is the one the row already holds: the cache window moves, and
@@ -525,8 +550,9 @@ export function identityStoreThirdParty(
         const browser = input.selectedOrganizationBrowser;
         const orgId = input.orgId;
         if (input.scopes.length !== 1 || orgId === null || browser === undefined) return null;
+        if (orgs !== null && sso !== null) release();
         const authority = await consentAuthority(orgs, sso, input.accountId, orgId, true);
-        return store.transaction(async tx => {
+        return transaction(async tx => {
           // Read-only consent lookup: a fenced (stale) answer finds no consent.
           if (await authorityAnswerFenced(tx, input.accountId, authority)) return null;
           const proof = await selectedOrgSsoFromBrowser(
@@ -546,7 +572,7 @@ export function identityStoreThirdParty(
           return typeof rows[0]?.id === 'string' ? rows[0].id : null;
         });
       }
-      return store.drizzle(async db => {
+      return drizzle(async db => {
         const [row] = await db
           .select({ id: thirdPartyConsents.id })
           .from(thirdPartyConsents)
@@ -569,7 +595,7 @@ export function identityStoreThirdParty(
     },
 
     exactConsentedOrganizations: (accountId, clientId, scopes, resources) =>
-      store.drizzle(async db => {
+      drizzle(async db => {
         const rows = await db
           .select({ orgId: thirdPartyConsents.orgId })
           .from(thirdPartyConsents)
@@ -649,19 +675,29 @@ export function identityStoreThirdParty(
           exactConsentedOrganizations: undefined,
         };
       }
-      const query = store.drizzle(db =>
-        db.execute<{
-          last_organization?: string | null;
-          has_fresh_gate_step_up?: boolean;
-          has_passkey?: boolean | null;
-          exact_consented_organizations?: (string | null)[] | null;
-        }>(sql`WITH gate AS (SELECT ${gateFresh} AS fresh) SELECT ${sql.join(fields, sql`, `)}`)
-      );
-      const listed: Promise<UtsOrgsListResponse | null> =
+      const executeView = () =>
+        drizzle(db =>
+          db.execute<{
+            last_organization?: string | null;
+            has_fresh_gate_step_up?: boolean;
+            has_passkey?: boolean | null;
+            exact_consented_organizations?: (string | null)[] | null;
+          }>(sql`WITH gate AS (SELECT ${gateFresh} AS fresh) SELECT ${sql.join(fields, sql`, `)}`)
+        );
+      const listOrganizations = (): Promise<UtsOrgsListResponse | null> =>
         input.organizations && directory !== null
           ? (async () => directory({ appUserId: input.accountId }))()
           : Promise.resolve(null);
-      const [queryResult, listedResult] = await Promise.allSettled([query, listed]);
+      const externalListingPending = input.organizations && directory !== null;
+      const [queryResult, listedResult] =
+        runner.release === undefined
+          ? await Promise.allSettled([executeView(), listOrganizations()])
+          : await (async () => {
+              const [queryResult] = await Promise.allSettled([executeView()]);
+              if (externalListingPending) release();
+              const [listedResult] = await Promise.allSettled([listOrganizations()]);
+              return [queryResult, listedResult] as const;
+            })();
       let organizations: readonly UtsOrgsListItem[] = [];
       if (listedResult.status === 'rejected') throw unavailable();
       if (listedResult.value !== null) {
@@ -682,7 +718,7 @@ export function identityStoreThirdParty(
       };
     },
     hasFreshGateStepUp: (accountId, browserSessionId) =>
-      store.drizzle(async db => {
+      drizzle(async db => {
         const [row] = await db
           .select({ accountId: stepUps.accountId })
           .from(stepUps)
@@ -700,7 +736,7 @@ export function identityStoreThirdParty(
         return row !== undefined;
       }),
     hasPasskey: (accountId, rpId) =>
-      store.drizzle(async db => {
+      drizzle(async db => {
         const [row] = await db
           .select({ credentialId: passkeyCredentials.credentialId })
           .from(passkeyCredentials)
@@ -714,9 +750,9 @@ export function identityStoreThirdParty(
     async consentOrganizations(accountId, clientId) {
       if (orgs === null) throw unavailable();
       const directory = orgs;
-      const [listedResult, lastOrganizationResult] = await Promise.allSettled([
-        directory({ appUserId: accountId }),
-        store.drizzle(db =>
+      const listDirectory = () => directory({ appUserId: accountId });
+      const lastOrganization = () =>
+        drizzle(db =>
           db
             .select({ id: thirdPartyConsents.orgId })
             .from(thirdPartyConsents)
@@ -731,8 +767,16 @@ export function identityStoreThirdParty(
             .orderBy(desc(thirdPartyConsents.grantedAt), desc(thirdPartyConsents.id))
             .limit(1)
             .then(rows => rows[0]?.id ?? null)
-        ),
-      ]);
+        );
+      const [listedResult, lastOrganizationResult] =
+        runner.release === undefined
+          ? await Promise.allSettled([listDirectory(), lastOrganization()])
+          : await (async () => {
+              const [lastOrganizationResult] = await Promise.allSettled([lastOrganization()]);
+              release();
+              const [listedResult] = await Promise.allSettled([listDirectory()]);
+              return [listedResult, lastOrganizationResult] as const;
+            })();
       if (listedResult.status === 'rejected') throw unavailable();
       const listed = orgsListOf(listedResult.value);
       if (listed.kind !== 'ok') throw unavailable();
@@ -742,7 +786,7 @@ export function identityStoreThirdParty(
 
     checkOrgConsentSso: async (sessionTokenHash, orgId) => {
       const [authority, sessionSso] = await consentPrefetch(sessionTokenHash, orgId, false);
-      return await store.drizzle(db =>
+      return await drizzle(db =>
         checkOrgConsentSso(db, sessionTokenHash, orgId, authority, sessionSso)
       );
     },
@@ -753,11 +797,11 @@ export function identityStoreThirdParty(
         input.orgId,
         requiresSelectedOrgProof(input.scopes)
       );
-      return await store.transaction(tx => grantConsent(tx, input, authority, sessionSso));
+      return await transaction(tx => grantConsent(tx, input, authority, sessionSso));
     },
 
     async listConsents(sessionTokenHash, cursor) {
-      const rows = await store.drizzle(async db => {
+      const rows = await drizzle(async db => {
         const consents = db
           .select({
             consentId: thirdPartyConsents.id,
@@ -819,6 +863,7 @@ export function identityStoreThirdParty(
       // its live authority; a missing or unavailable authority fails closed. The authority
       // is resolved after the read-only query completes, so no query stays open across it.
       if (sso !== null && rows[0].ssoConnectionId !== null) {
+        release();
         const sessionSso = await ssoAuthorityForConnection(sso, rows[0].ssoConnectionId);
         if (sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
         if (!browserSessionProofMatches(sessionSso, rows[0])) return null;
@@ -845,7 +890,7 @@ export function identityStoreThirdParty(
 
     withdrawConsent: async input => {
       const sessionSso = await sessionSsoFor(input.sessionTokenHash);
-      return store.transaction(tx => withdrawConsent(tx, input, sessionSso));
+      return transaction(tx => withdrawConsent(tx, input, sessionSso));
     },
 
     revokeClientFamilies: async clientId => {
@@ -853,7 +898,7 @@ export function identityStoreThirdParty(
       const entries: FeedEntry[] = [];
       const revokeFamilyBatches = async () => {
         for (;;) {
-          const { revokedFamilies, batchEntries } = await store.transaction(async tx => {
+          const { revokedFamilies, batchEntries } = await transaction(async tx => {
             const { rows } = await tx.execute<{ id: string }>(sql`
               UPDATE ${thirdPartyGrantFamilies} AS family
               SET status = 'revoked', revoked_at = now(), revoke_reason = 'client_blocked'
@@ -887,7 +932,7 @@ export function identityStoreThirdParty(
       // (which locks the consent FOR SHARE) from creating a new family between passes, and the
       // deferred `third_party_consents_require_family_revocation` constraint is satisfied on commit.
       for (;;) {
-        const { revokedConsents, batchEntries } = await store.transaction(async tx => {
+        const { revokedConsents, batchEntries } = await transaction(async tx => {
           const { rows: consentRows } = await tx.execute<{ id: string }>(sql`
             UPDATE ${thirdPartyConsents} AS consent
             SET status = 'revoked', revoked_at = now()
@@ -929,8 +974,9 @@ export function identityStoreThirdParty(
 }
 
 /**
- * Each call opens one identity-store connection for its work and closes it in the background,
- * unless the request session is in a reuse scope, where sequential operations share its client.
+ * Runs each operation in a reuse scope: a connection opens lazily on the first database
+ * statement, is shared by sequential statements without an intervening external call, and ends
+ * in the background when the operation finishes.
  */
 export function thirdPartyAccess(
   connectionString: string,
@@ -939,9 +985,13 @@ export function thirdPartyAccess(
   sso: SsoAuthority | null,
   session?: IdentityStoreSession
 ): ThirdPartyAccess {
-  const run: IdentityStoreRun =
-    session === undefined
-      ? work => withIdentityStore(connectionString, context, work)
-      : session.access;
-  return work => run(store => work(identityStoreThirdParty(store, orgs, sso)));
+  return async work => {
+    const scopedSession = session ?? createIdentityStoreSession(connectionString, context);
+    const runner: ThirdPartyStatementRunner = {
+      run: statement => scopedSession.access(statement),
+      release: () => scopedSession.release(),
+    };
+    const store = identityStoreThirdPartyWithRunner(runner, orgs, sso);
+    return await scopedSession.scope(() => work(store));
+  };
 }

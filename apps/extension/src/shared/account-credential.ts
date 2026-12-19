@@ -88,9 +88,11 @@ export const utsCredential = (
 });
 
 /*
- * The scope a tRPC Cloud Agent procedure needs. Read procedures are listed; every other Cloud
+ * The scope a tRPC Cloud Agent procedure needs: personal transcript pages that may hydrate stored
+ * history take the hydrate scope, the active/read procedures listed below take the read scope
+ * (organization-prefixed paths are matched by stripping `organizations.`), and every other Cloud
  * Agent procedure a client may call is a mutation and takes the write scope. The server enforces
- * the same split; a procedure outside both lists is refused there, never here.
+ * the same split; a procedure outside these sets is refused there, never here.
  */
 const CLOUD_AGENT_READ_PROCEDURES = {
   'activeSessions.list': true,

@@ -892,7 +892,10 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
       {
         baseDelayMs: 5_000,
         maxDelayMs: GENERATION_FETCH_MAX_DELAY_MS,
-        retryResponse: r => r.status >= 400,
+        // 404 is retried for OpenRouter eventual consistency; permanent client
+        // errors (400, 401, 403, 405, 422, ...) cannot succeed on retry.
+        retryResponse: r =>
+          r.status === 404 || r.status === 408 || r.status === 429 || r.status >= 500,
         requestErrorMessage: 'Generation lookup request failed',
       }
     );

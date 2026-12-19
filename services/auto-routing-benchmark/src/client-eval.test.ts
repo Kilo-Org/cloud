@@ -686,6 +686,45 @@ describe('client eval (real SQLite)', () => {
     );
   });
 
+  it('checks client-eval config availability without loading catalog model rows', async () => {
+    await saveBenchmarkConfig(db, CONFIG, 'test');
+    for (let index = 0; index < 20; index++) {
+      sqlite
+        .prepare(`INSERT INTO config_classifier_models (router, model) VALUES ('efficient', ?)`)
+        .run(`classifier/extra-${index}`);
+      sqlite
+        .prepare(`INSERT INTO config_decider_models (router, model) VALUES ('efficient', ?)`)
+        .run(`decider/extra-${index}`);
+    }
+    const counted = countingDb(db);
+    const response = await app.request(
+      `https://bench.example.com${CUSTOM_ROUTER_EVAL_RESULT_PATH}`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${await stsBearer('POST', CUSTOM_ROUTER_EVAL_RESULT_PATH)}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(upload({ engineIdentity: 'efficient:v0:old' })),
+      },
+      {
+        ...STS_ENV,
+        BENCH_DB: counted.db,
+        INTERNAL_API_SECRET_PROD: { get: async () => 'bench-token' },
+        STS: stsBinding({ INTERNAL_API_SECRET: 'bench-token' }),
+        KILO_WEB_API_BASE_URL: 'https://app.test',
+      } as unknown as Env
+    );
+    expect(response.status).toBe(409);
+    const catalogQueries = counted
+      .queries()
+      .filter(query => /config_(?:classifier|decider)_models/.test(query));
+    expect(catalogQueries).toHaveLength(1);
+    for (const query of catalogQueries) {
+      expect(query).toMatch(/EXISTS\s*\(/i);
+    }
+  });
+
   it('rejects eval calls without a bearer', async () => {
     const response = await app.request(
       'https://bench.example.com/v1/eval/plan',

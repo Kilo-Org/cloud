@@ -449,6 +449,23 @@ describe('authorization server switch', () => {
     }
   );
 
+  it('challenges the resource with a query string and refuses other paths or origins', () => {
+    const env = { ...fixture };
+    const challenge = (url: string) =>
+      utsChallenge(
+        new Request(url, { method: 'POST' }),
+        env,
+        new Response(null, { status: 401, headers: { 'www-authenticate': 'Bearer realm="OAuth"' } })
+      );
+    const response = challenge(`${resource}?codemode=false`);
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer resource_metadata="http://localhost:8815${metadataPath}", scope="kilo-mcp:catalog.read"`
+    );
+    expect(challenge(`${resource}/extra?codemode=false`).status).toBe(404);
+    expect(challenge('https://evil.example/mcp?codemode=false').status).toBe(404);
+  });
+
   it('refuses every legacy consent route, including status poll and org picker', () => {
     const env = { ...fixture };
     const request = (path: string) => new Request(`http://localhost:8815${path}`);

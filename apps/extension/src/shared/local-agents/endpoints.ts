@@ -1,8 +1,8 @@
 /* eslint-disable typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type over interface */
 import { z } from 'zod';
+import { createSerialAsyncChain } from '../serial-async-chain';
 import { isUsableStoredEndpoint } from './pairing';
 import type { LocalAgentStoredEndpoint } from './pairing';
-import { createSerialTaskQueue } from './storage';
 import type { LocalAgentStorageArea } from './storage';
 
 /*
@@ -45,7 +45,7 @@ type LocalAgentReadEndpoint = z.infer<typeof storedEndpointSchema>;
 
 /* Two pairing navigations can land in the same tick; one queue keeps every
    read-modify-write on the endpoints key ordered. */
-const endpointWrites = createSerialTaskQueue();
+const endpointWrites = createSerialAsyncChain();
 
 const readEndpoints = async (storage: LocalAgentStorageArea): Promise<LocalAgentReadEndpoint[]> => {
   const parsed = storedEndpointsSchema.safeParse(
@@ -88,7 +88,7 @@ export const saveLocalAgentEndpoint = (
   endpoint: LocalAgentStoredEndpoint,
   pairedAt: number
 ): Promise<LocalAgentReadEndpoint[]> =>
-  endpointWrites(async () => {
+  endpointWrites.enqueue(async () => {
     const current = await readEndpoints(storage);
 
     if (!isUsableStoredEndpoint(endpoint)) {
@@ -110,7 +110,7 @@ export const touchLocalAgentEndpoint = (
   hubId: string,
   at: number
 ): Promise<void> =>
-  endpointWrites(async () => {
+  endpointWrites.enqueue(async () => {
     const current = await readEndpoints(storage);
     const touched = current.find(endpoint => endpoint.hubId === hubId);
 
@@ -132,7 +132,7 @@ export const pruneLocalAgentEndpoints = (
   storage: LocalAgentStorageArea,
   { isConnected, now }: { isConnected: (hubId: string) => boolean; now: number }
 ): Promise<LocalAgentSavedEndpoint[]> =>
-  endpointWrites(async () => {
+  endpointWrites.enqueue(async () => {
     const current = await readEndpoints(storage);
     let changed = false;
     const next = current.flatMap(endpoint => {

@@ -1,6 +1,6 @@
 import type { BuilderLifecycleState } from './builder-state.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Env } from '../types.js';
+import type { Env, SandboxId } from '../types.js';
 import type {
   ContainersBuilderLaunchInput,
   SandboxContainers,
@@ -11,15 +11,17 @@ import {
   builderInstance,
   builderRuntimeUnsupportedReason,
   createBuilderProvider,
+  type NativeBuilderAllocation,
 } from './builder-provider.js';
 
 vi.mock('../sandbox-control/downloaded-startup.js', () => ({ downloadedStartup: vi.fn() }));
-const allocation = {
-  provider: 'cloudflare-containers' as const,
+const allocation: NativeBuilderAllocation = {
+  provider: 'cloudflare-containers',
   sandboxId: 'sbx-builder',
   allocationId: 'allocation',
-  instance: 'standard-4' as const,
+  instance: 'standard-4',
 };
+const allocationSandboxId: SandboxId = allocation.sandboxId;
 const lifecycle: BuilderLifecycleState = {
   get: async () => null,
   set: async () => undefined,
@@ -91,7 +93,7 @@ describe('environment builder startup selection', () => {
     expect(downloadedStartup).toHaveBeenCalledWith(
       expect.objectContaining({
         descriptor: 'release',
-        sandboxId: allocation.sandboxId,
+        sandboxId: allocationSandboxId,
         allocationId: allocation.allocationId,
         deadlineAt: 100,
         mainProcess: 'environment-builder',
@@ -163,7 +165,7 @@ describe('environment builder startup selection', () => {
             ok: true,
             target: { provider: 'cloudflare-containers', instance: 'standard-4' },
           },
-          sandboxId: allocation.sandboxId,
+          sandboxId: allocationSandboxId,
         })
       ).baseImage
     ).toBe('registry.example/runtime-free@sha256:base');
@@ -179,7 +181,7 @@ describe('environment builder startup selection', () => {
     const { provider, launchBuilder } = harness();
     const retired = provider.bind({
       provider: 'vercel',
-      sandboxId: 'sbx-builder',
+      sandboxId: 'ses-builder',
       allocationId: 'allocation',
     });
 

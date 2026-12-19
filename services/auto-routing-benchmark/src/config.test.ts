@@ -2,7 +2,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { resolveEffectivePolicy } from '@kilocode/auto-routing-contracts';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
-import { mapConfigRows, saveBenchmarkConfig, toDeciderModelRows } from './config';
+import {
+  getBenchmarkConfig,
+  getBenchmarkConfigPolicy,
+  mapConfigRows,
+  saveBenchmarkConfig,
+  toDeciderModelRows,
+} from './config';
 
 const configRow = {
   min_accuracy: 0.85,
@@ -199,5 +205,102 @@ describe('platform model configuration', () => {
     );
     expect(config?.policyOverrides).toEqual({ accuracyNoiseBand: 0.03 });
     expect(config?.policyComputed).toEqual({});
+  });
+
+  describe('policy-only config read', () => {
+    const savedConfig = {
+      router: 'efficient' as const,
+      accuracyNoiseBand: 0.05,
+      classifierModels: ['classifier/model', 'classifier/extra'],
+      deciderModels: [{ id: 'configured/model' }, { id: 'configured/extra' }],
+      minAccuracy: 0.7,
+      productionTokenProfile: null,
+      switchHorizonTurns: 12,
+      benchmarkUserId: null,
+      benchmarkOrgId: null,
+      policyOverrides: { accuracyNoiseBand: 0.03 },
+      updatedAt: null,
+      updatedBy: null,
+    };
+
+    function setup() {
+      const sqlite = new DatabaseSync(':memory:');
+      applyBenchmarkMigrations(sqlite);
+      return { sqlite, db: sqliteD1(sqlite) };
+    }
+
+    it('matches getBenchmarkConfig policy fields in one projected statement', async () => {
+      const { sqlite, db } = setup();
+      await saveBenchmarkConfig(db, savedConfig, 'admin');
+      const computed = {
+        accuracyNoiseBand: {
+          value: 0.08,
+          computedAt: '2026-06-01T00:00:00.000Z',
+          source: 'held-out-grid',
+          evidence: 'fixture',
+        },
+      };
+      sqlite
+        .prepare(`UPDATE benchmark_config SET policy_computed = ? WHERE router = 'efficient'`)
+        .run(JSON.stringify(computed));
+
+      const queries: string[] = [];
+      const counted = new Proxy(db, {
+        get(target, property) {
+          if (property === 'prepare') {
+            return (query: string) => {
+              queries.push(query);
+              return target.prepare(query);
+            };
+          }
+          const value = Reflect.get(target, property);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      }) as D1Database;
+
+      const full = await getBenchmarkConfig(db);
+      if (full === null) throw new Error('expected saved config');
+      const policy = await getBenchmarkConfigPolicy(counted);
+      expect(policy).toEqual({
+        router: full.router,
+        minAccuracy: full.minAccuracy,
+        accuracyNoiseBand: full.accuracyNoiseBand,
+        productionTokenProfile: full.productionTokenProfile,
+        switchHorizonTurns: full.switchHorizonTurns,
+        policyOverrides: full.policyOverrides,
+        policyComputed: full.policyComputed,
+      });
+      expect(queries).toHaveLength(1);
+      expect((queries[0]!.match(/EXISTS\s*\(/gi) ?? []).length).toBe(2);
+      expect(queries[0]).not.toMatch(/select\s+"?config_(?:classifier|decider)_models/i);
+      sqlite.close();
+    });
+
+    it('is null when config, classifier models, or decider models are absent', async () => {
+      const { sqlite, db } = setup();
+      expect(await getBenchmarkConfigPolicy(db)).toBeNull();
+
+      await saveBenchmarkConfig(db, savedConfig, 'admin');
+      expect(await getBenchmarkConfigPolicy(db)).not.toBeNull();
+
+      sqlite.prepare(`DELETE FROM config_classifier_models`).run();
+      expect(await getBenchmarkConfigPolicy(db)).toBeNull();
+      expect(await getBenchmarkConfig(db)).toBeNull();
+
+      sqlite
+        .prepare(`INSERT INTO config_classifier_models (router, model) VALUES ('efficient', 'c')`)
+        .run();
+      sqlite.prepare(`DELETE FROM config_decider_models`).run();
+      expect(await getBenchmarkConfigPolicy(db)).toBeNull();
+      expect(await getBenchmarkConfig(db)).toBeNull();
+
+      sqlite
+        .prepare(`INSERT INTO config_decider_models (router, model) VALUES ('efficient', 'd')`)
+        .run();
+      expect(await getBenchmarkConfigPolicy(db)).not.toBeNull();
+      sqlite.prepare(`DELETE FROM benchmark_config`).run();
+      expect(await getBenchmarkConfigPolicy(db)).toBeNull();
+      sqlite.close();
+    });
   });
 });

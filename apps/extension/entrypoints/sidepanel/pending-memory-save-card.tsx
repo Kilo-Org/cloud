@@ -7,7 +7,6 @@ import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import { applyApprovalDecision, settlePendingApproval } from './pending-approval';
 import {
   buildDraftSelectionPreview,
-  classifySaveError,
   deriveNoteCharacterCount,
   deriveSaveCardState,
   formatDraftSelectionHiddenNotice,
@@ -142,14 +141,6 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
 
         setSaveError(SAVE_ERROR_MESSAGE);
       }
-    } catch (error) {
-      if (classifySaveError(error) === 'full') {
-        setFullOutcome(true);
-        reload();
-        return;
-      }
-
-      setSaveError(SAVE_ERROR_MESSAGE);
     } finally {
       setIsSaving(false);
     }

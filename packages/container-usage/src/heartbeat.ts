@@ -112,8 +112,16 @@ export function installBillingHeartbeat(
     return result;
   };
 
+  let alarmArmed = false;
+
   const cancelHeartbeat = () => {
+    alarmArmed = false;
     container.deleteSchedules(BILLING_HEARTBEAT_CALLBACK);
+  };
+
+  const armHeartbeat = async (generation: string) => {
+    await container.schedule(heartbeatSeconds, BILLING_HEARTBEAT_CALLBACK, generation);
+    alarmArmed = true;
   };
 
   const scheduleHeartbeat = async () => {
@@ -126,11 +134,7 @@ export function installBillingHeartbeat(
       ? context
       : { ...context, measurementStarted: true, usageMeasuredAtMs: Date.now() };
     cancelHeartbeat();
-    await container.schedule(
-      heartbeatSeconds,
-      BILLING_HEARTBEAT_CALLBACK,
-      startedContext.generation
-    );
+    await armHeartbeat(startedContext.generation);
     if (!context.measurementStarted) {
       const current = await getBillingContext(dependencies.storage);
       if (!current || !isSameBillingGeneration(current, context)) return;
@@ -146,7 +150,7 @@ export function installBillingHeartbeat(
     const current = await getBillingContext(dependencies.storage);
     if (!current || !isSameBillingGeneration(current, expected)) return false;
     cancelHeartbeat();
-    await container.schedule(heartbeatSeconds, BILLING_HEARTBEAT_CALLBACK, current.generation);
+    await armHeartbeat(current.generation);
     return true;
   };
 
@@ -251,6 +255,19 @@ export function installBillingHeartbeat(
     };
   };
 
+  const contextWithPendingStop = (
+    context: BillingContext,
+    params: Parameters<BillingHeartbeatController['recordStop']>[0],
+    usageEndedAtMs: number
+  ): BillingContext => {
+    const stopSegment = computeStopSegment(contextAfterPendingHeartbeat(context), usageEndedAtMs);
+    return {
+      ...context,
+      stoppedObservedAtMs: context.stoppedObservedAtMs ?? usageEndedAtMs,
+      pendingStop: { ...params, ...stopSegment },
+    };
+  };
+
   const acknowledgePendingHeartbeat = async (
     context: BillingContext,
     onDeliveryFailure?: StopDeliveryRecovery
@@ -295,12 +312,10 @@ export function installBillingHeartbeat(
       return undefined;
     }
     if (!context.pendingStop) {
-      const stopSegment = computeStopSegment(contextAfterPendingHeartbeat(context), usageEndedAtMs);
-      await updateBillingContext(dependencies.storage, {
-        ...context,
-        stoppedObservedAtMs: context.stoppedObservedAtMs ?? usageEndedAtMs,
-        pendingStop: { ...params, ...stopSegment },
-      });
+      await updateBillingContext(
+        dependencies.storage,
+        contextWithPendingStop(context, params, usageEndedAtMs)
+      );
       const current = await getBillingContext(dependencies.storage);
       if (!current || !isSameBillingGeneration(current, context)) return undefined;
       context = current;
@@ -341,17 +356,14 @@ export function installBillingHeartbeat(
       const context = await getBillingContext(dependencies.storage);
       if (!context) return undefined;
       if (context.pendingStop) return context;
-      const stopSegment = computeStopSegment(contextAfterPendingHeartbeat(context), usageEndedAtMs);
-      const updated = {
-        ...context,
-        stoppedObservedAtMs: context.stoppedObservedAtMs ?? usageEndedAtMs,
-        pendingStop: { ...params, ...stopSegment },
-      };
+      const updated = contextWithPendingStop(context, params, usageEndedAtMs);
       await updateBillingContext(dependencies.storage, updated);
       return updated;
     });
 
   const billingHeartbeatTickForGeneration = async (generation?: string) => {
+    // The one-shot alarm has fired; clear its armed state until this tick reschedules.
+    alarmArmed = false;
     const storedContext = await getBillingContext(dependencies.storage);
     if (!storedContext) {
       cancelHeartbeat();
@@ -528,7 +540,7 @@ export function installBillingHeartbeat(
       }
       await rescheduleIfCurrent(context);
     } catch (error) {
-      await rescheduleIfCurrent(context);
+      if (!alarmArmed) await rescheduleIfCurrent(context);
       throw error;
     }
   };

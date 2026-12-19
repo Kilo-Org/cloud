@@ -179,6 +179,53 @@ async function replaceSnapshot(
         .run();
   return (result.meta.changes ?? 0) > 0 ? revision : null;
 }
+const SUBSCRIPTION_CAS_ATTEMPTS = 4;
+
+type SnapshotUpdateOutcome =
+  | { status: 'updated'; snapshot: SubscriptionSnapshot }
+  | { status: 'skipped' }
+  | { status: 'exhausted' };
+
+/**
+ * Shared bounded compare-and-swap update for one owner's snapshot. A prefetched row is used
+ * only on attempt 0; later attempts re-read. `build` returns null when there is nothing to
+ * write. A successful replacement is admitted before returning.
+ */
+async function updateSubscriptionSnapshot(
+  env: Env,
+  config: BenchmarkConfig,
+  router: AutoRouter,
+  owner: SubscriptionOwner,
+  prefetched: SnapshotRow | undefined,
+  admit: boolean,
+  build: (
+    current: SnapshotRow | null,
+    stored: StoredSnapshot
+  ) => SubscriptionSnapshot | null | Promise<SubscriptionSnapshot | null>
+): Promise<SnapshotUpdateOutcome> {
+  for (let attempt = 0; attempt < SUBSCRIPTION_CAS_ATTEMPTS; attempt++) {
+    const current =
+      attempt === 0 && prefetched ? prefetched : await readRow(env.BENCH_DB, router, owner);
+    const stored = current
+      ? StoredSnapshotSchema.parse(JSON.parse(current.snapshot))
+      : { entries: [], previousEntries: [] };
+    const snapshot = await build(current, stored);
+    if (snapshot === null) return { status: 'skipped' };
+    const revision = await replaceSnapshot(
+      env.BENCH_DB,
+      router,
+      owner,
+      current,
+      snapshot,
+      current ? stored : undefined
+    );
+    if (!revision) continue;
+    if (admit)
+      await admitSubscriptionPairs(env.BENCH_DB, config, owner, snapshotPairs(snapshot), revision);
+    return { status: 'updated', snapshot };
+  }
+  return { status: 'exhausted' };
+}
 export async function syncSubscriptionSnapshot(
   env: Env,
   config: BenchmarkConfig,
@@ -195,55 +242,50 @@ export async function syncSubscriptionSnapshot(
     ctx?: SecretsExecutionContext;
   } = {}
 ): Promise<SubscriptionSnapshot> {
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const previous = await readRow(env.BENCH_DB, config.router, owner);
-    if (!previous && models.length === 0) return [];
-    const stored = previous
-      ? StoredSnapshotSchema.parse(JSON.parse(previous.snapshot))
-      : { entries: [], previousEntries: [] };
-    const old = options.restorePrevious
-      ? [...stored.previousEntries, ...stored.entries]
-      : stored.entries;
-    const needsResolution =
-      options.daily ||
-      models.some(
-        model =>
-          !old.some(
-            entry =>
-              entry.model === model.model && (!options.retryUnresolved || entry.pairs.length > 0)
-          )
+  const outcome = await updateSubscriptionSnapshot(
+    env,
+    config,
+    config.router,
+    owner,
+    undefined,
+    options.admit !== false,
+    async (previous, stored) => {
+      if (!previous && models.length === 0) return null;
+      const old = options.restorePrevious
+        ? [...stored.previousEntries, ...stored.entries]
+        : stored.entries;
+      const needsResolution =
+        options.daily ||
+        models.some(
+          model =>
+            !old.some(
+              entry =>
+                entry.model === model.model && (!options.retryUnresolved || entry.pairs.length > 0)
+            )
+        );
+      const catalog = needsResolution
+        ? (options.catalog ??
+          (await fetchExecutableBenchmarkModelCatalog(
+            env,
+            resolveBenchmarkIdentity(config),
+            options.fetchImpl,
+            undefined,
+            options.ctx
+          )))
+        : null;
+      return resolveSubscriptionSnapshot(
+        models,
+        old,
+        catalog,
+        options.daily,
+        options.retryUnresolved
       );
-    const catalog = needsResolution
-      ? (options.catalog ??
-        (await fetchExecutableBenchmarkModelCatalog(
-          env,
-          resolveBenchmarkIdentity(config),
-          options.fetchImpl,
-          undefined,
-          options.ctx
-        )))
-      : null;
-    const snapshot = resolveSubscriptionSnapshot(
-      models,
-      old,
-      catalog,
-      options.daily,
-      options.retryUnresolved
-    );
-    const revision = await replaceSnapshot(
-      env.BENCH_DB,
-      config.router,
-      owner,
-      previous,
-      snapshot,
-      previous ? stored : undefined
-    );
-    if (!revision) continue;
-    if (options.admit !== false)
-      await admitSubscriptionPairs(env.BENCH_DB, config, owner, snapshotPairs(snapshot), revision);
-    return snapshot;
-  }
-  throw new Error('Benchmark subscriptions changed concurrently; retry the request.');
+    }
+  );
+  if (outcome.status === 'exhausted')
+    throw new Error('Benchmark subscriptions changed concurrently; retry the request.');
+  if (outcome.status === 'skipped') return [];
+  return outcome.snapshot;
 }
 /**
  * Record one snapshot revision's pairs in the registry and latch platform coverage on any
@@ -513,28 +555,21 @@ async function reconcileOwner(
   catalog: z.infer<typeof BenchmarkModelCatalogSchema>,
   prefetched?: SnapshotRow
 ): Promise<void> {
-  let reconciled = false;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const current =
-      attempt === 0 && prefetched ? prefetched : await readRow(env.BENCH_DB, router, owner);
-    if (!current) {
-      reconciled = true;
-      break;
+  const outcome = await updateSubscriptionSnapshot(
+    env,
+    config,
+    router,
+    owner,
+    prefetched,
+    true,
+    (current, stored) => {
+      if (!current) return null;
+      const previous = stored.entries;
+      if (!previous.length) return null;
+      return resolveSubscriptionSnapshot(previous, previous, catalog, true);
     }
-    const stored = StoredSnapshotSchema.parse(JSON.parse(current.snapshot));
-    const previous = stored.entries;
-    if (!previous.length) {
-      reconciled = true;
-      break;
-    }
-    const snapshot = resolveSubscriptionSnapshot(previous, previous, catalog, true);
-    const revision = await replaceSnapshot(env.BENCH_DB, router, owner, current, snapshot, stored);
-    if (!revision) continue;
-    await admitSubscriptionPairs(env.BENCH_DB, config, owner, snapshotPairs(snapshot), revision);
-    reconciled = true;
-    break;
-  }
-  if (!reconciled) {
+  );
+  if (outcome.status === 'exhausted') {
     console.warn(
       JSON.stringify({
         event: 'benchmark_subscription_daily_failed',

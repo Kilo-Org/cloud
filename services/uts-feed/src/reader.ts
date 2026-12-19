@@ -198,31 +198,29 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
   }
 
   /**
-   * Dual-accept gate (expand window): the legacy `ctx.props.caller` admission always runs.
-   * No `auth` keeps that path unchanged and counts the legacy use; a presented `auth` must
-   * additionally verify as an STS token for `requiredScope` whose workload is byte-identical
-   * to `ctx.props.caller`, so a token can never widen or impersonate the binding's caller.
+   * The `ctx.props.caller` admission always runs, and every call must present `auth`: an STS
+   * token for `requiredScope` whose workload is byte-identical to `ctx.props.caller`, so a
+   * token can never widen or impersonate the binding's caller. A tokenless call is refused in
+   * production; outside production (development, local dev) it keeps the props admission alone,
+   * as non-production workers mint no feed token.
    */
   async #gate(method: string, requiredScope: string, auth: unknown): Promise<ReaderGate> {
     if (!this.#admitted(method)) return { status: 'refused' };
-    if (auth === undefined) {
-      console.log(
-        JSON.stringify({
-          event: 'uts_feed.reader.legacy_tokenless',
-          method,
-          caller: this.#caller(),
-        })
-      );
-      return { status: 'admitted' };
-    }
     const caller = this.#caller();
     // Structured auth refusals: method, caller and reason only — never the token.
-    const authRefused = (reason: 'malformed_auth' | 'workload_mismatch' | 'token_refused') => {
+    const authRefused = (
+      reason: 'missing_token' | 'malformed_auth' | 'workload_mismatch' | 'token_refused'
+    ) => {
       console.warn(
         JSON.stringify({ event: 'uts_feed.reader.auth_refused', method, caller, reason })
       );
       return { status: 'refused' } as const;
     };
+    if (auth === undefined) {
+      return this.env.UTS_ENVIRONMENT === 'production'
+        ? authRefused('missing_token')
+        : { status: 'admitted' };
+    }
     const parsed = AuthTokenSchema.safeParse(auth);
     if (!parsed.success) return authRefused('malformed_auth');
     const verified = await verifyFeedToken(

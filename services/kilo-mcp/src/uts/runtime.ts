@@ -151,7 +151,10 @@ export async function readUtsRequest(
 export function utsChallenge(request: Request, env: McpUtsEnv, response: Response): Response {
   const config = configuration(env);
   if (config === null) return Response.json({ error: 'server_error' }, { status: 503 });
-  if (request.url !== config.resource) return new Response(null, { status: 404 });
+  const url = new URL(request.url);
+  if (`${url.origin}${url.pathname}` !== config.resource) {
+    return new Response(null, { status: 404 });
+  }
   const headers = new Headers(response.headers);
   const providerChallenge = headers.get('www-authenticate') ?? '';
   const error = /(?:^Bearer\s+|,\s*)error="invalid_token"(?:\s*,|$)/i.test(providerChallenge)

@@ -1428,6 +1428,8 @@ export function workerBindingPolicyProblems(
     .map(policy => policy.workload);
   for (const workload of workloads) {
     if (EXTERNAL_WORKLOADS.has(workload)) continue;
+    // STS mints its own service tokens in-process without a service binding to itself.
+    if (workload === 'sts' && configs.some(worker => worker.config.name === 'sts')) continue;
     const bindsHere = configs.some(worker =>
       blocksOf(worker).some(
         block =>

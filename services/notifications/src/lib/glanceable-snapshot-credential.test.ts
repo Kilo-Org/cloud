@@ -201,6 +201,15 @@ describe('the glanceable snapshot credential', () => {
     ).toBeNull();
   });
 
+  it('treats a bare 403 (blocked account) as terminal access_denied without a server-error log', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { result, warn } = await snapshot({}, async () => new Response(null, { status: 403 }));
+
+    expect(result).toBe('access_denied');
+    expect(warn).toHaveBeenCalledWith('Glanceable snapshot route failed', { status: 403 });
+    expect(error).not.toHaveBeenCalled();
+  });
+
   it('never follows a redirect and keeps the cards on a 3xx', async () => {
     const fetchMock = vi.fn(
       async (_url: string, _init: RequestInit) =>

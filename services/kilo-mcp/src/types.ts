@@ -287,6 +287,18 @@ export class UnknownToolFailure extends JsonRpcFailure {
 }
 
 /**
+ * Authority / permission refusal during `tools/call` (e.g. mismatched or
+ * expired Cloud Agent authority). Remains a JSON-RPC protocol error (`-32602`)
+ * rather than an `isError: true` tool execution result.
+ */
+export class ProtocolAuthorityFailure extends JsonRpcFailure {
+  constructor(message: string) {
+    super(-32602, message);
+    this.name = 'ProtocolAuthorityFailure';
+  }
+}
+
+/**
  * Raised when a UTS bearer with a narrower scope (e.g. `kilo-mcp:catalog.read`)
  * calls a valid procedure covered by a broader consent scope. Caught at the HTTP
  * transport boundary to emit HTTP 403 + RFC 6750 `WWW-Authenticate` step-up

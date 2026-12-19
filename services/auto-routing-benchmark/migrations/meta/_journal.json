@@ -344,6 +344,13 @@
       "when": 1797300000000,
       "tag": "0048_benchmark_case_runs_running_admission_index",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "6",
+      "when": 1797400000000,
+      "tag": "0049_benchmark_profiles_ready_lookup_index",
+      "breakpoints": true
     }
   ]
 }

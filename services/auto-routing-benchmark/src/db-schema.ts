@@ -532,6 +532,13 @@ export const benchmarkProfiles = sqliteTable(
       table.model,
       table.variant
     ),
+    // Alias-promotion readiness asks for exact live (router, identity, repetitions,
+    // model) points among ready rows with measuring-run provenance.
+    index('IX_benchmark_profiles_ready_lookup')
+      .on(table.router, table.engine_identity, table.repetitions, table.model)
+      .where(
+        sql`${table.status} = 'ready' AND ${table.run_id} IS NOT NULL AND ${table.run_id} <> ''`
+      ),
   ]
 );
 

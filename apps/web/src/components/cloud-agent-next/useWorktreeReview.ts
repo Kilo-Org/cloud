@@ -253,16 +253,18 @@ export function useWorktreeReview({
       ? [
           {
             queryKey: savedChangesQueryKey,
-            ...worktreeReviewSavedReadOptions<QueryKey>(({ signal }) =>
-              organizationId
-                ? trpcClient.organizations.cloudAgentNext.getWorktreeChanges.query(
-                    { organizationId, cloudAgentSessionId: accessibleSource },
-                    { signal, context: { skipBatch: true } }
-                  )
-                : trpcClient.cloudAgentNext.getWorktreeChanges.query(
-                    { cloudAgentSessionId: accessibleSource },
-                    { signal, context: { skipBatch: true } }
-                  )
+            ...worktreeReviewSavedReadOptions<QueryKey>(
+              ({ signal }) =>
+                organizationId
+                  ? trpcClient.organizations.cloudAgentNext.getWorktreeChanges.query(
+                      { organizationId, cloudAgentSessionId: accessibleSource },
+                      { signal, context: { skipBatch: true } }
+                    )
+                  : trpcClient.cloudAgentNext.getWorktreeChanges.query(
+                      { cloudAgentSessionId: accessibleSource },
+                      { signal, context: { skipBatch: true } }
+                    ),
+              { requireCapture: false }
             ),
             enabled: true,
             staleTime: 0,

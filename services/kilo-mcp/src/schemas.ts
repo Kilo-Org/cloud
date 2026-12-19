@@ -78,6 +78,8 @@ export const toolsCallParamsSchema = z
   .object({
     name: nonWhitespaceString('name'),
     arguments: z.record(z.string(), z.unknown()).optional(),
+    requestState: z.string().min(1).max(256).optional(),
+    inputResponses: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough();
 

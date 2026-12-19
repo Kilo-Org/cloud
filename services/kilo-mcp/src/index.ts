@@ -63,7 +63,11 @@ import {
   skillGetParamsSchema,
   SKILLS_EXTENSION_ID,
 } from './skills';
-import { buildProtectedCallNeedsInputResult, supportsFormElicitation } from './elicitation';
+import {
+  buildProtectedCallInputRequiredResult,
+  parseOtpInputResponse,
+  supportsFormElicitation,
+} from './elicitation';
 import {
   extractModernMeta,
   HEADER_MISMATCH_ERROR_CODE,
@@ -976,118 +980,131 @@ async function runTool(
         `Invalid submit_otp arguments: ${describeZodIssues(parsed.error)}`
       );
     }
-    const { request_id, otp } = parsed.data;
-    const requests = deps.protectedRequests;
-    const sessionId = auth.sessionId;
-    if (!requests || typeof sessionId !== 'string' || sessionId.length === 0) {
-      // Fail-closed: without the store there is no pending request to check or
-      // claim, so an admin or debug call can never run.
-      throw new JsonRpcFailure(
-        INTERNAL_ERROR,
-        `Could not check this admin or debug request for "${request_id}". Retry; if it keeps failing, reconnect the Kilo MCP server.`,
-        { retryable: true }
-      );
-    }
-
-    const nowIso = new Date().toISOString();
-    let outcome: OtpSubmitOutcome;
-    try {
-      // `gone` covers an unknown id, another session's id and a used row with
-      // one uniform answer that names no path, kind or owner; the owning
-      // connection's expired/cancelled request gets its own refusal here,
-      // before the live admin re-check below (a stale request never reaches it).
-      const peek = await requests.peekProtectedRequest(request_id, sessionId, nowIso);
-      if (peek.status === 'locked') {
-        throw lockedRefusal(peek.retryAfterSeconds);
-      }
-      if (peek.status !== 'pending') {
-        throw staleProtectedRequest(peek.status);
-      }
-      // Re-derive admin from the live user.getMe with the grant's Kilo bearer:
-      // an admin who lost the role cannot execute an already-pending request.
-      // A check that cannot be reached is retryable, never a pass.
-      let isAdmin: boolean;
-      try {
-        isAdmin = await fetchUserIsAdmin(
-          {
-            webBaseUrl: deps.webBaseUrl,
-            ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-          },
-          grantKiloToken(auth.authorization)
-        );
-      } catch {
-        throw new JsonRpcFailure(
-          INTERNAL_ERROR,
-          'Could not check admin access for this admin or debug call. Retry; if it keeps failing, reconnect the Kilo MCP server.',
-          { retryable: true }
-        );
-      }
-      if (!isAdmin) {
-        throw new JsonRpcFailure(
-          INVALID_PARAMS,
-          'Your Kilo account does not have admin access, so this admin or debug call cannot run. Reconnect the Kilo MCP server if that is unexpected.'
-        );
-      }
-      outcome = await requests.verifyOtpAndClaim({
-        id: request_id,
-        sessionId,
-        kiloUserId: auth.kiloUserId,
-        code: otp,
-        nowIso,
-      });
-    } catch (error) {
-      if (error instanceof JsonRpcFailure) throw error;
-      // A store failure is a local refusal: the code never reaches a message.
-      throw new JsonRpcFailure(
-        INTERNAL_ERROR,
-        'Could not use this admin or debug request. Retry; if it keeps failing, reconnect the Kilo MCP server.',
-        { retryable: true }
-      );
-    }
-
-    switch (outcome.status) {
-      case 'not_pending':
-        throw staleProtectedRequest('gone');
-      case 'expired':
-        throw staleProtectedRequest('expired');
-      case 'invalidated':
-        throw staleProtectedRequest('invalidated');
-      case 'bad_code':
-        throw new JsonRpcFailure(
-          INVALID_PARAMS,
-          `That code is not valid. Check your authenticator app and try again. ${outcome.attemptsRemaining} attempts remaining.`
-        );
-      case 'reused_code':
-        throw new JsonRpcFailure(
-          INVALID_PARAMS,
-          'That code was already used. Ask the user for the next code from their authenticator app, then submit it again.'
-        );
-      case 'no_authenticator':
-        throw new JsonRpcFailure(
-          INVALID_PARAMS,
-          'No authenticator is registered for this Kilo account. Reconnect the Kilo MCP server and add your authenticator at sign-in.'
-        );
-      case 'locked':
-        // The gate is account-wide, so a fresh call_protected cannot reset it.
-        // Naming the wait lets the agent schedule the retry instead of guessing.
-        throw lockedRefusal(outcome.retryAfterSeconds);
-      case 'ok': {
-        // The payload was fixed by call_protected and re-validated against the
-        // published schema; this is the single upstream request for it.
-        const result = await executeProtectedCall({
-          catalog: deps.catalog,
-          path: outcome.path,
-          inputJson: outcome.inputJson,
-          auth,
-          webBaseUrl: deps.webBaseUrl,
-          ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-          ...(trace ? { trace } : {}),
-        });
-        return toolResult(result);
-      }
-    }
+    return await submitProtectedOtp(parsed.data.request_id, parsed.data.otp, auth, deps, trace);
   }
   throw unknownTool(name, feedbackAvailable);
+}
+
+/**
+ * Shared OTP verification + execution step for both `submit_otp` and `2026-07-28`
+ * MRTR (`call_protected` continuation with `requestState` + `inputResponses.otp`).
+ */
+async function submitProtectedOtp(
+  requestId: string,
+  otp: string,
+  auth: Exclude<ForwardedAuth, { credential: 'uts' }>,
+  deps: McpHandlerDeps,
+  trace?: TraceContext
+): Promise<ToolResult> {
+  const requests = deps.protectedRequests;
+  const sessionId = auth.sessionId;
+  if (!requests || typeof sessionId !== 'string' || sessionId.length === 0) {
+    // Fail-closed: without the store there is no pending request to check or
+    // claim, so an admin or debug call can never run.
+    throw new JsonRpcFailure(
+      INTERNAL_ERROR,
+      `Could not check this admin or debug request for "${requestId}". Retry; if it keeps failing, reconnect the Kilo MCP server.`,
+      { retryable: true }
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  let outcome: OtpSubmitOutcome;
+  try {
+    // `gone` covers an unknown id, another session's id and a used row with
+    // one uniform answer that names no path, kind or owner; the owning
+    // connection's expired/cancelled request gets its own refusal here,
+    // before the live admin re-check below (a stale request never reaches it).
+    const peek = await requests.peekProtectedRequest(requestId, sessionId, nowIso);
+    if (peek.status === 'locked') {
+      throw lockedRefusal(peek.retryAfterSeconds);
+    }
+    if (peek.status !== 'pending') {
+      throw staleProtectedRequest(peek.status);
+    }
+    // Re-derive admin from the live user.getMe with the grant's Kilo bearer:
+    // an admin who lost the role cannot execute an already-pending request.
+    // A check that cannot be reached is retryable, never a pass.
+    let isAdmin: boolean;
+    try {
+      isAdmin = await fetchUserIsAdmin(
+        {
+          webBaseUrl: deps.webBaseUrl,
+          ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+        },
+        grantKiloToken(auth.authorization)
+      );
+    } catch {
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        'Could not check admin access for this admin or debug call. Retry; if it keeps failing, reconnect the Kilo MCP server.',
+        { retryable: true }
+      );
+    }
+    if (!isAdmin) {
+      throw new JsonRpcFailure(
+        INVALID_PARAMS,
+        'Your Kilo account does not have admin access, so this admin or debug call cannot run. Reconnect the Kilo MCP server if that is unexpected.'
+      );
+    }
+    outcome = await requests.verifyOtpAndClaim({
+      id: requestId,
+      sessionId,
+      kiloUserId: auth.kiloUserId,
+      code: otp,
+      nowIso,
+    });
+  } catch (error) {
+    if (error instanceof JsonRpcFailure) throw error;
+    // A store failure is a local refusal: the code never reaches a message.
+    throw new JsonRpcFailure(
+      INTERNAL_ERROR,
+      'Could not use this admin or debug request. Retry; if it keeps failing, reconnect the Kilo MCP server.',
+      { retryable: true }
+    );
+  }
+
+  switch (outcome.status) {
+    case 'not_pending':
+      throw staleProtectedRequest('gone');
+    case 'expired':
+      throw staleProtectedRequest('expired');
+    case 'invalidated':
+      throw staleProtectedRequest('invalidated');
+    case 'bad_code':
+      throw new JsonRpcFailure(
+        INVALID_PARAMS,
+        `That code is not valid. Check your authenticator app and try again. ${outcome.attemptsRemaining} attempts remaining.`
+      );
+    case 'reused_code':
+      throw new JsonRpcFailure(
+        INVALID_PARAMS,
+        'That code was already used. Ask the user for the next code from their authenticator app, then submit it again.'
+      );
+    case 'no_authenticator':
+      throw new JsonRpcFailure(
+        INVALID_PARAMS,
+        'No authenticator is registered for this Kilo account. Reconnect the Kilo MCP server and add your authenticator at sign-in.'
+      );
+    case 'locked':
+      // The gate is account-wide, so a fresh call_protected cannot reset it.
+      // Naming the wait lets the agent schedule the retry instead of guessing.
+      throw lockedRefusal(outcome.retryAfterSeconds);
+    case 'ok': {
+      // The payload was fixed by call_protected and re-validated against the
+      // published schema; this is the single upstream request for it.
+      const result = await executeProtectedCall({
+        catalog: deps.catalog,
+        path: outcome.path,
+        inputJson: outcome.inputJson,
+        auth,
+        webBaseUrl: deps.webBaseUrl,
+        ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+        ...(trace ? { trace } : {}),
+      });
+      return toolResult(result);
+    }
+  }
 }
 
 function instructionsFor(auth: ForwardedAuth, feedbackSuffix: string): string {
@@ -1350,18 +1367,52 @@ async function handleRpcMessage(
           Object.prototype.hasOwnProperty.call(deps.catalog, args['path'])
             ? args['path']
             : undefined;
+        const isMrtrContinuation =
+          isModern &&
+          toolName === 'call_protected' &&
+          (parsed.data.requestState !== undefined || parsed.data.inputResponses !== undefined);
         const startedAt = performance.now();
         try {
-          const result = await runTool(
-            toolName,
-            args,
-            auth,
-            deps,
-            analytics,
-            callerIdentity,
-            sessionHash,
-            trace
-          );
+          let result: ToolResult;
+          if (isMrtrContinuation) {
+            if (auth.credential === 'uts' || !canUseProtectedActions(auth)) {
+              throw unknownTool(toolName, feedbackAvailable);
+            }
+            if (parsed.data.requestState === undefined) {
+              throw new JsonRpcFailure(
+                INVALID_PARAMS,
+                'MRTR continuation requires requestState from the prior input_required response.'
+              );
+            }
+            const parsedOtp = parseOtpInputResponse(parsed.data.inputResponses);
+            if (parsedOtp.kind === 'cancelled') {
+              throw new JsonRpcFailure(
+                INVALID_PARAMS,
+                `Approval cancelled by user (${parsedOtp.action}).`
+              );
+            }
+            if (parsedOtp.kind === 'invalid') {
+              throw new JsonRpcFailure(INVALID_PARAMS, parsedOtp.message);
+            }
+            result = await submitProtectedOtp(
+              parsed.data.requestState,
+              parsedOtp.code,
+              auth,
+              deps,
+              trace
+            );
+          } else {
+            result = await runTool(
+              toolName,
+              args,
+              auth,
+              deps,
+              analytics,
+              callerIdentity,
+              sessionHash,
+              trace
+            );
+          }
           const durationMs = performance.now() - startedAt;
           if (trace) {
             logTracedMcpOperation({
@@ -1383,6 +1434,7 @@ async function handleRpcMessage(
             ...(sessionHash !== undefined ? { sessionHash } : {}),
           });
           if (
+            !isMrtrContinuation &&
             isModern &&
             toolName === 'call_protected' &&
             supportsFormElicitation(clientCapabilities)
@@ -1412,7 +1464,7 @@ async function handleRpcMessage(
               const targetPath = path ?? (typeof args['path'] === 'string' ? args['path'] : '');
               return jsonRpcResult(
                 id ?? 0,
-                buildProtectedCallNeedsInputResult({
+                buildProtectedCallInputRequiredResult({
                   requestId: otpPayload.request_id,
                   expiresAt: otpPayload.expires_at,
                   path: targetPath,

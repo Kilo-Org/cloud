@@ -7,7 +7,6 @@ import {
   type SessionLiveSummary,
 } from '@kilocode/session-ingest-contracts';
 import { webUrlHost } from '@kilocode/worker-utils';
-import { z } from 'zod';
 
 /**
  * Derive the small session card summary from the ingest items. The state is a
@@ -17,31 +16,31 @@ import { z } from 'zod';
  * target); assistant message text is never read.
  */
 
-const partTypeSchema = z.object({ type: z.string() });
+type ToolStatus = 'pending' | 'running' | 'completed' | 'error';
 
-const toolStateSchema = z.object({
-  status: z.enum(['pending', 'running', 'completed', 'error']),
-  input: z.record(z.string(), z.unknown()).optional(),
-});
+type ToolPart = {
+  tool: string;
+  state: { status: ToolStatus; input: Record<string, unknown> };
+};
 
-const toolPartSchema = z.object({
-  type: z.literal('tool'),
-  tool: z.string(),
-  state: toolStateSchema,
-});
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
-const sessionDiffSchema = z.array(
-  z.object({
-    file: z.string(),
-    additions: z.number().optional(),
-    deletions: z.number().optional(),
-  })
-);
+function isToolStatus(value: unknown): value is ToolStatus {
+  return value === 'pending' || value === 'running' || value === 'completed' || value === 'error';
+}
 
-const assistantMessageSchema = z.object({
-  role: z.literal('assistant'),
-  error: sdkAssistantErrorSchema.optional(),
-});
+function readToolPart(raw: unknown): ToolPart | null {
+  if (!isRecord(raw) || raw.type !== 'tool' || typeof raw.tool !== 'string') return null;
+  const rawState = raw.state;
+  if (!isRecord(rawState)) return null;
+  const status = rawState.status;
+  if (!isToolStatus(status)) return null;
+  const input = rawState.input;
+  if (input !== undefined && !isRecord(input)) return null;
+  return { tool: raw.tool, state: { status, input: input ?? {} } };
+}
 
 export type SessionLiveSummaryState = SessionLiveSummary;
 
@@ -58,19 +57,69 @@ export function sessionLiveSummaryChanged(
   previous: SessionLiveSummaryState,
   next: SessionLiveSummaryState
 ): boolean {
-  return JSON.stringify(previous) !== JSON.stringify(next);
+  if (previous.step !== next.step) {
+    const a = previous.step;
+    const b = next.step;
+    if (a === null || b === null || a.verb !== b.verb || a.target !== b.target) return true;
+  }
+  if (previous.plan !== next.plan) {
+    const a = previous.plan;
+    const b = next.plan;
+    if (
+      a === null ||
+      b === null ||
+      a.done !== b.done ||
+      a.total !== b.total ||
+      a.current !== b.current
+    ) {
+      return true;
+    }
+  }
+  if (previous.changes !== next.changes) {
+    const a = previous.changes;
+    const b = next.changes;
+    if (
+      a === null ||
+      b === null ||
+      a.files !== b.files ||
+      a.added !== b.added ||
+      a.removed !== b.removed
+    ) {
+      return true;
+    }
+  }
+  if (previous.failure !== next.failure) {
+    const a = previous.failure;
+    const b = next.failure;
+    if (a === null || b === null || a.kind !== b.kind) return true;
+  }
+  return false;
 }
 
 function changesFromSnapshot(data: unknown): SessionLiveChanges | null {
-  const parsed = sessionDiffSchema.safeParse(data);
-  if (!parsed.success) return null;
+  if (!Array.isArray(data)) return null;
   let added = 0;
   let removed = 0;
-  for (const diff of parsed.data) {
-    added += Math.max(0, diff.additions ?? 0);
-    removed += Math.max(0, diff.deletions ?? 0);
+  for (const entry of data) {
+    if (!isRecord(entry) || typeof entry.file !== 'string') return null;
+    const additions = entry.additions;
+    const deletions = entry.deletions;
+    if (
+      additions !== undefined &&
+      (typeof additions !== 'number' || !Number.isFinite(additions))
+    ) {
+      return null;
+    }
+    if (
+      deletions !== undefined &&
+      (typeof deletions !== 'number' || !Number.isFinite(deletions))
+    ) {
+      return null;
+    }
+    added += Math.max(0, additions ?? 0);
+    removed += Math.max(0, deletions ?? 0);
   }
-  return { files: parsed.data.length, added, removed };
+  return { files: data.length, added, removed };
 }
 
 /** Map one assistant error name to a failure kind. */
@@ -88,8 +137,8 @@ export function failureKindForAssistantError(name: string): SessionLiveFailureKi
 
 /** The failure kind an errored tool part reports, or null when it did not fail. */
 export function failureKindForToolPart(raw: unknown): SessionLiveFailureKind | null {
-  const parsed = toolPartSchema.safeParse(raw);
-  if (!parsed.success || parsed.data.state.status !== 'error') return null;
+  const tool = readToolPart(raw);
+  if (tool === null || tool.state.status !== 'error') return null;
   return 'tool';
 }
 
@@ -116,10 +165,10 @@ export function foldSessionLiveSummary(
   for (const item of batch) {
     switch (item.type) {
       case 'part': {
-        const tool = toolPartSchema.safeParse(item.data);
-        if (tool.success) {
-          const { tool: name, state: toolState } = tool.data;
-          const input = toolState.input ?? {};
+        const tool = readToolPart(item.data);
+        if (tool !== null) {
+          const { tool: name, state: toolState } = tool;
+          const input = toolState.input;
           if (name.toLowerCase() === 'todowrite') plan = sessionLivePlan(input);
           if (toolState.status === 'pending' || toolState.status === 'running') {
             step = sessionLiveToolStep(name, input, webUrlHost);
@@ -128,10 +177,9 @@ export function foldSessionLiveSummary(
           }
           break;
         }
-        const partType = partTypeSchema.safeParse(item.data);
         if (
-          partType.success &&
-          partType.data.type === 'reasoning' &&
+          isRecord(item.data) &&
+          item.data.type === 'reasoning' &&
           isBusy(status ?? batchStatus)
         ) {
           step = { verb: 'thinking', target: null };
@@ -139,9 +187,12 @@ export function foldSessionLiveSummary(
         break;
       }
       case 'message': {
-        const parsed = assistantMessageSchema.safeParse(item.data);
-        if (parsed.success && parsed.data.error !== undefined) {
-          failure = { kind: failureKindForAssistantError(parsed.data.error.name) };
+        const data = item.data;
+        if (isRecord(data) && data.role === 'assistant' && data.error !== undefined) {
+          const parsedError = sdkAssistantErrorSchema.safeParse(data.error);
+          if (parsedError.success) {
+            failure = { kind: failureKindForAssistantError(parsedError.data.name) };
+          }
         }
         break;
       }

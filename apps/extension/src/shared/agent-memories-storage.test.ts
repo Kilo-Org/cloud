@@ -134,20 +134,15 @@ describe('agent memories storage', () => {
 
     try {
       const first = await addAgentMemory(storage, baseInput);
-      expect(safeParse).toHaveBeenCalledTimes(1);
-
-      safeParse.mockClear();
       const second = await addAgentMemory(storage, {
         ...baseInput,
         createdAt: baseInput.createdAt + 1,
         text: 'second',
       });
-      expect(safeParse).toHaveBeenCalledTimes(1);
-
-      safeParse.mockClear();
       await deleteAgentMemory(storage, first.id);
-      expect(safeParse).toHaveBeenCalledTimes(1);
+      expect(safeParse).toHaveBeenCalledTimes(3);
       await expect(loadAgentMemories(storage)).resolves.toStrictEqual([second]);
+      expect(safeParse).toHaveBeenCalledTimes(4);
     } finally {
       safeParse.mockRestore();
     }

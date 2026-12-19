@@ -544,6 +544,68 @@ describe('createJotaiStorage', () => {
       expect((coalesced.getParts('msg-1')[0] as Part & { text: string }).text).toBe('hello');
     });
 
+    test('getParts draining a delta before a no-op delta still publishes on flush', () => {
+      let flush: (() => void) | null = null;
+      const coalesced = createJotaiStorage(store, {
+        schedule: cb => {
+          flush = cb;
+        },
+      });
+
+      coalesced.upsertPart('msg-1', makePart('p-1', 'msg-1', ''));
+      coalesced.upsertPart('msg-1', makeToolPart('p-2', 'running', { start: 1 }));
+
+      const partsCb = jest.fn();
+      coalesced.subscribe('parts:msg-1', partsCb);
+
+      coalesced.applyPartDelta('msg-1', 'p-1', 'text', 'a');
+      // Direct reader drains the buffered text delta before the scheduled flush.
+      expect((coalesced.getParts('msg-1')[0] as Part & { text: string }).text).toBe('a');
+      // A no-op delta (targeting a non-text tool part) arrives before the flush.
+      coalesced.applyPartDelta('msg-1', 'p-2', 'text', 'ignored');
+
+      const revisionBefore = store.get(coalesced.atoms.partsRevision);
+      flush!();
+
+      expect(partsCb).toHaveBeenCalledTimes(1);
+      expect(store.get(coalesced.atoms.partsRevision)).toBe(revisionBefore + 1);
+    });
+
+    test('no-op deltas do not bump the parts revision or notify subscribers', () => {
+      let flush: (() => void) | null = null;
+      const coalesced = createJotaiStorage(store, {
+        schedule: cb => {
+          flush = cb;
+        },
+      });
+
+      coalesced.upsertPart('msg-1', makeToolPart('p-2', 'running', { start: 1 }));
+      const revision = store.get(coalesced.atoms.partsRevision);
+      const partsCb = jest.fn();
+      coalesced.subscribe('parts:msg-1', partsCb);
+
+      coalesced.applyPartDelta('msg-1', 'p-2', 'text', 'ignored');
+      flush!();
+
+      expect(store.get(coalesced.atoms.partsRevision)).toBe(revision);
+      expect(partsCb).not.toHaveBeenCalled();
+    });
+
+    test('no-op delta leaves the cached parts snapshot reference stable', () => {
+      const coalesced = createJotaiStorage(store, {
+        schedule: () => {
+          // Keep the delta buffered until an explicit flush.
+        },
+      });
+
+      coalesced.upsertPart('msg-1', makeToolPart('p-2', 'running', { start: 1 }));
+      const before = coalesced.getParts('msg-1');
+
+      coalesced.applyPartDelta('msg-1', 'p-2', 'text', 'ignored');
+
+      expect(coalesced.getParts('msg-1')).toBe(before);
+    });
+
     test('buffers a burst of deltas without touching the stored part until the flush', () => {
       let flush: (() => void) | null = null;
       const coalesced = createJotaiStorage(store, {

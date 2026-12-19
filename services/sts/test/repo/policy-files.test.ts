@@ -28,6 +28,7 @@ import {
   shippedPolicyDocuments,
   shippedPolicySources,
 } from './repo';
+import { validateLiveRepoVercelIdentities } from './vercel-identities';
 
 function publicSecretNamesInPolicy(policy: {
   secrets: readonly string[];
@@ -84,6 +85,10 @@ describe('policy files', () => {
 
   it('matches the compiled policies to the shipped YAML sources', () => {
     expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
+  });
+
+  it('keeps Vercel team and project identities aligned with config/env/targets.yaml', () => {
+    expect(validateLiveRepoVercelIdentities()).toEqual([]);
   });
 
   it('keeps the identity digest of a policy that requires a protected ref', async () => {

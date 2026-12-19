@@ -21,13 +21,15 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { BURN_RATE_WINDOWS, type BurnRateWindow } from './slo-config';
 import {
   queryErrorRates,
-  queryTtfbExceedRates,
+  queryTtfbExceedRatesByThresholds,
   type ErrorRateRow,
   type TtfbExceedRow,
 } from './query';
-import { shouldSuppress, recordAlertFired } from './dedup';
+import { alertMarkerKey, readAlertMarkers, shouldSuppress, recordAlertFired } from './dedup';
 import {
+  alertEpisodeKey,
   readAlertEpisodeState,
+  readAlertEpisodeStates,
   transitionAlertEpisode,
   writeAlertEpisodeState,
   type AlertEpisodeRead,
@@ -69,6 +71,8 @@ function isUsableSample(total: number, bad: number, minRequests: number): boolea
  * connection limit.
  */
 const ALERT_IO_CONCURRENCY = 6;
+/** Cloudflare KV multi-get accepts at most 100 keys per call. */
+const KV_BULK_GET_LIMIT = 100;
 
 type IoLimiter = {
   active: number;
@@ -441,6 +445,21 @@ async function collectErrorRateWindow(
   });
 }
 
+function thresholdGroupsForModels(
+  configByModel: TtfbConfigByModel,
+  models: Iterable<string>
+): Map<number, Set<string>> {
+  const groups = new Map<number, Set<string>>();
+  for (const model of models) {
+    const config = configByModel.get(model);
+    if (!config || !config.enabled) continue;
+    const existing = groups.get(config.ttfbThresholdMs);
+    if (existing) existing.add(model);
+    else groups.set(config.ttfbThresholdMs, new Set([model]));
+  }
+  return groups;
+}
+
 async function collectTtfbWindow(
   window: BurnRateWindow,
   configByModel: TtfbConfigByModel,
@@ -450,54 +469,52 @@ async function collectTtfbWindow(
   onOutcome: (outcome: WindowOutcome) => Promise<void>,
   ioLimiter: IoLimiter
 ): Promise<void> {
-  if (configByModel.size === 0) {
+  const enabledModels: string[] = [];
+  for (const [model, config] of configByModel) {
+    if (config.enabled) enabledModels.push(model);
+  }
+  if (enabledModels.length === 0) {
     await onOutcome(new Map());
     return;
   }
 
-  await Promise.all(
-    Array.from(groupByThreshold(configByModel), async ([thresholdMs, modelSet]) => {
-      await collectTwoWindowOutcome<TtfbExceedRow, TtfbAlertingConfig>({
-        window,
-        models: modelSet,
-        query: (windowMinutes, models) =>
-          queryTtfbExceedRates(windowMinutes, 1, thresholdMs, env, ctx, models),
-        configForRow: row => (modelSet.has(row.model) ? configByModel.get(row.model) : undefined),
-        badCount: row => row.weighted_slow,
-        slo: config => config.ttfbSlo,
-        buildAlert: ({ row, config, longFraction, burnRate }) => ({
-          severity: window.severity,
-          alertType: 'ttfb',
-          provider: row.provider,
-          model: row.model,
-          clientName: row.client_name,
-          burnRate,
-          burnRateThreshold: window.burnRate,
-          windowMinutes: window.longWindowMinutes,
-          totalRequests: row.weighted_total,
-          slo: config.ttfbSlo,
-          currentTtfbFraction: longFraction,
-          ttfbThresholdMs: config.ttfbThresholdMs,
-        }),
-        shortWindowError: err =>
-          new Error(`ttfb short window (${window.longWindowMinutes}m, ${thresholdMs}ms)`, {
-            cause: err,
-          }),
-        onLongWindowError: err => {
-          // One threshold group failing must not discard another group's outcome.
-          errors.push(
-            new Error(`ttfb long window (${window.longWindowMinutes}m, ${thresholdMs}ms)`, {
-              cause: err,
-            })
-          );
-        },
-        errors,
-        ioLimiter,
-        // Apply this group's confirmed result before any unrelated group query.
-        onOutcome,
-      });
-    })
-  );
+  await collectTwoWindowOutcome<TtfbExceedRow, TtfbAlertingConfig>({
+    window,
+    models: enabledModels,
+    query: (windowMinutes, models) =>
+      queryTtfbExceedRatesByThresholds(
+        windowMinutes,
+        1,
+        thresholdGroupsForModels(configByModel, models),
+        env,
+        ctx
+      ),
+    configForRow: row => {
+      const config = configByModel.get(row.model);
+      return config && config.enabled ? config : undefined;
+    },
+    badCount: row => row.weighted_slow,
+    slo: config => config.ttfbSlo,
+    buildAlert: ({ row, config, longFraction, burnRate }) => ({
+      severity: window.severity,
+      alertType: 'ttfb',
+      provider: row.provider,
+      model: row.model,
+      clientName: row.client_name,
+      burnRate,
+      burnRateThreshold: window.burnRate,
+      windowMinutes: window.longWindowMinutes,
+      totalRequests: row.weighted_total,
+      slo: config.ttfbSlo,
+      currentTtfbFraction: longFraction,
+      ttfbThresholdMs: config.ttfbThresholdMs,
+    }),
+    shortWindowError: err =>
+      new Error(`ttfb short window (${window.longWindowMinutes}m)`, { cause: err }),
+    errors,
+    ioLimiter,
+    onOutcome,
+  });
 }
 
 /**
@@ -677,12 +694,104 @@ async function applyPageRecovery(
     if (sample.observedWindows < evidence.pageWindowCount) continue;
     eligible.push(sample);
   }
+  if (eligible.length === 0) return;
+
+  const scope = `page:${alertType}`;
+  const cacheKeyFor = (sample: WindowSample): string =>
+    episodeCacheKey(scope, sample.provider, sample.model, sample.clientName);
+
+  // Prefetch uncached episode states in bounded KV multi-get chunks. A chunk
+  // failure is isolated: its dimensions still fall back to per-dimension reads.
+  const pendingEpisodes: Array<WindowSample & { observedWindows: number }> = [];
+  for (const sample of eligible) {
+    if (!episodeReads.has(cacheKeyFor(sample))) pendingEpisodes.push(sample);
+  }
+  const episodeChunks: Array<Array<WindowSample & { observedWindows: number }>> = [];
+  for (let offset = 0; offset < pendingEpisodes.length; offset += KV_BULK_GET_LIMIT) {
+    episodeChunks.push(pendingEpisodes.slice(offset, offset + KV_BULK_GET_LIMIT));
+  }
+  await forEachWithConcurrency(
+    episodeChunks,
+    async chunk => {
+      try {
+        const states = await readAlertEpisodeStates(
+          env.O11Y_ALERT_STATE,
+          scope,
+          chunk.map(sample => ({
+            provider: sample.provider,
+            model: sample.model,
+            clientName: sample.clientName,
+          }))
+        );
+        for (const sample of chunk) {
+          const state = states.get(
+            alertEpisodeKey(scope, sample.provider, sample.model, sample.clientName)
+          );
+          if (state) episodeReads.set(cacheKeyFor(sample), Promise.resolve(state));
+        }
+      } catch (err) {
+        errors.push(new Error(`${alertType} page recovery episode batch read`, { cause: err }));
+      }
+    },
+    ioLimiter
+  );
+
+  // Only dimensions whose episode record is absent may adopt a legacy page
+  // marker. Closed episodes are present and never consult or reseed a marker.
+  const absentSamples: Array<WindowSample & { observedWindows: number }> = [];
+  for (const sample of eligible) {
+    const pending = episodeReads.get(cacheKeyFor(sample));
+    if (!pending) continue;
+    try {
+      const current = await pending;
+      if (current.absent) absentSamples.push(sample);
+    } catch {
+      // A rejected cached read was already dropped by readEpisodeCached; the
+      // per-dimension phase retries it and reports its own error.
+    }
+  }
+
+  const markerSuppressed = new Map<string, boolean>();
+  const markerChunks: Array<Array<WindowSample & { observedWindows: number }>> = [];
+  for (let offset = 0; offset < absentSamples.length; offset += KV_BULK_GET_LIMIT) {
+    markerChunks.push(absentSamples.slice(offset, offset + KV_BULK_GET_LIMIT));
+  }
+  await forEachWithConcurrency(
+    markerChunks,
+    async chunk => {
+      try {
+        const markers = await readAlertMarkers(
+          env.O11Y_ALERT_STATE,
+          'page',
+          alertType,
+          chunk.map(sample => ({
+            provider: sample.provider,
+            model: sample.model,
+            clientName: sample.clientName,
+          }))
+        );
+        for (const sample of chunk) {
+          const markerKey = alertMarkerKey(
+            'page',
+            alertType,
+            sample.provider,
+            sample.model,
+            sample.clientName
+          );
+          markerSuppressed.set(cacheKeyFor(sample), markers.get(markerKey) === true);
+        }
+      } catch (err) {
+        errors.push(new Error(`${alertType} page recovery marker batch read`, { cause: err }));
+      }
+    },
+    ioLimiter
+  );
 
   await forEachWithConcurrency(
     eligible,
     async sample => {
       try {
-        const scope = `page:${alertType}`;
+        const cacheKey = cacheKeyFor(sample);
         const current = await readEpisodeCached(
           episodeReads,
           env.O11Y_ALERT_STATE,
@@ -697,14 +806,16 @@ async function applyPageRecovery(
           // open, so seed it as active and count this clear as the first of the
           // three that close it. A recross before three clears resets the streak
           // without paging; the third clear writes the closed record.
-          const legacyPaged = await shouldSuppress(
-            env.O11Y_ALERT_STATE,
-            'page',
-            alertType,
-            sample.provider,
-            sample.model,
-            sample.clientName
-          );
+          const legacyPaged = markerSuppressed.has(cacheKey)
+            ? markerSuppressed.get(cacheKey) === true
+            : await shouldSuppress(
+                env.O11Y_ALERT_STATE,
+                'page',
+                alertType,
+                sample.provider,
+                sample.model,
+                sample.clientName
+              );
           if (!legacyPaged) return;
 
           const seeded = transitionAlertEpisode(

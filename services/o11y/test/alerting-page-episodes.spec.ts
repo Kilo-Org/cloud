@@ -46,10 +46,22 @@ function makeKv() {
   const store = new Map<string, string>();
   const gets = new Map<string, number>();
   const failPuts = new Set<string>();
+  const singleGetKeys: string[] = [];
+  const bulkGetCalls: string[][] = [];
   return {
-    get: async (key: string) => {
-      gets.set(key, (gets.get(key) ?? 0) + 1);
-      return store.get(key) ?? null;
+    get: async (keyOrKeys: string | string[]) => {
+      if (Array.isArray(keyOrKeys)) {
+        bulkGetCalls.push(keyOrKeys);
+        const result = new Map<string, string | null>();
+        for (const key of keyOrKeys) {
+          gets.set(key, (gets.get(key) ?? 0) + 1);
+          result.set(key, store.get(key) ?? null);
+        }
+        return result;
+      }
+      singleGetKeys.push(keyOrKeys);
+      gets.set(keyOrKeys, (gets.get(keyOrKeys) ?? 0) + 1);
+      return store.get(keyOrKeys) ?? null;
     },
     put: async (key: string, value: string) => {
       if (failPuts.has(key)) throw new Error('kv put failed');
@@ -61,10 +73,14 @@ function makeKv() {
     store,
     gets,
     failPuts,
+    singleGetKeys,
+    bulkGetCalls,
   } as unknown as KVNamespace & {
     store: Map<string, string>;
     gets: Map<string, number>;
     failPuts: Set<string>;
+    singleGetKeys: string[];
+    bulkGetCalls: string[][];
   };
 }
 
@@ -365,12 +381,12 @@ function trackKvIo(kv: KVNamespace) {
   const getTracker = makeConcurrencyTracker();
   const putTracker = makeConcurrencyTracker();
   const typed = kv as unknown as {
-    get: (key: string) => Promise<string | null>;
+    get: (key: string | string[]) => Promise<string | null | Map<string, string | null>>;
     put: (key: string, value: string, options?: unknown) => Promise<void>;
   };
   const baseGet = typed.get;
   const basePut = typed.put;
-  typed.get = (key: string) => getTracker.track(() => baseGet(key));
+  typed.get = (key: string | string[]) => getTracker.track(() => baseGet(key));
   typed.put = (key: string, value: string, options?: unknown) =>
     putTracker.track(() => basePut(key, value, options));
   return { getPeak: () => getTracker.peak, putPeak: () => putTracker.peak };
@@ -493,41 +509,33 @@ describe('evaluateAlerts SLO page episodes', () => {
     expect(slackMessages.filter(message => message.webhook === TICKET_WEBHOOK)).toHaveLength(0);
   });
 
-  it('keeps a confirmed TTFB threshold group when another group short query fails', async () => {
+  it('isolates a failed combined TTFB short query without paging or writing episode state', async () => {
     const kv = makeKv();
     const slowModel: TtfbAlertingConfig = { ...ttfbConfig, model: 'gpt-4', ttfbThresholdMs: 2000 };
     const fastModel: TtfbAlertingConfig = { ...ttfbConfig, model: 'gpt-4o', ttfbThresholdMs: 1000 };
     const { fetchFn, slackMessages } = makeFetch({
       mode: 'empty',
       backlog: 0,
-      fail: sql => sql.includes('double1 > 1000') && /INTERVAL '[13]' MINUTE/.test(sql),
+      fail: sql => sql.includes('double1 >') && /INTERVAL '[13]' MINUTE/.test(sql),
       rows: sql => {
-        if (!sql.includes('double1 >')) return [];
-        const model = sql.includes('double1 > 1000') ? 'gpt-4o' : 'gpt-4';
-        return [
-          {
-            provider: 'openai',
-            model,
-            client_name: 'kilo-gateway',
-            weighted_slow: 9_000,
-            weighted_total: 10_000,
-          },
-        ];
+        if (!sql.includes('double1 >') || /INTERVAL '[13]' MINUTE/.test(sql)) return [];
+        return ['gpt-4', 'gpt-4o'].map(model => ({
+          provider: 'openai',
+          model,
+          client_name: 'kilo-gateway',
+          weighted_slow: 9_000,
+          weighted_total: 10_000,
+        }));
       },
     });
     vi.stubGlobal('fetch', fetchFn);
 
     const env = makeEnv(kv, makeConfigNamespace([], [slowModel, fastModel]));
 
-    await expect(evaluateAlerts(env)).rejects.toThrow(/ttfb short window \(5m, 1000ms\)/);
+    await expect(evaluateAlerts(env)).rejects.toThrow(/ttfb short window \(5m\)/);
 
-    const pages = slackMessages
-      .filter(message => message.webhook === PAGE_WEBHOOK)
-      .map(message => JSON.stringify(message.body));
-    expect(pages).toHaveLength(1);
-    expect(pages[0]).toContain('gpt-4');
-    expect(pages[0]).not.toContain('gpt-4o');
-    expect(kv.store.has('o11y:episode:page:ttfb:openai:gpt-4:kilo-gateway')).toBe(true);
+    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(0);
+    expect(kv.store.has('o11y:episode:page:ttfb:openai:gpt-4:kilo-gateway')).toBe(false);
     expect(kv.store.has('o11y:episode:page:ttfb:openai:gpt-4o:kilo-gateway')).toBe(false);
   });
 
@@ -738,52 +746,38 @@ describe('evaluateAlerts SLO page episodes', () => {
     expect(kv.store.has(markerKey)).toBe(true);
   });
 
-  it('delivers a confirmed TTFB group before an unrelated short query resolves', async () => {
+  it('evaluates all TTFB threshold groups in one long and at most one short query per window', async () => {
     const kv = makeKv();
     const slowModel: TtfbAlertingConfig = { ...ttfbConfig, model: 'gpt-4', ttfbThresholdMs: 2000 };
     const fastModel: TtfbAlertingConfig = { ...ttfbConfig, model: 'gpt-4o', ttfbThresholdMs: 1000 };
-    let release: () => void = () => {};
-    const gate = new Promise<void>(resolve => {
-      release = resolve;
-    });
-    const state = {
-      mode: 'empty' as SampleMode,
+    const { fetchFn, sqlCalls } = makeFetch({
+      mode: 'empty',
       backlog: 0,
-      hold: {
-        match: (sql: string) =>
-          sql.includes('double1 > 1000') && /INTERVAL '[13]' MINUTE/.test(sql),
-        gate,
-      },
-      rows: (sql: string) => {
+      rows: sql => {
         if (!sql.includes('double1 >')) return [];
-        const model = sql.includes('double1 > 1000') ? 'gpt-4o' : 'gpt-4';
-        return [
-          {
-            provider: 'openai',
-            model,
-            client_name: 'kilo-gateway',
-            weighted_slow: 9_000,
-            weighted_total: 10_000,
-          },
-        ];
+        return ['gpt-4', 'gpt-4o'].map(model => ({
+          provider: 'openai',
+          model,
+          client_name: 'kilo-gateway',
+          weighted_slow: 9_000,
+          weighted_total: 10_000,
+        }));
       },
-    };
-    const { fetchFn, slackMessages } = makeFetch(state);
+    });
     vi.stubGlobal('fetch', fetchFn);
     const env = makeEnv(kv, makeConfigNamespace([], [slowModel, fastModel]));
 
-    const run = evaluateAlerts(env);
-    await vi.waitFor(() => {
-      expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(1);
-    });
-    const firstPage = JSON.stringify(
-      slackMessages.find(message => message.webhook === PAGE_WEBHOOK)?.body
-    );
-    expect(firstPage).toContain('gpt-4');
-    expect(firstPage).not.toContain('gpt-4o');
+    await evaluateAlerts(env);
 
-    release();
-    await run;
+    const ttfbSql = sqlCalls.filter(sql => sql.includes('double1 >'));
+    // Two page windows plus one ticket window, each with one combined long
+    // query and one combined short query.
+    expect(ttfbSql).toHaveLength(6);
+    for (const sql of ttfbSql) {
+      expect(sql).toContain("blob2 = 'gpt-4' AND double1 > 2000");
+      expect(sql).toContain("blob2 = 'gpt-4o' AND double1 > 1000");
+      expect(sql).toContain("AND blob2 IN ('gpt-4', 'gpt-4o')");
+    }
   });
 
   it('allows a qualifying ticket after an explicitly failed page when the cooldown permits', async () => {
@@ -942,14 +936,10 @@ describe('evaluateAlerts SLO page episodes', () => {
     expect(kv.gets.get(ERROR_EPISODE_KEY)).toBe(2);
   });
 
-  it('delivers a TTFB ticket group before an unrelated ticket short query resumes', async () => {
+  it('delivers TTFB tickets for every model from one combined threshold query', async () => {
     const kv = makeKv();
     const slowModel: TtfbAlertingConfig = { ...ttfbConfig, model: 'gpt-4', ttfbThresholdMs: 2000 };
     const fastModel: TtfbAlertingConfig = { ...ttfbConfig, model: 'gpt-4o', ttfbThresholdMs: 1000 };
-    let release: () => void = () => {};
-    const gate = new Promise<void>(resolve => {
-      release = resolve;
-    });
     const above = (model: string) => ({
       provider: 'openai',
       model,
@@ -958,38 +948,29 @@ describe('evaluateAlerts SLO page episodes', () => {
       weighted_total: 10_000,
     });
     const below = (model: string) => ({ ...above(model), weighted_slow: 0 });
-    const state = {
-      mode: 'empty' as SampleMode,
+    const { fetchFn, slackMessages } = makeFetch({
+      mode: 'empty',
       backlog: 0,
-      // The ticket short window (30m) and the 30m page-window long query share
-      // SQL. The first call is the page window; hold the second, ticket one.
-      hold: {
-        match: (sql: string) => sql.includes('double1 > 1000') && /INTERVAL '30' MINUTE/.test(sql),
-        gate,
-        skip: 1,
-      },
-      rows: (sql: string) => {
+      rows: sql => {
         if (!sql.includes('double1 >')) return [];
-        const models = sql.includes('double1 > 1000') ? ['gpt-4o'] : ['gpt-4'];
-        if (/INTERVAL '[15]' MINUTE/.test(sql)) return [];
-        if (sql.includes("INTERVAL '3' MINUTE")) return models.map(below);
-        return models.map(above);
+        if (/INTERVAL '[13]' MINUTE/.test(sql)) {
+          return ['gpt-4', 'gpt-4o'].map(below);
+        }
+        return ['gpt-4', 'gpt-4o'].map(above);
       },
-    };
-    const { fetchFn, slackMessages } = makeFetch(state);
+    });
     vi.stubGlobal('fetch', fetchFn);
     const env = makeEnv(kv, makeConfigNamespace([], [slowModel, fastModel]));
 
-    const run = evaluateAlerts(env);
-    await vi.waitFor(() => {
-      expect(slackMessages.filter(message => message.webhook === TICKET_WEBHOOK)).toHaveLength(1);
-    });
-    expect(JSON.stringify(slackMessages[0].body)).toContain('gpt-4');
-    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(0);
+    await evaluateAlerts(env);
 
-    release();
-    await run;
-    expect(slackMessages.filter(message => message.webhook === TICKET_WEBHOOK)).toHaveLength(2);
+    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(0);
+    const ticketBodies = slackMessages
+      .filter(message => message.webhook === TICKET_WEBHOOK)
+      .map(message => JSON.stringify(message.body));
+    expect(ticketBodies).toHaveLength(2);
+    expect(ticketBodies.some(body => body.includes('Model:\\ngpt-4"'))).toBe(true);
+    expect(ticketBodies.some(body => body.includes('Model:\\ngpt-4o"'))).toBe(true);
   });
 
   it('does not repeat an already-active page as a ticket when its recovery reset write fails', async () => {
@@ -1136,7 +1117,7 @@ describe('evaluateAlerts SLO page episodes', () => {
     );
   });
 
-  it('runs per-dimension recovery KV I/O concurrently within the bound', async () => {
+  it('batches recovery KV reads and bounds concurrent writes within the shared I/O limit', async () => {
     const models = ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'];
     const kv = makeKv();
     const { getPeak, putPeak } = trackKvIo(kv);
@@ -1166,9 +1147,83 @@ describe('evaluateAlerts SLO page episodes', () => {
 
     await evaluateAlerts(env);
 
-    expect(getPeak()).toBe(6);
+    expect(getPeak()).toBeLessThanOrEqual(6);
     expect(putPeak()).toBe(6);
+    expect(
+      kv.bulkGetCalls.filter(
+        keys =>
+          keys.length === models.length &&
+          keys.every(key => key.startsWith('o11y:episode:page:error_rate:'))
+      )
+    ).toHaveLength(1);
+    expect(
+      kv.singleGetKeys.filter(key => key.startsWith('o11y:episode:page:error_rate:'))
+    ).toHaveLength(0);
     for (const model of models) {
+      expect(kv.store.get(`o11y:episode:page:error_rate:openai:${model}:kilo-gateway`)).toBe(
+        JSON.stringify({ active: true, consecutiveBelowCount: 1 })
+      );
+    }
+  });
+
+  it('batches page-recovery episode and legacy marker reads without reading closed episodes as absent', async () => {
+    const models = ['m0', 'm1', 'm2'];
+    const kv = makeKv();
+    kv.store.set(
+      'o11y:episode:page:error_rate:openai:m0:kilo-gateway',
+      JSON.stringify({ active: false, consecutiveBelowCount: 0 })
+    );
+    for (const model of models) {
+      kv.store.set(
+        `o11y:alert:page:error_rate:openai:${model}:kilo-gateway`,
+        new Date().toISOString()
+      );
+    }
+    const { fetchFn } = makeFetch({
+      mode: 'empty',
+      backlog: 0,
+      rows: sql =>
+        sql.includes("blob4 = '1'")
+          ? models.map(model => ({
+              provider: 'openai',
+              model,
+              client_name: 'kilo-gateway',
+              weighted_errors: 0,
+              weighted_total: 10_000,
+            }))
+          : [],
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    const configs = models.map(model => ({ ...errorConfig, model }));
+    const env = makeEnv(kv, makeConfigNamespace(configs, []));
+
+    await evaluateAlerts(env);
+
+    const episodeBulk = kv.bulkGetCalls.filter(keys =>
+      keys.every(key => key.startsWith('o11y:episode:page:error_rate:'))
+    );
+    expect(episodeBulk).toHaveLength(1);
+    expect(episodeBulk[0]).toHaveLength(3);
+
+    const markerBulk = kv.bulkGetCalls.filter(keys =>
+      keys.every(key => key.startsWith('o11y:alert:page:error_rate:'))
+    );
+    expect(markerBulk).toHaveLength(1);
+    expect(markerBulk[0].sort()).toEqual([
+      'o11y:alert:page:error_rate:openai:m1:kilo-gateway',
+      'o11y:alert:page:error_rate:openai:m2:kilo-gateway',
+    ]);
+    expect(
+      kv.singleGetKeys.filter(
+        key =>
+          key.startsWith('o11y:episode:page:error_rate:') ||
+          key.startsWith('o11y:alert:page:error_rate:')
+      )
+    ).toHaveLength(0);
+    expect(kv.store.get('o11y:episode:page:error_rate:openai:m0:kilo-gateway')).toBe(
+      JSON.stringify({ active: false, consecutiveBelowCount: 0 })
+    );
+    for (const model of ['m1', 'm2']) {
       expect(kv.store.get(`o11y:episode:page:error_rate:openai:${model}:kilo-gateway`)).toBe(
         JSON.stringify({ active: true, consecutiveBelowCount: 1 })
       );
@@ -1386,7 +1441,7 @@ describe('evaluateAlerts SLO page episodes', () => {
     const getTracker = makeConcurrencyTracker();
     const putTracker = makeConcurrencyTracker();
     const typed = kv as unknown as {
-      get: (key: string) => Promise<string | null>;
+      get: (key: string | string[]) => Promise<string | null | Map<string, string | null>>;
       put: (key: string, value: string, options?: unknown) => Promise<void>;
     };
     const baseGet = typed.get;
@@ -1394,15 +1449,18 @@ describe('evaluateAlerts SLO page episodes', () => {
     const bothStarted = createDeferred();
     const kinds = new Set<string>();
     let timedOut = false;
-    typed.get = async (key: string) => {
-      const kind = /o11y:episode:page:(error_rate|ttfb):/.exec(key)?.[1];
-      if (kind && !kinds.has(kind)) {
-        kinds.add(kind);
-        if (kinds.size === 2) bothStarted.resolve();
-        if (!timedOut && !(await settlesWithin(bothStarted.promise, CONCURRENCY_BARRIER_MS)))
-          timedOut = true;
+    typed.get = async (keyOrKeys: string | string[]) => {
+      const keys = Array.isArray(keyOrKeys) ? keyOrKeys : [keyOrKeys];
+      for (const key of keys) {
+        const kind = /o11y:episode:page:(error_rate|ttfb):/.exec(key)?.[1];
+        if (kind && !kinds.has(kind)) {
+          kinds.add(kind);
+          if (kinds.size === 2) bothStarted.resolve();
+          if (!timedOut && !(await settlesWithin(bothStarted.promise, CONCURRENCY_BARRIER_MS)))
+            timedOut = true;
+        }
       }
-      return getTracker.track(() => baseGet(key));
+      return getTracker.track(() => baseGet(keyOrKeys));
     };
     typed.put = (key: string, value: string, options?: unknown) =>
       putTracker.track(() => basePut(key, value, options));
@@ -1449,7 +1507,8 @@ describe('evaluateAlerts SLO page episodes', () => {
     await evaluateAlerts(makeEnv(kv, makeConfigNamespace(errorConfigs, ttfbConfigs)));
 
     expect(timedOut).toBe(false);
-    expect(getTracker.peak).toBe(6);
+    expect(getTracker.peak).toBeGreaterThanOrEqual(2);
+    expect(getTracker.peak).toBeLessThanOrEqual(6);
     expect(putTracker.peak).toBe(6);
     for (const model of models) {
       for (const alertType of ['error_rate', 'ttfb']) {

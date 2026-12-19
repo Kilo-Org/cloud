@@ -297,6 +297,29 @@ describe('cloud agent reporting store', () => {
     expect(fake.updates[0]?.values).toMatchObject(containerColumns);
   });
 
+  it('skips the run update when an unchanged replay preserves stored timestamp formatting', async () => {
+    const fake = makeDb([
+      [
+        {
+          createdAt: occurredAt,
+          ...storedFailedRun,
+          queuedAt: '2026-05-25 12:00:00+00',
+          terminalAt: '2026-05-25 12:00:00+00',
+          errorMessageRedacted: diagnostic.errorMessageRedacted,
+          errorExpiresAt: '2026-06-01 12:00:00+00',
+        },
+      ],
+    ]);
+    const store = createCloudAgentReportStore(fake.db as never);
+    await expect(
+      store.saveReport(
+        { ...failedReport, run: { ...failedReport.run, queuedAt: occurredAt } },
+        occurredAt
+      )
+    ).resolves.toEqual({ outcome: 'applied', kiloSessionId: null });
+    expect(fake.updates).toHaveLength(0);
+  });
+
   it.each([
     undefined,
     container,
@@ -815,16 +838,10 @@ describe('cloud agent reporting store', () => {
       },
       occurredAt
     );
-    expect(
-      fake.updates.find(call => call.table === cloud_agent_session_runs)?.values
-    ).toMatchObject({
-      failure_code: 'unclassified',
-      failure_responsibility: null,
-      failure_reason: null,
-    });
+    expect(fake.updates.filter(call => call.table === cloud_agent_session_runs)).toHaveLength(0);
   });
 
-  it('keeps established terminal outcomes and earliest observed dispatch on replay', async () => {
+  it('does not rewrite established terminal outcomes and earliest observed dispatch on replay', async () => {
     const fake = makeDb([
       [
         {
@@ -860,17 +877,7 @@ describe('cloud agent reporting store', () => {
       },
       occurredAt
     );
-    expect(
-      fake.updates.find(call => call.table === cloud_agent_session_runs)?.values
-    ).toMatchObject({
-      status: 'failed',
-      wrapper_run_id: 'wr_first',
-      dispatch_accepted_at: '2026-05-25T12:02:00.000Z',
-      terminal_at: '2026-05-25T12:04:00.000Z',
-      failure_code: 'unclassified',
-      error_message_redacted: diagnostic.errorMessageRedacted,
-      error_expires_at: diagnostic.errorExpiresAt,
-    });
+    expect(fake.updates).toHaveLength(0);
   });
 
   it('stores diagnostics using only the matching session and message', async () => {
@@ -1028,29 +1035,46 @@ describe('cloud agent reporting store', () => {
   );
 
   it.each([
-    { name: 'terminal status', existing: { status: 'completed' } },
-    { name: 'failure code', existing: { failureCode: 'wrapper_no_output' } },
-    { name: 'responsibility', existing: { failureResponsibility: 'platform' } },
-    { name: 'reason', existing: { failureReason: 'assistant_unknown' } },
-    { name: 'wrapper identity', existing: { wrapperRunId: 'wr_other' } },
-    { name: 'earlier terminal timestamp', existing: { terminalAt: '2026-05-25T11:59:00.000Z' } },
-    { name: 'later terminal timestamp', existing: { terminalAt: '2026-05-25T12:01:00.000Z' } },
+    { name: 'terminal status', existing: { status: 'completed' }, updates: false },
+    { name: 'failure code', existing: { failureCode: 'wrapper_no_output' }, updates: false },
+    { name: 'responsibility', existing: { failureResponsibility: 'platform' }, updates: false },
+    { name: 'reason', existing: { failureReason: 'assistant_unknown' }, updates: false },
+    { name: 'wrapper identity', existing: { wrapperRunId: 'wr_other' }, updates: false },
+    {
+      name: 'earlier terminal timestamp',
+      existing: { terminalAt: '2026-05-25T11:59:00.000Z' },
+      updates: false,
+    },
+    {
+      name: 'later terminal timestamp',
+      existing: { terminalAt: '2026-05-25T12:01:00.000Z' },
+      updates: false,
+    },
     {
       name: 'unidentified terminal timestamp',
       existing: { wrapperRunId: null, terminalAt: '2026-05-25T11:59:00.000Z' },
+      updates: true,
     },
-  ])('does not fill diagnostics from a replay with conflicting $name', async ({ existing }) => {
-    const fake = makeDb([[{ createdAt: occurredAt, ...storedFailedRun, ...existing }]]);
-    const store = createCloudAgentReportStore(fake.db as never);
-    expect(await store.saveReport(failedReport, occurredAt)).toEqual({
-      outcome: 'applied',
-      kiloSessionId: null,
-    });
-    expect(fake.updates[0]?.values).toMatchObject({
-      error_message_redacted: null,
-      error_expires_at: null,
-    });
-  });
+  ])(
+    'does not fill diagnostics from a replay with conflicting $name',
+    async ({ existing, updates }) => {
+      const fake = makeDb([[{ createdAt: occurredAt, ...storedFailedRun, ...existing }]]);
+      const store = createCloudAgentReportStore(fake.db as never);
+      expect(await store.saveReport(failedReport, occurredAt)).toEqual({
+        outcome: 'applied',
+        kiloSessionId: null,
+      });
+      const runUpdate = fake.updates.find(call => call.table === cloud_agent_session_runs);
+      if (!updates) {
+        expect(runUpdate).toBeUndefined();
+        return;
+      }
+      expect(runUpdate?.values).toMatchObject({
+        error_message_redacted: null,
+        error_expires_at: null,
+      });
+    }
+  );
 
   it('keeps the first terminal timestamp across two mismatched replays without admitting rejected diagnostics', async () => {
     const existing = {
@@ -1075,6 +1099,16 @@ describe('cloud agent reporting store', () => {
     await store.saveReport(report, '2026-05-25T12:02:00.000Z');
     const firstUpdate = fake.updates[0]?.values;
     if (!firstUpdate) throw new Error('expected first replay update');
+    expect(fake.updates).toHaveLength(1);
+    expect(firstUpdate).toMatchObject({
+      status: 'failed',
+      queued_at: report.run.queuedAt,
+      dispatch_accepted_at: report.run.dispatchAcceptedAt,
+      agent_activity_observed_at: report.run.agentActivityObservedAt,
+      terminal_at: existing.terminalAt,
+      error_message_redacted: null,
+      error_expires_at: null,
+    });
     selectResults.push([
       {
         createdAt: occurredAt,
@@ -1089,18 +1123,7 @@ describe('cloud agent reporting store', () => {
     ]);
     await store.saveReport(report, '2026-05-25T12:02:00.000Z');
 
-    expect(fake.updates).toHaveLength(2);
-    for (const update of fake.updates) {
-      expect(update.values).toMatchObject({
-        status: 'failed',
-        queued_at: report.run.queuedAt,
-        dispatch_accepted_at: report.run.dispatchAcceptedAt,
-        agent_activity_observed_at: report.run.agentActivityObservedAt,
-        terminal_at: existing.terminalAt,
-        error_message_redacted: null,
-        error_expires_at: null,
-      });
-    }
+    expect(fake.updates).toHaveLength(1);
   });
 
   it.each(['failed', 'completed', 'interrupted'] as const)(
@@ -1111,12 +1134,17 @@ describe('cloud agent reporting store', () => {
       ]);
       const store = createCloudAgentReportStore(fake.db as never);
       await store.saveReport(failedReport, occurredAt);
-      expect(fake.updates[0]?.values).toMatchObject({
-        status,
-        terminal_at: status === 'failed' ? occurredAt : null,
-        error_message_redacted: status === 'failed' ? diagnostic.errorMessageRedacted : null,
-        error_expires_at: status === 'failed' ? diagnostic.errorExpiresAt : null,
-      });
+      const runUpdate = fake.updates.find(call => call.table === cloud_agent_session_runs);
+      if (status === 'failed') {
+        expect(runUpdate?.values).toMatchObject({
+          status,
+          terminal_at: occurredAt,
+          error_message_redacted: diagnostic.errorMessageRedacted,
+          error_expires_at: diagnostic.errorExpiresAt,
+        });
+      } else {
+        expect(runUpdate).toBeUndefined();
+      }
     }
   );
 
@@ -1139,12 +1167,7 @@ describe('cloud agent reporting store', () => {
       },
       occurredAt
     );
-    expect(fake.updates[0]?.values).toMatchObject({
-      failure_stage: 'pre_dispatch',
-      failure_code: 'payment_required',
-      error_message_redacted: null,
-      error_expires_at: null,
-    });
+    expect(fake.updates.filter(call => call.table === cloud_agent_session_runs)).toHaveLength(0);
   });
 
   it.each([
@@ -1174,10 +1197,7 @@ describe('cloud agent reporting store', () => {
         },
         occurredAt
       );
-      expect(fake.updates[0]?.values).toMatchObject({
-        error_message_redacted: diagnostic.errorMessageRedacted,
-        error_expires_at: diagnostic.errorExpiresAt,
-      });
+      expect(fake.updates).toHaveLength(0);
     }
   );
 
@@ -1205,6 +1225,12 @@ describe('cloud agent reporting store', () => {
     await store.saveReport(failedReport, diagnostic.errorExpiresAt);
     const firstUpdate = fake.updates[0]?.values;
     if (!firstUpdate) throw new Error('expected first replay update');
+    expect(fake.updates).toHaveLength(1);
+    expect(firstUpdate).toMatchObject({
+      status: 'failed',
+      error_message_redacted: null,
+      error_expires_at: null,
+    });
     selectResults.push([
       {
         createdAt: occurredAt,
@@ -1215,14 +1241,7 @@ describe('cloud agent reporting store', () => {
     ]);
     await store.saveReport(failedReport, diagnostic.errorExpiresAt);
 
-    expect(fake.updates).toHaveLength(2);
-    for (const update of fake.updates) {
-      expect(update.values).toMatchObject({
-        status: 'failed',
-        error_message_redacted: null,
-        error_expires_at: null,
-      });
-    }
+    expect(fake.updates).toHaveLength(1);
   });
 
   it('does not revive expired diagnostics after cleanup clears their expiry', async () => {
@@ -1254,11 +1273,7 @@ describe('cloud agent reporting store', () => {
     ]);
     await store.saveReport(failedReport, diagnostic.errorExpiresAt);
 
-    expect(fake.updates.at(-1)?.values).toMatchObject({
-      status: 'failed',
-      error_message_redacted: null,
-      error_expires_at: null,
-    });
+    expect(fake.updates).toHaveLength(0);
   });
 
   it('stores a later turn diagnostic after an earlier turn diagnostic expires', async () => {
@@ -1304,11 +1319,7 @@ describe('cloud agent reporting store', () => {
     const fake = makeDb([[{ createdAt: occurredAt, ...storedFailedRun }]]);
     const store = createCloudAgentReportStore(fake.db as never);
     await store.saveReport(failedReport, '2026-06-24T12:00:00.000Z');
-    expect(fake.updates[0]?.values).toMatchObject({
-      status: 'failed',
-      error_message_redacted: null,
-      error_expires_at: null,
-    });
+    expect(fake.updates).toHaveLength(0);
   });
 
   it.each([89, 90, 91])('keeps the parent retention boundary unchanged at %s days', async age => {

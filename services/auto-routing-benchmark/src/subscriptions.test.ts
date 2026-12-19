@@ -11,6 +11,9 @@ import {
   servingSubscriptionSnapshot,
   snapshotPairs,
   syncSubscriptionSnapshot,
+  type PlatformSubscriptionOwner,
+  type SubscriptionOwner,
+  type SubscriptionSnapshot,
 } from './subscriptions';
 
 vi.mock('./run', () => ({ computeEngineIdentity: () => 'engine' }));
@@ -30,9 +33,11 @@ const config = {
   accuracyNoiseBand: 0.05,
   productionTokenProfile: null,
   switchHorizonTurns: null,
-  deciderModels: [],
+  deciderModels: [{ id: '~vendor/latest' }],
 } as unknown as BenchmarkConfig;
-const owner = { ownerType: 'user' as const, ownerId: 'test-owner' };
+const platformOwner = PLATFORM_SUBSCRIPTION_OWNER;
+const legacyOwner: SubscriptionOwner = { ownerType: 'user', ownerId: 'legacy-owner' };
+const legacyOrgOwner: SubscriptionOwner = { ownerType: 'org', ownerId: 'legacy-org' };
 const pool = [{ model: '~vendor/latest' }];
 function catalog(target: string) {
   return BenchmarkModelCatalogSchema.parse({
@@ -41,15 +46,11 @@ function catalog(target: string) {
 }
 let sqlite: DatabaseSync;
 let env: Env;
-let afterOwnerEnumeration: (() => Promise<void>) | undefined;
+let afterOwnerRowRead: (() => Promise<void>) | undefined;
 let afterOwnerSnapshotWrite: (() => Promise<void>) | undefined;
 let beforeOwnerSnapshotWrite: (() => Promise<void>) | undefined;
-let afterOwnerRowRead: (() => Promise<void>) | undefined;
-let failOwnerReads: Set<string>;
 let ownerRowReads: string[];
-let maxConcurrentSnapshotUpdates: number;
-let snapshotUpdatesInFlight: number;
-let snapshotUpdateDelay = false;
+let ownerEnumerations: number;
 let batchLock: Promise<void>;
 let writes: { sql: string; changes: number }[];
 function d1(db: DatabaseSync): D1Database {
@@ -57,8 +58,6 @@ function d1(db: DatabaseSync): D1Database {
     prepare(sql: string) {
       const bound = (params: unknown[]) => ({
         async first() {
-          if (params.some(param => failOwnerReads.has(String(param))))
-            throw new Error('D1 owner read failed');
           if (
             sql.includes('snapshot FROM benchmark_subscriptions') &&
             sql.includes('WHERE router = ? AND owner_type = ? AND owner_id = ?') &&
@@ -69,7 +68,7 @@ function d1(db: DatabaseSync): D1Database {
           const row = db.prepare(sql).get(...(params as never[])) ?? null;
           if (
             sql.includes('snapshot FROM benchmark_subscriptions') &&
-            params.includes(owner.ownerId) &&
+            sql.includes('WHERE router = ? AND owner_type = ? AND owner_id = ?') &&
             afterOwnerRowRead
           ) {
             const callback = afterOwnerRowRead;
@@ -79,46 +78,19 @@ function d1(db: DatabaseSync): D1Database {
           return row;
         },
         async all() {
+          if (sql.includes("owner_type != 'platform'")) ownerEnumerations += 1;
           const results = db.prepare(sql).all(...(params as never[]));
-          if (sql.includes("owner_type != 'platform'") && afterOwnerEnumeration) {
-            const callback = afterOwnerEnumeration;
-            afterOwnerEnumeration = undefined;
-            await callback();
-          }
           return { results };
         },
         async run() {
-          if (
-            sql.startsWith('UPDATE benchmark_subscriptions') &&
-            params.some(param => failOwnerReads.has(String(param)))
-          ) {
-            throw new Error('D1 owner write failed');
-          }
-          if (sql.startsWith('UPDATE benchmark_subscriptions') && snapshotUpdateDelay) {
-            snapshotUpdatesInFlight += 1;
-            maxConcurrentSnapshotUpdates = Math.max(
-              maxConcurrentSnapshotUpdates,
-              snapshotUpdatesInFlight
-            );
-            await new Promise(resolve => setTimeout(resolve, 5));
-            snapshotUpdatesInFlight -= 1;
-          }
-          if (
-            sql.startsWith('UPDATE benchmark_subscriptions') &&
-            params.includes(owner.ownerId) &&
-            beforeOwnerSnapshotWrite
-          ) {
+          if (sql.startsWith('UPDATE benchmark_subscriptions') && beforeOwnerSnapshotWrite) {
             const callback = beforeOwnerSnapshotWrite;
             beforeOwnerSnapshotWrite = undefined;
             await callback();
           }
           const changes = Number(db.prepare(sql).run(...(params as never[])).changes);
           writes.push({ sql, changes });
-          if (
-            sql.startsWith('UPDATE benchmark_subscriptions') &&
-            params.includes(owner.ownerId) &&
-            afterOwnerSnapshotWrite
-          ) {
+          if (sql.startsWith('UPDATE benchmark_subscriptions') && afterOwnerSnapshotWrite) {
             const callback = afterOwnerSnapshotWrite;
             afterOwnerSnapshotWrite = undefined;
             await callback();
@@ -158,17 +130,48 @@ function ready(model: string) {
     .prepare("UPDATE benchmark_profiles SET status = 'ready', run_id = ? WHERE model = ?")
     .run(`run-${model}`, model);
 }
+function seedDeciderModels(models: readonly string[], router = 'efficient') {
+  sqlite.prepare('DELETE FROM config_decider_models WHERE router = ?').run(router);
+  for (const model of models)
+    sqlite
+      .prepare('INSERT INTO config_decider_models (router, model) VALUES (?, ?)')
+      .run(router, model);
+}
+function persistLegacy(
+  owner: SubscriptionOwner,
+  entries: SubscriptionSnapshot,
+  previousEntries: SubscriptionSnapshot = [],
+  revision = crypto.randomUUID(),
+  updatedAt = '2026-06-01T00:00:00.000Z'
+) {
+  sqlite
+    .prepare(
+      `INSERT INTO benchmark_subscriptions (router, owner_type, owner_id, revision, snapshot, updated_at)
+       VALUES ('efficient', ?, ?, ?, ?, ?)`
+    )
+    .run(
+      owner.ownerType,
+      owner.ownerId,
+      revision,
+      JSON.stringify({ entries, previousEntries }),
+      updatedAt
+    );
+}
+function insertReadyProfile(model: string, variant = '') {
+  sqlite
+    .prepare(
+      `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions, status, run_id, requested_at, updated_at, platform_requested, user_requested)
+       VALUES ('efficient', ?, ?, 'engine', 999, 'ready', ?, '2026-01-01', '2026-01-01', 0, 0)`
+    )
+    .run(model, variant, `run-${model}`);
+}
 beforeEach(() => {
   vi.clearAllMocks();
-  afterOwnerEnumeration = undefined;
+  afterOwnerRowRead = undefined;
   afterOwnerSnapshotWrite = undefined;
   beforeOwnerSnapshotWrite = undefined;
-  afterOwnerRowRead = undefined;
-  failOwnerReads = new Set();
   ownerRowReads = [];
-  maxConcurrentSnapshotUpdates = 0;
-  snapshotUpdatesInFlight = 0;
-  snapshotUpdateDelay = false;
+  ownerEnumerations = 0;
   batchLock = Promise.resolve();
   writes = [];
   sqlite = new DatabaseSync(':memory:');
@@ -200,24 +203,48 @@ beforeEach(() => {
 afterEach(() => sqlite.close());
 
 async function initialReady() {
-  await syncSubscriptionSnapshot(env, config, owner, pool);
+  seedDeciderModels(pool.map(entry => entry.model));
+  await syncSubscriptionSnapshot(env, config, platformOwner, pool);
   ready('vendor/M');
-  return servingSubscriptionSnapshot(env.BENCH_DB, config, owner);
+  return servingSubscriptionSnapshot(env.BENCH_DB, config, platformOwner);
 }
+
 describe('saved daily benchmark subscriptions', () => {
-  it('does not create an empty subscription for an owner without a pool', async () => {
-    expect(await syncSubscriptionSnapshot(env, config, owner, [])).toEqual([]);
+  it('does not create an empty subscription for the platform without a pool', async () => {
+    expect(await syncSubscriptionSnapshot(env, config, platformOwner, [])).toEqual([]);
     expect(sqlite.prepare('SELECT * FROM benchmark_subscriptions').all()).toEqual([]);
     expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+
+  it('rejects owner-scoped and non-canonical platform subscription writes at runtime', async () => {
+    seedDeciderModels(pool.map(entry => entry.model));
+    const nonCanonicalPlatformOwner = {
+      ownerType: 'platform',
+      ownerId: 'other',
+    } as unknown as PlatformSubscriptionOwner;
+    for (const owner of [
+      legacyOwner as unknown as PlatformSubscriptionOwner,
+      nonCanonicalPlatformOwner,
+    ]) {
+      await expect(syncSubscriptionSnapshot(env, config, owner, pool)).rejects.toThrow(
+        /platform-owned/
+      );
+    }
+    await expect(
+      servingSubscriptionSnapshot(env.BENCH_DB, config, nonCanonicalPlatformOwner)
+    ).rejects.toThrow(/platform-owned/);
+    expect(sqlite.prepare('SELECT * FROM benchmark_subscriptions').all()).toEqual([]);
+    expect(sqlite.prepare('SELECT * FROM benchmark_profiles').all()).toEqual([]);
     expect(writes).toEqual([]);
   });
 
   it('does not rewrite unchanged serving snapshots or already-admitted profiles', async () => {
     await initialReady();
     writes = [];
-    await servingSubscriptionSnapshot(env.BENCH_DB, config, owner);
+    await servingSubscriptionSnapshot(env.BENCH_DB, config, platformOwner);
     expect(writes).toEqual([]);
-    await syncSubscriptionSnapshot(env, config, owner, pool);
+    await syncSubscriptionSnapshot(env, config, platformOwner, pool);
     expect(writes.every(write => write.changes === 0)).toBe(true);
     expect(writes.some(write => write.sql.includes('UPDATE benchmark_subscriptions'))).toBe(false);
   });
@@ -225,6 +252,7 @@ describe('saved daily benchmark subscriptions', () => {
   it.each(['~vendor/latest', 'vendor/M'])(
     'serves the initially ready subset for %s and adds later-ready variants',
     async model => {
+      seedDeciderModels([model]);
       vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(
         BenchmarkModelCatalogSchema.parse({
           data: [
@@ -241,7 +269,7 @@ describe('saved daily benchmark subscriptions', () => {
           ],
         })
       );
-      await syncSubscriptionSnapshot(env, config, owner, [{ model }]);
+      await syncSubscriptionSnapshot(env, config, platformOwner, [{ model }]);
       sqlite
         .prepare(
           "UPDATE benchmark_profiles SET status = 'ready', run_id = 'run-low' WHERE variant = 'low'"
@@ -251,11 +279,11 @@ describe('saved daily benchmark subscriptions', () => {
         .prepare("UPDATE benchmark_profiles SET status = 'failed' WHERE variant = 'high'")
         .run();
       expect(
-        snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, owner), true)
+        snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, platformOwner), true)
       ).toEqual([{ model: 'vendor/M', variant: 'low' }]);
       ready('vendor/M');
       expect(
-        snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, owner), true)
+        snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, platformOwner), true)
       ).toEqual([
         { model: 'vendor/M', variant: 'low' },
         { model: 'vendor/M', variant: 'high' },
@@ -264,15 +292,16 @@ describe('saved daily benchmark subscriptions', () => {
   );
 
   it('repairs unresolved first subscriptions only on explicit re-registration', async () => {
+    seedDeciderModels(pool.map(entry => entry.model));
     vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(
       BenchmarkModelCatalogSchema.parse({ data: [] })
     );
-    const unresolved = await syncSubscriptionSnapshot(env, config, owner, pool);
+    const unresolved = await syncSubscriptionSnapshot(env, config, platformOwner, pool);
     expect(unresolved[0].pairs).toEqual([]);
     vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
-    expect(await syncSubscriptionSnapshot(env, config, owner, pool)).toEqual(unresolved);
+    expect(await syncSubscriptionSnapshot(env, config, platformOwner, pool)).toEqual(unresolved);
     expect(fetchExecutableBenchmarkModelCatalog).toHaveBeenCalledTimes(1);
-    const repaired = await syncSubscriptionSnapshot(env, config, owner, pool, {
+    const repaired = await syncSubscriptionSnapshot(env, config, platformOwner, pool, {
       retryUnresolved: true,
     });
     expect(snapshotPairs(repaired)).toEqual([{ model: 'vendor/N', variant: null }]);
@@ -280,7 +309,7 @@ describe('saved daily benchmark subscriptions', () => {
     vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/M'));
     expect(
       snapshotPairs(
-        await syncSubscriptionSnapshot(env, config, owner, pool, { retryUnresolved: true })
+        await syncSubscriptionSnapshot(env, config, platformOwner, pool, { retryUnresolved: true })
       )
     ).toEqual([{ model: 'vendor/N', variant: null }]);
   });
@@ -288,10 +317,10 @@ describe('saved daily benchmark subscriptions', () => {
   it('keeps the saved concrete target on ordinary reads and full-pool synchronization', async () => {
     await initialReady();
     vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
-    const snapshot = await syncSubscriptionSnapshot(env, config, owner, pool);
+    const snapshot = await syncSubscriptionSnapshot(env, config, platformOwner, pool);
     expect(snapshotPairs(snapshot)).toEqual([{ model: 'vendor/M', variant: null }]);
     expect(
-      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, owner), true)
+      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, platformOwner), true)
     ).toEqual([{ model: 'vendor/M', variant: null }]);
     expect(fetchExecutableBenchmarkModelCatalog).toHaveBeenCalledTimes(1);
     expect(
@@ -311,20 +340,13 @@ describe('saved daily benchmark subscriptions', () => {
     ]);
   });
 
-  it('reuses the exact ready target measured for another owner on a daily retarget', async () => {
+  it('reuses the exact ready target on a daily retarget without duplicating registry rows', async () => {
     await initialReady();
-    await syncSubscriptionSnapshot(
-      env,
-      config,
-      { ownerType: 'org', ownerId: 'other-owner' },
-      [{ model: 'vendor/N' }],
-      { catalog: catalog('vendor/N') }
-    );
-    ready('vendor/N');
     vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
     await dailyReconcileSubscriptions(env, 'efficient');
+    ready('vendor/N');
     expect(
-      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, owner), true)
+      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, platformOwner), true)
     ).toEqual([{ model: 'vendor/N', variant: null }]);
     expect(sqlite.prepare('SELECT COUNT(*) AS count FROM benchmark_profiles').get()).toEqual({
       count: 2,
@@ -338,21 +360,21 @@ describe('saved daily benchmark subscriptions', () => {
     await initialReady();
     vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
     await dailyReconcileSubscriptions(env, 'efficient');
-    expect(snapshotPairs(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner))).toEqual(
-      [{ model: 'vendor/N', variant: null }]
-    );
     expect(
-      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, owner), true)
+      snapshotPairs(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', platformOwner))
+    ).toEqual([{ model: 'vendor/N', variant: null }]);
+    expect(
+      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, platformOwner), true)
     ).toEqual([{ model: 'vendor/M', variant: null }]);
     sqlite
       .prepare("UPDATE benchmark_profiles SET status = 'failed' WHERE model = 'vendor/N'")
       .run();
     expect(
-      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, owner), true)
+      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, platformOwner), true)
     ).toEqual([{ model: 'vendor/M', variant: null }]);
     ready('vendor/N');
     expect(
-      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, owner), true)
+      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, platformOwner), true)
     ).toEqual([{ model: 'vendor/N', variant: null }]);
   });
 
@@ -362,91 +384,85 @@ describe('saved daily benchmark subscriptions', () => {
       BenchmarkModelCatalogSchema.parse({ data: [] })
     );
     await dailyReconcileSubscriptions(env, 'efficient');
-    const snapshot = await servingSubscriptionSnapshot(env.BENCH_DB, config, owner);
+    const snapshot = await servingSubscriptionSnapshot(env.BENCH_DB, config, platformOwner);
     expect(snapshot[0].resolutionError).toMatch(/unavailable/);
     expect(snapshotPairs(snapshot, true)).toEqual([{ model: 'vendor/M', variant: null }]);
   });
 
   it('does not follow removed aliases and resolves a re-added subscription fresh', async () => {
     await initialReady();
-    await syncSubscriptionSnapshot(env, config, owner, []);
+    seedDeciderModels([]);
+    await syncSubscriptionSnapshot(env, config, platformOwner, []);
+    seedDeciderModels(pool.map(entry => entry.model));
     vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
     await dailyReconcileSubscriptions(env, 'efficient');
-    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([]);
+    const snapshot = await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', platformOwner);
+    expect(snapshotPairs(snapshot)).toEqual([{ model: 'vendor/N', variant: null }]);
     expect(
       sqlite
         .prepare("SELECT COUNT(*) AS count FROM benchmark_profiles WHERE model = 'vendor/N'")
         .get()
-    ).toEqual({ count: 0 });
-    const readded = await syncSubscriptionSnapshot(env, config, owner, pool);
+    ).toEqual({ count: 1 });
+    const readded = await syncSubscriptionSnapshot(env, config, platformOwner, pool);
     expect(snapshotPairs(readded)).toEqual([{ model: 'vendor/N', variant: null }]);
     expect(snapshotPairs(readded, true)).toEqual([]);
   });
 
   it('uses a prior pool snapshot only on an explicit compensating restore', async () => {
     await initialReady();
-    await syncSubscriptionSnapshot(env, config, owner, []);
+    seedDeciderModels([]);
+    await syncSubscriptionSnapshot(env, config, platformOwner, []);
+    seedDeciderModels(pool.map(entry => entry.model));
     vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
-    const restored = await syncSubscriptionSnapshot(env, config, owner, pool, {
+    const restored = await syncSubscriptionSnapshot(env, config, platformOwner, pool, {
       restorePrevious: true,
     });
     expect(snapshotPairs(restored, true)).toEqual([{ model: 'vendor/M', variant: null }]);
     expect(fetchExecutableBenchmarkModelCatalog).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['invalid_snapshot', 'owner_sync'])(
-    'isolates %s failures so a later owner still retargets',
-    async category => {
-      await initialReady();
-      const other = { ownerType: 'user' as const, ownerId: 'zz-later-owner' };
-      await syncSubscriptionSnapshot(env, config, other, pool);
-      if (category === 'invalid_snapshot') {
-        sqlite
-          .prepare('UPDATE benchmark_subscriptions SET snapshot = ? WHERE owner_id = ?')
-          .run('{"entries":"invalid"}', owner.ownerId);
-      } else {
-        failOwnerReads = new Set([owner.ownerId]);
-      }
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
-      await dailyReconcileSubscriptions(env, 'efficient');
-      expect(
-        snapshotPairs(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', other))
-      ).toEqual([{ model: 'vendor/N', variant: null }]);
-      expect(warn).toHaveBeenCalledWith(
-        JSON.stringify({
-          event: 'benchmark_subscription_daily_failed',
-          category,
-          router: 'efficient',
-        })
-      );
-      warn.mockRestore();
-    }
-  );
-
-  it('retries a daily CAS loss using the freshly saved pool membership', async () => {
+  it('logs a stable platform sync failure without touching legacy owner rows', async () => {
     await initialReady();
-    vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(
-      BenchmarkModelCatalogSchema.parse({
-        data: [
-          { id: '~vendor/latest', alias_target: 'vendor/N' },
-          { id: 'vendor/N' },
-          { id: 'vendor/added' },
-        ],
+    seedDeciderModels([]);
+    const legacySnapshot: SubscriptionSnapshot = [
+      {
+        model: '~vendor/legacy',
+        pairs: [{ model: 'legacy/target', variant: null }],
+        servingPairs: [{ model: 'legacy/target', variant: null }],
+        resolutionError: null,
+      },
+    ];
+    persistLegacy(legacyOwner, legacySnapshot, [], 'legacy-rev', '2026-01-01');
+    sqlite
+      .prepare("UPDATE benchmark_subscriptions SET snapshot = ? WHERE owner_type = 'platform'")
+      .run('{"entries":"invalid"}');
+    ownerRowReads = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
+    const result = await dailyReconcileSubscriptions(env, 'efficient');
+    expect(result.platform.status).toBe('pending');
+    expect(result.platform.attempts).toBe(1);
+    expect(result.owners).toEqual({ status: 'ok', reconciled: 0, pages: 0 });
+    expect(warn).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'benchmark_subscription_daily_failed',
+        category: 'platform_sync',
+        router: 'efficient',
       })
     );
-    beforeOwnerSnapshotWrite = async () => {
-      await syncSubscriptionSnapshot(env, config, owner, [{ model: 'vendor/added' }]);
-    };
-    await dailyReconcileSubscriptions(env, 'efficient');
-    expect(snapshotPairs(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner))).toEqual(
-      [{ model: 'vendor/added', variant: null }]
-    );
+    expect(ownerRowReads).toEqual([]);
     expect(
       sqlite
-        .prepare("SELECT COUNT(*) AS count FROM benchmark_profiles WHERE model = 'vendor/N'")
+        .prepare(
+          "SELECT snapshot, revision, updated_at FROM benchmark_subscriptions WHERE owner_type = 'user'"
+        )
         .get()
-    ).toEqual({ count: 0 });
+    ).toEqual({
+      snapshot: JSON.stringify({ entries: legacySnapshot, previousEntries: [] }),
+      revision: 'legacy-rev',
+      updated_at: '2026-01-01',
+    });
+    warn.mockRestore();
   });
 
   it('bounds daily CAS retries and logs only a stable failure category', async () => {
@@ -456,36 +472,45 @@ describe('saved daily benchmark subscriptions', () => {
     const conflict = async () => {
       attempts++;
       sqlite
-        .prepare('UPDATE benchmark_subscriptions SET revision = ? WHERE owner_id = ?')
-        .run(`concurrent-${attempts}`, owner.ownerId);
+        .prepare("UPDATE benchmark_subscriptions SET revision = ? WHERE owner_type = 'platform'")
+        .run(`concurrent-${attempts}`);
       beforeOwnerSnapshotWrite = conflict;
     };
     beforeOwnerSnapshotWrite = conflict;
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    await dailyReconcileSubscriptions(env, 'efficient');
+    const result = await dailyReconcileSubscriptions(env, 'efficient');
     expect(attempts).toBe(4);
+    expect(result.platform).toEqual({
+      status: 'pending',
+      attempts: 1,
+      error: 'Benchmark subscriptions changed concurrently; retry the request.',
+    });
     expect(warn).toHaveBeenCalledExactlyOnceWith(
       JSON.stringify({
         event: 'benchmark_subscription_daily_failed',
-        category: 'concurrent_change',
+        category: 'platform_sync',
         router: 'efficient',
       })
     );
-    expect(snapshotPairs(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner))).toEqual(
-      [{ model: 'vendor/M', variant: null }]
-    );
+    expect(
+      snapshotPairs(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', platformOwner))
+    ).toEqual([{ model: 'vendor/M', variant: null }]);
     warn.mockRestore();
   });
 
   it('fences an unchanged snapshot read against concurrent removal', async () => {
     await initialReady();
     afterOwnerRowRead = async () => {
-      await syncSubscriptionSnapshot(env, config, owner, []);
+      sqlite
+        .prepare(
+          "UPDATE benchmark_subscriptions SET snapshot = ?, revision = ? WHERE owner_type = 'platform'"
+        )
+        .run(JSON.stringify({ entries: [], previousEntries: [] }), 'concurrent-removal');
     };
-    await expect(servingSubscriptionSnapshot(env.BENCH_DB, config, owner)).rejects.toThrow(
+    await expect(servingSubscriptionSnapshot(env.BENCH_DB, config, platformOwner)).rejects.toThrow(
       'changed during table assembly'
     );
-    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([]);
+    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', platformOwner)).toEqual([]);
   });
 
   it('waits for all variants of the replacement before serving any of them', async () => {
@@ -513,11 +538,11 @@ describe('saved daily benchmark subscriptions', () => {
       )
       .run();
     expect(
-      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, owner), true)
+      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, platformOwner), true)
     ).toEqual([{ model: 'vendor/M', variant: null }]);
     ready('vendor/N');
     expect(
-      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, owner), true)
+      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, platformOwner), true)
     ).toEqual([
       { model: 'vendor/N', variant: 'low' },
       { model: 'vendor/N', variant: 'high' },
@@ -526,7 +551,7 @@ describe('saved daily benchmark subscriptions', () => {
 
   it('retries a failed daily resolution on a later tick the same day', async () => {
     await initialReady();
-    const previous = await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner);
+    const previous = await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', platformOwner);
     vi.mocked(fetchExecutableBenchmarkModelCatalog)
       .mockRejectedValueOnce(new Error('Catalog unavailable'))
       .mockResolvedValue(catalog('vendor/N'));
@@ -536,18 +561,21 @@ describe('saved daily benchmark subscriptions', () => {
       attempts: 1,
       error: 'Catalog unavailable',
     });
-    expect(failed.owners.status).toBe('pending');
-    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual(previous);
+    expect(failed.owners).toEqual({ status: 'ok', reconciled: 0, pages: 0 });
+    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', platformOwner)).toEqual(
+      previous
+    );
     expect(
-      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, owner), true)
+      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, platformOwner), true)
     ).toEqual([{ model: 'vendor/M', variant: null }]);
 
     const retried = await continueDailyReconcile(env, 'efficient');
     expect(retried?.platform.status).toBe('ok');
-    expect(retried?.owners.status).toBe('ok');
-    expect(snapshotPairs(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner))).toEqual(
-      [{ model: 'vendor/N', variant: null }]
-    );
+    expect(retried?.owners).toEqual({ status: 'ok', reconciled: 0, pages: 0 });
+    expect(
+      snapshotPairs(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', platformOwner))
+    ).toEqual([{ model: 'vendor/N', variant: null }]);
+    expect(await continueDailyReconcile(env, 'efficient')).toBeNull();
   });
 
   it('stops retrying a daily resolution that failed all day', async () => {
@@ -563,17 +591,11 @@ describe('saved daily benchmark subscriptions', () => {
       result = next;
     }
     expect(result.platform.status).toBe('failed');
-    expect(sqlite.prepare('SELECT attempts FROM benchmark_daily_alias_sync').get()).toEqual({
-      attempts: 30,
-    });
-    // Platform resolution stops for the day; the owner pass does not, so a tick still
-    // runs and the platform attempts stay spent instead of incrementing.
-    const next = await continueDailyReconcile(env, 'efficient', { now });
-    expect(next?.platform.status).toBe('failed');
-    expect(next?.owners.status).toBe('pending');
-    expect(sqlite.prepare('SELECT attempts FROM benchmark_daily_alias_sync').get()).toEqual({
-      attempts: 30,
-    });
+    expect(result.owners).toEqual({ status: 'ok', reconciled: 0, pages: 0 });
+    expect(
+      sqlite.prepare('SELECT attempts, owner_done FROM benchmark_daily_alias_sync').get()
+    ).toEqual({ attempts: 30, owner_done: 1 });
+    expect(await continueDailyReconcile(env, 'efficient', { now })).toBeNull();
   });
 
   it('does not reconcile a new day before its daily run', async () => {
@@ -586,138 +608,156 @@ describe('saved daily benchmark subscriptions', () => {
     ).toBeNull();
   });
 
-  it('re-resolves frontier owners as well as efficient ones', async () => {
+  it('re-resolves the frontier platform snapshot as well as the efficient one', async () => {
     const frontierConfig = { ...config, router: 'frontier' as const };
     vi.mocked(getBenchmarkConfig).mockImplementation(async (_db, router) =>
       router === 'frontier' ? frontierConfig : config
     );
-    await syncSubscriptionSnapshot(env, frontierConfig, owner, pool);
+    seedDeciderModels(
+      pool.map(entry => entry.model),
+      'frontier'
+    );
+    await syncSubscriptionSnapshot(env, frontierConfig, platformOwner, pool);
     vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
     const result = await dailyReconcileSubscriptions(env, 'frontier');
-    expect(result.owners.status).toBe('ok');
-    expect(snapshotPairs(await loadSubscriptionSnapshot(env.BENCH_DB, 'frontier', owner))).toEqual([
-      { model: 'vendor/N', variant: null },
-    ]);
+    expect(result.platform.status).toBe('ok');
+    expect(result.owners).toEqual({ status: 'ok', reconciled: 0, pages: 0 });
+    expect(
+      snapshotPairs(await loadSubscriptionSnapshot(env.BENCH_DB, 'frontier', platformOwner))
+    ).toEqual([{ model: 'vendor/N', variant: null }]);
   });
 
-  it('reconciles every owner across bounded pages when most of them fail', async () => {
-    const broken = Array.from({ length: 150 }, (_, index) => `broken-${index}`);
-    const healthy = Array.from({ length: 50 }, (_, index) => `healthy-${index}`);
-    for (const ownerId of [...broken, ...healthy])
-      await syncSubscriptionSnapshot(env, config, { ownerType: 'user', ownerId }, pool);
-    failOwnerReads = new Set(broken);
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it('reconciles only the platform snapshot and leaves legacy owner rows untouched', async () => {
+    seedDeciderModels(pool.map(entry => entry.model));
+    const legacySnapshot: SubscriptionSnapshot = [
+      {
+        model: '~vendor/legacy',
+        pairs: [{ model: 'legacy/target', variant: null }],
+        servingPairs: [{ model: 'legacy/target', variant: null }],
+        resolutionError: null,
+      },
+    ];
+    persistLegacy(legacyOwner, legacySnapshot, [], 'user-rev', '2026-01-02');
+    persistLegacy(legacyOrgOwner, legacySnapshot, [], 'org-rev', '2026-01-03');
     vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
 
-    const first = await dailyReconcileSubscriptions(env, 'efficient');
-    expect(first.owners.status).toBe('pending');
-    expect(first.owners.pages).toBe(2);
-    const second = await continueDailyReconcile(env, 'efficient');
-    expect(second?.owners.status).toBe('ok');
-    failOwnerReads = new Set();
-    for (const ownerId of healthy)
-      expect(
-        snapshotPairs(
-          await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', { ownerType: 'user', ownerId })
+    const result = await dailyReconcileSubscriptions(env, 'efficient');
+    expect(result.platform.status).toBe('ok');
+    expect(result.owners).toEqual({ status: 'ok', reconciled: 0, pages: 0 });
+    expect(ownerEnumerations).toBe(0);
+    expect(ownerRowReads).toEqual([]);
+    expect(
+      sqlite
+        .prepare(
+          "SELECT snapshot, revision, updated_at FROM benchmark_subscriptions WHERE owner_type = 'user'"
         )
-      ).toEqual([{ model: 'vendor/N', variant: null }]);
+        .get()
+    ).toEqual({
+      snapshot: JSON.stringify({ entries: legacySnapshot, previousEntries: [] }),
+      revision: 'user-rev',
+      updated_at: '2026-01-02',
+    });
     expect(
-      snapshotPairs(
-        await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', {
-          ownerType: 'user',
-          ownerId: broken[0],
-        })
-      )
-    ).toEqual([{ model: 'vendor/M', variant: null }]);
+      sqlite
+        .prepare(
+          "SELECT snapshot, revision, updated_at FROM benchmark_subscriptions WHERE owner_type = 'org'"
+        )
+        .get()
+    ).toEqual({
+      snapshot: JSON.stringify({ entries: legacySnapshot, previousEntries: [] }),
+      revision: 'org-rev',
+      updated_at: '2026-01-03',
+    });
     expect(
-      warn.mock.calls.filter(([message]) => String(message).includes('"category":"owner_sync"'))
-    ).toHaveLength(150);
-    warn.mockRestore();
+      sqlite
+        .prepare("SELECT COUNT(*) AS count FROM benchmark_profiles WHERE model = 'legacy/target'")
+        .get()
+    ).toEqual({ count: 0 });
+    expect(
+      snapshotPairs(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', platformOwner))
+    ).toEqual([{ model: 'vendor/N', variant: null }]);
+    expect(sqlite.prepare('SELECT owner_done FROM benchmark_daily_alias_sync').get()).toEqual({
+      owner_done: 1,
+    });
   });
 
-  it('does not spend the platform attempt budget on ticks that already resolved it', async () => {
+  it('settles once the platform step is done even with an in-flight legacy owner cursor', async () => {
     await initialReady();
-    for (let index = 0; index < 250; index++)
-      await syncSubscriptionSnapshot(
-        env,
-        config,
-        { ownerType: 'user', ownerId: `user-${String(index).padStart(3, '0')}` },
-        pool
-      );
-    vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
     const now = new Date('2026-11-20T05:00:00.000Z');
     const first = await dailyReconcileSubscriptions(env, 'efficient', { now });
     expect(first.platform.status).toBe('ok');
-    expect(first.owners.status).toBe('pending');
-    expect(first.owners.pages).toBe(2);
-    expect(sqlite.prepare('SELECT attempts FROM benchmark_daily_alias_sync').get()).toEqual({
-      attempts: 0,
-    });
-
-    const later = await continueDailyReconcile(env, 'efficient', { now });
-    expect(later?.owners.status).toBe('ok');
-    expect(sqlite.prepare('SELECT attempts FROM benchmark_daily_alias_sync').get()).toEqual({
-      attempts: 0,
-    });
+    expect(first.owners).toEqual({ status: 'ok', reconciled: 0, pages: 0 });
     expect(
-      snapshotPairs(
-        await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', {
-          ownerType: 'user',
-          ownerId: 'user-000',
-        })
+      sqlite.prepare('SELECT attempts, owner_done FROM benchmark_daily_alias_sync').get()
+    ).toEqual({ attempts: 0, owner_done: 1 });
+    // A row left by an earlier deployment may still carry an unfinished owner cursor.
+    sqlite
+      .prepare(
+        "UPDATE benchmark_daily_alias_sync SET owner_done = 0, owner_pages = 0, owner_cursor_type = 'user', owner_cursor_id = 'legacy'"
       )
-    ).toEqual([{ model: 'vendor/N', variant: null }]);
-
-    // A pool past the page budget ends the day without a platform attempt.
-    sqlite.prepare('UPDATE benchmark_daily_alias_sync SET owner_pages = 100, owner_done = 0').run();
+      .run();
+    writes = [];
     expect(await continueDailyReconcile(env, 'efficient', { now })).toBeNull();
+    expect(
+      sqlite.prepare('SELECT attempts, owner_done FROM benchmark_daily_alias_sync').get()
+    ).toEqual({ attempts: 0, owner_done: 1 });
+    expect(writes).toEqual([
+      expect.objectContaining({
+        sql: expect.stringContaining('UPDATE benchmark_daily_alias_sync'),
+      }),
+    ]);
+    writes = [];
+    expect(await continueDailyReconcile(env, 'efficient', { now })).toBeNull();
+    expect(writes).toEqual([]);
+
+    // A settled failed row left by an earlier deployment also settles owner_done once.
+    sqlite
+      .prepare(
+        "UPDATE benchmark_daily_alias_sync SET attempts = 30, platform_status = 'failed', platform_error = 'Catalog unavailable', owner_done = 0"
+      )
+      .run();
+    expect(await continueDailyReconcile(env, 'efficient', { now })).toBeNull();
+    expect(
+      sqlite
+        .prepare(
+          'SELECT attempts, platform_status, platform_error, owner_done FROM benchmark_daily_alias_sync'
+        )
+        .get()
+    ).toEqual({
+      attempts: 30,
+      platform_status: 'failed',
+      platform_error: 'Catalog unavailable',
+      owner_done: 1,
+    });
   });
 
-  it('finishes the owner pages on the same day after the catalog recovers', async () => {
-    await initialReady();
-    for (let index = 0; index < 250; index++)
-      await syncSubscriptionSnapshot(
-        env,
-        config,
-        { ownerType: 'user', ownerId: `user-${String(index).padStart(3, '0')}` },
-        pool
-      );
-    const now = new Date('2026-11-20T05:00:00.000Z');
-    vi.mocked(fetchExecutableBenchmarkModelCatalog).mockRejectedValue(
-      new Error('Catalog unavailable')
-    );
-    let result = await dailyReconcileSubscriptions(env, 'efficient', { now });
-    for (let tick = 0; tick < 40 && result.platform.status === 'pending'; tick++) {
-      const next = await continueDailyReconcile(env, 'efficient', { now });
-      if (!next) break;
-      result = next;
-    }
-    expect(result.platform.status).toBe('failed');
-    expect(result.owners.status).toBe('pending');
-    expect(
-      sqlite.prepare('SELECT attempts, owner_pages FROM benchmark_daily_alias_sync').get()
-    ).toEqual({ attempts: 30, owner_pages: 0 });
+  it('reads legacy owner serving pairs in memory without writing the legacy row', async () => {
+    const legacySnapshot: SubscriptionSnapshot = [
+      {
+        model: '~vendor/latest',
+        pairs: [{ model: 'vendor/M', variant: null }],
+        servingPairs: [],
+        resolutionError: null,
+      },
+    ];
+    persistLegacy(legacyOwner, legacySnapshot, [], 'legacy-serving-rev', '2026-06-01');
+    insertReadyProfile('vendor/M');
+    writes = [];
 
-    // The catalog recovers: the platform budget is spent, the owner pages are not.
-    vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
-    let owners = await continueDailyReconcile(env, 'efficient', { now });
-    expect(owners?.platform.status).toBe('failed');
-    expect(owners?.owners.pages).toBe(2);
-    for (let tick = 0; tick < 10 && owners?.owners.status === 'pending'; tick++)
-      owners = await continueDailyReconcile(env, 'efficient', { now });
-    expect(owners?.owners.status).toBe('ok');
+    const served = await servingSubscriptionSnapshot(env.BENCH_DB, config, legacyOwner);
+    expect(snapshotPairs(served, true)).toEqual([{ model: 'vendor/M', variant: null }]);
+    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', legacyOwner)).toEqual(
+      legacySnapshot
+    );
+    expect(writes).toEqual([]);
     expect(
-      snapshotPairs(
-        await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', {
-          ownerType: 'user',
-          ownerId: 'user-249',
-        })
-      )
-    ).toEqual([{ model: 'vendor/N', variant: null }]);
-    expect(sqlite.prepare('SELECT attempts FROM benchmark_daily_alias_sync').get()).toEqual({
-      attempts: 30,
+      sqlite
+        .prepare("SELECT snapshot, revision FROM benchmark_subscriptions WHERE owner_type = 'user'")
+        .get()
+    ).toEqual({
+      snapshot: JSON.stringify({ entries: legacySnapshot, previousEntries: [] }),
+      revision: 'legacy-serving-rev',
     });
-    expect(await continueDailyReconcile(env, 'efficient', { now })).toBeNull();
   });
 
   it('keeps serving a target that lost readiness instead of dropping the alias', async () => {
@@ -729,7 +769,7 @@ describe('saved daily benchmark subscriptions', () => {
       .run();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(
-      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, owner), true)
+      snapshotPairs(await servingSubscriptionSnapshot(env.BENCH_DB, config, platformOwner), true)
     ).toEqual([{ model: 'vendor/M', variant: null }]);
     expect(warn.mock.calls.map(([message]) => JSON.parse(String(message)).event)).toContain(
       'benchmark_alias_serving_held'
@@ -744,24 +784,20 @@ describe('saved daily benchmark subscriptions', () => {
       sqlite
         .prepare("INSERT INTO config_decider_models VALUES ('efficient', '~vendor/latest')")
         .run();
-      await syncSubscriptionSnapshot(env, platformConfig, PLATFORM_SUBSCRIPTION_OWNER, pool);
-      const previous = await loadSubscriptionSnapshot(
-        env.BENCH_DB,
-        'efficient',
-        PLATFORM_SUBSCRIPTION_OWNER
-      );
+      await syncSubscriptionSnapshot(env, platformConfig, platformOwner, pool);
+      const previous = await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', platformOwner);
       vi.mocked(fetchExecutableBenchmarkModelCatalog).mockImplementation(async () => {
         sqlite.prepare("UPDATE config_decider_models SET model = 'vendor/N'").run();
         return catalog(target);
       });
       await expect(
-        syncSubscriptionSnapshot(env, platformConfig, PLATFORM_SUBSCRIPTION_OWNER, pool, {
+        syncSubscriptionSnapshot(env, platformConfig, platformOwner, pool, {
           daily: true,
         })
       ).rejects.toThrow(/changed concurrently/);
-      expect(
-        await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', PLATFORM_SUBSCRIPTION_OWNER)
-      ).toEqual(previous);
+      expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', platformOwner)).toEqual(
+        previous
+      );
       expect(
         sqlite
           .prepare("SELECT COUNT(*) AS count FROM benchmark_profiles WHERE model = 'vendor/N'")
@@ -770,79 +806,15 @@ describe('saved daily benchmark subscriptions', () => {
     }
   );
 
-  it('reuses prefetched owner rows during uncontended daily reconciliation', async () => {
-    await initialReady();
-    for (let index = 0; index < 5; index++)
-      await syncSubscriptionSnapshot(
-        env,
-        config,
-        { ownerType: 'user', ownerId: `prefetched-${index}` },
-        pool
-      );
-    ownerRowReads = [];
-    vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
-    const result = await dailyReconcileSubscriptions(env, 'efficient');
-    expect(result.owners.status).toBe('ok');
-    expect(ownerRowReads).toEqual([]);
-    for (let index = 0; index < 5; index++)
-      expect(
-        snapshotPairs(
-          await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', {
-            ownerType: 'user',
-            ownerId: `prefetched-${index}`,
-          })
-        )
-      ).toEqual([{ model: 'vendor/N', variant: null }]);
-  });
-
-  it('reconciles owners in a page with bounded concurrency', async () => {
-    for (let index = 0; index < 25; index++)
-      await syncSubscriptionSnapshot(
-        env,
-        config,
-        { ownerType: 'user', ownerId: `parallel-${String(index).padStart(2, '0')}` },
-        pool
-      );
-    vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
-    snapshotUpdateDelay = true;
-    const result = await dailyReconcileSubscriptions(env, 'efficient');
-    expect(result.owners.status).toBe('ok');
-    expect(maxConcurrentSnapshotUpdates).toBeGreaterThan(1);
-    expect(maxConcurrentSnapshotUpdates).toBeLessThanOrEqual(10);
-    for (let index = 0; index < 25; index++)
-      expect(
-        snapshotPairs(
-          await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', {
-            ownerType: 'user',
-            ownerId: `parallel-${String(index).padStart(2, '0')}`,
-          })
-        )
-      ).toEqual([{ model: 'vendor/N', variant: null }]);
-  });
-
-  it('does not resurrect an owner removed after daily enumeration', async () => {
-    await initialReady();
-    vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
-    afterOwnerEnumeration = async () => {
-      await syncSubscriptionSnapshot(env, config, owner, []);
-    };
-    await dailyReconcileSubscriptions(env, 'efficient');
-    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([]);
-    expect(
-      sqlite
-        .prepare("SELECT COUNT(*) AS count FROM benchmark_profiles WHERE model = 'vendor/N'")
-        .get()
-    ).toEqual({ count: 0 });
-  });
-
   it('does not admit a daily replacement after its subscription was removed following the snapshot CAS', async () => {
     await initialReady();
     vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
     afterOwnerSnapshotWrite = async () => {
-      await syncSubscriptionSnapshot(env, config, owner, []);
+      seedDeciderModels([]);
+      await syncSubscriptionSnapshot(env, config, platformOwner, []);
     };
     await dailyReconcileSubscriptions(env, 'efficient');
-    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([]);
+    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', platformOwner)).toEqual([]);
     expect(
       sqlite
         .prepare("SELECT COUNT(*) AS count FROM benchmark_profiles WHERE model = 'vendor/N'")

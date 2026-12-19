@@ -64,6 +64,23 @@ import {
   SKILLS_EXTENSION_ID,
 } from './skills';
 import {
+  CALL_RESULT_VIEWER_URI,
+  CATALOG_EXPLORER_URI,
+  listAppResources,
+  MCP_APP_MIME_TYPE,
+  MCP_APPS_EXTENSION_ID,
+  readAppResource,
+} from './mcp-apps';
+import {
+  cancelMcpTask,
+  getMcpTask,
+  getMcpTaskResult,
+  listMcpTasks,
+  taskIdParamsSchema,
+  TASKS_EXTENSION_ID,
+  tasksListParamsSchema,
+} from './tasks';
+import {
   extractModernMeta,
   HEADER_MISMATCH_ERROR_CODE,
   MODERN_PROTOCOL_VERSION,
@@ -334,6 +351,11 @@ const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
+    _meta: {
+      ui: {
+        resourceUri: CATALOG_EXPLORER_URI,
+      },
+    },
   },
   {
     name: 'call',
@@ -361,6 +383,11 @@ const TOOLS = [
       destructiveHint: true,
       idempotentHint: false,
       openWorldHint: true,
+    },
+    _meta: {
+      ui: {
+        resourceUri: CALL_RESULT_VIEWER_URI,
+      },
     },
   },
 ] as const;
@@ -1148,7 +1175,13 @@ async function handleRpcMessage(
               capabilities: {
                 tools: {},
                 resources: {},
-                extensions: { [SKILLS_EXTENSION_ID]: {} },
+                extensions: {
+                  [SKILLS_EXTENSION_ID]: {},
+                  [MCP_APPS_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] },
+                  ...(auth.cloudAgentAuthority
+                    ? { [TASKS_EXTENSION_ID]: { list: {}, cancel: {} } }
+                    : {}),
+                },
               },
               instructions: instructionsFor(auth, feedbackSuffix),
               ttlMs: PRIVATE_DISCOVERY_TTL_MS,
@@ -1194,7 +1227,13 @@ async function handleRpcMessage(
           capabilities: {
             tools: {},
             resources: {},
-            extensions: { [SKILLS_EXTENSION_ID]: {} },
+            extensions: {
+              [SKILLS_EXTENSION_ID]: {},
+              [MCP_APPS_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] },
+              ...(auth.cloudAgentAuthority
+                ? { [TASKS_EXTENSION_ID]: { list: {}, cancel: {} } }
+                : {}),
+            },
           },
           serverInfo: SERVER_INFO,
           instructions: instructionsFor(auth, feedbackSuffix),
@@ -1253,7 +1292,7 @@ async function handleRpcMessage(
           id ?? 0,
           wrapResultForVersion(
             {
-              resources: listResources(),
+              resources: [...listResources(), ...listAppResources()],
               ...(isModern ? { ttlMs: PUBLIC_SKILL_TTL_MS, cacheScope: 'public' } : {}),
             },
             isModern,
@@ -1282,7 +1321,7 @@ async function handleRpcMessage(
             `Invalid resources/read params: ${describeZodIssues(parsed.error)}`
           );
         }
-        const content = readResource(parsed.data.uri);
+        const content = readResource(parsed.data.uri) ?? readAppResource(parsed.data.uri);
         if (!content) {
           throw new JsonRpcFailure(INVALID_PARAMS, `Resource not found: "${parsed.data.uri}".`);
         }
@@ -1297,6 +1336,122 @@ async function handleRpcMessage(
             SERVER_INFO
           )
         );
+      }
+      case 'tasks/list': {
+        if (!auth.cloudAgentAuthority) {
+          return jsonRpcError(
+            id,
+            METHOD_NOT_FOUND,
+            'Unknown method "tasks/list".',
+            undefined,
+            isModern ? 404 : 200
+          );
+        }
+        const parsed = tasksListParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid tasks/list params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        const listed = await listMcpTasks(
+          {
+            auth,
+            catalog: deps.catalog,
+            webBaseUrl: deps.webBaseUrl,
+            ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+            ...(trace ? { trace } : {}),
+          },
+          parsed.data?.cursor
+        );
+        return jsonRpcResult(id ?? 0, wrapResultForVersion(listed, isModern, SERVER_INFO));
+      }
+      case 'tasks/get': {
+        if (!auth.cloudAgentAuthority) {
+          return jsonRpcError(
+            id,
+            METHOD_NOT_FOUND,
+            'Unknown method "tasks/get".',
+            undefined,
+            isModern ? 404 : 200
+          );
+        }
+        const parsed = taskIdParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid tasks/get params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        const task = await getMcpTask(
+          {
+            auth,
+            catalog: deps.catalog,
+            webBaseUrl: deps.webBaseUrl,
+            ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+            ...(trace ? { trace } : {}),
+          },
+          parsed.data.taskId
+        );
+        return jsonRpcResult(id ?? 0, wrapResultForVersion(task, isModern, SERVER_INFO));
+      }
+      case 'tasks/cancel': {
+        if (!auth.cloudAgentAuthority) {
+          return jsonRpcError(
+            id,
+            METHOD_NOT_FOUND,
+            'Unknown method "tasks/cancel".',
+            undefined,
+            isModern ? 404 : 200
+          );
+        }
+        const parsed = taskIdParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid tasks/cancel params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        const cancelled = await cancelMcpTask(
+          {
+            auth,
+            catalog: deps.catalog,
+            webBaseUrl: deps.webBaseUrl,
+            ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+            ...(trace ? { trace } : {}),
+          },
+          parsed.data.taskId
+        );
+        return jsonRpcResult(id ?? 0, wrapResultForVersion(cancelled, isModern, SERVER_INFO));
+      }
+      case 'tasks/result': {
+        if (!auth.cloudAgentAuthority) {
+          return jsonRpcError(
+            id,
+            METHOD_NOT_FOUND,
+            'Unknown method "tasks/result".',
+            undefined,
+            isModern ? 404 : 200
+          );
+        }
+        const parsed = taskIdParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid tasks/result params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        const taskResult = await getMcpTaskResult(
+          {
+            auth,
+            catalog: deps.catalog,
+            webBaseUrl: deps.webBaseUrl,
+            ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+            ...(trace ? { trace } : {}),
+          },
+          parsed.data.taskId
+        );
+        return jsonRpcResult(id ?? 0, wrapResultForVersion(taskResult, isModern, SERVER_INFO));
       }
       case 'tools/list': {
         const generalTools = feedbackAvailable ? [...TOOLS, SEND_FEEDBACK_TOOL] : [...TOOLS];

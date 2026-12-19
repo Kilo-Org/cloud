@@ -211,7 +211,19 @@ const startServer = async (state: PairingState): Promise<Server> => {
     response.end();
   };
   const server = createServer((request, response) => {
-    void handleRequest(request, response);
+    void (async (): Promise<void> => {
+      try {
+        await handleRequest(request, response);
+      } catch (error: unknown) {
+        if (!response.headersSent) {
+          response.writeHead(error instanceof SyntaxError ? 400 : 500);
+        }
+
+        if (!response.writableEnded) {
+          response.end();
+        }
+      }
+    })();
   });
 
   server.listen(0, '127.0.0.1');
@@ -231,12 +243,29 @@ export const startFakeHub = async (): Promise<FakeHub> => {
   const server = await startServer(state);
   const address = server.address();
   const port = typeof address === 'object' && address !== null ? address.port : 0;
-  const hub: FakeHub = {
-    close: async () => {
-      server.closeAllConnections();
+  const wsUrl = `ws://127.0.0.1:${port}/__kilo_browser`;
+  state.wsUrl = wsUrl;
+  let socket: ClientWebSocket | null = null;
+  const wss = new WebSocketServer({ noServer: true });
+  let closePromise: Promise<void> | null = null;
+  const closeHub = (): Promise<void> => {
+    closePromise ??= (async () => {
+      for (const client of wss.clients) {
+        client.terminate();
+      }
+
+      wss.close();
+      const closed = once(server, 'close');
+
       server.close();
-      await once(server, 'close');
-    },
+      server.closeAllConnections();
+      await closed;
+    })();
+
+    return closePromise;
+  };
+  const hub: FakeHub = {
+    close: closeHub,
     connected: false,
     frames: [],
     formUrl: `http://127.0.0.1:${port}/form`,
@@ -244,32 +273,22 @@ export const startFakeHub = async (): Promise<FakeHub> => {
     onceUrl: `http://127.0.0.1:${port}/once`,
     origin: undefined,
     pageUrl: `http://127.0.0.1:${port}/page`,
-    setAllowedOrigin: () => {
-      /* Rebound to the live state below. */
+    setAllowedOrigin: origin => {
+      state.allowedOrigin = origin;
     },
-    setPairing: () => {
-      /* Rebound to the live state below. */
+    setPairing: input => {
+      state.key = input.key;
+      state.token = input.token;
     },
     pairingUrl: (hubId, token) =>
-      `http://127.0.0.1:${port}/__kilo_browser_pair#v=1&hub=${hubId}&t=${encodeURIComponent(token)}&ws=${encodeURIComponent(hub.wsUrl)}`,
+      `http://127.0.0.1:${port}/__kilo_browser_pair#v=1&hub=${hubId}&t=${encodeURIComponent(token)}&ws=${encodeURIComponent(wsUrl)}`,
     port,
     redirectUrl: target => `http://127.0.0.1:${port}/redirect?to=${encodeURIComponent(target)}`,
-    send: () => {
-      /* Rebound to the socket once it opens. */
+    send: frame => {
+      socket?.send(JSON.stringify(frame));
     },
-    wsUrl: `ws://127.0.0.1:${port}/__kilo_browser`,
+    wsUrl,
   };
-  state.wsUrl = hub.wsUrl;
-  hub.setAllowedOrigin = origin => {
-    state.allowedOrigin = origin;
-  };
-  hub.setPairing = input => {
-    state.key = input.key;
-    state.token = input.token;
-  };
-
-  let socket: ClientWebSocket | null = null;
-  const wss = new WebSocketServer({ noServer: true });
 
   server.on('upgrade', (request: IncomingMessage, stream: Duplex, head: Buffer) => {
     const { origin } = request.headers;
@@ -288,7 +307,11 @@ export const startFakeHub = async (): Promise<FakeHub> => {
       client.on('message', (data: Buffer) => {
         const text = data.toString();
 
-        hub.frames.push(frameSchema.parse(JSON.parse(text)));
+        try {
+          hub.frames.push(frameSchema.parse(JSON.parse(text)));
+        } catch {
+          /* Malformed frames are ignored rather than crashing the test process. */
+        }
       });
       client.on('close', () => {
         hub.connected = false;
@@ -298,10 +321,6 @@ export const startFakeHub = async (): Promise<FakeHub> => {
       });
     });
   });
-
-  hub.send = (frame: FakeHubFrame) => {
-    socket?.send(JSON.stringify(frame));
-  };
 
   return hub;
 };

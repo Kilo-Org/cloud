@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { signKiloToken } from '@kilocode/worker-utils';
+import type * as KiloTokenPolicy from '@kilocode/worker-utils/kilo-token-policy';
 import jwt from 'jsonwebtoken';
 import { validateKiloToken } from './validate-kilo-token.js';
 
@@ -21,10 +22,22 @@ const organizationMembership = vi.hoisted(() => ({
   organizationDeletedAt: null as string | null,
   error: null as Error | null,
 }));
+const resourceVerifications = vi.hoisted(() => ({ count: 0 }));
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb,
 }));
+
+vi.mock('@kilocode/worker-utils/kilo-token-policy', async importOriginal => {
+  const actual = await importOriginal<typeof KiloTokenPolicy>();
+  return {
+    ...actual,
+    verifyKiloTokenForResource: (...args: Parameters<typeof actual.verifyKiloTokenForResource>) => {
+      resourceVerifications.count += 1;
+      return actual.verifyKiloTokenForResource(...args);
+    },
+  };
+});
 
 getWorkerDb.mockImplementation(() => ({
   select: () => ({
@@ -111,6 +124,7 @@ describe('validateKiloToken', () => {
     organizationMembership.accessible = false;
     organizationMembership.organizationDeletedAt = null;
     organizationMembership.error = null;
+    resourceVerifications.count = 0;
   });
 
   it('returns a configuration error when NEXTAUTH_SECRET is missing', async () => {
@@ -120,6 +134,18 @@ describe('validateKiloToken', () => {
       success: false,
       error: 'NEXTAUTH_SECRET is not configured on the worker',
     });
+  });
+
+  it('refuses disallowed cloudAgentAuthority before any database lookup on a single verification', async () => {
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    const { token } = scopedControlToken();
+
+    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
+      success: false,
+      error: 'Cloud Agent authority only permits internal preparation',
+    });
+    expect(getWorkerDb).not.toHaveBeenCalled();
+    expect(resourceVerifications.count).toBe(1);
   });
 
   it('retains verified authority only for explicitly allowed internal preparation', async () => {
@@ -137,6 +163,7 @@ describe('validateKiloToken', () => {
       token,
       cloudAgentAuthority,
     });
+    expect(resourceVerifications.count).toBe(2);
   });
 
   it.each([
@@ -205,6 +232,7 @@ describe('validateKiloToken', () => {
         connectionString: 'postgres://test',
       })
     ).resolves.toMatchObject({ success: true, userId: 'user-1', token });
+    expect(resourceVerifications.count).toBe(1);
   });
 
   it('accepts legacy app-builder and cloud-agent tokens and forwards their original token', async () => {
@@ -427,6 +455,7 @@ describe('validateKiloToken', () => {
       token,
       organizationId,
     });
+    expect(resourceVerifications.count).toBe(1);
   });
 
   it('canonicalizes an uppercase organization id claim to lowercase', async () => {
@@ -444,6 +473,7 @@ describe('validateKiloToken', () => {
       token,
       organizationId,
     });
+    expect(resourceVerifications.count).toBe(1);
   });
 
   it.each([
@@ -486,7 +516,7 @@ describe('validateKiloToken', () => {
         success: false,
         error: 'Invalid or expired token',
       });
-      expect(getWorkerDb).toHaveBeenCalledTimes(1);
+      expect(getWorkerDb).not.toHaveBeenCalled();
     }
   );
 
@@ -500,6 +530,7 @@ describe('validateKiloToken', () => {
       token,
     });
     expect(getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(resourceVerifications.count).toBe(1);
   });
 
   it('returns a retryable result and omits SQL parameters from logs on organization lookup failure', async () => {

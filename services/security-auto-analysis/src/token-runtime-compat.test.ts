@@ -62,7 +62,10 @@ describe('automation issuer to runtime compatibility', () => {
           getUserPepper: async () => ({ pepper: principal.apiTokenPepper, blocked: false }),
         });
       await expect(authenticate(legacy.token, 'kilo-api')).resolves.toEqual({ userId: user.id });
-      await expect(authenticate(control, 'cloud-agent-next')).resolves.toEqual({ userId: user.id });
+      await expect(authenticate(control, 'cloud-agent-next')).resolves.toEqual({
+        userId: user.id,
+        organizationId,
+      });
       const destinations = ['kilo-api', 'kilo-gateway', 'session-ingest'] as const;
       for (const audience of destinations) {
         const auth = await verifyKiloTokenForPolicy(runtime.tokens[audience], secret, {

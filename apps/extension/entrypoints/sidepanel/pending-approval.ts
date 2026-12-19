@@ -110,6 +110,12 @@ const clearDraft = async (storage: UnifiedStorage, kind: ApprovalKind): Promise<
   await clearPendingWorkflowDraft(storage);
 };
 
+const clearDraftBestEffort = (storage: UnifiedStorage, kind: ApprovalKind): void => {
+  void clearDraft(storage, kind).catch(() => {
+    // Abort settlement is first-wins; draft cleanup is best-effort and must not reject unhandled.
+  });
+};
+
 /**
  * Persist a save decision.
  *
@@ -304,13 +310,13 @@ export const requestApproval = async (
 
     if (signal.aborted) {
       settle({ status: 'aborted' });
-      void clearDraft(storage, kind);
+      clearDraftBestEffort(storage, kind);
       return;
     }
 
     const onAbort = (): void => {
       settle({ status: 'aborted' });
-      void clearDraft(storage, kind);
+      clearDraftBestEffort(storage, kind);
     };
 
     signal.addEventListener('abort', onAbort, { once: true });

@@ -136,6 +136,40 @@ function pruneThrottleKey(stream: string): string {
 /** The content receipt for one acked range: the canonical digest and archive key Axiom proved. */
 export type AxiomAckReceipt = { digest: string; key: string; ackedAt: number };
 
+/** One ack to persist through `noteAxiomAckedBatch`. */
+export type AxiomAckBatchEntry = {
+  stream: string;
+  fromSeq: number;
+  toSeq: number;
+  receipt?: AxiomAckReceipt;
+};
+
+/** Per-entry result of `noteAxiomAckedBatch`, at the entry's original input index. */
+export type AxiomAckBatchResult =
+  | { outcome: 'ok' }
+  | { outcome: 'conflict' }
+  | { outcome: 'overflow' }
+  | { outcome: 'error'; error: string };
+
+function isValidAckRange(fromSeq: number, toSeq: number): boolean {
+  return (
+    Number.isSafeInteger(fromSeq) && Number.isSafeInteger(toSeq) && fromSeq >= 1 && toSeq >= fromSeq
+  );
+}
+
+function assertValidAckReceipt(receipt: AxiomAckReceipt): void {
+  if (
+    typeof receipt.digest !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(receipt.digest) ||
+    typeof receipt.key !== 'string' ||
+    receipt.key === '' ||
+    typeof receipt.ackedAt !== 'number' ||
+    !Number.isFinite(receipt.ackedAt)
+  ) {
+    throw new TypeError('invalid axiom ack receipt');
+  }
+}
+
 /**
  * A range was already acked with a different content digest. Thrown inside the ack's
  * transaction, so neither the watermark fold nor the stored receipt changes: the caller must
@@ -171,6 +205,17 @@ export async function noteAxiomAcked(
   if (outcome !== 'ok') {
     throw new Error('unexpected noteAxiomAcked outcome');
   }
+}
+
+/**
+ * Notes a whole queue delivery's Axiom-acked batches in one RegistryDO RPC. Per-entry outcomes
+ * are returned at the original input indices; transport failures propagate so the queue retries.
+ */
+export async function noteAxiomAckedBatch(
+  env: Pick<Env, 'AUDIT_REGISTRY' | 'AUDIT_DO_JURISDICTION'>,
+  entries: readonly AxiomAckBatchEntry[]
+): Promise<AxiomAckBatchResult[]> {
+  return getRegistryDOStub(env).noteAxiomAckedBatch(entries);
 }
 
 /**
@@ -213,6 +258,7 @@ export class RegistryDO extends DurableObject<Env> {
     retryable(this.prototype.stsBundleCustody);
     retryable(this.prototype.noteCustodyStream);
     retryable(this.prototype.noteAxiomAcked);
+    retryable(this.prototype.noteAxiomAckedBatch);
     retryable(this.prototype.readInfisicalAuditCursor);
     /* oxlint-enable typescript/unbound-method */
   }
@@ -287,25 +333,10 @@ export class RegistryDO extends DurableObject<Env> {
     toSeq: number,
     receipt?: AxiomAckReceipt
   ): Promise<'ok' | 'conflict'> {
-    if (
-      !Number.isSafeInteger(fromSeq) ||
-      !Number.isSafeInteger(toSeq) ||
-      fromSeq < 1 ||
-      toSeq < fromSeq
-    ) {
+    if (!isValidAckRange(fromSeq, toSeq)) {
       return 'ok';
     }
-    if (
-      receipt !== undefined &&
-      (typeof receipt.digest !== 'string' ||
-        !/^[0-9a-f]{64}$/.test(receipt.digest) ||
-        typeof receipt.key !== 'string' ||
-        receipt.key === '' ||
-        typeof receipt.ackedAt !== 'number' ||
-        !Number.isFinite(receipt.ackedAt))
-    ) {
-      throw new TypeError('invalid axiom ack receipt');
-    }
+    if (receipt !== undefined) assertValidAckReceipt(receipt);
     const key = `axiom_acked:${stream}`;
     const throttleKey = pruneThrottleKey(stream);
     const existing = this.ctx.storage.kv.get<AxiomAckState>(key);
@@ -443,6 +474,253 @@ export class RegistryDO extends DurableObject<Env> {
     if (stored.outcome === 'overflow') throw new Error('axiom ack ahead buffer full');
     prune(stored);
     return stored.outcome;
+  }
+
+  /**
+   * Batched form of `noteAxiomAcked` for one queue delivery. Hot-path entries (streams that
+   * already have an `axiom_acked:<stream>` row) commit in one synchronous transaction, updating
+   * each stream's watermark row at most once. Entries for new streams and entries whose ahead
+   * buffer overflowed are resolved in a second pass with one deduplicated `legacyFloor` call per
+   * stream, and all resolved streams commit in one more synchronous transaction. Receipt pruning
+   * runs at most once per due stream after commit and never rejects an already-committed ack.
+   */
+  async noteAxiomAckedBatch(
+    entries: readonly AxiomAckBatchEntry[]
+  ): Promise<AxiomAckBatchResult[]> {
+    const outcomes: AxiomAckBatchResult[] = entries.map(() => ({ outcome: 'ok' }));
+    if (entries.length === 0) return outcomes;
+
+    const valid: { index: number; entry: AxiomAckBatchEntry }[] = [];
+    for (const [index, entry] of entries.entries()) {
+      if (!isValidAckRange(entry.fromSeq, entry.toSeq)) continue;
+      if (entry.receipt !== undefined) assertValidAckReceipt(entry.receipt);
+      valid.push({ index, entry });
+    }
+    if (valid.length === 0) return outcomes;
+
+    const kv = this.ctx.storage.kv;
+    const hot = new Map<string, { index: number; entry: AxiomAckBatchEntry }[]>();
+    const cold = new Map<string, { index: number; entry: AxiomAckBatchEntry }[]>();
+    for (const item of valid) {
+      const target =
+        kv.get<AxiomAckState>(`axiom_acked:${item.entry.stream}`) !== undefined ? hot : cold;
+      const group = target.get(item.entry.stream);
+      if (group === undefined) target.set(item.entry.stream, [item]);
+      else group.push(item);
+    }
+
+    const pruneRequests = new Map<string, AckPruneRequest>();
+
+    const processGroups = (
+      groups: Map<string, { index: number; entry: AxiomAckBatchEntry }[]>,
+      floorFor: (stream: string) => number
+    ): void => {
+      const receiptCache = new Map<string, AxiomAckReceipt | undefined>();
+      const readReceipt = (receiptKey: string): AxiomAckReceipt | undefined => {
+        if (receiptCache.has(receiptKey)) return receiptCache.get(receiptKey);
+        const value = kv.get<AxiomAckReceipt>(receiptKey);
+        receiptCache.set(receiptKey, value);
+        return value;
+      };
+      for (const [stream, items] of groups) {
+        const key = `axiom_acked:${stream}`;
+        const throttleKey = pruneThrottleKey(stream);
+        const floor = floorFor(stream);
+        let stored = kv.get<AxiomAckState>(key);
+        let separateThrottle =
+          stored === undefined ? kv.get<ReceiptPruneThrottle>(throttleKey) : undefined;
+        let rowDirty = false;
+        let throttleDirty = false;
+        let deleteThrottle = false;
+        let pruneDueAny = false;
+        let pruneNow = 0;
+        let lastThrough: number | undefined;
+
+        const ordered = [...items].sort(
+          (left, right) => left.entry.fromSeq - right.entry.fromSeq || left.index - right.index
+        );
+        for (const { index, entry } of ordered) {
+          const { fromSeq, toSeq, receipt } = entry;
+          const receiptKey =
+            receipt === undefined ? null : `axiom_receipt:${stream}:${fromSeq}:${toSeq}`;
+          const existingReceipt = receiptKey === null ? undefined : readReceipt(receiptKey);
+          if (
+            receipt !== undefined &&
+            existingReceipt !== undefined &&
+            existingReceipt.digest !== receipt.digest
+          ) {
+            outcomes[index] = { outcome: 'conflict' };
+            continue;
+          }
+          const wroteReceipt = receipt !== undefined && existingReceipt === undefined;
+          const commitReceipt = (): void => {
+            if (!wroteReceipt || receipt === undefined || receiptKey === null) return;
+            const storedReceipt: AxiomAckReceipt = {
+              digest: receipt.digest,
+              key: receipt.key,
+              ackedAt: receipt.ackedAt,
+            };
+            kv.put(receiptKey, storedReceipt);
+            receiptCache.set(receiptKey, storedReceipt);
+          };
+
+          const now = receipt?.ackedAt ?? Date.now();
+          const priorLastPruneAt =
+            stored !== undefined ? stored.lastPruneAt : separateThrottle?.lastPruneAt;
+          const priorAcksSincePrune =
+            stored !== undefined
+              ? (stored.acksSincePrune ?? 0)
+              : (separateThrottle?.acksSincePrune ?? 0);
+          const acksSincePrune = priorAcksSincePrune + (wroteReceipt ? 1 : 0);
+          const pruneDue =
+            priorLastPruneAt === undefined ||
+            now - priorLastPruneAt >= RECEIPT_PRUNE_INTERVAL_MS ||
+            acksSincePrune >= RECEIPT_PRUNE_ACK_INTERVAL;
+          const pruneState = { lastPruneAt: priorLastPruneAt, acksSincePrune };
+          const current = stored ?? {
+            through: floor,
+            ahead: [],
+            baselineSeq: floor,
+            baselineAt: 0,
+            baselineSeeded: false,
+          };
+          const startThrough = Math.max(current.through, floor);
+          if (toSeq <= startThrough && current.ahead.length === 0) {
+            commitReceipt();
+            if (stored !== undefined) {
+              if (
+                stored.lastPruneAt !== pruneState.lastPruneAt ||
+                (stored.acksSincePrune ?? 0) !== pruneState.acksSincePrune
+              ) {
+                stored = { ...stored, ...pruneState };
+                rowDirty = true;
+              }
+            } else if (
+              separateThrottle === undefined ||
+              separateThrottle.lastPruneAt !== pruneState.lastPruneAt ||
+              (separateThrottle.acksSincePrune ?? 0) !== pruneState.acksSincePrune
+            ) {
+              separateThrottle = pruneState;
+              throttleDirty = true;
+            }
+            lastThrough = startThrough;
+            if (pruneDue) {
+              pruneNow = pruneDueAny ? Math.max(pruneNow, now) : now;
+              pruneDueAny = true;
+            }
+            outcomes[index] = { outcome: 'ok' };
+            continue;
+          }
+          const { through, ahead } = foldAck(startThrough, [
+            ...current.ahead,
+            [fromSeq, toSeq] as [number, number],
+          ]);
+          if (ahead.length > MAX_AHEAD_RANGES) {
+            outcomes[index] = { outcome: 'overflow' };
+            continue;
+          }
+          commitReceipt();
+          const baselineSeq = current.baselineSeq ?? floor;
+          const baselineReached = current.baselineSeeded && through >= baselineSeq;
+          stored = {
+            through,
+            ahead,
+            baselineSeq: baselineReached ? 0 : baselineSeq,
+            baselineAt: baselineReached ? 0 : (current.baselineAt ?? 0),
+            baselineSeeded: current.baselineSeeded ?? false,
+            ...pruneState,
+          };
+          rowDirty = true;
+          if (separateThrottle !== undefined) {
+            separateThrottle = undefined;
+            deleteThrottle = true;
+            throttleDirty = false;
+          }
+          lastThrough = through;
+          if (pruneDue) {
+            pruneNow = pruneDueAny ? Math.max(pruneNow, now) : now;
+            pruneDueAny = true;
+          }
+          outcomes[index] = { outcome: 'ok' };
+        }
+        if (rowDirty && stored !== undefined) kv.put(key, stored);
+        if (deleteThrottle) kv.delete(throttleKey);
+        else if (throttleDirty && separateThrottle !== undefined) {
+          kv.put(throttleKey, separateThrottle);
+        }
+        if (pruneDueAny && lastThrough !== undefined) {
+          pruneRequests.set(stream, {
+            through: lastThrough,
+            now: pruneNow,
+            materialized: stored !== undefined,
+          });
+        }
+      }
+    };
+
+    if (hot.size > 0) {
+      this.ctx.storage.transactionSync(() => processGroups(hot, () => 0));
+    }
+
+    const pending = new Map<string, { index: number; entry: AxiomAckBatchEntry }[]>();
+    for (const [stream, items] of cold) pending.set(stream, [...items]);
+    for (const item of valid) {
+      if (outcomes[item.index]?.outcome === 'overflow') {
+        const group = pending.get(item.entry.stream);
+        if (group === undefined) pending.set(item.entry.stream, [item]);
+        else group.push(item);
+      }
+    }
+
+    if (pending.size > 0) {
+      const streams = [...pending.keys()];
+      const floorResults = await Promise.allSettled(
+        streams.map(stream => this.legacyFloor(stream))
+      );
+      const resolved = new Map<string, { index: number; entry: AxiomAckBatchEntry }[]>();
+      const floors = new Map<string, number>();
+      for (const [index, stream] of streams.entries()) {
+        const items = pending.get(stream);
+        if (items === undefined) continue;
+        const result = floorResults[index];
+        if (result === undefined) {
+          for (const item of items) {
+            outcomes[item.index] = { outcome: 'error', error: 'missing floor result' };
+          }
+          continue;
+        }
+        if (result.status === 'rejected') {
+          const message = errorName(result.reason);
+          for (const item of items) {
+            outcomes[item.index] = { outcome: 'error', error: message };
+          }
+          continue;
+        }
+        resolved.set(stream, items);
+        floors.set(stream, result.value);
+      }
+      if (resolved.size > 0) {
+        this.ctx.storage.transactionSync(() =>
+          processGroups(resolved, stream => floors.get(stream) ?? 0)
+        );
+      }
+    }
+
+    for (const [stream, request] of pruneRequests) {
+      try {
+        this.#pruneExpiredReceipts(stream, request.through, request.now);
+        this.#recordPruneSuccess(stream, request.now, request.materialized);
+      } catch (error) {
+        console.warn(
+          JSON.stringify({
+            event: 'audit_relay.receipt_prune_failed',
+            stream,
+            error: errorName(error),
+          })
+        );
+      }
+    }
+    return outcomes;
   }
 
   /**

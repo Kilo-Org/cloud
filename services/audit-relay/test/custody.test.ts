@@ -406,6 +406,265 @@ it('stores a content receipt and rejects a different digest for the same range w
   });
 });
 
+it('sorts a hot batch by fromSeq so a gap-closing range folds before a higher one', async () => {
+  const stream = uniqueStream('batch-hot-sort');
+  const registry = getRegistryDOStub(env);
+  const ackKey = `axiom_acked:${stream}`;
+  await runInDurableObject(registry, (_instance, state) =>
+    state.storage.put(ackKey, {
+      through: 1,
+      ahead: Array.from({ length: 64 }, (_, index) => {
+        const seq = 3 + index * 2;
+        return [seq, seq];
+      }),
+      baselineSeq: 0,
+      baselineAt: 0,
+      baselineSeeded: false,
+    })
+  );
+  // 131 is disjoint from the last parked range 129: alone it overflows the 64-range buffer.
+  const high = 131;
+  const outcomes = await runInDurableObject(registry, async instance => {
+    const wrapped = {
+      ...env,
+      AUDIT_VERIFIER: {
+        getByName: () => {
+          throw new Error('hot batch must not fall back to pass 2');
+        },
+      },
+    };
+    Object.defineProperty(instance, 'env', { value: wrapped });
+    try {
+      return await instance.noteAxiomAckedBatch([
+        { stream, fromSeq: high, toSeq: high },
+        { stream, fromSeq: 2, toSeq: 2 },
+      ]);
+    } finally {
+      Object.defineProperty(instance, 'env', { value: env });
+    }
+  });
+  // Outcomes stay aligned with the input indices even though the fold order is sorted.
+  expect(outcomes).toEqual([{ outcome: 'ok' }, { outcome: 'ok' }]);
+  const ack = await runInDurableObject(registry, (_instance, state) =>
+    state.storage.get<{ through: number; ahead: [number, number][] }>(ackKey)
+  );
+  expect(ack).toMatchObject({ through: 3 });
+  expect(ack?.ahead).toHaveLength(64);
+  expect(ack?.ahead.at(-1)).toEqual([high, high]);
+});
+
+it('isolates per-entry conflict and overflow outcomes in one ack batch', async () => {
+  const registry = getRegistryDOStub(env);
+  const conflictStream = uniqueStream('batch-conflict');
+  const validStream = uniqueStream('batch-valid');
+  const overflowStream = uniqueStream('batch-overflow');
+  const originalDigest = 'a'.repeat(64);
+  const conflictDigest = 'b'.repeat(64);
+  const validDigest = 'c'.repeat(64);
+  const overflowDigest = 'd'.repeat(64);
+  const nextDigest = 'e'.repeat(64);
+  await runInDurableObject(registry, (_instance, state) =>
+    state.storage.put({
+      [`axiom_acked:${conflictStream}`]: {
+        through: 1,
+        ahead: [],
+        baselineSeq: 0,
+        baselineAt: 0,
+        baselineSeeded: false,
+      },
+      [`axiom_receipt:${conflictStream}:1:1`]: {
+        digest: originalDigest,
+        key: 'first-key',
+        ackedAt: 100,
+      },
+      [`axiom_acked:${overflowStream}`]: {
+        through: 1,
+        ahead: Array.from({ length: 64 }, (_, index) => {
+          const seq = 3 + index * 2;
+          return [seq, seq];
+        }),
+        baselineSeq: 0,
+        baselineAt: 0,
+        baselineSeeded: false,
+      },
+    })
+  );
+  const outcomes = await registry.noteAxiomAckedBatch([
+    {
+      stream: conflictStream,
+      fromSeq: 1,
+      toSeq: 1,
+      receipt: { digest: conflictDigest, key: 'conflict-key', ackedAt: 101 },
+    },
+    {
+      stream: validStream,
+      fromSeq: 1,
+      toSeq: 2,
+      receipt: { digest: validDigest, key: 'valid-key', ackedAt: 102 },
+    },
+    {
+      stream: overflowStream,
+      fromSeq: 131,
+      toSeq: 131,
+      receipt: { digest: overflowDigest, key: 'overflow-key', ackedAt: 103 },
+    },
+    {
+      stream: conflictStream,
+      fromSeq: 2,
+      toSeq: 3,
+      receipt: { digest: nextDigest, key: 'next-key', ackedAt: 104 },
+    },
+  ]);
+  expect(outcomes).toEqual([
+    { outcome: 'conflict' },
+    { outcome: 'ok' },
+    { outcome: 'overflow' },
+    { outcome: 'ok' },
+  ]);
+  const stored = await runInDurableObject(registry, async (_instance, state) => ({
+    conflictAck: await state.storage.get<{ through: number; ahead: [number, number][] }>(
+      `axiom_acked:${conflictStream}`
+    ),
+    conflictReceipt: await state.storage.get(`axiom_receipt:${conflictStream}:1:1`),
+    nextReceipt: await state.storage.get(`axiom_receipt:${conflictStream}:2:3`),
+    validAck: await state.storage.get(`axiom_acked:${validStream}`),
+    validReceipt: await state.storage.get(`axiom_receipt:${validStream}:1:2`),
+    overflowAck: await state.storage.get<{ through: number; ahead: [number, number][] }>(
+      `axiom_acked:${overflowStream}`
+    ),
+    overflowReceipt: await state.storage.get(`axiom_receipt:${overflowStream}:131:131`),
+  }));
+  expect(stored.conflictAck).toMatchObject({ through: 3, ahead: [] });
+  expect(stored.conflictReceipt).toEqual({
+    digest: originalDigest,
+    key: 'first-key',
+    ackedAt: 100,
+  });
+  expect(stored.nextReceipt).toEqual({ digest: nextDigest, key: 'next-key', ackedAt: 104 });
+  expect(stored.validAck).toMatchObject({ through: 2, ahead: [] });
+  expect(stored.validReceipt).toEqual({ digest: validDigest, key: 'valid-key', ackedAt: 102 });
+  expect(stored.overflowAck).toMatchObject({ through: 1 });
+  expect(stored.overflowAck?.ahead).toHaveLength(64);
+  expect(stored.overflowReceipt).toBeUndefined();
+});
+
+it('deduplicates pass-2 legacyFloor per stream and isolates a failed stream', async () => {
+  const registry = getRegistryDOStub(env);
+  const good = uniqueStream('batch-floor-good');
+  const bad = uniqueStream('batch-floor-bad');
+  const calls = new Map<string, number>();
+  const outcomes = await runInDurableObject(registry, async instance => {
+    const wrapped = {
+      ...env,
+      AUDIT_VERIFIER: {
+        ...env.AUDIT_VERIFIER,
+        getByName: (name: string) => {
+          calls.set(name, (calls.get(name) ?? 0) + 1);
+          if (name === `holes:${bad}`) {
+            return {
+              legacyFloor: async () => {
+                throw new Error('verifier unavailable');
+              },
+            };
+          }
+          return env.AUDIT_VERIFIER.getByName(name);
+        },
+      },
+    };
+    Object.defineProperty(instance, 'env', { value: wrapped });
+    try {
+      return await instance.noteAxiomAckedBatch([
+        { stream: good, fromSeq: 1, toSeq: 1 },
+        { stream: good, fromSeq: 2, toSeq: 2 },
+        { stream: bad, fromSeq: 1, toSeq: 1 },
+      ]);
+    } finally {
+      Object.defineProperty(instance, 'env', { value: env });
+    }
+  });
+  expect(outcomes).toEqual([
+    { outcome: 'ok' },
+    { outcome: 'ok' },
+    { outcome: 'error', error: 'Error' },
+  ]);
+  expect(calls.get(`holes:${good}`)).toBe(1);
+  expect(calls.get(`holes:${bad}`)).toBe(1);
+  const stored = await runInDurableObject(registry, async (_instance, state) => ({
+    good: await state.storage.get<{ through: number; ahead: [number, number][] }>(
+      `axiom_acked:${good}`
+    ),
+    bad: await state.storage.get(`axiom_acked:${bad}`),
+  }));
+  expect(stored.good).toMatchObject({ through: 2, ahead: [] });
+  expect(stored.bad).toBeUndefined();
+});
+
+it('batch below-floor acks keep the standalone throttle and ignore invalid ranges', async () => {
+  const stream = uniqueStream('batch-below-floor');
+  await runInDurableObject(getVerifierDOStub(env, stream), (_instance, state) =>
+    state.storage.put('legacy_floor', 100)
+  );
+  const registry = getRegistryDOStub(env);
+  const digest = '7'.repeat(64);
+  const now = RECEIPT_RETENTION_MS + 10_000;
+  const outcomes = await registry.noteAxiomAckedBatch([
+    { stream, fromSeq: 10, toSeq: 20, receipt: { digest, key: 'first-key', ackedAt: now } },
+    { stream, fromSeq: 11, toSeq: 21, receipt: { digest, key: 'second-key', ackedAt: now + 1 } },
+    { stream, fromSeq: 0, toSeq: 1, receipt: { digest, key: 'invalid-key', ackedAt: now } },
+    { stream, fromSeq: 5, toSeq: 4 },
+    { stream, fromSeq: 1.5, toSeq: 2 },
+  ]);
+  expect(outcomes).toEqual([
+    { outcome: 'ok' },
+    { outcome: 'ok' },
+    { outcome: 'ok' },
+    { outcome: 'ok' },
+    { outcome: 'ok' },
+  ]);
+  const stored = await runInDurableObject(registry, async (_instance, state) => ({
+    ack: await state.storage.get(`axiom_acked:${stream}`),
+    throttle: await state.storage.get(`axiom_receipt_prune_throttle:${stream}`),
+    receipts: [...(await state.storage.list({ prefix: `axiom_receipt:${stream}:` })).keys()].sort(),
+  }));
+  expect(stored.ack).toBeUndefined();
+  expect(stored.throttle).toMatchObject({ lastPruneAt: now + 1, acksSincePrune: 0 });
+  expect(stored.receipts).toEqual([
+    `axiom_receipt:${stream}:10:20`,
+    `axiom_receipt:${stream}:11:21`,
+  ]);
+});
+
+it('rejects a malformed batch receipt with TypeError before committing any entry', async () => {
+  const registry = getRegistryDOStub(env);
+  const good = uniqueStream('batch-malformed-good');
+  const bad = uniqueStream('batch-malformed-bad');
+  const rejected = await runInDurableObject(registry, async instance => {
+    try {
+      await instance.noteAxiomAckedBatch([
+        { stream: good, fromSeq: 1, toSeq: 1 },
+        {
+          stream: bad,
+          fromSeq: 1,
+          toSeq: 1,
+          receipt: { digest: 'not-hex', key: 'k', ackedAt: 1 },
+        },
+      ]);
+      return null;
+    } catch (error) {
+      return {
+        isTypeError: error instanceof TypeError,
+        message: error instanceof Error ? error.message : '',
+      };
+    }
+  });
+  expect(rejected).toEqual({ isTypeError: true, message: 'invalid axiom ack receipt' });
+  const stored = await runInDurableObject(registry, async (_instance, state) => ({
+    good: await state.storage.get(`axiom_acked:${good}`),
+    bad: await state.storage.get(`axiom_acked:${bad}`),
+  }));
+  expect(stored).toEqual({ good: undefined, bad: undefined });
+});
+
 it('prunes folded receipts older than the retention window on the next ack', async () => {
   const stream = uniqueStream('receipt-prune');
   const registry = getRegistryDOStub(env);

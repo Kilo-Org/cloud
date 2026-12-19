@@ -226,40 +226,6 @@ const queueSend = vi.fn();
 
 let sqlite: DatabaseSync;
 
-function schedulerDatabase(db: DatabaseSync): D1Database {
-  return {
-    prepare(sql: string) {
-      const bound = (params: unknown[]) => ({
-        bind(...values: unknown[]) {
-          return bound(values);
-        },
-        async first() {
-          return db.prepare(sql).get(...(params as never[])) ?? null;
-        },
-        async all() {
-          return { results: db.prepare(sql).all(...(params as never[])) };
-        },
-        async run() {
-          return { meta: { changes: Number(db.prepare(sql).run(...(params as never[])).changes) } };
-        },
-      });
-      return bound([]);
-    },
-    async batch(statements: D1PreparedStatement[]) {
-      db.exec('BEGIN');
-      try {
-        const results = [];
-        for (const statement of statements) results.push(await statement.run());
-        db.exec('COMMIT');
-        return results;
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  } as unknown as D1Database;
-}
-
 const env = {
   ...STS_ENV,
   INTERNAL_API_SECRET_PROD: { get: tokenGet },
@@ -345,7 +311,7 @@ beforeEach(async () => {
         .run(router, model.id);
     }
   }
-  env.BENCH_DB = schedulerDatabase(sqlite);
+  env.BENCH_DB = sqliteD1(sqlite);
   vi.mocked(fetchExecutableBenchmarkModelCatalog)
     .mockReset()
     .mockResolvedValue(

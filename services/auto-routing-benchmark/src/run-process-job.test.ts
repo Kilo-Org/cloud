@@ -494,11 +494,14 @@ beforeEach(async () => {
   vi.mocked(readBenchmarkCutover).mockResolvedValue('2026-01-01T00:00:00.000Z');
   // `processScheduledChunk` re-checks the cutover AND that this run was admitted by the paid
   // flow (a NULL marker is an older image's run and is fenced). The fixture run is admitted.
-  schedulerFirst.mockImplementation(async (sql?: string) =>
-    typeof sql === 'string' && sql.includes('admission_marker')
-      ? { admission_marker: 'paid' }
-      : null
-  );
+  schedulerFirst.mockImplementation(async (sql?: string) => {
+    if (typeof sql === 'string' && sql.includes('RETURNING token'))
+      return { token: 'dispatch-lease' };
+    if (typeof sql === 'string' && sql.includes('admission_marker')) {
+      return { admission_marker: 'paid' };
+    }
+    return null;
+  });
   schedulerAll.mockResolvedValue({ results: [] });
   // An ordinary deferral succeeds unless a test says the block's budget is spent. Reset
   // first: `clearAllMocks` keeps queued once-values, and one would leak into a later test.

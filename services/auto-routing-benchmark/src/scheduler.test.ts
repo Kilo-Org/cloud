@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
-import { markStaleRunsFailed, restartPaidCaseRunStatement } from './db';
+import { ensureBenchmarkCutover, markStaleRunsFailed, restartPaidCaseRunStatement } from './db';
 import {
   acquireInitializationLease,
   beginPaidCase,
@@ -1110,6 +1110,116 @@ describe('scheduler (production migrations and real SQLite)', () => {
     // The expired window admits the next sweep.
     await recoverChunks(db, NOW + SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS + 1);
     expect(storedChunk(sqlite, 'legacy-2').status).toBe('failed');
+  });
+
+  it('prunes retention state and expired cooldowns only when the maintenance window is due', async () => {
+    // Open the maintenance window on an empty database.
+    await recoverChunks(db, NOW);
+    insertRun(sqlite, 'old-terminal');
+    sqlite
+      .prepare(
+        "UPDATE benchmark_runs SET status = 'completed', completed_at = ? WHERE id = 'old-terminal'"
+      )
+      .run(new Date(NOW - 2 * 86400_000).toISOString());
+    sqlite
+      .prepare(`
+      INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk, case_ids, status)
+      VALUES ('old-chunk', 'old-terminal', 'old/model', '', '[]', 0, 0, '["case"]', 'completed')`)
+      .run();
+    sqlite.prepare('INSERT INTO scheduler_runs (run_id) VALUES (?)').run('old-terminal');
+    sqlite
+      .prepare(`
+      INSERT INTO scheduler_executions (run_id, model, variant, rep, case_id, token, started_at)
+      VALUES ('old-terminal', 'old/model', '', 0, 'case', 'token', ?)`)
+      .run(NOW);
+    sqlite
+      .prepare("INSERT INTO scheduler_cooldowns (scope, key, until) VALUES ('model', 'expired', ?)")
+      .run(NOW - 1);
+
+    // Inside the window, retention and expired-cooldown cleanup are skipped entirely.
+    await recoverChunks(db, NOW + SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS / 2);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM scheduler_chunks').get()?.n).toBe(1);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM scheduler_runs').get()?.n).toBe(1);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM scheduler_executions').get()?.n).toBe(1);
+    expect(
+      sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM scheduler_cooldowns WHERE scope = 'model' AND key = 'expired'"
+        )
+        .get()?.n
+    ).toBe(1);
+
+    await recoverChunks(db, NOW + SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS + 1);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM scheduler_chunks').get()?.n).toBe(0);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM scheduler_runs').get()?.n).toBe(0);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM scheduler_executions').get()?.n).toBe(0);
+    expect(
+      sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM scheduler_cooldowns WHERE scope = 'model' AND key = 'expired'"
+        )
+        .get()?.n
+    ).toBe(0);
+  });
+
+  it('reads the existing benchmark cutover without issuing a write', async () => {
+    const recorded: string[] = [];
+    const wrapped = recordingD1(db, recorded);
+    expect(await ensureBenchmarkCutover(wrapped, new Date(NOW).toISOString())).toBe(
+      '1970-01-01T00:00:00.000Z'
+    );
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatch(/SELECT cutover_at FROM benchmark_cutover/);
+  });
+
+  it('claims multiple rounds without rescanning occupancy or cooldowns', async () => {
+    insertRun(sqlite, 'claim-scan');
+    await scheduleRunChunks(db, {
+      runId: 'claim-scan',
+      entries: [{ model: 'scan/model', variant: '' }],
+      repetitions: 1,
+      caseIds: ['case-1', 'case-2', 'case-3', 'case-4'],
+      chunkSize: 1,
+    });
+    const recorded: string[] = [];
+    const claims = await claimScheduledChunks(
+      recordingD1(db, recorded),
+      schedulerConfig('{"slots":2}'),
+      NOW,
+      'claim-scan'
+    );
+    expect(claims).toHaveLength(2);
+    expect(recorded.filter(sql => sql === SCHEDULER_LIVE_SQL)).toHaveLength(1);
+    expect(
+      recorded.filter(sql =>
+        sql.includes("FROM scheduler_cooldowns WHERE scope IN ('model', 'catalog')")
+      )
+    ).toHaveLength(1);
+    expect(recorded.filter(sql => sql === SCHEDULER_LANE_HEADS_SQL)).toHaveLength(2);
+  });
+
+  it('exits the claim loop once the free slots are filled', async () => {
+    insertRun(sqlite, 'claim-full');
+    await scheduleRunChunks(db, {
+      runId: 'claim-full',
+      entries: [{ model: 'full/model', variant: '' }],
+      repetitions: 1,
+      caseIds: ['case-1', 'case-2', 'case-3', 'case-4'],
+      chunkSize: 1,
+    });
+    const recorded: string[] = [];
+    const state = { activeSlots: 0 };
+    const claims = await claimScheduledChunks(
+      recordingD1(db, recorded),
+      schedulerConfig('{"slots":1}'),
+      NOW,
+      'claim-full',
+      { state }
+    );
+    expect(claims).toHaveLength(1);
+    expect(state.activeSlots).toBe(1);
+    expect(recorded.filter(sql => sql === SCHEDULER_LIVE_SQL)).toHaveLength(1);
+    expect(recorded.filter(sql => sql === SCHEDULER_LANE_HEADS_SQL)).toHaveLength(1);
   });
 
   it("refunds a refused retry's attempt and ledger start against a real database", async () => {
@@ -2348,12 +2458,51 @@ describe('scheduler (production migrations and real SQLite)', () => {
     ]);
   });
 
+  it('finds every failed chunk of an unrecorded failed lane only for running runs', () => {
+    insertRun(sqlite, 'running-run');
+    insertRun(sqlite, 'done-run');
+    sqlite.prepare("UPDATE benchmark_runs SET status = 'completed' WHERE id = 'done-run'").run();
+    const insertChunk = sqlite.prepare(`
+      INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk, case_ids, status)
+      VALUES (?, ?, ?, ?, '[]', 0, ?, '["case"]', 'failed')`);
+    insertChunk.run('a-1', 'running-run', 'lane/a', '', 0);
+    insertChunk.run('a-2', 'running-run', 'lane/a', '', 1);
+    insertChunk.run('b-1', 'running-run', 'lane/b', '', 0);
+    insertChunk.run('c-1', 'done-run', 'lane/c', '', 0);
+    sqlite
+      .prepare(`INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at)
+        VALUES ('running-run', 'lane/b', '', 0, 0, 0, ?)`)
+      .run(new Date(NOW).toISOString());
+
+    const rows = sqlite.prepare(SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL).all() as Array<{
+      id: string;
+    }>;
+    expect(rows.map(row => row.id).sort()).toEqual(['a-1', 'a-2']);
+  });
+
+  it('filters recorded failed lanes before joining their chunks', () => {
+    const plan = explainPlan(sqlite, SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL);
+    expect(plan).toContain('MATERIALIZE unrecorded_lane');
+    // The lane walk must not probe run_lane_failures inside the recursive step; it filters
+    // the materialized lane list once per lane, before joining chunks.
+    const recursiveStep = plan.indexOf('RECURSIVE STEP');
+    const failureProbe = plan.indexOf('SEARCH failure USING');
+    const chunkJoin = plan.indexOf('SEARCH chunk USING');
+    expect(recursiveStep).toBeGreaterThan(-1);
+    expect(failureProbe).toBeGreaterThan(recursiveStep);
+    expect(chunkJoin).toBeGreaterThan(failureProbe);
+  });
+
   it('reads recovery and prune state from running runs, markers and chunk owners', () => {
     const failedPlan = explainPlan(sqlite, SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL);
     expect(failedPlan).toContain(
-      'SEARCH chunk USING INDEX IX_scheduler_chunks_lane (status=? AND run_id=?)'
+      'SEARCH c USING COVERING INDEX IX_scheduler_chunks_lane (status=? AND run_id=?)'
     );
-    expect(failedPlan).toContain('SCAN run USING INDEX IX_benchmark_runs_running');
+    expect(failedPlan).toContain(
+      'SEARCH chunk USING INDEX IX_scheduler_chunks_lane (status=? AND run_id=? AND model=? AND variant=? AND rep=?)'
+    );
+    expect(failedPlan).not.toContain('SCAN scheduler_chunks');
+    expect(failedPlan).toContain('SCAN benchmark_runs USING INDEX IX_benchmark_runs_running');
     for (const sql of [SCHEDULER_PRUNE_EXECUTIONS_SQL, SCHEDULER_PRUNE_MARKERS_SQL]) {
       const plan = explainPlan(sqlite, sql);
       expect(plan).toContain('SCAN marker');

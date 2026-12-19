@@ -16,6 +16,7 @@ import {
   processDeadLetter,
   acceptContainerCaseResult,
   processJob,
+  dispatchScheduler,
   drainQueues,
   PLATFORM_SYNC_CRON,
   publishPlatformRoutingTable,
@@ -323,10 +324,29 @@ export default {
         })
       );
     }
+    const isDaily = controller.cron === PLATFORM_SYNC_CRON;
+    let staleRunIds: string[] = [];
+    if (!isDaily) {
+      try {
+        staleRunIds = await sweepStaleRuns(env, ctx);
+      } catch (error) {
+        errors.push(error);
+        console.error(
+          JSON.stringify({
+            event: 'benchmark_scheduled_sweep_failed',
+            cron: controller.cron,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        );
+      }
+    }
     for (const router of AUTO_ROUTERS) {
       try {
-        if (controller.cron !== PLATFORM_SYNC_CRON) {
-          const result = await sweepStaleRunsAndDrain(env, router, ctx);
+        if (!isDaily) {
+          const result = await sweepStaleRunsAndDrain(env, router, ctx, {
+            skipStaleSweep: true,
+            skipSchedulerDispatch: true,
+          });
           const aliases = await continueDailyReconcile(env, router, { ctx }).catch(error => {
             console.warn(
               JSON.stringify({
@@ -343,7 +363,7 @@ export default {
               event: 'benchmark_queue_drain_tick_completed',
               cron: controller.cron,
               router,
-              staleRunIds: result.staleRunIds,
+              staleRunIds,
               drained: result.drained,
               ...(aliases && {
                 dailyAliasSync: { platform: aliases.platform, owners: aliases.owners },
@@ -360,6 +380,20 @@ export default {
             event: 'benchmark_scheduled_router_failed',
             cron: controller.cron,
             router,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        );
+      }
+    }
+    if (!isDaily) {
+      try {
+        await dispatchScheduler(env, ctx);
+      } catch (error) {
+        errors.push(error);
+        console.error(
+          JSON.stringify({
+            event: 'benchmark_scheduled_dispatch_failed',
+            cron: controller.cron,
             error: error instanceof Error ? error.message : String(error),
           })
         );

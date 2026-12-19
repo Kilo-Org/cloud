@@ -729,6 +729,15 @@ export function releaseInitializationLease(db: D1Database, token: string): Promi
   return releaseLease(db, INIT_LEASE_ID, token);
 }
 
+/** Take the dispatch lock at the start of a pass so concurrent dispatchers coalesce. */
+export function acquireDispatchLease(db: D1Database, token: string, now: number): Promise<boolean> {
+  return acquireLease(db, DISPATCH_LEASE_ID, token, now + SCHEDULER_DISPATCH_LEASE_MS, now);
+}
+
+export function releaseDispatchLease(db: D1Database, token: string): Promise<void> {
+  return releaseLease(db, DISPATCH_LEASE_ID, token);
+}
+
 /**
  * True while a dispatcher pass or a container deploy holds the dispatch lock row. The
  * deploy takes it before it applies migrations and holds it through the rollout, so an
@@ -754,9 +763,10 @@ export async function claimScheduledChunks(
   db: D1Database,
   config: SchedulerConfig,
   now: number,
-  token: string
+  token: string,
+  options: { leaseHeld?: boolean; state?: { activeSlots: number } } = {}
 ): Promise<SchedulerClaim[]> {
-  if (!(await acquireLease(db, DISPATCH_LEASE_ID, token, now + SCHEDULER_DISPATCH_LEASE_MS, now))) {
+  if (!options.leaseHeld && !(await acquireDispatchLease(db, token, now))) {
     return [];
   }
   // One round claims at most one chunk per lane. A model's own concurrency cap
@@ -772,58 +782,68 @@ export async function claimScheduledChunks(
   );
   const claims: SchedulerClaim[] = [];
   try {
-    for (let round = 0; round < rounds; round++) {
-      const live = await db.prepare(SCHEDULER_LIVE_SQL).all<SchedulerLiveChunk>();
-      const free = config.slots - live.results.length;
-      if (free <= 0) break;
-      const [heads, cooldowns] = await Promise.all([
-        db.prepare(SCHEDULER_LANE_HEADS_SQL).all<SchedulerLaneHead>(),
-        db
-          .prepare(
-            "SELECT scope, key FROM scheduler_cooldowns WHERE scope IN ('model', 'catalog') AND until > ?"
-          )
-          .bind(now)
-          .all<{ scope: 'model' | 'catalog'; key: string }>(),
-      ]);
-      if (cooldowns.results.some(row => row.scope === 'catalog')) break;
-      const selection = selectScheduledChunks({
-        config,
-        live: live.results,
-        heads: heads.results,
-        coolModels: new Set(
-          cooldowns.results.filter(row => row.scope === 'model').map(row => row.key)
-        ),
-        free,
-        now,
-      });
-      if (selection.length === 0) break;
-      let claimed = 0;
-      for (const batch of batches(selection, SCHEDULER_CLAIM_BATCH)) {
-        const results = await db.batch<SchedulerClaim>(
-          batch.map(({ head, slot }) =>
-            db
-              .prepare(`
-              UPDATE scheduler_chunks SET status = 'queued', token = ?1, slot = ?2,
-                lease_until = ?3, attempts = attempts + 1
-              WHERE id = ?4 AND status = 'pending'
-                AND attempts < ${chunkAttemptCapSql('scheduler_chunks')}
-                AND EXISTS (SELECT 1 FROM scheduler_dispatch_lock WHERE id = 1 AND token = ?1)
-              RETURNING *
-            `)
-              .bind(token, slot, now + SCHEDULER_QUEUE_LEASE_MS, head.id)
-          )
-        );
-        for (const result of results) {
-          // Only rows this statement actually transitioned count: a chunk at its attempt cap
-          // matches nothing, so it never blocks the rest of the pass from being claimed.
-          claimed += result.results.length;
-          claims.push(...result.results);
+    const live = await db.prepare(SCHEDULER_LIVE_SQL).all<SchedulerLiveChunk>();
+    const liveChunks: SchedulerLiveChunk[] = [...live.results];
+    let remaining = config.slots - liveChunks.length;
+    if (options.state) options.state.activeSlots = liveChunks.length;
+    if (remaining > 0) {
+      const cooldowns = await db
+        .prepare(
+          "SELECT scope, key FROM scheduler_cooldowns WHERE scope IN ('model', 'catalog') AND until > ?"
+        )
+        .bind(now)
+        .all<{ scope: 'model' | 'catalog'; key: string }>();
+      const catalogCooled = cooldowns.results.some(row => row.scope === 'catalog');
+      const coolModels = new Set(
+        cooldowns.results.filter(row => row.scope === 'model').map(row => row.key)
+      );
+      for (let round = 0; round < rounds && !catalogCooled; round++) {
+        const free = remaining;
+        const heads = await db.prepare(SCHEDULER_LANE_HEADS_SQL).all<SchedulerLaneHead>();
+        const selection = selectScheduledChunks({
+          config,
+          live: liveChunks,
+          heads: heads.results,
+          coolModels,
+          free,
+          now,
+        });
+        if (selection.length === 0) break;
+        let claimed = 0;
+        for (let index = 0; index < selection.length; index += SCHEDULER_CLAIM_BATCH) {
+          const batch = selection.slice(index, index + SCHEDULER_CLAIM_BATCH);
+          const results = await db.batch<SchedulerClaim>(
+            batch.map(({ head, slot }) =>
+              db
+                .prepare(`
+                UPDATE scheduler_chunks SET status = 'queued', token = ?1, slot = ?2,
+                  lease_until = ?3, attempts = attempts + 1
+                WHERE id = ?4 AND status = 'pending'
+                  AND attempts < ${chunkAttemptCapSql('scheduler_chunks')}
+                  AND EXISTS (SELECT 1 FROM scheduler_dispatch_lock WHERE id = 1 AND token = ?1)
+                RETURNING *
+              `)
+                .bind(token, slot, now + SCHEDULER_QUEUE_LEASE_MS, head.id)
+            )
+          );
+          for (const [position, result] of results.entries()) {
+            // Only rows this statement actually transitioned count: a chunk at its attempt cap
+            // matches nothing, so it never blocks the rest of the pass from being claimed.
+            const { head, slot } = batch[position]!;
+            for (const row of result.results) {
+              claimed += 1;
+              claims.push(row);
+              liveChunks.push({ model: head.model, slot, share: head.share });
+            }
+          }
         }
+        remaining -= claimed;
+        if (options.state) options.state.activeSlots = liveChunks.length;
+        if (claimed === 0 || claimed >= free) break;
       }
-      if (claimed === 0) break;
     }
   } finally {
-    await releaseLease(db, DISPATCH_LEASE_ID, token);
+    if (!options.leaseHeld) await releaseDispatchLease(db, token);
   }
   return claims;
 }
@@ -1118,15 +1138,47 @@ export const SCHEDULER_EXHAUSTED_PENDING_CHUNKS_SQL = `
 
 /**
  * Failed chunks of running runs whose lane death is not recorded yet. Starts from the
- * running runs, so it reads only their failed chunks rather than every failed chunk kept
- * until pruning. Exported, like the prune statements below, for the query-plan test.
+ * running runs and walks distinct failed lanes with a loose index scan, so steady-state
+ * recorded lanes cost one index seek each instead of a scan of every failed chunk. The
+ * recorded-lane filter runs on the lane key in the outer WHERE before joining chunks.
+ * Exported, like the prune statements below, for the query-plan test.
  */
 export const SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL = `
-  SELECT chunk.* FROM benchmark_runs AS run
+  WITH RECURSIVE lane(next_lane) AS (
+    SELECT json_array(c.run_id, c.model, c.variant, c.rep) FROM (
+      SELECT c.run_id, c.model, c.variant, c.rep
+      FROM scheduler_chunks AS c
+      WHERE c.status = 'failed'
+        AND c.run_id IN (SELECT id FROM benchmark_runs WHERE status = 'running')
+      ORDER BY c.run_id, c.model, c.variant, c.rep LIMIT 1
+    ) AS c
+    UNION ALL
+    SELECT (SELECT json_array(c.run_id, c.model, c.variant, c.rep)
+      FROM scheduler_chunks AS c
+      WHERE c.status = 'failed'
+        AND c.run_id IN (SELECT id FROM benchmark_runs WHERE status = 'running')
+        AND (c.run_id, c.model, c.variant, c.rep) >
+          (json_extract(lane.next_lane, '$[0]'), json_extract(lane.next_lane, '$[1]'),
+           json_extract(lane.next_lane, '$[2]'), json_extract(lane.next_lane, '$[3]'))
+      ORDER BY c.run_id, c.model, c.variant, c.rep LIMIT 1)
+    FROM lane WHERE lane.next_lane IS NOT NULL
+  ),
+  unrecorded_lane(next_lane) AS MATERIALIZED (
+    SELECT lane.next_lane FROM lane
+    WHERE lane.next_lane IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM run_lane_failures AS failure
+        WHERE failure.run_id = json_extract(lane.next_lane, '$[0]')
+          AND failure.model = json_extract(lane.next_lane, '$[1]')
+          AND failure.variant = json_extract(lane.next_lane, '$[2]')
+          AND failure.rep = json_extract(lane.next_lane, '$[3]'))
+  )
+  SELECT chunk.* FROM unrecorded_lane
   CROSS JOIN scheduler_chunks AS chunk
-  WHERE run.status = 'running' AND chunk.run_id = run.id AND chunk.status = 'failed'
-    AND NOT EXISTS (SELECT 1 FROM run_lane_failures WHERE run_id = chunk.run_id
-      AND model = chunk.model AND variant = chunk.variant AND rep = chunk.rep)
+  WHERE chunk.run_id = json_extract(unrecorded_lane.next_lane, '$[0]')
+    AND chunk.model = json_extract(unrecorded_lane.next_lane, '$[1]')
+    AND chunk.variant = json_extract(unrecorded_lane.next_lane, '$[2]')
+    AND chunk.rep = json_extract(unrecorded_lane.next_lane, '$[3]')
+    AND chunk.status = 'failed'
   LIMIT 250
 `;
 
@@ -1235,8 +1287,8 @@ export async function recoverChunks(db: D1Database, now: number): Promise<Schedu
       .bind(now),
   ];
   if (sweepDue) {
-    // The sweep and its window commit in the same batch, so a crash cannot run the scan
-    // again on the very next pass.
+    // The sweep, its window, retention pruning and expired cooldown cleanup commit in the
+    // same batch, so a crash cannot run the scans again on the very next pass.
     statements.push(
       db.prepare(SCHEDULER_EXHAUSTED_PENDING_CHUNKS_SQL),
       db
@@ -1246,17 +1298,18 @@ export async function recoverChunks(db: D1Database, now: number): Promise<Schedu
           EXHAUSTED_PENDING_SWEEP_SCOPE,
           EXHAUSTED_PENDING_SWEEP_KEY,
           now + SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS
-        )
+        ),
+      db.prepare(SCHEDULER_PRUNE_EXECUTIONS_SQL).bind(pruneBefore),
+      db.prepare(SCHEDULER_PRUNE_CHUNKS_SQL).bind(pruneBefore),
+      db.prepare(SCHEDULER_PRUNE_MARKERS_SQL).bind(pruneBefore),
+      db.prepare('DELETE FROM scheduler_cooldowns WHERE until <= ?').bind(now)
     );
   }
+  // Runs after the cap sweep above, so a pending block the sweep just terminalized is
+  // reported in this same pass. Unrecorded failed-lane detection stays outside the
+  // maintenance window: it is the hot path that records lane death for running runs.
   const unrecordedFailedIndex = statements.length;
-  statements.push(
-    db.prepare(SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL),
-    db.prepare(SCHEDULER_PRUNE_EXECUTIONS_SQL).bind(pruneBefore),
-    db.prepare(SCHEDULER_PRUNE_CHUNKS_SQL).bind(pruneBefore),
-    db.prepare(SCHEDULER_PRUNE_MARKERS_SQL).bind(pruneBefore),
-    db.prepare('DELETE FROM scheduler_cooldowns WHERE until <= ?').bind(now)
-  );
+  statements.push(db.prepare(SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL));
   const results = await db.batch<SchedulerClaim>(statements);
   return results[unrecordedFailedIndex]?.results ?? [];
 }

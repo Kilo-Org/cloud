@@ -66,7 +66,6 @@ import {
   claimDeciderGrading,
   releaseDeciderGrading,
   getLatestSummariesByModel,
-  getLiveContainerLanes,
   getQueueRunOccupancy,
   getRunningRun,
   getRunWithModels,
@@ -209,6 +208,7 @@ import {
   syncSubscriptionSnapshot,
 } from './subscriptions';
 import {
+  acquireDispatchLease,
   acquireInitializationLease,
   restartPaidCaseStatement,
   consumeRetryAttemptStatement,
@@ -234,6 +234,7 @@ import {
   markSettledRunInitialized,
   recoverChunks,
   recordSettledIncompleteLanesStatement,
+  releaseDispatchLease,
   releaseInitializationLease,
   resolveSchedulerConfig,
   scheduleRunChunks,
@@ -490,12 +491,13 @@ async function salvageTimedOutDeciderRun(
 export async function sweepStaleRunsAndDrain(
   env: Env,
   router: AutoRouter = 'efficient',
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  options: { skipStaleSweep?: boolean; skipSchedulerDispatch?: boolean } = {}
 ): Promise<{
   staleRunIds: string[];
   drained: StartedQueueRun[];
 }> {
-  const staleRunIds = await sweepStaleRuns(env, ctx);
+  const staleRunIds = options.skipStaleSweep ? [] : await sweepStaleRuns(env, ctx);
   const recoveries = await listPendingOutputRecoveries(
     env.BENCH_DB,
     router,
@@ -515,7 +517,7 @@ export async function sweepStaleRunsAndDrain(
   }
   // Each platform drain reconciles the catalog before claiming entries.
   const drained = await drainQueues(env, 'both', undefined, router, { ctx });
-  await dispatchScheduler(env, ctx);
+  if (!options.skipSchedulerDispatch) await dispatchScheduler(env, ctx);
   return { staleRunIds, drained };
 }
 
@@ -1836,8 +1838,19 @@ async function initializeScheduledRuns(env: Env): Promise<boolean> {
   }
 }
 
-async function dispatchClaims(env: Env, config: SchedulerConfig): Promise<number> {
-  const claims = await claimScheduledChunks(env.BENCH_DB, config, Date.now(), crypto.randomUUID());
+async function dispatchClaims(
+  env: Env,
+  config: SchedulerConfig,
+  options: { token?: string; leaseHeld?: boolean } = {}
+): Promise<{ count: number; activeSlots: number }> {
+  const state = { activeSlots: 0 };
+  const claims = await claimScheduledChunks(
+    env.BENCH_DB,
+    config,
+    Date.now(),
+    options.token ?? crypto.randomUUID(),
+    { leaseHeld: options.leaseHeld, state }
+  );
   for (const [index, claim] of claims.entries()) {
     try {
       await env.BENCH_QUEUE.send({
@@ -1857,7 +1870,7 @@ async function dispatchClaims(env: Env, config: SchedulerConfig): Promise<number
       throw error;
     }
   }
-  return claims.length;
+  return { count: claims.length, activeSlots: state.activeSlots };
 }
 
 /**
@@ -1890,76 +1903,101 @@ async function settleScheduledRun(
  * pass that completes a run's initialization claims again to start its chunks.
  */
 export async function dispatchScheduler(env: Env, ctx?: SecretsExecutionContext): Promise<void> {
-  // The cutover comes first and fail-closed: a worker that cannot read the marker must not
-  // schedule anything (it cannot tell legacy work from admitted work).
-  let cutoverAt: string;
+  const dispatchToken = crypto.randomUUID();
+  // Coalesce concurrent dispatchers before any cutover, recovery, settlement or occupancy
+  // query: the pass that holds the lock has already read this wake's completions.
+  if (!(await acquireDispatchLease(env.BENCH_DB, dispatchToken, Date.now()))) return;
+  let leaseHeld = true;
+  const release = async () => {
+    if (!leaseHeld) return;
+    leaseHeld = false;
+    await releaseDispatchLease(env.BENCH_DB, dispatchToken);
+  };
   try {
-    cutoverAt = await ensureBenchmarkCutover(env.BENCH_DB);
-  } catch (error) {
-    console.warn(JSON.stringify({ event: 'benchmark_cutover_unavailable', ...formatError(error) }));
-    return;
-  }
-  // Fence work that predates the cutover before any claim reads it, and fail closed: if the
-  // retirement write did not commit, the legacy runs are still `running` and the claim pass
-  // below would measure them. Nothing is claimed until a later pass retires them.
-  try {
-    await retireLegacyRuns(env, cutoverAt);
-  } catch (error) {
-    console.warn(
-      JSON.stringify({ event: 'benchmark_legacy_retire_failed', ...formatError(error) })
+    // The cutover comes first and fail-closed: a worker that cannot read the marker must not
+    // schedule anything (it cannot tell legacy work from admitted work).
+    let cutoverAt: string;
+    try {
+      cutoverAt = await ensureBenchmarkCutover(env.BENCH_DB);
+    } catch (error) {
+      console.warn(
+        JSON.stringify({ event: 'benchmark_cutover_unavailable', ...formatError(error) })
+      );
+      return;
+    }
+    // Fence work that predates the cutover before any claim reads it, and fail closed: if the
+    // retirement write did not commit, the legacy runs are still `running` and the claim pass
+    // below would measure them. Nothing is claimed until a later pass retires them.
+    try {
+      await retireLegacyRuns(env, cutoverAt);
+    } catch (error) {
+      console.warn(
+        JSON.stringify({ event: 'benchmark_legacy_retire_failed', ...formatError(error) })
+      );
+      return;
+    }
+    const { config } = resolveSchedulerConfig(
+      env.BENCHMARK_SCHEDULER_CONFIG,
+      (await getSchedulerOverrides(env.BENCH_DB)).overrides
     );
-    return;
-  }
-  const { config } = resolveSchedulerConfig(
-    env.BENCHMARK_SCHEDULER_CONFIG,
-    (await getSchedulerOverrides(env.BENCH_DB)).overrides
-  );
-  // Deliver cancellation intents whose payer set is already gone, then re-read the chunk
-  // fence that recovery may have changed. A failure here must not stop dispatch: the
-  // intents are durable and the next pass retries them.
-  await deliverPaidCaseCancellations(env).catch(error => {
-    console.warn(
-      JSON.stringify({ event: 'benchmark_paid_cancellation_pass_failed', ...formatError(error) })
-    );
-  });
-  const failed = await recoverChunks(env.BENCH_DB, Date.now());
-  for (const claim of failed) {
-    await recordLaneFailure(env.BENCH_DB, {
-      runId: claim.run_id,
-      model: claim.model,
-      variant: claim.variant,
-      rep: claim.rep,
-      chunk: claim.chunk,
-      shard: 0,
-      failureClass: 'unknown',
+    // Deliver cancellation intents whose payer set is already gone, then re-read the chunk
+    // fence that recovery may have changed. A failure here must not stop dispatch: the
+    // intents are durable and the next pass retries them.
+    await deliverPaidCaseCancellations(env).catch(error => {
+      console.warn(
+        JSON.stringify({ event: 'benchmark_paid_cancellation_pass_failed', ...formatError(error) })
+      );
     });
-    for (const caseId of z.array(z.string()).parse(JSON.parse(claim.case_ids))) {
-      await queueOutputRecovery(env, {
+    const failed = await recoverChunks(env.BENCH_DB, Date.now());
+    for (const claim of failed) {
+      await recordLaneFailure(env.BENCH_DB, {
         runId: claim.run_id,
         model: claim.model,
         variant: claim.variant,
         rep: claim.rep,
-        caseId,
+        chunk: claim.chunk,
+        shard: 0,
+        failureClass: 'unknown',
       });
+      for (const caseId of z.array(z.string()).parse(JSON.parse(claim.case_ids))) {
+        await queueOutputRecovery(env, {
+          runId: claim.run_id,
+          model: claim.model,
+          variant: claim.variant,
+          rep: claim.rep,
+          caseId,
+        });
+      }
+      await settleScheduledRun(env, claim.run_id, ctx);
     }
-    await settleScheduledRun(env, claim.run_id, ctx);
+    for (const runId of await listSettledSchedulerRuns(
+      env.BENCH_DB,
+      REGISTRY_QUEUES * MAX_RUNNING_RUNS_PER_QUEUE
+    )) {
+      await settleScheduledRun(env, runId, ctx);
+    }
+    const first = await dispatchClaims(env, config, { token: dispatchToken, leaseHeld: true });
+    let claimed = first.count;
+    let activeSlots = first.activeSlots;
+    // Release before materializing: initialization can run for a long time, and holding the
+    // dispatch lock across it would starve claims on other runs.
+    await release();
+    if (await initializeScheduledRuns(env)) {
+      const second = await dispatchClaims(env, config);
+      if (second.activeSlots > 0) activeSlots = second.activeSlots;
+      claimed += second.count;
+    }
+    console.log(
+      JSON.stringify({
+        event: 'benchmark_scheduler_dispatched',
+        activeSlots,
+        slots: config.slots,
+        claimed,
+      })
+    );
+  } finally {
+    await release();
   }
-  for (const runId of await listSettledSchedulerRuns(
-    env.BENCH_DB,
-    REGISTRY_QUEUES * MAX_RUNNING_RUNS_PER_QUEUE
-  )) {
-    await settleScheduledRun(env, runId, ctx);
-  }
-  let claimed = await dispatchClaims(env, config);
-  if (await initializeScheduledRuns(env)) claimed += await dispatchClaims(env, config);
-  console.log(
-    JSON.stringify({
-      event: 'benchmark_scheduler_dispatched',
-      activeSlots: await getLiveContainerLanes(env.BENCH_DB),
-      slots: config.slots,
-      claimed,
-    })
-  );
 }
 
 /**

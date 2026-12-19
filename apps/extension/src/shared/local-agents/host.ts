@@ -30,7 +30,7 @@ import {
   buildNotification,
   buildResultMessage,
 } from './jsonrpc';
-import type { JsonRpcMessage } from './jsonrpc';
+import type { JsonRpcId, JsonRpcMessage } from './jsonrpc';
 import { createLoopbackDial } from './loopback-transport';
 import type { LoopbackSocketConnect } from './loopback-transport';
 import { createNativeDial } from './native-transport';
@@ -162,7 +162,7 @@ const UNEXPECTED_DETAIL_LIMIT = 300;
  */
 const PAGE_STEP_METHOD = 'tools.call';
 
-const errorResponse = (id: string | number, error: unknown, method: string) => {
+const errorResponse = (id: JsonRpcId, error: unknown, method: string) => {
   if (error instanceof LocalAgentRpcError) {
     const frame = buildErrorMessage({
       code: error.code,

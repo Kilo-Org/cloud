@@ -37,6 +37,7 @@ export type LocalAgentErrorCode =
 /** A JSON object, the only shape v1 params and results use. */
 export type JsonRpcParams = Record<string, unknown>;
 export type JsonRpcResult = Record<string, unknown>;
+export type JsonRpcId = string | number | null;
 
 export class LocalAgentRpcError extends Error {
   readonly code: LocalAgentErrorCode;
@@ -55,11 +56,11 @@ export type JsonRpcOutcome =
   | { ok: false; code: number; message: string; data?: unknown };
 
 export type JsonRpcMessage =
-  | { kind: 'request'; id: string | number; method: string; params: JsonRpcParams }
+  | { kind: 'request'; id: JsonRpcId; method: string; params: JsonRpcParams }
   | { kind: 'notification'; method: string; params: JsonRpcParams }
-  | { kind: 'response'; id: string | number; outcome: JsonRpcOutcome };
+  | { kind: 'response'; id: JsonRpcId; outcome: JsonRpcOutcome };
 
-const jsonRpcIdSchema = z.union([z.string(), z.number()]);
+const jsonRpcIdSchema = z.union([z.string(), z.number(), z.null()]);
 const jsonRpcParamsSchema = z.record(z.string(), z.unknown());
 const errorObjectSchema = z.object({
   code: z.number().int(),
@@ -102,10 +103,31 @@ export const parseJsonRpcMessage = (value: unknown): JsonRpcMessage | null => {
     return null;
   }
 
-  const hasKey = (key: string): boolean => key in wire.data;
-  const request = requestSchema.safeParse(wire.data);
+  const hasKey = (key: string): boolean => Object.hasOwn(wire.data, key);
 
-  if (request.success) {
+  if (hasKey('method')) {
+    // A notification MUST NOT carry an id, so any message with `method` and `id`
+    // is a request; an invalid id rejects it rather than making it a notification.
+    if (!hasKey('id')) {
+      const notification = notificationSchema.safeParse(wire.data);
+
+      if (!notification.success) {
+        return null;
+      }
+
+      return {
+        kind: 'notification',
+        method: notification.data.method,
+        params: notification.data.params ?? {},
+      };
+    }
+
+    const request = requestSchema.safeParse(wire.data);
+
+    if (!request.success) {
+      return null;
+    }
+
     return {
       id: request.data.id,
       kind: 'request',
@@ -114,33 +136,30 @@ export const parseJsonRpcMessage = (value: unknown): JsonRpcMessage | null => {
     };
   }
 
-  const notification = notificationSchema.safeParse(wire.data);
-
-  if (notification.success) {
-    return {
-      kind: 'notification',
-      method: notification.data.method,
-      params: notification.data.params ?? {},
-    };
+  // A response MUST NOT carry both `result` and `error`.
+  if (hasKey('error') && hasKey('result')) {
+    return null;
   }
 
   if (hasKey('error')) {
     const errorResponse = errorResponseSchema.safeParse(wire.data);
 
-    if (errorResponse.success) {
-      return {
-        id: errorResponse.data.id,
-        kind: 'response',
-        outcome: {
-          code: errorResponse.data.error.code,
-          ...(errorResponse.data.error.data === undefined
-            ? {}
-            : { data: errorResponse.data.error.data }),
-          message: errorResponse.data.error.message,
-          ok: false,
-        },
-      };
+    if (!errorResponse.success) {
+      return null;
     }
+
+    return {
+      id: errorResponse.data.id,
+      kind: 'response',
+      outcome: {
+        code: errorResponse.data.error.code,
+        ...(errorResponse.data.error.data === undefined
+          ? {}
+          : { data: errorResponse.data.error.data }),
+        message: errorResponse.data.error.message,
+        ok: false,
+      },
+    };
   }
 
   if (hasKey('result')) {
@@ -163,7 +182,7 @@ export const parseJsonRpcMessage = (value: unknown): JsonRpcMessage | null => {
 
 export type JsonRpcWireMessage = Record<string, unknown>;
 
-export const buildResultMessage = (id: string | number, result: JsonRpcResult) => ({
+export const buildResultMessage = (id: JsonRpcId, result: JsonRpcResult) => ({
   id,
   jsonrpc: '2.0' as const,
   result,
@@ -177,7 +196,7 @@ export const buildErrorMessage = ({
 }: {
   code: LocalAgentErrorCode;
   data?: unknown;
-  id: string | number;
+  id: JsonRpcId;
   message: string;
 }) => ({
   error: { code, ...(data === undefined ? {} : { data }), message },

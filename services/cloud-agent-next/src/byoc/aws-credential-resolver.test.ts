@@ -13,6 +13,7 @@ import {
   resolveAwsEc2ByocConfiguration,
 } from './aws-credential-resolver.js';
 import { byocOwnerKey, type ByocSource } from './owner.js';
+import { fakeKmsBinding } from '../../test/helpers/fake-kms.js';
 import { STS_WEB_BYOC_CREDENTIALS_READ } from '@kilocode/sts-contracts';
 
 const keys = generateKeyPairSync('rsa', {
@@ -126,6 +127,80 @@ describe('AWS BYOC connection authority', () => {
     await expect(
       resolveAwsEc2ByocConfiguration({ ...env, AGENT_ENV_VARS_PRIVATE_KEY: undefined }, source)
     ).rejects.toThrow('byoc_aws_not_ready');
+  });
+  describe('GCP KMS rows', () => {
+    const aadOf = (owner: ByocSource) =>
+      `byoc-aws-ec2-configuration:v1:${byocOwnerKey(owner)}:${owner.credentialId}`;
+    const kmsOnly = (binding: ReturnType<typeof fakeKmsBinding>['binding']) =>
+      ({ ...env, AGENT_ENV_VARS_PRIVATE_KEY: undefined, KMS_GCP: binding }) as Env;
+
+    it.each([source, organization])(
+      'opens a KMS row under the purpose AAD without the RSA key: %j',
+      async owner => {
+        const kms = fakeKmsBinding();
+        const sealed = await kms.seal(
+          'byoc-credentials',
+          JSON.stringify(EC2_TEST_CONFIG),
+          aadOf(owner)
+        );
+        connection({ credentialsEncrypted: sealed }, owner);
+        await expect(resolveAwsEc2ByocConfiguration(kmsOnly(kms.binding), owner)).resolves.toEqual(
+          EC2_TEST_CONFIG
+        );
+      }
+    );
+
+    it('still opens a legacy row when the KMS binding is present', async () => {
+      const kms = fakeKmsBinding();
+      connection();
+      await expect(
+        resolveAwsEc2ByocConfiguration({ ...env, KMS_GCP: kms.binding } as Env, source)
+      ).resolves.toEqual(EC2_TEST_CONFIG);
+      expect(kms.calls).toEqual([]);
+    });
+
+    it('refuses a KMS row copied from another owner', async () => {
+      const kms = fakeKmsBinding();
+      const other = { ...source, userId: 'oauth/other' };
+      connection({
+        credentialsEncrypted: await kms.seal(
+          'byoc-credentials',
+          JSON.stringify(EC2_TEST_CONFIG),
+          aadOf(other)
+        ),
+      });
+      await expect(
+        resolveAwsEc2ByocConfiguration(kmsOnly(kms.binding), source)
+      ).rejects.toMatchObject({ reason: 'byoc_aws_not_ready', retryable: false });
+    });
+
+    it('refuses a tampered KMS row without trying the RSA key', async () => {
+      const kms = fakeKmsBinding();
+      const sealed = await kms.seal(
+        'byoc-credentials',
+        JSON.stringify(EC2_TEST_CONFIG),
+        aadOf(source)
+      );
+      connection({ credentialsEncrypted: { ...sealed, tag: 'AAAA' } });
+      await expect(
+        resolveAwsEc2ByocConfiguration({ ...env, KMS_GCP: kms.binding } as Env, source)
+      ).rejects.toMatchObject({ reason: 'byoc_aws_not_ready', retryable: false });
+      expect(kms.calls).toEqual([]);
+    });
+
+    it('refuses a KMS row where the Worker has no KMS binding', async () => {
+      const kms = fakeKmsBinding();
+      connection({
+        credentialsEncrypted: await kms.seal(
+          'byoc-credentials',
+          JSON.stringify(EC2_TEST_CONFIG),
+          aadOf(source)
+        ),
+      });
+      await expect(resolveAwsEc2ByocConfiguration(env, source)).rejects.toThrow(
+        'byoc_aws_not_ready'
+      );
+    });
   });
   it('reports a missing connection without another lookup', async () => {
     const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status: 404 }));

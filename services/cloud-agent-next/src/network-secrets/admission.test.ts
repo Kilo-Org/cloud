@@ -7,10 +7,14 @@ import {
 } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildAgentNetworkSecretAad,
   EncryptionConfigurationError,
   EncryptionFormatError,
   encryptWithPublicKey,
+  GcpKmsFormatError,
+  GcpKmsRejectedError,
 } from '@kilocode/encryption';
+import { fakeKmsBinding } from '../../test/helpers/fake-kms.js';
 import { networkSecretFixture } from '../../test/helpers/network-secrets.js';
 import {
   admitNetworkSecretCredential,
@@ -20,6 +24,7 @@ import {
 } from './admission.js';
 import { prepareCredentialGrant } from '../sandbox-control/session-credentials.js';
 import { buildFrameEnv } from '../control-plane/sandbox/frame-env.js';
+import { cloudAgentEnvelopeKeys } from '../kms-envelope.js';
 
 vi.mock('node:crypto', async importOriginal => {
   const actual = await importOriginal<typeof NodeCrypto>();
@@ -39,11 +44,12 @@ beforeEach(() => {
 describe('network secret admission', () => {
   it('checks the host before attempting decryption', async () => {
     const fixture = await networkSecretFixture();
+    const noLegacyKey = cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => undefined);
     await expect(
       admitNetworkSecretCredential(
         fixture.alias,
         fixture.deps,
-        undefined,
+        noLegacyKey,
         [],
         'https://other.example.com/'
       )
@@ -52,11 +58,11 @@ describe('network secret admission', () => {
       admitNetworkSecretCredential(
         fixture.alias,
         fixture.deps,
-        undefined,
+        noLegacyKey,
         [],
         'https://api.example.com/'
       )
-    ).rejects.toThrow('encryption key unavailable');
+    ).rejects.toBeInstanceOf(EncryptionConfigurationError);
   });
   it('keeps the managed GitHub alias separate from a GitHub Packages secret', async () => {
     const fixture = await networkSecretFixture();
@@ -91,15 +97,15 @@ describe('network secret admission', () => {
       await admitNetworkSecretCredential(
         fixture.alias,
         fixture.deps,
-        fixture.privateKeyPem,
+        fixture.keys,
         [],
         'https://api.example.com/'
       )
     ).toMatchObject({ type: 'network', key: 'SERVICE_TOKEN', value: fixture.value });
-    const env = buildFrameEnv({
+    const env = await buildFrameEnv({
       specEnv: fixture.payload.env,
       encryptedSecrets: { SERVICE_TOKEN: fixture.snapshot.SERVICE_TOKEN.envelope },
-      privateKey: fixture.privateKeyPem,
+      keys: fixture.keys,
     });
     expect(env.env?.SERVICE_TOKEN).toBe(fixture.alias);
     expect(env.secretEnvKeys).not.toContain('SERVICE_TOKEN');
@@ -125,7 +131,7 @@ describe('network secret admission', () => {
       await admitNetworkSecretCredential(
         fixture.alias,
         fixture.deps,
-        fixture.privateKeyPem,
+        fixture.keys,
         [],
         'https://api.example.com/'
       )
@@ -138,7 +144,7 @@ describe('network secret admission', () => {
       await admitNetworkSecretCredential(
         fixture.alias,
         fixture.deps,
-        fixture.privateKeyPem,
+        fixture.keys,
         [],
         'https://api.example.com/'
       )
@@ -156,7 +162,7 @@ describe('network secret admission', () => {
       admitNetworkSecretCredential(
         fixture.alias,
         fixture.deps,
-        fixture.privateKeyPem,
+        fixture.keys,
         ['https://api.example.com'],
         'https://api.example.com/'
       )
@@ -171,7 +177,7 @@ describe('network secret admission', () => {
         admitNetworkSecretCredential(
           fixture.alias,
           deps,
-          fixture.privateKeyPem,
+          fixture.keys,
           [],
           'https://api.example.com/'
         )
@@ -188,7 +194,7 @@ describe('network secret admission', () => {
     await admitNetworkSecretCredential(
       fixture.alias,
       deps,
-      fixture.privateKeyPem,
+      fixture.keys,
       [],
       'https://api.example.com/'
     );
@@ -197,7 +203,7 @@ describe('network secret admission', () => {
     await admitNetworkSecretCredential(
       fixture.alias,
       deps,
-      fixture.privateKeyPem,
+      fixture.keys,
       [],
       'https://api.example.com/'
     );
@@ -206,7 +212,7 @@ describe('network secret admission', () => {
     await admitNetworkSecretCredential(
       fixture.alias,
       deps,
-      fixture.privateKeyPem,
+      fixture.keys,
       [],
       'https://api.example.com/'
     );
@@ -223,7 +229,7 @@ describe('network secret admission', () => {
     await admitNetworkSecretCredential(
       fixture.alias,
       deps,
-      fixture.privateKeyPem,
+      fixture.keys,
       [],
       'https://api.example.com/'
     );
@@ -236,7 +242,7 @@ describe('network secret admission', () => {
     await admitNetworkSecretCredential(
       fixture.alias,
       deps,
-      fixture.privateKeyPem,
+      fixture.keys,
       [],
       'https://api.example.com/'
     );
@@ -256,7 +262,7 @@ describe('network secret admission', () => {
       await admitNetworkSecretCredential(
         fixture.alias,
         fixture.deps,
-        fixture.privateKeyPem,
+        fixture.keys,
         [],
         'https://api.example.com/'
       );
@@ -268,7 +274,7 @@ describe('network secret admission', () => {
     await admitNetworkSecretCredential(
       fixture.alias,
       fixture.deps,
-      fixture.privateKeyPem,
+      fixture.keys,
       [],
       'https://api.example.com/'
     );
@@ -282,7 +288,7 @@ describe('network secret admission', () => {
     await admitNetworkSecretCredential(
       fixture.alias,
       fixture.deps,
-      fixture.privateKeyPem,
+      fixture.keys,
       [],
       'https://api.example.com/'
     );
@@ -291,7 +297,7 @@ describe('network secret admission', () => {
     await admitNetworkSecretCredential(
       fixture.alias,
       fixture.deps,
-      fixture.privateKeyPem,
+      fixture.keys,
       [],
       'https://api.example.com/'
     );
@@ -304,7 +310,7 @@ describe('network secret admission', () => {
       admitNetworkSecretCredential(
         fixture.alias,
         fixture.deps,
-        fixture.privateKeyPem,
+        fixture.keys,
         [],
         'https://api.example.com/'
       )
@@ -316,7 +322,7 @@ describe('network secret admission', () => {
       admitNetworkSecretCredential(
         fixture.alias,
         fixture.deps,
-        otherPrivateKeyPem,
+        cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => otherPrivateKeyPem),
         [],
         'https://api.example.com/'
       )
@@ -325,11 +331,60 @@ describe('network secret admission', () => {
       admitNetworkSecretCredential(
         fixture.alias,
         fixture.deps,
-        fixture.privateKeyPem,
+        fixture.keys,
         [],
         'https://api.example.com/'
       )
     ).resolves.toMatchObject({ type: 'network', value: fixture.value });
+  });
+  describe('KMS grant envelopes', () => {
+    const environmentId = '11111111-1111-4111-8111-111111111111';
+    const aad = buildAgentNetworkSecretAad(environmentId, 'SERVICE_TOKEN');
+    const TARGET = 'https://api.example.com/';
+
+    async function kmsFixture(envelopeAad: string) {
+      const fixture = await networkSecretFixture();
+      const secret = fixture.grant.networkSecrets?.[0];
+      if (!secret || !('envelope' in secret)) throw new Error('Missing envelope fixture');
+      const kms = fakeKmsBinding();
+      secret.envelope = {
+        ...(await kms.seal('cloud-agent-env', fixture.value, aad)),
+        aad: envelopeAad,
+      };
+      const keys = cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env', () => {
+        throw new Error('the legacy RSA key must not be read for a KMS grant');
+      });
+      return { fixture, secret, kms, keys };
+    }
+
+    it('opens a KMS grant with its row AAD and never touches the RSA path', async () => {
+      const { fixture, keys } = await kmsFixture(aad);
+      await expect(
+        admitNetworkSecretCredential(fixture.alias, fixture.deps, keys, [], TARGET)
+      ).resolves.toMatchObject({ type: 'network', key: 'SERVICE_TOKEN', value: fixture.value });
+      expect(vi.mocked(createPrivateKey)).not.toHaveBeenCalled();
+      expect(vi.mocked(privateDecrypt)).not.toHaveBeenCalled();
+    });
+
+    it('refuses a KMS grant carried under another row AAD', async () => {
+      const { fixture, keys } = await kmsFixture(
+        buildAgentNetworkSecretAad('22222222-2222-4222-8222-222222222222', 'SERVICE_TOKEN')
+      );
+      await expect(
+        admitNetworkSecretCredential(fixture.alias, fixture.deps, keys, [], TARGET)
+      ).rejects.toBeInstanceOf(GcpKmsRejectedError);
+    });
+
+    it('refuses a tampered KMS grant without falling back to RSA', async () => {
+      const { fixture, secret, kms, keys } = await kmsFixture(aad);
+      if (!('envelope' in secret)) throw new Error('Missing envelope fixture');
+      secret.envelope = { ...secret.envelope, tag: 'AAAA' };
+      await expect(
+        admitNetworkSecretCredential(fixture.alias, fixture.deps, keys, [], TARGET)
+      ).rejects.toBeInstanceOf(GcpKmsFormatError);
+      expect(kms.calls).toEqual([]);
+      expect(vi.mocked(privateDecrypt)).not.toHaveBeenCalled();
+    });
   });
   it('validates the envelope format before using the cache', async () => {
     const fixture = await networkSecretFixture();
@@ -343,7 +398,7 @@ describe('network secret admission', () => {
       admitNetworkSecretCredential(
         fixture.alias,
         fixture.deps,
-        fixture.privateKeyPem,
+        fixture.keys,
         [],
         'https://api.example.com/'
       )

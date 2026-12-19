@@ -1,6 +1,8 @@
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { SessionAttachPayload } from '../shared/sandbox-control-protocol.js';
-import { materializeMcpServers } from '../mcp-config.js';
+import { materializeMcpServers, openMcpServers } from '../mcp-config.js';
+import type { EnvelopeKeys } from '../kms-envelope.js';
+import type { MCPServerConfig } from '../persistence/types.js';
 import { codeReviewIdFromCallbackTarget } from '../router/schemas.js';
 import { CONTROL_RUNTIME_RESERVED_ENV_VARS } from '../shared/runtime-environment.js';
 import { readProfileBundle } from '../session-profile.js';
@@ -56,10 +58,32 @@ export function isReadOnlyBitbucketReview(
   return codeReviewIdFromCallbackTarget(metadata.callback?.target) !== null;
 }
 
+/**
+ * Opens the profile MCP secrets a session attaches, legacy RSA or KMS. A read-only Bitbucket
+ * review attaches no profile MCP, so it opens nothing.
+ */
+export async function openSessionMcpServers(
+  metadata: SessionMetadata,
+  keys: EnvelopeKeys
+): Promise<Record<string, MCPServerConfig> | undefined> {
+  const servers = readProfileBundle(metadata).mcpServers;
+  if (
+    isReadOnlyBitbucketReview(metadata) ||
+    servers === undefined ||
+    Object.keys(servers).length === 0
+  )
+    return undefined;
+  return openMcpServers(servers, keys);
+}
+
+/**
+ * `openedMcpServers` is `openSessionMcpServers` of the same metadata. Without it, only plaintext
+ * MCP values can be attached and an encrypted value fails as `key_unavailable`.
+ */
 export function buildSessionAttachPayload(
   metadata: SessionMetadata,
   preparation?: SessionAttachPayload['preparation'],
-  mcpPrivateKey?: string
+  openedMcpServers?: Record<string, MCPServerConfig>
 ): SessionAttachPayload {
   const directory =
     metadata.workspace?.workspacePath ??
@@ -106,7 +130,7 @@ export function buildSessionAttachPayload(
     ...(git ? { git } : {}),
     ...(Object.keys(env).length > 0 ? { env } : {}),
     ...(!readOnlyBitbucketReview && profile.mcpServers && Object.keys(profile.mcpServers).length > 0
-      ? { mcp: materializeMcpServers(profile.mcpServers, mcpPrivateKey) }
+      ? { mcp: materializeMcpServers(openedMcpServers ?? profile.mcpServers) }
       : {}),
     ...(profile.setupCommands?.length ? { setupCommands: profile.setupCommands } : {}),
     ...(profile.startCommands?.length ? { startCommands: profile.startCommands } : {}),

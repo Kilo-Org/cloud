@@ -23,6 +23,7 @@ import { parseControlPlaneCredential } from '../shared/control-plane-credential.
 import type { SessionCredentialGrant } from '../sandbox-control/session-credentials.js';
 import type { NetworkSecretGrant } from './grants.js';
 import { resolvedNetworkSecretSchema, type NetworkSecretResolution } from './contract.js';
+import { openStoredEnvelope, type EnvelopeKeys } from '../kms-envelope.js';
 
 export type NetworkSecretAuthority = CredentialAuthority & {
   networkSecrets?: NetworkSecretGrant[];
@@ -205,14 +206,17 @@ export function matchNetworkSecret<G extends NetworkSecretAuthority>(
   return null;
 }
 
-/** The Cloudflare container path: the Worker decrypts the envelope for one outbound request. */
+/**
+ * The Cloudflare container path: the Worker decrypts the envelope for one outbound request. A
+ * legacy envelope uses the cached RSA path; a KMS envelope opens through Cloud KMS with its row AAD.
+ */
 export async function admitNetworkSecretCredential<
   G extends NetworkSecretAuthority,
   C extends CredentialAdmissionContext<G>,
 >(
   credential: string,
   deps: CredentialAdmissionDependencies<G, C>,
-  privateKey: string | undefined,
+  keys: EnvelopeKeys,
   excludedUrls: readonly string[],
   targetUrl: string
 ): Promise<NetworkSecretResolution | null> {
@@ -232,8 +236,10 @@ export async function admitNetworkSecretCredential<
       if (match === null || 'type' in match) return match;
       const { secret } = match;
       if (!('envelope' in secret)) return null;
-      if (!privateKey) throw new Error('Network secret encryption key unavailable');
-      const value = decryptEnvelopeWithCache(secret.envelope, privateKey, (deps.now ?? Date.now)());
+      const now = (deps.now ?? Date.now)();
+      const value = await openStoredEnvelope(secret.envelope, keys, (envelope, privateKey) =>
+        decryptEnvelopeWithCache(envelope, privateKey, now)
+      );
       return resolvedNetworkSecretSchema.parse({
         type: 'network',
         key: secret.key,

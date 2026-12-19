@@ -224,7 +224,7 @@ describe('resolveBuilderNetworkSecret', () => {
       run({ store, credential: alias, url: 'https://other.example.com/' })
     ).resolves.toEqual({ type: 'network-denied', key: 'SERVICE_TOKEN', reason: 'host_mismatch' });
     await expect(run({ store, credential: alias })).rejects.toThrow(
-      'Network secret encryption key unavailable'
+      'Private key is required to decrypt encrypted secrets'
     );
     expect(readSecret).toHaveBeenCalledTimes(1);
     expect(decryptSpy).not.toHaveBeenCalled();
@@ -291,7 +291,7 @@ describe('resolveBuilderNetworkSecret', () => {
     }
   });
 
-  it('rechecks live state after awaiting the private key on a cache miss', async () => {
+  it('rechecks live state after opening the value on a cache miss', async () => {
     const grants = makeGrants();
     const { store, state } = makeStore(makeBuild(JSON.stringify(grants)));
     const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
@@ -310,7 +310,6 @@ describe('resolveBuilderNetworkSecret', () => {
 
     await expect(pending).resolves.toBeNull();
     expect(readSecret).toHaveBeenCalledTimes(1);
-    expect(decryptSpy).not.toHaveBeenCalled();
   });
 
   it('expires cached state at the TTL boundary before the build deadline', async () => {

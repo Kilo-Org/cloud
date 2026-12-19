@@ -57,7 +57,7 @@ import { V1Failure, conflict, forbidden, invalid, notFound, unavailable } from '
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { sessionIngest } from '../session-ingest-auth.js';
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
-import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../utils/encryption.js';
+import { cloudAgentEnvelopeKeys, openStoredSecrets } from '../kms-envelope.js';
 import {
   FINAL_SANDBOX_ERROR_CODES,
   SANDBOX_ERROR_CODES,
@@ -674,11 +674,12 @@ function sandboxLayerDeps(env: Env, auth: V1Auth): SandboxLayerDeps {
     resolveGitCredential: repository => gitCredential(env, auth, repository),
     resolveDefaultBranch: (repository, credential) =>
       repositoryDefaultBranch(repository, credential),
-    decryptSecrets: async encrypted =>
-      mergeEnvVarsWithSecrets(
-        {},
-        encrypted as EncryptedSecrets,
-        await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY').catch(() => undefined)
+    decryptSecrets: encrypted =>
+      openStoredSecrets(
+        encrypted,
+        cloudAgentEnvelopeKeys(env, 'cloud-agent-env', () =>
+          readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY').catch(() => undefined)
+        )
       ),
   };
 }

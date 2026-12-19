@@ -64,7 +64,7 @@ import { logRuntimeProxyReceipt } from '../../runtime-credential-proxy-receipt.j
 
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { readCloudAgentNextSecret } from '../../secrets.js';
-import { decryptWithPrivateKey } from '@kilocode/encryption';
+import { cloudAgentEnvelopeKeys, openStoredEnvelope, type EnvelopeKeys } from '../../kms-envelope.js';
 import { type WorkspaceMcpBinding } from '../../cloud-agent-authority.js';
 
 import { getWorkspaceStub } from '../workspace/workspace-stub.js';
@@ -1523,9 +1523,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 ? { ok: true, isCurrent: () => true }
                 : { ok: false, status: 403, code: 'invalid_identity' },
           },
-          await readCloudAgentNextSecret(this.env, 'AGENT_ENV_VARS_PRIVATE_KEY', this.ctx).catch(
-            () => undefined
-          ),
+          this.envelopeKeys(),
           [...(this.env.WORKER_URL ? [this.env.WORKER_URL] : []), CLOUD_AGENT_SESSION_SYNC_ORIGIN],
           input.url
         );
@@ -1800,14 +1798,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if ('type' in match) return match;
       const { secret } = match;
       if (!('envelope' in secret)) return null;
-      const privateKey = await readCloudAgentNextSecret(
-        this.env,
-        'AGENT_ENV_VARS_PRIVATE_KEY',
-        this.ctx
-      ).catch(() => undefined);
-      if (!privateKey) throw new Error('Network secret encryption key unavailable');
-      const value = decryptWithPrivateKey(secret.envelope, privateKey);
-      // The grant may have expired or been replaced while the key was read.
+      const value = await openStoredEnvelope(secret.envelope, this.envelopeKeys());
+      // The grant may have expired or been replaced while the value was opened.
       const latest = this.workspaceNetworkSecretAuthority();
       if (latest === null || latest.workspaceId !== authority.workspaceId) return null;
       if (JSON.stringify(latest.grants) !== JSON.stringify(authority.grants)) return null;
@@ -1819,6 +1811,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
         value,
       });
     });
+  }
+
+  /** The keys of one secret read: Cloud KMS, and the legacy RSA key read only when needed. */
+  private envelopeKeys(): EnvelopeKeys {
+    return cloudAgentEnvelopeKeys(this.env, 'cloud-agent-env', () =>
+      readCloudAgentNextSecret(this.env, 'AGENT_ENV_VARS_PRIVATE_KEY', this.ctx).catch(
+        () => undefined
+      )
+    );
   }
 
   private async readScmAdmissionContext() {

@@ -536,10 +536,13 @@ import {
   type StoredHistoryLineageState,
 } from './history-lineage.js';
 import { parseWipeLocator, runTransactionalWipe, type WipeLocator } from './transactional-wipe.js';
+import { GcpKmsTransientError } from '@kilocode/encryption';
+import { cloudAgentEnvelopeKeys, type EnvelopeKeys } from '../../kms-envelope.js';
 import {
   buildControlPlaneSessionRegistration,
   controlPlaneSessionCreateInputSchema,
   controlPlaneSessionRegisterInputSchema,
+  openRegistrationMcpServers,
   registrationBuilderRejectionReason,
   type ControlPlaneSessionCreateInput,
   type ControlPlaneSessionRegisterInput,
@@ -1942,19 +1945,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // pattern after eviction and `getMetadata()` can never return null silently.
     const validated = CurrentSessionMetadataSchema.safeParse(storedMetadata);
     if (!validated.success) return createFailure('BAD_REQUEST', 'Invalid session metadata');
-    // A missing key stays optional: the registration builder fails closed only when a route
-    // actually carries encrypted secrets.
-    const agentEnvVarsPrivateKey = await readCloudAgentNextSecret(
-      this.env,
-      'AGENT_ENV_VARS_PRIVATE_KEY',
-      this.ctx
-    ).catch(() => undefined);
     let registration: ControlPlaneSessionRegistration;
     try {
       registration = buildControlPlaneSessionRegistration(
         validated.data,
         sandboxSelection,
-        agentEnvVarsPrivateKey,
+        await openRegistrationMcpServers(validated.data, this.envelopeKeys()),
         {
           containmentEnabled: true,
           workerUrl: this.env.WORKER_URL,
@@ -1962,6 +1958,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         }
       );
     } catch (error) {
+      // A transient Cloud KMS failure is retryable, not a bad request.
+      if (error instanceof GcpKmsTransientError) throw error;
       return createFailure('BAD_REQUEST', errorMessage(error));
     }
     const sealed = await this.unsealAuthorization(runtimeAuthorizationSeal, validated.data);
@@ -2303,19 +2301,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.announceHostedSession();
       return { success: true };
     }
-    // A missing key stays optional: the registration builder fails closed only when a route
-    // actually carries encrypted secrets.
-    const agentEnvVarsPrivateKey = await readCloudAgentNextSecret(
-      this.env,
-      'AGENT_ENV_VARS_PRIVATE_KEY',
-      this.ctx
-    ).catch(() => undefined);
     let registration: ControlPlaneSessionRegistration;
     try {
       registration = buildControlPlaneSessionRegistration(
         metadata,
         sandboxSelection,
-        agentEnvVarsPrivateKey,
+        await openRegistrationMcpServers(metadata, this.envelopeKeys()),
         {
           containmentEnabled: true,
           workerUrl: this.env.WORKER_URL,
@@ -2323,6 +2314,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         }
       );
     } catch (error) {
+      // A transient Cloud KMS failure is retryable, not a bad request.
+      if (error instanceof GcpKmsTransientError) throw error;
       return {
         ...createFailure('BAD_REQUEST', errorMessage(error)),
         rejectionReason: registrationBuilderRejectionReason(error),
@@ -3945,6 +3938,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         (sandboxSelection.egressAudit ?? false) &&
       (existing.initialMessage?.id ?? null) === (messageId ?? null) &&
       (existing.clone?.cloneUpToMessageId ?? null) === (metadata.clone?.cloneUpToMessageId ?? null)
+    );
+  }
+
+  /** The keys of one secret read: Cloud KMS, and the legacy RSA key read only when needed. */
+  private envelopeKeys(): EnvelopeKeys {
+    return cloudAgentEnvelopeKeys(this.env, 'cloud-agent-env', () =>
+      readCloudAgentNextSecret(this.env, 'AGENT_ENV_VARS_PRIVATE_KEY', this.ctx).catch(
+        () => undefined
+      )
     );
   }
 

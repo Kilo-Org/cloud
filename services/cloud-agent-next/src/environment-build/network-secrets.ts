@@ -1,6 +1,6 @@
 import { NETWORK_SECRET_LIMITS, type NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
 import type { EnvironmentBuildInput as ProfileBuildInput } from '@kilocode/cloud-agent-profile';
-import { decryptWithPrivateKey } from '@kilocode/encryption';
+import { cloudAgentEnvelopeKeys, openStoredEnvelope } from '../kms-envelope.js';
 import {
   mintNetworkSecretGrants,
   networkSecretEnvironment,
@@ -157,7 +157,10 @@ type EnvelopeSecret = Extract<
 >;
 
 function envelopeCacheKey(secret: EnvelopeSecret): string {
-  return `${secret.key}\0${secret.envelope.encryptedData}\0${secret.envelope.encryptedDEK}`;
+  const { envelope } = secret;
+  return 'scheme' in envelope
+    ? `${secret.key}\0${envelope.wrappedDek}\0${envelope.ciphertext}\0${envelope.aad}`
+    : `${secret.key}\0${envelope.encryptedData}\0${envelope.encryptedDEK}`;
 }
 
 function readCachedSecret(
@@ -250,12 +253,15 @@ export async function resolveBuilderNetworkSecret(input: {
   const cached = readCachedSecret(cache, cacheKey, now);
   if (cached !== undefined) return resolvedNetworkSecret(secret, cached);
 
-  // A missing key stays optional until a matched envelope actually needs decryption.
-  const privateKey = await readCloudAgentNextSecret(
-    input.env,
-    'AGENT_ENV_VARS_PRIVATE_KEY',
-    input.ctx
-  ).catch(() => undefined);
+  // A missing legacy key stays optional until a matched legacy envelope needs it.
+  const value = await openStoredEnvelope(
+    secret.envelope,
+    cloudAgentEnvelopeKeys(input.env, 'cloud-agent-env', () =>
+      readCloudAgentNextSecret(input.env, 'AGENT_ENV_VARS_PRIVATE_KEY', input.ctx).catch(
+        () => undefined
+      )
+    )
+  );
   const afterNow = (input.now ?? Date.now)();
   const current = readLiveBuilderBuild({
     store: input.store,
@@ -263,8 +269,6 @@ export async function resolveBuilderNetworkSecret(input: {
     now: afterNow,
   });
   if (!current || current.signature !== live.signature) return null;
-  if (!privateKey) throw new Error('Network secret encryption key unavailable');
-  const value = decryptWithPrivateKey(secret.envelope, privateKey);
   const result = resolvedNetworkSecret(secret, value);
   const expiresAt = Math.min(current.build.deadline_at, afterNow + NETWORK_SECRET_CACHE_TTL_MS);
   if (expiresAt > afterNow) writeCachedSecret(cache, cacheKey, value, expiresAt);

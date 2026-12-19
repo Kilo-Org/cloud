@@ -2,6 +2,7 @@ import type {
   EnvironmentBuildInput,
   EnvironmentBuildGit,
 } from '../shared/environment-build-protocol.js';
+import { GcpKmsTransientError } from '@kilocode/encryption';
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
 import { AwsScmContainmentError } from '../scm-broker/aws-policy.js';
 import { EnvironmentMemberCredentialError } from '../sandbox-control/session-credential-members.js';
@@ -109,7 +110,9 @@ export function createBuilderPreparation(deps: PreparationDeps): BuilderPreparat
                 JSON.parse(build.encrypted_secrets) as Record<string, unknown>
               );
         networkEnv = buildNetworkSecretEnvironment(build);
-      } catch {
+      } catch (error) {
+        // A transient Cloud KMS failure can succeed later within the deadline; anything else is final.
+        if (error instanceof GcpKmsTransientError) return { refused: 'unavailable' };
         return { refused: 'input_unavailable', detail: 'secrets could not be decrypted' };
       }
       const scm = scmOf(build);

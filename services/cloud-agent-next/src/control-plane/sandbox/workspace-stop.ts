@@ -77,6 +77,7 @@ type WorkspaceStop = z.infer<typeof workspaceStopSchema>;
  */
 export function createWorkspaceStopState(storage: DurableObjectStorage) {
   let flight: Promise<boolean> | null = null;
+  let flightGeneration = 0;
   const factory = () => storage.kv.get<FactoryWorkspaceStop>(FACTORY_WORKSPACE_STOP_KEY);
   const lease = () => storage.kv.get<WorkspaceLeaseStop>(WORKSPACE_LEASE_STOP_KEY);
   const read = async (): Promise<WorkspaceStop> => {
@@ -119,8 +120,9 @@ export function createWorkspaceStopState(storage: DurableObjectStorage) {
      */
     join(run: (settle: () => void) => Promise<boolean>): Promise<boolean> {
       if (flight !== null) return flight;
+      const generation = ++flightGeneration;
       const started = run(() => {
-        flight = null;
+        if (flightGeneration === generation) flight = null;
       });
       flight = started;
       return started;
@@ -491,6 +493,7 @@ export function startWorkspaceStop(
         });
         return stopped === true;
       })
+      .finally(settle)
   );
 }
 

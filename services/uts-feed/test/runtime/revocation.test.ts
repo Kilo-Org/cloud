@@ -2031,12 +2031,14 @@ describe('FeedReader entrypoint', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const objects = feedReads([okHead()], [okList]);
     const signerKeys = vi.fn(async () => null);
+    const widgetStatus = vi.fn(async () => ({ status: 'ok' as const, revoked: [] }));
     const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
     const reader = new FeedReader(ctx, {
       UTS_ENVIRONMENT: 'production',
       STS_URL: STS_ISSUERS.production,
       UTS_MINT: { signerKeys },
       UTS_FEED_READS: objects.binding,
+      UTS_WIDGET_GRANTS: { status: widgetStatus },
       CF_VERSION_METADATA: { ...VERSION, id: 'reader-tokenless-production' },
     });
     expect(await reader.jwks()).toEqual({ status: 'refused' });
@@ -2044,7 +2046,10 @@ describe('FeedReader entrypoint', () => {
     expect(await reader.list(listHash)).toEqual({ status: 'refused' });
     expect(await reader.lists([listHash])).toEqual({ status: 'refused' });
     expect(await reader.bootstrap()).toEqual({ status: 'refused' });
-    for (const method of ['jwks', 'head', 'list', 'lists', 'bootstrap']) {
+    expect(
+      await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])
+    ).toEqual({ status: 'refused' });
+    for (const method of ['jwks', 'head', 'list', 'lists', 'bootstrap', 'widgetRevocations']) {
       expect(warn).toHaveBeenCalledWith(
         JSON.stringify({
           event: 'uts_feed.reader.auth_refused',
@@ -2056,6 +2061,7 @@ describe('FeedReader entrypoint', () => {
     }
     expect(signerKeys).not.toHaveBeenCalled();
     expect(objects.calls).toEqual([]);
+    expect(widgetStatus).not.toHaveBeenCalled();
     await waitOnExecutionContext(ctx);
   });
 

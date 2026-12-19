@@ -27,6 +27,7 @@ import {
   utsVerifierScopeRegistry,
   type FeedReaderBinding,
 } from '@kilocode/uts-contracts';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
 import { serveWorkerMint } from '../broker';
 import type { Env, StsConfig } from '../env';
@@ -196,6 +197,8 @@ const FEED_TOKEN_RENEW_BEFORE_SECONDS = 30;
  * into itself) and held until 30 seconds before `exp`; concurrent renewals share one mint. A
  * refused or unavailable mint throws, so the feed read fails closed as unavailable.
  */
+const activeFeedWaitUntil = new AsyncLocalStorage<WaitUntil>();
+
 export function stsFeedAuth(
   env: Env,
   config: StsConfig,
@@ -204,17 +207,20 @@ export function stsFeedAuth(
   let cached: { token: string; expiresAt: number } | null = null;
   let pending: Promise<string> | null = null;
   const mint = async (): Promise<string> => {
+    const waitUntil =
+      activeFeedWaitUntil.getStore() ?? (promise => void promise.catch(() => undefined));
     const result = await serveWorkerMint(
       env,
       config,
       STS_WORKLOAD,
       { tokens: [STS_UTS_FEED_REVOCATION_READ] },
-      promise => void promise.catch(() => undefined),
+      waitUntil,
       authority
     );
     const issued = result.status === 'ok' ? result.tokens[0] : undefined;
     if (issued?.status !== 'issued') {
-      throw new Error(`sts: feed token mint failed (${result.status})`);
+      const detail = issued?.status === 'denied' ? issued.reason : result.status;
+      throw new Error(`sts: feed token mint failed (${detail})`);
     }
     cached = { token: issued.token, expiresAt: issued.expiresAt };
     return issued.token;
@@ -281,7 +287,9 @@ export async function verifyUtsStaffToken(
     });
     byKey.set(key, verifier);
   }
-  return verifyWith(verifier, token, presented, waitUntil);
+  return waitUntil
+    ? activeFeedWaitUntil.run(waitUntil, () => verifyWith(verifier, token, presented, waitUntil))
+    : verifyWith(verifier, token, presented, waitUntil);
 }
 
 /**

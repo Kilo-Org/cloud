@@ -116,8 +116,8 @@ Transports (`@kilocode/uts-contracts`, the shapes of `@kilocode/verify`'s ports)
 - **Widget-grant revocations** (`FeedReader.widgetRevocations(sids, options?, auth?)`):
   - reads widget-grant status through the mint Worker's `WidgetGrantReads.status`, restricted
     in production to `notifications`;
-  - requires an authenticated token with scope `uts-feed:widget-revocations.read` when
-    `auth` is presented;
+  - requires an authenticated STS token with scope `uts-feed:widget-revocations.read` in
+    production (and whenever `auth` is presented outside production);
   - refuses malformed `sids`; and
   - answers retryable `unavailable` when the `UTS_WIDGET_GRANTS` binding is absent or the read
     fails (or exceeds the per-batch guard), normalizing the mint's plain `unavailable` to carry

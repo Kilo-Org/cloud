@@ -3271,8 +3271,7 @@ export const createBrowserRuntime = ({
     serializeTabInterceptor(tabId, async () => {
       const ownerIncarnationEnded = (): boolean =>
         ownerSession !== undefined &&
-        (closedSessions.has(ownerSession) ||
-          sessionIncarnation(ownerSession) !== ownerIncarnation);
+        (closedSessions.has(ownerSession) || sessionIncarnation(ownerSession) !== ownerIncarnation);
 
       // A session that ended while this call was queued must not arm a watcher whose late stops would be dropped.
       if (ownerIncarnationEnded()) {
@@ -3477,12 +3476,16 @@ export const createBrowserRuntime = ({
       await interceptHydration.promise;
 
       const tabs = new Set<number>();
-      const candidates = new Set<number>([...tabInterceptors.keys(), ...dormantInterceptors.keys()]);
+      const candidates = new Set<number>([
+        ...tabInterceptors.keys(),
+        ...dormantInterceptors.keys(),
+      ]);
 
       for (const tabId of candidates) {
         const interceptor = tabInterceptors.get(tabId);
         const dormant = interceptor === undefined ? dormantInterceptors.get(tabId) : undefined;
-        const owner = interceptor === undefined ? dormant?.ownerSession : interceptor.ownerSession();
+        const owner =
+          interceptor === undefined ? dormant?.ownerSession : interceptor.ownerSession();
         const incarnation =
           interceptor === undefined ? dormant?.incarnation : interceptor.armIncarnation();
 

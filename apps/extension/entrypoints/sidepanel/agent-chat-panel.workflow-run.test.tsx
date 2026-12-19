@@ -447,6 +447,60 @@ describe('panel workflow runs', () => {
     panel.unmount();
   });
 
+  it('applies the fresh active tab only to the conversation created by the request', async () => {
+    fixture.conversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [],
+          id: 'conversation-1',
+          mode: 'safe',
+          model: 'model-1',
+          thinkingEffort: 'low',
+          title: 'Conversation 1',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+    const { promise, resolve } = Promise.withResolvers<number | undefined>();
+    fixture.activeTabIdPromise = promise;
+
+    const panel = renderPanel();
+
+    fixture.inspectableTabs = [
+      { id: 2, title: 'Stale Tab', url: 'https://stale.test/' },
+      { id: 3, title: 'Fresh Tab', url: 'https://fresh.test/' },
+    ];
+    fixture.deferConversationStoreUpdates = true;
+
+    act(() => {
+      fixture.onCreateConversation?.();
+    });
+
+    expect(fixture.pendingConversationStoreUpdates).toHaveLength(1);
+    panel.rerender(panelElement());
+    flushConversationStoreUpdates();
+    panel.rerender(panelElement());
+    resolve(3);
+
+    await waitFor(() => {
+      expect(
+        fixture.conversationStore?.conversations.find(
+          conversation => conversation.id === 'conversation-2'
+        )?.selectedTabId
+      ).toBe(3);
+    });
+
+    expect(
+      fixture.conversationStore?.conversations.find(
+        conversation => conversation.id === 'conversation-1'
+      )?.selectedTabId
+    ).toBeUndefined();
+    expect(fixture.conversationStore?.activeConversationId).toBe('conversation-2');
+    panel.unmount();
+  });
+
   it('surfaces a failed fresh snapshot instead of dropping the run', async () => {
     fixture.snapshotError = new Error('tab lookup failed');
     getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });

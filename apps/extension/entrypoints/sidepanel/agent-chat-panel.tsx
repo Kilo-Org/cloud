@@ -372,6 +372,7 @@ export const AgentChatPanel = ({
   const isCreateDefaultInFlightRef = useRef(false);
   const freshActiveTabPromiseRef = useRef<Promise<number | undefined> | null>(null);
   const pendingCreateConversationIdRef = useRef<string | null>(null);
+  const createRequestStoreRef = useRef(conversationStore);
   const { modelLoadError, modelOptions, refetchModels } = useGatewayModels({
     auth,
     organizationId,
@@ -644,11 +645,29 @@ export const AgentChatPanel = ({
     /*
      * A newly created conversation samples the active tab from the fresh query started when
      * creation was requested, then applies it after the functional store update commits.
-     * Its id comes from this render, which reflects that committed update, so concurrent
-     * store updates compose safely without a stale id or a stale activeTabId.
+     * Only the conversation added by this create request may consume that promise. An effect
+     * flushing from a render that predates the create commit has a store without that new
+     * conversation, so it waits instead of capturing the previous active conversation.
      */
-    if (isCreateDefaultInFlightRef.current && pendingCreateConversationIdRef.current === null) {
-      const conversationId = activeConversationId;
+    const createdConversationId =
+      isCreateDefaultInFlightRef.current &&
+      conversationStore !== createRequestStoreRef.current &&
+      !createRequestStoreRef.current.conversations.some(
+        conversation => conversation.id === activeConversationId
+      )
+        ? activeConversationId
+        : null;
+
+    if (
+      isCreateDefaultInFlightRef.current &&
+      pendingCreateConversationIdRef.current === null &&
+      createdConversationId === null
+    ) {
+      return;
+    }
+
+    if (createdConversationId !== null && pendingCreateConversationIdRef.current === null) {
+      const conversationId = createdConversationId;
       const freshActiveTabPromise =
         freshActiveTabPromiseRef.current ?? getActiveTabId(browser.tabs);
       freshActiveTabPromiseRef.current = null;
@@ -1445,6 +1464,7 @@ export const AgentChatPanel = ({
 
     isCreateDefaultInFlightRef.current = true;
     freshActiveTabPromiseRef.current = getActiveTabId(browser.tabs);
+    createRequestStoreRef.current = conversationStoreRef.current;
     captureEvent(CONVERSATION_CREATED_EVENT);
 
     setConversationStore(currentStore =>

@@ -265,6 +265,98 @@ describe('isolated agent probe in the page', () => {
     });
   });
 
+  it('sees a password field inside a readable closed shadow root on a built-in host', () => {
+    expect(
+      runInPage('<div id="host"></div>', 'presence', {
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'closed' });
+
+          root.innerHTML = '<input type="password">';
+          Object.defineProperty(window.Element.prototype, 'openOrClosedShadowRoot', {
+            configurable: true,
+            get(this: Element) {
+              return this === host ? root : null;
+            },
+          });
+        },
+      })
+    ).toStrictEqual({ closed: false, present: true });
+  });
+
+  it('reads sensitive values inside open and readable closed shadow roots', () => {
+    expect(
+      runInPage('<div id="open-host"></div><x-pay id="closed-host"></x-pay>', 'values', {
+        setup: window => {
+          const openHost = window.document.querySelector<HTMLElement>('#open-host')!;
+          const openRoot = openHost.attachShadow({ mode: 'open' });
+
+          openRoot.innerHTML = '<inner-field></inner-field>';
+          const inner = openRoot.querySelector<HTMLElement>('inner-field')!;
+          const nested = inner.attachShadow({ mode: 'open' });
+
+          nested.innerHTML = '<input type="password" value="nested-secret">';
+          const closedHost = window.document.querySelector<HTMLElement>('#closed-host')!;
+          const closedRoot = closedHost.attachShadow({ mode: 'closed' });
+
+          closedRoot.innerHTML = '<input type="password" value="closed-secret">';
+          Object.defineProperty(window.Element.prototype, 'openOrClosedShadowRoot', {
+            configurable: true,
+            get(this: Element) {
+              return this === closedHost ? closedRoot : null;
+            },
+          });
+        },
+      })
+    ).toStrictEqual({ values: ['nested-secret', 'closed-secret'] });
+  });
+
+  it('includes sensitive field boxes inside shadow roots', () => {
+    expect(
+      runInPage('<div id="host"></div>', 'field-boxes', {
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'open' });
+
+          root.innerHTML = '<input type="password">';
+          window.Element.prototype.getBoundingClientRect = function getBoundingClientRect() {
+            return { height: 20, left: 0, top: 10, width: 30 } as DOMRect;
+          };
+        },
+      })
+    ).toStrictEqual({
+      boxes: [{ height: 20, width: 30, x: 0, y: 10 }],
+      scrollX: 0,
+      scrollY: 0,
+    });
+  });
+
+  it('follows focus through a readable closed shadow root on a built-in host', () => {
+    expect(
+      runInPage('<div id="host"></div>', 'focused', {
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'closed' });
+
+          root.innerHTML = '<input type="password">';
+          const input = root.querySelector('input')!;
+
+          Object.defineProperty(window.Element.prototype, 'openOrClosedShadowRoot', {
+            configurable: true,
+            get(this: Element) {
+              return this === host ? root : null;
+            },
+          });
+          Object.defineProperty(root, 'activeElement', { configurable: true, value: input });
+          Object.defineProperty(window.document, 'activeElement', {
+            configurable: true,
+            value: host,
+          });
+        },
+      })
+    ).toStrictEqual({ probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false } });
+  });
+
   it('maps each frame element to its frame id', () => {
     const page = '<iframe id="pay" src="https://pay.example.com/"></iframe>';
 

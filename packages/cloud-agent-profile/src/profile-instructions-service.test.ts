@@ -314,9 +314,7 @@ describe('updateInstruction atomic profile-scoped mutation', () => {
     await expect(
       updateInstruction(db, PROFILE_ID, 'instruction-1', { content: 'Updated' }, OWNER)
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    expect(state.instructions.get('instruction-1')).toMatchObject({
-      profile_id: 'other-profile',
-    });
+    expect(state.instructions.get('instruction-1')).toMatchObject({ profile_id: 'other-profile' });
     expect(state.instructions.get('instruction-1')?.content).toBeUndefined();
   });
 
@@ -363,9 +361,9 @@ describe('deleteInstruction atomic profile-scoped mutation', () => {
   test('rejects a missing instruction with NOT_FOUND', async () => {
     const { db } = createInstructionServiceDb({});
 
-    await expect(
-      deleteInstruction(db, PROFILE_ID, 'instruction-1', OWNER)
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(deleteInstruction(db, PROFILE_ID, 'instruction-1', OWNER)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
   });
 
   test('rejects an instruction owned by another profile without deleting it', async () => {
@@ -373,9 +371,9 @@ describe('deleteInstruction atomic profile-scoped mutation', () => {
       instructions: { 'instruction-1': 'other-profile' },
     });
 
-    await expect(
-      deleteInstruction(db, PROFILE_ID, 'instruction-1', OWNER)
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(deleteInstruction(db, PROFILE_ID, 'instruction-1', OWNER)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
     expect(state.instructions.has('instruction-1')).toBe(true);
   });
 });

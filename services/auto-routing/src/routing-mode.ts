@@ -170,28 +170,16 @@ export async function resolveAutoRoutingMode(
   owner: { userId: string; organizationId: string | null }
 ): Promise<{ mode: AutoRoutingMode; source: AutoRoutingModeSource }> {
   if (owner.organizationId) {
-    const cachedOrg = readCachedAutoRoutingMode(
-      cacheFor(env),
-      modeKey('org', owner.organizationId)
-    );
-    if (cachedOrg.hit) {
-      if (cachedOrg.mode) return { mode: cachedOrg.mode, source: 'org' };
-      const userMode = await getConfiguredAutoRoutingMode(env, {
-        ownerType: 'user',
-        ownerId: owner.userId,
-      });
-      return userMode
-        ? { mode: userMode, source: 'user' }
-        : { mode: DEFAULT_AUTO_ROUTING_MODE, source: 'default' };
-    }
+    const orgMode = await getConfiguredAutoRoutingMode(env, {
+      ownerType: 'org',
+      ownerId: owner.organizationId,
+    });
+    if (orgMode) return { mode: orgMode, source: 'org' };
   }
-  const [orgMode, userMode] = await Promise.all([
-    owner.organizationId
-      ? getConfiguredAutoRoutingMode(env, { ownerType: 'org', ownerId: owner.organizationId })
-      : null,
-    getConfiguredAutoRoutingMode(env, { ownerType: 'user', ownerId: owner.userId }),
-  ]);
-  if (orgMode) return { mode: orgMode, source: 'org' };
+  const userMode = await getConfiguredAutoRoutingMode(env, {
+    ownerType: 'user',
+    ownerId: owner.userId,
+  });
   if (userMode) return { mode: userMode, source: 'user' };
   return { mode: DEFAULT_AUTO_ROUTING_MODE, source: 'default' };
 }

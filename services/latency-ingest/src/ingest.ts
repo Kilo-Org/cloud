@@ -1,4 +1,5 @@
 import { isVersionBelow } from '@kilocode/app-shared/app-version';
+import { readBoundedBody } from '@kilocode/worker-utils';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
@@ -201,44 +202,6 @@ async function authenticateBearer(
   }
 }
 
-/**
- * Read the request body, stopping as soon as it exceeds `MAX_PAYLOAD_BYTES`.
- * Returns null when the body is over the cap, so an oversized (or
- * chunked-encoded, content-length-less) payload is never buffered whole in the
- * isolate's memory. A read or cancel that rejects — a client aborting the
- * upload mid-stream — also returns null instead of escaping `handleLatencyIngest`
- * as an unhandled 500, the guard the sibling bounded reader keeps. The chunk
- * normalization mirrors that sibling at services/cloud-agent-next/src/server.ts,
- * because worker-configuration.d.ts types the stream's chunks as `any`.
- */
-async function readBodyWithinCap(request: Request): Promise<string | null> {
-  const body = request.body;
-  if (body === null) {
-    return '';
-  }
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let text = '';
-  let total = 0;
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) {
-        return text + decoder.decode();
-      }
-      const bytes = new Uint8Array(chunk.value);
-      total += bytes.byteLength;
-      if (total > MAX_PAYLOAD_BYTES) {
-        await reader.cancel();
-        return null;
-      }
-      text += decoder.decode(bytes, { stream: true });
-    }
-  } catch {
-    return null;
-  }
-}
-
 export async function handleLatencyIngest(
   request: Request,
   deps: LatencyIngestDeps
@@ -300,9 +263,15 @@ async function routeLatencyIngest(
     return { response: errorResponse(413), dimensions };
   }
 
-  const rawBody = await readBodyWithinCap(request);
-  if (rawBody === null) {
-    return { response: errorResponse(413), dimensions };
+  let rawBody: string;
+  if (request.body === null) {
+    rawBody = '';
+  } else {
+    const read = await readBoundedBody(request.body, MAX_PAYLOAD_BYTES);
+    if (!read.ok) {
+      return { response: errorResponse(413), dimensions };
+    }
+    rawBody = new TextDecoder().decode(read.bytes);
   }
 
   let body: unknown;

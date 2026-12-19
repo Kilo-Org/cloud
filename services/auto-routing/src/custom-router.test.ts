@@ -264,7 +264,12 @@ const env = {
   KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
   KILO_AI_GATEWAY_BASE_URL: 'https://gateway.example.test',
   HYPERDRIVE: { connectionString: 'postgres://worker' },
-  AUTO_ROUTING_CONFIG: { get: async () => null, put: async () => {}, delete: async () => {} },
+  AUTO_ROUTING_CONFIG: {
+    get: async () => null,
+    getWithMetadata: async () => ({ value: null, metadata: null }),
+    put: async () => {},
+    delete: async () => {},
+  },
   BENCHMARK_SERVICE: { fetch: benchmarkFetch },
   STS: {
     ...stsBinding({

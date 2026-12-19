@@ -68,7 +68,7 @@ type ClassifierModelLoad = { env: ClassifierConfigEnv; ctx?: SecretsExecutionCon
 const classifierModelCache = ttlCached(
   CONFIG_CACHE_TTL_MS,
   async ({ env, ctx }: ClassifierModelLoad) => {
-    const [configuredModel, winner] = await Promise.all([
+    const [configuredModel, winnerResult] = await Promise.all([
       env.AUTO_ROUTING_CONFIG.get(CLASSIFIER_MODEL_CONFIG_KEY),
       kvReadThrough<ClassifierWinner>({
         kv: env.AUTO_ROUTING_CONFIG,
@@ -91,7 +91,7 @@ const classifierModelCache = ttlCached(
       }),
     ]);
     const override = configuredModel?.trim() || null;
-    const benchmarkWinner = winner?.model ?? null;
+    const benchmarkWinner = winnerResult?.value.model ?? null;
     return {
       model: override ?? benchmarkWinner ?? DEFAULT_CLASSIFIER_MODEL,
       override,

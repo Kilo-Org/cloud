@@ -81,6 +81,10 @@ function makeEnv(
         opts.onGet?.();
         return opts.read ? opts.read(key) : kvValue;
       },
+      getWithMetadata: async (key: string) => {
+        opts.onGet?.();
+        return { value: opts.read ? await opts.read(key) : kvValue, metadata: null };
+      },
       put: async (key: string, value: string, options: unknown) => {
         opts.onPut?.(key, value, options);
       },
@@ -130,6 +134,10 @@ describe('getRoutingTable', () => {
         get: async () => {
           reads++;
           return JSON.stringify(SAMPLE_TABLE);
+        },
+        getWithMetadata: async () => {
+          reads++;
+          return { value: JSON.stringify(SAMPLE_TABLE), metadata: null };
         },
         put: async () => {},
       },

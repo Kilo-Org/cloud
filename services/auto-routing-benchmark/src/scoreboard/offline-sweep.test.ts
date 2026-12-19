@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { DECIDER_CASES } from '../datasets/decider-cases';
 import { runOfflineSweep } from './offline-sweep';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
-import { selectSweepCases } from './sweep';
+import { selectSweepCases, summarizeSweep } from './sweep';
 
 it.each([1, 2])(
   'retains the unknown-cost stop when resuming with %i repetitions',
@@ -87,6 +87,75 @@ it.each([1, 2])(
     }
   }
 );
+
+it('persists refreshed summaries in an atomically formatted checkpoint', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'offline-sweep-summaries-'));
+  try {
+    const pair = { model: 'fixture/model', variant: null };
+    const cases = selectSweepCases().filter(row => row.taskType !== 'agentic_execution');
+    const sweep: OfflineSweep = {
+      startedAt: '2026-01-01T00:00:00.000Z',
+      suite: 'efficient',
+      truncated: false,
+      costUsd: 0,
+      graderCostUsd: 0,
+      pairs: [
+        {
+          ...pair,
+          results: cases.map(row => ({
+            caseId: row.id,
+            rep: 0,
+            routeKey: `${row.taskType}/${row.subtaskType}`,
+            split:
+              createHash('sha256').update(row.id).digest().readUInt8(0) % 2 === 0
+                ? 'train'
+                : 'heldOut',
+            score: 1,
+            costUsd: 0,
+            graderCostUsd: 0,
+            latencyMs: 1,
+            ttftMs: null,
+            error: null,
+          })),
+        },
+      ],
+      summaries: [],
+    };
+    const outputPath = join(directory, 'out.json');
+    await writeFile(join(directory, 'resume.json'), JSON.stringify(sweep));
+    await writeFile(join(directory, 'pairs.json'), JSON.stringify([pair]));
+    await writeFile(
+      join(directory, 'catalog.json'),
+      JSON.stringify({ data: [{ id: pair.model }] })
+    );
+    await runOfflineSweep(
+      [
+        '--pairs',
+        join(directory, 'pairs.json'),
+        '--catalog',
+        join(directory, 'catalog.json'),
+        '--skip-agentic',
+        '--reps',
+        '1',
+        '--max-usd',
+        '0',
+        '--resume',
+        join(directory, 'resume.json'),
+        '--out',
+        outputPath,
+      ],
+      { ...process.env, OPENROUTER_API_KEY: 'fixture-key' }
+    );
+    const raw = await readFile(outputPath, 'utf8');
+    const persisted = OfflineSweepSchema.parse(JSON.parse(raw));
+    expect(persisted.summaries).toEqual(summarizeSweep(sweep.pairs));
+    expect(persisted.summaries.length).toBeGreaterThan(0);
+    expect(raw).toBe(`${JSON.stringify(persisted, null, 2)}\n`);
+    expect(await readdir(directory)).not.toContain('out.json.partial');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 it('preserves distinct variants from a pairs file and resumes their results independently', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'offline-sweep-variants-'));

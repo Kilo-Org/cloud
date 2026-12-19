@@ -42,6 +42,7 @@ const BINDING_KINDS = [
   'd1_databases',
   'dispatch_namespaces',
   'durable_objects',
+  'federated_credentials',
   'hyperdrive',
   'images',
   'k2',

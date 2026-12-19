@@ -19,19 +19,23 @@ async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 100; i++) await Promise.resolve();
 }
 
-function makeKv(value: string | null): { kv: KVNamespace; put: ReturnType<typeof vi.fn> } {
+function makeKv(
+  value: string | null,
+  metadata: { writtenAt: number } | null = null
+): { kv: KVNamespace; put: ReturnType<typeof vi.fn> } {
   const put = vi.fn(async () => {});
   const kv = {
-    get: vi.fn(async () => value),
+    getWithMetadata: vi.fn(async () => ({ value, metadata })),
     put,
   } as unknown as KVNamespace;
   return { kv, put };
 }
 
 describe('kvReadThrough', () => {
-  it('returns cached value on KV hit without calling origin', async () => {
+  it('returns cached value and writtenAt on KV hit without calling origin', async () => {
     const value = { model: 'test/model', accuracy: 0.9 };
-    const { kv, put } = makeKv(JSON.stringify(value));
+    const writtenAt = 1_700_000_000_000;
+    const { kv, put } = makeKv(JSON.stringify(value), { writtenAt });
     const fetchOrigin = vi.fn(async () => value);
 
     const result = await kvReadThrough({
@@ -42,7 +46,7 @@ describe('kvReadThrough', () => {
       parse: raw => JSON.parse(raw) as typeof value,
     });
 
-    expect(result).toEqual(value);
+    expect(result).toEqual({ value, writtenAt });
     expect(fetchOrigin).not.toHaveBeenCalled();
     expect(put).not.toHaveBeenCalled();
   });
@@ -67,7 +71,7 @@ describe('kvReadThrough', () => {
       },
     });
 
-    expect(result).toEqual(origin);
+    expect(result?.value).toEqual(origin);
     expect(fetchOrigin).toHaveBeenCalledOnce();
     expect(put).toHaveBeenCalledWith('corrupt-key', JSON.stringify(origin), {
       expirationTtl: 3600,
@@ -90,7 +94,7 @@ describe('kvReadThrough', () => {
       parse: raw => JSON.parse(raw) as typeof origin,
     });
 
-    expect(result).toEqual(origin);
+    expect(result?.value).toEqual(origin);
     expect(fetchOrigin).toHaveBeenCalledOnce();
     expect(put).toHaveBeenCalledWith('missing-key', JSON.stringify(origin), {
       expirationTtl: 3600,
@@ -141,7 +145,7 @@ describe('kvReadThrough', () => {
     kv.put = put as unknown as KVNamespace['put'];
     const until: Promise<unknown>[] = [];
     let settled = false;
-    let result: typeof origin | null = null;
+    let result: { value: typeof origin; writtenAt: number } | null = null;
 
     const pending = kvReadThrough({
       kv,
@@ -158,7 +162,7 @@ describe('kvReadThrough', () => {
 
     await flushMicrotasks();
     expect(settled).toBe(true);
-    expect(result).toEqual(origin);
+    expect(result).toEqual({ value: origin, writtenAt: expect.any(Number) });
     expect(put).toHaveBeenCalledWith('offload-key', JSON.stringify(origin), {
       expirationTtl: 3600,
       metadata: { writtenAt: expect.any(Number) },
@@ -182,7 +186,7 @@ describe('kvReadThrough', () => {
     kv.put = vi.fn(() => write.promise) as unknown as KVNamespace['put'];
     const until: Promise<unknown>[] = [];
     let settled = false;
-    let result: typeof origin | null = null;
+    let result: { value: typeof origin; writtenAt: number } | null = null;
 
     const pending = kvReadThrough({
       kv,
@@ -199,7 +203,7 @@ describe('kvReadThrough', () => {
 
     await flushMicrotasks();
     expect(settled).toBe(true);
-    expect(result).toEqual(origin);
+    expect(result).toEqual({ value: origin, writtenAt: expect.any(Number) });
     expect(until).toHaveLength(1);
 
     write.reject(new Error('kv write failed'));
@@ -230,6 +234,6 @@ describe('kvReadThrough', () => {
     expect(settled).toBe(false);
 
     write.resolve();
-    await expect(pending).resolves.toEqual(origin);
+    await expect(pending).resolves.toMatchObject({ value: origin });
   });
 });

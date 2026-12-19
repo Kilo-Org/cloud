@@ -4,8 +4,12 @@ export type KvReadThroughMetadata = { writtenAt: number };
 
 // Generic read-through cache on top of a KV namespace.
 // On KV hit: parse+validate; corrupt values are treated as misses.
+// Returns the observed `writtenAt` alongside the value so callers can rewrite
+// the same key in place while preserving its original expiry.
 // On miss: fetch from origin; write to KV with expirationTtl on success.
 // Origin null → no KV write; origin throw → propagates to caller.
+export type KvReadThroughResult<T> = { value: T; writtenAt: number };
+
 export async function kvReadThrough<T>(options: {
   kv: KVNamespace;
   key: string;
@@ -14,7 +18,7 @@ export async function kvReadThrough<T>(options: {
   parse: (raw: string) => T | null;
   serialize?: (value: T) => string;
   waitUntil?: (promise: Promise<unknown>) => void;
-}): Promise<T | null> {
+}): Promise<KvReadThroughResult<T> | null> {
   const {
     kv,
     key,
@@ -25,11 +29,14 @@ export async function kvReadThrough<T>(options: {
     waitUntil,
   } = options;
 
-  const raw = await kv.get(key);
+  const { value: raw, metadata } = await kv.getWithMetadata<KvReadThroughMetadata>(key);
   if (raw !== null) {
     const parsed = parse(raw);
     if (parsed !== null) {
-      return parsed;
+      return {
+        value: parsed,
+        writtenAt: typeof metadata?.writtenAt === 'number' ? metadata.writtenAt : Date.now(),
+      };
     }
     console.warn(JSON.stringify({ event: 'kv_read_through_corrupt', key }));
   }
@@ -48,10 +55,11 @@ export async function kvReadThrough<T>(options: {
   // `writtenAt` stamps when this value was first built, so a caller that
   // rewrites the key in place can hold the original expiry instead of
   // restarting the TTL.
+  const writtenAt = Date.now();
   const write = kv
     .put(key, serialize(value), {
       expirationTtl: ttlSeconds,
-      metadata: { writtenAt: Date.now() } satisfies KvReadThroughMetadata,
+      metadata: { writtenAt } satisfies KvReadThroughMetadata,
     })
     .catch((error: unknown) =>
       console.warn(
@@ -63,5 +71,5 @@ export async function kvReadThrough<T>(options: {
   } else {
     await write;
   }
-  return value;
+  return { value, writtenAt };
 }

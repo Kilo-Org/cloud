@@ -157,9 +157,7 @@ function setupHappyPathGit(): void {
   mockGit.mockImplementation(async args => {
     if (args[0] === 'status')
       return ok(
-        statusV2({
-          upstream: `origin/${(await mockGetCurrentBranch()) || 'feature/cool-stuff'}`,
-        })
+        statusV2({ upstream: `origin/${(await mockGetCurrentBranch()) || 'feature/cool-stuff'}` })
       );
     if (args[0] === 'commit') message = args.at(-1) ?? '';
     if (args.includes('reflog')) return raw(`${commitHash}\n`);
@@ -193,8 +191,7 @@ function setupSignedCommitGit(input: {
   mockGit.mockImplementation(async (args, options) => {
     if (args[0] === 'config' && args.includes('--get-all'))
       return ok(`${input.configUrl ?? `https://github.com/${input.owner}/repo.git`}\n`);
-    if (args[0] === 'status')
-      return ok(statusV2({ upstream: 'origin/feature/cool-stuff' }));
+    if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/cool-stuff' }));
     if (args[0] === 'commit') return ok();
     if (args.includes('reflog')) return raw(`${commitHash}\n`);
     if (args.includes('cat-file') && args.includes('commit'))
@@ -885,8 +882,7 @@ describe('runAutoCommit', () => {
     mockGit.mockImplementation(async args => {
       if (args[0] === 'rev-parse' && args.at(-1) === '@{u}')
         return ok('origin/feature/cool-stuff\n');
-      if (args[0] === 'status')
-        return ok(statusV2({ upstream: 'origin/feature/cool-stuff' }));
+      if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/cool-stuff' }));
       return ok();
     });
     const { kiloClient, received, response } = blockCommitMessageRequest();
@@ -1850,8 +1846,7 @@ describe('runAutoCommit', () => {
       mockGit.mockImplementation(async args => {
         if (args[0] === 'rev-parse' && args.at(-1) === '@{u}')
           return ok('origin/feature/cool-stuff\n');
-        if (args[0] === 'status')
-          return ok(statusV2({ upstream: 'origin/feature/cool-stuff' }));
+        if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/cool-stuff' }));
         return ok();
       });
       const controller = new AbortController();
@@ -1932,9 +1927,7 @@ describe('runAutoCommit', () => {
 
     const calls = mockGit.mock.calls.map(([args]) => args);
     expect(calls).toContainEqual(['status', '--porcelain=v2', '--branch']);
-    expect(
-      calls.filter(args => args[0] === 'rev-parse' && args.at(-1) === '@{u}')
-    ).toHaveLength(1);
+    expect(calls.filter(args => args[0] === 'rev-parse' && args.at(-1) === '@{u}')).toHaveLength(1);
     const statusIndex = calls.findIndex(args => args[0] === 'status');
     const commitIndex = calls.findIndex(args => args[0] === 'commit');
     const upstreamIndex = calls.findIndex(
@@ -2216,8 +2209,7 @@ describe('runAutoCommit with personal commit signing', () => {
 
   it('keeps the non-origin upstream protection when skipping the replay', async () => {
     mockGit.mockImplementation(async args => {
-      if (args[0] === 'status')
-        return ok(statusV2({ upstream: 'backup/feature/signed' }));
+      if (args[0] === 'status') return ok(statusV2({ upstream: 'backup/feature/signed' }));
       if (args[0] === 'commit') return ok();
       if (args.includes('reflog')) return raw(`${commitHash}\n`);
       if (args.includes('cat-file')) return commitObject('test commit');

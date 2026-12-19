@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
+import {
+  FORWARDED_UPSTREAM_HEADERS,
+  RETRY_HEADERS,
+} from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { isKiloAutoModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 
-export const RETRY_HEADERS = ['retry-after', 'retry-after-ms'];
+export { FORWARDED_UPSTREAM_HEADERS, RETRY_HEADERS };
 
 /** The concrete model an auto model request was served by; absent on direct model responses. */
 export const RESOLVED_MODEL_HEADER = 'x-kilo-resolved-model';
@@ -14,12 +18,6 @@ export function setResolvedModelHeader<T extends Response>(
   if (isKiloAutoModel(requestedModel)) response.headers.set(RESOLVED_MODEL_HEADER, resolvedModel);
   return response;
 }
-
-/**
- * Upstream response headers passed through to the caller; all others are dropped.
- * `apps/ai-gateway-secure-proxy/src/lib/secure-proxy.ts` keeps a copy of this list.
- */
-const FORWARDED_UPSTREAM_HEADERS = ['date', 'content-type', 'request-id', ...RETRY_HEADERS];
 
 export function getOutputHeaders(response: Response) {
   const outputHeaders = new Headers();

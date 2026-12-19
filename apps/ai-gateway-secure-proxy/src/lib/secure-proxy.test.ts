@@ -85,6 +85,7 @@ describe('handleSecureProxyRequest', () => {
       new Response('data: hello\n\n', {
         status: 429,
         headers: {
+          date: 'Tue, 19 Dec 2026 00:00:00 GMT',
           'content-type': 'text/event-stream',
           'request-id': 'req-1',
           'retry-after': '7',
@@ -103,6 +104,7 @@ describe('handleSecureProxyRequest', () => {
 
     expect(response.status).toBe(429);
     await expect(response.text()).resolves.toBe('data: hello\n\n');
+    expect(response.headers.get('date')).toBe('Tue, 19 Dec 2026 00:00:00 GMT');
     expect(response.headers.get('content-type')).toBe('text/event-stream');
     expect(response.headers.get('request-id')).toBe('req-1');
     expect(response.headers.get('retry-after')).toBe('7');

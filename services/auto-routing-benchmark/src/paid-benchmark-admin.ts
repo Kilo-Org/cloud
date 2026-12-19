@@ -617,9 +617,7 @@ export async function readPaidBenchmarkAdminProgress(
   const row = batchResults[0]?.results[0] as AdminRequestRow | undefined;
   if (!row) return { status: 'empty', request: null, cases: [], nextCursor: null };
   const counts = emptyCounts();
-  const countRows = batchResults[1] as
-    | { results: { status: string; count: number }[] }
-    | undefined;
+  const countRows = batchResults[1] as { results: { status: string; count: number }[] } | undefined;
   for (const entry of countRows?.results ?? []) {
     applyStatusCount(counts, entry.status, Number(entry.count));
   }
@@ -629,8 +627,7 @@ export async function readPaidBenchmarkAdminProgress(
     (batchResults[3] as { results: AdminProgressUsageRow[] } | undefined)?.results ?? [];
   const payerRows =
     (batchResults[4] as { results: Omit<PayerRow, 'request_id'>[] } | undefined)?.results ?? [];
-  const detachRows =
-    (batchResults[5] as { results: DetachRow[] } | undefined)?.results ?? [];
+  const detachRows = (batchResults[5] as { results: DetachRow[] } | undefined)?.results ?? [];
   // The aggregate is two indexed branches (own charges, shared Kilo coverage), so a case
   // can appear twice: merge by case, summing the disjoint counters.
   const usageByCase = new Map<string, AdminProgressUsageRow>();

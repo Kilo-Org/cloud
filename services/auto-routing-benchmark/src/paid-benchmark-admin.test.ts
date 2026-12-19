@@ -876,14 +876,12 @@ describe('admin progress', () => {
     insertRequest({ status: 'paused', pauseReason: 'no_funds' });
     insertCase(REQUEST, 'case-1', 'paused', { covered: 1 });
     insertCase(REQUEST, 'case-2', 'done');
-    sqlite.prepare(`UPDATE paid_benchmark_request_cases SET reason = ? WHERE case_id = ?`).run(
-      'no_funds',
-      'case-1'
-    );
-    sqlite.prepare(`UPDATE paid_benchmark_request_cases SET reason = ? WHERE case_id = ?`).run(
-      'serving_reuse',
-      'case-2'
-    );
+    sqlite
+      .prepare(`UPDATE paid_benchmark_request_cases SET reason = ? WHERE case_id = ?`)
+      .run('no_funds', 'case-1');
+    sqlite
+      .prepare(`UPDATE paid_benchmark_request_cases SET reason = ? WHERE case_id = ?`)
+      .run('serving_reuse', 'case-2');
     insertModelRequest('model-request-1', 'case-1', { ownerId: 'u1' });
     insertModelRequest('model-request-2', 'case-1', {
       platformCovered: true,

@@ -40,6 +40,9 @@ export const SESSION_INGEST_RUNTIME_PARENT_KEY = 'session_ingest_runtime_parent'
 const RENEW_BEFORE_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 3_000;
 const MAX_RESPONSE_BYTES = 8192;
+/** Bounds for the in-memory cache of resolved runtime parents. */
+export const SESSION_INGEST_PARENT_CACHE_MAX_ENTRIES = 64;
+export const SESSION_INGEST_PARENT_CACHE_TTL_MS = 60_000;
 
 type Storage = {
   get<T>(key: string): Promise<T | undefined>;
@@ -48,6 +51,50 @@ type Storage = {
 
 /** The token minted last, held in the Session DO's memory only. */
 export type HeldRuntimeToken = { parentId: string; token: string; renewAt: number } | null;
+type HeldRuntimeTokenContainer = { current: HeldRuntimeToken };
+
+function heldRuntimeToken(held: HeldRuntimeTokenContainer): HeldRuntimeToken {
+  return held.current;
+}
+
+type ParentRead = {
+  parent: SessionIngestRuntimeTokenRequest | null;
+  version: number;
+};
+
+type ParentCacheEntry = {
+  version: number;
+  cached: {
+    parent: SessionIngestRuntimeTokenRequest | null;
+    expiresAt: number;
+  } | null;
+  inflight: { version: number; promise: Promise<ParentRead> } | null;
+};
+
+const parentCaches = new Map<Storage, ParentCacheEntry>();
+
+function parentCacheEntryFor(storage: Storage): ParentCacheEntry {
+  let entry = parentCaches.get(storage);
+  if (entry === undefined) {
+    entry = { version: 0, cached: null, inflight: null };
+  } else {
+    parentCaches.delete(storage);
+  }
+  parentCaches.set(storage, entry);
+  while (parentCaches.size > SESSION_INGEST_PARENT_CACHE_MAX_ENTRIES) {
+    const oldest = parentCaches.keys().next().value;
+    if (oldest === undefined) break;
+    parentCaches.delete(oldest);
+  }
+  return entry;
+}
+
+function invalidateParentCache(storage: Storage): void {
+  const entry = parentCacheEntryFor(storage);
+  entry.version += 1;
+  entry.cached = null;
+  entry.inflight = null;
+}
 
 /**
  * Records the parent lease a runtime lease registered at UTS; a new parent replaces the old. It
@@ -62,16 +109,43 @@ export async function recordSessionIngestRuntimeParent(
     root_session_id: parent.rootSessionId,
     org_id: parent.orgId,
   });
-  await storage.put(SESSION_INGEST_RUNTIME_PARENT_KEY, request);
+  // Bump the version on both sides of the write so reads begun before or during the write cannot
+  // populate the cache with the previous generation once it settles.
+  invalidateParentCache(storage);
+  try {
+    await storage.put(SESSION_INGEST_RUNTIME_PARENT_KEY, request);
+  } finally {
+    invalidateParentCache(storage);
+  }
 }
 
-async function readParentRequest(
-  storage: Storage
-): Promise<SessionIngestRuntimeTokenRequest | null> {
-  const parsed = SessionIngestRuntimeTokenRequestSchema.safeParse(
-    await storage.get<unknown>(SESSION_INGEST_RUNTIME_PARENT_KEY)
-  );
-  return parsed.success ? parsed.data : null;
+async function readParentState(storage: Storage, now: () => number): Promise<ParentRead> {
+  const entry = parentCacheEntryFor(storage);
+  if (entry.cached !== null && entry.cached.expiresAt > now()) {
+    return { parent: entry.cached.parent, version: entry.version };
+  }
+  const version = entry.version;
+  if (entry.inflight !== null && entry.inflight.version === version) {
+    return entry.inflight.promise;
+  }
+  const promise = (async () => {
+    const parsed = SessionIngestRuntimeTokenRequestSchema.safeParse(
+      await storage.get<unknown>(SESSION_INGEST_RUNTIME_PARENT_KEY)
+    );
+    const parent = parsed.success ? parsed.data : null;
+    if (entry.version === version) {
+      entry.cached = { parent, expiresAt: now() + SESSION_INGEST_PARENT_CACHE_TTL_MS };
+    }
+    return { parent, version };
+  })();
+  const inflight = { version, promise };
+  entry.inflight = inflight;
+  promise
+    .finally(() => {
+      if (entry.inflight === inflight) entry.inflight = null;
+    })
+    .catch(() => undefined);
+  return promise;
 }
 
 /**
@@ -142,6 +216,47 @@ async function mintFromParent(
   return { status: 'issued', token: answer.access_token, expiresIn: answer.expires_in };
 }
 
+const inFlightMints = new WeakMap<HeldRuntimeTokenContainer, Map<string, Promise<string>>>();
+
+function mintSessionIngestRuntimeToken(
+  input: {
+    env: SessionIngestRuntimeEnv;
+    ctx?: SecretsExecutionContext;
+    held: HeldRuntimeTokenContainer;
+    now?: () => number;
+  },
+  parent: SessionIngestRuntimeTokenRequest,
+  version: number
+): Promise<string> {
+  const existingMap = inFlightMints.get(input.held);
+  const byParent = existingMap ?? new Map<string, Promise<string>>();
+  if (existingMap === undefined) inFlightMints.set(input.held, byParent);
+  const key = `${version}\u0000${parent.parent_id}`;
+  const existing = byParent.get(key);
+  if (existing !== undefined) return existing;
+  const startedAt = (input.now ?? Date.now)();
+  const promise = (async () => {
+    const answer = await mintFromParent(input.env, parent, input.ctx);
+    if (answer.status === 'denied') throw new SessionIngestRuntimeDeniedError();
+    input.held.current = {
+      parentId: parent.parent_id,
+      token: answer.token,
+      renewAt: startedAt + answer.expiresIn * 1000 - RENEW_BEFORE_MS,
+    };
+    return answer.token;
+  })();
+  byParent.set(key, promise);
+  promise
+    .finally(() => {
+      if (byParent.get(key) === promise) {
+        byParent.delete(key);
+        if (byParent.size === 0) inFlightMints.delete(input.held);
+      }
+    })
+    .catch(() => undefined);
+  return promise;
+}
+
 /**
  * The `session-ingest` token of a session whose runtime lease recorded a parent: the held token
  * while it has more than a minute left, else a new one from UTS. `undefined` when no parent is
@@ -158,9 +273,9 @@ export async function sessionIngestRuntimeToken(input: {
   beforeMint?: () => Promise<boolean>;
   now?: () => number;
 }): Promise<string | undefined> {
-  const parent = await readParentRequest(input.storage);
-  if (parent === null) return undefined;
   const now = input.now ?? Date.now;
+  const { parent, version } = await readParentState(input.storage, now);
+  if (parent === null) return undefined;
   const held = input.held.current;
   if (held !== null && held.parentId === parent.parent_id && held.renewAt > now()) {
     return held.token;
@@ -169,13 +284,9 @@ export async function sessionIngestRuntimeToken(input: {
   if (input.beforeMint && !(await input.beforeMint())) {
     throw new SessionIngestRuntimeDeniedError();
   }
-  const startedAt = now();
-  const answer = await mintFromParent(input.env, parent, input.ctx);
-  if (answer.status === 'denied') throw new SessionIngestRuntimeDeniedError();
-  input.held.current = {
-    parentId: parent.parent_id,
-    token: answer.token,
-    renewAt: startedAt + answer.expiresIn * 1000 - RENEW_BEFORE_MS,
-  };
-  return answer.token;
+  const renewed = heldRuntimeToken(input.held);
+  if (renewed !== null && renewed.parentId === parent.parent_id && renewed.renewAt > now()) {
+    return renewed.token;
+  }
+  return mintSessionIngestRuntimeToken(input, parent, version);
 }

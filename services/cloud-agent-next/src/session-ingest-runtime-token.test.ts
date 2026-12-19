@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type HeldRuntimeToken,
   recordSessionIngestRuntimeParent,
+  SESSION_INGEST_PARENT_CACHE_MAX_ENTRIES,
+  SESSION_INGEST_PARENT_CACHE_TTL_MS,
   SessionIngestRuntimeDeniedError,
   sessionIngestRuntimeToken,
 } from './session-ingest-runtime-token.js';
@@ -15,9 +17,14 @@ const PARENT = {
 
 function memoryStorage() {
   const map = new Map<string, unknown>();
+  let reads = 0;
   return {
-    get: async <T>(key: string) => map.get(key) as T | undefined,
+    get: async <T>(key: string) => {
+      reads += 1;
+      return map.get(key) as T | undefined;
+    },
     put: async (key: string, value: unknown) => void map.set(key, value),
+    getReads: () => reads,
   };
 }
 
@@ -160,5 +167,220 @@ describe('sessionIngestRuntimeToken', () => {
     await recordSessionIngestRuntimeParent(storage, PARENT);
     const held = { current: null as HeldRuntimeToken };
     await expect(sessionIngestRuntimeToken({ env, storage, held })).rejects.toThrow('503');
+  });
+
+  it('caches an absent parent and expires it after the TTL', async () => {
+    const { env } = mintEnv();
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const storage = memoryStorage();
+    const held = { current: null as HeldRuntimeToken };
+    let now = 1_000_000;
+    const read = () => sessionIngestRuntimeToken({ env, storage, held, now: () => now });
+    expect(await read()).toBeUndefined();
+    expect(await read()).toBeUndefined();
+    expect(storage.getReads()).toBe(1);
+    expect(fetch).not.toHaveBeenCalled();
+    now += SESSION_INGEST_PARENT_CACHE_TTL_MS;
+    expect(await read()).toBeUndefined();
+    expect(storage.getReads()).toBe(2);
+  });
+
+  it('caches a resolved parent and refreshes it after the TTL', async () => {
+    const { env, sts } = mintEnv();
+    const fetch = vi.fn().mockResolvedValue(answer(200, 'runtime-1'));
+    vi.stubGlobal('fetch', fetch);
+    const storage = memoryStorage();
+    await recordSessionIngestRuntimeParent(storage, PARENT);
+    const held = { current: null as HeldRuntimeToken };
+    let now = 1_000_000;
+    const read = () => sessionIngestRuntimeToken({ env, storage, held, now: () => now });
+    expect(await read()).toBe('runtime-1');
+    expect(await read()).toBe('runtime-1');
+    expect(storage.getReads()).toBe(1);
+    expect(sts.mints).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    now += SESSION_INGEST_PARENT_CACHE_TTL_MS;
+    expect(await read()).toBe('runtime-1');
+    expect(storage.getReads()).toBe(2);
+  });
+
+  it('invalidates the parent cache on writes and discards stale in-flight reads', async () => {
+    const { env, sts } = mintEnv();
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(answer(200, 'runtime-old'))
+      .mockResolvedValueOnce(answer(200, 'runtime-new'));
+    vi.stubGlobal('fetch', fetch);
+    const map = new Map<string, unknown>();
+    let reads = 0;
+    let releaseFirstRead: () => void = () => undefined;
+    const firstReadGate = new Promise<void>(resolve => {
+      releaseFirstRead = resolve;
+    });
+    const storage = {
+      get: async <T>(key: string) => {
+        reads += 1;
+        const value = map.get(key);
+        if (reads === 1) await firstReadGate;
+        return value as T | undefined;
+      },
+      put: async (key: string, value: unknown) => void map.set(key, value),
+    };
+    await recordSessionIngestRuntimeParent(storage, PARENT);
+    const held = { current: null as HeldRuntimeToken };
+    const read = () => sessionIngestRuntimeToken({ env, storage, held });
+    const stale = read();
+    const parent2 = {
+      ...PARENT,
+      parentId: '11111111-2222-4333-8444-555555555555',
+      rootSessionId: 'ses_22222222222222222222222222',
+    };
+    await recordSessionIngestRuntimeParent(storage, parent2);
+    releaseFirstRead();
+    expect(await stale).toBe('runtime-old');
+    expect(await read()).toBe('runtime-new');
+    expect(reads).toBe(2);
+    expect(sts.mints).toBe(1);
+    const bodies = fetch.mock.calls.map(([, init]) => JSON.parse(init.body));
+    expect(bodies[1]).toEqual({
+      parent_id: parent2.parentId,
+      root_session_id: parent2.rootSessionId,
+      org_id: null,
+    });
+  });
+
+  it('coalesces concurrent cold parent reads and token mints', async () => {
+    const { env, sts } = mintEnv();
+    const fetch = vi.fn().mockResolvedValue(answer(200, 'runtime-1'));
+    vi.stubGlobal('fetch', fetch);
+    const storage = memoryStorage();
+    await recordSessionIngestRuntimeParent(storage, PARENT);
+    const held = { current: null as HeldRuntimeToken };
+    const read = () => sessionIngestRuntimeToken({ env, storage, held });
+    const [first, second] = await Promise.all([read(), read()]);
+    expect(first).toBe('runtime-1');
+    expect(second).toBe('runtime-1');
+    expect(storage.getReads()).toBe(1);
+    expect(sts.mints).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces concurrent token mints for a warm parent', async () => {
+    const { env, sts } = mintEnv();
+    const fetch = vi.fn().mockResolvedValue(answer(200, 'runtime-1'));
+    vi.stubGlobal('fetch', fetch);
+    const storage = memoryStorage();
+    await recordSessionIngestRuntimeParent(storage, PARENT);
+    const held: { current: HeldRuntimeToken } = {
+      current: {
+        parentId: PARENT.parentId,
+        token: 'warm',
+        renewAt: 2_000_000,
+      },
+    };
+    const now = () => 1_000_000;
+    const read = () => sessionIngestRuntimeToken({ env, storage, held, now });
+    expect(await read()).toBe('warm');
+    expect(storage.getReads()).toBe(1);
+    expect(sts.mints).toBe(0);
+    held.current = null;
+    const [first, second] = await Promise.all([read(), read()]);
+    expect(first).toBe('runtime-1');
+    expect(second).toBe('runtime-1');
+    expect(storage.getReads()).toBe(1);
+    expect(sts.mints).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs every caller beforeMint admission before joining a mint', async () => {
+    const { env, sts } = mintEnv();
+    let releaseFetch: () => void = () => undefined;
+    const fetchGate = new Promise<void>(resolve => {
+      releaseFetch = resolve;
+    });
+    let signalFetch: () => void = () => undefined;
+    const fetchStarted = new Promise<void>(resolve => {
+      signalFetch = resolve;
+    });
+    const fetch = vi.fn(async () => {
+      signalFetch();
+      await fetchGate;
+      return answer(200, 'runtime-1');
+    });
+    vi.stubGlobal('fetch', fetch);
+    const storage = memoryStorage();
+    await recordSessionIngestRuntimeParent(storage, PARENT);
+    const held: { current: HeldRuntimeToken } = {
+      current: {
+        parentId: PARENT.parentId,
+        token: 'warm',
+        renewAt: 2_000_000,
+      },
+    };
+    const now = () => 1_000_000;
+    expect(await sessionIngestRuntimeToken({ env, storage, held, now })).toBe('warm');
+    expect(storage.getReads()).toBe(1);
+    held.current = null;
+    const admitted = sessionIngestRuntimeToken({ env, storage, held, now });
+    await fetchStarted;
+    const declined = sessionIngestRuntimeToken({
+      env,
+      storage,
+      held,
+      now,
+      beforeMint: async () => false,
+    });
+    await Promise.resolve();
+    releaseFetch();
+    await expect(declined).rejects.toBeInstanceOf(SessionIngestRuntimeDeniedError);
+    await expect(admitted).resolves.toBe('runtime-1');
+    expect(sts.mints).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not cache a failed or denied mint and clears the in-flight slot', async () => {
+    const { env, sts } = mintEnv();
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(answer(503))
+      .mockResolvedValueOnce(answer(400))
+      .mockResolvedValueOnce(answer(200, 'runtime-final'));
+    vi.stubGlobal('fetch', fetch);
+    const storage = memoryStorage();
+    await recordSessionIngestRuntimeParent(storage, PARENT);
+    const held = { current: null as HeldRuntimeToken };
+    const read = () => sessionIngestRuntimeToken({ env, storage, held });
+    await expect(read()).rejects.toThrow('503');
+    await expect(read()).rejects.toBeInstanceOf(SessionIngestRuntimeDeniedError);
+    expect(await read()).toBe('runtime-final');
+    expect(storage.getReads()).toBe(1);
+    expect(sts.mints).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('bounds the parent cache with eviction', async () => {
+    const { env } = mintEnv();
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const held: { current: HeldRuntimeToken } = {
+      current: {
+        parentId: PARENT.parentId,
+        token: 'warm',
+        renewAt: Number.MAX_SAFE_INTEGER,
+      },
+    };
+    const storages = Array.from({ length: SESSION_INGEST_PARENT_CACHE_MAX_ENTRIES + 1 }, () =>
+      memoryStorage()
+    );
+    for (const storage of storages) {
+      await recordSessionIngestRuntimeParent(storage, PARENT);
+      expect(await sessionIngestRuntimeToken({ env, storage, held })).toBe('warm');
+    }
+    const first = storages[0]!;
+    expect(first.getReads()).toBe(1);
+    expect(await sessionIngestRuntimeToken({ env, storage: first, held })).toBe('warm');
+    expect(first.getReads()).toBe(2);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

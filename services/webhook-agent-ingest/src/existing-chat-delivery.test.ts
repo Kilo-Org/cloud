@@ -23,6 +23,7 @@ import {
   CreatorExecutionAuthorizationError,
   PersonalExecutionAuthorizationError,
 } from './services/token-minting-service';
+import { mintAndCacheToken } from './services/token-cache';
 import { logger } from './util/logger';
 
 const chatId = 'workspace_00000000-0000-4000-8000-000000000003';
@@ -288,6 +289,38 @@ describe('deliverExistingChatMessage', () => {
     });
     expect(h.sendTokens).toEqual(['creator-token']);
   });
+
+  it.each([
+    [
+      'a blocked owner',
+      new PersonalExecutionAuthorizationError('blocked'),
+      'The owner of the target Cloud Agent chat is blocked or no longer exists.',
+    ],
+    [
+      'a blocked creator',
+      new CreatorExecutionAuthorizationError('Creator execution user is blocked or deleted'),
+      'Creator execution user is blocked or deleted',
+    ],
+  ])(
+    'maps a %s error from a concurrent token mint awaited by the cache lookup',
+    async (_label, error, expectedMessage) => {
+      const h = makeHarness();
+      const mint = Promise.withResolvers<{ token: string; userId: string; isBot: boolean }>();
+      mockMintToken.mockReturnValueOnce(mint.promise);
+
+      const pendingMint = mintAndCacheToken(h.env, h.config).catch((caught: unknown) => caught);
+      const delivery = deliverExistingChatMessage(h.env, h.stub, h.request, h.config);
+      mint.reject(error);
+
+      await expect(delivery).rejects.toMatchObject({
+        message: expectedMessage,
+        retryable: false,
+      });
+      expect(await pendingMint).toBe(error);
+      expect(h.cache.get).not.toHaveBeenCalled();
+      expect(h.sendCalls).toHaveLength(0);
+    }
+  );
 
   it('maps authorization errors to non-retryable delivery errors and rethrows others', async () => {
     const personal = makeHarness();

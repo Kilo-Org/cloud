@@ -1,4 +1,5 @@
 import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { SessionMetricsParamsSchema } from '@kilocode/worker-utils';
 import { SessionItemSchema } from '../types/session-sync';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
@@ -1304,9 +1305,33 @@ describe('SessionIngestDO live activity + cost persist', () => {
       limit: () => authority,
       for: async () => [{ id: 'fixture' }],
     };
+    const pgDialect = new PgDialect();
+    const execute = vi.fn(async (query: SQL) => {
+      const { params } = pgDialect.sqlToQuery(query);
+      const organizationId =
+        params.find(
+          (value): value is string =>
+            typeof value === 'string' &&
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+        ) ?? null;
+      return {
+        rows: [
+          {
+            revision: 'rev_live',
+            organization_id: organizationId,
+            cloud_agent_session_id: null,
+            cloud_agent_session_scope_id: null,
+            cloud_agent_worktree_id: null,
+            direct_member: organizationId !== null,
+            inherited_member: false,
+          },
+        ],
+      };
+    });
     const pg = {
       update: pgUpdate,
       select: () => authority,
+      execute,
       insert: () => ({ values: () => ({ onConflictDoUpdate: async () => undefined }) }),
     };
     dbClientMocks.getWorkerDb.mockReturnValue({

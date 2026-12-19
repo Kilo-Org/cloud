@@ -5,7 +5,6 @@ import { RoutingTableSchema, type RoutingTable } from '@kilocode/auto-routing-co
 import {
   PoolAuditCatalogSchema,
   auditPlatformPools,
-  normalizeBaseModelKey,
   parseAaRows,
   validateAaSnapshot,
   type MatchedCandidateInput,
@@ -76,7 +75,10 @@ async function main() {
     .toSorted((a, b) => a.id.length - b.id.length || a.id.localeCompare(b.id));
   for (const m of concreteModels) {
     const tail = m.id.split('/').pop() ?? m.id;
-    const key = normalizeBaseModelKey(tail);
+    const key = tail
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
     const resolvedId = aliasByTarget.get(m.id) ?? m.id;
     const existing = catalogByNorm.get(key);
     if (!existing) {

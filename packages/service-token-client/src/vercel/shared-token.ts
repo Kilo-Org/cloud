@@ -72,7 +72,7 @@
  * 2b) makes no cache call.
  */
 
-import { VERCEL_ISSUER_PREFIX } from '@kilocode/sts-contracts';
+import { isVercelCustomEnvironment, isVercelExchangedFunctionToken } from '@kilocode/sts-contracts';
 
 /** The part of `getCache()` from `@vercel/functions` this uses. */
 export type SharedCache = {
@@ -207,40 +207,13 @@ function deploymentOf(claims: Record<string, unknown> | null): string | null {
   return parts.join('\n');
 }
 
-/** The exchange's issuer is the team slug form `VERCEL_ISSUER_PREFIX/<team slug>` (sts-contracts). */
-
-/**
- * STS's checks of an exchanged token besides its signature and deployment (`services/sts` README,
- * "Vercel"): the issuer is the team slug form of its own `owner`, and `act` names that team's
- * default audience, the base token's, with no nested `act`. A token that fails them is never
- * stored nor served: STS would refuse it, and for a token this instance exchanged `invalidate`
- * would keep it and write the refusal marker.
- */
-function isExchangedFunctionToken(claims: Record<string, unknown>): boolean {
-  const owner = claims.owner;
-  if (typeof owner !== 'string' || owner === '' || owner.includes('/')) return false;
-  if (claims.iss !== `${VERCEL_ISSUER_PREFIX}${owner}`) return false;
-  const act = claims.act;
-  if (typeof act !== 'object' || act === null || Array.isArray(act) || 'act' in act) return false;
-  return 'aud' in act && act.aud === `https://vercel.com/${owner}`;
-}
-
-/**
- * Step 2b: a custom environment may share the preview Runtime Cache partition (Vercel documents
- * separate partitions for `preview` and `production` only), so its token stays in memory.
- */
-function isCustomEnvironment(claims: Record<string, unknown>): boolean {
-  if (claims.custom_environment_id !== undefined) return true;
-  return claims.environment !== 'preview' && claims.environment !== 'production';
-}
-
 function asEntry(value: unknown, deployment: string, audience: string): Entry | null {
   if (typeof value !== 'object' || value === null) return null;
   if (!('token' in value) || typeof value.token !== 'string') return null;
   if (!('exp' in value) || typeof value.exp !== 'number') return null;
   const claims = claimsOf(value.token);
   if (claims === null || claims.aud !== audience || claims.exp !== value.exp) return null;
-  if (deploymentOf(claims) !== deployment || !isExchangedFunctionToken(claims)) return null;
+  if (deploymentOf(claims) !== deployment || !isVercelExchangedFunctionToken(claims)) return null;
   return { token: value.token, exp: value.exp };
 }
 
@@ -381,12 +354,12 @@ export class SharedExchangedToken {
       // A concurrent request dropped the refused token first and this instance holds its
       // replacement: the caller may ask once more for that one, unless STS refuses this
       // deployment's freshly exchanged tokens (a live refusal marker, step 2a).
-      if (claims !== null && isCustomEnvironment(claims)) return true;
+      if (claims !== null && isVercelCustomEnvironment(claims)) return true;
       return !(await this.readRefusedMarker(key));
     }
     // A cache that fails keeps no marker and no deletion; this instance still exchanges no more.
     if (!remembered.shared) {
-      if (claims !== null && isCustomEnvironment(claims)) return false;
+      if (claims !== null && isVercelCustomEnvironment(claims)) return false;
       await this.cache
         .set(`${key}:refused`, { refused: true }, { ttl: this.settings.refusedTtlSeconds })
         .catch(() => undefined);
@@ -456,7 +429,7 @@ export class SharedExchangedToken {
     ) {
       return true;
     }
-    if (isCustomEnvironment(claims) || this.dropped.has(key)) return false;
+    if (isVercelCustomEnvironment(claims) || this.dropped.has(key)) return false;
     const version = this.keyVersion.get(key) ?? 0;
     const bound = Promise.withResolvers<unknown>();
     const timer = setTimeout(() => bound.resolve(null), this.settings.deadlineMs);
@@ -588,7 +561,7 @@ export class SharedExchangedToken {
     if (baseClaims === null || deployment === null) {
       return fail('the base token lacks a deployment claim');
     }
-    const memoryOnly = isCustomEnvironment(baseClaims);
+    const memoryOnly = isVercelCustomEnvironment(baseClaims);
     const key = await cacheKey(deployment, audience);
     const claimKey = `${key}:claim`;
     const owner = crypto.randomUUID();

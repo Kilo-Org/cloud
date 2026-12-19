@@ -107,6 +107,8 @@ import {
   AudienceSchema,
   ScopeSchema,
   ServiceTokenClaimsSchema,
+  isVercelCustomEnvironment,
+  isVercelExchangedFunctionToken,
   mintResultHttpStatus,
   scopeAudience,
 } from './token';
@@ -963,5 +965,55 @@ describe('issuers', () => {
 
   it('reject the removed staging environment', () => {
     expect(StsEnvironmentSchema.safeParse('staging').success).toBe(false);
+  });
+});
+
+describe('Vercel exchanged function tokens', () => {
+  const valid = {
+    owner: 'acme',
+    iss: 'https://oidc.vercel.com/acme',
+    act: { aud: 'https://vercel.com/acme' },
+  };
+
+  it('accept a team exchanged token with the expected issuer', () => {
+    expect(isVercelExchangedFunctionToken(valid)).toBe(true);
+    expect(isVercelExchangedFunctionToken(valid, 'https://oidc.vercel.com/acme')).toBe(true);
+  });
+
+  it.each([
+    ['a non-string owner', { ...valid, owner: 1 }],
+    ['an empty owner', { ...valid, owner: '' }],
+    ['a nested owner', { owner: 'acme/project', iss: 'https://oidc.vercel.com/acme/project' }],
+    ['a mismatched issuer', { ...valid, iss: 'https://oidc.vercel.com/other' }],
+    ['a missing act', { owner: 'acme', iss: 'https://oidc.vercel.com/acme' }],
+    ['a null act', { ...valid, act: null }],
+    ['an array act', { ...valid, act: [] }],
+    ['a nested act', { ...valid, act: { aud: 'https://vercel.com/acme', act: {} } }],
+    ['an act without aud', { ...valid, act: {} }],
+    ['an act with another audience', { ...valid, act: { aud: 'https://vercel.com/other' } }],
+  ])('refuse %s', (_name, claims) => {
+    expect(isVercelExchangedFunctionToken(claims)).toBe(false);
+  });
+
+  it('refuse a valid token whose issuer differs from the expected issuer', () => {
+    expect(isVercelExchangedFunctionToken(valid, 'https://oidc.vercel.com/other')).toBe(false);
+  });
+});
+
+describe('Vercel custom environments', () => {
+  it('treat preview and production without a custom id as standard', () => {
+    expect(isVercelCustomEnvironment({ environment: 'preview' })).toBe(false);
+    expect(isVercelCustomEnvironment({ environment: 'production' })).toBe(false);
+  });
+
+  it('treat a token carrying a custom environment id as custom', () => {
+    expect(
+      isVercelCustomEnvironment({ environment: 'production', custom_environment_id: 'env_1' })
+    ).toBe(true);
+  });
+
+  it('treat an absent or non-standard environment as custom', () => {
+    expect(isVercelCustomEnvironment({})).toBe(true);
+    expect(isVercelCustomEnvironment({ environment: 'qa' })).toBe(true);
   });
 });

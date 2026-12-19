@@ -54,6 +54,40 @@ export const STS_TOKEN_HTTP_PATH = '/v1/token';
 /** Issuer prefix of a Vercel team token: `https://oidc.vercel.com/<team slug>`. */
 export const VERCEL_ISSUER_PREFIX = 'https://oidc.vercel.com/';
 
+/** Audience prefix of a Vercel team's default audience: `https://vercel.com/<team slug>`. */
+export const VERCEL_DEFAULT_AUDIENCE_PREFIX = 'https://vercel.com/';
+
+/** Vercel environments with their own cache partition; any other counts as custom. */
+export const VERCEL_STANDARD_ENVIRONMENTS = ['preview', 'production'] as const;
+
+/**
+ * True when a Vercel exchanged function token carries the provenance STS requires: `owner` is a
+ * single team-slug segment, `iss` is that team's issuer (and `expectedIssuer` when supplied), and
+ * `act` is an unnested object whose `aud` is that team's default audience.
+ */
+export function isVercelExchangedFunctionToken(
+  claims: Record<string, unknown>,
+  expectedIssuer?: string
+): boolean {
+  const owner = claims.owner;
+  if (typeof owner !== 'string' || owner === '' || owner.includes('/')) return false;
+  const issuer = `${VERCEL_ISSUER_PREFIX}${owner}`;
+  if (claims.iss !== issuer) return false;
+  if (expectedIssuer !== undefined && claims.iss !== expectedIssuer) return false;
+  const act = claims.act;
+  if (typeof act !== 'object' || act === null || Array.isArray(act) || 'act' in act) return false;
+  return 'aud' in act && act.aud === `${VERCEL_DEFAULT_AUDIENCE_PREFIX}${owner}`;
+}
+
+/**
+ * True when a Vercel token belongs to a custom environment, which may share the preview Runtime
+ * Cache partition: it carries `custom_environment_id`, or its `environment` is not a standard one.
+ */
+export function isVercelCustomEnvironment(claims: Record<string, unknown>): boolean {
+  if (claims.custom_environment_id !== undefined) return true;
+  return !(VERCEL_STANDARD_ENVIRONMENTS as readonly unknown[]).includes(claims.environment);
+}
+
 /**
  * The issuer `sts-local` serves: the local block of `services/sts/wrangler.jsonc` runs the
  * development environment and signs with its own keys, served at this origin's

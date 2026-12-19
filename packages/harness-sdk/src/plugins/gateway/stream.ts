@@ -10,7 +10,7 @@ import {
 import { raise } from '../../core/usage.js';
 import { sseReader } from './sse.js';
 import { isFailure, type Wire, type WirePart } from './wire/wire.js';
-import { closed, indexedCall, type OpenCall } from './indexed-calls.js';
+import { callChars, checkCallSize, closed, indexedCall, type OpenCall } from './indexed-calls.js';
 
 /**
  * Where a call gets the handle that cancels it.
@@ -101,6 +101,8 @@ interface Tally {
   indexed: Map<string, OpenCall> | undefined;
   /** Whether the model asked for anything. It decides the stop reason. */
   called: boolean;
+  /** Characters buffered across all open tool calls, sequential and indexed. */
+  buffered: number;
 }
 
 /** Nothing to report from this frame. One value, so no frame allocates a list. */
@@ -110,17 +112,16 @@ const nothing: readonly ModelEvent[] = [];
 const ending = (tally: Tally): readonly ModelEvent[] => {
   const held = tally.open;
   tally.open = undefined;
+  if (held !== undefined) {
+    tally.buffered -= callChars(held);
+  }
   return closed(held);
 };
 
 /**
- * Collects the pieces of a tool call into one event, and passes everything else
- * through untouched.
- *
- * A call closes on the frame that says so, and on the frame that opens the next
- * one: one shape sends no closing frame at all, so opening a second call is
- * what ends the first. What is still open when the stream ends is closed by
- * `lastOf`.
+ * Collects each tool call's pieces into one event, and passes everything else
+ * through unchanged. A call closes on its closing frame, on the frame that
+ * opens the next one, or at the end of the stream.
  */
 const collect = (tally: Tally, part: WirePart): readonly ModelEvent[] => {
   if (
@@ -132,19 +133,33 @@ const collect = (tally: Tally, part: WirePart): readonly ModelEvent[] => {
   return collectSequential(tally, part);
 };
 
+type CallStart = Extract<WirePart, { readonly kind: 'callStart' }>;
+
+const startSequential = (tally: Tally, part: CallStart): readonly ModelEvent[] => {
+  const ended = ending(tally);
+  const text = part.text ?? '';
+  const next = tally.buffered + part.id.length + part.name.length + text.length;
+  tally.buffered = checkCallSize(next, part.name.length, text.length);
+  tally.open = { id: part.id, name: part.name, text };
+  tally.called = true;
+  return ended;
+};
+
+const appendSequential = (tally: Tally, held: OpenCall, text: string): readonly ModelEvent[] => {
+  const next = tally.buffered + text.length;
+  tally.buffered = checkCallSize(next, held.name.length, held.text.length + text.length);
+  held.text += text;
+  return nothing;
+};
+
 const collectSequential = (tally: Tally, part: WirePart): readonly ModelEvent[] => {
   switch (part.kind) {
     case 'callStart': {
-      const ended = ending(tally);
-      tally.open = { id: part.id, name: part.name, text: part.text ?? '' };
-      tally.called = true;
-      return ended;
+      return startSequential(tally, part);
     }
     case 'callArguments': {
-      if (tally.open !== undefined) {
-        tally.open.text += part.text;
-      }
-      return nothing;
+      const held = tally.open;
+      return held === undefined ? nothing : appendSequential(tally, held, part.text);
     }
     case 'callEnd': {
       return ending(tally);
@@ -182,10 +197,8 @@ const read = (wire: Wire, tally: Tally, event: unknown): readonly ModelEvent[] =
 };
 
 /**
- * One frame, as the stream sees it. Two operators where there were five, and
- * the Effect stays because a body that will not parse and a failure the
- * provider reported mid-answer are both the end of the call and have to fail
- * it. What was worth removing was the four `Ref`s, not this.
+ * One frame as the stream sees it. A body that will not parse and a failure
+ * the provider reports mid-answer both end the call.
  */
 const eventsOf = (
   wire: Wire,
@@ -193,15 +206,16 @@ const eventsOf = (
   data: string
 ): Effect.Effect<readonly ModelEvent[], ModelError> =>
   Effect.try({
-    try: (): unknown => JSON.parse(data),
-    catch: cause => new ModelError({ reason: 'body', cause }),
-  }).pipe(
-    Effect.flatMap(event =>
-      (wire.isFailure?.(event) ?? isFailure(event))
-        ? Effect.fail(new ModelError({ reason: 'stream', cause: event }))
-        : Effect.succeed(read(wire, tally, event))
-    )
-  );
+    try: (): readonly ModelEvent[] => {
+      const event: unknown = JSON.parse(data);
+      if (wire.isFailure?.(event) ?? isFailure(event)) {
+        throw new ModelError({ reason: 'stream', cause: event });
+      }
+      return read(wire, tally, event);
+    },
+    catch: cause =>
+      cause instanceof ModelError ? cause : new ModelError({ reason: 'body', cause }),
+  });
 
 /**
  * Why the model really stopped.
@@ -222,15 +236,12 @@ const reasonOf = (stop: StopReason, called: boolean): StopReason =>
  */
 const lastOf = (tally: Tally): Stream.Stream<ModelEvent> =>
   Stream.suspend(() => {
-    let ended = ending(tally);
-    if (tally.indexed !== undefined) {
-      const indexed = [...ended];
-      for (const held of tally.indexed.values()) {
-        indexed.push(...closed(held));
-      }
-      tally.indexed.clear();
-      ended = indexed;
+    const ended = [...ending(tally)];
+    for (const held of tally.indexed?.values() ?? []) {
+      ended.push(...closed(held));
+      tally.buffered -= callChars(held);
     }
+    tally.indexed?.clear();
     const done: ModelEvent = {
       kind: 'done',
       usage: tally.usage,
@@ -239,6 +250,9 @@ const lastOf = (tally: Tally): Stream.Stream<ModelEvent> =>
     };
     return Stream.fromIterable([...ended, done]);
   });
+
+const streamFail = (cause: unknown): ModelError =>
+  cause instanceof ModelError ? cause : new ModelError({ reason: 'stream', cause });
 
 /**
  * The handle lives as long as the stream, not as long as the request.
@@ -264,13 +278,14 @@ const modelStream = (
         open: undefined,
         indexed: undefined,
         called: false,
+        buffered: 0,
       };
       const wire = yield* selected;
       const frames = sseReader();
 
       return Stream.fromEffect(send(wire, handle)).pipe(
         Stream.flatMap(response => chunksOf(response, handle)),
-        Stream.map(chunk => frames(chunk)),
+        Stream.mapEffect(chunk => Effect.try({ try: () => frames(chunk), catch: streamFail })),
         Stream.flattenIterable,
         Stream.mapEffect(data => eventsOf(wire, tally, data)),
         Stream.flattenIterable,
@@ -279,5 +294,5 @@ const modelStream = (
     })
   );
 
-export { modelStream };
-export type { AbortHandle };
+export { collect, lastOf, modelStream };
+export type { AbortHandle, Tally };

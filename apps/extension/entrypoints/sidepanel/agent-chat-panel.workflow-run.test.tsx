@@ -77,6 +77,8 @@ vi.mock('./agent-conversation-storage', async importOriginal => {
       },
       true,
       true,
+      () => {},
+      () => {},
     ],
   };
 });

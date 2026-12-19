@@ -14,7 +14,11 @@ const storageMocks = vi.hoisted(() => ({
 vi.mock('#imports', () => ({ storage: storageMocks }));
 
 import { setAccountScope } from '@/src/shared/account-scope';
-import { useStoredAgentConversations } from './agent-conversation-storage';
+import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
+import {
+  updateStoredConversationEvents,
+  useStoredAgentConversations,
+} from './agent-conversation-storage';
 
 const mockGetItem = storageMocks.getItem;
 const mockRemoveItem = storageMocks.removeItem;
@@ -33,6 +37,25 @@ const storedConversationStore = {
   ],
   openConversationIds: ['stored'],
 };
+
+const streamingConversationStore = {
+  activeConversationId: 'stored',
+  conversations: [
+    {
+      events: [{ id: 'assistant-1', role: 'assistant', text: '', type: 'message' }],
+      id: 'stored',
+      title: 'Stored',
+    },
+  ],
+  openConversationIds: ['stored'],
+};
+
+const setAssistantText = (store: StoredAgentConversationStore, text: string) =>
+  updateStoredConversationEvents(store, 'stored', events =>
+    events.map(event =>
+      event.id === 'assistant-1' && event.type === 'message' ? { ...event, text } : event
+    )
+  );
 
 let hook: ReturnType<typeof useStoredAgentConversations> | undefined;
 
@@ -240,6 +263,42 @@ describe('useStoredAgentConversations persistence', () => {
     expect(mockRemoveItem).not.toHaveBeenCalled();
   });
 
+  it('refuses to flush a loaded store under another scope after an account switch', async () => {
+    const accountAKey = `${conversationKey}:account-a`;
+    const accountALegacyKey = `${legacyKey}:account-a`;
+    setAccountScope('account-a');
+    mockGetItem.mockImplementation((key: string) =>
+      Promise.resolve(key === accountAKey ? streamingConversationStore : undefined)
+    );
+    mockSetItem.mockResolvedValue(undefined);
+    mockRemoveItem.mockResolvedValue(undefined);
+
+    const rendered = renderHook();
+    await waitFor(() => {
+      expect(hook?.[2]).toBe(true);
+    });
+    await waitFor(() => {
+      expect(mockRemoveItem).toHaveBeenCalledWith(accountALegacyKey);
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    mockSetItem.mockClear();
+    mockRemoveItem.mockClear();
+
+    await act(async () => {
+      hook![4](current => setAssistantText(current, 'before sign-out'));
+    });
+    setAccountScope(null);
+    rendered.unmount();
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(mockSetItem).not.toHaveBeenCalled();
+    expect(mockRemoveItem).not.toHaveBeenCalled();
+  });
+
   it('retries legacy cleanup on the next store update after removeItem rejects', async () => {
     mockGetItem.mockImplementation((key: string) =>
       Promise.resolve(key === legacyKey ? [] : undefined)
@@ -297,6 +356,174 @@ describe('useStoredAgentConversations persistence', () => {
     expect(mockSetItem).toHaveBeenLastCalledWith(
       conversationKey,
       expect.objectContaining({ activeConversationId: 'newer' })
+    );
+  });
+
+  it('keeps streaming deltas in memory until an explicit flush writes once', async () => {
+    mockGetItem.mockImplementation((key: string) =>
+      Promise.resolve(key === conversationKey ? streamingConversationStore : undefined)
+    );
+    mockSetItem.mockResolvedValue(undefined);
+    mockRemoveItem.mockResolvedValue(undefined);
+
+    renderHook();
+    await waitFor(() => {
+      expect(hook?.[2]).toBe(true);
+    });
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(mockRemoveItem).toHaveBeenCalledTimes(1);
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    mockSetItem.mockClear();
+
+    await act(async () => {
+      hook![4](current => setAssistantText(current, 'partial'));
+      hook![4](current => setAssistantText(current, 'partial final'));
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(mockSetItem).not.toHaveBeenCalled();
+    expect(hook![0].conversations[0]!.events[0]).toStrictEqual({
+      id: 'assistant-1',
+      role: 'assistant',
+      text: 'partial final',
+      type: 'message',
+    });
+
+    await act(async () => {
+      hook![5]();
+    });
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(1);
+    });
+    expect(mockSetItem.mock.calls[0]?.[1]).toStrictEqual(
+      expect.objectContaining({
+        conversations: [
+          expect.objectContaining({
+            events: [
+              expect.objectContaining({
+                id: 'assistant-1',
+                role: 'assistant',
+                text: 'partial final',
+                type: 'message',
+              }),
+            ],
+          }),
+        ],
+      })
+    );
+  });
+
+  it('does not write on a clean flush and absorbs transient deltas into durable writes', async () => {
+    mockGetItem.mockImplementation((key: string) =>
+      Promise.resolve(key === conversationKey ? streamingConversationStore : undefined)
+    );
+    mockSetItem.mockResolvedValue(undefined);
+    mockRemoveItem.mockResolvedValue(undefined);
+
+    renderHook();
+    await waitFor(() => {
+      expect(hook?.[2]).toBe(true);
+    });
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(1);
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    mockSetItem.mockClear();
+
+    await act(async () => {
+      hook![5]();
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(mockSetItem).not.toHaveBeenCalled();
+
+    await act(async () => {
+      hook![4](current => setAssistantText(current, 'streamed'));
+    });
+    await act(async () => {
+      hook![1](current => ({ ...current, activeConversationId: 'stored' }));
+    });
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(1);
+    });
+    expect(mockSetItem.mock.calls[0]?.[1]).toStrictEqual(
+      expect.objectContaining({
+        conversations: [
+          expect.objectContaining({
+            events: [
+              expect.objectContaining({ id: 'assistant-1', text: 'streamed', type: 'message' }),
+            ],
+          }),
+        ],
+      })
+    );
+  });
+
+  it('flushes transient deltas on pagehide and unmount', async () => {
+    mockGetItem.mockImplementation((key: string) =>
+      Promise.resolve(key === conversationKey ? streamingConversationStore : undefined)
+    );
+    mockSetItem.mockResolvedValue(undefined);
+    mockRemoveItem.mockResolvedValue(undefined);
+
+    const rendered = renderHook();
+    await waitFor(() => {
+      expect(hook?.[2]).toBe(true);
+    });
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(1);
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    mockSetItem.mockClear();
+
+    await act(async () => {
+      hook![4](current => setAssistantText(current, 'before pagehide'));
+    });
+    await act(async () => {
+      globalThis.dispatchEvent(new Event('pagehide'));
+    });
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(1);
+    });
+    expect(mockSetItem.mock.calls[0]?.[1]).toStrictEqual(
+      expect.objectContaining({
+        conversations: [
+          expect.objectContaining({
+            events: [expect.objectContaining({ text: 'before pagehide' })],
+          }),
+        ],
+      })
+    );
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    mockSetItem.mockClear();
+    await act(async () => {
+      hook![4](current => setAssistantText(current, 'before unmount'));
+    });
+    rendered.unmount();
+    expect(mockSetItem).toHaveBeenCalledTimes(1);
+    expect(mockSetItem.mock.calls[0]?.[1]).toStrictEqual(
+      expect.objectContaining({
+        conversations: [
+          expect.objectContaining({
+            events: [expect.objectContaining({ text: 'before unmount' })],
+          }),
+        ],
+      })
     );
   });
 

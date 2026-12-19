@@ -351,6 +351,8 @@ export const AgentChatPanel = ({
     setConversationStore,
     isConversationStoreLoaded,
     isConversationStoreSettled,
+    setTransientConversationStore,
+    flushConversationStore,
   ] = useStoredAgentConversations(emptyDefaultConversationEvents);
   const { memories } = useAgentMemories();
   const { workflows } = useAgentWorkflows();
@@ -723,7 +725,7 @@ export const AgentChatPanel = ({
   };
 
   const updateAssistantMessage = (conversationId: string, eventId: string, text: string): void => {
-    setConversationStore(currentStore =>
+    setTransientConversationStore(currentStore =>
       updateStoredConversationEvents(currentStore, conversationId, currentEvents =>
         currentEvents.map(event =>
           event.id === eventId && event.type === 'message' && event.role === 'assistant'
@@ -735,7 +737,7 @@ export const AgentChatPanel = ({
   };
 
   const updateThinkingBlock = (conversationId: string, eventId: string, text: string): void => {
-    setConversationStore(currentStore =>
+    setTransientConversationStore(currentStore =>
       updateStoredConversationEvents(currentStore, conversationId, currentEvents =>
         currentEvents.map(event =>
           event.id === eventId && event.type === 'thinking' ? { ...event, text } : event
@@ -954,6 +956,8 @@ export const AgentChatPanel = ({
         workflowTools,
       });
     } finally {
+      // Persist the run's final streamed text once; transient deltas render from memory only.
+      flushConversationStore();
       /*
        * A closed, deleted or stopped run drops its state before this finally
        * runs (abortConversationRun), so isCurrentRun is false and the lease would
@@ -1217,6 +1221,7 @@ export const AgentChatPanel = ({
           currentIds.filter(currentId => currentId !== conversationId)
         );
         store.set(streamingMessageIdAtomFamily(conversationId), undefined);
+        flushConversationStore();
 
         // Same rule as startTurn's finally: an aborted run drops its pending message.
         if (

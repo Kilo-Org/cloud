@@ -2655,7 +2655,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     const user = await insertTestUser();
     const token = await mobileToken(user.id);
     const push = `push-${crypto.randomUUID()}`;
-    const activity = `activity-${crypto.randomUUID()}`;
+    const activity = crypto.randomUUID().replaceAll('-', '');
 
     await registerBoth(token, push, activity);
     expect(await data(await query('user.getMyPushTokens', undefined, token))).toEqual([
@@ -2709,7 +2709,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     const ownerToken = await mobileToken(owner.id);
     const otherToken = await mobileToken(other.id);
     const push = `push-${crypto.randomUUID()}`;
-    const activity = `activity-${crypto.randomUUID()}`;
+    const activity = crypto.randomUUID().replaceAll('-', '');
     await registerBoth(ownerToken, push, activity);
     const owned = (await data(
       await query(
@@ -2768,7 +2768,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     const firstToken = await mobileToken(first.id);
     const secondToken = await mobileToken(second.id);
     const push = `push-${crypto.randomUUID()}`;
-    const activity = `activity-${crypto.randomUUID()}`;
+    const activity = crypto.randomUUID().replaceAll('-', '');
 
     await registerBoth(firstToken, push, activity);
     await registerBoth(firstToken, push, activity);
@@ -2869,7 +2869,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
   test('refuses a token another account holds in a different session', async () => {
     const owner = await insertTestUser();
     const other = await insertTestUser();
-    const activity = `activity-${crypto.randomUUID()}`;
+    const activity = crypto.randomUUID().replaceAll('-', '');
     await data(
       await mutate('user.registerActivityToken', deviceCard(activity), await mobileToken(owner.id))
     );
@@ -2888,7 +2888,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
   test('one account registers its token for the device and several sessions', async () => {
     const owner = await insertTestUser();
     const token = await mobileToken(owner.id);
-    const activity = `activity-${crypto.randomUUID()}`;
+    const activity = crypto.randomUUID().replaceAll('-', '');
 
     await data(await mutate('user.registerActivityToken', deviceCard(activity), token));
     for (const sessionId of [await ownSession(owner.id), await ownSession(owner.id)]) {
@@ -2907,7 +2907,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
   test('a legacy bearer still registers a token another account holds in a different session', async () => {
     const first = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     const second = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-    const activity = `activity-${crypto.randomUUID()}`;
+    const activity = crypto.randomUUID().replaceAll('-', '');
     const legacy = (user: typeof first) =>
       generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
 
@@ -2929,7 +2929,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     for (let round = 0; round < 8; round += 1) {
       const first = await insertTestUser();
       const second = await insertTestUser();
-      const activity = `activity-${crypto.randomUUID()}`;
+      const activity = crypto.randomUUID().replaceAll('-', '');
       const firstInput = deviceCard(activity);
       const secondInput = sessionCard(activity, await ownSession(second.id));
       const [firstToken, secondToken] = [await mobileToken(first.id), await mobileToken(second.id)];
@@ -3081,7 +3081,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       const user = await insertTestUser();
       const token = await mobileToken(user.id, { sid: SID_A });
       const push = `push-${crypto.randomUUID()}`;
-      const activity = `activity-${crypto.randomUUID()}`;
+      const activity = crypto.randomUUID().replaceAll('-', '');
 
       const pushVersion = await registration(
         await mutate('user.registerPushToken', pushInput(push), token)
@@ -3156,7 +3156,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       const firstToken = await mobileToken(first.id, { sid: SID_A });
       const secondToken = await mobileToken(second.id, { sid: SID_B });
       const push = `push-${crypto.randomUUID()}`;
-      const activity = `activity-${crypto.randomUUID()}`;
+      const activity = crypto.randomUUID().replaceAll('-', '');
       const firstSession = await ownSession(first.id);
       await data(await mutate('user.registerPushToken', pushInput(push), firstToken));
       await data(await mutate('user.registerActivityToken', deviceCard(activity), firstToken));
@@ -3194,7 +3194,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       const first = await insertTestUser();
       const second = await insertTestUser();
       const push = `push-${crypto.randomUUID()}`;
-      const activity = `activity-${crypto.randomUUID()}`;
+      const activity = crypto.randomUUID().replaceAll('-', '');
       const firstToken = await mobileToken(first.id, { sid: SID_A });
       await data(await mutate('user.registerPushToken', pushInput(push), firstToken));
       await data(await mutate('user.registerActivityToken', deviceCard(activity), firstToken));
@@ -3543,7 +3543,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
   test("a legacy bearer still takes over another account's activity token", async () => {
     const first = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     const second = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-    const activity = `activity-${crypto.randomUUID()}`;
+    const activity = crypto.randomUUID().replaceAll('-', '');
     const input = {
       token: activity,
       kind: 'android_ongoing',
@@ -3567,7 +3567,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
     const push = `push-${crypto.randomUUID()}`;
-    const activity = `activity-${crypto.randomUUID()}`;
+    const activity = crypto.randomUUID().replaceAll('-', '');
 
     await registerBoth(token, push, activity);
     expect(await pushOwners(push)).toEqual([{ userId: user.id }]);

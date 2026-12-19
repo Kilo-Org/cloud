@@ -8,6 +8,7 @@ import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snap
 import { lockActivityToken } from '@/lib/activity-token-lock';
 import { authenticateHomeWidget } from '@/lib/auth/home-widget-credential';
 import { homeWidgetJson, homeWidgetRequest } from '@/lib/home-widget-http';
+import { canonicalizeApnsDeviceToken } from '@/lib/apns-device-token';
 
 const bodySchema = z
   .object({
@@ -33,7 +34,8 @@ export async function POST(request: NextRequest) {
     }
     const parsed = bodySchema.safeParse(raw);
     if (!parsed.success) throw new TRPCError({ code: 'BAD_REQUEST' });
-    const { token, enabled } = parsed.data;
+    const token = canonicalizeApnsDeviceToken(parsed.data.token);
+    const { enabled } = parsed.data;
     const sequence = parsed.data.sequence;
     const grantId = principal.grantId;
     // Only the legacy credential binds no grant; every UTS-authorized widget carries one.

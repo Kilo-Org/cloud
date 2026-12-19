@@ -1,5 +1,5 @@
 import { fetchWithTimeout } from '@kilocode/worker-utils';
-import { signApnsJwt, type ApnsCredentials } from './apns-live-activity';
+import { isValidApnsDeviceToken, signApnsJwt, type ApnsCredentials } from './apns-live-activity';
 
 const WIDGET_APNS_TIMEOUT_MS = 10_000;
 
@@ -9,6 +9,9 @@ export function buildWidgetApnsRequest(params: {
   credentials: ApnsCredentials;
   authorizationJwt: string;
 }) {
+  if (!isValidApnsDeviceToken(params.token)) {
+    throw new Error('Invalid APNs device token');
+  }
   return {
     url: `https://api.push.apple.com/3/device/${params.token}`,
     headers: {
@@ -34,6 +37,7 @@ export async function sendWidgetApns(params: {
   const authorizationJwt = await signApnsJwt(params.credentials, Math.floor(Date.now() / 1000));
   await Promise.all(
     params.tokens.map(async token => {
+      if (!isValidApnsDeviceToken(token)) return;
       if (params.isCurrent && !(await params.isCurrent())) return;
       const request = buildWidgetApnsRequest({
         token,

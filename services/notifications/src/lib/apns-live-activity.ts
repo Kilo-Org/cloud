@@ -21,6 +21,12 @@ export type LiveActivityEvent = 'start' | 'update' | 'end';
 const TERMINAL_SECONDS = 8;
 
 const APNS_BASE_URL = 'https://api.push.apple.com';
+const APNS_DEVICE_TOKEN_PATTERN = /^[a-f0-9]{32,512}$/;
+
+/** True only for a canonical (lowercase) hexadecimal APNs device token. */
+export function isValidApnsDeviceToken(token: string): boolean {
+  return APNS_DEVICE_TOKEN_PATTERN.test(token);
+}
 const APNS_KEY_PREFIX = '-----BEGIN PRIVATE KEY-----';
 const APNS_KEY_SUFFIX = '-----END PRIVATE KEY-----';
 
@@ -185,6 +191,9 @@ export function buildLiveActivityApnsRequest(
     | { event: 'end'; dismissalDateSeconds: number }
   )
 ): { url: string; headers: Record<string, string>; body: string } {
+  if (!isValidApnsDeviceToken(params.token)) {
+    throw new Error('Invalid APNs device token');
+  }
   return {
     url: `${APNS_BASE_URL}/3/device/${params.token}`,
     headers: {
@@ -270,6 +279,7 @@ export async function sendLiveActivityApns(params: {
 
   const results = await Promise.allSettled(
     params.tokens.map(async ({ token, event }) => {
+      if (!isValidApnsDeviceToken(token)) throw new Error('Invalid APNs device token');
       if (params.isCurrent && !(await params.isCurrent())) return false;
       if (event === 'end' && params.beforeEnd && !(await params.beforeEnd(token))) return false;
       const eventParams =

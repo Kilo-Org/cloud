@@ -64,6 +64,9 @@ type RuntimeRequest = {
 };
 
 function createAwsEc2RuntimeStateCache(coalesceInFlight: boolean) {
+  // Scope Hop-1 in-flight coalescing to this runtime handle, so separate handles (for example
+  // separate Durable Object instances in one isolate) never await each other's AWS I/O.
+  const coalesceScope = {};
   return createAwsRoleSessionCache(
     // A cached customer session outlives one launch, so it is only served while the bootstrap
     // principal and role it was minted under are still the current bundle's. One snapshot keys
@@ -80,7 +83,8 @@ function createAwsEc2RuntimeStateCache(coalesceInFlight: boolean) {
         context.env,
         configuration,
         context.ctx,
-        snapshot.configuration
+        snapshot.configuration,
+        { fingerprint: snapshot.fingerprint, coalesceInFlight, coalesceScope }
       );
       const ec2 = createAwsEc2Client({ credentials, region: configuration.region });
       let lastSettled:

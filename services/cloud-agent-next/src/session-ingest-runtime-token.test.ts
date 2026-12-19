@@ -136,6 +136,23 @@ describe('sessionIngestRuntimeToken', () => {
     ).rejects.toBeInstanceOf(SessionIngestRuntimeDeniedError);
   });
 
+  it('rejects a non-byte UTS answer chunk', async () => {
+    const { env } = mintEnv();
+    const body = new ReadableStream<unknown>({
+      start(controller) {
+        controller.enqueue('not bytes');
+        controller.close();
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ status: 200, ok: true, body }));
+    const storage = memoryStorage();
+    await recordSessionIngestRuntimeParent(storage, PARENT);
+    const held = { current: null as HeldRuntimeToken };
+    await expect(sessionIngestRuntimeToken({ env, storage, held })).rejects.toThrow(
+      'Expected a byte stream'
+    );
+  });
+
   it('throws on a UTS outage so the caller retries instead of using another token', async () => {
     const { env } = mintEnv();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(answer(503)));

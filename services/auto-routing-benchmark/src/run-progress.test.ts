@@ -1,9 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CLASSIFIER_CASES } from './datasets/classifier-cases';
 import { DECIDER_CASES } from './datasets/decider-cases';
 import { deciderCasesForRouter, MEASUREMENT_REVISION } from './measurement-revision';
-import { computeEngineIdentity } from './run';
+import { clearEngineIdentityCache, computeEngineIdentity } from './run';
 import { loadRunProgress } from './run-progress';
 
 const classifierIdentity = computeEngineIdentity('classifier', 'efficient');
@@ -139,5 +139,42 @@ describe('run progress counts', () => {
       },
     } as unknown as D1Database;
     await expect(loadRunProgress(unqueried, [])).resolves.toEqual(new Map());
+  });
+
+  describe('dataset hash deduplication', () => {
+    afterEach(() => {
+      clearEngineIdentityCache();
+      vi.restoreAllMocks();
+    });
+
+    it('hashes each distinct kind and router once per call', async () => {
+      const sqlite = new DatabaseSync(':memory:');
+      seed(sqlite);
+      clearEngineIdentityCache();
+      const stringify = vi.spyOn(JSON, 'stringify');
+      try {
+        const progress = await loadRunProgress(sqliteD1(sqlite), [
+          'run-just-started',
+          'run-old-engine',
+          'run-unlisted',
+          'run-drifted',
+        ]);
+
+        expect(progress.get('run-just-started')).toEqual({
+          completedCases: 0,
+          failedCases: 0,
+          totalCases: deciderCasesForRouter('efficient', MEASUREMENT_REVISION).length,
+        });
+        expect(progress.get('run-old-engine')?.totalCases).toBe(DECIDER_CASES.length);
+        expect(progress.get('run-drifted')).toEqual({
+          completedCases: 2,
+          failedCases: 0,
+          totalCases: null,
+        });
+        expect(stringify).toHaveBeenCalledTimes(2);
+      } finally {
+        sqlite.close();
+      }
+    });
   });
 });

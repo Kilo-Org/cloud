@@ -63,9 +63,9 @@ import type { HandleInput } from './store';
  * The browser-session API of the web BFF (design 5.3, 5.5): `read`, `token`, `tickets`,
  * `method-add`, `end` and `end-all` under `/account/browser-sessions/`, plus
  * `/account/devices/{list,revoke}`. Each is a form POST with the `kilo-web` client assertion for
- * its exact URL and the session handle, and runs inside a bounded identity-store transaction with
- * multiple statements. The session snapshot statement records the assertion's `jti` for
- * snapshot-based calls; revoking calls record it with a separate insert. A handle is counted
+ * the issuer and the session handle, and runs inside a bounded identity-store transaction. The
+ * session snapshot statement records the assertion's `jti` for snapshot-based calls; revoking
+ * calls record it with a separate insert. A handle is counted
  * against its per-isolate allowance before the store transaction (src/bff/limits.ts). The revoking
  * calls answer 200 only once a feed object that vouches for its list took the entries, else 503
  * with `Retry-After`; a repeat returns the entries still in the feed, so the retry publishes them.

@@ -514,7 +514,6 @@ describe('startWorkspaceStop reconnect verification', () => {
       ...disconnected,
       lastFrameAt: NOW - RECONNECT_MS,
     };
-    const clearLastFrame = vi.fn(async () => {});
     const abortCapture = vi.fn();
     const dispatch = vi.fn(async () => state);
     const reschedule = vi.fn(async () => {});
@@ -523,7 +522,7 @@ describe('startWorkspaceStop reconnect verification', () => {
     const stop = createWorkspaceStopState(storage);
     const owners = {
       stop,
-      allocation: { read: vi.fn(async () => state), clearLastFrame },
+      allocation: { read: vi.fn(async () => state) },
       wrapper: {
         bound: () => null,
         send: () => false,
@@ -561,7 +560,7 @@ describe('startWorkspaceStop reconnect verification', () => {
       reschedule,
       armBy: vi.fn(async () => {}),
     };
-    return { owners, platform, storage, state, stop, clearLastFrame, abortCapture, dispatch };
+    return { owners, platform, storage, state, stop, abortCapture, dispatch };
   }
 
   it('schedules a slower periodic retry without clearing lastFrameAt after a non-retryable failure', async () => {
@@ -574,7 +573,6 @@ describe('startWorkspaceStop reconnect verification', () => {
           expired: h.state,
         })
       ).resolves.toBe(false);
-      expect(h.clearLastFrame).not.toHaveBeenCalled();
       expect(h.abortCapture).not.toHaveBeenCalled();
       expect(h.dispatch).not.toHaveBeenCalled();
       const retry = h.stop.reconnectRetry(h.state);
@@ -609,7 +607,6 @@ describe('startWorkspaceStop reconnect verification', () => {
           expired: h.state,
         })
       ).resolves.toBe(false);
-      expect(h.clearLastFrame).not.toHaveBeenCalled();
       expect(h.dispatch).not.toHaveBeenCalled();
       expect(h.stop.reconnectRetry(h.state)).toEqual({
         allocationId: 'alloc-1',
@@ -647,7 +644,6 @@ describe('startWorkspaceStop reconnect verification', () => {
           expired: h.state,
         })
       ).resolves.toBe(false);
-      expect(h.clearLastFrame).not.toHaveBeenCalled();
       expect(h.dispatch).not.toHaveBeenCalled();
       expect(h.stop.reconnectRetry(h.state)).toEqual({
         allocationId: 'alloc-1',
@@ -708,7 +704,6 @@ describe('startWorkspaceStop reconnect verification', () => {
           expired: h.state,
         })
       ).resolves.toBe(false);
-      expect(h.clearLastFrame).not.toHaveBeenCalled();
       expect(h.stop.reconnectRetry(h.state)).toBeUndefined();
       expect(h.abortCapture).toHaveBeenCalled();
       expect(h.dispatch).toHaveBeenCalledWith({

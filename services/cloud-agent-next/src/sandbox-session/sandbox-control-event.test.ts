@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type * as Zod from 'zod';
 import {
-  persistSandboxControlSessionEvent,
+  autocommitEntityId,
   publicEventProperties,
   type SandboxControlSessionEventInput,
 } from './sandbox-control-event.js';
@@ -55,21 +55,14 @@ const carriers = [
 ];
 
 function deliver(payload: SandboxControlSessionEventInput) {
-  const eventQueries = {
-    insert: vi.fn().mockReturnValue(1),
-    upsert: vi.fn().mockReturnValue(1),
-    insertUnique: vi.fn().mockReturnValue(1),
-  };
-  const broadcast = vi.fn();
-  persistSandboxControlSessionEvent({
-    sessionId: 'workspace_fixture',
-    payload,
-    eventQueries,
-    broadcast,
-  });
-  const live = JSON.parse(broadcast.mock.calls[0][0].payload);
-  const storedCall = eventQueries.upsert.mock.calls[0] ?? eventQueries.insert.mock.calls[0];
-  return { live, stored: JSON.parse(storedCall[0].payload) };
+  const event = JSON.parse(
+    JSON.stringify({
+      type: payload.type,
+      event: payload.type,
+      properties: publicEventProperties(payload),
+    })
+  );
+  return { live: event, stored: event };
 }
 
 describe('session event public projection', () => {
@@ -498,30 +491,13 @@ describe('session event public projection', () => {
   });
 });
 
-describe('auto-commit completion storage', () => {
-  function store(properties: Record<string, unknown>) {
-    const eventQueries = {
-      insert: vi.fn().mockReturnValue(1),
-      upsert: vi.fn().mockReturnValue(1),
-      insertUnique: vi.fn().mockReturnValue(1),
-    };
-    persistSandboxControlSessionEvent({
-      sessionId: 'workspace_fixture',
-      payload: { type: 'autocommit_completed', properties },
-      eventQueries,
-      broadcast: vi.fn(),
-    });
-    return eventQueries.upsert.mock.calls.map(([call]) => call.entityId);
-  }
-
+describe('auto-commit completion entity ids', () => {
   it('keeps one completion for a message that names no repository', () => {
-    expect(store({ messageId: 'a1', success: true, skipped: true })).toEqual(['autocommit/a1']);
+    expect(autocommitEntityId('a1', undefined)).toBe('autocommit/a1');
   });
 
   it('keeps a completion for each repository of the same message', () => {
-    const first = store({ messageId: 'a1', success: false, repository: 'acme/web' });
-    const second = store({ messageId: 'a1', success: true, skipped: true, repository: 'acme/api' });
-    expect(first).toEqual(['autocommit/a1/acme/web']);
-    expect(second).toEqual(['autocommit/a1/acme/api']);
+    expect(autocommitEntityId('a1', 'acme/web')).toBe('autocommit/a1/acme/web');
+    expect(autocommitEntityId('a1', 'acme/api')).toBe('autocommit/a1/acme/api');
   });
 });

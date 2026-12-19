@@ -12,9 +12,10 @@ const SAFE_NAME = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 const SAFE_CODE = /^[A-Z0-9_]{1,32}$/;
 
 export function poolErrorFields(error: unknown): PoolErrorFields {
+  const rawName: unknown = error instanceof Error ? error.name : undefined;
   const name =
-    error instanceof Error && SAFE_NAME.test(error.name)
-      ? error.name
+    typeof rawName === 'string' && SAFE_NAME.test(rawName)
+      ? rawName
       : error instanceof Error
         ? 'Error'
         : 'NonErrorThrow';

@@ -373,6 +373,56 @@ export const WORKSPACE_FOLDER_STATUS_TIMEOUT_MS = 2_500;
 /** The one stable event a failed grant-status read emits. */
 const WORKSPACE_FOLDER_STATUS_EVENT = 'kilo_mcp_workspace_folder_status_unavailable';
 
+const WORKSPACE_FOLDER_STATUS_CACHE_MAX_ENTRIES = 256;
+const WORKSPACE_FOLDER_STATUS_CACHE_TTL_MS = 30 * 1000;
+
+type CachedWorkspaceFolderStatus = {
+  allowed: boolean;
+  expiresAt: number;
+};
+
+const workspaceFolderStatusCache = new Map<string, CachedWorkspaceFolderStatus>();
+
+function workspaceFolderStatusCacheKey(options: {
+  auth: ForwardedAuth;
+  webBaseUrl: string;
+}): string | null {
+  const authority = options.auth.cloudAgentAuthority;
+  if (!authority) return null;
+  return JSON.stringify([
+    options.webBaseUrl,
+    options.auth.kiloUserId,
+    options.auth.organizationId ?? null,
+    authority.ownerId,
+    authority.parentSessionId,
+    authority.organizationId,
+    authority.authorizationId,
+  ]);
+}
+
+export function invalidateWorkspaceFolderStatusCache(options: {
+  auth: ForwardedAuth;
+  webBaseUrl: string;
+}): void {
+  const key = workspaceFolderStatusCacheKey(options);
+  if (key !== null) workspaceFolderStatusCache.delete(key);
+}
+
+export function clearWorkspaceFolderStatusCache(): void {
+  workspaceFolderStatusCache.clear();
+}
+
+function isFolderAuthorizationFailure(error: unknown): boolean {
+  if (!(error instanceof JsonRpcFailure)) return false;
+  const data = error.data;
+  return (
+    data?.['httpStatus'] === 401 ||
+    data?.['httpStatus'] === 403 ||
+    data?.['trpcCode'] === 'UNAUTHORIZED' ||
+    data?.['trpcCode'] === 'FORBIDDEN'
+  );
+}
+
 class WorkspaceFolderStatusTimeout extends Error {
   override name = 'WorkspaceFolderStatusTimeout';
 }
@@ -408,6 +458,17 @@ export async function workspaceFolderToolsVisible(options: {
 }): Promise<boolean> {
   const authority = options.auth.cloudAgentAuthority;
   if (!authority) return false;
+  const cacheKey = workspaceFolderStatusCacheKey(options);
+  const now = Date.now();
+  if (cacheKey !== null) {
+    const cached = workspaceFolderStatusCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      workspaceFolderStatusCache.delete(cacheKey);
+      workspaceFolderStatusCache.set(cacheKey, cached);
+      return cached.allowed;
+    }
+    if (cached) workspaceFolderStatusCache.delete(cacheKey);
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), WORKSPACE_FOLDER_STATUS_TIMEOUT_MS);
   const deadline = new Promise<never>((_, reject) => {
@@ -427,8 +488,27 @@ export async function workspaceFolderToolsVisible(options: {
       }),
       deadline,
     ]);
-    return z.strictObject({ allowed: z.boolean() }).parse(JSON.parse(result.text)).allowed;
+    const allowed = z.strictObject({ allowed: z.boolean() }).parse(JSON.parse(result.text)).allowed;
+    if (cacheKey !== null) {
+      const expiresAt = Math.min(
+        Date.now() + WORKSPACE_FOLDER_STATUS_CACHE_TTL_MS,
+        authority.expiresAt * 1000
+      );
+      if (expiresAt > Date.now()) {
+        if (
+          !workspaceFolderStatusCache.has(cacheKey) &&
+          workspaceFolderStatusCache.size >= WORKSPACE_FOLDER_STATUS_CACHE_MAX_ENTRIES
+        ) {
+          const oldestKey = workspaceFolderStatusCache.keys().next().value;
+          if (oldestKey !== undefined) workspaceFolderStatusCache.delete(oldestKey);
+        }
+        workspaceFolderStatusCache.delete(cacheKey);
+        workspaceFolderStatusCache.set(cacheKey, { allowed, expiresAt });
+      }
+    }
+    return allowed;
   } catch (error) {
+    if (cacheKey !== null) workspaceFolderStatusCache.delete(cacheKey);
     console.warn(
       JSON.stringify({
         event: WORKSPACE_FOLDER_STATUS_EVENT,
@@ -563,20 +643,28 @@ export async function runChildSessionTool(options: {
     throw new JsonRpcFailure(-32000, 'Child session operation is unavailable in the Kilo catalog.');
   const inputSchema = childOperationInputSchema(authority, operation);
   assertInputMatchesSchema({ ...row, inputSchema }, name, args);
-  const result = await callCatalogEndpoint({
-    ...options,
-    path,
-    input: {
-      ...args,
-      ...(operation.procedure === 'getSessionMessagesPage'
-        ? { limit: args.limit ?? 5, toolDisplay: args.toolDisplay ?? 'preview' }
-        : {}),
-      ...(operation.procedure === 'prepareSession' ? { autoInitiate: true } : {}),
-      ...(authority.organizationId === null && !folderOperation
-        ? {}
-        : { organizationId: authority.organizationId }),
-    },
-  });
+  let result: { text: string; truncated: boolean };
+  try {
+    result = await callCatalogEndpoint({
+      ...options,
+      path,
+      input: {
+        ...args,
+        ...(operation.procedure === 'getSessionMessagesPage'
+          ? { limit: args.limit ?? 5, toolDisplay: args.toolDisplay ?? 'preview' }
+          : {}),
+        ...(operation.procedure === 'prepareSession' ? { autoInitiate: true } : {}),
+        ...(authority.organizationId === null && !folderOperation
+          ? {}
+          : { organizationId: authority.organizationId }),
+      },
+    });
+  } catch (error) {
+    if (folderOperation && isFolderAuthorizationFailure(error)) {
+      invalidateWorkspaceFolderStatusCache(options);
+    }
+    throw error;
+  }
   if (operation.procedure !== 'getAttachmentUploadUrl') return result;
   const upload = z
     .object({ signedUrl: z.url(), key: z.string(), expiresAt: z.string() })

@@ -9,6 +9,8 @@ import {
   childSessionTools,
   childSessionToolsForList,
   clearChildSessionToolSchemaCache,
+  clearWorkspaceFolderStatusCache,
+  invalidateWorkspaceFolderStatusCache,
   runChildSessionTool,
   workspaceFolderToolsVisible,
 } from './child-session-tools';
@@ -77,6 +79,7 @@ async function rpc(method: string, params: Record<string, unknown>, connection =
 }
 
 beforeEach(() => {
+  clearWorkspaceFolderStatusCache();
   fetchImpl.mockReset().mockImplementation(async input => {
     const url = new URL(input instanceof Request ? input.url : input.toString());
     return Response.json({
@@ -738,12 +741,14 @@ describe('scoped workspace folder tool visibility', () => {
 
   it('advertises both folder tools only while the live sidebar grant allows them', async () => {
     expect(names(await rpc('tools/list', {}))).toEqual(published);
+    clearWorkspaceFolderStatusCache();
     status(false);
     expect(names(await rpc('tools/list', {}))).toEqual(otherNames);
   });
 
   it('keeps every other tool and schema unchanged when the grant is absent', async () => {
     const granted = await rpc('tools/list', {});
+    clearWorkspaceFolderStatusCache();
     status(false);
     const ungranted = await rpc('tools/list', {});
     const others = (tools: Array<{ name: string }>) =>
@@ -760,10 +765,178 @@ describe('scoped workspace folder tool visibility', () => {
     expect(JSON.parse(new URL(request.url).searchParams.get('input')!)).toEqual({
       organizationId: null,
     });
+    clearWorkspaceFolderStatusCache();
     status(false);
     expect(await workspaceFolderToolsVisible(options)).toBe(false);
+    clearWorkspaceFolderStatusCache();
     fetchImpl.mockRejectedValueOnce(new Error('network unavailable'));
     expect(await workspaceFolderToolsVisible(options)).toBe(false);
+  });
+
+  it('caches allowed and denied status responses without refetching', async () => {
+    const options = { auth, catalog, webBaseUrl: 'https://fixture.invalid', fetchImpl };
+    status(true);
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    clearWorkspaceFolderStatusCache();
+    fetchImpl.mockClear();
+    status(false);
+    expect(await workspaceFolderToolsVisible(options)).toBe(false);
+    expect(await workspaceFolderToolsVisible(options)).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('scopes cached status entries to every identity and workspace field', async () => {
+    const options = { auth, catalog, webBaseUrl: 'https://fixture.invalid', fetchImpl };
+    const variants = [
+      { ...options, webBaseUrl: 'https://other.invalid' },
+      {
+        ...options,
+        auth: {
+          ...auth,
+          kiloUserId: 'other-user',
+          cloudAgentAuthority: { ...authority, ownerId: 'other-user' },
+        },
+      },
+      {
+        ...options,
+        auth: {
+          ...auth,
+          organizationId: organizationId,
+          cloudAgentAuthority: { ...authority, organizationId },
+        },
+      },
+      {
+        ...options,
+        auth: {
+          ...auth,
+          cloudAgentAuthority: { ...authority, parentSessionId: childId },
+        },
+      },
+      {
+        ...options,
+        auth: {
+          ...auth,
+          cloudAgentAuthority: {
+            ...authority,
+            authorizationId: '99999999-9999-4999-8999-999999999999',
+          },
+        },
+      },
+    ];
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    for (const variant of variants) {
+      expect(await workspaceFolderToolsVisible(variant)).toBe(true);
+      expect(await workspaceFolderToolsVisible(variant)).toBe(true);
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(1 + variants.length);
+  });
+
+  it('expires cached entries after the TTL and never past the authority expiry', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    try {
+      const options = { auth, catalog, webBaseUrl: 'https://fixture.invalid', fetchImpl };
+      expect(await workspaceFolderToolsVisible(options)).toBe(true);
+      expect(await workspaceFolderToolsVisible(options)).toBe(true);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(30 * 1000);
+      expect(await workspaceFolderToolsVisible(options)).toBe(true);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+
+      clearWorkspaceFolderStatusCache();
+      fetchImpl.mockClear();
+      const shortAuthority = { ...authority, expiresAt: Math.floor(Date.now() / 1000) + 10 };
+      const shortAuth = { ...auth, cloudAgentAuthority: shortAuthority };
+      const shortOptions = { ...options, auth: shortAuth };
+      expect(await workspaceFolderToolsVisible(shortOptions)).toBe(true);
+      expect(await workspaceFolderToolsVisible(shortOptions)).toBe(true);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(11 * 1000);
+      expect(await workspaceFolderToolsVisible(shortOptions)).toBe(false);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('evicts the least recently used entry when the cache reaches its bound', async () => {
+    const optionsFor = (index: number) => ({
+      auth: {
+        ...auth,
+        cloudAgentAuthority: { ...authority, parentSessionId: `workspace_${index}` },
+      },
+      catalog,
+      webBaseUrl: 'https://fixture.invalid',
+      fetchImpl,
+    });
+    for (let index = 0; index < 256; index++) {
+      expect(await workspaceFolderToolsVisible(optionsFor(index))).toBe(true);
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(256);
+    expect(await workspaceFolderToolsVisible(optionsFor(0))).toBe(true);
+    expect(await workspaceFolderToolsVisible(optionsFor(256))).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(257);
+    expect(await workspaceFolderToolsVisible(optionsFor(0))).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(257);
+    expect(await workspaceFolderToolsVisible(optionsFor(1))).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(258);
+  });
+
+  it('does not cache failures and evicts a previously cached entry', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const options = { auth, catalog, webBaseUrl: 'https://fixture.invalid', fetchImpl };
+      expect(await workspaceFolderToolsVisible(options)).toBe(true);
+      expect(await workspaceFolderToolsVisible(options)).toBe(true);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(30 * 1000);
+      fetchImpl.mockRejectedValueOnce(new Error('network unavailable'));
+      expect(await workspaceFolderToolsVisible(options)).toBe(false);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(await workspaceFolderToolsVisible(options)).toBe(true);
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('invalidates cached status explicitly and when a folder tool is denied', async () => {
+    const options = { auth, catalog, webBaseUrl: 'https://fixture.invalid', fetchImpl };
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    invalidateWorkspaceFolderStatusCache(options);
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+
+    fetchImpl.mockResolvedValueOnce(
+      Response.json(
+        {
+          error: {
+            message: 'Workspace authority denied',
+            data: { code: 'FORBIDDEN', httpStatus: 403 },
+          },
+        },
+        { status: 403 }
+      )
+    );
+    await expect(run('list_folders', {})).rejects.toThrow('Workspace authority denied');
+    status(false);
+    expect(await workspaceFolderToolsVisible(options)).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
   });
 
   it('filters at the smallest unit and keeps both folder tools on the call path', async () => {

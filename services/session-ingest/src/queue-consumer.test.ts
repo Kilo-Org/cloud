@@ -1979,6 +1979,7 @@ describe('queue organization changes', () => {
     const update = {
       set: vi.fn(() => update),
       where: vi.fn(() => update),
+      returning: vi.fn(async () => [persistedSession]),
       then: vi.fn((resolve: (value: undefined) => unknown) => resolve(undefined)),
     };
     const dbRef: Record<string, unknown> = {};
@@ -2086,6 +2087,7 @@ describe('queue status notifications', () => {
     const update = {
       set: vi.fn(() => update),
       where: vi.fn(() => update),
+      returning: vi.fn(async () => [persistedSession]),
       then: vi.fn((resolve: (value: undefined) => unknown) => resolve(undefined)),
     };
     const dbRef: Record<string, unknown> = {};

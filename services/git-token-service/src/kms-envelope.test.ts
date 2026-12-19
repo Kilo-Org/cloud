@@ -52,7 +52,10 @@ function fakeKmsBinding() {
       }
       const entry = wrapped.get(body.ciphertext);
       if (!entry || entry.key !== key || entry.aad !== body.additionalAuthenticatedData) {
-        return Response.json({ error: { code: 400, message: 'Decryption failed' } }, { status: 400 });
+        return Response.json(
+          { error: { code: 400, message: 'Decryption failed' } },
+          { status: 400 }
+        );
       }
       return Response.json({ plaintext: entry.dek, plaintextCrc32c: crc32c(unb64(entry.dek)) });
     },

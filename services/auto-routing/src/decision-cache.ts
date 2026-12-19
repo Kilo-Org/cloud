@@ -353,32 +353,29 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
       return;
     }
     await this.deleteKeys(expiredKeys);
-    if (dueUsage.length > 0) {
+    for (let start = 0; start < dueUsage.length; start += USAGE_RETRY_CONCURRENCY) {
+      const wave = dueUsage.slice(start, start + USAGE_RETRY_CONCURRENCY);
+      const leaseUntil = Date.now() + USAGE_WRITER_TIMEOUT_MS;
       const leases: Record<string, UsageRetryEntry> = {};
-      for (const [key, retry] of dueUsage) {
-        leases[key] = storedRetryEntry({ ...retry, nextAttemptAt: now + USAGE_WRITER_TIMEOUT_MS });
+      for (const [key, retry] of wave) {
+        leases[key] = storedRetryEntry({ ...retry, nextAttemptAt: leaseUntil });
       }
       await this.putUsageEntries(leases);
-      for (let start = 0; start < dueUsage.length; start += USAGE_RETRY_CONCURRENCY) {
-        const wave = dueUsage.slice(start, start + USAGE_RETRY_CONCURRENCY);
-        const results = await Promise.all(
-          wave.map(([key, retry]) => this.deliverUsage(key, retry))
-        );
-        // External I/O may have raced with concurrent storage writes or alarm changes.
-        this.scheduledAlarm = undefined;
-        this.stickyEntry = undefined;
-        const keysToDelete: string[] = [];
-        const entriesToPut: Record<string, UsageRetryEntry> = {};
-        for (const result of results) {
-          if (result.kind === 'delete') keysToDelete.push(result.key);
-          else {
-            entriesToPut[result.key] = result.stored;
-            nextAlarm = Math.min(nextAlarm, result.nextAttemptAt);
-          }
+      const results = await Promise.all(wave.map(([key, retry]) => this.deliverUsage(key, retry)));
+      // External I/O may have raced with concurrent storage writes or alarm changes.
+      this.scheduledAlarm = undefined;
+      this.stickyEntry = undefined;
+      const keysToDelete: string[] = [];
+      const entriesToPut: Record<string, UsageRetryEntry> = {};
+      for (const result of results) {
+        if (result.kind === 'delete') keysToDelete.push(result.key);
+        else {
+          entriesToPut[result.key] = result.stored;
+          nextAlarm = Math.min(nextAlarm, result.nextAttemptAt);
         }
-        await this.deleteKeys(keysToDelete);
-        await this.putUsageEntries(entriesToPut);
       }
+      await this.deleteKeys(keysToDelete);
+      await this.putUsageEntries(entriesToPut);
     }
     if (!Number.isFinite(nextAlarm)) {
       // Usage deliveries awaited external I/O, so re-check for writes that landed meanwhile.

@@ -12,6 +12,7 @@ import {
 import { MirrorPayloadSchema } from '@kilocode/auto-routing-contracts';
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import { buildClassifierUsage } from './classifier-usage';
+import { readAutoRoutingSecret } from './secrets';
 import { stsBinding } from './test-support/sts-bundle';
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -21,6 +22,14 @@ const writerEnv = {
   KILO_WEB_API_BASE_URL: 'https://web.example.test',
   STS: stsBinding({ INTERNAL_API_SECRET: 'test-secret' }),
 };
+
+async function warmWriterSecrets() {
+  await readAutoRoutingSecret(writerEnv, 'INTERNAL_API_SECRET');
+}
+
+function putBatchSize(arg: string | Record<string, unknown>): number {
+  return typeof arg === 'string' ? 1 : Object.keys(arg).length;
+}
 
 async function classifierUsage(index = 0) {
   return buildClassifierUsage(
@@ -679,7 +688,7 @@ describe('classifier usage retries', () => {
     await expect(storage.getAlarm()).resolves.toBe(concurrentAlarm);
   });
 
-  it('batches retry leases and outcomes while draining due usage with bounded concurrency', async () => {
+  it('leases each wave before delivery with bounded concurrency', async () => {
     const { cacheDO, storage } = createCacheDO();
     const now = Date.now();
     const usages = await Promise.all(
@@ -719,6 +728,7 @@ describe('classifier usage retries', () => {
         },
       });
     });
+    await warmWriterSecrets();
     storage.clearAlarmForTest();
     storage.put.mockClear();
     storage.delete.mockClear();
@@ -730,28 +740,33 @@ describe('classifier usage retries', () => {
 
     expect(maxInFlight).toBe(6);
     expect(fetchMock).toHaveBeenCalledTimes(13);
-    expect(
-      storage.put.mock.calls.map(([arg]) => (typeof arg === 'string' ? 1 : Object.keys(arg).length))
-    ).toEqual([13, 4, 1]);
+    expect(storage.put.mock.calls.map(([arg]) => putBatchSize(arg))).toEqual([6, 6, 4, 1, 1]);
     expect(
       storage.delete.mock.calls.map(([keys]) => (Array.isArray(keys) ? keys.length : 1))
     ).toEqual([6, 2]);
-    expect(storage.put.mock.calls[0]?.[0]).toEqual(
-      Object.fromEntries(
-        entries.map(({ key, usage }) => [
-          key,
-          expect.objectContaining({
-            usage: toUsageRecordWireBody(usage),
-            nextAttemptAt: now + 160_000,
-          }),
-        ])
-      )
-    );
+    const waves = [entries.slice(0, 6), entries.slice(6, 12), entries.slice(12)];
+    const leaseCalls = [0, 1, 3];
+    for (let index = 0; index < waves.length; index += 1) {
+      expect(storage.put.mock.calls[leaseCalls[index]]?.[0]).toEqual(
+        Object.fromEntries(
+          waves[index].map(({ key, usage }) => [
+            key,
+            expect.objectContaining({
+              usage: toUsageRecordWireBody(usage),
+              nextAttemptAt: now + 160_000,
+            }),
+          ])
+        )
+      );
+    }
     expect(storage.getAlarm).toHaveBeenCalledTimes(1);
     expect(storage.setAlarm).toHaveBeenCalledTimes(1);
     expect(storage.deleteAll).not.toHaveBeenCalled();
     expect([...storage.entries.keys()].sort()).toEqual(
-      entries.slice(8).map(({ key }) => key).sort()
+      entries
+        .slice(8)
+        .map(({ key }) => key)
+        .sort()
     );
     for (const { key, usage } of entries.slice(8)) {
       expect(storage.entries.get(key)).toEqual(
@@ -765,7 +780,7 @@ describe('classifier usage retries', () => {
     await expect(storage.getAlarm()).resolves.toBe(now + 2000);
   });
 
-  it('splits retry lease writes into batches of at most 128 keys', async () => {
+  it('drains due usage sets larger than a storage batch in per-wave leases', async () => {
     const { cacheDO, storage } = createCacheDO();
     const now = Date.now();
     const usages = await Promise.all(
@@ -782,6 +797,7 @@ describe('classifier usage retries', () => {
     fetchMock.mockImplementation(async () =>
       Response.json({ status: 'not_recorded', result: null })
     );
+    await warmWriterSecrets();
     storage.clearAlarmForTest();
     storage.put.mockClear();
     storage.delete.mockClear();
@@ -791,12 +807,13 @@ describe('classifier usage retries', () => {
 
     await cacheDO.alarm();
 
-    const batchSizes = storage.put.mock.calls.map(([arg]) =>
-      typeof arg === 'string' ? 1 : Object.keys(arg).length
-    );
-    expect(batchSizes.slice(0, 2)).toEqual([128, 2]);
-    expect(batchSizes.every(size => size <= 128)).toBe(true);
+    const batchSizes = storage.put.mock.calls.map(([arg]) => putBatchSize(arg));
+    expect(batchSizes).toHaveLength(44);
+    expect(batchSizes.filter(size => size === 6)).toHaveLength(42);
+    expect(batchSizes.slice(-2)).toEqual([4, 4]);
+    expect(batchSizes.every(size => size <= 6)).toBe(true);
     expect(storage.put.mock.calls.every(([arg]) => typeof arg !== 'string')).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(130);
     expect(storage.entries.size).toBe(130);
     for (const usage of usages) {
       expect(storage.entries.get(`usage:${usage.core.id}`)).toEqual(
@@ -804,6 +821,50 @@ describe('classifier usage retries', () => {
       );
     }
     await expect(storage.getAlarm()).resolves.toBe(now + 1000);
+  });
+
+  it('leaves unattempted waves due when an alarm fails mid-drain', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    const now = Date.now();
+    const usages = await Promise.all(
+      Array.from({ length: 7 }, (_, index) => classifierUsage(index))
+    );
+    const entries = usages
+      .map(usage => ({ usage, key: `usage:${usage.core.id}` }))
+      .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
+    for (const { usage, key } of entries) {
+      storage.entries.set(key, {
+        usage,
+        attempts: 0,
+        firstAttemptAt: now,
+        nextAttemptAt: now - 1,
+      });
+    }
+    fetchMock.mockImplementation(async () =>
+      Response.json({ status: 'not_recorded', result: null })
+    );
+    await warmWriterSecrets();
+    storage.clearAlarmForTest();
+    const persist = storage.put.getMockImplementation();
+    let putCount = 0;
+    storage.put.mockImplementation(async (key, value) => {
+      putCount += 1;
+      if (putCount === 2) throw new Error('alarm evicted');
+      await persist?.(key, value);
+    });
+
+    await expect(cacheDO.alarm()).rejects.toThrow('alarm evicted');
+
+    expect(storage.entries.get(entries[0].key)).toEqual(
+      expect.objectContaining({
+        usage: toUsageRecordWireBody(entries[0].usage),
+        nextAttemptAt: now + 160_000,
+      })
+    );
+    expect(storage.entries.get(entries[6].key)).toEqual(
+      expect.objectContaining({ nextAttemptAt: now - 1 })
+    );
+    await expect(storage.getAlarm()).resolves.toBeNull();
   });
 });
 

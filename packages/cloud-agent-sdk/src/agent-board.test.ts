@@ -131,7 +131,6 @@ describe('debounced reader', () => {
   });
 });
 
-
 test('a native board change invalidates the board', () => {
   const raw: CloudAgentEvent = {
     eventId: 1,

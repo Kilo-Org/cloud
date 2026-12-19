@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clearKiloSessionTokenCache } from './auth';
 import worker, {
   apiHandler,
   canUseProtectedActions,
@@ -1870,6 +1871,7 @@ describe('tools/call submit_otp', () => {
  */
 describe('OAuthProvider transport (library auth)', () => {
   afterEach(() => {
+    clearKiloSessionTokenCache();
     vi.unstubAllGlobals();
   });
 
@@ -2004,6 +2006,40 @@ describe('OAuthProvider transport (library auth)', () => {
     );
   });
 
+  it('verifies an external Cloud Agent token only once per MCP request', async () => {
+    const authority = {
+      version: 1,
+      ownerId: 'user-session',
+      parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+      organizationId: null,
+      authorizationId: '22222222-2222-4222-8222-222222222222',
+      expiresAt: Math.floor(Date.now() / 1000) + 24 * 60 * 60,
+    };
+    const cloudToken = `header.${btoa(JSON.stringify({ cloudAgentAuthority: authority }))}.fixture`;
+    const upstream = vi.fn(async (input: string | URL) => {
+      if (String(input).includes('/api/user')) {
+        return Response.json({ id: authority.ownerId, cloudAgentAuthority: authority });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const response = await worker.fetch(
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: { ...JSON_HEADERS, Authorization: `Bearer ${cloudToken}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      }),
+      {
+        WEB_BASE_URL: 'https://app.kilo.ai',
+        OAUTH_KV: { get: async () => null },
+      } as unknown as Env,
+      { ...TEST_CTX }
+    );
+    expect(response.status).toBe(200);
+    const verifications = upstream.mock.calls.filter(call => String(call[0]).includes('/api/user'));
+    expect(verifications).toHaveLength(1);
+  });
+
   it('OPTIONS /mcp preflight is answered by the library with CORS headers', async () => {
     const response = await worker.fetch(
       new Request('https://kilo-mcp.test/mcp', {
@@ -2022,6 +2058,7 @@ describe('OAuthProvider transport (library auth)', () => {
 /** The API handler: identity comes only from the decrypted grant props. */
 describe('api handler (props-based auth)', () => {
   afterEach(() => {
+    clearKiloSessionTokenCache();
     vi.unstubAllGlobals();
   });
 

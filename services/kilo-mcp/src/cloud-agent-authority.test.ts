@@ -7,9 +7,14 @@ import {
   cloudAgentAuthorityProcedures,
   type CloudAgentAuthority,
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
-import { forwardedAuthFromProps, verifyKiloSessionToken } from './auth';
+import { clearKiloSessionTokenCache, forwardedAuthFromProps, verifyKiloSessionToken } from './auth';
 import { callCatalogEndpoint, executeProtectedCall, requestProtectedCall } from './call';
-import { apiHandler, canUseProtectedActions, createMcpHandler } from './index';
+import {
+  apiHandler,
+  canUseProtectedActions,
+  createMcpHandler,
+  resolveExternalToken,
+} from './index';
 import { CHILD_SESSION_TOOL_NAMES } from './child-session-tools';
 import { JsonRpcFailure, type Catalog, type ForwardedAuth, type GrantProps } from './types';
 
@@ -109,6 +114,7 @@ const upstream = () =>
     );
 
 afterEach(() => {
+  clearKiloSessionTokenCache();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -1041,14 +1047,17 @@ describe('Cloud Agent MCP authority', () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
       .mockResolvedValue(Response.json({ id: scope.ownerId, cloudAgentAuthority: scope }));
+    clearKiloSessionTokenCache();
     expect(
       await verifyKiloSessionToken({ token, webBaseUrl: 'https://fixture.invalid', fetchImpl })
     ).toEqual({ kiloUserId: scope.ownerId, cloudAgentAuthority: scope });
     fetchImpl.mockResolvedValue(Response.json({ id: scope.ownerId }));
+    clearKiloSessionTokenCache();
     expect(
       await verifyKiloSessionToken({ token, webBaseUrl: 'https://fixture.invalid', fetchImpl })
     ).toBeNull();
     fetchImpl.mockResolvedValue(Response.json({ id: 'other-owner', cloudAgentAuthority: scope }));
+    clearKiloSessionTokenCache();
     expect(
       await verifyKiloSessionToken({ token, webBaseUrl: 'https://fixture.invalid', fetchImpl })
     ).toBeNull();
@@ -1057,6 +1066,7 @@ describe('Cloud Agent MCP authority', () => {
       { ...scope, authorizationId: 'not-a-uuid' },
     ]) {
       fetchImpl.mockResolvedValue(Response.json({ id: scope.ownerId, cloudAgentAuthority }));
+      clearKiloSessionTokenCache();
       expect(
         await verifyKiloSessionToken({ token, webBaseUrl: 'https://fixture.invalid', fetchImpl })
       ).toBeNull();
@@ -1070,6 +1080,44 @@ describe('Cloud Agent MCP authority', () => {
     { cloudAgentAuthority: { ...scope, authorizationId: 'not-a-uuid' } },
   ])('rejects invalid authority grant bindings: %j', override => {
     expect(() => forwardedAuthFromProps({ ...props, ...override })).toThrow();
+  });
+
+  it('verifies an external Cloud Agent token only once across resolveExternalToken and apiHandler', async () => {
+    clearKiloSessionTokenCache();
+    const requestUrl = (input: RequestInfo | URL) =>
+      input instanceof Request ? input.url : String(input);
+    const fetchImpl = vi.fn<typeof fetch>(async input => {
+      if (requestUrl(input).includes('/api/user')) {
+        return Response.json({ id: scope.ownerId, cloudAgentAuthority: scope });
+      }
+      return Response.json({ jsonrpc: '2.0', id: 1, result: { tools: [] } });
+    });
+    vi.stubGlobal('fetch', fetchImpl);
+    const resolved = await resolveExternalToken({
+      token,
+      env: { WEB_BASE_URL: 'https://fixture.invalid' } as unknown as Env,
+      request: new Request('https://fixture.invalid/mcp', { method: 'POST' }),
+    } as Parameters<typeof resolveExternalToken>[0]);
+    expect(resolved?.props).toBeDefined();
+    const ctx = {
+      props: resolved!.props,
+      waitUntil: vi.fn(),
+      passThroughOnException: vi.fn(),
+    } as unknown as ExecutionContext;
+    const response = await apiHandler.fetch(
+      new Request('https://fixture.invalid/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      }),
+      { WEB_BASE_URL: 'https://fixture.invalid' } as unknown as Env,
+      ctx
+    );
+    expect(response.status).toBe(200);
+    const verifications = fetchImpl.mock.calls.filter(call =>
+      requestUrl(call[0]).includes('/api/user')
+    );
+    expect(verifications).toHaveLength(1);
   });
 
   it('revalidates scope when an OAuth-wrapped grant omitted the restriction', async () => {

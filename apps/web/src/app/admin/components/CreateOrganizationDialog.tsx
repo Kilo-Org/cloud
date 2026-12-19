@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation } from '@tanstack/react-query';
 import {
   Dialog,
   DialogContent,
@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useInvalidateAllOrganizationData } from '@/app/api/organizations/hooks';
 
 type CreateOrganizationDialogProps = {
   open: boolean;
@@ -22,14 +23,14 @@ type CreateOrganizationDialogProps = {
 
 export function CreateOrganizationDialog({ open, onOpenChange }: CreateOrganizationDialogProps) {
   const [name, setName] = useState('');
-  const queryClient = useQueryClient();
   const trpc = useTRPC();
+  const invalidate = useInvalidateAllOrganizationData();
 
   const createOrganizationMutation = useMutation(
     trpc.organizations.admin.create.mutationOptions({
       onSuccess: data => {
         toast.success(`Organization "${data.organization.name}" created successfully`);
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
+        void invalidate();
         setName('');
         onOpenChange(false);
       },

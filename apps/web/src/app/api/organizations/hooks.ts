@@ -318,11 +318,9 @@ export function useClearOrganizationAutoRoute() {
 export function useUpdateOrganizationSeatsRequired() {
   const trpc = useTRPC();
   const invalidate = useInvalidateAllOrganizationData();
-  const queryClient = useQueryClient();
   return useMutation(
     trpc.organizations.updateSeatsRequired.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
         void invalidate();
       },
     })
@@ -332,11 +330,9 @@ export function useUpdateOrganizationSeatsRequired() {
 export function useUpdateOrganizationPlan() {
   const trpc = useTRPC();
   const invalidate = useInvalidateAllOrganizationData();
-  const queryClient = useQueryClient();
   return useMutation(
     trpc.organizations.updatePlan.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
         void invalidate();
       },
     })
@@ -346,11 +342,9 @@ export function useUpdateOrganizationPlan() {
 export function useUpdateOrganizationFreeTrialEndAt() {
   const trpc = useTRPC();
   const invalidate = useInvalidateAllOrganizationData();
-  const queryClient = useQueryClient();
   return useMutation(
     trpc.organizations.admin.updateFreeTrialEndAt.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
         void invalidate();
       },
     })
@@ -360,11 +354,9 @@ export function useUpdateOrganizationFreeTrialEndAt() {
 export function useUpdateSuppressTrialMessaging() {
   const trpc = useTRPC();
   const invalidate = useInvalidateAllOrganizationData();
-  const queryClient = useQueryClient();
   return useMutation(
     trpc.organizations.admin.updateSuppressTrialMessaging.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
         void invalidate();
       },
     })
@@ -374,11 +366,9 @@ export function useUpdateSuppressTrialMessaging() {
 export function useUpdateKiloEncrypt() {
   const trpc = useTRPC();
   const invalidate = useInvalidateAllOrganizationData();
-  const queryClient = useQueryClient();
   return useMutation(
     trpc.organizations.admin.updateKiloEncrypt.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
         void invalidate();
       },
     })
@@ -388,11 +378,9 @@ export function useUpdateKiloEncrypt() {
 export function useUpdateGitHubEgressEnabled() {
   const trpc = useTRPC();
   const invalidate = useInvalidateAllOrganizationData();
-  const queryClient = useQueryClient();
   return useMutation(
     trpc.organizations.admin.updateGitHubEgressEnabled.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
         void invalidate();
       },
     })
@@ -402,11 +390,9 @@ export function useUpdateGitHubEgressEnabled() {
 export function useUpdateAllowNonSsoSignInMethods() {
   const trpc = useTRPC();
   const invalidate = useInvalidateAllOrganizationData();
-  const queryClient = useQueryClient();
   return useMutation(
     trpc.organizations.admin.updateAllowNonSsoSignInMethods.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
         void invalidate();
       },
     })
@@ -479,7 +465,6 @@ export function useEnableOssSponsorship() {
   return useMutation(
     trpc.admin.ossSponsorship.addExistingOrgToOss.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.ossSponsorship.listOssSponsorships.queryKey(),
         });

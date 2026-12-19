@@ -370,6 +370,8 @@ export const AgentChatPanel = ({
   });
   const inspectableTabsRef = useRef(inspectableTabs);
   const isCreateDefaultInFlightRef = useRef(false);
+  const freshActiveTabPromiseRef = useRef<Promise<number | undefined> | null>(null);
+  const pendingCreateConversationIdRef = useRef<string | null>(null);
   const { modelLoadError, modelOptions, refetchModels } = useGatewayModels({
     auth,
     organizationId,
@@ -635,7 +637,58 @@ export const AgentChatPanel = ({
   }, [inspectableTabs, isLoadingTabs]);
 
   useEffect(() => {
-    if (!isConversationStoreLoaded || inspectableTabs.length === 0) {
+    if (!isConversationStoreLoaded) {
+      return;
+    }
+
+    /*
+     * A newly created conversation samples the active tab from the fresh query started when
+     * creation was requested, then applies it after the functional store update commits.
+     * Its id comes from this render, which reflects that committed update, so concurrent
+     * store updates compose safely without a stale id or a stale activeTabId.
+     */
+    if (isCreateDefaultInFlightRef.current && pendingCreateConversationIdRef.current === null) {
+      const conversationId = activeConversationId;
+      const freshActiveTabPromise =
+        freshActiveTabPromiseRef.current ?? getActiveTabId(browser.tabs);
+      freshActiveTabPromiseRef.current = null;
+      pendingCreateConversationIdRef.current = conversationId;
+      void (async (): Promise<void> => {
+        try {
+          const freshActiveTabId = await freshActiveTabPromise;
+          const initialTabId = getInitialInspectableTabId({
+            activeTabId: freshActiveTabId,
+            inspectableTabs: inspectableTabsRef.current,
+          });
+
+          if (initialTabId === undefined) {
+            return;
+          }
+
+          setConversationStore(currentStore => {
+            const conversation = currentStore.conversations.find(
+              item => item.id === conversationId
+            );
+
+            if (conversation === undefined || conversation.selectedTabId !== undefined) {
+              return currentStore;
+            }
+
+            return updateStoredConversationSettings(currentStore, conversationId, {
+              selectedTabId: initialTabId,
+            });
+          });
+        } finally {
+          if (pendingCreateConversationIdRef.current === conversationId) {
+            pendingCreateConversationIdRef.current = null;
+            isCreateDefaultInFlightRef.current = false;
+          }
+        }
+      })();
+      return;
+    }
+
+    if (inspectableTabs.length === 0) {
       return;
     }
 
@@ -645,6 +698,10 @@ export const AgentChatPanel = ({
      * (closed, or navigated to a chrome:// page) leaves the selection empty.
      */
     if (activeConversation.selectedTabId !== undefined) {
+      return;
+    }
+
+    if (pendingCreateConversationIdRef.current === activeConversationId) {
       return;
     }
 
@@ -877,8 +934,7 @@ export const AgentChatPanel = ({
     getTabUrl,
     mode: runMode,
     navigateTab,
-    requestApproval: (kind, draft) =>
-      requestApproval(storage, kind, draft, runState.abort.signal),
+    requestApproval: (kind, draft) => requestApproval(storage, kind, draft, runState.abort.signal),
     selectedTabId: runSelectedTabId,
     selectedTabTitle: runSelectedTabTitle,
     selectedTabUrl: runSelectedTabUrl,
@@ -886,6 +942,7 @@ export const AgentChatPanel = ({
     storage,
   });
 
+  // eslint-disable-next-line max-params -- A turn needs its conversation, gateway snapshot, run state, and optional preloaded settings.
   const startTurn = async (
     conversationId: string,
     conversationEventsForGateway: AgentConversationEvent[],
@@ -1387,31 +1444,16 @@ export const AgentChatPanel = ({
     }
 
     isCreateDefaultInFlightRef.current = true;
+    freshActiveTabPromiseRef.current = getActiveTabId(browser.tabs);
     captureEvent(CONVERSATION_CREATED_EVENT);
 
-    void (async (): Promise<void> => {
-      try {
-        const freshActiveTabId = await getActiveTabId(browser.tabs);
-        const initialTabId = getInitialInspectableTabId({
-          activeTabId: freshActiveTabId,
-          inspectableTabs: inspectableTabsRef.current,
-        });
-
-        conversationStoreRef.current = createNextStoredConversation(
-          conversationStoreRef.current,
-          emptyDefaultConversationEvents(),
-          {
-            mode,
-            model,
-            ...(initialTabId === undefined ? {} : { selectedTabId: initialTabId }),
-            thinkingEffort,
-          }
-        );
-        setConversationStore(conversationStoreRef.current);
-      } finally {
-        isCreateDefaultInFlightRef.current = false;
-      }
-    })();
+    setConversationStore(currentStore =>
+      createNextStoredConversation(currentStore, emptyDefaultConversationEvents(), {
+        mode,
+        model,
+        thinkingEffort,
+      })
+    );
   };
 
   const selectConversation = (conversationId: string): void => {
@@ -1429,13 +1471,13 @@ export const AgentChatPanel = ({
   const abortConversationRun = useCallback(
     (conversationId: string): void => {
       runStatesRef.current.get(conversationId)?.abort.abort();
+      // Required: deleting run-state makes the run's later finally see isCurrentRun() === false
+      // And skip cleanup; without this, close/delete mid-stream leaks a stale streaming id.
+      clearConversationRunState(conversationId);
       // The aborted run's finally cannot tell it still owes the tab lease (its state is gone).
       // A stopped turn must not keep the tab until its last command unwinds.
       // Another conversation would queue on it with no timeout.
       void releaseBrowserCaller({ conversationId, kind: 'panel', panelId });
-      // Required: deleting run-state makes the run's later finally see isCurrentRun() === false
-      // And skip cleanup; without this, close/delete mid-stream leaks a stale streaming id.
-      clearConversationRunState(conversationId);
       // A closed, deleted or signed-out conversation can never drain its pending message.
       store.set(queuedMessageAtomFamily(conversationId), undefined);
     },

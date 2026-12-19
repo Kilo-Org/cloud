@@ -38,6 +38,7 @@ import {
   readExtensionLocalStorage,
   setExtensionStorage,
 } from '../tests/e2e/extension-context-fixture';
+import { conversationItemStoreKey } from '../src/shared/account-scope';
 import {
   correlateToolExchanges,
   computeBatchSummary,
@@ -590,7 +591,7 @@ const writeBlockerArtifact = async (outDir: string, blocker: BlockerRecord): Pro
 
 const resolveConversationStorage = async (
   sidePanel: Page
-): Promise<{ key: string; value: unknown }> => {
+): Promise<{ key: string; subject: string | undefined; value: unknown }> => {
   const ownerRaw = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
   let owner: unknown = ownerRaw;
   if (typeof ownerRaw === 'string') {
@@ -606,26 +607,83 @@ const resolveConversationStorage = async (
     const scopedKey = `kiloAgentConversations:${subject}`;
     const scoped = await readExtensionLocalStorage(sidePanel, scopedKey);
     if (scoped !== undefined && scoped !== null) {
-      return { key: scopedKey, value: scoped };
+      return { key: scopedKey, subject, value: scoped };
     }
   }
   const key = 'kiloAgentConversations';
-  return { key, value: await readExtensionLocalStorage(sidePanel, key) };
+  return {
+    key,
+    subject: undefined,
+    value: await readExtensionLocalStorage(sidePanel, key),
+  };
+};
+
+const conversationItemStorageKey = (subject: string | undefined, conversationId: string): string =>
+  conversationItemStoreKey(subject ?? null, conversationId).slice('local:'.length);
+
+const hydratePartitionedConversationStore = async (
+  sidePanel: Page,
+  subject: string | undefined,
+  value: unknown
+): Promise<unknown> => {
+  if (!isRecord(value) || value['version'] !== 2) {
+    return value;
+  }
+  const activeConversationId = value['activeConversationId'];
+  const rawConversations = value['conversations'];
+  if (typeof activeConversationId !== 'string' || !Array.isArray(rawConversations)) {
+    return value;
+  }
+  const conversations: readonly unknown[] = rawConversations;
+  const activeConversation = conversations.find(
+    candidate => isRecord(candidate) && candidate['id'] === activeConversationId
+  );
+  if (!isRecord(activeConversation) || Array.isArray(activeConversation['events'])) {
+    return value;
+  }
+  const item = await readExtensionLocalStorage(
+    sidePanel,
+    conversationItemStorageKey(subject, activeConversationId)
+  );
+  if (!isRecord(item)) {
+    return value;
+  }
+  const rawEvents = item['events'];
+  if (!Array.isArray(rawEvents)) {
+    return value;
+  }
+  const events: readonly unknown[] = rawEvents;
+  const conversationsWithEvents: unknown[] = [];
+  for (const candidate of conversations) {
+    conversationsWithEvents.push(
+      candidate === activeConversation ? { ...activeConversation, events } : candidate
+    );
+  }
+  return {
+    ...value,
+    conversations: conversationsWithEvents,
+  };
 };
 
 type ConversationStoreReader = () => Promise<unknown>;
 
 export const createConversationStoreReader = (sidePanel: Page): ConversationStoreReader => {
-  let storageKey: string | undefined;
-  let pendingResolution: Promise<{ key: string; value: unknown }> | undefined;
+  let resolvedStorage: { key: string; subject: string | undefined } | undefined;
+  let pendingResolution:
+    | Promise<{ key: string; subject: string | undefined; value: unknown }>
+    | undefined;
+  const readStore = async (key: string, subject: string | undefined): Promise<unknown> => {
+    const value = await readExtensionLocalStorage(sidePanel, key);
+    return hydratePartitionedConversationStore(sidePanel, subject, value);
+  };
   return async () => {
-    if (storageKey !== undefined) {
-      return readExtensionLocalStorage(sidePanel, storageKey);
+    if (resolvedStorage !== undefined) {
+      return readStore(resolvedStorage.key, resolvedStorage.subject);
     }
     pendingResolution ??= resolveConversationStorage(sidePanel);
     const resolved = await pendingResolution;
-    storageKey = resolved.key;
-    return resolved.value;
+    resolvedStorage = { key: resolved.key, subject: resolved.subject };
+    return hydratePartitionedConversationStore(sidePanel, resolved.subject, resolved.value);
   };
 };
 
@@ -990,7 +1048,7 @@ const ensureSignedInPanel = async (sidePanel: Page, budget: SetupBudget): Promis
 const resetBenchStores = async (sidePanel: Page): Promise<void> => {
   await clearExtensionStorage(sidePanel, {
     keys: ['kiloWorkflowSettings', 'kiloAgentWorkflows'],
-    prefixes: ['kiloAgentConversations'],
+    prefixes: ['kiloAgentConversationItem', 'kiloAgentConversations'],
   });
 };
 

@@ -164,6 +164,56 @@ describe('benchmark conversation storage', () => {
     ]);
   });
 
+  it('hydrates the active conversation events from its per-conversation item', async () => {
+    const events = [
+      { id: 'msg-1', type: 'message', role: 'assistant', text: 'hello' },
+      { id: 'call-1', type: 'tool-call', name: 'save_workflow', arguments: { name: 'Workflow' } },
+    ];
+    const metadata = {
+      id: 'conv-1',
+      title: 'Persisted conversation',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const index = {
+      activeConversationId: 'conv-1',
+      conversations: [metadata],
+      openConversationIds: ['conv-1'],
+      version: 2,
+    };
+    const storage = {
+      kiloAccountOwner: { subject: 'user-1' },
+      'kiloAgentConversationItem:user-1::conv-1': { events },
+      'kiloAgentConversations:user-1': index,
+    };
+    const calls: string[] = [];
+    const reader = createConversationStoreReader(storagePage(storage, calls));
+
+    const store = await reader();
+    expect(store).toStrictEqual({
+      ...index,
+      conversations: [{ ...metadata, events }],
+    });
+    await expect(snapshotTurn(snapshotPanel(), reader)).resolves.toMatchObject({
+      eventCount: 2,
+      events: [
+        { id: 'msg-1', type: 'message', role: 'assistant', text: 'hello' },
+        {
+          id: 'call-1',
+          type: 'tool-call',
+          name: 'save_workflow',
+          arguments: { name: 'Workflow' },
+        },
+      ],
+    });
+    expect(calls).toStrictEqual([
+      'kiloAccountOwner',
+      'kiloAgentConversations:user-1',
+      'kiloAgentConversationItem:user-1::conv-1',
+      'kiloAgentConversations:user-1',
+      'kiloAgentConversationItem:user-1::conv-1',
+    ]);
+  });
+
   it('does not share a cached storage key between attempts', async () => {
     const firstCalls: string[] = [];
     const secondCalls: string[] = [];

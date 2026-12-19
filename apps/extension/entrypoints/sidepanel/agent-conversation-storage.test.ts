@@ -25,6 +25,9 @@ vi.mock('#imports', () => ({
 
 // eslint-disable-next-line import/first
 import {
+  MAX_STORED_CONVERSATIONS,
+  MAX_STORED_EVENTS_PER_CONVERSATION,
+  applyConversationRetention,
   normalizeStoredConversationStore,
   toPersistedConversationStore,
 } from './agent-conversation-storage';
@@ -913,6 +916,146 @@ describe('single-pass store hydration parse', () => {
     };
 
     expect(toPersistedConversationStore(store)).toBe(store);
+  });
+
+  it('caps persisted events and drops orphaned leading tool results', () => {
+    const events: AgentConversationEvent[] = [];
+    for (let index = 0; index < 5; index += 1) {
+      events.push({ id: `m-${index}`, role: 'user', text: 'm', type: 'message' });
+    }
+    events.push({
+      id: 'orphaned-result',
+      ok: true,
+      toolCallId: 'truncated-call',
+      type: 'tool-result',
+    });
+    for (let index = 6; index < MAX_STORED_EVENTS_PER_CONVERSATION + 5; index += 1) {
+      events.push({ id: `m-${index}`, role: 'user', text: 'm', type: 'message' });
+    }
+    expect(events).toHaveLength(MAX_STORED_EVENTS_PER_CONVERSATION + 5);
+
+    const retained = applyConversationRetention({
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events,
+          id: 'conversation-1',
+          title: 'Long chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    });
+
+    const retainedEvents = retained.conversations.flatMap(conversation => conversation.events);
+    expect(retainedEvents.length).toBeLessThanOrEqual(MAX_STORED_EVENTS_PER_CONVERSATION);
+    expect(retainedEvents[0]?.type).toBe('message');
+    expect(retainedEvents.at(-1)?.id).toBe(`m-${MAX_STORED_EVENTS_PER_CONVERSATION + 4}`);
+  });
+
+  it('preserves the latest user message when trimming a long single-turn conversation', () => {
+    const userMessage = createUserMessage('long task');
+    const events: AgentConversationEvent[] = [userMessage];
+    for (let index = 0; index < MAX_STORED_EVENTS_PER_CONVERSATION + 10; index += 1) {
+      events.push({
+        id: `assistant-${index}`,
+        role: 'assistant',
+        text: 'step',
+        type: 'message',
+      });
+    }
+
+    const retained = applyConversationRetention({
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events,
+          id: 'conversation-1',
+          title: 'Long single turn',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    });
+
+    const retainedEvents = retained.conversations.flatMap(conversation => conversation.events);
+    expect(retainedEvents).toHaveLength(MAX_STORED_EVENTS_PER_CONVERSATION);
+    expect(retainedEvents[0]).toBe(userMessage);
+    expect(retainedEvents.at(-1)?.id).toBe(`assistant-${MAX_STORED_EVENTS_PER_CONVERSATION + 9}`);
+  });
+
+  it('drops orphaned tool results from a truncated parallel tool batch', () => {
+    const callA = createToolCall({
+      arguments: { scale: 'css' },
+      name: 'kilo_browser_take_screenshot',
+      tabId: 1,
+    });
+    const callB = createToolCall({
+      arguments: { target: 'e1' },
+      name: 'kilo_browser_click',
+      tabId: 1,
+    });
+    const resultA = createToolResult({
+      ok: true,
+      toolCallId: callA.id,
+      value: { dataUrl: 'data:image/png;base64,c2VjcmV0', mediaType: 'image/png' },
+    });
+    const resultB = createToolResult({ ok: true, toolCallId: callB.id, value: { ok: true } });
+    const events: AgentConversationEvent[] = [
+      { id: 'filler', role: 'assistant', text: 'filler', type: 'message' },
+      callA,
+      callB,
+      resultA,
+      resultB,
+      createUserMessage('after batch'),
+    ];
+    for (let index = events.length; index < MAX_STORED_EVENTS_PER_CONVERSATION + 2; index += 1) {
+      events.push({ id: `tail-${index}`, role: 'assistant', text: 'tail', type: 'message' });
+    }
+
+    const retained = applyConversationRetention({
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events,
+          id: 'conversation-1',
+          title: 'Parallel batch',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    });
+
+    const retainedEvents = retained.conversations.flatMap(conversation => conversation.events);
+    expect(retainedEvents.some(event => event.id === callB.id)).toBe(true);
+    expect(retainedEvents.some(event => event.id === resultB.id)).toBe(true);
+    expect(retainedEvents.some(event => event.id === resultA.id)).toBe(false);
+    expect(retainedEvents[0]?.id).toBe(callB.id);
+  });
+
+  it('evicts only the oldest closed conversations while preserving active and open tabs', () => {
+    const conversations = Array.from({ length: MAX_STORED_CONVERSATIONS + 5 }, (_value, index) => ({
+      events: [createUserMessage(`hello ${index}`)],
+      id: `conversation-${index + 1}`,
+      title: `Conversation ${index + 1}`,
+      updatedAt: new Date(Date.UTC(2026, 0, index + 1)).toISOString(),
+    }));
+    const openConversationIds = ['conversation-1', 'conversation-2'];
+    const retained = applyConversationRetention({
+      activeConversationId: 'conversation-1',
+      conversations,
+      openConversationIds,
+    });
+
+    expect(retained.conversations.map(conversation => conversation.id)).toStrictEqual([
+      'conversation-1',
+      'conversation-2',
+      ...Array.from(
+        { length: MAX_STORED_CONVERSATIONS - 2 },
+        (_value, index) => `conversation-${index + 8}`
+      ),
+    ]);
+    expect(retained.openConversationIds).toStrictEqual(openConversationIds);
   });
 
   it('keeps untouched conversation references when a screenshot is stripped elsewhere', () => {

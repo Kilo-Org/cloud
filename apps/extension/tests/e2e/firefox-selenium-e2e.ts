@@ -908,7 +908,7 @@ const waitForStoredFirefoxConversationText = async (
               browser?: {
                 storage?: {
                   local?: {
-                    get: (keys: string[]) => Promise<Record<string, unknown>>;
+                    get: (keys: string[] | null) => Promise<Record<string, unknown>>;
                   };
                 };
               };
@@ -916,20 +916,14 @@ const waitForStoredFirefoxConversationText = async (
           ).browser;
 
           browserApi?.storage?.local
-            ?.get([
-              'kiloAgentConversation',
-              'kiloAgentConversations',
-              'kiloAgentConversations:user-1',
-            ])
+            ?.get(null)
             .then(items => {
               done(
-                JSON.stringify({
-                  conversations:
-                    items['kiloAgentConversations'] ??
-                    items['kiloAgentConversations:user-1'] ??
-                    null,
-                  legacyConversation: items['kiloAgentConversation'] ?? null,
-                }).includes(expectedText)
+                JSON.stringify(
+                  Object.fromEntries(
+                    Object.entries(items).filter(([key]) => key.startsWith('kiloAgentConversation'))
+                  )
+                ).includes(expectedText)
               );
               return null;
             })

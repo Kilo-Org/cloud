@@ -137,6 +137,38 @@ const seedWorkflowSettings = async (
   });
 };
 
+interface StoredConversationEvent {
+  ok?: boolean;
+  type?: string;
+  value?: unknown;
+}
+
+interface StoredConversationMetadata {
+  events?: StoredConversationEvent[];
+  id?: string;
+}
+
+interface StoredConversationIndex {
+  conversations?: StoredConversationMetadata[];
+}
+
+const readAccountSubject = async (sidePanel: Page): Promise<string | undefined> => {
+  const ownerRaw = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
+  let owner: unknown = ownerRaw;
+  if (typeof ownerRaw === 'string') {
+    try {
+      owner = JSON.parse(ownerRaw);
+    } catch {
+      owner = undefined;
+    }
+  }
+  if (owner === null || typeof owner !== 'object') {
+    return undefined;
+  }
+  const { subject } = owner as { subject?: unknown };
+  return typeof subject === 'string' ? subject : undefined;
+};
+
 /**
  * Check the persisted conversation for a save_workflow tool result that
  * reports the saved workflow id with saved: true and autoApproved: true.
@@ -146,13 +178,41 @@ const hasStoredAutoApprovedSave = async (
   sidePanel: Page,
   expectedWorkflowId: string
 ): Promise<boolean> => {
-  const store = ((await readExtensionLocalStorage(sidePanel, AGENT_CONVERSATIONS_KEY)) ??
-    (await readExtensionLocalStorage(sidePanel, `${AGENT_CONVERSATIONS_KEY}:user-1`))) as
-    | {
-        conversations?: { events?: { ok?: boolean; type?: string; value?: unknown }[] }[];
+  const subject = await readAccountSubject(sidePanel);
+  const scopedKey = subject === undefined ? undefined : `${AGENT_CONVERSATIONS_KEY}:${subject}`;
+  const scopedStore =
+    scopedKey === undefined
+      ? undefined
+      : ((await readExtensionLocalStorage(sidePanel, scopedKey)) as
+          | StoredConversationIndex
+          | undefined);
+  const hasScopedStore = scopedStore !== undefined && scopedStore !== null;
+  const unscopedStore = hasScopedStore
+    ? undefined
+    : ((await readExtensionLocalStorage(sidePanel, AGENT_CONVERSATIONS_KEY)) as
+        | StoredConversationIndex
+        | undefined);
+  const store = hasScopedStore ? scopedStore : unscopedStore;
+  const itemSubject = hasScopedStore ? subject : undefined;
+  const eventLists = await Promise.all(
+    (store?.conversations ?? []).map(async conversation => {
+      if (Array.isArray(conversation.events)) {
+        return conversation.events;
       }
-    | undefined;
-  const events = (store?.conversations ?? []).flatMap(conversation => conversation.events ?? []);
+      if (typeof conversation.id !== 'string') {
+        return [];
+      }
+      const itemKey =
+        itemSubject === undefined
+          ? `kiloAgentConversationItem::${encodeURIComponent(conversation.id)}`
+          : `kiloAgentConversationItem:${encodeURIComponent(itemSubject)}::${encodeURIComponent(conversation.id)}`;
+      const item = (await readExtensionLocalStorage(sidePanel, itemKey)) as
+        | { events?: StoredConversationEvent[] }
+        | undefined;
+      return item?.events ?? [];
+    })
+  );
+  const events = eventLists.flat();
   const found = events.find(event => {
     if (event.type !== 'tool-result' || event.ok !== true) {
       return false;

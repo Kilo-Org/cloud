@@ -267,8 +267,8 @@ export async function getSlackCredentialByIntegrationId(
  * Decrypts the bot token from a credential row.
  *
  * Returns null for a revoked row so callers cannot accidentally use a credential we
- * have already given up on. Throws `SlackCredentialDecryptionError` when the row
- * exists but cannot be read, which must not be conflated with "no credential".
+ * have already given up on. An unreadable row, including a legacy RSA row in
+ * production, throws `SlackCredentialDecryptionError` instead.
  */
 export async function decryptSlackBotToken(
   credential: SlackOAuthCredential,

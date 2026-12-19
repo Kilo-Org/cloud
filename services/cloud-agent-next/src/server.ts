@@ -1,6 +1,5 @@
 import { resourceOriginOf, UtsEnvironmentSchema } from '@kilocode/uts-contracts';
 import { registerAwsSetupRoutes } from './byoc/aws-setup-routes.js';
-import { registerKmsBackfillRoute } from './kms-backfill.js';
 import { registerAwsStackProxyRoute } from './aws-stack-proxy/route.js';
 import { Hono } from 'hono';
 import { billingSubjectSchema, type BillingPolicyAdmission } from '@kilocode/container-usage';
@@ -340,7 +339,6 @@ app.get('/health', (c: Context<HonoContext>) => {
 app.all('/api/runtime-credential-proxy/:route/*', routeRuntimeCredentialProxy);
 
 registerAwsSetupRoutes(app);
-registerKmsBackfillRoute(app);
 
 registerControlLogRoutes(app);
 registerWorkspaceArtifactRoutes(app);

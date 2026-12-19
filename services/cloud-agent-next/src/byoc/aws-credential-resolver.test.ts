@@ -150,15 +150,6 @@ describe('AWS BYOC connection authority', () => {
       }
     );
 
-    it('still opens a legacy row when the KMS binding is present', async () => {
-      const kms = fakeKmsBinding();
-      connection();
-      await expect(
-        resolveAwsEc2ByocConfiguration({ ...env, KMS_GCP: kms.binding } as Env, source)
-      ).resolves.toEqual(EC2_TEST_CONFIG);
-      expect(kms.calls).toEqual([]);
-    });
-
     it('refuses a KMS row copied from another owner', async () => {
       const kms = fakeKmsBinding();
       const other = { ...source, userId: 'oauth/other' };
@@ -329,7 +320,7 @@ describe('AWS BYOC connection authority', () => {
           etag: '"0123456789abcdef"',
           stale: false,
           fetchedAt: new Date().toISOString(),
-          secrets: { AGENT_ENV_VARS_PRIVATE_KEY: { value: keys.privateKey, version: 1 } },
+          secrets: {},
           missing: [],
         })),
         mintTokens: vi.fn(async (request: MintRequest) => ({
@@ -346,12 +337,20 @@ describe('AWS BYOC connection authority', () => {
       };
     }
 
-    it('reads the connection with only a BYOC read token', async () => {
-      connection();
+    it('opens a KMS connection with only a BYOC read token', async () => {
+      const kms = fakeKmsBinding();
+      connection({
+        credentialsEncrypted: await kms.seal(
+          'byoc-credentials',
+          JSON.stringify(EC2_TEST_CONFIG),
+          `byoc-aws-ec2-configuration:v1:${byocOwnerKey(source)}:${source.credentialId}`
+        ),
+      });
       const STS = mintBinding();
       const internal = vi.fn(async () => 'internal-secret');
       const stsEnv = {
         ...env,
+        KMS_GCP: kms.binding,
         KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
         ENVIRONMENT: 'production',
         INTERNAL_API_SECRET_PROD: { get: internal },
@@ -370,7 +369,35 @@ describe('AWS BYOC connection authority', () => {
         authorization: `Bearer ${MINTED}`,
       });
       expect(internal).not.toHaveBeenCalled();
+      expect(STS.getBundle).not.toHaveBeenCalled();
     });
+
+    it('rejects a legacy connection without reading the RSA key or the STS bundle', async () => {
+      const kms = fakeKmsBinding();
+      const STS = mintBinding();
+      const readKey = vi.fn(() => keys.privateKey);
+      connection();
+      const stsEnv = {
+        ...env,
+        KMS_GCP: kms.binding,
+        KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+        ENVIRONMENT: 'production',
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+        STS,
+        get AGENT_ENV_VARS_PRIVATE_KEY() {
+          return readKey();
+        },
+      } as Env;
+
+      await expect(resolveAwsEc2ByocConfiguration(stsEnv, source)).rejects.toMatchObject({
+        reason: 'byoc_aws_not_ready',
+        retryable: false,
+      });
+      expect(readKey).not.toHaveBeenCalled();
+      expect(STS.getBundle).not.toHaveBeenCalled();
+      expect(kms.calls).toEqual([]);
+    });
+
     it('never sends a token to a backend outside the web production origins', async () => {
       connection();
       const STS = mintBinding();

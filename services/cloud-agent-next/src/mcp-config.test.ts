@@ -79,7 +79,7 @@ function reasonFor(mcp: Record<string, unknown>): string {
 }
 
 function legacyKeys(privateKeyPem: string | undefined): EnvelopeKeys {
-  return cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => privateKeyPem);
+  return cloudAgentEnvelopeKeys({ AGENT_ENV_VARS_PRIVATE_KEY: privateKeyPem }, 'cloud-agent-env');
 }
 
 async function materialize(
@@ -336,12 +336,10 @@ describe('KMS MCP leaves', () => {
   const aad = buildAgentProfileMcpSecretAad(profileId, serverId, 'headers', 'Authorization');
 
   function kmsKeys(binding: ReturnType<typeof fakeKmsBinding>['binding']): EnvelopeKeys {
-    return cloudAgentEnvelopeKeys({ KMS_GCP: binding }, 'cloud-agent-env', () => {
-      throw new Error('the legacy key must not be read for a KMS leaf');
-    });
+    return cloudAgentEnvelopeKeys({ KMS_GCP: binding }, 'cloud-agent-env');
   }
 
-  it('opens a KMS leaf with its leaf AAD and no RSA key, beside a legacy leaf', async () => {
+  it('opens a KMS leaf with its leaf AAD next to a plaintext header', async () => {
     const kms = fakeKmsBinding();
     const envelope = await kms.seal('cloud-agent-env', 'kms-header', aad);
     const servers: Record<string, MCPServerConfig> = {

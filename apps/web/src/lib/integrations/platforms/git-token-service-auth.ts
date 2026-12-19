@@ -24,7 +24,7 @@ import {
 } from '@/lib/auth/kilo-token-signing';
 
 const SIGNING_KEY_NAME = 'GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY';
-export const GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN = 'https://git-token-service.kilosessions.ai';
+const GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN = 'https://git-token-service.kilosessions.ai';
 
 const readBundleSecret = createVercelStsSecretReader(new Set([SIGNING_KEY_NAME]));
 

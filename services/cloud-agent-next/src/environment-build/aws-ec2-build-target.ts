@@ -150,8 +150,7 @@ export async function resolveAwsEc2EnvironmentBuildTarget(
         ...owner,
         credentialId: connection.credentialId,
       },
-      connection,
-      ctx
+      connection
     );
     // A stack update can change the live host AMI without rewriting the saved connection, so the
     // build target names the live base that the launch will read.

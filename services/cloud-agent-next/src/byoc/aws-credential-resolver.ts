@@ -1,9 +1,5 @@
 import { ByocAwsProviderError } from './aws-errors.js';
-import {
-  decryptDualEnvelope,
-  decryptKeyedEnvelope,
-  GcpKmsTransientError,
-} from '@kilocode/encryption';
+import { decryptKeyedEnvelope, GcpKmsTransientError } from '@kilocode/encryption';
 import { AwsRequestError, readAwsResponse } from '@kilocode/worker-utils/aws-client';
 import {
   awsEc2ByocConfigurationSchema,
@@ -14,16 +10,12 @@ import { AWS_BYOC_ENVELOPE_KEY_ID } from '@kilocode/worker-utils/aws-byoc';
 import { z } from 'zod';
 import { byocOwnerKey, byocOwnerSchema, type ByocOwner, type ByocSource } from './owner.js';
 import type { Env } from '../types.js';
-import {
-  stsBrokerProof,
-  readCloudAgentNextSecret,
-  readCloudAgentNextStoreSecret,
-} from '../secrets.js';
+import { stsBrokerProof, readCloudAgentNextStoreSecret } from '../secrets.js';
 import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/secrets-client';
 import { logger } from '../logger.js';
 import { STS_WEB_BYOC_CREDENTIALS_READ } from '@kilocode/sts-contracts';
 import { webInternalCredential } from '../web-internal-auth.js';
-import { cloudAgentKmsDecrypt } from '../kms-envelope.js';
+import { cloudAgentEnvelopeKeys, openByocEnvelope } from '../kms-envelope.js';
 
 export { ByocAwsProviderError } from './aws-errors.js';
 export { assumeAwsKiloRole } from './aws-account-access.js';
@@ -120,8 +112,7 @@ export async function fetchAwsByocConnection(
 export async function decryptAwsEc2ByocConfiguration(
   env: Env,
   source: ByocSource,
-  connection: AwsByocConnection,
-  ctx?: SecretsExecutionContext
+  connection: AwsByocConnection
 ): Promise<AwsEc2ByocConfiguration> {
   if (
     connection.setupStatus !== 'ready' ||
@@ -137,30 +128,18 @@ export async function decryptAwsEc2ByocConfiguration(
   );
   let decoded: string;
   try {
-    // A KMS row opens under the same write-time purpose AAD and never needs the RSA key. A legacy
-    // row keeps the keyed RSA path; its key is read only here.
-    decoded = await decryptDualEnvelope(connection.credentialsEncrypted, {
-      aad: purpose.aad,
-      gcp: cloudAgentKmsDecrypt(env, 'byoc-credentials'),
-      legacy: async (value, aad) => {
-        // A transient bundle outage stays retryable; a missing or invalid key is not ready.
-        const privateKey = await readCloudAgentNextSecret(
-          env,
-          'AGENT_ENV_VARS_PRIVATE_KEY',
-          ctx
-        ).catch(error => {
-          if (error instanceof SecretUnavailableError && error.retryable) throw error;
-          return undefined;
-        });
-        if (!privateKey) throw new ByocAwsProviderError('byoc_aws_not_ready');
-        return decryptKeyedEnvelope(
+    decoded = await openByocEnvelope(
+      connection.credentialsEncrypted,
+      cloudAgentEnvelopeKeys(env, 'byoc-credentials'),
+      purpose.aad,
+      (value, privateKeyPem) =>
+        decryptKeyedEnvelope(
           JSON.stringify(value),
           purpose.scheme,
-          { active: { keyId: AWS_BYOC_ENVELOPE_KEY_ID, privateKeyPem: privateKey } },
-          aad
-        );
-      },
-    });
+          { active: { keyId: AWS_BYOC_ENVELOPE_KEY_ID, privateKeyPem } },
+          purpose.aad
+        )
+    );
   } catch (error) {
     if (error instanceof SecretUnavailableError && error.retryable) throw error;
     if (error instanceof GcpKmsTransientError) {
@@ -181,5 +160,5 @@ export async function resolveAwsEc2ByocConfiguration(
   ctx?: SecretsExecutionContext
 ): Promise<AwsEc2ByocConfiguration> {
   const connection = await fetchAwsByocConnection(env, source, source.credentialId, ctx);
-  return decryptAwsEc2ByocConfiguration(env, source, connection, ctx);
+  return decryptAwsEc2ByocConfiguration(env, source, connection);
 }

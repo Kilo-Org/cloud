@@ -13,7 +13,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { KmsSigningEnv } from './github-commit-signing-kms.js';
 import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
-import { readGitTokenServiceSecret } from './secrets';
+import { readDevRsaPrivateKey, readGitTokenServiceSecret, type DevRsaPrivateKeyEnv } from './secrets';
 import { isPersonalCommitSigningEnabledForUser } from './github-personal-commit-signing.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -22,7 +22,7 @@ import {
   releaseRefreshLease,
 } from './lib/oauth-refresh-lease.js';
 
-export const GITHUB_USER_TOKEN_SCHEME = 'github-user-token-rsa-aes-256-gcm';
+const GITHUB_USER_TOKEN_SCHEME = 'github-user-token-rsa-aes-256-gcm';
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const RefreshResponseSchema = z.object({
   access_token: z.string().min(1),
@@ -36,12 +36,10 @@ export type AuthorizationRow = typeof user_github_app_tokens.$inferSelect;
 type WorkerDb = ReturnType<typeof getWorkerDb>;
 type WorkerTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 export type GitHubUserAuthorizationEnv = CloudflareEnv &
-  KmsSigningEnv & {
+  KmsSigningEnv &
+  DevRsaPrivateKeyEnv & {
     USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID?: string;
     USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY?: string;
-    USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY?: string;
-    /** Optional decrypt-only ring from an earlier wrapping key: `[{ keyId, privateKey }]`. */
-    USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS?: string;
     GITHUB_APP_CLIENT_ID?: string;
     GITHUB_APP_CLIENT_SECRET?: string;
     GITHUB_OAUTH_BASE_URL?: string;
@@ -53,16 +51,8 @@ export type GitHubUserAuthorizationEnv = CloudflareEnv &
     /** Comma-separated Kilo organization ids whose members may use personal commit signing. */
     GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS?: string;
   };
-export type GitHubCredentialKind = 'access' | 'refresh' | 'signing_key';
+type GitHubCredentialKind = 'access' | 'refresh' | 'signing_key';
 type RefreshedCredentialKind = 'access' | 'refresh';
-
-/** The AAD every reader, writer and the KMS backfill bind one stored GitHub user credential to. */
-export function buildGitHubUserAuthorizationAad(
-  authorization: Pick<AuthorizationRow, 'kilo_user_id' | 'github_app_type' | 'github_user_id'>,
-  kind: GitHubCredentialKind
-): string {
-  return `github-user-authorization:v1:${authorization.kilo_user_id}:${authorization.github_app_type}:${authorization.github_user_id}:${kind}`;
-}
 
 /**
  * Seals one refresh's access and refresh tokens. It is prepared before the provider
@@ -224,6 +214,7 @@ export class GitHubAppCredentialLifecycle {
     if (encrypted !== null && classifyEnvelope(encrypted) === 'gcp-kms') {
       return this.decryptKmsCredential(encrypted, authorization, kind);
     }
+    if (this.env.KMS_GCP) throw new CredentialSelectionError('credential_unreadable');
 
     let keys: Parameters<typeof decryptKeyedEnvelope>[2];
     try {
@@ -236,7 +227,6 @@ export class GitHubAppCredentialLifecycle {
       if (encrypted === null) throw new CredentialSelectionError('credential_unreadable');
       return decryptKeyedEnvelope(
         encrypted,
-
         GITHUB_USER_TOKEN_SCHEME,
         keys,
         this.getCredentialAad(authorization, kind)
@@ -274,13 +264,11 @@ export class GitHubAppCredentialLifecycle {
     }
   }
 
-  /** The active RSA key and the decrypt-only ring every legacy envelope opens with. */
-  async getDecryptionKeys(): Promise<Parameters<typeof decryptKeyedEnvelope>[2]> {
+  private async getDecryptionKeys(): Promise<Parameters<typeof decryptKeyedEnvelope>[2]> {
     const activeKeyId = this.env.USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID;
-    const activePrivateKeyEncoded = await readGitTokenServiceSecret(
+    const activePrivateKeyEncoded = await readDevRsaPrivateKey(
       this.env,
-      'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY',
-      this.ctx
+      'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY'
     );
     if (!activeKeyId || !activePrivateKeyEncoded) {
       throw new EncryptionConfigurationError(
@@ -305,11 +293,7 @@ export class GitHubAppCredentialLifecycle {
   private async getPreviousDecryptionKeys(): Promise<EnvelopePrivateKeySlot[]> {
     let encoded: string;
     try {
-      encoded = await readGitTokenServiceSecret(
-        this.env,
-        'USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS',
-        this.ctx
-      );
+      encoded = await readDevRsaPrivateKey(this.env, 'USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS');
     } catch {
       return [];
     }
@@ -416,8 +400,8 @@ export class GitHubAppCredentialLifecycle {
     );
   }
 
-  protected getCredentialAad(authorization: AuthorizationRow, kind: GitHubCredentialKind): string {
-    return buildGitHubUserAuthorizationAad(authorization, kind);
+  private getCredentialAad(authorization: AuthorizationRow, kind: GitHubCredentialKind): string {
+    return `github-user-authorization:v1:${authorization.kilo_user_id}:${authorization.github_app_type}:${authorization.github_user_id}:${kind}`;
   }
 
   protected decodePemKey(encodedKey: string): string {

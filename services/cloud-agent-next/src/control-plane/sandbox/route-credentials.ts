@@ -4,7 +4,6 @@ import { canShareLegacyRepositoryCredentials, readRuntimeContract } from './runt
 import { gitCommitSigningFacadeUrl } from '../../runtime-credential-proxy.js';
 import { snapshotRestorePending } from './workspace-snapshot.js';
 import { withTimeout } from '@kilocode/worker-utils';
-import { readCloudAgentNextSecret } from '../../secrets.js';
 import { cloudAgentEnvelopeKeys } from '../../kms-envelope.js';
 import {
   CLOUD_AGENT_MCP_URL_OVERRIDE_KEY,
@@ -1706,14 +1705,7 @@ async function sendPreparedRouteFrame(
     return;
   }
   const cloudAgentMcp = await tryIssueCloudAgentMcpGrant(platform, cred, owners, latest);
-  // The legacy RSA key is read only when a legacy envelope needs it.
-  const keys = cloudAgentEnvelopeKeys(platform.env(), 'cloud-agent-env', () =>
-    readCloudAgentNextSecret(
-      platform.env(),
-      'AGENT_ENV_VARS_PRIVATE_KEY',
-      secretsContext(platform)
-    ).catch(() => undefined)
-  );
+  const keys = cloudAgentEnvelopeKeys(platform.env(), 'cloud-agent-env');
   let frame: MaterializedPrepareFrame;
   try {
     frame = await owners.routes.prepareFrame(latest, socket, keys);

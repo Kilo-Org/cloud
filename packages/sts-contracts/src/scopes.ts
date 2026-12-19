@@ -385,13 +385,6 @@ export const STS_CODE_REVIEW_RETRY_FRESH = stsScope('code-review', 'review.retry
 
 export const STS_KILOCLAW_PLATFORM_WEB_CALL = stsScope('kiloclaw', 'platform.web.call');
 
-/**
- * IMP-19 Phase 4 operator backfill and strict real-unwrap verification at KiloClaw
- * (`POST /api/platform/operator/kms-backfill`). Only `web` may send it in production;
- * removed during Phase 5 contraction.
- */
-export const STS_KILOCLAW_KMS_BACKFILL = stsScope('kiloclaw', 'kms.backfill');
-
 /** Gmail Push reads instance status at KiloClaw's platform API. */
 export const STS_KILOCLAW_PLATFORM_STATUS_READ = stsScope('kiloclaw', 'platform.status.read');
 
@@ -460,16 +453,6 @@ export const STS_USER_DATA_EXPORT_DOWNLOAD = stsScope('user-data-export', 'inter
 
 /** These scopes authenticate Web as the caller, not the user or organization it acts for. */
 export const STS_GIT_TOKEN_SERVICE_AUDIENCE = 'git-token-service';
-
-/**
- * IMP-19 Phase 4 operator backfill and strict real-unwrap verification at Git Token Service
- * (`POST /internal/operator/kms-backfill`). Only `web` may send it in production;
- * removed during Phase 5 contraction.
- */
-export const STS_GIT_TOKEN_SERVICE_KMS_BACKFILL = stsScope(
-  STS_GIT_TOKEN_SERVICE_AUDIENCE,
-  'kms.backfill'
-);
 
 export const STS_GIT_TOKEN_SERVICE_ROUTES = {
   '/internal/github-user-authorizations/disconnect': stsScope(
@@ -845,13 +828,6 @@ export const STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP = stsScope(
 export const STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP = stsScope('cloud-agent-next', 'byoc.aws-setup');
 
 /**
- * IMP-19 Phase 4 operator backfill and strict real-unwrap verification at Cloud Agent Next
- * (`POST /internal/operator/kms-backfill`). Only `web` may send it in production;
- * removed during Phase 5 contraction.
- */
-export const STS_CLOUD_AGENT_NEXT_KMS_BACKFILL = stsScope('cloud-agent-next', 'kms.backfill');
-
-/**
  * Closes a removed organization member's live Cloud Agent streams
  * (`POST /internal/streams/close`). Only the `web` workload may send it, from organization member
  * removal through `apps/web/src/lib/cloud-agent-next/cloud-agent-internal-api.ts`.
@@ -1077,7 +1053,6 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_USER_DATA_EXPORT_DISPATCH,
   STS_USER_DATA_EXPORT_DOWNLOAD,
   STS_KILOCLAW_PLATFORM_WEB_CALL,
-  STS_KILOCLAW_KMS_BACKFILL,
   STS_KILOCLAW_PLATFORM_STATUS_READ,
   STS_KILOCLAW_PLATFORM_GATEWAY_TOKEN_READ,
   STS_KILOCLAW_PLATFORM_GMAIL_HISTORY_WRITE,
@@ -1088,7 +1063,6 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_WEB_KILOCLAW_INSTANCE_READY_WRITE,
   STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE,
   ...Object.values(STS_GIT_TOKEN_SERVICE_ROUTES),
-  STS_GIT_TOKEN_SERVICE_KMS_BACKFILL,
   STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
   STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
   STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE,
@@ -1130,7 +1104,6 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START,
   STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
   STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP,
-  STS_CLOUD_AGENT_NEXT_KMS_BACKFILL,
   STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE,
   STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
   STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD,

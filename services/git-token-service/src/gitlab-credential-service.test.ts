@@ -1,4 +1,3 @@
-import { testSts } from './sts-test-fixture';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import {
@@ -36,12 +35,9 @@ function encryptedPatFixture() {
   });
   return {
     crypto: new GitLabCredentialCrypto({
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKey).toString('base64'),
-      STS: testSts({
-        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
-      }),
+      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
     }),
     tokenEncrypted: encryptKeyedEnvelope(
       'glpat-secret',
@@ -69,12 +65,9 @@ function encryptedOAuthFixture() {
   });
   return {
     crypto: new GitLabCredentialCrypto({
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKey).toString('base64'),
-      STS: testSts({
-        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
-      }),
+      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
     }),
     tokenEncrypted: encryptKeyedEnvelope(
       'oauth-access-secret',
@@ -101,12 +94,9 @@ function encryptedProjectTokenFixture() {
   });
   return {
     crypto: new GitLabCredentialCrypto({
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKey).toString('base64'),
-      STS: testSts({
-        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
-      }),
+      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
     }),
     tokenEncrypted: encryptKeyedEnvelope(
       'glpat-project-secret',

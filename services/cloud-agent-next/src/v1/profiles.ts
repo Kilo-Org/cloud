@@ -9,7 +9,6 @@ import {
   type ProfileOwner,
 } from '@kilocode/cloud-agent-profile';
 import { environmentActorAccess } from '../environment-build/access.js';
-import { requestContext } from '../request-context.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import {
@@ -162,7 +161,6 @@ export const profileHandlers = {
       }
       const encryption = await agentSecretEncryptionForWrite(
         c.env,
-        requestContext(c),
         (body.vars ?? []).some(
           variable => variable.isSecret || variable.networkSecret !== undefined
         )

@@ -16,7 +16,7 @@ import {
 } from './gitlab-credential-crypto.js';
 import type { GitLabOAuthCredentialRefresher as GitLabOAuthCredentialRefresherContract } from './gitlab-credential-service.js';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
-import { readGitTokenServiceSecret } from './secrets';
+import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   claimRefreshLease,
@@ -24,10 +24,11 @@ import {
   releaseRefreshLease,
 } from './lib/oauth-refresh-lease.js';
 
-type GitLabOAuthCredentialRefresherEnv = GitLabCredentialCryptoEnv & {
-  HYPERDRIVE?: Hyperdrive;
-  GITLAB_CLIENT_ID?: string;
-};
+type GitLabOAuthCredentialRefresherEnv = GitLabCredentialCryptoEnv &
+  GitTokenServiceSecretsEnv & {
+    HYPERDRIVE?: Hyperdrive;
+    GITLAB_CLIENT_ID?: string;
+  };
 
 type RefreshInput = Parameters<GitLabOAuthCredentialRefresherContract['refresh']>[0];
 type RefreshResult = Awaited<ReturnType<GitLabOAuthCredentialRefresherContract['refresh']>>;
@@ -144,7 +145,7 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     } = {},
     private readonly ctx?: SecretsExecutionContext
   ) {
-    this.crypto = dependencies.crypto ?? new GitLabCredentialCrypto(env, ctx);
+    this.crypto = dependencies.crypto ?? new GitLabCredentialCrypto(env);
   }
 
   /**

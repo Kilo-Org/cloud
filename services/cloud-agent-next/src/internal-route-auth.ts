@@ -2,7 +2,6 @@ import {
   STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP,
   STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ,
   STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ,
-  STS_CLOUD_AGENT_NEXT_KMS_BACKFILL,
   STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE,
   STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
 } from '@kilocode/sts-contracts';
@@ -35,7 +34,7 @@ import type { Env } from './types.js';
  * derived from the request.
  */
 type InternalRouteContract = ServiceContract & {
-  family: 'byoc' | 'code-review' | 'containers' | 'operator' | 'streams' | 'widgets';
+  family: 'byoc' | 'code-review' | 'containers' | 'streams' | 'widgets';
   label: string;
   /** The header the legacy check reads, so the receiver refuses a request carrying both. */
   legacyHeader: string;
@@ -69,14 +68,6 @@ export const INTERNAL_ROUTES = {
     legacyHeader: 'x-internal-api-key',
     family: 'byoc',
     label: 'byoc_aws_setup',
-  },
-  /** `POST /internal/operator/kms-backfill` (IMP-19 Phase 4; removed in Phase 5) */
-  kmsBackfill: {
-    scope: STS_CLOUD_AGENT_NEXT_KMS_BACKFILL.scope,
-    workloads: ['web'],
-    legacyHeader: 'x-internal-api-key',
-    family: 'operator',
-    label: 'kms_backfill',
   },
   /** `POST /internal/streams/close` */
   streamsClose: {

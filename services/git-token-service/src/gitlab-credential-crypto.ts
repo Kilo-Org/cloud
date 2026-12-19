@@ -4,7 +4,6 @@ import {
   decryptKeyedEnvelope,
   encryptKeyedEnvelope,
   parseKeyedEnvelope,
-  type GcpFederatedBinding,
 } from '@kilocode/encryption';
 import type {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
@@ -12,14 +11,11 @@ import type {
   GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
 } from '@kilocode/worker-utils/gitlab-credential';
 import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
-import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { readDevRsaPrivateKey, type DevRsaPrivateKeyEnv } from './secrets';
 
-export type GitLabCredentialCryptoEnv = GitTokenServiceSecretsEnv & {
+export type GitLabCredentialCryptoEnv = DevRsaPrivateKeyEnv & {
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
-  /** Production-only `federated_credentials` binding for `scm-oauth`; absent in dev. */
-  KMS_GCP?: GcpFederatedBinding;
 };
 
 export type GitLabCredentialEnvelopeScheme =
@@ -51,10 +47,7 @@ export type GitLabCredentialAuditDecryptionResult =
   | { status: 'decrypt_failed' };
 
 export class GitLabCredentialCrypto {
-  constructor(
-    private env: GitLabCredentialCryptoEnv,
-    private readonly ctx?: SecretsExecutionContext
-  ) {}
+  constructor(private env: GitLabCredentialCryptoEnv) {}
 
   async auditKeyIdentity(): Promise<
     | { status: 'available'; keyId: string; publicKeySha256: string }
@@ -122,6 +115,7 @@ export class GitLabCredentialCrypto {
       if (result.status === 'unreadable') return { status: 'unreadable' };
       return { status: 'temporarily_unavailable' };
     }
+    if (this.env.KMS_GCP) return { status: 'unreadable' };
 
     const key = await this.loadActiveKey();
     if (key.status !== 'available') return key;
@@ -154,6 +148,7 @@ export class GitLabCredentialCrypto {
       if (result.status === 'unreadable') return { status: 'decrypt_failed' };
       return { status: 'configuration_error' };
     }
+    if (this.env.KMS_GCP) return { status: 'invalid_envelope' };
 
     const key = await this.loadActiveKey();
     if (key.status !== 'available') return { status: 'configuration_error' };
@@ -195,10 +190,9 @@ export class GitLabCredentialCrypto {
     const encodedPublicKey = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
     let encodedPrivateKey: string;
     try {
-      encodedPrivateKey = await readGitTokenServiceSecret(
+      encodedPrivateKey = await readDevRsaPrivateKey(
         this.env,
-        'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
-        this.ctx
+        'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY'
       );
     } catch {
       return { status: 'temporarily_unavailable' };

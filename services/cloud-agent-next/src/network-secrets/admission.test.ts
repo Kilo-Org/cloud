@@ -44,7 +44,7 @@ beforeEach(() => {
 describe('network secret admission', () => {
   it('checks the host before attempting decryption', async () => {
     const fixture = await networkSecretFixture();
-    const noLegacyKey = cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => undefined);
+    const noLegacyKey = cloudAgentEnvelopeKeys({}, 'cloud-agent-env');
     await expect(
       admitNetworkSecretCredential(
         fixture.alias,
@@ -322,7 +322,7 @@ describe('network secret admission', () => {
       admitNetworkSecretCredential(
         fixture.alias,
         fixture.deps,
-        cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => otherPrivateKeyPem),
+        cloudAgentEnvelopeKeys({ AGENT_ENV_VARS_PRIVATE_KEY: otherPrivateKeyPem }, 'cloud-agent-env'),
         [],
         'https://api.example.com/'
       )
@@ -351,9 +351,7 @@ describe('network secret admission', () => {
         ...(await kms.seal('cloud-agent-env', fixture.value, aad)),
         aad: envelopeAad,
       };
-      const keys = cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env', () => {
-        throw new Error('the legacy RSA key must not be read for a KMS grant');
-      });
+      const keys = cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env');
       return { fixture, secret, kms, keys };
     }
 

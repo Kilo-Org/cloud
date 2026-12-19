@@ -11,8 +11,6 @@ import {
 } from '../network-secrets/grants.js';
 import { z } from 'zod';
 import { deriveKiloSandboxTargets, type KiloTargetEnv } from '../kilo/kilo-targets.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   getSandboxProvider,
   requiresContainmentSandbox,
@@ -1894,8 +1892,6 @@ export function credentialSourceFromMetadata(
 
 export async function prepareSessionCredentials(input: {
   env: CredentialEnv;
-  /** The invocation's context, for a secret read's bundle revalidation. */
-  ctx?: SecretsExecutionContext;
   metadata: SessionMetadata;
   sandboxId: string;
   outboundContainerId?: string;
@@ -1913,10 +1909,7 @@ export async function prepareSessionCredentials(input: {
   ) {
     invalidCredentials();
   }
-  // A missing legacy key stays optional, as before: it is read only for a legacy MCP envelope.
-  const keys = cloudAgentEnvelopeKeys(env, 'cloud-agent-env', () =>
-    readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', input.ctx).catch(() => undefined)
-  );
+  const keys = cloudAgentEnvelopeKeys(env, 'cloud-agent-env');
   const payload = buildSessionAttachPayload(
     metadata,
     undefined,

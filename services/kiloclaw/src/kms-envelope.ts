@@ -1,9 +1,7 @@
 import {
   classifyEnvelope,
   createGcpKmsDecrypter,
-  createGcpKmsEncrypter,
   type GcpKmsDecrypter,
-  type GcpKmsEncrypter,
   type GcpKmsEnvelope,
 } from '@kilocode/encryption';
 import {
@@ -24,12 +22,6 @@ export const KILOCLAW_KMS_KEY_NAME =
   'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/kiloclaw-env';
 
 type KmsEnv = Pick<KiloClawEnv, 'KMS_GCP'>;
-
-/** Returns null where the production-only `KMS_GCP` binding is absent (dev, local). */
-export function createKiloClawKmsEncrypter(env: KmsEnv): GcpKmsEncrypter | null {
-  if (!env.KMS_GCP) return null;
-  return createGcpKmsEncrypter({ keyName: KILOCLAW_KMS_KEY_NAME, federatedBinding: env.KMS_GCP });
-}
 
 /** Returns null where the production-only `KMS_GCP` binding is absent (dev, local). */
 export function createKiloClawKmsDecrypter(env: KmsEnv): GcpKmsDecrypter | null {

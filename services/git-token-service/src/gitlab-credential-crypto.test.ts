@@ -1,6 +1,7 @@
 import { createHash, createPublicKey, generateKeyPairSync } from 'node:crypto';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import {
+  GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
   GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
   buildGitLabPersonalAccessTokenAad,
@@ -11,7 +12,6 @@ import {
   type GitLabCredentialEnvelopeScheme,
 } from './gitlab-credential-crypto.js';
 import { fakeKmsBinding, forbiddenSts, tamperKmsEnvelope } from './kms-test-fixture';
-import { testSts } from './sts-test-fixture';
 
 function keyConfiguration() {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', {
@@ -24,12 +24,9 @@ function keyConfiguration() {
     publicKey,
     privateKey,
     env: {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKey).toString('base64'),
-      STS: testSts({
-        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
-      }),
+      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
     },
   };
 }
@@ -44,8 +41,9 @@ const kmsAad = (credentialVersion: number) =>
     credentialVersion,
   });
 const scheme: GitLabCredentialEnvelopeScheme = GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME;
-// With the broker key present, a stray RSA read reaches `forbiddenSts` and is recorded.
-const STS_BROKER_CALLER_HMAC_KEY = 'synthetic-sts-worker-test-broker-key';
+function stsEnv(sts: CloudflareEnv['STS']) {
+  return { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts };
+}
 
 /** Seals one value through a prepared seal, as the refresher does for each secret. */
 async function sealOne(
@@ -64,16 +62,12 @@ async function sealOne(
   }
 }
 
-describe('GitLabCredentialCrypto dual-read', () => {
+describe('GitLabCredentialCrypto envelope reads', () => {
   it('opens a KMS row in decrypt and audit without loading an RSA key', async () => {
     const kms = fakeKmsBinding();
     const { sts, reads } = forbiddenSts();
     const ciphertext = await kms.seal('glpat-kms', kmsAad(1));
-    const crypto = new GitLabCredentialCrypto({
-      STS_BROKER_CALLER_HMAC_KEY,
-      KMS_GCP: kms.binding,
-      STS: sts,
-    });
+    const crypto = new GitLabCredentialCrypto({ ...stsEnv(sts), KMS_GCP: kms.binding });
 
     await expect(crypto.decrypt({ ciphertext, scheme, aad: kmsAad(1) })).resolves.toEqual({
       status: 'available',
@@ -90,11 +84,7 @@ describe('GitLabCredentialCrypto dual-read', () => {
     const kms = fakeKmsBinding();
     const { sts, reads } = forbiddenSts();
     const ciphertext = await kms.seal('glpat-kms', kmsAad(1));
-    const crypto = new GitLabCredentialCrypto({
-      STS_BROKER_CALLER_HMAC_KEY,
-      KMS_GCP: kms.binding,
-      STS: sts,
-    });
+    const crypto = new GitLabCredentialCrypto({ ...stsEnv(sts), KMS_GCP: kms.binding });
 
     for (const input of [
       { ciphertext, scheme, aad: kmsAad(2) },
@@ -113,11 +103,7 @@ describe('GitLabCredentialCrypto dual-read', () => {
     const parsedAad = JSON.parse(sealedAad) as Record<string, unknown>;
     expect(parsedAad.scheme).toBe(scheme);
     const ciphertext = await kms.seal('glpat-kms', sealedAad);
-    const crypto = new GitLabCredentialCrypto({
-      STS_BROKER_CALLER_HMAC_KEY,
-      KMS_GCP: kms.binding,
-      STS: sts,
-    });
+    const crypto = new GitLabCredentialCrypto({ ...stsEnv(sts), KMS_GCP: kms.binding });
     const projectScheme: GitLabCredentialEnvelopeScheme =
       GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME;
     const onlySchemeChanged = {
@@ -138,15 +124,11 @@ describe('GitLabCredentialCrypto dual-read', () => {
     const { sts, reads } = forbiddenSts();
     const input = { ciphertext: await kms.seal('glpat-kms', kmsAad(1)), scheme, aad: kmsAad(1) };
 
-    const unbound = new GitLabCredentialCrypto({ STS_BROKER_CALLER_HMAC_KEY, STS: sts });
+    const unbound = new GitLabCredentialCrypto({ ...stsEnv(sts), KMS_GCP: undefined });
     await expect(unbound.decrypt(input)).resolves.toEqual({ status: 'temporarily_unavailable' });
     await expect(unbound.auditDecrypt(input)).resolves.toEqual({ status: 'configuration_error' });
 
-    const crypto = new GitLabCredentialCrypto({
-      STS_BROKER_CALLER_HMAC_KEY,
-      KMS_GCP: kms.binding,
-      STS: sts,
-    });
+    const crypto = new GitLabCredentialCrypto({ ...stsEnv(sts), KMS_GCP: kms.binding });
     for (const status of [403, 503]) {
       kms.failWith(status);
       await expect(crypto.decrypt(input)).resolves.toEqual({ status: 'temporarily_unavailable' });
@@ -155,38 +137,39 @@ describe('GitLabCredentialCrypto dual-read', () => {
     expect(reads).toEqual([]);
   });
 
-  it('still opens a legacy RSA row with the KMS binding present', async () => {
+  it('rejects GitLab OAuth, personal, and project RSA envelopes without reading STS', async () => {
     const keys = keyConfiguration();
     const kms = fakeKmsBinding();
-    const ciphertext = encryptKeyedEnvelope(
-      'glpat-legacy',
-      scheme,
-      { keyId: keys.keyId, publicKeyPem: keys.publicKey },
-      kmsAad(1)
-    );
-    const crypto = new GitLabCredentialCrypto({ ...keys.env, KMS_GCP: kms.binding });
+    const { sts, reads } = forbiddenSts();
+    const crypto = new GitLabCredentialCrypto({ ...keys.env, ...stsEnv(sts), KMS_GCP: kms.binding });
 
-    await expect(crypto.decrypt({ ciphertext, scheme, aad: kmsAad(1) })).resolves.toEqual({
-      status: 'available',
-      token: 'glpat-legacy',
-    });
-    await expect(crypto.auditDecrypt({ ciphertext, scheme, aad: kmsAad(1) })).resolves.toEqual({
-      status: 'available',
-      token: 'glpat-legacy',
-    });
+    for (const legacyScheme of [
+      GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+      GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
+      GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
+    ]) {
+      const aad = JSON.stringify({ scheme: legacyScheme });
+      const ciphertext = encryptKeyedEnvelope(
+        'glpat-legacy',
+        legacyScheme,
+        { keyId: keys.keyId, publicKeyPem: keys.publicKey },
+        aad
+      );
+      const input = { ciphertext, scheme: legacyScheme, aad };
+      await expect(crypto.decrypt(input)).resolves.toEqual({ status: 'unreadable' });
+      await expect(crypto.auditDecrypt(input)).resolves.toEqual({ status: 'invalid_envelope' });
+    }
+    await expect(crypto.auditKeyIdentity()).resolves.toEqual({ status: 'configuration_error' });
+    expect(reads).toEqual([]);
     expect(kms.calls).toEqual([]);
   });
 });
 
 describe('GitLabCredentialCrypto KMS writer', () => {
-  it('seals a refreshed token that the dual reader opens with no RSA key', async () => {
+  it('seals a refreshed token that the KMS reader opens with no RSA key', async () => {
     const kms = fakeKmsBinding();
     const { sts, reads } = forbiddenSts();
-    const crypto = new GitLabCredentialCrypto({
-      STS_BROKER_CALLER_HMAC_KEY,
-      KMS_GCP: kms.binding,
-      STS: sts,
-    });
+    const crypto = new GitLabCredentialCrypto({ ...stsEnv(sts), KMS_GCP: kms.binding });
 
     const encrypted = await sealOne(crypto, 'glpat-next', kmsAad(2));
     if (encrypted.status !== 'available') throw new Error('expected a sealed credential');
@@ -217,10 +200,7 @@ describe('GitLabCredentialCrypto KMS writer', () => {
 
   it('wraps every DEK at prepare time so sealing makes no Cloud KMS call', async () => {
     const kms = fakeKmsBinding();
-    const crypto = new GitLabCredentialCrypto({
-      STS_BROKER_CALLER_HMAC_KEY,
-      KMS_GCP: kms.binding,
-    });
+    const crypto = new GitLabCredentialCrypto({ KMS_GCP: kms.binding });
 
     const prepared = await crypto.prepareSeals({
       scheme,
@@ -271,7 +251,8 @@ describe('GitLabCredentialCrypto', () => {
     await expect(
       new GitLabCredentialCrypto({
         ...keys.env,
-        STS: differentKeys.env.STS,
+        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY:
+          differentKeys.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY,
       }).auditKeyIdentity()
     ).resolves.toEqual({ status: 'configuration_error' });
   });

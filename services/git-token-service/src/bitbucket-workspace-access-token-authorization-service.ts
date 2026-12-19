@@ -25,8 +25,7 @@ import { and, eq, exists, isNull, lt, or, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
 import { normalizeBitbucketUuid } from './bitbucket-url.js';
 import { decryptGitTokenKmsEnvelope } from './kms-envelope.js';
-import { readGitTokenServiceSecret, type StsBrokerEnv } from './secrets';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { readDevRsaPrivateKey, type DevRsaPrivateKeyEnv } from './secrets';
 import { z } from 'zod';
 
 /** Only the grant id is read from the integration metadata the Web app writes at connect. */
@@ -104,8 +103,8 @@ export type BitbucketWorkspaceAccessTokenAuthorizationResult =
   | { status: 'reconnect_required' }
   | { status: 'temporarily_unavailable' };
 
-type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE' | 'STS' | 'KMS_GCP'> &
-  StsBrokerEnv & {
+type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE'> &
+  DevRsaPrivateKeyEnv & {
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
   };
@@ -441,8 +440,7 @@ function temporarilyUnavailable(reason: string): { status: 'temporarily_unavaila
 export class BitbucketWorkspaceAccessTokenAuthorizationService {
   constructor(
     private env: AuthorizationEnv,
-    private dependencies: AuthorizationDependencies = {},
-    private readonly ctx?: SecretsExecutionContext
+    private dependencies: AuthorizationDependencies = {}
   ) {}
 
   async getAuthorization(input: {
@@ -612,15 +610,15 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
       }
       return acceptedWorkspaceToken(result.plaintext);
     }
+    if (this.env.KMS_GCP) return { status: 'reconnect_required' };
 
     const keyId = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
     const encodedPublicKey = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
     let encodedPrivateKey: string;
     try {
-      encodedPrivateKey = await readGitTokenServiceSecret(
+      encodedPrivateKey = await readDevRsaPrivateKey(
         this.env,
-        'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
-        this.ctx
+        'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY'
       );
     } catch {
       return temporarilyUnavailable('secret_resolution_failed');

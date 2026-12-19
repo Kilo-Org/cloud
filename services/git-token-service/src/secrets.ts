@@ -17,7 +17,7 @@ export function stsBrokerProof(env: StsBrokerEnv) {
 }
 
 /**
- * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
+ * Every secret this Worker can read from STS, by its bundle name (canonical names, no
  * environment suffix). `GITHUB_APP_CLIENT_SECRET` and `GITLAB_CLIENT_SECRET` resolve from
  * `/shared`; every other name resolves from `/workloads/git-token-service`.
  * services/sts/policy/git-token-service.yaml grants the production reads. `NEXTAUTH_SECRET` serves
@@ -36,14 +36,32 @@ const BINDINGS = {
   GITHUB_LITE_APP_PRIVATE_KEY: 'GITHUB_LITE_APP_PRIVATE_KEY',
   GITHUB_APP_CLIENT_SECRET: 'GITHUB_APP_CLIENT_SECRET',
   GITLAB_CLIENT_SECRET: 'GITLAB_CLIENT_SECRET',
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: 'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
-  USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: 'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY',
-  USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS: 'USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS',
 } as const;
 
 export type GitTokenServiceSecretName = keyof typeof BINDINGS;
 
 type DevSecretBinding = string | { get(): Promise<string> };
+
+type DevRsaPrivateKeyName =
+  | 'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY'
+  | 'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY'
+  | 'USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS';
+
+export type DevRsaPrivateKeyEnv = Pick<CloudflareEnv, 'KMS_GCP'> &
+  Partial<Record<DevRsaPrivateKeyName, DevSecretBinding>>;
+
+export function readDevRsaPrivateKey(
+  env: DevRsaPrivateKeyEnv,
+  name: DevRsaPrivateKeyName
+): string | Promise<string> {
+  if (env.KMS_GCP) throw new Error('Legacy RSA keys are not supported with Cloud KMS');
+  return readDevBinding(env[name], name);
+}
+
+function readDevBinding(value: DevSecretBinding | undefined, name: string) {
+  if (value === undefined) throw new Error(`${name} is not configured`);
+  return typeof value === 'string' ? value : value.get();
+}
 
 export type GitTokenServiceSecretsEnv = StsBrokerEnv &
   Partial<Record<GitTokenServiceSecretName, DevSecretBinding>> & {
@@ -62,10 +80,7 @@ export async function readGitTokenServiceSecret(
   ctx?: SecretsExecutionContext
 ): Promise<string> {
   if (env.WORKER_ENV === 'development' && env.GIT_TOKEN_DEV_SECRET_BINDINGS === 'true') {
-    const binding = BINDINGS[name];
-    const value = env[binding];
-    if (value === undefined) throw new Error(`${binding} is not configured`);
-    return typeof value === 'string' ? value : value.get();
+    return readDevBinding(env[BINDINGS[name]], name);
   }
 
   const binding = env.STS;

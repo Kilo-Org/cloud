@@ -12,7 +12,7 @@ import {
 } from '@kilocode/encryption';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { testSts } from './sts-test-fixture';
-import { fakeKmsBinding, tamperKmsEnvelope } from './kms-test-fixture';
+import { fakeKmsBinding, forbiddenSts, tamperKmsEnvelope } from './kms-test-fixture';
 import { createKmsCommitSigner } from './github-commit-signing-kms.js';
 import type { GitHubUserAuthorizationDependencies } from './github-user-authorization-service.js';
 
@@ -182,11 +182,10 @@ function createService(
       USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(activePublicKey).toString('base64'),
       GITHUB_APP_CLIENT_ID: 'client',
       GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: KILO_USER_ID,
+      USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: activePrivateKey,
+      STS: testSts({}),
+      ...values,
       ...envOverrides,
-      STS: testSts({
-        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: activePrivateKey,
-        ...values,
-      }),
     } as never,
     {} as ExecutionContext,
     dependencies
@@ -489,6 +488,24 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
       commitBytes: makeCommit(),
     });
     expect(result.ok).toBe(true);
+  });
+
+  it('denies signing with a legacy RSA envelope when Cloud KMS is bound', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+
+    const result = await createService({}, { KMS_GCP: kms.binding, STS: sts }).signCommitForUser({
+      kiloUserId: KILO_USER_ID,
+      githubUserId: GITHUB_USER_ID,
+      authorizationId: AUTHORIZATION_ID,
+      connectionGeneration: CONNECTION_GENERATION,
+      signingKeyVersion: SIGNING_KEY_VERSION,
+      commitBytes: makeCommit(),
+    });
+
+    expect(result).toEqual({ ok: false, reason: 'key_unavailable' });
+    expect(reads).toEqual([]);
+    expect(kms.calls).toEqual([]);
   });
 
   it.each([

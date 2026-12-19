@@ -203,7 +203,7 @@ function dependencies(
 ): BitbucketRuntimeTokenResolverDependencies {
   if (overrides) return overrides;
   return {
-    authorizationService: new BitbucketWorkspaceAccessTokenAuthorizationService(env, {}, ctx),
+    authorizationService: new BitbucketWorkspaceAccessTokenAuthorizationService(env),
     oauthAuthorizationService: new BitbucketAuthorizationService(env, ctx),
     listRepositories: listBitbucketWorkspaceRepositories,
     findCachedRepository: input => findCachedBitbucketRepository(env, input),

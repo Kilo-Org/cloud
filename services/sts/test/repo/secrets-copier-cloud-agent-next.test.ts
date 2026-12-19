@@ -53,7 +53,6 @@ const NAMES: readonly CloudAgentNextSecretName[] = [
   'NEXTAUTH_SECRET',
   'CLOUD_AGENT_STREAM_TICKET_SECRET',
   'CLOUD_AGENT_PREVIEW_SESSION_SECRET',
-  'AGENT_ENV_VARS_PRIVATE_KEY',
   'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
   'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
   'AWS_BYOC_CREDENTIALS',
@@ -98,12 +97,6 @@ const PUBLISHED_ROWS: readonly CopierRow[] = [
     storeSecretName: '—',
     stsLookup: '/workloads/cloud-agent-next/CLOUD_AGENT_PREVIEW_SESSION_SECRET',
     policyEntry: 'CLOUD_AGENT_PREVIEW_SESSION_SECRET',
-  },
-  {
-    oldBinding: 'AGENT_ENV_VARS_PRIVATE_KEY',
-    storeSecretName: '—',
-    stsLookup: '/workloads/cloud-agent-next/AGENT_ENV_VARS_PRIVATE_KEY',
-    policyEntry: 'AGENT_ENV_VARS_PRIVATE_KEY',
   },
   {
     oldBinding: 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',

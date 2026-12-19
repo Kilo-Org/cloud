@@ -10,8 +10,6 @@ import {
 import { builderCredentialScope } from '../network-secrets/builder-scope.js';
 import { matchNetworkSecret, type NetworkSecretAuthority } from '../network-secrets/admission.js';
 import type { Env } from '../types.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   resolvedNetworkSecretSchema,
   type NetworkSecretResolution,
@@ -206,8 +204,6 @@ function resolvedNetworkSecret(secret: EnvelopeSecret, value: string): NetworkSe
 
 export async function resolveBuilderNetworkSecret(input: {
   env: Env;
-  /** The invocation's context, for a secret read's bundle revalidation. */
-  ctx?: SecretsExecutionContext;
   store: Pick<BuildStore, 'environment' | 'activeBuild'>;
   environmentId: string;
   physicalSandboxId: string;
@@ -253,11 +249,7 @@ export async function resolveBuilderNetworkSecret(input: {
   const cached = readCachedSecret(cache, cacheKey, now);
   if (cached !== undefined) return resolvedNetworkSecret(secret, cached);
 
-  const keys = cloudAgentEnvelopeKeys(input.env, 'cloud-agent-env', () =>
-    readCloudAgentNextSecret(input.env, 'AGENT_ENV_VARS_PRIVATE_KEY', input.ctx).catch(
-      () => undefined
-    )
-  );
+  const keys = cloudAgentEnvelopeKeys(input.env, 'cloud-agent-env');
   const stillLive = (at: number) => {
     const current = readLiveBuilderBuild({
       store: input.store,
@@ -268,7 +260,7 @@ export async function resolveBuilderNetworkSecret(input: {
   };
   // A missing legacy key stays optional until a matched legacy envelope needs it. The key read is
   // awaited first, so the check below also covers the build changing during that read.
-  if (!('scheme' in secret.envelope)) await keys.legacyPrivateKey();
+  if (keys.legacyPrivateKey && !('scheme' in secret.envelope)) await keys.legacyPrivateKey();
   // A cancelled, stopped or replaced build makes no Cloud KMS call.
   if (!stillLive((input.now ?? Date.now)())) return null;
   const value = await openStoredEnvelope(secret.envelope, keys);

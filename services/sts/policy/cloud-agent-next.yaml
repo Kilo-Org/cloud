@@ -24,10 +24,10 @@ environments:
 identity:
   kind: worker-binding
 secrets:
+  # IMP-19 moved environment, profile, and BYOC secrets to Cloud KMS; no RSA private key is granted.
   - NEXTAUTH_SECRET
   - CLOUD_AGENT_STREAM_TICKET_SECRET
   - CLOUD_AGENT_PREVIEW_SESSION_SECRET
-  - AGENT_ENV_VARS_PRIVATE_KEY
   - R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID
   - R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY
   # AWS BYOC onboarding and every EC2 launch or resume: the bootstrap principal, its role, the

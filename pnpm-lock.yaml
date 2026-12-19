@@ -2886,6 +2886,9 @@ importers:
       '@kilocode/sts-contracts':
         specifier: workspace:*
         version: link:../../packages/sts-contracts
+      '@kilocode/usage-contracts':
+        specifier: workspace:*
+        version: link:../../packages/usage-contracts
       '@kilocode/uts-contracts':
         specifier: workspace:*
         version: link:../../packages/uts-contracts

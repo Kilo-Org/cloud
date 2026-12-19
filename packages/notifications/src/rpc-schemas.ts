@@ -156,7 +156,7 @@ export type SendCloudAgentSessionNotificationResult = z.infer<
   typeof sendCloudAgentSessionNotificationOutputSchema
 >;
 
-// Aggregate refreshes carry identity only; the server reads current status and scope.
+// Aggregate refresh requests carry identity plus the optional hint lists; the server reads current status and scope.
 
 /**
  * The refresh hint lists, declared once so the input schema and the subset

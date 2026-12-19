@@ -7,6 +7,11 @@ import {
   STS_AI_ATTRIBUTION_ADMIN_READ,
   STS_AI_ATTRIBUTION_ADMIN_WRITE,
 } from '@kilocode/sts-contracts';
+import {
+  AttributionTrackResponse,
+  type AdminTrackAttributionRequest,
+  type AttributionTrackResult,
+} from '@kilocode/worker-utils/ai-attribution-contracts';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   resolveServiceSenderAuth,
@@ -18,7 +23,7 @@ import { z } from 'zod';
 const AI_ATTRIBUTION_PRODUCTION_ORIGIN = 'https://ai-attribution.kiloapps.io';
 const AI_ATTRIBUTION_SERVICE_URL = AI_ATTRIBUTION_PRODUCTION_ORIGIN;
 
-/** The STS contract of one admin route: read for both GETs, write for the DELETE. */
+/** The STS contract of one admin route: read for the GETs, write for the DELETE and POST. */
 type AttributionAdminScope =
   | typeof STS_AI_ATTRIBUTION_ADMIN_READ
   | typeof STS_AI_ATTRIBUTION_ADMIN_WRITE;
@@ -38,13 +43,14 @@ async function readLegacyAttributionAdminHeaders(): Promise<Record<string, strin
 
 /**
  * The init of every `/admin/*` request: the route's exact STS contract selects the token scope, so
- * the GETs send `ai-attribution:admin.read` and the DELETE `ai-attribution:admin.write`.
- * `legacy` sends the secret as before; a refused switch or a failed mint throws before `fetch`, and
- * `sts` never falls back to the secret.
+ * the GETs send `ai-attribution:admin.read` and the DELETE and POST send
+ * `ai-attribution:admin.write`. `legacy` sends the secret as before; a refused switch or a failed
+ * mint throws before `fetch`, and `sts` never falls back to the secret.
  */
 async function attributionAdminRequestInit(
   scope: AttributionAdminScope,
-  method: 'GET' | 'DELETE'
+  method: 'GET' | 'DELETE' | 'POST',
+  body?: unknown
 ): Promise<RequestInit> {
   const sender = resolveServiceSenderAuth({
     url: AI_ATTRIBUTION_SERVICE_URL,
@@ -60,7 +66,12 @@ async function attributionAdminRequestInit(
     legacyHeaders: readLegacyAttributionAdminHeaders,
   });
   // The token is for this origin only; a redirect never carries it on.
-  return { method, headers, redirect: 'error' };
+  return {
+    method,
+    headers: body === undefined ? headers : { ...headers, 'Content-Type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    redirect: 'error',
+  };
 }
 
 // Schema for debug data response from the worker
@@ -428,6 +439,97 @@ type DeleteAttributionParams = {
   file_path: string;
   attribution_id: number;
 };
+
+/** The failure classes of one `POST /admin/attributions/track` request that callers translate. */
+export type AIAttributionTrackFailure =
+  | 'bad_request'
+  | 'payload_too_large'
+  | 'too_many_requests'
+  | 'upstream_error';
+
+/**
+ * A tracking refusal with a stable failure class and a caller-safe message. The Worker's raw
+ * response body (and malformed success payloads) never reach this error's message.
+ */
+export class AIAttributionServiceError extends Error {
+  constructor(
+    readonly failure: AIAttributionTrackFailure,
+    readonly status: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'AIAttributionServiceError';
+  }
+}
+
+const TRACK_STATUS_FAILURES = new Map<
+  number,
+  { failure: AIAttributionTrackFailure; message: string }
+>([
+  [400, { failure: 'bad_request', message: 'Invalid attribution tracking request' }],
+  [
+    413,
+    { failure: 'payload_too_large', message: 'Attribution tracking request body is too large' },
+  ],
+  [
+    429,
+    { failure: 'too_many_requests', message: 'Too many attribution requests; try again later' },
+  ],
+]);
+
+function trackResponseFailure(status: number): AIAttributionServiceError {
+  const known = TRACK_STATUS_FAILURES.get(status);
+  if (known !== undefined)
+    return new AIAttributionServiceError(known.failure, status, known.message);
+  return new AIAttributionServiceError(
+    'upstream_error',
+    status,
+    'AI Attribution service request failed'
+  );
+}
+
+/**
+ * Records an organization-scoped line attribution through the Worker's internal admin write route.
+ * The caller's user and organization are verified by the web tRPC router before this call.
+ */
+export async function trackAIAttribution(
+  params: AdminTrackAttributionRequest
+): Promise<AttributionTrackResult> {
+  const url = new URL('/admin/attributions/track', AI_ATTRIBUTION_SERVICE_URL);
+
+  const response = await fetch(
+    url.toString(),
+    await attributionAdminRequestInit(STS_AI_ATTRIBUTION_ADMIN_WRITE, 'POST', params)
+  );
+
+  if (!response.ok) {
+    // Cancel the body rather than reading it: upstream error text must never surface to callers.
+    if (response.body !== null) {
+      await response.body.cancel().catch(() => undefined);
+    }
+    throw trackResponseFailure(response.status);
+  }
+
+  let json: AttributionTrackResponse;
+  try {
+    json = AttributionTrackResponse.parse(await response.json());
+  } catch {
+    throw new AIAttributionServiceError(
+      'upstream_error',
+      response.status,
+      'AI Attribution service returned an invalid response'
+    );
+  }
+  if (!json.success) {
+    throw new AIAttributionServiceError(
+      'upstream_error',
+      response.status,
+      'AI Attribution service rejected the tracking request'
+    );
+  }
+
+  return json.data;
+}
 
 /**
  * Deletes a single attribution and its associated lines added/removed records.

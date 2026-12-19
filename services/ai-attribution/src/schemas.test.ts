@@ -417,6 +417,54 @@ describe('attribution tracking request validation', () => {
     expect(trackAttribution).not.toHaveBeenCalled();
   });
 
+  const adminTrackRequest = async (body: unknown) => {
+    const { default: app } = await import('./ai-attribution.worker');
+    return app.request(
+      '/admin/attributions/track',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      env()
+    );
+  };
+
+  const adminTrackPayload = () => ({
+    ...validPayload(),
+    user_id: USER_ID,
+    organization_id: ORGANIZATION_ID,
+  });
+
+  it('forwards an admin bridge payload using its verified identity fields', async () => {
+    const response = await adminTrackRequest(adminTrackPayload());
+
+    expect(response.status).toBe(200);
+    expect(trackAttribution).toHaveBeenCalledWith({
+      ...validPayload(),
+      user_id: USER_ID,
+      organization_id: ORGANIZATION_ID,
+    });
+    expect(orgLimit).toHaveBeenCalledWith({ key: ORGANIZATION_ID });
+    expect(userLimit).toHaveBeenCalledWith({ key: USER_ID });
+  });
+
+  it('rejects an admin bridge payload without a user or organization identity', async () => {
+    const response = await adminTrackRequest(validPayload());
+
+    expect(response.status).toBe(400);
+    expect(trackAttribution).not.toHaveBeenCalled();
+  });
+
+  it('applies the organization limiter to the admin bridge route', async () => {
+    orgLimit.mockResolvedValue({ success: false });
+
+    const response = await adminTrackRequest(adminTrackPayload());
+
+    expect(response.status).toBe(429);
+    expect(trackAttribution).not.toHaveBeenCalled();
+  });
+
   it('answers 429 before reading a body above the byte budget', async () => {
     userLimit.mockResolvedValue({ success: false });
     const oversized = JSON.stringify(validPayload()).padEnd(MAX_TRACK_BODY_BYTES + 1, ' ');

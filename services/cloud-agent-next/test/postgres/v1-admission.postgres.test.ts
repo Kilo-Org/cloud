@@ -83,8 +83,8 @@ const exec = vi.fn(async ({ processId }: { processId: string }) => ({
   truncated: false,
   outputGaps: [],
 }));
-const artifacts = new Map<string, string>();
-const putArtifact = vi.fn(async (key: string, value: string) => {
+const artifacts = new Map<string, string | Uint8Array>();
+const putArtifact = vi.fn(async (key: string, value: string | Uint8Array) => {
   artifacts.set(key, value);
 });
 const deleteArtifact = vi.fn(async (key: string) => {
@@ -208,8 +208,15 @@ const env = {
   },
   WORKSPACE_ARTIFACTS_BUCKET: {
     put: putArtifact,
-    get: async (key: string) =>
-      artifacts.has(key) ? { text: async () => artifacts.get(key) } : null,
+    get: async (key: string) => {
+      const value = artifacts.get(key);
+      return value === undefined
+        ? null
+        : {
+            text: async () =>
+              typeof value === 'string' ? value : new TextDecoder().decode(value),
+          };
+    },
     delete: deleteArtifact,
   },
 } as unknown as Env;

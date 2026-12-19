@@ -124,27 +124,92 @@ const GetSessionMessagesPageOutputSchema = z.looseObject({
 
 const MESSAGE_ID_REGEX = /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/;
 
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
 function extractMessageIdFromPage(
   messages: ReadonlyArray<Record<string, unknown>>
 ): string | undefined {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const entry = messages[i];
     if (!entry) continue;
-    const info =
-      typeof entry['info'] === 'object' && entry['info'] !== null
-        ? (entry['info'] as Record<string, unknown>)
-        : undefined;
-    // SessionDO.getMessageResult only indexes submitted user prompts, never
-    // assistant reply IDs — skip non-user entries.
-    const role = entry['role'] ?? info?.['role'];
+    const info = asRecord(entry['info']);
+    const message = asRecord(entry['message']);
+    // Support both v1 `{ info: { id, role } }` and native Kilo v2
+    // `{ message: { id, type } }` page entries. SessionDO.getMessageResult
+    // only indexes submitted user prompts, never assistant reply IDs.
+    const role = entry['role'] ?? info?.['role'] ?? message?.['type'] ?? message?.['role'];
     if (role !== 'user') continue;
-    for (const candidate of [entry['messageId'], entry['id'], info?.['id'], info?.['messageId']]) {
+    for (const candidate of [
+      entry['messageId'],
+      entry['id'],
+      info?.['id'],
+      info?.['messageId'],
+      message?.['id'],
+      message?.['messageId'],
+    ]) {
       if (typeof candidate === 'string' && MESSAGE_ID_REGEX.test(candidate)) {
         return candidate;
       }
     }
   }
   return undefined;
+}
+
+type HistoryFallbackOutcome = {
+  status: McpTaskStatus;
+  statusMessage?: string;
+};
+
+/**
+ * Derive a terminal status from the latest persisted history entry when
+ * `getMessageResult` is unavailable, so failed or interrupted sibling runs are
+ * not masked as `'completed'`.
+ */
+function deriveHistoryOutcome(
+  messages: ReadonlyArray<Record<string, unknown>>
+): HistoryFallbackOutcome {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const entry = messages[i];
+    if (!entry) continue;
+    const info = asRecord(entry['info']);
+    const message = asRecord(entry['message']);
+    const statusRaw = message?.['status'] ?? info?.['status'] ?? entry['status'];
+    const finishRaw = message?.['finish'] ?? info?.['finish'] ?? entry['finish'];
+    const errorVal = message?.['error'] ?? info?.['error'] ?? entry['error'];
+
+    const errorRecord = asRecord(errorVal);
+    const errorText =
+      typeof errorVal === 'string' && errorVal.length > 0
+        ? errorVal
+        : typeof errorRecord?.['message'] === 'string' && errorRecord['message'].length > 0
+          ? errorRecord['message']
+          : typeof errorRecord?.['name'] === 'string' && errorRecord['name'].length > 0
+            ? errorRecord['name']
+            : undefined;
+
+    if (
+      statusRaw === 'interrupted' ||
+      statusRaw === 'cancelled' ||
+      statusRaw === 'aborted' ||
+      finishRaw === 'cancelled' ||
+      finishRaw === 'aborted'
+    ) {
+      return { status: 'cancelled', ...(errorText ? { statusMessage: errorText } : {}) };
+    }
+    if (
+      statusRaw === 'failed' ||
+      statusRaw === 'error' ||
+      finishRaw === 'error' ||
+      (errorVal !== undefined && errorVal !== null && errorVal !== false)
+    ) {
+      return { status: 'failed', ...(errorText ? { statusMessage: errorText } : {}) };
+    }
+  }
+  return { status: 'completed' };
 }
 
 export function isTerminalTaskStatus(status: McpTaskStatus): boolean {
@@ -207,16 +272,17 @@ function messageResultToTask(
 
 function sessionFallbackToTask(
   session: z.infer<typeof GetSessionOutputSchema>,
-  hasRunHistory: boolean
+  historyOutcome?: HistoryFallbackOutcome
 ): McpTask {
   const exec = session.execution ?? null;
   // When execution is null and there is no initialMessageId:
-  // - If the session already has persisted messages (e.g. a hosted sibling chat
-  //   launched via create_child_chat + send_message), its run finished -> 'completed'.
+  // - If the session already has persisted messages, use the outcome derived
+  //   from history (completed / failed / cancelled).
   // - If the session has zero messages (clone-only / pre-dispatch), stay 'working'.
   const status: McpTaskStatus =
-    exec === null ? (hasRunHistory ? 'completed' : 'working') : mapExecutionStatus(exec.status);
+    exec === null ? (historyOutcome?.status ?? 'working') : mapExecutionStatus(exec.status);
   const statusMessage =
+    historyOutcome?.statusMessage ??
     (typeof exec?.error === 'string' && exec.error.length > 0 ? exec.error : undefined) ??
     (typeof session.title === 'string' && session.title.length > 0 ? session.title : undefined);
   const createdAt = epochMsToIso(exec?.startedAt);
@@ -332,17 +398,20 @@ async function resolveTaskSnapshot(
   // idle (null), inspect the first page of persisted messages to either recover
   // a msg_* ID for getMessageResult or distinguish a finished run from an
   // unstarted pre-dispatch session.
-  let hasRunHistory = false;
+  let historyOutcome: HistoryFallbackOutcome | undefined;
   let recoveredFromPage = false;
   if (messageId === undefined && session && (session.execution ?? null) === null) {
     try {
       const rawPage = await fetchChildProcedure(options, 'getSessionMessagesPage', {
         sessionId: taskId,
         limit: 5,
+        toolDisplay: 'preview',
       });
       const parsedPage = GetSessionMessagesPageOutputSchema.safeParse(rawPage);
       const pageMessages = parsedPage.success ? (parsedPage.data.messages ?? []) : [];
-      hasRunHistory = pageMessages.length > 0;
+      if (pageMessages.length > 0) {
+        historyOutcome = deriveHistoryOutcome(pageMessages);
+      }
       const recovered = extractMessageIdFromPage(pageMessages);
       if (recovered !== undefined) {
         messageId = recovered;
@@ -350,7 +419,7 @@ async function resolveTaskSnapshot(
       }
     } catch (error) {
       if (isNotFoundError(error)) {
-        hasRunHistory = false;
+        historyOutcome = undefined;
       } else {
         throw error;
       }
@@ -396,7 +465,7 @@ async function resolveTaskSnapshot(
     throw new JsonRpcFailure(-32602, `Task not found: "${taskId}".`);
   }
   return {
-    task: sessionFallbackToTask(session, hasRunHistory),
+    task: sessionFallbackToTask(session, historyOutcome),
     session,
   };
 }

@@ -615,16 +615,20 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
         );
       }
       if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+        const pageInput = JSON.parse(url.searchParams.get('input') ?? '{}') as {
+          toolDisplay?: string;
+        };
+        expect(pageInput.toolDisplay).toBe('preview');
         return new Response(
           JSON.stringify({
             result: {
               data: {
                 kind: 'success',
-                // Trailing assistant reply carries a msg_* ID that SessionDO.getMessageResult
-                // does NOT index — recovery must skip it and choose the user prompt ID instead.
+                // Native Kilo v2 message shape `{ message: { id, type } }` with a trailing
+                // assistant reply whose msg_* ID must be skipped in favor of the user prompt ID.
                 messages: [
-                  { info: { id: MSG_ID_1, role: 'user' } },
-                  { info: { id: MSG_ID_2, role: 'assistant' } },
+                  { message: { id: MSG_ID_1, type: 'user' } },
+                  { message: { id: MSG_ID_2, type: 'assistant' } },
                 ],
                 nextCursor: null,
               },
@@ -670,6 +674,8 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     );
     expect(resolvedViaMsgId.status).toBe('completed');
     expect(resolvedViaMsgId.pollInterval).toBeUndefined();
+    // createdAt is only populated by the authoritative getMessageResult path when execution is null.
+    expect(resolvedViaMsgId.createdAt).toBeDefined();
 
     // Case B: page has persisted messages without a msg_* ID -> still settles as completed instead of stuck working
     const withoutMsgIdFetch = vi.fn(async (input: RequestInfo | URL) => {
@@ -771,5 +777,61 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     );
     expect(recoveredFallback.status).toBe('completed');
     expect(recoveredFallback.pollInterval).toBeUndefined();
+
+    // Case D: persisted history ends with a failed native v2 message -> reports failed instead of masking as completed
+    const failedHistoryFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                sessionId: CHILD_ID_1,
+                title: 'Failed sibling chat',
+                execution: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                kind: 'success',
+                messages: [
+                  {
+                    message: {
+                      type: 'assistant',
+                      status: 'failed',
+                      error: { message: 'Upstream sandbox crashed' },
+                    },
+                  },
+                ],
+                nextCursor: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const failedFallback = await getMcpTask(
+      {
+        auth: CHILD_AUTH,
+        catalog: CATALOG,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl: failedHistoryFetch,
+      },
+      CHILD_ID_1
+    );
+    expect(failedFallback.status).toBe('failed');
+    expect(failedFallback.statusMessage).toBe('Upstream sandbox crashed');
   });
 });

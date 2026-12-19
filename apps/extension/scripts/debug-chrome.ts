@@ -146,38 +146,112 @@ export const createDebugCleanup = (resources: DebugCleanupResources): (() => Pro
   };
 };
 
-export const runDebugChrome = async (options: DebugChromeOptions): Promise<void> => {
-  await options.accessManifest();
+class ShutdownInterruptError extends Error {
+  constructor() {
+    super('Chrome debug startup interrupted by shutdown signal.');
+    this.name = 'ShutdownInterruptError';
+  }
+}
 
+export const runDebugChrome = async (options: DebugChromeOptions): Promise<void> => {
   const resources: DebugCleanupResources = {};
   const cleanup = createDebugCleanup(resources);
+  const removeDir = (dir: string): Promise<void> => rm(dir, { force: true, recursive: true });
+
+  const shutdownSentinel = Symbol('shutdown');
+  let shutdownRequested = false;
+  const shutdownWatcher = (async (): Promise<typeof shutdownSentinel> => {
+    try {
+      await options.shutdown;
+    } catch {
+      // A failed shutdown signal still interrupts startup.
+    }
+    shutdownRequested = true;
+    return shutdownSentinel;
+  })();
+  // Let an already-resolved shutdown signal mark itself before any startup step runs.
+  await Promise.resolve();
+
+  const raceShutdown = async <Result>(
+    operation: () => Promise<Result>,
+    handleLateResolution?: (value: Result) => void | Promise<void>
+  ): Promise<Result> => {
+    if (shutdownRequested) {
+      throw new ShutdownInterruptError();
+    }
+    const pending = operation();
+    const result = await Promise.race([shutdownWatcher, pending]);
+    if (result === shutdownSentinel) {
+      void (async () => {
+        try {
+          const value = await pending;
+          await handleLateResolution?.(value);
+        } catch {
+          // Interrupted work that fails late is best-effort to clean up.
+        }
+      })();
+      throw new ShutdownInterruptError();
+    }
+    return result;
+  };
+
+  let primaryFailure: { error: unknown } | undefined = undefined;
 
   try {
-    resources.userDataDir = await options.createUserDataDir();
-    const fixture = await options.startFixtureServer();
+    await raceShutdown(() => options.accessManifest());
+    const userDataDir = await raceShutdown(() => options.createUserDataDir(), removeDir);
+    resources.userDataDir = userDataDir;
+    const fixture = await raceShutdown(
+      () => options.startFixtureServer(),
+      late => late.close()
+    );
     resources.fixture = fixture;
-    const context = await options.launchContext(resources.userDataDir, options.extensionPath);
+    const context = await raceShutdown(
+      () => options.launchContext(userDataDir, options.extensionPath),
+      async late => {
+        await late.close();
+        await removeDir(userDataDir);
+      }
+    );
     resources.context = context;
-
     const [existingServiceWorker] = context.serviceWorkers();
-    const serviceWorker = existingServiceWorker ?? (await context.waitForEvent('serviceworker'));
+    const serviceWorker =
+      existingServiceWorker ?? (await raceShutdown(() => context.waitForEvent('serviceworker')));
 
     const extensionId = new URL(serviceWorker.url()).host;
-    const fixturePage = await context.newPage();
-    await fixturePage.goto(fixture.url);
-
-    const sidePanelPage = await context.newPage();
-    await sidePanelPage.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+    const sidePanelUrl = `chrome-extension://${extensionId}/sidepanel.html`;
+    const fixturePage = await raceShutdown(() => context.newPage());
+    await raceShutdown(() => fixturePage.goto(fixture.url));
+    const sidePanelPage = await raceShutdown(() => context.newPage());
+    await raceShutdown(() => sidePanelPage.goto(sidePanelUrl));
 
     options.log(`Extension ID: ${extensionId}`);
     options.log(`Fixture page: ${fixture.url}`);
-    options.log(`Side panel page: chrome-extension://${extensionId}/sidepanel.html`);
+    options.log(`Side panel page: ${sidePanelUrl}`);
     options.log("Click the extension toolbar icon to open Chrome's native side panel.");
     options.log('Press Ctrl+C to close the debug browser.');
 
     await options.shutdown;
-  } finally {
+  } catch (error) {
+    primaryFailure = { error };
+  }
+
+  let cleanupFailure: { error: unknown } | undefined = undefined;
+  try {
     await cleanup();
+  } catch (error) {
+    cleanupFailure = { error };
+  }
+  if (cleanupFailure !== undefined && primaryFailure !== undefined) {
+    throw new AggregateError(
+      [primaryFailure.error, cleanupFailure.error],
+      'Chrome debug failed and resource cleanup also failed.',
+      { cause: primaryFailure.error }
+    );
+  }
+  const failure = cleanupFailure ?? primaryFailure;
+  if (failure !== undefined) {
+    throw failure.error;
   }
 };
 
@@ -209,6 +283,11 @@ const main = async (): Promise<void> => {
       shutdown: shutdown.promise,
       startFixtureServer,
     });
+  } catch (error) {
+    if (error instanceof ShutdownInterruptError) {
+      return;
+    }
+    throw error;
   } finally {
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);

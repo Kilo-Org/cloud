@@ -14,6 +14,22 @@ const createProfileDir = async (): Promise<string> => {
 const extensionId = 'abcdefghijklmnop';
 const serviceWorkerUrl = `chrome-extension://${extensionId}/service-worker.js`;
 
+const asAggregateError = (error: unknown): AggregateError => {
+  if (!(error instanceof AggregateError)) {
+    throw new Error('Expected an AggregateError.');
+  }
+  return error;
+};
+
+const captureRejection = async (promise: Promise<unknown>): Promise<unknown> => {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error('Expected the promise to reject.');
+};
+
 describe('chrome debug resource lifecycle', () => {
   it('validates the manifest before allocating the profile or fixture server', async () => {
     const createUserDataDir = vi.fn<() => Promise<string>>().mockResolvedValue('/unused');
@@ -30,7 +46,7 @@ describe('chrome debug resource lifecycle', () => {
         extensionPath: '/extension',
         launchContext,
         log: () => {},
-        shutdown: Promise.resolve(),
+        shutdown: createShutdownSignal().promise,
         startFixtureServer,
       })
     ).rejects.toThrow('missing manifest');
@@ -55,7 +71,7 @@ describe('chrome debug resource lifecycle', () => {
         extensionPath: '/extension',
         launchContext: () => Promise.reject(new Error('launch failed')),
         log: () => {},
-        shutdown: Promise.resolve(),
+        shutdown: createShutdownSignal().promise,
         startFixtureServer: () =>
           Promise.resolve({
             close: closeFixture,
@@ -81,15 +97,25 @@ describe('chrome debug resource lifecycle', () => {
       await Promise.resolve();
       closed.push('fixture');
     });
+    const shutdown = createShutdownSignal();
+    const fixturePage = {
+      goto: (url: string) => {
+        visited.push(url);
+        return Promise.resolve();
+      },
+    };
+    const sidePanelPage = {
+      goto: (url: string) => {
+        visited.push(url);
+        shutdown.request();
+        return Promise.resolve();
+      },
+    };
+    const newPage = vi.fn();
+    newPage.mockResolvedValueOnce(fixturePage).mockResolvedValueOnce(sidePanelPage);
     const context = {
       close: closeContext,
-      newPage: () =>
-        Promise.resolve({
-          goto: (url: string) => {
-            visited.push(url);
-            return Promise.resolve();
-          },
-        }),
+      newPage,
       serviceWorkers: () => [{ url: () => serviceWorkerUrl }],
       waitForEvent: () => Promise.resolve({ url: () => serviceWorkerUrl }),
     };
@@ -102,7 +128,7 @@ describe('chrome debug resource lifecycle', () => {
       log: line => {
         logs.push(line);
       },
-      shutdown: Promise.resolve(),
+      shutdown: shutdown.promise,
       startFixtureServer: () =>
         Promise.resolve({
           close: closeFixture,
@@ -169,5 +195,69 @@ describe('chrome debug resource lifecycle', () => {
     await cleanup();
 
     expect([contextCloseCalls, closed]).toStrictEqual([1, ['fixture']]);
+  });
+
+  it('interrupts startup and cleans up when a shutdown signal arrives', async () => {
+    const shutdown = createShutdownSignal();
+    const userDataDir = await createProfileDir();
+    const closed: string[] = [];
+    const launchStarted = createShutdownSignal();
+
+    const run = runDebugChrome({
+      accessManifest: () => Promise.resolve(),
+      createUserDataDir: () => Promise.resolve(userDataDir),
+      extensionPath: '/extension',
+      launchContext: () => {
+        launchStarted.request();
+        return Promise.race<never>([]);
+      },
+      log: () => {},
+      shutdown: shutdown.promise,
+      startFixtureServer: () =>
+        Promise.resolve({
+          close: async () => {
+            await Promise.resolve();
+            closed.push('fixture');
+          },
+          url: 'http://127.0.0.1:1234',
+        }),
+    });
+
+    await launchStarted.promise;
+    shutdown.request();
+
+    await expect(run).rejects.toThrow('interrupted by shutdown signal');
+    expect(closed).toStrictEqual(['fixture']);
+    await expect(access(userDataDir)).rejects.toThrow('ENOENT');
+  });
+
+  it('keeps the startup failure as the cause when cleanup also fails', async () => {
+    const userDataDir = await createProfileDir();
+    const startupError = new Error('launch failed');
+    const cleanupError = new Error('fixture close failed');
+
+    const thrown = await captureRejection(
+      runDebugChrome({
+        accessManifest: () => Promise.resolve(),
+        createUserDataDir: () => Promise.resolve(userDataDir),
+        extensionPath: '/extension',
+        launchContext: () => Promise.reject(startupError),
+        log: () => {},
+        shutdown: createShutdownSignal().promise,
+        startFixtureServer: () =>
+          Promise.resolve({
+            close: () => Promise.reject(cleanupError),
+            url: 'http://127.0.0.1:1234',
+          }),
+      })
+    );
+    const aggregate = asAggregateError(thrown);
+    const cleanupAggregate = asAggregateError(aggregate.errors[1]);
+
+    expect(aggregate.cause).toBe(startupError);
+    expect(aggregate.errors[0]).toBe(startupError);
+    expect(cleanupAggregate.errors).toStrictEqual([cleanupError]);
+    expect(aggregate.message).toBe('Chrome debug failed and resource cleanup also failed.');
+    await expect(access(userDataDir)).rejects.toThrow('ENOENT');
   });
 });

@@ -286,18 +286,31 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
       requireBatchSize(limit, 100);
       return store.transaction(async tx => {
         await tx.execute(sql`
-          WITH given_up AS (
-            SELECT id, EXISTS (
+          WITH stale_ids AS (
+            SELECT id FROM (
+              (SELECT id, created_at AS ordered_at FROM ${notices}
+               WHERE delivery = 'pending' AND created_at < now() - interval '24 hours'
+                 AND next_attempt_at <= now()
+               ORDER BY created_at LIMIT 500)
+              UNION ALL
+              (SELECT id, claimed_at AS ordered_at FROM ${notices}
+               WHERE (${expiredClaim} AND rounds = ${UTS_NOTICE_DELIVERY_MAX_ROUNDS})
+                 OR (${expiredClaim} AND created_at < now() - interval '24 hours')
+               ORDER BY claimed_at LIMIT 500)
+            ) AS stale_candidates
+            ORDER BY ordered_at LIMIT 500
+          ), given_up AS (
+            SELECT stale.id, EXISTS (
               SELECT 1 FROM ${noticeAttempts} AS attempt
               WHERE attempt.notice_id = stale.id AND attempt.outcome = 'sent'
             ) AS sent
             FROM ${notices} AS stale
+            JOIN stale_ids ON stale_ids.id = stale.id
             WHERE (delivery = 'pending' AND next_attempt_at <= now()
                 AND created_at < now() - interval '24 hours')
               OR (${expiredClaim} AND rounds = ${UTS_NOTICE_DELIVERY_MAX_ROUNDS})
               OR (${expiredClaim} AND created_at < now() - interval '24 hours')
-            LIMIT 500
-            FOR UPDATE SKIP LOCKED
+            FOR UPDATE OF stale SKIP LOCKED
           )
           UPDATE ${notices} AS notice
           SET delivery = CASE WHEN given_up.sent THEN 'delivered' ELSE 'failed' END::uts.notice_delivery,

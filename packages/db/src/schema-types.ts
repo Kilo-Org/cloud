@@ -2277,11 +2277,11 @@ export type OpenAiChatGptConnectionEnvelope = BYOKApiKeyEnvelope & {
 };
 
 /**
- * RSA + AES envelope stored for secrets that are encrypted by the web app
- * and decrypted by a Worker. Kept structural here so the schema package does
- * not need to depend on the runtime encryption implementation.
+ * Legacy keyed RSA + AES envelope stored for secrets that are encrypted by the
+ * web app and decrypted by a Worker. Kept structural here so the schema package
+ * does not need to depend on the runtime encryption implementation.
  */
-export type ByocCredentialEnvelope = {
+export type KeyedEncryptedEnvelope = {
   scheme: string;
   version: 1;
   keyId: string;
@@ -2292,6 +2292,24 @@ export type ByocCredentialEnvelope = {
     version: 1;
   };
 };
+
+/** Structural `GcpKmsEnvelope` from `@kilocode/encryption`. */
+export type GcpKmsCredentialEnvelope = {
+  scheme: 'gcp-kms-aes-256-gcm';
+  version: 1;
+  kmsKeyVersionName: string;
+  wrappedDek: string;
+  iv: string;
+  tag: string;
+  ciphertext: string;
+};
+
+/**
+ * `byoc_connections.credentials_encrypted`: a legacy keyed RSA envelope or, once
+ * the Wave 2 writer lands, a GCP KMS envelope under the write-time BYOC AAD.
+ * Web forwards either shape unchanged; only the Worker decrypts it.
+ */
+export type ByocCredentialEnvelope = KeyedEncryptedEnvelope | GcpKmsCredentialEnvelope;
 
 export type ByocSetupStatus = 'pending' | 'building' | 'ready' | 'failed';
 export type ByocUpgradeStatus = 'pending' | 'building' | 'failed';

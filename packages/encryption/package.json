@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./gcp-kms": "./src/gcp-kms.ts",
     "./ssh-signing": "./src/ssh-signing.ts"
   },
   "dependencies": {

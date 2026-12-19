@@ -673,7 +673,11 @@ export async function getUserFromSession(): Promise<{ id: string } | null> {
     return scoped.status === 'signed_in' ? { id: scoped.auth.user.id } : null;
   }
   const uts = await resolveUtsBrowserSession({ adminOnly: false }, cookieHeader);
-  return uts?.status === 'signed_in' ? { id: uts.auth.user.id } : null;
+  if (uts !== null) return uts.status === 'signed_in' ? { id: uts.auth.user.id } : null;
+  if (hasNextAuthSessionCookie(cookieHeader)) {
+    reportRetiredNextAuthCookieIgnored(requestHeaders);
+  }
+  return null;
 }
 
 export type RequiredPermissions = {

@@ -254,7 +254,12 @@ function assertValidCloudAgentAuthority(auth: ForwardedAuth) {
 
 async function fetchChildProcedure(
   options: TaskExecOptions,
-  procedure: 'listChildSessions' | 'getSession' | 'getMessageResult' | 'interruptSession',
+  procedure:
+    | 'listChildSessions'
+    | 'getSession'
+    | 'getMessageResult'
+    | 'getSessionMessagesPage'
+    | 'interruptSession',
   args: Record<string, unknown>
 ): Promise<unknown> {
   const authority = assertValidCloudAgentAuthority(options.auth);

@@ -108,9 +108,7 @@ export async function handleBenchmarkUsageReceipts(
 ): Promise<Response> {
   let unauthorized: Response | null;
   try {
-    unauthorized = await runPhase('auth', USAGE_RECEIPTS_AUTH_TIMEOUT_MS, () =>
-      authorize(request)
-    );
+    unauthorized = await runPhase('auth', USAGE_RECEIPTS_AUTH_TIMEOUT_MS, () => authorize(request));
   } catch (error) {
     if (error instanceof ReceiptsPhaseTimeoutError) {
       return phaseTimeoutResponse(error.phase, error.timeoutMs);

@@ -4,7 +4,7 @@ import type { ApiKind } from '../../core/catalog.js';
 import { fakeFetch, type Reply, sampleRequest, sse } from './fake.js';
 import { testGateway } from './test-gateway.js';
 import { ModelClient, type ModelEvent } from '../../core/model.js';
-import { limits } from './indexed-calls.js';
+import { limits } from './stream.js';
 
 const collectOutcome = async (kinds: readonly ApiKind[], chunks: readonly string[]) => {
   const reply: Reply = { ok: true, status: 200, body: '', chunks };

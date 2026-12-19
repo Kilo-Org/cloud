@@ -1,5 +1,5 @@
 import { Effect, Stream } from 'effect';
-import type { AbortLike, HttpResponse } from '../../core/fetch.js';
+import type { HttpResponse } from '../../core/fetch.js';
 import {
   ModelError,
   type ModelEvent,
@@ -8,33 +8,16 @@ import {
   zeroUsage,
 } from '../../core/model.js';
 import { raise } from '../../core/usage.js';
+import { abortHandle, type AbortHandle } from './http.js';
 import { sseFeed, type SseFeed } from './sse.js';
+import { closeCalls, collectEvent, limits, type CallState } from './tool-calls.js';
 import { isFailure, type Wire, type WirePart } from './wire/wire.js';
-import { closeIndexed, collectEvent, endingEvent, type OpenCall } from './indexed-calls.js';
-
-/** Where a call gets the handle that cancels it: read off the global, never required. */
-interface AbortHandle {
-  readonly signal: AbortLike;
-  readonly abort: () => void;
-}
-
-interface AbortHost {
-  readonly AbortController?: new () => AbortHandle;
-}
-
-const host: AbortHost = globalThis;
-const abortHandle = (): Effect.Effect<AbortHandle | undefined> =>
-  Effect.sync(() => (host.AbortController === undefined ? undefined : new host.AbortController()));
 
 /** What one stream collects on the way past, to report when it ends. */
-interface Tally {
+interface Tally extends CallState {
   usage: ModelUsage;
   model: string | undefined;
   stop: StopReason;
-  open: OpenCall | undefined;
-  indexed: Map<string, OpenCall> | undefined;
-  called: boolean;
-  buffered: number;
 }
 
 /** Nothing to report from this frame. One value, so no frame allocates a list. */
@@ -99,11 +82,7 @@ const reasonOf = (stop: StopReason, called: boolean): StopReason =>
 /** The last events: calls still open, cost, and why the model stopped. */
 const finalEvents = (tally: Tally): readonly ModelEvent[] => {
   const ended: ModelEvent[] = [];
-  const open = endingEvent(tally);
-  if (open !== undefined) {
-    ended.push(open);
-  }
-  closeIndexed(tally, ended);
+  closeCalls(tally, ended);
   ended.push({
     kind: 'done',
     usage: tally.usage,
@@ -237,5 +216,5 @@ const modelStream = (
     })
   );
 
-export { collect, lastOf, modelStream };
-export type { AbortHandle, Tally };
+export { collect, lastOf, limits, modelStream };
+export type { Tally };

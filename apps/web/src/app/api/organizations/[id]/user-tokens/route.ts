@@ -116,10 +116,13 @@ async function issueUtsOrganizationResourceToken(request: NextRequest, organizat
     message: `Resource token generated for organization ${organization.name}`,
   });
 
-  return NextResponse.json({
-    token: minted.token,
-    expiresAt: minted.expiresAt,
-    organizationId: organization.id,
-    scope,
-  });
+  return NextResponse.json(
+    {
+      token: minted.token,
+      expiresAt: minted.expiresAt,
+      organizationId: organization.id,
+      scope,
+    },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 }

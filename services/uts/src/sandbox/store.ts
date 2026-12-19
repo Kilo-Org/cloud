@@ -324,8 +324,7 @@ export function identityStoreSandboxGrants(
           LEFT JOIN uts.accounts AS a ON a.id = g.account_id
         `);
         if (grant === undefined) return { outcome: 'unknown_grant' };
-        if (grant.status !== 'active' || grant.expired !== false)
-          return { outcome: 'grant_ended' };
+        if (grant.status !== 'active' || grant.expired !== false) return { outcome: 'grant_ended' };
         if (!grant.allowed_scopes.includes(input.scope)) return { outcome: 'scope_not_granted' };
         if (grant.account_status !== 'active') return { outcome: 'account_inactive' };
         authorityForBoundRow(grant.org_id, authority);

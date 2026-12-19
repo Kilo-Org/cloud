@@ -436,9 +436,7 @@ describe('sandbox grant store mint', () => {
       binding: { accountId: ACCOUNT, orgId: ORG },
       authorityVersion: 42,
       respond: (_text, _params, index) =>
-        index === 1
-          ? [mintRow({ account_status: 'blocked', held: true, stale: true })]
-          : [],
+        index === 1 ? [mintRow({ account_status: 'blocked', held: true, stale: true })] : [],
     });
     await expect(
       inactive.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })

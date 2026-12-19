@@ -17,6 +17,7 @@ import type { BenchmarkJobMessage } from './run';
 import {
   CATALOG_CONTEXT_TOO_SMALL_REASON,
   CATALOG_NO_TOOL_SUPPORT_REASON,
+  invalidateBenchmarkModelCatalogCache,
 } from './platform-models';
 import {
   claimScheduledChunks,
@@ -326,6 +327,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 beforeEach(() => {
   vi.clearAllMocks();
+  invalidateBenchmarkModelCatalogCache();
   preparedStatements = [];
   mockConfig();
   vi.stubGlobal('fetch', catalogFetch);

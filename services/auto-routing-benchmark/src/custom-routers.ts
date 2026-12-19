@@ -49,6 +49,7 @@ import {
   catalogCandidatePrices,
   catalogModelVariants,
   fetchBenchmarkModelCatalog,
+  invalidateBenchmarkModelCatalogCache,
   type BenchmarkModelCatalogSchema,
 } from './platform-models';
 import {
@@ -90,76 +91,9 @@ export type CatalogSource = {
   fetchImpl?: typeof fetch;
 };
 
-type CatalogCacheEntry = { catalog: ModelCatalog; expiresAt: number };
-
-const CATALOG_CACHE_TTL_MS = 30_000;
-const CATALOG_CACHE_MAX_ENTRIES = 32;
-
-let catalogCacheGeneration = 0;
-let catalogCaches = new WeakMap<typeof fetch, Map<string, CatalogCacheEntry>>();
-
-/**
- * Drop every cached remote catalog, including preventing in-flight lookups from repopulating.
- * Resolved plain-data catalogs only are cached; in-flight promises are never shared across calls
- * because Worker isolates forbid reusing another request's fetch-backed promise.
- */
+/** Drop every cached remote catalog, including preventing in-flight lookups from repopulating. */
 export function invalidateCustomRouterCatalogCache(): void {
-  catalogCacheGeneration += 1;
-  catalogCaches = new WeakMap();
-}
-
-function catalogCacheUrl(env: { KILO_WEB_API_BASE_URL: string }): string {
-  return new URL('/api/openrouter/models', env.KILO_WEB_API_BASE_URL).href;
-}
-
-function catalogCacheBucket(fetchImpl: typeof fetch): Map<string, CatalogCacheEntry> {
-  let bucket = catalogCaches.get(fetchImpl);
-  if (!bucket) {
-    bucket = new Map();
-    catalogCaches.set(fetchImpl, bucket);
-  }
-  return bucket;
-}
-
-function touchCatalogCacheEntry(
-  bucket: Map<string, CatalogCacheEntry>,
-  key: string,
-  entry: CatalogCacheEntry
-): void {
-  bucket.delete(key);
-  bucket.set(key, entry);
-}
-
-function evictCatalogCacheEntries(bucket: Map<string, CatalogCacheEntry>): void {
-  while (bucket.size > CATALOG_CACHE_MAX_ENTRIES) {
-    const oldest = bucket.keys().next().value;
-    if (oldest === undefined) return;
-    bucket.delete(oldest);
-  }
-}
-
-async function fetchCachedCustomRouterCatalog(
-  env: { KILO_WEB_API_BASE_URL: string },
-  fetchImpl: typeof fetch = fetch
-): Promise<ModelCatalog> {
-  const bucket = catalogCacheBucket(fetchImpl);
-  const key = catalogCacheUrl(env);
-  const existing = bucket.get(key);
-  if (existing) {
-    if (existing.expiresAt > Date.now()) {
-      touchCatalogCacheEntry(bucket, key, existing);
-      return existing.catalog;
-    }
-    bucket.delete(key);
-  }
-  const generation = catalogCacheGeneration;
-  const catalog = await fetchBenchmarkModelCatalog(env, fetchImpl);
-  if (generation === catalogCacheGeneration && catalogCaches.get(fetchImpl) === bucket) {
-    bucket.delete(key);
-    bucket.set(key, { catalog, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS });
-    evictCatalogCacheEntries(bucket);
-  }
-  return catalog;
+  invalidateBenchmarkModelCatalogCache();
 }
 
 export const CATALOG_UNAVAILABLE_FAILURE_REASON = 'Model is unavailable in the current catalog.';
@@ -193,7 +127,7 @@ export async function resolveCustomRouterEntries(
   profiles: { db: D1Database; router: AutoRouter }
 ): Promise<{ resolved: ResolvedCustomRouterEntry[]; catalog: ModelCatalog | null }> {
   const catalog = entries.some(entry => entry.kind === 'gateway')
-    ? await fetchCachedCustomRouterCatalog(source.catalogEnv, source.fetchImpl)
+    ? await fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl)
     : null;
   const clientEval = new Set(clientEvalEntryKeys);
   const resolved = await Promise.all(
@@ -446,7 +380,7 @@ async function loadCustomRouterMeasurements(
   const catalog =
     resolution.catalog ??
     (context.entries.some(entry => entry.measuredAs)
-      ? await fetchCachedCustomRouterCatalog(source.catalogEnv, source.fetchImpl)
+      ? await fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl)
       : null);
   const resolved = resolution.resolved;
   const loadClientRows =
@@ -1101,7 +1035,7 @@ export async function lookupCustomRouterBlockers(
   request: CustomRouterBlockedModelsRequest,
   source: CatalogSource
 ): Promise<CustomRouterBlockedModelsResponse> {
-  const catalog = await fetchCachedCustomRouterCatalog(source.catalogEnv, source.fetchImpl);
+  const catalog = await fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl);
   const current = currentProfileContextFromConfig(config);
   const rows = await drizzle(db)
     .select()

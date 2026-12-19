@@ -1383,6 +1383,30 @@ async function publishAsNewEnvironment(
   };
 }
 
+/**
+ * Completes an agent-writable setup run by persisting its summary and
+ * publishing it in `gate` mode.
+ *
+ * Runs entirely inside the caller-supplied transaction and never commits, rolls
+ * back, or ends it. The organization, run, draft, and target row locks stay held
+ * until the caller commits or rolls back. The summary is written before the
+ * publish path runs, so it shares that path's outcomes and rollback semantics:
+ * commit every non-throwing result (including `publish_conflict` and
+ * `draft_missing`) and roll back after any thrown error.
+ *
+ * Throws `CONFLICT` when the run is not in an agent-writable status (for
+ * example, an already `cancelled` run, including one with
+ * `data.status_reason = 'draft_deleted'`), before any mutation. Publishing in
+ * `gate` mode can throw `PRECONDITION_FAILED` when the completion gate fails,
+ * after the summary has already been written. A missing draft (deleted, no
+ * longer `is_draft`, or no longer owned) persists the run as `cancelled` with
+ * `completed_at` and `data.status_reason = 'draft_deleted'` and returns
+ * `{ status: 'draft_missing' }`. Target settings or revision
+ * drift from the values captured at fork persists `status: 'publish_conflict'`
+ * and returns `{ status: 'publish_conflict' }`. When `target_environment_id` is
+ * null, or the locked target is absent, no longer non-draft, or not owned,
+ * publishing falls back to publishing the draft itself as a new environment.
+ */
 export async function completeSetupRun(
   tx: EnvironmentTransaction,
   input: { runId: string; owner: EnvironmentOwner; summary: string }
@@ -1405,6 +1429,36 @@ export async function completeSetupRun(
   return publishLockedSetupRun(tx, { runId: run.id, owner: input.owner, mode: 'gate' }, updatedRun);
 }
 
+/**
+ * Publishes a setup run in `gate` or `force` mode and returns its outcome.
+ *
+ * Runs entirely inside the caller-supplied transaction and never commits, rolls
+ * back, or ends it; the organization, run, draft, and target row locks remain
+ * held until the caller commits or rolls back. Every non-throwing result other
+ * than the idempotent already `cancelled` `draft_missing` case corresponds to
+ * run state already updated in the transaction and becomes durable only when
+ * the caller commits. Callers must commit non-throwing outcomes and roll back
+ * after thrown errors.
+ *
+ * An already `cancelled` run with `data.status_reason = 'draft_deleted'` returns
+ * `{ status: 'draft_missing' }` without writing. Otherwise, `gate` mode accepts
+ * only `running` and `verifying` runs, while `force` mode accepts only
+ * `publish_conflict` and `failed` runs; any other status throws `CONFLICT`
+ * before mutation. In `gate` mode, a completion-gate failure throws
+ * `PRECONDITION_FAILED`.
+ *
+ * A missing draft (deleted, no longer `is_draft`, or no longer owned) persists
+ * the run as `cancelled` with `completed_at` and
+ * `data.status_reason = 'draft_deleted'` and returns `{ status: 'draft_missing' }`.
+ * In `gate` mode, target settings or revision drift from the values captured at
+ * fork persists `status: 'publish_conflict'` and returns
+ * `{ status: 'publish_conflict' }`; `force` mode proceeds despite drift and
+ * preserves a user's policy edit when the target policy changed. When
+ * `target_environment_id` is null, or the locked target is absent, no longer
+ * non-draft, or not owned, publishing falls back to publishing the draft as a
+ * new environment (`is_draft = false`) instead of returning a conflict or
+ * not-found error.
+ */
 export async function publishSetupRun(
   tx: EnvironmentTransaction,
   input: PublishSetupRunInput

@@ -1,6 +1,6 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
-import { and, desc, eq, gt, isNotNull, lt, notInArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, lt, notInArray, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import migrations from '../../drizzle/migrations';
@@ -38,6 +38,17 @@ const STORE_INSTANCE_NAME = 'kilo-mcp-oauth';
  * so an idle store never wakes on a timer.
  */
 const PURGE_RETRY_INTERVAL_MS = 5 * 60 * 1000;
+
+/**
+ * Most expired rows deleted from each purgeable table per alarm turn. Kept
+ * well below Cloudflare DO SQLite's 100 bound-parameter limit and small enough
+ * that one housekeeping batch cannot stall concurrent OAuth and OTP RPCs on
+ * this single global Durable Object.
+ */
+const PURGE_BATCH_SIZE = 64;
+
+/** Short delay before the next alarm when a purge batch left expired rows behind. */
+const PURGE_CONTINUATION_DELAY_MS = 1000;
 
 /**
  * Newest refresh-token hashes kept per grant. The provider accepts the current
@@ -100,16 +111,55 @@ export class KiloMcpOAuthStore
     });
   }
 
-  /** Delete every expired purgeable row; called by the alarm. */
-  private purgeExpired(nowIso: string): void {
-    this.db
-      .delete(oauthRefreshTokenHistory)
+  /**
+   * Delete one bounded batch of expired rows from each purgeable table; called
+   * by the alarm. Returns true when a table hit the batch cap and may still
+   * hold expired rows, so the alarm can continue promptly instead of waiting
+   * for the retry interval.
+   */
+  private purgeExpired(nowIso: string): boolean {
+    const expiredHistory = this.db
+      .select({ token_hash: oauthRefreshTokenHistory.token_hash })
+      .from(oauthRefreshTokenHistory)
       .where(lt(oauthRefreshTokenHistory.expires_at, nowIso))
-      .run();
+      .orderBy(oauthRefreshTokenHistory.expires_at)
+      .limit(PURGE_BATCH_SIZE)
+      .all();
+    if (expiredHistory.length > 0) {
+      this.db
+        .delete(oauthRefreshTokenHistory)
+        .where(
+          inArray(
+            oauthRefreshTokenHistory.token_hash,
+            expiredHistory.map(row => row.token_hash)
+          )
+        )
+        .run();
+    }
     // A protected request's payload goes away with its row; nothing else
     // retains it. Authenticator rows are long-lived and never purged: the
     // recorded single-use step must outlive the requests it guarded.
-    this.db.delete(mcpProtectedRequests).where(lt(mcpProtectedRequests.expires_at, nowIso)).run();
+    const expiredRequests = this.db
+      .select({ id: mcpProtectedRequests.id })
+      .from(mcpProtectedRequests)
+      .where(lt(mcpProtectedRequests.expires_at, nowIso))
+      .orderBy(mcpProtectedRequests.expires_at)
+      .limit(PURGE_BATCH_SIZE)
+      .all();
+    if (expiredRequests.length > 0) {
+      this.db
+        .delete(mcpProtectedRequests)
+        .where(
+          inArray(
+            mcpProtectedRequests.id,
+            expiredRequests.map(row => row.id)
+          )
+        )
+        .run();
+    }
+    return (
+      expiredHistory.length === PURGE_BATCH_SIZE || expiredRequests.length === PURGE_BATCH_SIZE
+    );
   }
 
   async createProtectedRequest(input: {
@@ -495,8 +545,9 @@ export class KiloMcpOAuthStore
    */
   async alarm(): Promise<void> {
     let failed = false;
+    let batchCapped = false;
     try {
-      this.purgeExpired(new Date().toISOString());
+      batchCapped = this.purgeExpired(new Date().toISOString());
     } catch (error) {
       console.warn(
         `[kilo-mcp] oauth store housekeeping incomplete; next run scheduled shortly: ${
@@ -515,6 +566,13 @@ export class KiloMcpOAuthStore
       return;
     }
     const now = Date.now();
+    // A capped batch with expired rows still behind the clock drains the
+    // backlog across short continuation turns, yielding the event loop between
+    // batches instead of blocking the global DO for the whole backlog.
+    if (batchCapped && next <= now) {
+      await this.ctx.storage.setAlarm(now + PURGE_CONTINUATION_DELAY_MS);
+      return;
+    }
     // An expiry already behind us means the purge missed it only for this run;
     // the early interval retries instead of firing the alarm in a tight loop.
     await this.ctx.storage.setAlarm(next > now ? next : now + PURGE_RETRY_INTERVAL_MS);

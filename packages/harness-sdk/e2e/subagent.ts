@@ -19,14 +19,14 @@
  *   answers without the subagent, and is told the result in a round of its own
  *   when it lands.
  */
-import { Duration, Effect, Fiber, Layer, Schedule, Stream } from 'effect';
+import { Duration, Effect, Fiber, Layer, Schedule } from 'effect';
 import { said } from '../src/core/model.js';
-import type { Continued } from '../src/core/queue.js';
 import { openSession } from '../src/core/run.js';
 import { ToolRegistry } from '../src/core/tool.js';
 import { type SubagentReport, subagentTool } from '../src/plugins/tools/subagent.js';
 import { kilo, models, room } from './setup.js';
 import { fail, passed, under, wrongIf } from './report.js';
+import { watch } from './rounds.js';
 
 const system =
   'You are a test harness with a subagent tool. When the person asks for ' +
@@ -131,7 +131,6 @@ const runHandOff = async (model: string): Promise<boolean> => {
  * agent watching its own work would make.
  */
 const runSentAway = async (model: string): Promise<boolean> => {
-  const rounds: string[] = [];
   const program = Effect.gen(function* () {
     const session = yield* openSession({
       system,
@@ -139,20 +138,7 @@ const runSentAway = async (model: string): Promise<boolean> => {
       maxTokens: room,
       tools: ['subagent'],
     });
-    const watching = yield* Effect.forkChild(
-      Effect.timeout(
-        Stream.runForEach(
-          Stream.takeUntil(session.continued, one => 'failed' in one || one.event.kind === 'done'),
-          (one: Continued) =>
-            Effect.sync(() => {
-              if (!('failed' in one) && one.event.kind === 'delta') {
-                rounds.push(one.event.text);
-              }
-            })
-        ),
-        '120 seconds'
-      )
-    );
+    const watching = yield* watch(session, 1, '120 seconds');
     /* Watch the running calls, and send the subagent away the moment the model
        is waiting on one. */
     const sending = yield* Effect.forkChild(
@@ -168,8 +154,12 @@ const runSentAway = async (model: string): Promise<boolean> => {
     );
     const answer = yield* said(session.ask('Ask the subagent for this quarter’s codename.'));
     const sent = yield* Fiber.await(sending);
-    yield* Fiber.await(watching);
-    return { answer, sent };
+    if (sent._tag === 'Failure') {
+      /* Nothing ran to send away, so no late round is coming to wait for. */
+      return { answer, sent, later: '' };
+    }
+    const rounds = yield* watching.done;
+    return { answer, sent, later: rounds[0]?.text ?? '' };
   });
 
   const got = await Effect.runPromise(
@@ -181,7 +171,7 @@ const runSentAway = async (model: string): Promise<boolean> => {
     return false;
   }
 
-  const later = rounds.join('');
+  const later = got.success.later;
   const sent = got.success.sent._tag === 'Success' ? got.success.sent.value : undefined;
   console.log(`\nsent away: ${JSON.stringify(sent?.on.name ?? 'nothing')}`);
   console.log(`answered without it: ${JSON.stringify(got.success.answer.trim())}`);

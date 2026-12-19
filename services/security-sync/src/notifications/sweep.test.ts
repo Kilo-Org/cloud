@@ -10,7 +10,53 @@ vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 
 function createStagedRecoveryDb(
-  config: Record<string, unknown> = { new_finding_notifications_enabled: true }
+  config: Record<string, unknown> = { new_finding_notifications_enabled: true },
+  stagedRows = [
+    {
+      notificationId: 'notification-1',
+      findingId: '11111111-1111-4111-8111-111111111111',
+      recipientUserId: 'user-1',
+      kind: 'new_finding',
+      status: 'staged',
+      attemptCount: 0,
+      ownedByOrganizationId: null,
+      ownedByUserId: 'user-1',
+      repoFullName: 'acme/api',
+      findingStatus: 'open',
+      severity: 'high',
+      slaDueAt: null,
+      ignoredReason: null,
+    },
+  ],
+  supersededRows = [
+    {
+      findingId: '11111111-1111-4111-8111-111111111111',
+      previousStatus: 'open',
+      previousSeverity: 'high',
+      effectiveStatus: 'ignored',
+      effectiveSeverity: 'high',
+      findingCreatedAt: '2026-06-01T10:00:00.000Z',
+      ownedByUserId: 'user-1',
+      ownedByOrganizationId: null,
+      source: 'dependabot',
+      sourceId: '42',
+      repoFullName: 'acme/api',
+      title: 'Prototype Pollution in lodash',
+      packageName: 'lodash',
+      packageEcosystem: 'npm',
+      manifestPath: 'package.json',
+      patchedVersion: '4.17.21',
+      ghsaId: 'GHSA-xxxx-yyyy-zzzz',
+      cveId: null,
+      cweIds: null,
+      cvssScore: null,
+      dependabotHtmlUrl: null,
+      firstDetectedAt: '2026-06-01T10:00:00.000Z',
+      fixedAt: null,
+      slaDueAt: '2026-06-08T10:00:00.000Z',
+      canonicalFindingId: '22222222-2222-4222-8222-222222222222',
+    },
+  ]
 ) {
   const operations: string[] = [];
   let updateCount = 0;
@@ -38,37 +84,7 @@ function createStagedRecoveryDb(
       const tx = {
         execute: async () => {
           operations.push('canonicalize');
-          return {
-            rows: [
-              {
-                findingId: '11111111-1111-4111-8111-111111111111',
-                previousStatus: 'open',
-                previousSeverity: 'high',
-                effectiveStatus: 'ignored',
-                effectiveSeverity: 'high',
-                findingCreatedAt: '2026-06-01T10:00:00.000Z',
-                ownedByUserId: 'user-1',
-                ownedByOrganizationId: null,
-                source: 'dependabot',
-                sourceId: '42',
-                repoFullName: 'acme/api',
-                title: 'Prototype Pollution in lodash',
-                packageName: 'lodash',
-                packageEcosystem: 'npm',
-                manifestPath: 'package.json',
-                patchedVersion: '4.17.21',
-                ghsaId: 'GHSA-xxxx-yyyy-zzzz',
-                cveId: null,
-                cweIds: null,
-                cvssScore: null,
-                dependabotHtmlUrl: null,
-                firstDetectedAt: '2026-06-01T10:00:00.000Z',
-                fixedAt: null,
-                slaDueAt: '2026-06-08T10:00:00.000Z',
-                canonicalFindingId: '22222222-2222-4222-8222-222222222222',
-              },
-            ],
-          };
+          return { rows: supersededRows };
         },
         insert: () => ({
           values: (values: Record<string, unknown>) => {
@@ -114,23 +130,7 @@ function createStagedRecoveryDb(
           limit: async () => {
             selectRowsCount++;
             if (selectRowsCount === 1) {
-              return [
-                {
-                  notificationId: 'notification-1',
-                  findingId: '11111111-1111-4111-8111-111111111111',
-                  recipientUserId: 'user-1',
-                  kind: 'new_finding',
-                  status: 'staged',
-                  attemptCount: 0,
-                  ownedByOrganizationId: null,
-                  ownedByUserId: 'user-1',
-                  repoFullName: 'acme/api',
-                  findingStatus: 'open',
-                  severity: 'high',
-                  slaDueAt: null,
-                  ignoredReason: null,
-                },
-              ];
+              return stagedRows;
             }
             return [];
           },
@@ -205,6 +205,88 @@ describe('runSecurityNotificationSweep', () => {
       'insert-audit:security.finding.superseded',
       'publish-staged',
     ]);
+  });
+
+  it('canonicalizes all staged repositories for an owner in one transaction', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const stagedBase = {
+      recipientUserId: 'user-1',
+      kind: 'new_finding' as const,
+      status: 'staged' as const,
+      attemptCount: 0,
+      ownedByOrganizationId: null,
+      ownedByUserId: 'user-1',
+      findingStatus: 'open',
+      severity: 'high',
+      slaDueAt: null,
+      ignoredReason: null,
+    };
+    const supersededBase = {
+      previousStatus: 'open',
+      previousSeverity: 'high',
+      effectiveStatus: 'ignored',
+      effectiveSeverity: 'high',
+      findingCreatedAt: '2026-06-01T10:00:00.000Z',
+      ownedByUserId: 'user-1',
+      ownedByOrganizationId: null,
+      source: 'dependabot',
+      sourceId: '42',
+      title: 'Prototype Pollution in lodash',
+      packageName: 'lodash',
+      packageEcosystem: 'npm',
+      manifestPath: 'package.json',
+      patchedVersion: '4.17.21',
+      ghsaId: 'GHSA-xxxx-yyyy-zzzz',
+      cveId: null,
+      cweIds: null,
+      cvssScore: null,
+      dependabotHtmlUrl: null,
+      firstDetectedAt: '2026-06-01T10:00:00.000Z',
+      fixedAt: null,
+      slaDueAt: '2026-06-08T10:00:00.000Z',
+      canonicalFindingId: '22222222-2222-4222-8222-222222222222',
+    };
+    const { db, operations } = createStagedRecoveryDb(
+      { new_finding_notifications_enabled: true },
+      [
+        {
+          ...stagedBase,
+          notificationId: 'notification-1',
+          findingId: '11111111-1111-4111-8111-111111111111',
+          repoFullName: 'acme/api',
+        },
+        {
+          ...stagedBase,
+          notificationId: 'notification-2',
+          findingId: '33333333-3333-4333-8333-333333333333',
+          repoFullName: 'acme/web',
+        },
+      ],
+      [
+        {
+          ...supersededBase,
+          findingId: '11111111-1111-4111-8111-111111111111',
+          repoFullName: 'acme/api',
+        },
+        {
+          ...supersededBase,
+          findingId: '33333333-3333-4333-8333-333333333333',
+          repoFullName: 'acme/web',
+        },
+      ]
+    );
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+    });
+
+    expect(result).toMatchObject({ stagedRecovered: 2, cancelled: 0 });
+    expect(operations.filter(op => op === 'canonicalize')).toHaveLength(1);
+    const auditInserts = operations.filter(op => op === 'insert-audit:security.finding.superseded');
+    expect(auditInserts).toHaveLength(2);
+    expect(operations.filter(op => op === 'publish-staged')).toHaveLength(2);
   });
 });
 

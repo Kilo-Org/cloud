@@ -1,4 +1,4 @@
-import { KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
+import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
 import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -30,7 +30,7 @@ const CLIENT_ID = 'https://client.example.com/oauth/metadata.json';
 const CHALLENGE = 'code-challenge';
 const AUTH_TIME = new Date('2026-01-01T00:00:00.000Z');
 const JKT = Buffer.alloc(32, 7);
-const MCP_SCOPE = KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
+const MCP_SCOPE = KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
 
 const dialect = new PgDialect();
 
@@ -77,10 +77,7 @@ function selectBuilder() {
     for() {
       return builder;
     },
-    then(
-      onFulfilled?: (value: unknown[]) => unknown,
-      onRejected?: (reason: unknown) => unknown
-    ) {
+    then(onFulfilled?: (value: unknown[]) => unknown, onRejected?: (reason: unknown) => unknown) {
       let rows: unknown[] = [];
       if (tables.includes('browser_sessions')) {
         state.browserQueries++;
@@ -198,7 +195,7 @@ function codeRow(overrides: Record<string, unknown> = {}): Record<string, unknow
     accountId: ACCOUNT_ID,
     authTime: AUTH_TIME.toISOString(),
     orgId: ORG_ID,
-    status: 'active',
+    status: 'issued',
     redirectUri: REDIRECT_URI,
     clientId: CLIENT_ID,
     codeChallenge: CHALLENGE,

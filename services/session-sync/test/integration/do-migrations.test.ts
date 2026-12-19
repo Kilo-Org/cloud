@@ -158,6 +158,89 @@ describe('SessionSyncTenantDO migration', () => {
     });
     expect(result).toBe(true);
   });
+
+  it('adds partial live-row indexes and uses them after upgrading from 0003', async () => {
+    const principal = personal(`migrate-live-indexes-${crypto.randomUUID()}`);
+    const stub = getTenantStub(testEnv, principal.tenant);
+
+    const result = await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage);
+      for (const table of ['created_sessions', 'leases', 'usage', 'user_erasure']) {
+        db.run(sql.raw(`DROP TABLE IF EXISTS ${table}`));
+      }
+      db.run(sql`DROP TABLE IF EXISTS __drizzle_migrations`);
+
+      await migrate(
+        db,
+        migrationsBefore(tenantMigrations.journal, tenantMigrations, '0004_live_session_indexes')
+      );
+      const indexesBefore = db
+        .all<{ name: string }>(
+          sql`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'created_sessions'`
+        )
+        .map(row => row.name);
+      expect(indexesBefore).not.toContain('created_sessions_session_id_live');
+
+      db.run(sql`
+        INSERT INTO created_sessions (
+          target, tenant_type, tenant_id, session_id, created_at, last_activity_at, deleted_at
+        ) VALUES
+          ('["user","tenant-1","ses_live_1"]', 'user', 'tenant-1', 'ses_live_1', 100, 500, NULL),
+          ('["user","tenant-1","ses_live_2"]', 'user', 'tenant-1', 'ses_live_2', 200, 600, NULL),
+          ('["user","tenant-1","ses_deleted"]', 'user', 'tenant-1', 'ses_deleted', 300, 700, 900)
+      `);
+
+      await migrate(db, tenantMigrations);
+
+      const indexes = db.all<{ name: string; sql: string }>(
+        sql`SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'created_sessions'`
+      );
+      for (const name of [
+        'created_sessions_session_id_live',
+        'created_sessions_newest_live',
+        'created_sessions_activity_live',
+      ]) {
+        const index = indexes.find(candidate => candidate.name === name);
+        expect(index?.sql).toContain('WHERE');
+        expect(index?.sql).toContain('deleted_at');
+      }
+
+      const explain = (query: string) =>
+        db.all<{ detail: string }>(sql.raw(`EXPLAIN QUERY PLAN ${query}`)).map(row => row.detail);
+
+      expect(
+        explain(
+          `SELECT * FROM created_sessions WHERE tenant_type = 'user' AND tenant_id = 'tenant-1' AND session_id IN ('ses_live_1', 'ses_live_2') AND deleted_at IS NULL`
+        ).join('\n')
+      ).toContain('created_sessions_session_id_live');
+      expect(
+        explain(
+          `SELECT * FROM created_sessions WHERE deleted_at IS NULL AND session_id = 'ses_live_1' ORDER BY last_activity_at DESC, target DESC LIMIT 1`
+        ).join('\n')
+      ).toContain('created_sessions_session_id_live');
+      expect(
+        explain(
+          `SELECT * FROM created_sessions WHERE deleted_at IS NULL ORDER BY created_at DESC, target DESC LIMIT 11`
+        ).join('\n')
+      ).toContain('created_sessions_newest_live');
+      expect(
+        explain(
+          `SELECT * FROM created_sessions WHERE tenant_type = 'user' AND tenant_id = 'tenant-1' AND deleted_at IS NULL ORDER BY last_activity_at DESC, target DESC LIMIT 11`
+        ).join('\n')
+      ).toContain('created_sessions_activity_live');
+
+      const live = db
+        .all<{ session_id: string }>(sql`
+          SELECT session_id FROM created_sessions
+          WHERE tenant_type = 'user' AND tenant_id = 'tenant-1' AND deleted_at IS NULL
+          ORDER BY last_activity_at DESC, target DESC
+        `)
+        .map(row => row.session_id);
+      expect(live).toEqual(['ses_live_2', 'ses_live_1']);
+      return true;
+    });
+    expect(result).toBe(true);
+  });
 });
 
 describe('SessionSyncDO blob attempt upgrade', () => {

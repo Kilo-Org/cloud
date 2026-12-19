@@ -11,6 +11,7 @@ import type { TabTakeOverPrompt } from './browser-tab-takeover';
 
 const mocks = vi.hoisted(() => ({
   sendMessage: vi.fn(),
+  sendTabDebuggerMessage: vi.fn(),
 }));
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
@@ -21,6 +22,12 @@ vi.mock('#imports', () => ({
     },
   },
 }));
+
+vi.mock(import('./tab-debugger-transport'), async importOriginal => {
+  const actual = await importOriginal();
+  mocks.sendTabDebuggerMessage.mockImplementation(actual.sendTabDebuggerMessage);
+  return { ...actual, sendTabDebuggerMessage: mocks.sendTabDebuggerMessage };
+});
 
 // eslint-disable-next-line import/first
 import { executeKiloBrowserToolCall } from './browser-tool-runtime';
@@ -71,11 +78,24 @@ describe('side panel browser tool caller', () => {
       result: { ok: true, value: 'Clicked "e5".' },
       type: BROWSER_TOOL_MESSAGE,
     });
+    mocks.sendTabDebuggerMessage.mockClear();
 
     await expect(executeKiloBrowserToolCall(clickCall(), caller)).resolves.toStrictEqual({
       ok: true,
       value: 'Clicked "e5".',
     });
+    expect(mocks.sendTabDebuggerMessage).toHaveBeenCalledWith(
+      {
+        arguments: { target: 'e5' },
+        caller,
+        safeMode: false,
+        tabId: 7,
+        takeOver: false,
+        tool: 'kilo_browser_click',
+        type: BROWSER_TOOL_MESSAGE,
+      },
+      'Failed to run the browser tool.'
+    );
     expect(mocks.sendMessage).toHaveBeenCalledWith({
       arguments: { target: 'e5' },
       caller,

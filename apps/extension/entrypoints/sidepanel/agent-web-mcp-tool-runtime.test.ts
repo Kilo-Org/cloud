@@ -1,15 +1,17 @@
+/* eslint-disable max-lines -- WebMCP runtime tests cover transport delegation, execution serialization, and discovery validation */
 import { describe, expect, it, vi } from 'vitest';
 import { createWebMcpToolCall } from '@/src/shared/agent-conversation';
+import type { EvalTabResult } from '@/src/shared/tab-debugger';
 import {
   CLAIM_TAB_MESSAGE,
   EVAL_TAB_MESSAGE,
   WEB_MCP_DISCOVER_MESSAGE,
   WEB_MCP_EXECUTE_MESSAGE,
-  parseTabDebuggerResponse,
 } from '@/src/shared/tab-debugger';
 
 const mocks = vi.hoisted(() => ({
   sendMessage: vi.fn(),
+  sendTabDebuggerMessage: vi.fn(),
 }));
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
@@ -19,9 +21,10 @@ vi.mock('#imports', () => ({
   },
 }));
 
-vi.mock('./tab-debugger-transport', async importOriginal => {
-  const actual = await importOriginal<typeof import('./tab-debugger-transport')>();
-  return { ...actual, sendTabDebuggerMessage: vi.fn(actual.sendTabDebuggerMessage) };
+vi.mock(import('./tab-debugger-transport'), async importOriginal => {
+  const actual = await importOriginal();
+  mocks.sendTabDebuggerMessage.mockImplementation(actual.sendTabDebuggerMessage);
+  return { ...actual, sendTabDebuggerMessage: mocks.sendTabDebuggerMessage };
 });
 
 // eslint-disable-next-line import/first
@@ -29,9 +32,17 @@ import { discoverWebMcpTools, executeWebMcpToolCall } from './agent-web-mcp-tool
 // eslint-disable-next-line import/first
 import { sendTabDebuggerMessage } from './tab-debugger-transport';
 
+const getFailedError = (result: EvalTabResult): string => {
+  if (result.ok) {
+    throw new Error('expected the call to fail');
+  }
+
+  return result.error;
+};
+
 const definitionSignature = '["double","Double","D","https://example.com",{}]';
 
-describe('sendTabDebuggerMessage', () => {
+describe('sidepanel tab debugger transport', () => {
   const request = {
     caller: { kind: 'workflow', runId: 'run-1' },
     code: 'return 1;',
@@ -46,11 +57,11 @@ describe('sendTabDebuggerMessage', () => {
       result: { ok: true, value: 1 },
       type: WEB_MCP_EXECUTE_MESSAGE,
     });
-    vi.mocked(sendTabDebuggerMessage).mockClear();
+    mocks.sendTabDebuggerMessage.mockClear();
 
     await executeWebMcpToolCall(createEvent());
 
-    expect(vi.mocked(sendTabDebuggerMessage)).toHaveBeenCalledWith(
+    expect(mocks.sendTabDebuggerMessage).toHaveBeenCalledWith(
       expect.objectContaining({ type: WEB_MCP_EXECUTE_MESSAGE }),
       'Failed to run WebMCP tool.'
     );
@@ -65,9 +76,10 @@ describe('sendTabDebuggerMessage', () => {
     };
     mocks.sendMessage.mockResolvedValueOnce(response);
 
-    await expect(sendTabDebuggerMessage(request, 'fallback')).resolves.toStrictEqual(
-      parseTabDebuggerResponse(response, EVAL_TAB_MESSAGE)
-    );
+    await expect(sendTabDebuggerMessage(request, 'fallback')).resolves.toStrictEqual({
+      ok: true,
+      response,
+    });
   });
 
   it('rejects an invalid response with the parser error', async () => {
@@ -252,6 +264,43 @@ describe('webmcp tool executor', () => {
       type: WEB_MCP_EXECUTE_MESSAGE,
     });
   });
+
+  it('returns an error result when the tool arguments cannot be serialized', async () => {
+    mocks.sendMessage.mockReset();
+    const circular: Record<string, unknown> = {};
+    circular['self'] = circular;
+
+    const result = await executeWebMcpToolCall(
+      createWebMcpToolCall({
+        arguments: circular,
+        definitionSignature,
+        documentId: 'doc-1',
+        name: 'double',
+        tabId: 7,
+        webMcpOrigin: 'https://example.com',
+      })
+    );
+
+    const error = getFailedError(result);
+    expect(error).toBeTypeOf('string');
+    expect(error.length).toBeGreaterThan(0);
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('returns an error result when the returned value cannot be serialized', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce({
+      ok: true,
+      result: { ok: true, value: { count: 1n } },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+
+    const result = await executeWebMcpToolCall(createEvent());
+
+    const error = getFailedError(result);
+    expect(error).toBeTypeOf('string');
+    expect(error.length).toBeGreaterThan(0);
+  });
 });
 
 describe('webmcp tool discovery', () => {
@@ -267,6 +316,23 @@ describe('webmcp tool discovery', () => {
       },
     ],
   };
+
+  it('delegates discovery to the shared transport', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce({
+      ok: true,
+      result: { ok: true, value: discoveryResult },
+      type: WEB_MCP_DISCOVER_MESSAGE,
+    });
+    mocks.sendTabDebuggerMessage.mockClear();
+
+    await discoverWebMcpTools(7);
+
+    expect(mocks.sendTabDebuggerMessage).toHaveBeenCalledWith(
+      { tabId: 7, type: WEB_MCP_DISCOVER_MESSAGE },
+      'Failed to discover WebMCP tools.'
+    );
+  });
 
   it('returns the discovery result on a valid ok response', async () => {
     mocks.sendMessage.mockReset();

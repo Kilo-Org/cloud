@@ -14,7 +14,7 @@ export const sendTabDebuggerMessage = async <Request extends TabDebuggerRequest>
 ): Promise<ParsedTabDebuggerResponse<Request['type']>> => {
   try {
     const response: unknown = await browser.runtime.sendMessage(request);
-    return parseTabDebuggerResponse(response, request.type);
+    return parseTabDebuggerResponse<Request['type']>(response, request.type);
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : fallbackError,

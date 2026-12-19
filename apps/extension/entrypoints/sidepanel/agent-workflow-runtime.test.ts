@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
     }
   }),
   sendMessage: vi.fn(),
+  sendTabDebuggerMessage: vi.fn(),
   tabsGet: vi.fn(),
   tabsUpdate: vi.fn(),
 }));
@@ -53,6 +54,12 @@ vi.mock('#imports', () => ({
   },
 }));
 
+vi.mock(import('./tab-debugger-transport'), async importOriginal => {
+  const actual = await importOriginal();
+  mocks.sendTabDebuggerMessage.mockImplementation(actual.sendTabDebuggerMessage);
+  return { ...actual, sendTabDebuggerMessage: mocks.sendTabDebuggerMessage };
+});
+
 // eslint-disable-next-line import/first
 import { claimTab, evalInTab, getTabUrl, navigateTab } from './agent-workflow-runtime';
 
@@ -62,6 +69,7 @@ describe('workflow tab claim', () => {
   it('claims the tab for the run caller and hands over the panel lease', async () => {
     mocks.sendMessage.mockReset();
     mocks.sendMessage.mockResolvedValueOnce({ granted: true, ok: true, type: CLAIM_TAB_MESSAGE });
+    mocks.sendTabDebuggerMessage.mockClear();
 
     const panelCaller = {
       conversationId: 'conversation-1',
@@ -70,6 +78,15 @@ describe('workflow tab claim', () => {
     } as const;
 
     await expect(claimTab(7, runCaller, { from: panelCaller })).resolves.toBe(true);
+    expect(mocks.sendTabDebuggerMessage).toHaveBeenCalledWith(
+      {
+        caller: runCaller,
+        from: panelCaller,
+        tabId: 7,
+        type: CLAIM_TAB_MESSAGE,
+      },
+      'Failed to claim tab.'
+    );
     expect(mocks.sendMessage).toHaveBeenCalledWith({
       caller: runCaller,
       from: panelCaller,
@@ -176,6 +193,7 @@ describe('workflow eval', () => {
       result: { ok: true, value: 42 },
       type: EVAL_TAB_MESSAGE,
     });
+    mocks.sendTabDebuggerMessage.mockClear();
 
     const caller = { kind: 'workflow', runId: 'run-1' } as const;
 
@@ -183,6 +201,16 @@ describe('workflow eval', () => {
       ok: true,
       value: 42,
     });
+    expect(mocks.sendTabDebuggerMessage).toHaveBeenCalledWith(
+      {
+        caller,
+        code: 'return 42;',
+        tabId: 7,
+        timeoutMs: WORKFLOW_PAGE_EVAL_TIMEOUT_MS,
+        type: EVAL_TAB_MESSAGE,
+      },
+      'Failed to run eval.'
+    );
     expect(mocks.sendMessage).toHaveBeenCalledWith({
       caller,
       code: 'return 42;',

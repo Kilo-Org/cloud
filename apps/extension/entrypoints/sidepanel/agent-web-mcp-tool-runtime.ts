@@ -64,27 +64,34 @@ export const discoverWebMcpTools = async (
  * with a stale-tool error instead of running against the wrong definition.
  */
 export const executeWebMcpToolCall = async (event: WebMcpToolCallEvent): Promise<EvalTabResult> => {
-  const parsedResponse = await sendTabDebuggerMessage(
-    {
-      arguments: JSON.stringify(event.arguments),
-      definitionSignature: event.definitionSignature,
-      documentId: event.documentId,
-      tabId: event.tabId,
-      toolName: event.name,
-      type: WEB_MCP_EXECUTE_MESSAGE,
-    },
-    'Failed to run WebMCP tool.'
-  );
-  if (!parsedResponse.ok) {
-    return { error: parsedResponse.error, ok: false };
-  }
+  try {
+    const parsedResponse = await sendTabDebuggerMessage(
+      {
+        arguments: JSON.stringify(event.arguments),
+        definitionSignature: event.definitionSignature,
+        documentId: event.documentId,
+        tabId: event.tabId,
+        toolName: event.name,
+        type: WEB_MCP_EXECUTE_MESSAGE,
+      },
+      'Failed to run WebMCP tool.'
+    );
+    if (!parsedResponse.ok) {
+      return { error: parsedResponse.error, ok: false };
+    }
 
-  if (!parsedResponse.response.result.ok) {
-    return parsedResponse.response.result;
-  }
+    if (!parsedResponse.response.result.ok) {
+      return parsedResponse.response.result;
+    }
 
-  return {
-    ok: true,
-    value: capRemoteMcpToolResult(parseWebMcpResult(parsedResponse.response.result.value)),
-  };
+    return {
+      ok: true,
+      value: capRemoteMcpToolResult(parseWebMcpResult(parsedResponse.response.result.value)),
+    };
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : 'Failed to run WebMCP tool.',
+      ok: false,
+    };
+  }
 };

@@ -46,7 +46,7 @@ export interface TabDebuggerSnapshot {
 const fetchInspectableTabs = async (): Promise<InspectableTab[]> => {
   const parsedResponse = await sendTabDebuggerMessage(
     { type: LIST_INSPECTABLE_TABS_MESSAGE },
-    'Failed to load inspectable tabs.'
+    'Failed to load tabs.'
   );
   if (!parsedResponse.ok) {
     throw new Error(parsedResponse.error);

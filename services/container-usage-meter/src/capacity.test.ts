@@ -81,6 +81,7 @@ describe('checkContainerCapacity', () => {
     expect(state.sql.match(/SELECT count\(\*\)/g)).toHaveLength(2);
     expect(state.sql).toContain('actor_type');
     expect(state.sql).toContain('subject_type');
+    expect(state.sql).toMatch(/\bor\b/i);
     expect(state.sql).toContain('coalesce(');
     expect(state.sql).toContain("->>'origin'");
     expect(state.sql).toContain("<> 'code-review'");
@@ -105,17 +106,56 @@ describe('checkContainerCapacity', () => {
     expect(execute.mock.invocationCallOrder[0]).toBeLessThan(execute.mock.invocationCallOrder[1]!);
   });
 
-  it('omits the balance lookup for bot actors', async () => {
-    const { tx, execute } = createTx({ live_0: 0 });
-    await checkContainerCapacity(
-      tx,
-      request({
-        actor: { type: 'bot', id: 'bot-1' },
-        subject: { type: 'user', id: 'user-1' },
-      })
-    );
+  it('applies the balance-aware personal limit to personal bots and shares the user scope', async () => {
+    const personalBot = request({
+      actor: { type: 'bot', id: 'bot-1' },
+      subject: { type: 'user', id: 'user-1' },
+    });
+
+    const unfunded = createTx({ balance: 0, live_0: LOW_BALANCE_CONTAINER_LIMIT });
+    await expect(checkContainerCapacity(unfunded.tx, personalBot)).resolves.toEqual({
+      kind: 'rejected',
+      code: 'container_limit_reached',
+      message: `container_limit_reached: The user has reached its limit of ${LOW_BALANCE_CONTAINER_LIMIT} concurrent containers. Stop an existing container before starting another.`,
+    });
+    const unfundedState = compiled(unfunded.execute, 1);
+    expect(unfundedState.sql).toContain('total_microdollars_acquired');
+    expect(unfundedState.sql).toContain('kilocode_users');
+    expect(unfundedState.sql).toMatch(/\bor\b/i);
+    expect(unfundedState.sql).toContain('actor_type');
+    expect(unfundedState.sql).toContain('subject_type');
+
+    const funded = createTx({
+      balance: FUNDED_CONTAINER_MINIMUM_MICRODOLLARS,
+      live_0: USER_CONTAINER_LIMIT,
+    });
+    await expect(checkContainerCapacity(funded.tx, personalBot)).resolves.toEqual({
+      kind: 'rejected',
+      code: 'container_limit_reached',
+      message: `container_limit_reached: The user has reached its limit of ${USER_CONTAINER_LIMIT} concurrent containers. Stop an existing container before starting another.`,
+    });
+  });
+
+  it('omits the balance lookup and user cap for organization bots', async () => {
+    const { tx, execute } = createTx({
+      live_0: ORGANIZATION_CONTAINER_LIMIT,
+    });
+    await expect(
+      checkContainerCapacity(
+        tx,
+        request({
+          actor: { type: 'bot', id: 'user-1' },
+          subject: { type: 'org', id: 'org-1' },
+        })
+      )
+    ).resolves.toEqual({
+      kind: 'rejected',
+      code: 'container_limit_reached',
+      message: `container_limit_reached: The organization has reached its limit of ${ORGANIZATION_CONTAINER_LIMIT} concurrent containers. Stop an existing container before starting another.`,
+    });
 
     expect(execute).toHaveBeenCalledTimes(2);
+    expect(compiled(execute, 0).params).toEqual([['container-capacity:org:org-1']]);
     const state = compiled(execute, 1);
     expect(state.sql).not.toContain('total_microdollars_acquired');
     expect(state.sql).not.toContain('kilocode_users');

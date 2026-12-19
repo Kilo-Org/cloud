@@ -4,7 +4,7 @@ import {
   organizations,
   type WorkerDb,
 } from '@kilocode/db';
-import { and, eq, gt, like, ne, notLike, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, like, ne, notLike, or, sql, type SQL } from 'drizzle-orm';
 import type { RecordStartInput } from '@kilocode/container-usage';
 
 export const USER_CONTAINER_LIMIT = 20;
@@ -43,16 +43,30 @@ function isExempt(request: CapacityRequest): boolean {
 
 /**
  * A human start counts against the user's cross-account cap and, for an
- * organization, the organization cap. A bot keeps its billing account's cap.
+ * organization, the organization cap. A personal bot start counts against its
+ * user's cap, while an organization bot keeps only the organization cap.
+ * Human and personal bot intervals share one per-user cap.
  */
 function capacityScopes(request: CapacityRequest): CapacityScope[] {
   const scopes: CapacityScope[] = [];
-  if (request.actor.type === 'user') {
+  const userId =
+    request.actor.type === 'user'
+      ? request.actor.id
+      : request.subject.type === 'user'
+        ? request.subject.id
+        : undefined;
+  if (userId) {
     scopes.push({
-      subject: { type: 'user', id: request.actor.id },
-      filter: and(
-        eq(container_usage_interval.actor_type, 'user'),
-        eq(container_usage_interval.actor_id, request.actor.id)
+      subject: { type: 'user', id: userId },
+      filter: or(
+        and(
+          eq(container_usage_interval.actor_type, 'user'),
+          eq(container_usage_interval.actor_id, userId)
+        ),
+        and(
+          eq(container_usage_interval.subject_type, 'user'),
+          eq(container_usage_interval.subject_id, userId)
+        )
       ),
       limit: balance =>
         balance < FUNDED_CONTAINER_MINIMUM_MICRODOLLARS
@@ -60,15 +74,14 @@ function capacityScopes(request: CapacityRequest): CapacityScope[] {
           : USER_CONTAINER_LIMIT,
     });
   }
-  if (request.subject.type === 'org' || request.actor.type === 'bot') {
-    const organization = request.subject.type === 'org';
+  if (request.subject.type === 'org') {
     scopes.push({
       subject: request.subject,
       filter: and(
-        eq(container_usage_interval.subject_type, request.subject.type),
+        eq(container_usage_interval.subject_type, 'org'),
         eq(container_usage_interval.subject_id, request.subject.id)
       ),
-      limit: () => (organization ? ORGANIZATION_CONTAINER_LIMIT : USER_CONTAINER_LIMIT),
+      limit: () => ORGANIZATION_CONTAINER_LIMIT,
     });
   }
   return scopes;
@@ -111,7 +124,7 @@ function liveContainersPredicate(instanceId: string, filter: SQL | undefined): S
 }
 
 /**
- * Reads the account balance (for humans) and every scoped live-container count
+ * Reads the account balance (for humans and personal bots) and every scoped live-container count
  * in one statement after the locks are held. Scalar subqueries keep the same
  * partial-index scans as separate count queries without extra round trips.
  */
@@ -121,7 +134,10 @@ async function readCapacityState(
   scopes: CapacityScope[]
 ): Promise<{ balance: number; live: number[] }> {
   const fields: SQL[] = [];
-  if (request.actor.type === 'user') {
+  const needsBalance =
+    request.actor.type === 'user' ||
+    (request.actor.type === 'bot' && request.subject.type === 'user');
+  if (needsBalance) {
     const account = request.subject.type === 'org' ? organizations : kilocode_users;
     fields.push(sql`
       coalesce((

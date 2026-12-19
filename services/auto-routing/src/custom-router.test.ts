@@ -69,6 +69,9 @@ const dbRows = vi.hoisted(() => ({
   user: [] as unknown[],
   organization: [] as unknown[],
   membershipRole: 'member' as string | null,
+  inheritedRole: null as string | null,
+  parentId: null as string | null,
+  parentDeletedAt: null as string | null,
   memberMicrodollarLimit: null as number | null,
   memberMicrodollarUsage: null as number | null,
   blacklistedDomains: [] as string[],
@@ -171,19 +174,19 @@ vi.mock('@kilocode/db', async importOriginal => {
         ...user,
         organization_id: ORG_ID,
         organization_deleted_at: organization.deleted_at ?? null,
-        organization_parent_organization_id: null,
+        organization_parent_organization_id: dbRows.parentId,
         organization_external_org_id: null,
         organization_total_microdollars_acquired: organization.total_microdollars_acquired,
         organization_microdollars_used: organization.microdollars_used,
         organization_require_seats: organization.require_seats ?? false,
         organization_domains: [],
-        parent_id: null,
-        parent_deleted_at: null,
+        parent_id: dbRows.parentId,
+        parent_deleted_at: dbRows.parentDeletedAt,
         parent_parent_organization_id: null,
         parent_external_org_id: null,
         parent_domains: [],
         direct_role: dbRows.membershipRole,
-        inherited_role: null,
+        inherited_role: dbRows.inheritedRole,
         service_account_id: null,
         service_account_status: null,
         service_account_deleted_at: null,
@@ -227,6 +230,7 @@ const NEXTAUTH_SECRET = 'test-nextauth-secret';
 const DECISION_SECRET = 'test-decision-secret';
 const USER_ID = 'user-1';
 const ORG_ID = '22222222-2222-4222-8222-222222222222';
+const PARENT_ID = '33333333-3333-4333-8333-333333333333';
 const ROUTER_ID = '11111111-1111-4111-8111-111111111111';
 const SONNET = 'anthropic/claude-sonnet-4.6';
 
@@ -563,6 +567,9 @@ beforeEach(() => {
   ];
   dbRows.organization = [{ total_microdollars_acquired: 3_000_000, microdollars_used: 0 }];
   dbRows.membershipRole = 'member';
+  dbRows.inheritedRole = null;
+  dbRows.parentId = null;
+  dbRows.parentDeletedAt = null;
   dbRows.memberMicrodollarLimit = null;
   dbRows.memberMicrodollarUsage = null;
   dbRows.blacklistedDomains = [];
@@ -2275,7 +2282,9 @@ describe('client eval proxy', () => {
     findCustomRouterById.mockResolvedValue(
       customRouter({ ownerType: 'org', ownerId: ORG_ID, slug: 'team' })
     );
-    dbRows.membershipRole = 'owner';
+    dbRows.membershipRole = null;
+    dbRows.inheritedRole = 'owner';
+    dbRows.parentId = PARENT_ID;
     dbRows.user = [spentBalanceUser()];
     benchmarkFetch.mockResolvedValueOnce(Response.json({}));
     const res = await post(

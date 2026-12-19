@@ -338,7 +338,9 @@ describe('getHostedWorkspaceChanges', () => {
       })
     );
     const files = Array.from({ length: 25 }, (_, index) =>
-      savedFile(index % 2 === 0 ? `repo-${1 + (index % 7)}/file-${index}.ts` : `src/file-${index}.ts`)
+      savedFile(
+        index % 2 === 0 ? `repo-${1 + (index % 7)}/file-${index}.ts` : `src/file-${index}.ts`
+      )
     );
     const saved = snapshot(files, { repositories });
     const test = fixture({

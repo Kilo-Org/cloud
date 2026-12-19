@@ -790,3 +790,63 @@ test('mutable projection updates the owned array in place only after validation 
   expect(malformed[1]).toBe(before);
   expect(malformed[1]?.message.content).toEqual(before?.message.content);
 });
+
+test('validates each native event payload field once per frame', () => {
+  const messages = startAnswer([other], 1);
+  let deltaReads = 0;
+  const data: Record<string, unknown> = {
+    sessionID: 'ses_native',
+    assistantMessageID: 'msg_answer',
+    ordinal: 0,
+  };
+  Object.defineProperty(data, 'delta', {
+    enumerable: true,
+    get() {
+      deltaReads++;
+      return 'x';
+    },
+  });
+  const event = frame('session.text.delta', {}, 2);
+  const body = event.body as { data: { data: Record<string, unknown> } };
+  body.data.data = data;
+  const projection = projectNativeEvent(messages, event);
+  expect(projection.changed?.[0]?.message.content).toEqual([{ type: 'text', text: 'x' }]);
+  expect(deltaReads).toBe(1);
+});
+
+test('native event schemas reject invalid ordinals and retain unknown message fields', () => {
+  const messages = startAnswer([other], 1);
+  for (const ordinal of ['0', -1, 1.5]) {
+    expect(() =>
+      projectNativeEvent(
+        messages,
+        frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal, delta: 'x' }, 2)
+      )
+    ).toThrow();
+  }
+  const model = { providerID: 'vendor', id: 'model', variant: 'high', metadata: { raw: true } };
+  let projected = applyNativeEvent(
+    messages,
+    frame(
+      'session.step.started',
+      { assistantMessageID: 'msg_answer', started: 3, agent: 'plan', model },
+      3
+    )
+  );
+  expect(projected[1]?.message['model']).toEqual(model);
+  expect(projected[1]?.message['metadata']).toEqual({ trace: { retained: true } });
+  const extendedTokens = {
+    ...tokens,
+    total: 15,
+    cache: { ...tokens.cache, retained: true },
+  };
+  projected = applyNativeEvent(
+    projected,
+    frame(
+      'session.step.ended',
+      { assistantMessageID: 'msg_answer', finish: 'stop', cost: 1, tokens: extendedTokens },
+      4
+    )
+  );
+  expect(projected[1]?.message['tokens']).toEqual(extendedTokens);
+});

@@ -871,9 +871,9 @@ describe('chunked profile finalization entry filters', () => {
       insertProfile.run(entry.model, variant, runId, now, now);
       insertRemeasure.run(entry.model, variant, runId, now);
     }
-    for (const [model, variant, status, profileRunId] of [
-      ['unlisted', '', 'running', runId],
-      ['other-run', '', 'running', 'run-other'],
+    for (const [model, variant, profileRunId] of [
+      ['unlisted', '', runId],
+      ['other-run', '', 'run-other'],
     ] as const) {
       insertProfile.run(model, variant, profileRunId, now, now);
       insertRemeasure.run(model, variant, profileRunId, now);

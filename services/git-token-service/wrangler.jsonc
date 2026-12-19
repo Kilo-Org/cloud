@@ -15,6 +15,13 @@
       "role_arn": "arn:aws:iam::023203259720:role/git-signing-signer",
       "region": "eu-central-1",
     },
+    {
+      "binding": "KMS_GCP",
+      "provider": "gcp",
+      "workload_identity_provider": "projects/1000529458754/locations/global/workloadIdentityPools/cloudflare-workers/providers/kilo-federated",
+      "service_account": "kilo-kms-git-token-service@kilocode.iam.gserviceaccount.com",
+      "scopes": ["https://www.googleapis.com/auth/cloudkms"],
+    },
   ],
   "routes": [
     {

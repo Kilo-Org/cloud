@@ -517,8 +517,11 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
         }),
         auth
       );
-      const json = (await response.json()) as { error: { code: number; message: string } };
-      return json.error.message;
+      const json = (await response.json()) as {
+        result: { isError: true; content: Array<{ text: string }> };
+      };
+      expect(json.result.isError).toBe(true);
+      return json.result.content[0]!.text;
     };
     const fresh = new Date().toISOString();
 

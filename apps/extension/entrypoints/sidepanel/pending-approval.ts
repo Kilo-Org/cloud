@@ -110,6 +110,11 @@ const clearDraft = async (storage: UnifiedStorage, kind: ApprovalKind): Promise<
   await clearPendingWorkflowDraft(storage);
 };
 
+const clearDraftBestEffort = (storage: UnifiedStorage, kind: ApprovalKind): void => {
+  // eslint-disable-next-line promise/prefer-await-to-then -- abort settlement is first-wins and draft cleanup must not reject unhandled
+  void clearDraft(storage, kind).catch(() => {});
+};
+
 /**
  * Persist a save decision.
  *
@@ -304,13 +309,13 @@ export const requestApproval = async (
 
     if (signal.aborted) {
       settle({ status: 'aborted' });
-      void clearDraft(storage, kind);
+      clearDraftBestEffort(storage, kind);
       return;
     }
 
     const onAbort = (): void => {
       settle({ status: 'aborted' });
-      void clearDraft(storage, kind);
+      clearDraftBestEffort(storage, kind);
     };
 
     signal.addEventListener('abort', onAbort, { once: true });

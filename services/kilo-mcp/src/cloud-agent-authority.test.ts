@@ -958,6 +958,7 @@ describe('Cloud Agent MCP authority', () => {
       const response = await handler(
         new Request('https://fixture.invalid/mcp', {
           method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             jsonrpc: '2.0',
             id: 1,
@@ -1002,6 +1003,7 @@ describe('Cloud Agent MCP authority', () => {
       const response = await handler(
         new Request('https://fixture.invalid/mcp', {
           method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             jsonrpc: '2.0',
             id: 1,
@@ -1144,6 +1146,7 @@ describe('Cloud Agent MCP authority', () => {
     const response = await apiHandler.fetch(
       new Request('https://fixture.invalid/mcp', {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           jsonrpc: '2.0',
           id: 1,

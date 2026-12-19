@@ -431,6 +431,11 @@ describe('the production feed as deployed', () => {
     );
     const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
     const reader = new FeedReader(ctx, { ...env, UTS_FEED_READS: reads.binding });
+    const readerToken = await stsToken({
+      workload: 'session-sync',
+      issuer,
+      environment: 'production',
+    });
     try {
       await vi.waitFor(() => {
         // 64 pre-auth ingress checks + 64 post-auth per-workload checks.
@@ -438,7 +443,7 @@ describe('the production feed as deployed', () => {
         expect(limit.mock.calls.filter(([arg]) => arg.key === 'ai-gateway')).toHaveLength(64);
         expect(reads.calls).toContain('head 0');
       });
-      expect(await reader.head()).toEqual({ status: 'ok', head });
+      expect(await reader.head(undefined, readerToken)).toEqual({ status: 'ok', head });
       await waitOnExecutionContext(ctx);
       headGate.resolve();
       await vi.waitFor(() => expect(reads.calls).toContain('list 0'));
@@ -558,7 +563,8 @@ describe('the production feed as deployed', () => {
 
     const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
     const reader = new FeedReader(ctx, env);
-    expect(await reader.head()).toEqual({ status: 'ok', head });
+    const readerToken = await stsToken({ ...options, workload: 'session-sync' });
+    expect(await reader.head(undefined, readerToken)).toEqual({ status: 'ok', head });
     await waitOnExecutionContext(ctx);
     expect(reads.calls).toEqual(['list 0', 'list 1', 'head 0']);
     expect(limit.mock.calls.filter(([arg]) => !arg.key.startsWith('preauth:'))).toHaveLength(4);
@@ -597,7 +603,12 @@ describe('the production feed as deployed', () => {
     expect(reads.calls).toEqual(['head 0', 'list 0', 'list 1']);
 
     const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
-    expect(await new FeedReader(ctx, env).list(listHash)).toEqual({
+    const readerToken = await stsToken({
+      issuer,
+      environment: 'production',
+      workload: 'session-sync',
+    });
+    expect(await new FeedReader(ctx, env).list(listHash, readerToken)).toEqual({
       status: 'ok',
       list: new TextEncoder().encode(LIST),
     });

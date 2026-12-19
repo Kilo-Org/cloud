@@ -191,13 +191,13 @@ describe('authorization endpoint', () => {
     const response = await call(
       authorize,
       oauthDeps(fakeGrants().access, {
-        attestation: { kind: 'refused', problems: ['ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'] },
+        attestation: { kind: 'refused', problems: ['PLAY_INTEGRITY_GCP'] },
       })
     );
     expect(response.status).toBe(302);
     const location = new URL(response.headers.get('Location') ?? '');
     expect(location.searchParams.get('error')).toBe('unauthorized_client');
-    expect(location.searchParams.get('error_description')).not.toContain('ATTEST_PLAY_INTEGRITY');
+    expect(location.searchParams.get('error_description')).not.toContain('PLAY_INTEGRITY');
   });
 
   it('hands kilo-mobile to the sign-in where attestation is verified', async () => {

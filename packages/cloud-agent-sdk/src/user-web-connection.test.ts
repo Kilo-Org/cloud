@@ -587,22 +587,22 @@ describe('createUserWebConnection', () => {
   it('uses one socket for multiple consumers', () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
 
-    client.connect();
-    client.connect();
+    client.retain();
+    client.retain();
 
     expect(webSocketConstructor).toHaveBeenCalledTimes(1);
     expect(webSocketConstructor).toHaveBeenCalledWith(`${WS_URL}?ticket=token&connectionId=uuid-1`);
     client.destroy();
   });
 
-  it('deduplicates async auth and socket startup for concurrent connect calls', async () => {
+  it('deduplicates async auth and socket startup for concurrent retain calls', async () => {
     const auth = createDeferred<string>();
     const getAuthToken = jest.fn(() => auth.promise);
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken });
 
-    client.connect();
-    client.connect();
-    client.connect();
+    client.retain();
+    client.retain();
+    client.retain();
 
     expect(getAuthToken).toHaveBeenCalledTimes(1);
     expect(webSocketConstructor).not.toHaveBeenCalled();
@@ -623,7 +623,7 @@ describe('createUserWebConnection', () => {
     const getAuthToken = jest.fn(() => auth.promise);
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken });
 
-    client.connect();
+    client.retain();
     const release = client.subscribeToCliSession('ses-1');
     const command = client.sendCommand('ses-1', 'send_message', { ok: true });
 
@@ -1458,15 +1458,15 @@ describe('createUserWebConnection', () => {
     }
   });
 
-  it('does not open a late socket after disconnect during pending auth', async () => {
+  it('does not open a late socket after final release during pending auth', async () => {
     const auth = createDeferred<string>();
     const client = createUserWebConnection({
       websocketUrl: WS_URL,
       getAuthToken: () => auth.promise,
     });
 
-    client.connect();
-    client.disconnect();
+    const release = client.retain();
+    release();
     auth.resolve('late-token');
     await Promise.resolve();
     await Promise.resolve();
@@ -1481,7 +1481,7 @@ describe('createUserWebConnection', () => {
       getAuthToken: () => auth.promise,
     });
 
-    client.connect();
+    client.retain();
     client.destroy();
     auth.resolve('late-token');
     await Promise.resolve();
@@ -1490,62 +1490,20 @@ describe('createUserWebConnection', () => {
     expect(webSocketConstructor).not.toHaveBeenCalled();
   });
 
-  it('connect is a no-op after destroy', () => {
+  it('retain is a no-op after destroy', () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    const release = client.retain();
     open();
     client.destroy();
 
-    client.connect();
+    const lateRelease = client.retain();
+    lateRelease();
 
     expect(webSocketConstructor).toHaveBeenCalledTimes(1);
+    release();
   });
 
-  it('connect works after disconnect (unlike destroy)', () => {
-    const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
-    open();
-
-    client.disconnect();
-
-    client.connect();
-    open();
-
-    expect(webSocketConstructor).toHaveBeenCalledTimes(2);
-    client.destroy();
-  });
-
-  it('releases the legacy retain when the callback during that retain disconnects', () => {
-    const getAuthToken = jest
-      .fn()
-      .mockImplementationOnce(() => {
-        throw new Error('auth unavailable');
-      })
-      .mockReturnValue('token');
-    const clientRef: { current: ReturnType<typeof createUserWebConnection> | null } = {
-      current: null,
-    };
-    const client = createUserWebConnection({
-      websocketUrl: WS_URL,
-      getAuthToken,
-      onError: () => clientRef.current?.disconnect(),
-    });
-    clientRef.current = client;
-
-    client.connect();
-
-    // The synchronous disconnect inside the retain must not leave a retained
-    // lifetime behind: the next connect takes a fresh retain that starts the
-    // connection, and its disconnect stops it.
-    expect(webSocketConstructor).not.toHaveBeenCalled();
-    client.connect();
-    expect(webSocketConstructor).toHaveBeenCalledTimes(1);
-    client.disconnect();
-    expect(sockets[0].close).toHaveBeenCalledTimes(1);
-    client.destroy();
-  });
-
-  it('does not leak the legacy retain when the start throws', () => {
+  it('does not leak the retain when the start throws', () => {
     const getAuthToken = jest
       .fn()
       .mockImplementationOnce(() => {
@@ -1560,13 +1518,13 @@ describe('createUserWebConnection', () => {
       },
     });
 
-    expect(() => client.connect()).toThrow('onError exploded');
+    expect(() => client.retain()).toThrow('onError exploded');
 
-    // The failed start must not keep a lifetime: the next connect takes a
-    // fresh retain that starts the connection, and its disconnect stops it.
-    client.connect();
+    // The failed start must not keep a lifetime: the next retain starts the
+    // connection, and its release stops it.
+    const release = client.retain();
     expect(webSocketConstructor).toHaveBeenCalledTimes(1);
-    client.disconnect();
+    release();
     expect(sockets[0].close).toHaveBeenCalledTimes(1);
     client.destroy();
   });
@@ -1701,13 +1659,13 @@ describe('createUserWebConnection', () => {
     }
   });
 
-  it('reopens cleanly after disconnect', () => {
+  it('reopens cleanly after final release', () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    const release = client.retain();
     open();
 
-    client.disconnect();
-    client.connect();
+    release();
+    client.retain();
 
     expect(webSocketConstructor).toHaveBeenCalledTimes(2);
     expect(sockets[0].close).toHaveBeenCalledTimes(1);
@@ -1730,7 +1688,7 @@ describe('createUserWebConnection', () => {
       },
     });
 
-    client.connect();
+    client.retain();
     open();
     const handlePageshow = lifecycleHandler.current;
     if (!handlePageshow) throw new Error('Expected pageshow lifecycle handler');
@@ -1801,7 +1759,7 @@ describe('createUserWebConnection', () => {
 
   it('sends the expected owner connection id when provided', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    client.retain();
     open();
 
     const promise = client.sendCommand(
@@ -1829,7 +1787,7 @@ describe('createUserWebConnection', () => {
 
   it('preserves strict structured relay errors as typed command errors', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    client.retain();
     open();
 
     const promise = client.sendCommand('ses-1', 'send_message', {});
@@ -1857,7 +1815,7 @@ describe('createUserWebConnection', () => {
 
   it('keeps sanitized CLI error envelopes generic', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    client.retain();
     open();
 
     const promise = client.sendCommand('ses-1', 'send_message', {});
@@ -1877,7 +1835,7 @@ describe('createUserWebConnection', () => {
 
   it('keeps relay envelopes with extra fields generic', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    client.retain();
     open();
 
     const promise = client.sendCommand('ses-1', 'send_message', {});
@@ -1902,7 +1860,7 @@ describe('createUserWebConnection', () => {
 
   it('keeps malformed relay error objects generic', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    client.retain();
     open();
 
     const promise = client.sendCommand('ses-1', 'send_message', {});
@@ -1922,7 +1880,7 @@ describe('createUserWebConnection', () => {
 
   it('preserves CLI string errors', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    client.retain();
     open();
 
     const promise = client.sendCommand('ses-1', 'send_message', {});
@@ -1939,7 +1897,7 @@ describe('createUserWebConnection', () => {
 
   it('rejects a reply that carries an empty error instead of resolving its result', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    client.retain();
     open();
 
     const promise = client.sendCommand('ses-1', 'send_message', {});
@@ -1954,7 +1912,7 @@ describe('createUserWebConnection', () => {
 
   it('routes command responses by request id', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    client.retain();
     open();
 
     const promise = client.sendCommand('ses-1', 'send_message', { ok: true });
@@ -1978,7 +1936,7 @@ describe('createUserWebConnection', () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
     const events: unknown[] = [];
     client.onCliEvent('ses-1', event => events.push(event));
-    client.connect();
+    client.retain();
     open();
 
     inbound({ type: 'event', sessionId: 'ses-1', event: 'message.updated', data: { a: 1 } });
@@ -1999,7 +1957,7 @@ describe('createUserWebConnection', () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
     const workspaceUpdated = jest.fn();
     client.onSessionEvent('workspace.updated', workspaceUpdated);
-    client.connect();
+    client.retain();
     open();
 
     const data = { worktreeId: 'worktree_11111111-1111-4111-8111-111111111111' };
@@ -2021,7 +1979,7 @@ describe('createUserWebConnection', () => {
     client.onSessionEvent('session.updated', updated);
     client.onSessionEvent('session.status.updated', status);
     client.onSessionEvent('session.deleted', deleted);
-    client.connect();
+    client.retain();
     open();
 
     inbound({
@@ -2233,7 +2191,7 @@ describe('createUserWebConnection', () => {
 
   it('destroy rejects pending commands', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    client.retain();
     open();
 
     const promise = client.sendCommand('ses-1', 'send_message', {});
@@ -2246,7 +2204,7 @@ describe('createUserWebConnection', () => {
 describe('createUserWebConnection sendCommandToConnection', () => {
   it('sends a connection-scoped wire frame with connectionId and no sessionId', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    client.retain();
     open();
 
     const promise = client.sendCommandToConnection({
@@ -2280,7 +2238,7 @@ describe('createUserWebConnection sendCommandToConnection', () => {
 
   it('correlates response by command id even when no sessionId is on the wire', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    client.retain();
     open();
 
     const promise = client.sendCommandToConnection({
@@ -2313,7 +2271,7 @@ describe('createUserWebConnection sendCommandToConnection', () => {
     jest.useFakeTimers();
     try {
       const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-      client.connect();
+      client.retain();
       open();
 
       const promise = client.sendCommandToConnection({
@@ -2355,7 +2313,7 @@ describe('createUserWebConnection sendCommandToConnection', () => {
 
   it('returns structured UserWebCommandError for relay errors on a connection-scoped command', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    client.retain();
     open();
 
     const promise = client.sendCommandToConnection({
@@ -2388,7 +2346,7 @@ describe('createUserWebConnection sendCommandToConnection', () => {
 
   it('does not subscribe to a CLI session as a side effect of sendCommandToConnection', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    client.retain();
     open();
 
     const promise = client.sendCommandToConnection({
@@ -2412,7 +2370,7 @@ describe('createUserWebConnection sendCommandToConnection', () => {
 
   it('wraps a delivered bare-string error in CommandDeliveredError on a connection-scoped command', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    client.retain();
     open();
 
     const promise = client.sendCommandToConnection({
@@ -2436,7 +2394,7 @@ describe('createUserWebConnection sendCommandToConnection', () => {
 
   it('leaves structured UserWebCommandError unaffected on a connection-scoped command', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    client.retain();
     open();
 
     const promise = client.sendCommandToConnection({
@@ -2462,7 +2420,7 @@ describe('createUserWebConnection sendCommandToConnection', () => {
 
   it('leaves a transport-level timeout as a plain (non-CommandDeliveredError) Error', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.connect();
+    client.retain();
     open();
 
     const promise = client.sendCommandToConnection({

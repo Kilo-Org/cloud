@@ -501,6 +501,36 @@ describe(requestApproval, () => {
     expect(outcome).toStrictEqual({ status: 'aborted' });
   });
 
+  it('abort swallows draft cleanup rejection and still settles aborted', async () => {
+    const storage = createStorage({ failRemoveItem: true });
+    const draft = memoryDraft();
+    const controller = new AbortController();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      const promise = requestApproval(storage, 'memory', draft, controller.signal);
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+      controller.abort();
+
+      const outcome = await promise;
+      expect(outcome).toStrictEqual({ status: 'aborted' });
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+      expect(unhandled).toStrictEqual([]);
+      expect(getDefaultStore().get(pendingApprovalAtom)).toBeUndefined();
+      expect(getDefaultStore().get(pendingLockAtom)).toBe(false);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it('single-flight rejects second concurrent request', async () => {
     const storage = createStorage();
     const draft1 = memoryDraft({ text: 'first' });

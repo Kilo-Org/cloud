@@ -1,5 +1,5 @@
 {
-  "id": "798780de-1c00-4def-a089-ae2c2a5dcbbe",
+  "id": "b44febc3-f619-4283-9606-ca9b0c185977",
   "prevId": "74a92a90-286f-49ee-8a91-38ba6d12dab9",
   "version": "7",
   "dialect": "postgresql",
@@ -7044,28 +7044,6 @@
           ],
           "isUnique": false,
           "where": "\"cli_sessions_v2\".\"cloud_agent_worktree_id\" IS NULL AND \"cli_sessions_v2\".\"parent_session_id\" IS NULL AND \"cli_sessions_v2\".\"cloud_agent_session_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_cli_sessions_v2_user_cloud_agent_created": {
-          "name": "IDX_cli_sessions_v2_user_cloud_agent_created",
-          "columns": [
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cli_sessions_v2\".\"parent_session_id\" IS NULL AND \"cli_sessions_v2\".\"cloud_agent_session_id\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -30103,6 +30081,22 @@
           "isUnique": false,
           "where": "\"operation_ledgers\".\"provider_ref\" IS NOT NULL",
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_operation_ledgers_code_review_operation_key": {
+          "name": "IDX_operation_ledgers_code_review_operation_key",
+          "columns": [
+            {
+              "expression": "operation_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"operation_ledgers\".\"domain\" = 'code_review'",
+          "concurrently": true,
           "method": "btree",
           "with": {}
         }

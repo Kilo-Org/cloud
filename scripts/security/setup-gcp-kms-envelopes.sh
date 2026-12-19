@@ -22,6 +22,16 @@ set +a
 #   IAM_PROPAGATION_TIMEOUT_SECONDS=60 bounds the post-grant convergence wait
 #   DRY_RUN=1 prints the plan and makes no gcloud/curl call.
 #
+# Worker authentication: git-token-service and cloud-agent-next reach Cloud KMS
+# keylessly through Cloudflare Workers `federated_credentials` (binding KMS_GCP,
+# provider gcp). They exchange their Cloudflare OIDC token through the Workload
+# Identity Pool `cloudflare-workers`, provider `kilo-federated`
+# (projects/1000529458754/locations/global/workloadIdentityPools/cloudflare-workers/providers/kilo-federated,
+# issuer https://oidc.cloudflare.com/accounts/e115e769bcdd4c3d66af59d3332cb394/federated,
+# condition assertion.execution == 'deployed'). Each Worker's WIF subject holds
+# roles/iam.workloadIdentityUser on its service account; no SA JSON key exists.
+# This script does not manage the pool; it grants and verifies the KMS roles only.
+#
 # The keys serve only Kilo-owned envelope encryption. Customer BYOK stays in AWS
 # KMS and must never be added to this keyring (`Q24`).
 

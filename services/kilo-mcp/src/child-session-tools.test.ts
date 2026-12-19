@@ -68,12 +68,17 @@ async function rpc(method: string, params: Record<string, unknown>, connection =
   const response = await handler(
     new Request('https://fixture.invalid/mcp', {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     }),
     connection
   );
   return response.json() as Promise<{
-    result: { tools: Array<{ name: string }>; content: Array<{ text: string }> };
+    result: {
+      tools: Array<{ name: string }>;
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    };
     error: { message: string };
   }>;
 }
@@ -1009,12 +1014,14 @@ describe('scoped workspace folder tool visibility', () => {
       );
     fetchImpl.mockResolvedValueOnce(denied()).mockResolvedValueOnce(denied());
     const cachedList = await rpc('tools/call', { name: 'list_folders', arguments: {} });
-    expect(cachedList.error.message).toContain('Workspace authority denied');
+    expect(cachedList.result.isError).toBe(true);
+    expect(cachedList.result.content[0]?.text).toContain('Workspace authority denied');
     const cachedAssign = await rpc('tools/call', {
       name: 'assign_workspace_to_folder',
       arguments: { cloudAgentSessionId: childId, worktreeId, folderId },
     });
-    expect(cachedAssign.error.message).toContain('Workspace authority denied');
+    expect(cachedAssign.result.isError).toBe(true);
+    expect(cachedAssign.result.content[0]?.text).toContain('Workspace authority denied');
     const paths = fetchImpl.mock.calls.map(call => new URL(new Request(...call).url).pathname);
     expect(paths.slice(-2)).toEqual([
       '/api/trpc/workspaceFolders.list',

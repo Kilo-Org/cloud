@@ -15,6 +15,7 @@ type RecordedSpan = {
 
 const recordedSpans = vi.hoisted(() => ({
   all: [] as RecordedSpan[],
+  events: [] as Array<{ type: 'start' | 'end'; span: RecordedSpan }>,
 }));
 
 vi.mock('./observability', async importOriginal => {
@@ -36,6 +37,7 @@ vi.mock('./observability', async importOriginal => {
         ended: false,
       };
       recordedSpans.all.push(span);
+      recordedSpans.events.push({ type: 'start', span });
       const result = spanContext.run([...(stack ?? []), span], () =>
         callback({ isTraced: true, setAttribute: () => undefined })
       );
@@ -46,9 +48,11 @@ vi.mock('./observability', async importOriginal => {
       ) {
         return (result as unknown as Promise<unknown>).finally(() => {
           span.ended = true;
+          recordedSpans.events.push({ type: 'end', span });
         }) as T;
       }
       span.ended = true;
+      recordedSpans.events.push({ type: 'end', span });
       return result;
     },
   };
@@ -56,6 +60,7 @@ vi.mock('./observability', async importOriginal => {
 
 afterEach(() => {
   recordedSpans.all.length = 0;
+  recordedSpans.events.length = 0;
   vi.restoreAllMocks();
 });
 
@@ -63,7 +68,7 @@ const subject = { type: 'user' as const, kiloUserId: 'user-1' };
 const snapshotAt = '2026-01-01T00:00:00.000000Z';
 
 describe('streamExportSources spans', () => {
-  it('runs each page read and write inside its own export_source_page span, including lookahead', async () => {
+  it('keeps page spans sequential while the next page read runs in lookahead', async () => {
     const cursors: (ExportCursor | null)[] = [];
     const adapter: SourceAdapter = {
       name: 'widgets',
@@ -131,27 +136,44 @@ describe('streamExportSources spans', () => {
       { 'export.source': 'widgets', 'export.page.number': 1 },
       { 'export.source': 'widgets', 'export.page.number': 2 },
     ]);
-    // The lookahead read starts at the top level, never inside the previous page's span.
     expect(pageSpans.map(span => span.parent)).toEqual([null, null]);
     expect(pageSpans.every(span => span.ended)).toBe(true);
 
+    // Page spans never overlap: the next page's span opens only after the previous
+    // page's write has finished.
+    const pageEvents = recordedSpans.events.filter(event => pageSpans.includes(event.span));
+    expect(
+      pageEvents.map(event => `${event.type}:${String(event.span.fields['export.page.number'])}`)
+    ).toEqual(['start:1', 'end:1', 'start:2', 'end:2']);
+
+    // Reads run at the top level, never nested under a page span, so a lookahead read
+    // cannot extend or overlap the previous page's span.
     const readSpans = recordedSpans.all.filter(span => span.name === 'postgres_read_page');
-    expect(readSpans.map(span => span.parent)).toEqual(pageSpans);
+    expect(readSpans.map(span => span.parent)).toEqual([null, null]);
 
     const writeSpans = recordedSpans.all.filter(span => span.name === 'r2_write');
     expect(writeSpans.map(span => span.parent)).toEqual(pageSpans);
   });
 
-  it('abandons the active page span whenever the loop exits before processing it', async () => {
+  it('leaves no page span open when the loop exits with a lookahead read in flight', async () => {
+    let pendingReads = 0;
     const adapter: SourceAdapter = {
       name: 'widgets',
       warehouseTable: 'widgets',
-      readPage: async (): Promise<SourcePage> => ({
-        records: [{ source: 'widgets', field: 'id', value: '1' }],
-        nextCursor: null,
-      }),
+      readPage: async ({ cursor }): Promise<SourcePage> => {
+        pendingReads += 1;
+        if (!cursor) {
+          return {
+            records: [{ source: 'widgets', field: 'id', value: '1' }],
+            nextCursor: { key: ['1'] },
+          };
+        }
+        // The lookahead read never settles, simulating a hung warehouse query.
+        return new Promise<SourcePage>(() => undefined);
+      },
     };
     const writer = { write: vi.fn(async () => undefined) };
+    let activations = 0;
 
     await expect(
       streamExportSources({
@@ -163,13 +185,16 @@ describe('streamExportSources spans', () => {
         encoder: new TextEncoder(),
         processingStartedAt: Date.now(),
         onActiveSource: () => {
-          throw new Error('source activation failed');
+          activations += 1;
+          if (activations === 2) throw new Error('source activation failed');
         },
       })
     ).rejects.toThrow('source activation failed');
 
-    const pageSpan = recordedSpans.all.find(span => span.name === 'export_source_page');
-    expect(pageSpan).toBeDefined();
-    await vi.waitFor(() => expect(pageSpan?.ended).toBe(true));
+    expect(pendingReads).toBe(2);
+    const pageSpans = recordedSpans.all.filter(span => span.name === 'export_source_page');
+    expect(pageSpans).toHaveLength(1);
+    expect(pageSpans.every(span => span.ended)).toBe(true);
+    expect(recordedSpans.all.every(span => span.ended)).toBe(true);
   });
 });

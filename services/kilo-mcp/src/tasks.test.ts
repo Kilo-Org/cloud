@@ -1,52 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import catalogJson from '../catalog.json';
 import { createMcpHandler } from './index';
-import {
-  mapChildSessionStatus,
-  RELATED_TASK_META_KEY,
-  TASKS_EXTENSION_ID,
-} from './tasks';
+import { mapChildSessionStatus, RELATED_TASK_META_KEY, TASKS_EXTENSION_ID } from './tasks';
 import type { Catalog, ForwardedAuth } from './types';
 
-const CATALOG: Catalog = {
-  'cloudAgentNext.listChildSessions': {
-    path: 'cloudAgentNext.listChildSessions',
-    kind: 'query',
-    summary: 'List child sessions.',
-    tags: ['cloudAgentNext'],
-    searchBlob: 'list child sessions',
-    inputSchema: {
-      type: 'object',
-      properties: { cursor: { type: 'string' } },
-      additionalProperties: false,
-    },
-  },
-  'cloudAgentNext.getSession': {
-    path: 'cloudAgentNext.getSession',
-    kind: 'query',
-    summary: 'Get child session.',
-    tags: ['cloudAgentNext'],
-    searchBlob: 'get session',
-    inputSchema: {
-      type: 'object',
-      properties: { sessionId: { type: 'string' } },
-      required: ['sessionId'],
-      additionalProperties: false,
-    },
-  },
-  'cloudAgentNext.interruptSession': {
-    path: 'cloudAgentNext.interruptSession',
-    kind: 'mutation',
-    summary: 'Interrupt child session.',
-    tags: ['cloudAgentNext'],
-    searchBlob: 'interrupt session',
-    inputSchema: {
-      type: 'object',
-      properties: { sessionId: { type: 'string' } },
-      required: ['sessionId'],
-      additionalProperties: false,
-    },
-  },
-};
+const CATALOG = catalogJson as Catalog;
+const CHILD_ID_1 = 'workspace_33333333-3333-4333-8333-333333333333';
+const CHILD_ID_2 = 'workspace_44444444-4444-4444-8444-444444444444';
 
 const CHILD_AUTH: ForwardedAuth = {
   authorization: 'Bearer tok',
@@ -56,11 +16,9 @@ const CHILD_AUTH: ForwardedAuth = {
     version: 1,
     ownerId: 'u_owner',
     organizationId: null,
-    parentSessionId: 'sess_parent_1',
-    parentWorktreeId: 'wt_parent_1',
+    parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+    authorizationId: '22222222-2222-4222-8222-222222222222',
     expiresAt: Math.floor(Date.now() / 1000) + 3600,
-    allowedRepositories: ['Kilo-Org/cloud'],
-    gitPlatforms: ['github'],
   },
 };
 
@@ -130,13 +88,13 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
               data: {
                 sessions: [
                   {
-                    sessionId: 'child_1',
+                    sessionId: CHILD_ID_1,
                     status: 'running',
                     title: 'Fix auth bug',
                     createdAt: '2026-12-19T12:00:00Z',
                   },
                   {
-                    sessionId: 'child_2',
+                    sessionId: CHILD_ID_2,
                     status: 'completed',
                     title: 'Update docs',
                     createdAt: '2026-12-19T11:00:00Z',
@@ -154,7 +112,7 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
           JSON.stringify({
             result: {
               data: {
-                sessionId: 'child_1',
+                sessionId: CHILD_ID_1,
                 status: 'completed',
                 title: 'Fix auth bug',
                 updatedAt: '2026-12-19T12:05:00Z',
@@ -193,25 +151,25 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
       result: { tasks: Array<{ taskId: string; status: string }>; nextCursor?: string };
     };
     expect(listed.result.tasks).toMatchObject([
-      { taskId: 'child_1', status: 'working' },
-      { taskId: 'child_2', status: 'completed' },
+      { taskId: CHILD_ID_1, status: 'working' },
+      { taskId: CHILD_ID_2, status: 'completed' },
     ]);
     expect(listed.result.nextCursor).toBe('cur_2');
 
-    const fetched = (await rpc('tasks/get', { taskId: 'child_1' })) as {
+    const fetched = (await rpc('tasks/get', { taskId: CHILD_ID_1 })) as {
       result: { taskId: string; status: string };
     };
-    expect(fetched.result).toMatchObject({ taskId: 'child_1', status: 'completed' });
+    expect(fetched.result).toMatchObject({ taskId: CHILD_ID_1, status: 'completed' });
 
-    const result = (await rpc('tasks/result', { taskId: 'child_1' })) as {
+    const result = (await rpc('tasks/result', { taskId: CHILD_ID_1 })) as {
       result: { content: Array<{ text: string }>; _meta: Record<string, unknown> };
     };
-    expect(result.result._meta[RELATED_TASK_META_KEY]).toEqual({ taskId: 'child_1' });
+    expect(result.result._meta[RELATED_TASK_META_KEY]).toEqual({ taskId: CHILD_ID_1 });
     expect(result.result.content[0]!.text).toContain('Fix auth bug');
 
-    const cancelled = (await rpc('tasks/cancel', { taskId: 'child_1' })) as {
+    const cancelled = (await rpc('tasks/cancel', { taskId: CHILD_ID_1 })) as {
       result: { taskId: string; status: string };
     };
-    expect(cancelled.result).toMatchObject({ taskId: 'child_1', status: 'cancelled' });
+    expect(cancelled.result).toMatchObject({ taskId: CHILD_ID_1, status: 'cancelled' });
   });
 });

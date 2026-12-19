@@ -1106,6 +1106,20 @@ export type ReserveVerificationResult =
   | { status: 'reserved'; operationKey: string; configurationRevision: number }
   | { status: 'limit_reached' };
 
+/**
+ * Reserves one verification slot for a setup run and records the pending
+ * verification payload with a fresh `operationKey`.
+ *
+ * Runs entirely inside the caller-supplied transaction and never commits,
+ * rolls back, or ends it. It locks the owner organization and the setup run
+ * first and holds those locks until the caller commits or rolls back.
+ * Callers must commit every non-throwing result, including `limit_reached`
+ * (which marks the run failed in the same transaction), and roll back after
+ * any thrown error.
+ *
+ * Throws on non-agent-writable runs, pending network requests, invalid or
+ * duplicate checks, a still-fresh pending verification, or a missing draft.
+ */
 export async function reserveVerification(
   tx: EnvironmentTransaction,
   input: ReserveVerificationInput
@@ -1212,6 +1226,20 @@ export type ReleaseVerificationInput = {
   operationKey: string;
 };
 
+/**
+ * Releases a verification reservation created by {@link reserveVerification}.
+ *
+ * Runs entirely inside the caller-supplied transaction and never commits,
+ * rolls back, or ends it. This is a no-op when the run is no longer open or
+ * when `operationKey` does not match the current `pending_verification`.
+ * Otherwise it decrements `verification_count` with a floor of zero, clears
+ * `pending_verification`, and restores the resolved status (`running` or
+ * `needs_input`).
+ *
+ * Release only when no verification child has started; once a verification
+ * child has started, its verification slot remains counted even if attaching
+ * the child fails.
+ */
 export async function releaseVerification(
   tx: EnvironmentTransaction,
   input: ReleaseVerificationInput

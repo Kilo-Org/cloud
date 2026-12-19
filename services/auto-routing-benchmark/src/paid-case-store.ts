@@ -1048,13 +1048,7 @@ export function failUnreconciledServingPairStatements(
     requestId: input.requestId,
     reason: SERVING_RECONCILE_INCOMPLETE_REASON,
     guardSql: unproven,
-    guardParams: [
-      pairJson,
-      input.requestId,
-      input.router,
-      input.engineIdentity,
-      input.repetitions,
-    ],
+    guardParams: [pairJson, input.requestId, input.router, input.engineIdentity, input.repetitions],
     now: input.now,
   });
 }

@@ -872,38 +872,41 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
       }
       // The split debug proxy holds a different credential for each route class.
       const ctx = requestContext(c);
-      const kiloToken = await fetchBenchmarkDestinationToken(
-        c.env,
-        benchmarkIdentity.benchmarkUserId,
-        benchmarkIdentity.benchmarkOrgId,
-        DEBUG_CLI_GATEWAY_DESTINATION,
-        fetch,
-        ctx
-      );
-      const kiloApiToken = await fetchBenchmarkDestinationToken(
-        c.env,
-        benchmarkIdentity.benchmarkUserId,
-        benchmarkIdentity.benchmarkOrgId,
-        DEBUG_CLI_API_DESTINATION,
-        fetch,
-        ctx
-      );
-      const debugCatalogToken = await fetchBenchmarkUserToken(
-        c.env,
-        benchmarkIdentity.benchmarkUserId,
-        benchmarkIdentity.benchmarkOrgId,
-        DEBUG_CLI_GATEWAY_DESTINATION.audience,
-        fetch,
-        ctx
-      );
-      const debugOrganizationCatalogToken = await fetchBenchmarkUserToken(
-        c.env,
-        benchmarkIdentity.benchmarkUserId,
-        benchmarkIdentity.benchmarkOrgId,
-        DEBUG_CLI_API_DESTINATION.audience,
-        fetch,
-        ctx
-      );
+      const [kiloToken, kiloApiToken, debugCatalogToken, debugOrganizationCatalogToken] =
+        await Promise.all([
+          fetchBenchmarkDestinationToken(
+            c.env,
+            benchmarkIdentity.benchmarkUserId,
+            benchmarkIdentity.benchmarkOrgId,
+            DEBUG_CLI_GATEWAY_DESTINATION,
+            fetch,
+            ctx
+          ),
+          fetchBenchmarkDestinationToken(
+            c.env,
+            benchmarkIdentity.benchmarkUserId,
+            benchmarkIdentity.benchmarkOrgId,
+            DEBUG_CLI_API_DESTINATION,
+            fetch,
+            ctx
+          ),
+          fetchBenchmarkUserToken(
+            c.env,
+            benchmarkIdentity.benchmarkUserId,
+            benchmarkIdentity.benchmarkOrgId,
+            DEBUG_CLI_GATEWAY_DESTINATION.audience,
+            fetch,
+            ctx
+          ),
+          fetchBenchmarkUserToken(
+            c.env,
+            benchmarkIdentity.benchmarkUserId,
+            benchmarkIdentity.benchmarkOrgId,
+            DEBUG_CLI_API_DESTINATION.audience,
+            fetch,
+            ctx
+          ),
+        ]);
       const result = await debugRunCli(c.env, {
         ...c.req.valid('json'),
         kiloToken,

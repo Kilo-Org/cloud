@@ -503,7 +503,9 @@ describe('updateMcpServer secret reuse', () => {
       algorithm: 'rsa-aes-256-gcm',
       version: 1,
     });
-    expect(typeof header === 'object' && header.encryptedData.length).toBeGreaterThan(0);
+    expect(
+      typeof header === 'object' && 'encryptedData' in header && header.encryptedData.length
+    ).toBeGreaterThan(0);
   });
 });
 

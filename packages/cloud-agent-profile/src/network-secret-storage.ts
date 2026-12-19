@@ -76,7 +76,10 @@ export function networkSecretAllocationStore(
   const error =
     count > 0 && store === null
       ? networkSecretStoreError(null, [{}])
-      : networkSecretStoreError(store, retained.map(storeShape));
+      : networkSecretStoreError(
+          store,
+          retained.map(value => ('aws' in value ? { aws: value.aws } : { envelope: value.network }))
+        );
   if (error) throw new TRPCError({ code: 'BAD_REQUEST', message: error });
   return store ?? 'envelope';
 }

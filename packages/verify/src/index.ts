@@ -92,6 +92,13 @@ export {
   type SharedPatCache,
 } from './pat';
 export {
+  MAX_ENCODED_HEADER_LENGTH,
+  classifyBearerFamily,
+  decodeBase64UrlJsonSegment,
+  isUtsProtectedHeader,
+  type BearerFamily,
+} from './bearer-family';
+export {
   BOT_KEY_LENGTH,
   BOT_KEY_PREFIX,
   PAT_LENGTH,

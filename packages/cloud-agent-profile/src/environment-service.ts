@@ -389,14 +389,23 @@ async function countsFor(
   return { plainVarCount, secretCount };
 }
 
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+export type LockedEnvironmentCreateInput = DistributiveOmit<
+  EnvironmentCreateInput,
+  'networkSecrets'
+>;
+
 /**
  * Create a repository environment. The caller supplies the transaction so an
- * organization row can be locked through the whole write.
+ * organization row can be locked through the whole write. Network secrets are
+ * passed separately so the locked caller cannot trigger SSM I/O from the input.
  */
 async function createEnvironmentInternal(
   tx: EnvironmentTransaction,
   publicKeyBase64: string,
-  input: EnvironmentCreateInput,
+  input: LockedEnvironmentCreateInput,
+  networkSecretsInput: EnvironmentCreateInput['networkSecrets'],
   writes: NetworkSecretWrites | undefined,
   ownerAlreadyLocked: boolean
 ): Promise<{ id: string }> {
@@ -404,7 +413,7 @@ async function createEnvironmentInternal(
   const repositoryColumns = repositoryColumnsOfCreate(input);
   const plainVars = validateEnvironmentPlainVars(input.plainVars);
   const secrets = validateEnvironmentSecrets(input.secrets);
-  const networkSecrets = input.networkSecrets ?? [];
+  const networkSecrets = networkSecretsInput ?? [];
   const networkStore = networkSecretAllocationStore(networkSecrets.length, input.sandboxAllocation);
   validateNetworkSecretChanges(networkSecrets);
   assertNetworkSecretKeySpace(
@@ -480,15 +489,8 @@ export async function createEnvironment(
   input: EnvironmentCreateInput,
   writes?: NetworkSecretWrites
 ): Promise<{ id: string }> {
-  return createEnvironmentInternal(tx, publicKeyBase64, input, writes, false);
+  return createEnvironmentInternal(tx, publicKeyBase64, input, input.networkSecrets, writes, false);
 }
-
-type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
-
-export type LockedEnvironmentCreateInput = DistributiveOmit<
-  EnvironmentCreateInput,
-  'networkSecrets'
->;
 
 /**
  * Package-private create for callers that already hold the organization
@@ -501,17 +503,9 @@ export async function createEnvironmentWithLockedOwner(
   publicKeyBase64: string,
   input: LockedEnvironmentCreateInput
 ): Promise<{ id: string }> {
-  // Strip at runtime too, so a caller bypassing the type cannot trigger SSM I/O
-  // while the surrounding locks are held.
-  const fullInput: EnvironmentCreateInput = input;
-  const { networkSecrets: _networkSecrets, ...withoutNetworkSecrets } = fullInput;
-  return createEnvironmentInternal(
-    tx,
-    publicKeyBase64,
-    withoutNetworkSecrets as EnvironmentCreateInput,
-    undefined,
-    true
-  );
+  // Pass no network secrets, so a caller bypassing the type cannot trigger
+  // SSM I/O while the surrounding locks are held.
+  return createEnvironmentInternal(tx, publicKeyBase64, input, undefined, undefined, true);
 }
 
 type StoredUpdateVarRow = {

@@ -86,8 +86,8 @@ export const GRANULARITY_LABELS: Record<Granularity, string> = {
 };
 
 export const COST_SOURCE_LABELS: Record<CostSource, string> = {
-  cost: 'Cost',
-  market: 'Estimated Market Cost',
+  cost: 'Billed Cost',
+  market: 'Market Estimate',
 };
 
 export function parseCostSource(

@@ -89,10 +89,13 @@ describe('UsageAnalyticsSidebar selected labels', () => {
       'Parent Org',
       'Past Week',
       'Hour',
-      'Cost',
+      'Billed Cost',
       'Requests',
       'Date',
     ]);
+    expect(markup).toContain('Cost Basis');
+    expect(markup).toContain('Trend Metric');
+    expect(markup).toContain('Group By');
   });
 
   it('renders the selected child org and self scope labels', () => {
@@ -143,7 +146,7 @@ describe('UsageAnalyticsSidebar selected labels', () => {
       'All Usage',
       'Past Month',
       'Day',
-      'Estimated Market Cost',
+      'Market Estimate',
       'Estimated Market Cost',
       'Model',
     ]);

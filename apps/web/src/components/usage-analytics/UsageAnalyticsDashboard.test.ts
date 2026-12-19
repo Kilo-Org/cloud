@@ -167,6 +167,17 @@ jest.mock('./UsageAnalyticsSidebar', () => ({
   PERSONAL_VIEW_PERSONAL_ONLY: 'personal-only',
   resolvePersonalView: () => 'personal-only',
 }));
+jest.mock('./UsageAnalyticsToolbar', () => {
+  const react = jest.requireActual('react');
+  return {
+    UsageAnalyticsToolbar: () => react.createElement('div', { 'data-usage-toolbar': 'true' }),
+    UsageAnalyticsMobileFilterBar: ({ activeFilters }: { activeFilters?: unknown[] }) =>
+      react.createElement('div', {
+        'data-usage-mobile-filters': 'true',
+        'data-active-filter-count': String(activeFilters?.length ?? 0),
+      }),
+  };
+});
 jest.mock('./UsageDataPendingState', () => ({ UsageDataPendingState: () => null }));
 jest.mock('./UsageHistoryNotice', () => ({ UsageHistoryNotice: () => null }));
 jest.mock('./UsageScopeIndicator', () => ({ UsageScopeIndicator: () => null }));
@@ -233,6 +244,15 @@ beforeEach(() => {
 });
 
 describe('UsageAnalyticsDashboard error state', () => {
+  it('renders the desktop toolbar and mobile filter bar instead of a sidebar rail', () => {
+    const html = renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    expect(html).toContain('data-usage-toolbar="true"');
+    expect(html).toContain('data-usage-mobile-filters="true"');
+    expect(html).not.toContain('hidden w-80 shrink-0 border-r');
+    expect(html).not.toContain('h-[calc(100dvh-3.5rem)]');
+  });
+
   it('keeps independent org panels visible when a usage report query fails', () => {
     mockErrors.summary = true;
 
@@ -241,6 +261,9 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(html).toContain('Usage data is unavailable');
     expect(html).toContain('data-ai-adoption-score="true"');
     expect(html).toContain('data-active-kiloclaws="true"');
+    expect(html).toContain('data-usage-toolbar="true"');
+    expect(html).toContain('data-usage-mobile-filters="true"');
+    expect(html).toContain('Try again');
     expect(mockScopeQueryOptions).toHaveBeenCalledWith(
       { organizationId: 'org-1' },
       { trpc: { context: { skipBatch: true } } }

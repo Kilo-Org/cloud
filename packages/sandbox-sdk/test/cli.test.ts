@@ -156,6 +156,67 @@ void test(
   }
 );
 
+void test('opening a terminal on a running active sandbox skips the readiness poll', async () => {
+  const { client, calls } = mock(call => {
+    if (call.method === 'GET' && call.url.pathname === sandboxPath) {
+      return Response.json(sandbox);
+    }
+    if (call.method === 'POST' && call.url.pathname === `${sandboxPath}/terminals`) {
+      assert.deepEqual(JSON.parse(call.body), { cols: 80, rows: 24, cwd: '/workspace' });
+      return Response.json({
+        terminalId,
+        connectPath: `${sandboxPath}/terminals/${terminalId}/connect`,
+      });
+    }
+    return fail(400, 'unexpected');
+  });
+  let starting = false;
+  const terminal = await openTerminal(client, {
+    sandboxId,
+    cols: 80,
+    rows: 24,
+    cwd: '/workspace',
+    onStarting: () => {
+      starting = true;
+    },
+  });
+  assert.equal(terminal.id, terminalId);
+  assert.equal(starting, false);
+  assert.deepEqual(
+    calls.map(call => `${call.method} ${call.url.pathname}`),
+    [`GET ${sandboxPath}`, `POST ${sandboxPath}/terminals`]
+  );
+});
+
+void test('opening a terminal on a non-active sandbox still reports readiness failure', async () => {
+  const { client, calls } = mock(call => {
+    if (call.method === 'GET' && call.url.pathname === sandboxPath) {
+      return Response.json({ ...sandbox, deletionState: 'deleting' });
+    }
+    return fail(400, 'unexpected');
+  });
+  let starting = false;
+  await assert.rejects(
+    openTerminal(client, {
+      sandboxId,
+      cols: 80,
+      rows: 24,
+      onStarting: () => {
+        starting = true;
+      },
+    }),
+    (error: unknown) => {
+      assert.equal((error as { code?: string }).code, 'sandbox_not_ready');
+      return true;
+    }
+  );
+  assert.equal(starting, false);
+  assert.deepEqual(
+    calls.map(call => `${call.method} ${call.url.pathname}`),
+    [`GET ${sandboxPath}`, `GET ${sandboxPath}`]
+  );
+});
+
 void test('attaching to a terminal of a stopped sandbox sends no start and reports not_found', async () => {
   const sockets: ClosingSocket[] = [];
   const { client, calls } = mock(

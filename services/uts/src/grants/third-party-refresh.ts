@@ -49,7 +49,8 @@ export async function selectedOrgMcpGrantIsCurrent(
   accountId: string,
   grantId: string,
   clientId: string,
-  orgId: string | null
+  orgId: string | null,
+  options?: { lock?: 'share' | 'update' }
 ): Promise<boolean> {
   if (orgId === null) return false;
   if (await authorityAnswerFenced(tx, accountId, authority)) return false;
@@ -58,7 +59,20 @@ export async function selectedOrgMcpGrantIsCurrent(
   const consent = thirdPartyConsents;
   const token = thirdPartyRefreshTokens;
   const scopes = [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE];
-  const [source] = await tx
+  // The denied-audit claim updates the family row, so a caller that may refuse the grant must
+  // hold the family exclusively before it reaches that claim. The shared client row is only
+  // read, never updated, so it keeps its shared lock inside the join instead of being upgraded
+  // globally for every MCP client.
+  const clientSource =
+    options?.lock === 'update'
+      ? tx
+          .select({ clientId: client.clientId, status: client.status })
+          .from(client)
+          .where(eq(client.clientId, clientId))
+          .for('share', { of: [client] })
+          .as('locked_client')
+      : client;
+  const sourceQuery = tx
     .select({
       browserId: family.selectedSsoBrowserSessionId,
       connection: family.selectedSsoConnection,
@@ -67,7 +81,7 @@ export async function selectedOrgMcpGrantIsCurrent(
       authTime: sql<string>`date_trunc('milliseconds', ${family.authTime})::text`,
     })
     .from(family)
-    .innerJoin(client, eq(client.clientId, family.clientId))
+    .innerJoin(clientSource, eq(clientSource.clientId, family.clientId))
     .innerJoin(consent, eq(consent.id, family.consentId))
     .leftJoin(token, eq(token.familyId, family.id))
     .innerJoin(accounts, and(eq(accounts.id, family.accountId), eq(accounts.status, 'active')))
@@ -81,15 +95,17 @@ export async function selectedOrgMcpGrantIsCurrent(
         eq(family.status, 'active'),
         sql`now() < ${family.expiresAt}`,
         sql`(${token.familyId} is null or now() < ${token.idleExpiresAt})`,
-        eq(client.status, 'active'),
+        eq(clientSource.status, 'active'),
         eq(consent.status, 'active'),
         eq(consent.accountId, accountId),
         eq(consent.clientId, clientId),
         eq(consent.orgId, orgId),
         eq(consent.scopes, scopes)
       )
-    )
-    .for('share', { of: [family, client] });
+    );
+  const [source] = await (options?.lock === 'update'
+    ? sourceQuery.for('update', { of: [family] })
+    : sourceQuery.for('share', { of: [family, client] }));
   if (!source || source.browserId === null) return false;
   const browser = await selectedOrgSsoFromBrowser(
     tx,

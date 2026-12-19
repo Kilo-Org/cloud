@@ -174,9 +174,9 @@ describe('delegated exchange statements', () => {
     expect(isAudit(queries[3])).toBe(true);
 
     const select = queries[1].text;
-    expect(select.match(/for share of ([^ ]+)\s*$/)?.[1]).toBe('"grant_row"');
-    expect(select.match(/for share/g)).toHaveLength(1);
-    expect(select).not.toMatch(/for update/g);
+    expect(select.match(/for update of ([^ ]+)\s*$/)?.[1]).toBe('"grant_row"');
+    expect(select.match(/for update/g)).toHaveLength(1);
+    expect(select).not.toMatch(/for share/g);
     expect(select).toContain('from "uts"."authority_holds"');
     expect(select).toContain('from "uts"."subject_operations"');
     expect(select).not.toContain('from "uts"."revocations"');
@@ -200,12 +200,12 @@ describe('delegated exchange statements', () => {
     expect(isRevocations(queries[2])).toBe(true);
     expect(isAudit(queries[3])).toBe(true);
     const select = queries[1].text;
-    expect(select.match(/for share of ([^ ]+)\s*$/)?.[1]).toBe('"family"');
-    expect(select.match(/for share/g)).toHaveLength(1);
-    expect(select).not.toMatch(/for update/g);
+    expect(select.match(/for update of ([^ ]+)\s*$/)?.[1]).toBe('"family"');
+    expect(select.match(/for update/g)).toHaveLength(1);
+    expect(select).not.toMatch(/for share/g);
   });
 
-  it('locks the MCP pending-interactions family with FOR SHARE without upgrading to FOR UPDATE', async () => {
+  it('locks the MCP pending-interactions family exclusively while the client stays shared', async () => {
     const { db, queries } = database(query => {
       if (isMcpGateFamilySelect(query))
         return [
@@ -234,12 +234,16 @@ describe('delegated exchange statements', () => {
     const exchange = queries.find(isExchangeFamilySelect);
     expect(gate).toBeDefined();
     expect(exchange).toBeDefined();
-    for (const query of [gate!, exchange!]) {
-      expect(query.text).toContain('for share of "family"');
-      expect(query.text).not.toMatch(/for update/g);
-    }
-    expect(exchange!.text.match(/for share of ([^ ]+)\s*$/)?.[1]).toBe('"family"');
-    expect(queries.some(query => query.text.match(/for update/g))).toBe(false);
+    expect(gate!.text).toContain('for update of "family"');
+    expect(gate!.text).toContain('for share of "client"');
+    expect(gate!.text).not.toContain('for update of "client"');
+    expect(exchange!.text).toContain('for update of "family"');
+    expect(exchange!.text).not.toMatch(/for share/g);
+    expect(exchange!.text.match(/for update of ([^ ]+)\s*$/)?.[1]).toBe('"family"');
+    expect(queries.some(query => /for share of "(?:family|grant_row)"/.test(query.text))).toBe(
+      false
+    );
+    expect(queries.some(query => /for update of "client"/.test(query.text))).toBe(false);
   });
 
   it('does not probe organization fences on a personal exchange', async () => {
@@ -294,6 +298,32 @@ describe('delegated exchange organization fence', () => {
     await expect(exchangeDelegated(db, input, authority)).resolves.toEqual({
       outcome: 'invalid_grant',
     });
+    const select = queries.find(isGrantSelect);
+    expect(select).toBeDefined();
+    expect(select!.text).toContain('for update of "grant_row"');
+    expect(select!.text).not.toMatch(/for share/g);
+    const audit = queries.find(isAudit);
+    expect(audit).toBeDefined();
+    expect(auditDetail(audit!)).toBe('invalid_grant');
+  });
+
+  it('locks a refused third-party family exclusively before claiming the denied audit', async () => {
+    const { db, queries } = database(query => {
+      if (isFamilySelect(query)) return familyRows({ ...liveFamily, live: false });
+      if (isClaim(query)) return [[input.grantId]];
+      return undefined;
+    });
+    await expect(
+      exchangeDelegated(
+        db,
+        { ...input, clientKind: 'third_party', clientId: 'third-party-client' },
+        authority
+      )
+    ).resolves.toEqual({ outcome: 'invalid_grant' });
+    const select = queries.find(isFamilySelect);
+    expect(select).toBeDefined();
+    expect(select!.text).toContain('for update of "family"');
+    expect(select!.text).not.toMatch(/for share/g);
     const audit = queries.find(isAudit);
     expect(audit).toBeDefined();
     expect(auditDetail(audit!)).toBe('invalid_grant');

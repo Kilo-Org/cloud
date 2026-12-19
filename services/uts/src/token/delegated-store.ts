@@ -90,8 +90,10 @@ async function firstParty(
   input: DelegatedExchangeInput,
   authority: OrgAuthorityAnswer | null
 ) {
-  // Lock only the grant row for the rest of the transaction: a concurrent revocation of this
-  // grant cannot commit between this read and the token audit/mint below.
+  // Lock only the grant row exclusively for the rest of the transaction: a concurrent
+  // revocation of this grant cannot commit between this read and the token audit/mint below,
+  // and a refused exchange's denied-audit UPDATE cannot deadlock with another refusal holding
+  // a shared lock on the same row.
   const [state] = await tx
     .select({
       live: sql<boolean>`${grantRow.status} = 'active' AND ${grantRow.expiresAt} > now()
@@ -115,7 +117,7 @@ async function firstParty(
         eq(grantRow.clientId, input.clientId)
       )
     )
-    .for('share', { of: grantRow });
+    .for('update', { of: grantRow });
   return state;
 }
 
@@ -151,7 +153,7 @@ async function thirdParty(
         eq(familyRow.clientId, input.clientId)
       )
     )
-    .for('share', { of: familyRow });
+    .for('update', { of: familyRow });
   return state;
 }
 
@@ -197,7 +199,8 @@ export async function exchangeDelegated(
         accountId,
         grantId,
         input.clientId,
-        input.orgId
+        input.orgId,
+        { lock: 'update' }
       )));
   if (mcpGateRefused) refusal = 'invalid_grant';
   let grantState: DelegatedGrantState | undefined;

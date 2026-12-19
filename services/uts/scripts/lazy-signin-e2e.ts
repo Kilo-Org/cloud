@@ -71,12 +71,14 @@ function launch(
   child.stderr.on('data', trace);
 }
 
-async function ready(name: string, url: string) {
+async function ready(name: string, url: string, init?: RequestInit) {
   const child = children.find(entry => entry.name === name)?.process;
   for (let attempt = 0; attempt < 120; attempt += 1) {
     if (child?.exitCode !== null)
       throw new Error(`${name} exited before readiness: ${child?.exitCode}`);
-    const response = await fetch(url, { signal: AbortSignal.timeout(2000) }).catch(() => null);
+    const response = await fetch(url, { ...init, signal: AbortSignal.timeout(2000) }).catch(
+      () => null
+    );
     if (response?.ok) return;
     await sleep(500);
   }
@@ -472,7 +474,10 @@ try {
       NEXT_TELEMETRY_DISABLED: '1',
     }
   );
-  await ready('Web', `${web}/api/up`);
+  await ready('Web', `${web}/api/auth/uts/start`, {
+    headers: { 'sec-fetch-site': 'cross-site' },
+    redirect: 'manual',
+  });
   const resolver = await fetch(`${web}${UTS_SIGN_IN_RESOLVE_PATH}`, {
     method: 'POST',
     signal: AbortSignal.timeout(60_000),

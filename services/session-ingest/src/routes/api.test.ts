@@ -2642,7 +2642,6 @@ describe('api routes', () => {
 
     const payload = JSON.stringify({ info: {}, messages: [], sessionDiff: [] });
     const ingestStub = {
-      hasMessageItem: vi.fn(async () => true),
       getAllStream: vi.fn(async () => new Response(payload).body!),
     };
     vi.mocked(getSessionIngestDO).mockReturnValue(
@@ -2660,7 +2659,6 @@ describe('api routes', () => {
 
     expect(res.status).toBe(200);
     expect(await res.text()).toBe(payload);
-    expect(ingestStub.hasMessageItem).toHaveBeenCalledWith('msg_02');
     expect(ingestStub.getAllStream).toHaveBeenCalledWith('msg_02');
   });
 
@@ -2670,8 +2668,7 @@ describe('api routes', () => {
     fns.selectResult.mockResolvedValueOnce([{ session_id: 'ses_12345678901234567890123456' }]);
 
     const ingestStub = {
-      hasMessageItem: vi.fn(async () => false),
-      getAllStream: vi.fn(),
+      getAllStream: vi.fn(async () => null),
     };
     vi.mocked(getSessionIngestDO).mockReturnValue(
       ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
@@ -2688,7 +2685,7 @@ describe('api routes', () => {
 
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ success: false, error: 'clone_cut_not_found' });
-    expect(ingestStub.getAllStream).not.toHaveBeenCalled();
+    expect(ingestStub.getAllStream).toHaveBeenCalledWith('msg_99');
   });
 
   it('GET /session/:sessionId/export returns 400 for an invalid upToMessageId', async () => {

@@ -2079,7 +2079,10 @@ export class SessionIngestDO extends DurableObject<Env> {
    * the inclusive cut (see `isItemWithinMessageCut`) and emit an empty
    * `sessionDiff`; without it the output is the full export.
    */
-  async getAllStream(upToMessageId?: string): Promise<ReadableStream<Uint8Array>> {
+  async getAllStream(upToMessageId?: string): Promise<ReadableStream<Uint8Array> | null> {
+    if (upToMessageId !== undefined && !this.hasMessageItem(upToMessageId)) {
+      return null;
+    }
     return this.buildSessionExportStream({ upToMessageId });
   }
 

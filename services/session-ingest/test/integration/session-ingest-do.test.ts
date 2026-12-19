@@ -1049,6 +1049,7 @@ describe('SessionIngestDO integration', () => {
         ['msg_2', ['part_2']],
       ]);
       expect(cut.sessionDiff).toEqual([]);
+      expect(await stub.getAllStream('msg_9')).toBeNull();
 
       const full = JSON.parse(await stub.getAllStream().then(s => new Response(s).text()));
       expect(full.messages).toHaveLength(3);

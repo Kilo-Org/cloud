@@ -70,8 +70,7 @@ export function pinRelease({ tag, work, gh, sourcePath }) {
   return source;
 }
 
-const isMain =
-  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const [tag, ...extra] = process.argv.slice(2);
   if (!tag || extra.length || !TAG.test(tag)) {

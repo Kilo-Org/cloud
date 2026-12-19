@@ -13,6 +13,7 @@ import {
   chargedEventInsertStatement,
   claimUserRequestedStatement,
   currentProfileContextFromConfig,
+  lookupProfileStatuses,
   pendingRegisterUpsertStatement,
   pendingStatusInsertStatement,
   registerProfiles,
@@ -688,5 +689,96 @@ describe('claimUserRequestedStatement (real SQLite)', () => {
       .map(pair => ({ model: pair.model, variant: pair.variant ?? '' }))
       .sort((a, b) => a.model.localeCompare(b.model) || a.variant.localeCompare(b.variant));
     expect(marked).toEqual(expected);
+  });
+});
+
+describe('profile D1 round trips (migrated SQLite)', () => {
+  const config = {
+    router: 'efficient' as const,
+    minAccuracy: 0.7,
+    accuracyNoiseBand: 0.05,
+    productionTokenProfile: null,
+    switchHorizonTurns: null,
+  };
+  const now = new Date('2026-10-18T12:00:00.000Z');
+  const nowIso = now.toISOString();
+
+  it('registerProfiles uses at most 2 round trips with and without admissions', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      applyBenchmarkMigrations(sqlite);
+      let roundTrips = 0;
+      const db = sqliteD1(sqlite, () => {
+        roundTrips += 1;
+      });
+      const pair: BenchmarkPair = { model: 'test/round-trip', variant: 'high' };
+
+      const first = await registerProfiles(db, config, {
+        ownerType: 'user',
+        ownerId: 'owner-a',
+        pairs: [pair],
+        now,
+      });
+      expect(first.statuses).toEqual([{ entry: pair, status: 'pending', failureReason: null }]);
+      expect(roundTrips).toBe(2);
+
+      roundTrips = 0;
+      const second = await registerProfiles(db, config, {
+        ownerType: 'user',
+        ownerId: 'owner-b',
+        pairs: [pair],
+        now,
+      });
+      expect(second.statuses).toEqual([{ entry: pair, status: 'pending', failureReason: null }]);
+      expect(roundTrips).toBe(2);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('lookupProfileStatuses uses 1 round trip without admissions and 2 when admitting stale rows', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      applyBenchmarkMigrations(sqlite);
+      let roundTrips = 0;
+      const db = sqliteD1(sqlite, () => {
+        roundTrips += 1;
+      });
+      const missing: BenchmarkPair = { model: 'test/lookup-missing', variant: null };
+      const missingResult = await lookupProfileStatuses(db, config, {
+        pairs: [missing],
+        now,
+      });
+      expect(missingResult.statuses).toEqual([
+        {
+          entry: missing,
+          status: 'failed',
+          failureReason: 'Benchmark profile missing; retry to request it.',
+        },
+      ]);
+      expect(roundTrips).toBe(1);
+
+      const stale: BenchmarkPair = { model: 'test/lookup-stale', variant: null };
+      const current = currentProfileContextFromConfig(config);
+      execSql(
+        sqlite,
+        `INSERT INTO benchmark_profiles
+           (model, variant, engine_identity, repetitions, status, requested_at, updated_at)
+         VALUES (?, '', 'v-old:engine', ?, 'ready', ?, ?)`,
+        [stale.model, current.repetitions, nowIso, nowIso]
+      );
+
+      roundTrips = 0;
+      const staleResult = await lookupProfileStatuses(db, config, {
+        pairs: [stale],
+        now,
+      });
+      expect(staleResult.statuses).toEqual([
+        { entry: stale, status: 'pending', failureReason: null },
+      ]);
+      expect(roundTrips).toBe(2);
+    } finally {
+      sqlite.close();
+    }
   });
 });

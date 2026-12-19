@@ -207,20 +207,34 @@ function entryKeyFromRow(row: Pick<ProfileRow, 'model' | 'variant'>): string {
   return benchmarkPairKey({ model: row.model, variant: variantFromStorage(row.variant) });
 }
 
+function profileRowsForPairsStatement(
+  orm: DrizzleD1Database,
+  router: AutoRouter,
+  pairs: readonly BenchmarkPair[]
+) {
+  const models = [...new Set(pairs.map(pair => pair.model))];
+  return orm
+    .select()
+    .from(benchmarkProfiles)
+    .where(and(eq(benchmarkProfiles.router, router), inArray(benchmarkProfiles.model, models)));
+}
+
+function filterProfileRowsForPairs(
+  rows: readonly ProfileRow[],
+  pairs: readonly BenchmarkPair[]
+): ProfileRow[] {
+  const wanted = new Set(pairs.map(benchmarkPairKey));
+  return rows.filter(row => wanted.has(entryKeyFromRow(row)));
+}
+
 export async function loadProfileRowsForPairs(
   db: D1Database,
   router: AutoRouter,
   pairs: readonly BenchmarkPair[]
 ): Promise<ProfileRow[]> {
-  const models = [...new Set(pairs.map(pair => pair.model))];
-  if (models.length === 0) return [];
-  const orm = drizzle(db);
-  const rows = await orm
-    .select()
-    .from(benchmarkProfiles)
-    .where(and(eq(benchmarkProfiles.router, router), inArray(benchmarkProfiles.model, models)));
-  const wanted = new Set(pairs.map(benchmarkPairKey));
-  return rows.filter(row => wanted.has(entryKeyFromRow(row)));
+  if (pairs.length === 0) return [];
+  const rows = await profileRowsForPairsStatement(drizzle(db), router, pairs);
+  return filterProfileRowsForPairs(rows, pairs);
 }
 
 export async function listReadyPlatformMeasurements(
@@ -485,8 +499,6 @@ export function chargedEventInsertStatement(
   );
 }
 
-type ProfileRequestEventRow = typeof profileRequestEvents.$inferSelect;
-
 type AdmissionQuotaScope = {
   ownerType: ProfileOwnerType;
   ownerId: string;
@@ -516,10 +528,7 @@ function admissionQuotaGuardStatement(orm: DrizzleD1Database, scope: AdmissionQu
   );
 }
 
-function recentAdmissionEvents(
-  orm: DrizzleD1Database,
-  scope: AdmissionQuotaScope
-): Promise<ProfileRequestEventRow[]> {
+function recentAdmissionEvents(orm: DrizzleD1Database, scope: AdmissionQuotaScope) {
   return orm
     .select()
     .from(profileRequestEvents)
@@ -584,7 +593,18 @@ export async function registerProfiles(
     if (retryKeys.has(key)) throw new ProfileValidationError(`Duplicate retry pair: ${key}`);
     retryKeys.add(key);
   }
-  const existingRows = await loadProfileRowsForPairs(db, router, input.pairs);
+  const orm = drizzle(db);
+  const quotaScope: AdmissionQuotaScope = {
+    ownerType: input.ownerType,
+    ownerId: input.ownerId,
+    router,
+    windowStartIso,
+  };
+  const [preReadProfileRows, recentEvents] = await orm.batch([
+    profileRowsForPairsStatement(orm, router, input.pairs),
+    recentAdmissionEvents(orm, quotaScope),
+  ]);
+  const existingRows = filterProfileRowsForPairs(preReadProfileRows, input.pairs);
   const byEntry = groupRowsByEntry(existingRows);
 
   type PlanItem = {
@@ -614,14 +634,6 @@ export async function registerProfiles(
     else chargedModels.set(item.entry.model, [item.entry]);
   }
 
-  const orm = drizzle(db);
-  const quotaScope: AdmissionQuotaScope = {
-    ownerType: input.ownerType,
-    ownerId: input.ownerId,
-    router,
-    windowStartIso,
-  };
-  const recentEvents = await recentAdmissionEvents(orm, quotaScope);
   if (recentEvents.length + chargedModels.size > PROFILE_ADMISSION_LIMIT) {
     throw profileQuotaExceeded(recentEvents, now);
   }
@@ -664,8 +676,19 @@ export async function registerProfiles(
       stmts.push(admissionQuotaGuardStatement(orm, quotaScope));
     }
 
+    if (admissions.length > 0) {
+      stmts.push(
+        profileRowsForPairsStatement(
+          orm,
+          router,
+          admissions.map(a => a.entry)
+        )
+      );
+    }
+
+    let batchResults: readonly unknown[][];
     try {
-      await orm.batch(stmts as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]);
+      batchResults = await orm.batch(stmts as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]);
     } catch (error) {
       if (chargedModels.size === 0) throw error;
       const committedEvents = await recentAdmissionEvents(orm, quotaScope);
@@ -674,40 +697,39 @@ export async function registerProfiles(
       }
       throw error;
     }
+
+    // Derive reported statuses for admitted entries from post-batch rows so a
+    // guard-blocked concurrent admit reports the true current status.
+    const postRows =
+      admissions.length > 0
+        ? filterProfileRowsForPairs(
+            batchResults[batchResults.length - 1] as ProfileRow[],
+            admissions.map(a => a.entry)
+          )
+        : [];
+    const postByEntry = groupRowsByEntry(postRows);
+
+    const statuses: BenchmarkProfileEntryStatus[] = plan.map(({ entry, classification }) => {
+      if (classification.kind === 'admit') {
+        const currentRow = (postByEntry.get(benchmarkPairKey(entry)) ?? []).find(row =>
+          isCurrentBenchmarkProfile(row, current, entry)
+        );
+        if (currentRow) return statusFromRow(entry, currentRow);
+        return pendingStatus(entry);
+      }
+      return {
+        entry,
+        status: classification.status,
+        failureReason:
+          classification.status === 'failed'
+            ? boundFailureReason(classification.failureReason)
+            : null,
+        ...(classification.failure ? { failure: classification.failure } : {}),
+      };
+    });
+
+    return { statuses };
   }
-
-  // Derive reported statuses for admitted entries from post-batch rows so a
-  // guard-blocked concurrent admit reports the true current status.
-  const postRows =
-    admissions.length > 0
-      ? await loadProfileRowsForPairs(
-          db,
-          router,
-          admissions.map(a => a.entry)
-        )
-      : [];
-  const postByEntry = groupRowsByEntry(postRows);
-
-  const statuses: BenchmarkProfileEntryStatus[] = plan.map(({ entry, classification }) => {
-    if (classification.kind === 'admit') {
-      const currentRow = (postByEntry.get(benchmarkPairKey(entry)) ?? []).find(row =>
-        isCurrentBenchmarkProfile(row, current, entry)
-      );
-      if (currentRow) return statusFromRow(entry, currentRow);
-      return pendingStatus(entry);
-    }
-    return {
-      entry,
-      status: classification.status,
-      failureReason:
-        classification.status === 'failed'
-          ? boundFailureReason(classification.failureReason)
-          : null,
-      ...(classification.failure ? { failure: classification.failure } : {}),
-    };
-  });
-
-  return { statuses };
 }
 
 export type LookupProfileStatusesInput = {
@@ -755,16 +777,19 @@ export async function lookupProfileStatuses(
     preStatuses.push(missingStatus(entry));
   }
 
+  let postRows: ProfileRow[] = [];
   if (staleToAdmit.length > 0) {
     const orm = drizzle(db);
-    const stmts = staleToAdmit.map(entry =>
+    const stmts: BatchItem<'sqlite'>[] = staleToAdmit.map(entry =>
       pendingStatusInsertStatement(orm, buildPendingUpsertValues(entry, current, nowIso))
     );
-    await orm.batch(stmts as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]);
+    stmts.push(profileRowsForPairsStatement(orm, router, staleToAdmit));
+    const batchResults = await orm.batch(stmts as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]);
+    postRows = filterProfileRowsForPairs(
+      batchResults[batchResults.length - 1] as ProfileRow[],
+      staleToAdmit
+    );
   }
-
-  const postRows =
-    staleToAdmit.length > 0 ? await loadProfileRowsForPairs(db, router, staleToAdmit) : [];
   const postByEntry = groupRowsByEntry(postRows);
 
   const statuses: BenchmarkProfileEntryStatus[] = input.pairs.map((entry, i) => {

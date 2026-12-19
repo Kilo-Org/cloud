@@ -42,7 +42,7 @@ import {
   type SandboxNotification,
   type WorkspaceArtifactsChanged,
 } from './notifications.js';
-import { listRouteSessionIds, type RouteDatabase } from './routes.js';
+import { hasRoute, listRouteSessionIds, type RouteDatabase } from './routes.js';
 import type { ScopeGrantView } from './scope-view.js';
 import { worktreeSubscriberKey } from './worktree-changes.js';
 
@@ -313,7 +313,7 @@ export function createSessionPeers(
     frame: Extract<ControlPlaneWrapperFrame, { type: 'session.events' }>,
     current: boolean
   ): void {
-    if (!current) return;
+    if (!current || !hasRoute(db, frame.sessionId)) return;
     for (const event of frame.events) {
       if (event.type !== 'error' || event.properties.fatal !== false) continue;
       const reason = gitLabReviewRecoveryWarningSchema.safeParse(
@@ -399,7 +399,7 @@ export function createSessionPeers(
     frame: Extract<ControlPlaneWrapperFrame, { type: 'session.outcome' }>,
     current: boolean
   ): void {
-    if (!current) return;
+    if (!current || !hasRoute(db, frame.sessionId)) return;
     const { type: _type, ...outcome } = frame;
     notifications.enqueue(outcome.sessionId, { kind: 'outcome', payload: outcome });
   }

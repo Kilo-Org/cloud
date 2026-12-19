@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getRegistryDOStub } from '../src/dos/RegistryDO';
 import { getStreamDOStub, LEGACY_DRAIN_RETRY_MS } from '../src/dos/StreamDO';
 import type { HotStoreGap, StreamDO } from '../src/dos/StreamDO';
-import { archiveObjectKey, gzipJson } from '../src/relay/archive';
+import { archiveObjectKey, deadLetterKey, gzipJson } from '../src/relay/archive';
 import { canonicalJson } from '../src/relay/canonical';
 import { directBatchPrefix } from '../src/relay/direct-archive';
 import {
@@ -22,6 +22,29 @@ import {
   recordingFetch,
   uniqueStream,
 } from './helpers';
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(res => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+/** Fails promptly when an operation is head-of-line blocked behind unresolved drain I/O. */
+async function within<T>(promise: Promise<T>, ms = 1_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('operation blocked behind drain')), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 /** One held row exactly as the previous build stored it: envelope, digest and counters. */
 async function seedPending(
@@ -551,6 +574,75 @@ describe('StreamDO legacy drain', () => {
     await stub.resumeLegacyDrain(stream);
     expect(drainedLines()).toHaveLength(1);
     expect(pageTexts(http.requests)).toEqual([]);
+  });
+
+  it('serves custody counts and backup admissions while an alarm is suspended on network I/O', async () => {
+    const stream = uniqueStream('decoupled-custody');
+    const stub = getStreamDOStub(env, stream);
+    await seedPending(stub, [auditBatch(1, 1, stream)]);
+    const inputs = Array.from({ length: 4 }, (_, index) => {
+      const enqueuedAt = Date.now() + index;
+      const messageId = crypto.randomUUID();
+      return {
+        key: deadLetterKey(stream, new Date(enqueuedAt), messageId),
+        owner: stream,
+        enqueuedAt,
+        messageId,
+        queue: 'kilo-audit-dlq',
+        bytes: new Uint8Array(new TextEncoder().encode(`held body ${index}`)),
+        disposition: {
+          fate: 'waiting' as const,
+          reason: 'final_dlq_attempt' as const,
+          attempts: 101,
+          final: true,
+          stream,
+          fromSeq: index + 1,
+          toSeq: index + 1,
+        },
+      };
+    });
+
+    // Run the alarm and the concurrent calls in the object's own I/O context: workerd rejects
+    // overlapping stub RPCs to the same Durable Object while one request is suspended on I/O.
+    await runInDurableObject(stub, async (instance, state) => {
+      const gate = deferred<Response>();
+      const fetchStarted = deferred<void>();
+      let released = false;
+      let gatedRequest: Parameters<typeof axiomOk>[0];
+      const http = recordingFetch(request => {
+        if (!released && request.url.startsWith('https://axiom.test/')) {
+          gatedRequest = request;
+          fetchStarted.resolve();
+          return gate.promise;
+        }
+        return axiomOk(request);
+      });
+      vi.stubGlobal('fetch', http.impl);
+
+      await state.storage.deleteAlarm();
+      const alarmRun = instance.alarm();
+      await fetchStarted.promise;
+      try {
+        const admissions = await within(
+          Promise.all(inputs.map(input => instance.holdDeadLetterBackup(input)))
+        );
+        expect(admissions).toEqual(inputs.map(() => ({ kind: 'held' })));
+        await expect(within(instance.custodyCounts())).resolves.toEqual({
+          hotCopyParked: 0,
+          axiomOwed: 5,
+        });
+      } finally {
+        released = true;
+        gate.resolve(axiomOk(gatedRequest));
+        await alarmRun;
+      }
+    });
+
+    for (const input of inputs) {
+      const object = await env.AUDIT_ARCHIVE.get(input.key);
+      expect(await object?.text()).toBe(new TextDecoder().decode(input.bytes));
+    }
+    await expect(stub.custodyCounts()).resolves.toEqual({ hotCopyParked: 0, axiomOwed: 0 });
   });
 
   it('resumeLegacyDrain(stream) marks a zero-row actor found only by its old R2 keys', async () => {

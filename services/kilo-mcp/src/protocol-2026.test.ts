@@ -150,6 +150,20 @@ describe('MCP 2026-07-28 dual-era stateless protocol', () => {
       HEADER_MISMATCH_ERROR_CODE
     );
 
+    // Unexpected Mcp-Param-Path when arguments.path is absent or non-string -> 400 HeaderMismatch (-32020)
+    const unexpectedParam = await handler(
+      modernRequest(
+        'tools/call',
+        { name: 'call', arguments: {} },
+        { 'Mcp-Name': 'call', 'Mcp-Param-Path': 'organizations.list' }
+      ),
+      AUTH
+    );
+    expect(unexpectedParam.status).toBe(400);
+    expect(((await unexpectedParam.json()) as { error: { code: number } }).error.code).toBe(
+      HEADER_MISMATCH_ERROR_CODE
+    );
+
     // Exact match -> 200 OK with resultType: "complete"
     const ok = await handler(
       modernRequest(

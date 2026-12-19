@@ -103,39 +103,44 @@ async function withLoopbackServer<T>(run: (url: string) => Promise<T>): Promise<
     fetchImpl: async () => Response.json({ result: { data: [{ id: 'org-1', name: 'Acme' }] } }),
   });
 
-  const server = createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    }
-    const address = server.address();
-    if (!address || typeof address === 'string') {
-      res.statusCode = 500;
-      res.end();
-      return;
-    }
-    const headers = new Headers();
-    for (const [key, value] of Object.entries(req.headers)) {
-      if (Array.isArray(value)) {
-        for (const item of value) headers.append(key, item);
-      } else if (value !== undefined) {
-        headers.set(key, value);
+  const server = createServer((req, res) => {
+    void (async () => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
       }
-    }
-    const method = req.method ?? 'GET';
-    const response = await handler(
-      new Request(`http://127.0.0.1:${address.port}${req.url ?? '/'}`, {
-        method,
-        headers,
-        ...(method !== 'GET' && method !== 'HEAD' && chunks.length > 0
-          ? { body: Buffer.concat(chunks) }
-          : {}),
-      }),
-      AUTH
-    );
-    res.statusCode = response.status;
-    response.headers.forEach((value, key) => res.setHeader(key, value));
-    res.end(Buffer.from(await response.arrayBuffer()));
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        res.statusCode = 500;
+        res.end();
+        return;
+      }
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (Array.isArray(value)) {
+          for (const item of value) headers.append(key, item);
+        } else if (value !== undefined) {
+          headers.set(key, value);
+        }
+      }
+      const method = req.method ?? 'GET';
+      const response = await handler(
+        new Request(`http://127.0.0.1:${address.port}${req.url ?? '/'}`, {
+          method,
+          headers,
+          ...(method !== 'GET' && method !== 'HEAD' && chunks.length > 0
+            ? { body: Buffer.concat(chunks) }
+            : {}),
+        }),
+        AUTH
+      );
+      res.statusCode = response.status;
+      response.headers.forEach((value, key) => res.setHeader(key, value));
+      res.end(Buffer.from(await response.arrayBuffer()));
+    })().catch(() => {
+      if (!res.headersSent) res.statusCode = 500;
+      res.end();
+    });
   });
 
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));

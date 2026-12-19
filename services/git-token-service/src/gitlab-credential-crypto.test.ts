@@ -3,10 +3,12 @@ import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import {
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
   buildGitLabPersonalAccessTokenAad,
-  type GitLabCredentialEnvelopeScheme,
 } from '@kilocode/worker-utils/gitlab-credential';
 import { describe, expect, it } from 'vitest';
-import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
+import {
+  GitLabCredentialCrypto,
+  type GitLabCredentialEnvelopeScheme,
+} from './gitlab-credential-crypto.js';
 import { fakeKmsBinding, forbiddenSts, tamperKmsEnvelope } from './kms-test-fixture';
 import { testSts } from './sts-test-fixture';
 

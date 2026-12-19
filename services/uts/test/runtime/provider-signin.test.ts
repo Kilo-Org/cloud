@@ -1,5 +1,9 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { KILO_API_UTS_SCOPES, UTS_SIGNIN_CHOICE_PARAM } from '@kilocode/uts-contracts';
+import {
+  KILO_API_UTS_SCOPES,
+  UTS_OPENAI_WEB_CONNECT_STATE_PREFIX,
+  UTS_SIGNIN_CHOICE_PARAM,
+} from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest } from '../../src/http';
 import {
@@ -658,6 +662,141 @@ describe('provider routes', () => {
       `${flowCookieName(await sha256(state))}=; Path=/; Max-Age=0`
     );
     expect(readFlow).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('relays Web standalone OpenAI connect callbacks to Web /auth/openai/callback with allowlisted params only', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const { methods: base, calls } = methodsWith({});
+    const prodConfig = { ...config, environment: 'production' as const };
+    const methods: SignInMethods = {
+      ...base,
+      config: prodConfig,
+      settings: readSignInConfig(
+        signInInput({
+          SIGNIN_OPENAI_CLIENT_ID: 'oaiapp_test',
+          SIGNIN_OPENAI_CLIENT_SECRET: 'openai-secret',
+          SIGNIN_EMAIL_HASH_KEY: HASH_KEY,
+        }),
+        prodConfig
+      ),
+    };
+    const webState = `${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(43)}`;
+
+    // 1. Happy path with code + iss + extra untrusted query param (stripped)
+    const relayed = await handleProviderRequest(
+      new Request(
+        `${ISSUER}/signin/oauth/openai/callback?code=auth-code-1&state=${webState}&iss=https%3A%2F%2Fauth.openai.com&evil=drop-me`
+      ),
+      '/signin/oauth/openai/callback',
+      methods
+    );
+    expect(relayed?.status).toBe(303);
+    expect(relayed?.headers.get('Cache-Control')).toBe('no-store');
+    expect(relayed?.headers.get('Referrer-Policy')).toBe('no-referrer');
+    const location = new URL(relayed?.headers.get('Location') ?? '');
+    expect(location.origin).toBe('https://app.kilo.ai');
+    expect(location.pathname).toBe('/auth/openai/callback');
+    expect(location.searchParams.get('code')).toBe('auth-code-1');
+    expect(location.searchParams.get('state')).toBe(webState);
+    expect(location.searchParams.get('iss')).toBe('https://auth.openai.com');
+    expect(location.searchParams.get('evil')).toBeNull();
+    expect(calls).toEqual([]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // 2. Provider error callback relays error + error_description cleanly
+    const errorRelayed = await handleProviderRequest(
+      new Request(
+        `${ISSUER}/signin/oauth/openai/callback?error=access_denied&error_description=User+cancelled&state=${webState}`
+      ),
+      '/signin/oauth/openai/callback',
+      methods
+    );
+    expect(errorRelayed?.status).toBe(303);
+    const errLoc = new URL(errorRelayed?.headers.get('Location') ?? '');
+    expect(errLoc.origin).toBe('https://app.kilo.ai');
+    expect(errLoc.pathname).toBe('/auth/openai/callback');
+    expect(errLoc.searchParams.get('error')).toBe('access_denied');
+    expect(errLoc.searchParams.get('error_description')).toBe('User cancelled');
+    expect(errLoc.searchParams.get('state')).toBe(webState);
+
+    // 3. Relays even while UTS STS secrets are unavailable (Web exchanges the code itself)
+    const unavailableMethods: SignInMethods = {
+      ...methods,
+      settings: readSignInConfig(
+        { vars: { SIGNIN_OPENAI_CLIENT_ID: 'oaiapp_test' }, secrets: { status: 'unavailable' } },
+        prodConfig
+      ),
+    };
+    const duringStsOutage = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/openai/callback?code=c2&state=${webState}`),
+      '/signin/oauth/openai/callback',
+      unavailableMethods
+    );
+    expect(duringStsOutage?.status).toBe(303);
+    expect(duringStsOutage?.headers.get('Location')).toBe(
+      `https://app.kilo.ai/auth/openai/callback?code=c2&state=${webState}`
+    );
+
+    // 3b. Relays even when UTS's own OpenAI sign-in provider is off, while regular UTS states stay 404 (null)
+    const offMethods: SignInMethods = {
+      ...methods,
+      settings: readSignInConfig(signInInput({}), prodConfig),
+    };
+    const whileProviderOff = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/openai/callback?code=c3&state=${webState}`),
+      '/signin/oauth/openai/callback',
+      offMethods
+    );
+    expect(whileProviderOff?.status).toBe(303);
+    expect(whileProviderOff?.headers.get('Location')).toBe(
+      `https://app.kilo.ai/auth/openai/callback?code=c3&state=${webState}`
+    );
+    const utsStateWhileOff = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/openai/callback?code=c3&state=${'S'.repeat(43)}`),
+      '/signin/oauth/openai/callback',
+      offMethods
+    );
+    expect(utsStateWhileOff).toBeNull();
+
+    // 4. Rejects non-GET, missing code+error, duplicate params, non-openai providers, and regular UTS states
+    const postAttempt = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/openai/callback?code=c&state=${webState}`, {
+        method: 'POST',
+      }),
+      '/signin/oauth/openai/callback',
+      methods
+    );
+    expect(postAttempt?.status).toBe(405);
+
+    const bareProbe = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/openai/callback?state=${webState}`),
+      '/signin/oauth/openai/callback',
+      methods
+    );
+    expect(bareProbe?.status).toBe(400);
+
+    const duplicateCode = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/openai/callback?code=a&code=b&state=${webState}`),
+      '/signin/oauth/openai/callback',
+      methods
+    );
+    expect(duplicateCode?.status).toBe(400);
+
+    const googleRelayAttempt = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/google/callback?code=c&state=${webState}`),
+      '/signin/oauth/google/callback',
+      base
+    );
+    expect(googleRelayAttempt?.status).toBe(400);
+
+    const normalUtsState = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/openai/callback?code=c&state=${'S'.repeat(43)}`),
+      '/signin/oauth/openai/callback',
+      methods
+    );
+    expect(normalUtsState?.status).toBe(400);
+    expect(calls).toEqual([]);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 

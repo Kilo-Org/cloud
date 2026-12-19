@@ -98,6 +98,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     standaloneConnect: true,
     codeVerifier: authorization.codeVerifier,
     nonce: authorization.nonce,
+    redirectUri: authorization.redirectUri,
     returnPath,
     openAiLink: {
       kind: 'connect',

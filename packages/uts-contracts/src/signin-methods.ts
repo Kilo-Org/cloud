@@ -4,6 +4,7 @@ import {
   STS_WEB_UTS_SIGN_IN_RESOLVE,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
+import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
 
 /**
  * Sign-in through OAuth and OpenID Connect providers, WorkOS SSO, and the email link and code, on
@@ -80,6 +81,29 @@ export function utsProviderStartPath(provider: UtsOAuthProvider): string {
 /** The provider's redirect URI on the issuer origin. Apple posts to it (`form_post`). */
 export function utsProviderCallbackPath(provider: UtsOAuthProvider): string {
   return `/signin/oauth/${provider}/callback`;
+}
+
+/**
+ * Prefix tagging an OpenAI OAuth `state` minted by Web's standalone ChatGPT BYOK connect flow when
+ * it routes through UTS's registered OpenAI callback (`utsProviderCallbackPath('openai')`).
+ * A 32-byte base64url suffix produces 49 characters, strictly longer than UTS's 43-character sign-in
+ * states (zero collision) and valid under Web's `[A-Za-z0-9_-]{32,128}` binder cookie syntax.
+ */
+export const UTS_OPENAI_WEB_CONNECT_STATE_PREFIX = 'wconn_';
+
+/** Web's standalone OpenAI BYOK connect callback path on the Web app origin. */
+export const UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH = '/auth/openai/callback';
+
+const UTS_OPENAI_WEB_CONNECT_STATE_PATTERN = /^wconn_[A-Za-z0-9_-]{43,122}$/;
+
+/** True when `state` is a valid Web standalone OpenAI connect state tagged for UTS callback relay. */
+export function isUtsOpenAiWebConnectState(state: string | null): state is string {
+  return state !== null && UTS_OPENAI_WEB_CONNECT_STATE_PATTERN.test(state);
+}
+
+/** The UTS issuer callback URI OpenAI accepts for `environment`. */
+export function utsOpenAiWebConnectRedirectUri(environment: UtsEnvironment): string {
+  return `${UTS_ENDPOINTS[environment].issuer}${utsProviderCallbackPath('openai')}`;
 }
 
 /** WorkOS SSO: the start takes the user's email address, whose domain picks the connection. */

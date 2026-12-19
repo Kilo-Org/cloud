@@ -62,6 +62,12 @@ import {
   utsPatRecordScopes,
 } from './account';
 import {
+  UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH,
+  UTS_OPENAI_WEB_CONNECT_STATE_PREFIX,
+  isUtsOpenAiWebConnectState,
+  utsOpenAiWebConnectRedirectUri,
+} from './signin-methods';
+import {
   UTS_SCOPE_PATTERN as UTS_SCOPE_PATTERN_FROM_TOKEN,
   UTS_SERVICE_NAME_PATTERN as UTS_SERVICE_NAME_PATTERN_FROM_TOKEN,
 } from './token';
@@ -2782,5 +2788,32 @@ describe('the canonical org bot-key lookup record', () => {
         record: { ...record, audience: 'Invalid Audience' },
       }).success
     ).toBe(false);
+  });
+});
+
+describe('OpenAI Web BYOK connect UTS callback relay contract', () => {
+  it('distinguishes tagged Web connect states from 43-char UTS states and derives UTS callback URIs', () => {
+    const utsState = 'A'.repeat(43);
+    const webState = `${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${utsState}`;
+    expect(isUtsOpenAiWebConnectState(webState)).toBe(true);
+    expect(isUtsOpenAiWebConnectState(utsState)).toBe(false);
+    expect(
+      isUtsOpenAiWebConnectState(`${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(42)}`)
+    ).toBe(false);
+    expect(
+      isUtsOpenAiWebConnectState(`${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(123)}`)
+    ).toBe(false);
+    expect(
+      isUtsOpenAiWebConnectState(`${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(42)}!`)
+    ).toBe(false);
+    expect(isUtsOpenAiWebConnectState(null)).toBe(false);
+
+    expect(UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH).toBe('/auth/openai/callback');
+    expect(utsOpenAiWebConnectRedirectUri('production')).toBe(
+      'https://uts.kiloapps.io/signin/oauth/openai/callback'
+    );
+    expect(utsOpenAiWebConnectRedirectUri('development')).toBe(
+      'http://localhost:8800/signin/oauth/openai/callback'
+    );
   });
 });

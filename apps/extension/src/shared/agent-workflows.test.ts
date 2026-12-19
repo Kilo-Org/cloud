@@ -585,10 +585,10 @@ describe('cross-site workflow search', () => {
     name: 'Google Flights Search',
     scopeOrigin: 'https://www.google.com',
     script: '1',
-    updatedAt: 50,
+    updatedAt: 200,
   });
   const local = workflow({
-    description: 'Reads the cart',
+    description: 'Reads the cart search results',
     id: 'cart',
     name: 'Cart reader',
     scopeOrigin: 'https://shop.example.com',
@@ -606,15 +606,12 @@ describe('cross-site workflow search', () => {
   });
 
   it('ranks in-scope matches before out-of-scope matches', () => {
-    const both = searchAgentWorkflows([flights, local], 'https://shop.example.com/page', 'reads');
-    expect(both.map(entry => entry.id)).toStrictEqual(['cart']);
-
-    const searchAll = searchAgentWorkflows(
+    const results = searchAgentWorkflows(
       [flights, local],
       'https://shop.example.com/page',
       'search'
     );
-    expect(searchAll.map(entry => entry.id)).toStrictEqual(['flights']);
+    expect(results.map(entry => entry.id)).toStrictEqual(['cart', 'flights']);
   });
 
   it('still lists only in-scope workflows without a query', () => {

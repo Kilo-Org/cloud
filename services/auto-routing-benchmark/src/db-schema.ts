@@ -581,6 +581,10 @@ export const benchmarkProfiles = sqliteTable(
     index('IX_benchmark_profiles_running_run')
       .on(table.run_id)
       .where(sql`${table.status} = 'running'`),
+    // Run finalization reads the permanently-unavailable rows for one run.
+    index('IX_benchmark_profiles_unavailable_run')
+      .on(table.run_id, table.model, table.variant)
+      .where(sql`${table.status} = 'unavailable'`),
   ]
 );
 
@@ -1442,6 +1446,17 @@ export const profileAttemptHistory = sqliteTable(
       table.variant,
       table.engine_identity,
       table.attempted_at
+    ),
+    // Failure streaks count failed attempts after the newest marker by
+    // (attempted_at, run_id) for one pair, covering every referenced column.
+    index('IX_profile_attempt_history_pair_outcome_time').on(
+      table.router,
+      table.model,
+      table.variant,
+      table.engine_identity,
+      table.outcome,
+      table.attempted_at,
+      table.run_id
     ),
   ]
 );

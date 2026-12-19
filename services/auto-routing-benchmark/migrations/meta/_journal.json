@@ -400,6 +400,13 @@
       "when": 1798100000000,
       "tag": "0056_paid_billing_outbox_request_pending_index",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "6",
+      "when": 1798200000000,
+      "tag": "0057_profile_failure_history_indexes",
+      "breakpoints": true
     }
   ]
 }

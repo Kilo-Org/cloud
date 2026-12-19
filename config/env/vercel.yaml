@@ -96,12 +96,6 @@ vars:
     targets:
       - target: vercel:kilocode-app
         as: BLACKLIST_DOMAINS
-  BLACKLIST_TLDS:
-    description: Pipe-delimited list of blocked email TLDs for signup/abuse filtering.
-    production: '.shop|.top'
-    targets:
-      - vercel:kilocode-app
-      - vercel:kilocode-ai-gateway
   BYOK_KMS_EXPECTED_ORIGIN:
     description: Production non-secret Vercel configuration variable `BYOK_KMS_EXPECTED_ORIGIN` shared by kilocode-app and kilocode-ai-gateway.
     production: https://3zd10mddkwkcfp6y.lambda-web.global.on.aws

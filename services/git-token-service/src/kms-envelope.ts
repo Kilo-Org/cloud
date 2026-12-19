@@ -53,8 +53,6 @@ export type GitTokenKmsDecryptResult =
 
 type GitTokenKmsDecryptFailure = Exclude<GitTokenKmsDecryptResult, { status: 'available' }>;
 
-/** The message of a local AES-GCM authentication failure; CRC32C failures carry their own. */
-const LOCAL_AES_GCM_FAILURE_MESSAGE = new GcpKmsIntegrityError().message;
 
 /**
  * Opens a `gcp-kms` envelope on `scm-oauth`. Callers reach this only after
@@ -99,7 +97,7 @@ export async function decryptGitTokenKmsEnvelope(
           ? kmsDecryptFailure({ status: 'unreadable', proof: 'kms_rejected' }, error.kind)
           : kmsDecryptFailure({ status: 'configuration_error' }, `${error.kind}_${error.status}`);
       case 'integrity':
-        return error.message === LOCAL_AES_GCM_FAILURE_MESSAGE
+        return error instanceof GcpKmsIntegrityError && error.reason === 'envelope_auth'
           ? kmsDecryptFailure({ status: 'unreadable', proof: 'stored_envelope' }, error.kind)
           : kmsDecryptFailure({ status: 'temporarily_unavailable' }, 'kms_crc32c');
     }

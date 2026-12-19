@@ -61,11 +61,19 @@ export class GcpKmsRejectedError extends GcpKmsError {
   }
 }
 
-/** The local AES-256-GCM authentication failed: wrong AAD, wrong key, or tampering. */
+export type GcpKmsIntegrityReason = 'envelope_auth' | 'kms_crc32c';
+
+/** The local AES-256-GCM authentication or Cloud KMS CRC32C check failed. */
 export class GcpKmsIntegrityError extends GcpKmsError {
-  constructor(message = 'Envelope authentication failed') {
+  readonly reason: GcpKmsIntegrityReason;
+
+  constructor(
+    message = 'Envelope authentication failed',
+    reason: GcpKmsIntegrityReason = 'envelope_auth'
+  ) {
     super('integrity', message);
     this.name = 'GcpKmsIntegrityError';
+    this.reason = reason;
   }
 }
 

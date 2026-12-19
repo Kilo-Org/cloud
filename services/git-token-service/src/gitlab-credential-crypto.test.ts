@@ -93,14 +93,10 @@ describe('GitLabCredentialCrypto dual-read', () => {
   it('binds a KMS row to its credential scheme through the AAD', async () => {
     const kms = fakeKmsBinding();
     const { sts, reads } = forbiddenSts();
-    const identity = {
-      credentialId: 'credential-1',
-      integrationId: 'integration-1',
-      providerBaseUrl: 'https://gitlab.example.com',
-      owner: { type: 'user' as const, id: 'user-1' },
-      credentialVersion: 1,
-    };
-    const ciphertext = await kms.seal('glpat-kms', kmsAad(1));
+    const sealedAad = kmsAad(1);
+    const parsedAad = JSON.parse(sealedAad) as Record<string, unknown>;
+    expect(parsedAad.scheme).toBe(scheme);
+    const ciphertext = await kms.seal('glpat-kms', sealedAad);
     const crypto = new GitLabCredentialCrypto({
       STS_BROKER_CALLER_HMAC_KEY,
       KMS_GCP: kms.binding,
@@ -108,14 +104,14 @@ describe('GitLabCredentialCrypto dual-read', () => {
     });
     const projectScheme: GitLabCredentialEnvelopeScheme =
       GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME;
-    const asProjectToken = {
+    const onlySchemeChanged = {
       ciphertext,
       scheme: projectScheme,
-      aad: buildGitLabProjectAccessTokenAad({ ...identity, providerResourceId: '42' }),
+      aad: JSON.stringify({ ...parsedAad, scheme: projectScheme }),
     };
 
-    await expect(crypto.decrypt(asProjectToken)).resolves.toEqual({ status: 'unreadable' });
-    await expect(crypto.auditDecrypt(asProjectToken)).resolves.toEqual({
+    await expect(crypto.decrypt(onlySchemeChanged)).resolves.toEqual({ status: 'unreadable' });
+    await expect(crypto.auditDecrypt(onlySchemeChanged)).resolves.toEqual({
       status: 'decrypt_failed',
     });
     expect(reads).toEqual([]);

@@ -500,6 +500,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       releaseCustomers?: string[];
       liveEgressAllocationId?: string;
       permissionsBoundaryArn?: string;
+      addressAssociationId?: string;
     } = {}
   ) {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
@@ -520,6 +521,10 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     const currentAmi = 'ami-0123456789abcdef0';
     const latestAmi = options.latestImageId ?? 'ami-fedcba98765432100';
     const liveEgressAllocationId = options.liveEgressAllocationId ?? 'eipalloc-0123456789abcdef0';
+    const addressAssociationId = options.addressAssociationId ?? 'eipassoc-0123456789abcdef0';
+    const addressAssociation = addressAssociationId
+      ? `<associationId>${addressAssociationId}</associationId>`
+      : '';
     const hostAmiParameter = options.hostAmiParameter ?? '';
     const proxyAmiId = options.proxyAmiId;
     const proxyAmiParameter = options.proxyAmiParameter ?? '';
@@ -643,7 +648,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
             );
           }
           return new Response(
-            `<DescribeAddressesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><addressesSet><item><allocationId>eipalloc-0123456789abcdef0</allocationId><publicIp>203.0.113.10</publicIp><associationId>eipassoc-0123456789abcdef0</associationId><instanceId>i-0123456789abcdef0</instanceId></item></addressesSet></DescribeAddressesResponse>`,
+            `<DescribeAddressesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><addressesSet><item><allocationId>eipalloc-0123456789abcdef0</allocationId><publicIp>203.0.113.10</publicIp>${addressAssociation}<instanceId>i-0123456789abcdef0</instanceId></item></addressesSet></DescribeAddressesResponse>`,
             { status: 200 }
           );
         }
@@ -716,6 +721,13 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     await expect(
       createAwsEc2SetupService(f.env).updateInstructions(f.binding, f.envelope, f.roleArn)
     ).rejects.toMatchObject({ code: 'byoc_aws_egress_changed' });
+  });
+
+  it('rejects an unassociated egress address during update verification', async () => {
+    const f = sealedConnectedFixture(2, { addressAssociationId: '' });
+    await expect(
+      createAwsEc2SetupService(f.env).updateInstructions(f.binding, f.envelope, f.roleArn)
+    ).rejects.toMatchObject({ code: 'byoc_aws_stack_mismatch' });
   });
 
   it('emits a single-step Change Set command for a v2 mapping-based update', async () => {

@@ -2468,7 +2468,7 @@ describe('token endpoint: refused grants', () => {
     }
   });
 
-  it('writes a denied row per client in one minute, so no client suppresses another', async () => {
+  it('shares one denied row per refusal kind for distinct unverified third-party client URLs', async () => {
     const recorder = refusalRecorder();
     const grants = fakeGrants({
       exchangeCode: async () => ({ outcome: 'invalid_grant', feedEntries: [] }),
@@ -2488,8 +2488,8 @@ describe('token endpoint: refused grants', () => {
       expect(refused.status).toBe(400);
     }
     await recorder.settled();
-    // One row for each client; the first client's repeat in the same minute adds none.
-    expect(recorder.rows.map(row => row.refusal.clientId)).toEqual([THIRD_PARTY, otherClient]);
+    // Unverified third-party URLs share the window; only the first refusal in the minute is audited.
+    expect(recorder.rows.map(row => row.refusal.clientId)).toEqual([THIRD_PARTY]);
   });
 
   it('keeps the refusal slot for DB-backed 4xx answers, not for polling or success', () => {

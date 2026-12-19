@@ -131,13 +131,20 @@ export function auditTokenRefusal(
   environment: UtsEnvironment,
   refusal: TokenRefusal
 ): void {
-  // The client id stands in the in-isolate window key only, so one client's refusals never
-  // suppress another's row; the written row still carries only its hashed reference. The
-  // window is taken synchronously before the write, so concurrent refusals write one row.
-  const key = `${refusal.grantType} ${refusal.clientKind} ${refusal.reason} ${refusal.clientId}`;
+  // A registered client id (first-party or confidential web) stands in the in-isolate window key
+  // only, so one registered client's refusals never suppress another's row; the written row
+  // still carries only its hashed reference. A third-party client id is an unverified
+  // caller-supplied URL, so third-party refusals share one window per refusal kind rather than
+  // letting distinct URLs bypass the window and evict live registered-client windows. The window
+  // is taken synchronously before the write, so concurrent refusals write one row.
+  const key =
+    refusal.clientKind !== 'third_party'
+      ? `${refusal.grantType} ${refusal.clientKind} ${refusal.reason} ${refusal.clientId}`
+      : `${refusal.grantType} ${refusal.clientKind} ${refusal.reason}`;
   const now = refusals.now();
   const last = refusals.windows.get(key);
   if (last !== undefined && now - last < REFUSAL_AUDIT_INTERVAL_MS) return;
+  if (last !== undefined) refusals.windows.delete(key);
   if (last === undefined && refusals.windows.size >= REFUSAL_AUDIT_WINDOWS_MAX) {
     for (const [held, heldAt] of refusals.windows) {
       if (now - heldAt >= REFUSAL_AUDIT_INTERVAL_MS) refusals.windows.delete(held);

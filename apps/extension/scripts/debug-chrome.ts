@@ -47,18 +47,9 @@ export interface DebugChromeOptions {
 const startFixtureServer = async (): Promise<FixtureServer> => {
   const server = createServer((_request, response) => {
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    response.end(`
-      <!doctype html>
-      <html>
-        <head><title>Kilo extension debug fixture</title></head>
-        <body>
-          <main>
-            <h1>Kilo extension debug fixture</h1>
-            <p>This page exists so the extension can be tested next to a normal HTTP tab.</p>
-          </main>
-        </body>
-      </html>
-    `);
+    response.end(
+      '<!doctype html><html><head><title>Kilo extension debug fixture</title></head><body><main><h1>Kilo extension debug fixture</h1><p>This page exists so the extension can be tested next to a normal HTTP tab.</p></main></body></html>'
+    );
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -92,22 +83,8 @@ const startFixtureServer = async (): Promise<FixtureServer> => {
 };
 
 export const createShutdownSignal = (): { promise: Promise<void>; request: () => void } => {
-  let requested = false;
-  let resolveShutdown: () => void = () => {};
-  const promise = new Promise<void>(resolve => {
-    resolveShutdown = resolve;
-  });
-
-  return {
-    promise,
-    request: () => {
-      if (requested) {
-        return;
-      }
-      requested = true;
-      resolveShutdown();
-    },
-  };
+  const { promise, resolve } = Promise.withResolvers<void>();
+  return { promise, request: resolve };
 };
 
 const cleanupResources = async (resources: DebugCleanupResources): Promise<void> => {
@@ -184,21 +161,19 @@ export const runDebugChrome = async (options: DebugChromeOptions): Promise<void>
     const result = await Promise.race([shutdownWatcher, pending]);
     if (result === shutdownSentinel) {
       void (async () => {
-        let value: Result;
         try {
-          value = await pending;
+          const value = await pending;
+          try {
+            await handleLateResolution?.(value);
+          } catch {
+            // Interrupted work that resolves late is best-effort to clean up.
+          }
         } catch {
           try {
             await handleLateFailure?.();
           } catch {
             // Interrupted work failure cleanup is best-effort.
           }
-          return;
-        }
-        try {
-          await handleLateResolution?.(value);
-        } catch {
-          // Interrupted work that resolves late is best-effort to clean up.
         }
       })();
       throw new ShutdownInterruptError();

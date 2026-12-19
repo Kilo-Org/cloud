@@ -210,42 +210,6 @@ export type TtfbExceedRow = {
 };
 
 /**
- * Query the fraction of successful requests where TTFB exceeds a threshold,
- * grouped by provider, model, and client for a given time window.
- *
- * Only considers successful requests (blob4 = '0') so errored requests
- * with meaningless TTFB values don't pollute the latency signal.
- */
-export async function queryTtfbExceedRates(
-  windowMinutes: number,
-  minRequests: number,
-  thresholdMs: number,
-  env: AeQueryEnv,
-  ctx?: SecretsExecutionContext,
-  models?: Iterable<string>
-): Promise<TtfbExceedRow[]> {
-  const modelFilter = buildModelFilterSql(models);
-  if (modelFilter === null) return [];
-  const sql = `
-		SELECT
-			blob1 AS provider,
-			blob2 AS model,
-			blob3 AS client_name,
-			SUM(_sample_interval * IF(double1 > ${thresholdMs}, 1, 0)) AS weighted_slow,
-			SUM(_sample_interval) AS weighted_total
-		FROM o11y_api_metrics
-		WHERE timestamp > NOW() - INTERVAL '${windowMinutes}' MINUTE
-			AND blob4 = '0'
-			AND blob6 = '0'
-			${modelFilter}
-		GROUP BY provider, model, client_name
-		HAVING weighted_total >= ${minRequests}
-		FORMAT JSON
-	`;
-  return queryWeightedRows(sql, TtfbExceedRowSchema, env, ctx);
-}
-
-/**
  * Query TTFB exceed rates for many models at once, each evaluated against its
  * own threshold. Threshold groups share one Analytics Engine query: models are
  * combined into a single slow-request predicate and one model filter.

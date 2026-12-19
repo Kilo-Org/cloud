@@ -52,6 +52,7 @@ import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import type * as ServiceTokenClient from '@kilocode/service-token-client';
 import {
   toUsageRecordWireBody,
+  USAGE_INGEST_PRODUCTION_ORIGIN,
   type EnkryptUsageWriteInput,
   type ExaUsageRecord,
   type LlmUsageQueueMessage,
@@ -215,7 +216,10 @@ afterEach(() => {
 
 describe('stsPublishTarget', () => {
   test('binds production to its own origin and refuses retired staging', () => {
-    const { stsPublishTarget } = load().credential;
+    const { credential } = load();
+    const { stsPublishTarget } = credential;
+    expect(credential.USAGE_INGEST_STS_ORIGINS.production).toBe(USAGE_INGEST_PRODUCTION_ORIGIN);
+    expect(USAGE_INGEST_PRODUCTION_ORIGIN).toBe(PRODUCTION_ORIGIN);
     expect(stsPublishTarget(PRODUCTION, PRODUCTION_URL)).toEqual({
       origin: PRODUCTION_ORIGIN,
       environment: 'production',

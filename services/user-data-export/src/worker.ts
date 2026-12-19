@@ -489,11 +489,15 @@ type SourceReadTarget = {
 
 type PageReadOutcome = { ok: true; page: SourcePage } | { ok: false; error: unknown };
 
+type StartedPageResult = { page: SourcePage; pageBytes: number };
+
 type StartedPageRead = {
   adapter: SourceAdapter;
   sourceName: string;
   pageNumber: number;
   outcome: Promise<PageReadOutcome>;
+  process: () => Promise<StartedPageResult>;
+  abandon: () => void;
 };
 
 /**
@@ -512,6 +516,9 @@ export async function streamExportSources(
   let recordCount = 0;
   let uncompressedBytes = 0;
 
+  const deadlineTriggered = () => input.deadlineError?.();
+  const sourceDeadlineExceeded = () => now() - input.processingStartedAt >= SOURCE_PROCESSING_MS;
+
   const beginPageRead = (
     adapter: SourceAdapter,
     cursor: ExportCursor | null,
@@ -521,85 +528,54 @@ export async function streamExportSources(
     if (!readPage) throw new Error('Export job has an invalid current source');
     const sourceName = adapter.name;
     const pageLimit = adapter.pageSize ?? PAGE_SIZE;
-    // Every rejection is folded into an outcome so an abandoned lookahead can never
-    // surface as an unhandled rejection when a write fails or the deadline fires.
-    const outcome = (async (): Promise<PageReadOutcome> => {
-      try {
-        return {
-          ok: true,
-          page: await readPage({ subject, snapshotAt, cursor, limit: pageLimit }),
-        };
-      } catch (error) {
-        return { ok: false, error };
-      }
-    })();
-    return { adapter, sourceName, pageNumber, outcome };
-  };
+    let resolveOutcome!: (outcome: PageReadOutcome) => void;
+    const outcome = new Promise<PageReadOutcome>(resolve => {
+      resolveOutcome = resolve;
+    });
+    let resolveProceed!: (proceed: boolean) => void;
+    const proceed = new Promise<boolean>(resolve => {
+      resolveProceed = resolve;
+    });
 
-  const deadlineTriggered = () => input.deadlineError?.();
-  const sourceDeadlineExceeded = () => now() - input.processingStartedAt >= SOURCE_PROCESSING_MS;
-
-  let nextTarget: SourceReadTarget | null = { adapter: input.initialAdapter, cursor: null };
-  let pending: StartedPageRead | undefined;
-
-  while (nextTarget || pending) {
-    const expired = deadlineTriggered();
-    if (expired) throw expired;
-    if (sourceDeadlineExceeded()) {
-      throw deadlineTriggered() ?? exportDeadlineError();
-    }
-    if (!pending) {
-      if (!nextTarget) break;
-      pending = beginPageRead(nextTarget.adapter, nextTarget.cursor, pageCount + 1);
-      nextTarget = null;
-    }
-    const current = pending;
-    pending = undefined;
-    input.onActiveSource?.(current.sourceName);
-    // One span per page rather than per source: the loop advances cursors and adapters
-    // with continue/break, so a per-source span cannot wrap it without restructuring
-    // the control flow. Group by export.source to get per-source totals. The nested
-    // postgres_read_page span splits read time from compress-and-write time.
-    //
-    // Every key below stays a leaf under the export.page object. Setting a scalar at
-    // export.page alongside export.page.* silently loses the nested keys, because
-    // dotted attribute names are expanded into nested objects on export and a scalar
-    // cannot also be an object.
-    const processed = await withSpan(
+    // The span opens before the read starts and stays open while the page is written,
+    // so the nested postgres_read_page span attaches to this page and its latency is
+    // part of this span. The loop below starts each page here at the top level, never
+    // from inside another page's span, so a lookahead read gets its own parent span.
+    const spanTask = withSpan(
       'export_source_page',
-      { 'export.source': current.sourceName, 'export.page.number': current.pageNumber },
-      async span => {
-        const outcome = await current.outcome;
-        if (!outcome.ok) {
+      { 'export.source': sourceName, 'export.page.number': pageNumber },
+      async (span): Promise<StartedPageResult | undefined> => {
+        // Every rejection is folded into an outcome so an abandoned lookahead can never
+        // surface as an unhandled rejection when a write fails or the deadline fires.
+        let read: PageReadOutcome;
+        try {
+          read = {
+            ok: true,
+            page: await readPage({ subject, snapshotAt, cursor, limit: pageLimit }),
+          };
+        } catch (error) {
+          read = { ok: false, error };
+        }
+        resolveOutcome(read);
+        // Wait until the loop picks this page up to write it. A lookahead read parks
+        // here while the previous page is written, and is abandoned if the loop exits
+        // before processing it so it can never write after an abort or deadline.
+        if (!(await proceed)) return undefined;
+        if (!read.ok) {
           if (deadlineTriggered()) throw deadlineTriggered();
           // A terminal error is a decision the adapter has already made about the
           // whole export — `kilocode_users` raises one when the subject is absent
           // from the snapshot, carrying the message the requester is meant to see.
           // Wrapping it would demote that to a skipped source and hand back a file
           // missing its identity section with nothing saying why.
-          if (outcome.error instanceof TerminalExportError) throw outcome.error;
-          throw new SourceReadError(current.sourceName, outcome.error);
+          if (read.error instanceof TerminalExportError) throw read.error;
+          throw new SourceReadError(sourceName, read.error);
         }
-        const result = outcome.page;
-        let continuation: SourceReadTarget | null;
-        if (result.nextCursor) {
-          continuation = { adapter: current.adapter, cursor: result.nextCursor };
-        } else {
-          const nextAdapter = nextReadableAdapter(adapters, current.adapter);
-          continuation =
-            nextAdapter && nextAdapter.readPage ? { adapter: nextAdapter, cursor: null } : null;
-        }
-        if (continuation) {
-          if (!deadlineTriggered() && !sourceDeadlineExceeded()) {
-            pending = beginPageRead(continuation.adapter, continuation.cursor, pageCount + 2);
-          } else {
-            nextTarget = continuation;
-          }
-        }
-        // Only the read is wrapped: a failure here is one source's problem and the
+        // Only the read is wrapped: a failure there is one source's problem and the
         // export moves on without it. Everything below writes to the stream, and a
         // stream that cannot be written to is the export's problem, so those throw
         // bare and stay fatal. See `SourceReadError`.
+        const result = read.page;
         const pageBytes = await writeExportRecords(result.records, writer, { encoder });
         // Records, not database rows: an adapter can fan one row out to several
         // records, so this deliberately differs from db.response.returned_rows on the
@@ -609,24 +585,100 @@ export async function streamExportSources(
         span.setAttribute('export.page.has_more', result.nextCursor !== null);
         return { page: result, pageBytes };
       }
-    ).catch(error => {
-      // A deadline is the export's, not a source's, and must not be absorbed here: the
-      // loop would carry on past it, one source at a time, until the outer timer fired.
-      if (deadlineTriggered()) throw deadlineTriggered();
-      if (!(error instanceof SourceReadError)) throw error;
-      failedSources.push(current.sourceName);
-      // The error itself never reaches the file; it is recorded here instead.
-      input.onSourceFailed?.(current.sourceName, error.cause);
-      const afterFailed = nextReadableAdapter(adapters, current.adapter);
-      nextTarget =
-        afterFailed && afterFailed.readPage ? { adapter: afterFailed, cursor: null } : null;
-      return null;
-    });
-    if (!processed) continue;
+    );
+    // A write failure propagates through `process()`; the abandoned span task must not
+    // become an unhandled rejection on top of it.
+    spanTask.catch(() => undefined);
 
-    pageCount += 1;
-    recordCount += processed.page.records.length;
-    uncompressedBytes += processed.pageBytes;
+    return {
+      adapter,
+      sourceName,
+      pageNumber,
+      outcome,
+      process: () => {
+        resolveProceed(true);
+        return spanTask.then(result => {
+          if (!result) throw new Error('Export page was abandoned before processing');
+          return result;
+        });
+      },
+      abandon: () => resolveProceed(false),
+    };
+  };
+
+  let nextTarget: SourceReadTarget | null = { adapter: input.initialAdapter, cursor: null };
+  let pending: StartedPageRead | undefined;
+
+  try {
+    while (nextTarget || pending) {
+      const expired = deadlineTriggered();
+      if (expired) throw expired;
+      if (sourceDeadlineExceeded()) {
+        throw deadlineTriggered() ?? exportDeadlineError();
+      }
+      if (!pending) {
+        if (!nextTarget) break;
+        pending = beginPageRead(nextTarget.adapter, nextTarget.cursor, pageCount + 1);
+        nextTarget = null;
+      }
+      const current = pending;
+      pending = undefined;
+      try {
+        input.onActiveSource?.(current.sourceName);
+        const outcome = await current.outcome;
+        if (outcome.ok) {
+          let continuation: SourceReadTarget | null;
+          if (outcome.page.nextCursor) {
+            continuation = { adapter: current.adapter, cursor: outcome.page.nextCursor };
+          } else {
+            const nextAdapter = nextReadableAdapter(adapters, current.adapter);
+            continuation =
+              nextAdapter && nextAdapter.readPage ? { adapter: nextAdapter, cursor: null } : null;
+          }
+          if (continuation) {
+            if (!deadlineTriggered() && !sourceDeadlineExceeded()) {
+              pending = beginPageRead(
+                continuation.adapter,
+                continuation.cursor,
+                current.pageNumber + 1
+              );
+            } else {
+              nextTarget = continuation;
+            }
+          }
+        }
+        // One span per page rather than per source: the loop advances cursors and adapters
+        // with continue/break, so a per-source span cannot wrap it without restructuring
+        // the control flow. Group by export.source to get per-source totals.
+        //
+        // Every key below stays a leaf under the export.page object. Setting a scalar at
+        // export.page alongside export.page.* silently loses the nested keys, because
+        // dotted attribute names are expanded into nested objects on export and a scalar
+        // cannot also be an object.
+        const processed = await current.process().catch(error => {
+          // A deadline is the export's, not a source's, and must not be absorbed here: the
+          // loop would carry on past it, one source at a time, until the outer timer fired.
+          if (deadlineTriggered()) throw deadlineTriggered();
+          if (!(error instanceof SourceReadError)) throw error;
+          failedSources.push(current.sourceName);
+          // The error itself never reaches the file; it is recorded here instead.
+          input.onSourceFailed?.(current.sourceName, error.cause);
+          const afterFailed = nextReadableAdapter(adapters, current.adapter);
+          nextTarget =
+            afterFailed && afterFailed.readPage ? { adapter: afterFailed, cursor: null } : null;
+          return null;
+        });
+        if (!processed) continue;
+
+        pageCount += 1;
+        recordCount += processed.page.records.length;
+        uncompressedBytes += processed.pageBytes;
+      } finally {
+        current.abandon();
+      }
+    }
+  } finally {
+    pending?.abandon();
   }
 
   return { failedSources, pageCount, recordCount, uncompressedBytes };

@@ -5,6 +5,7 @@ import {
   TAXONOMY_ROUTE_KEYS,
   benchmarkPairKey,
 } from '@kilocode/auto-routing-contracts';
+import { classifyWithSystemOne } from '@kilocode/auto-routing-contracts/classifier';
 import {
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
@@ -20,6 +21,7 @@ import {
   utsBotToken,
   utsMintRequestBodies,
 } from './test-support/uts-bot-token';
+import type * as ClassifierModule from '@kilocode/auto-routing-contracts/classifier';
 import type * as CliRunnerModule from './cli-runner';
 import type * as DbModule from './db';
 import type * as PaidStoreModule from './paid-case-store';
@@ -78,6 +80,10 @@ vi.mock('./probe/executor', () => ({
   runCancellableProbeCase: vi.fn(),
 }));
 vi.mock('./openrouter', () => ({ createSystemOneClient: vi.fn() }));
+vi.mock('@kilocode/auto-routing-contracts/classifier', async importOriginal => {
+  const actual = await importOriginal<typeof ClassifierModule>();
+  return { ...actual, classifyWithSystemOne: vi.fn() };
+});
 
 // These suites publish a fully measured pool; the ineligible branch is covered by
 // `src/probe/eligibility.test.ts` and `src/probe/publish.test.ts`.
@@ -114,6 +120,7 @@ vi.mock('./db', async importOriginal => {
   return {
     ...actual,
     countCaseResultsByLane: vi.fn(),
+    readRunLaneAccounting: vi.fn(),
 
     readBenchmarkCutover: vi.fn(),
     readOwnedCaseGeneration: vi.fn(async () => null),
@@ -181,6 +188,7 @@ import {
 import { claimPaidCaseStatements, readPaidCaseRun } from './paid-case-store';
 import {
   countCaseResultsByLane,
+  readRunLaneAccounting,
   readBenchmarkCutover,
   readOwnedCaseGeneration,
   getCaseResults,
@@ -223,6 +231,7 @@ import { pauseUnfundedPaidRequests } from './paid-benchmark';
 import { servingSubscriptionSnapshot, syncSubscriptionSnapshot } from './subscriptions';
 import {
   processJob,
+  CLASSIFIER_RUN_FINALIZATION_GATE_SQL,
   acceptContainerCaseResult,
   computeEngineIdentity,
   invalidateBenchmarkCutoverCache,
@@ -479,6 +488,61 @@ it('retries completed classifier publication without repeating classifier cases'
   expect(upsertCaseResult).not.toHaveBeenCalled();
 });
 
+describe('classifier single-case finalization gate', () => {
+  beforeEach(() => {
+    vi.mocked(classifyWithSystemOne).mockResolvedValue({
+      cost: 0.001,
+      classifierModel: 'classifier/a',
+      classification: { ...CLASSIFIER_CASES[0].expected, confidence: 1 },
+    });
+  });
+
+  function classifierMessage() {
+    return {
+      runId,
+      kind: 'classifier' as const,
+      model,
+      rep: 0,
+      caseIds: [CLASSIFIER_CASES[0].id],
+    };
+  }
+
+  function mockGate(total: number, hasLaneFailures: number) {
+    schedulerFirst.mockImplementation(async (sql?: string) => {
+      if (sql === CLASSIFIER_RUN_FINALIZATION_GATE_SQL) {
+        return { total, has_lane_failures: hasLaneFailures };
+      }
+      return sql?.includes('RETURNING token') ? { token: 'dispatch-lease' } : null;
+    });
+  }
+
+  it('skips full accounting while case results are below the expected total', async () => {
+    mockGate(1, 0);
+    await processJob(env, classifierMessage());
+    expect(upsertCaseResult).toHaveBeenCalledTimes(1);
+    expect(readRunLaneAccounting).not.toHaveBeenCalled();
+  });
+
+  it('finalizes once the case-result total reaches the expected total', async () => {
+    mockGate(CLASSIFIER_CASES.length, 0);
+    await processJob(env, classifierMessage());
+    expect(readRunLaneAccounting).toHaveBeenCalledTimes(1);
+  });
+
+  it('finalizes immediately when the run already has a lane failure', async () => {
+    mockGate(1, 1);
+    await processJob(env, classifierMessage());
+    expect(readRunLaneAccounting).toHaveBeenCalledTimes(1);
+  });
+
+  it('finalizes immediately when the expected total is zero', async () => {
+    mockRunSnapshot([]);
+    mockGate(0, 0);
+    await processJob(env, classifierMessage());
+    expect(readRunLaneAccounting).toHaveBeenCalledTimes(1);
+  });
+});
+
 function deciderMessage() {
   return {
     runId,
@@ -567,6 +631,17 @@ beforeEach(async () => {
   );
   mockRunSnapshot();
   vi.mocked(countCaseResultsByLane).mockResolvedValue([]);
+  vi.mocked(readRunLaneAccounting).mockImplementation(async (db, id) => ({
+    initialized: false,
+    laneCounts: await vi.mocked(countCaseResultsByLane)(db, id),
+    laneFailures: await vi.mocked(listLaneFailures)(db, id),
+    expectations: new Map(),
+    cancelled: new Map(),
+    missingScheduled: undefined,
+  }));
+  vi.mocked(getCaseResults).mockResolvedValue([]);
+  vi.mocked(getSummaries).mockResolvedValue([]);
+  vi.mocked(existsNewerCompletedRun).mockResolvedValue(false);
   vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({ rows: [], copiedSlots: new Set() });
   vi.mocked(listLaneFailures).mockResolvedValue([]);
   vi.mocked(recordLaneFailure).mockResolvedValue(undefined);

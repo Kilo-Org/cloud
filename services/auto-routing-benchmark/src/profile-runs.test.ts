@@ -110,6 +110,7 @@ vi.mock('./db', async importOriginal => {
     markRunCompleted: vi.fn(),
     markRunFailed: vi.fn(),
     countCaseResultsByLane: vi.fn(),
+    readRunLaneAccounting: vi.fn(),
     listLaneFailures: vi.fn(),
     getCaseResults: vi.fn(),
     getCaseResultsWithCopiedSlots: vi.fn(),
@@ -138,6 +139,7 @@ vi.mock('./db', async importOriginal => {
 
 import {
   countCaseResultsByLane,
+  readRunLaneAccounting,
   existsNewerCompletedRun,
   getCaseResults,
   getCaseResultsWithCopiedSlots,
@@ -456,6 +458,14 @@ beforeEach(() => {
   vi.mocked(markRunFailed).mockResolvedValue(undefined);
   vi.mocked(countCaseResultsByLane).mockResolvedValue([]);
   vi.mocked(listLaneFailures).mockResolvedValue([]);
+  vi.mocked(readRunLaneAccounting).mockImplementation(async (db, id) => ({
+    initialized: false,
+    laneCounts: await vi.mocked(countCaseResultsByLane)(db, id),
+    laneFailures: await vi.mocked(listLaneFailures)(db, id),
+    expectations: new Map(),
+    cancelled: new Map(),
+    missingScheduled: undefined,
+  }));
   vi.mocked(existsNewerCompletedRun).mockResolvedValue(false);
   vi.mocked(replaceModelSummaries).mockResolvedValue(undefined);
   vi.mocked(saveRoutingTable).mockResolvedValue(undefined);

@@ -67,7 +67,10 @@ import {
   recoverablePendingOutputPayloadSql,
   settledMissingSettlementId,
 } from './paid-case-store';
-import { SCHEDULER_SETTLED_RUN_PREDICATE } from './scheduler';
+import {
+  LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL,
+  SCHEDULER_SETTLED_RUN_PREDICATE,
+} from './scheduler';
 import { ACTIVE_MEASUREMENT_REVISION } from './measurement-revision';
 import {
   aliasReadinessClearSql,
@@ -2035,6 +2038,45 @@ export async function countCaseResultsByLane(
 ): Promise<LaneCaseCount[]> {
   const rows = await db.prepare(COUNT_CASE_RESULTS_BY_LANE_SQL).bind(runId).all<LaneCaseCount>();
   return rows.results;
+}
+
+export type RunLaneAccountingReads = {
+  initialized: boolean;
+  laneCounts: LaneCaseCount[];
+  laneFailures: RunLaneFailureRow[];
+  expectations: Map<string, number>;
+  cancelled: Map<string, number>;
+  missingScheduled: Map<string, number> | undefined;
+};
+
+function laneCountMap(rows: readonly LaneCaseCount[]): Map<string, number> {
+  return new Map(
+    rows.map(row => [JSON.stringify([row.model, row.variant, row.rep]), Number(row.n)])
+  );
+}
+
+/** Every lane-accounting input a run needs, read in one D1 batch round trip. */
+export async function readRunLaneAccounting(
+  db: D1Database,
+  runId: string
+): Promise<RunLaneAccountingReads> {
+  const results = await db.batch([
+    db.prepare(COUNT_CASE_RESULTS_BY_LANE_SQL).bind(runId),
+    db.prepare(LIST_LANE_FAILURES_SQL).bind(runId),
+    db.prepare(LANE_CASE_EXPECTATIONS_SQL).bind(runId),
+    db.prepare(LANE_CANCELLED_CASE_COUNTS_SQL).bind(runId),
+    db.prepare('SELECT 1 AS ok FROM scheduler_runs WHERE run_id = ?').bind(runId),
+    db.prepare(LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL).bind(runId),
+  ]);
+  const rows = <T>(index: number): T[] =>
+    (results[index] as { results?: T[] } | undefined)?.results ?? [];
+  const laneCounts = rows<LaneCaseCount>(0);
+  const laneFailures = rows<RunLaneFailureRow>(1);
+  const expectations = laneCountMap(rows<LaneCaseCount>(2));
+  const cancelled = laneCountMap(rows<LaneCaseCount>(3));
+  const initialized = rows<{ ok: number }>(4).length > 0;
+  const missingScheduled = initialized ? laneCountMap(rows<LaneCaseCount>(5)) : undefined;
+  return { initialized, laneCounts, laneFailures, expectations, cancelled, missingScheduled };
 }
 
 export async function getCaseResults(db: D1Database, runId: string): Promise<CaseResultRow[]> {

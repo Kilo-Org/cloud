@@ -43,6 +43,7 @@ import {
 import {
   LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL,
   SCHEDULER_SETTLED_RUNS_SQL,
+  SCHEDULER_UNSETTLED_SQL,
   SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL,
   SETTLED_INCOMPLETE_LANE_FAILURE_SQL,
 } from './scheduler';
@@ -270,29 +271,27 @@ function hookAfterFirstCountedQuery(
     statement.bind = (...values: unknown[]) => {
       const bound = bind(...values);
       texts.set(bound, sql);
-      if (sql !== sqlText) return bound;
-      prepared += 1;
-      if (fired) return bound;
-      return {
-        ...bound,
-        all: async (...args: unknown[]) => {
-          const result = await (bound.all as (...a: unknown[]) => Promise<unknown>)(...args);
-          if (!fired) {
-            fired = true;
-            hook();
-          }
-          return result;
-        },
-      } as D1PreparedStatement;
+      if (sql === sqlText) prepared += 1;
+      return bound;
     };
     return statement;
   };
   const batch = async (statements: D1PreparedStatement[]) => {
     const sqls = statements.map(statement => texts.get(statement));
-    if (sqls.includes(sqlText) && !sqls.includes(SETTLED_INCOMPLETE_LANE_FAILURE_SQL)) {
+    const isSnapshot = sqls.includes(SCHEDULER_UNSETTLED_SQL);
+    if (
+      isSnapshot &&
+      sqls.includes(sqlText) &&
+      !sqls.includes(SETTLED_INCOMPLETE_LANE_FAILURE_SQL)
+    ) {
       snapshotBatches += 1;
     }
-    return base.batch(statements);
+    const result = await base.batch(statements);
+    if (!fired && sqls.includes(sqlText) && !isSnapshot) {
+      fired = true;
+      hook();
+    }
+    return result;
   };
   return {
     db: { ...base, prepare, batch } as D1Database,

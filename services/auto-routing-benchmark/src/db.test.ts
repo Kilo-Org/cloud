@@ -11,6 +11,7 @@ import {
   mapRunRow,
   mapSummaryRow,
   markProfilesRunningForRun,
+  readRunLaneAccounting,
   routingTableToRows,
   rowsToRoutingTable,
 } from './db';
@@ -752,6 +753,93 @@ describe('case adoption SQL prepares (production migrations and real SQLite)', (
           minimumRevision: 1,
         })
       ).resolves.toBe('none');
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe('run lane accounting reads', () => {
+  it('reads all six lane-accounting queries in one D1 batch round trip', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs (
+          id, kind, status, started_at, min_accuracy, switch_cost_factor, max_concurrency,
+          engine_identity
+        ) VALUES ('run-initialized', 'decider', 'running', '2026-01-01T00:00:00.000Z', 0.7, 3, 4,
+          'engine-1')`
+      )
+      .run();
+    sqlite.prepare("INSERT INTO scheduler_runs (run_id) VALUES ('run-initialized')").run();
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_chunks (
+          id, run_id, model, variant, providers, rep, chunk, case_ids
+        ) VALUES ('chunk-1', 'run-initialized', 'vendor/m', '', '[]', 0, 0,
+          '["case-a","case-b"]')`
+      )
+      .run();
+    sqlite
+      .prepare(
+        `INSERT INTO case_results (
+          run_id, model, variant, case_id, route_key, score, latency_ms, cost_usd, rep
+        ) VALUES ('run-initialized', 'vendor/m', '', 'case-a', 'route', 1, 10, 0, 0)`
+      )
+      .run();
+    sqlite
+      .prepare(
+        `INSERT INTO run_lane_failures (
+          run_id, model, variant, rep, chunk, shard, failed_at, failure_class
+        ) VALUES ('run-initialized', 'vendor/m', '', 0, 0, 0, '2026-01-01T00:00:00.000Z',
+          'ambiguous_execution')`
+      )
+      .run();
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs (
+          id, kind, status, started_at, min_accuracy, switch_cost_factor, max_concurrency,
+          engine_identity
+        ) VALUES ('run-legacy', 'decider', 'running', '2026-01-01T00:00:00.000Z', 0.7, 3, 4,
+          'engine-1')`
+      )
+      .run();
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_chunks (
+          id, run_id, model, variant, providers, rep, chunk, case_ids
+        ) VALUES ('chunk-legacy', 'run-legacy', 'vendor/m', '', '[]', 0, 0, '["case-a"]')`
+      )
+      .run();
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    try {
+      const reads = await readRunLaneAccounting(db, 'run-initialized');
+      expect(roundTrips).toBe(1);
+      expect(reads.initialized).toBe(true);
+      expect(reads.laneCounts).toEqual([{ model: 'vendor/m', variant: '', rep: 0, n: 1 }]);
+      expect(reads.laneFailures).toEqual([
+        expect.objectContaining({
+          run_id: 'run-initialized',
+          model: 'vendor/m',
+          variant: '',
+          rep: 0,
+          failure_class: 'ambiguous_execution',
+        }),
+      ]);
+      expect(reads.expectations.get(JSON.stringify(['vendor/m', '', 0]))).toBe(2);
+      expect(reads.cancelled.size).toBe(0);
+      expect(reads.missingScheduled?.get(JSON.stringify(['vendor/m', '', 0]))).toBe(1);
+
+      roundTrips = 0;
+      const legacy = await readRunLaneAccounting(db, 'run-legacy');
+      expect(roundTrips).toBe(1);
+      expect(legacy.initialized).toBe(false);
+      expect(legacy.missingScheduled).toBeUndefined();
+      expect(legacy.expectations.get(JSON.stringify(['vendor/m', '', 0]))).toBe(1);
     } finally {
       sqlite.close();
     }

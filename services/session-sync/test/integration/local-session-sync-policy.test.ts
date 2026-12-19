@@ -62,7 +62,7 @@ async function fixture(credential: 'exchanged grant' | 'direct UTS') {
         return { rows: [[policy === 'unavailable' ? null : policy]] };
       }
       if (org && sql.includes('worker_sso_policy_parent_organizations')) {
-        return { rows: [[org, null, [], null, null, null, [], null, null, null]] };
+        return { rows: [[org, null, [], null, null, null, [], null, null, null, []]] };
       }
       throw new Error('Unexpected account query');
     })

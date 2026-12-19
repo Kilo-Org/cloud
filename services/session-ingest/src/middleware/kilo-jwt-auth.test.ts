@@ -32,6 +32,7 @@ import {
   selectUtsUserRoute,
   type KiloJwtAuthVariables,
 } from './kilo-jwt-auth';
+import type * as UtsUserGateModule from '../uts-user-gate';
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
 
@@ -51,7 +52,7 @@ const dbState = vi.hoisted(() => ({
 const getWorkerDbMock = vi.hoisted(() => vi.fn());
 const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
 const checkUtsSessionHook = vi.hoisted(() => ({
-  impl: null as typeof import('../uts-user-gate').checkUtsSession | null,
+  impl: null as typeof UtsUserGateModule.checkUtsSession | null,
 }));
 
 vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
@@ -60,7 +61,7 @@ vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
 }));
 
 vi.mock('../uts-user-gate', async importOriginal => {
-  const original = await importOriginal<typeof import('../uts-user-gate')>();
+  const original = await importOriginal<typeof UtsUserGateModule>();
   return {
     ...original,
     checkUtsSession: (...args: Parameters<typeof original.checkUtsSession>) =>

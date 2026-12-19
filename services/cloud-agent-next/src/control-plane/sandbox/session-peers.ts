@@ -448,8 +448,7 @@ export function createSessionPeers(
     const { skipped } = await bindWithinDeadline({
       items: sessionIds,
       deadlineAt: Date.now() + SESSION_SYNC_LEASE_BIND_MS,
-      bind: (sessionId, timeoutMs) =>
-        bindSessionLease(ownerId, sessionId, incarnation, timeoutMs),
+      bind: (sessionId, timeoutMs) => bindSessionLease(ownerId, sessionId, incarnation, timeoutMs),
     });
     if (skipped > 0) {
       logger

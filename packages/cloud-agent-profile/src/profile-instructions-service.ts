@@ -1,14 +1,13 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_instructions,
-  agent_environment_profiles,
   type AgentEnvironmentProfileInstruction,
 } from '@kilocode/db/schema';
 import { and, eq, count, asc } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import type { ProfileOwner, ProfileInstructionResponse } from './types';
-import { verifyProfileOwnership } from './profile-utils';
+import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import {
   MAX_IMPORT_INSTRUCTIONS,
   instructionImportSchema,
@@ -92,17 +91,12 @@ export async function createInstruction(
   owner: ProfileOwner
 ): Promise<{ id: string }> {
   const parsed = instructionCreateInputSchema.parse(input);
-  await verifyProfileOwnership(db, profileId, owner);
 
   return await db.transaction(async tx => {
-    // Lock the owning profile row so the cap count and the insert are one
-    // serialized unit. Without the lock two concurrent creates each observe
-    // headroom and both insert, exceeding the per-profile cap.
-    await tx
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(eq(agent_environment_profiles.id, profileId))
-      .for('update');
+    // Lock the owning profile row so ownership, the cap count and the insert
+    // are one serialized unit. Without the lock two concurrent creates each
+    // observe headroom and both insert, exceeding the per-profile cap.
+    await lockProfileOwnership(tx, profileId, owner);
 
     await assertInstructionLimit(tx, profileId);
 

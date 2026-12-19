@@ -155,4 +155,3 @@ export function autocommitEntityId(messageId: string, repository: unknown): stri
     ? `autocommit/${messageId}/${repository}`
     : `autocommit/${messageId}`;
 }
-

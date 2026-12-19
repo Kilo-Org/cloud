@@ -476,9 +476,7 @@ describe('ensureBotUserForOrg', () => {
       await admin
         .query(`DROP TRIGGER IF EXISTS ${triggerName} ON organization_memberships`)
         .catch(() => undefined);
-      await admin
-        .query(`DROP FUNCTION IF EXISTS ${functionName}()`)
-        .catch(() => undefined);
+      await admin.query(`DROP FUNCTION IF EXISTS ${functionName}()`).catch(() => undefined);
       await admin.end().catch(() => undefined);
     }
 

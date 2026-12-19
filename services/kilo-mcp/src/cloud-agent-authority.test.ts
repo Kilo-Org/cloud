@@ -1272,6 +1272,68 @@ describe('Cloud Agent MCP authority', () => {
     }
   });
 
+  it('skips the authority schema builder for environment setup paths while preserving refusals', async () => {
+    clearScopedSchemaCache();
+    const environmentSetupScope: CloudAgentAuthority = {
+      ...scope,
+      environmentSetup: {
+        runId: '33333333-3333-4333-8333-333333333333',
+        environmentId: '44444444-4444-4444-8444-444444444444',
+      },
+    };
+    const environmentSetupAuth = forwardedAuthFromProps({
+      ...props,
+      cloudAgentAuthority: environmentSetupScope,
+    });
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    try {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockImplementation(async () => Response.json({ result: { data: { status: 'running' } } }));
+      await callCatalogEndpoint({
+        catalog,
+        path: 'cloudEnvironments.setupRuns.agent.getDraft',
+        input: { runId: environmentSetupScope.environmentSetup!.runId },
+        auth: environmentSetupAuth,
+        webBaseUrl: 'https://fixture.invalid',
+        fetchImpl,
+      });
+      expect(resolver).not.toHaveBeenCalled();
+      expect(fetchImpl).toHaveBeenCalledOnce();
+
+      await expect(
+        callCatalogEndpoint({
+          catalog,
+          path: 'cloudEnvironments.setupRuns.agent.unknownOperation',
+          input: {},
+          auth: environmentSetupAuth,
+          webBaseUrl: 'https://fixture.invalid',
+          fetchImpl,
+        })
+      ).rejects.toMatchObject({
+        code: -32602,
+        message: 'Cloud Agent authority does not permit this request',
+      });
+      await expect(
+        callCatalogEndpoint({
+          catalog,
+          path: 'cloudEnvironments.setupRuns.agent.getDraft',
+          input: { runId: environmentSetupScope.environmentSetup!.runId },
+          auth,
+          webBaseUrl: 'https://fixture.invalid',
+          fetchImpl,
+        })
+      ).rejects.toMatchObject({
+        code: -32602,
+        message: 'Cloud Agent authority does not permit this request',
+      });
+      expect(resolver).not.toHaveBeenCalled();
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+
   it('rebuilds cached scoped schemas after explicit invalidation', async () => {
     clearScopedSchemaCache();
     const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');

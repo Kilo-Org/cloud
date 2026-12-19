@@ -1,7 +1,8 @@
 import { Effect } from 'effect';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { closeConnection } from './connection-close.js';
 import { invalidateSessions, withServer } from './connection.js';
-import type { RemoteMcpAbort } from './http.js';
+import { makeDeadline, type RemoteMcpAbort } from './http.js';
 import { remoteMcpClient, type RemoteMcpClientDeps, type RemoteMcpServer } from './index.js';
 import { chartApp, deps, run, serve, serverFor, token } from './remote-mcp-fixture.js';
 
@@ -230,5 +231,60 @@ describe('aborted operations', () => {
     await run(remoteMcpClient(server, { ...base, fetch }).tools);
     expect(count.value).toBe(2);
     invalidateSessions(served.url);
+  });
+});
+
+class SignalWithoutListeners {
+  aborted = false;
+}
+
+class ControllerWithoutListeners {
+  readonly signal = new SignalWithoutListeners();
+  abort(): void {
+    this.signal.aborted = true;
+  }
+}
+
+const startClosing = (
+  terminate: () => Promise<void>,
+  close: () => Promise<void>
+): ReturnType<typeof makeDeadline> => {
+  const lifetime = makeDeadline();
+  closeConnection({
+    connection: { client: { close } },
+    terminate,
+    lifetime,
+    closed: false,
+  });
+  return lifetime;
+};
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('bounded connection shutdown', () => {
+  it('finishes shutdown when the runtime signal has no event listeners', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('AbortController', ControllerWithoutListeners);
+    const close = vi.fn(() => Promise.resolve());
+    const terminate = vi.fn(() => Promise.withResolvers<void>().promise);
+    const lifetime = startClosing(terminate, close);
+    await vi.runAllTimersAsync();
+    expect(terminate.mock.calls.length).toBe(1);
+    expect(close.mock.calls.length).toBe(1);
+    expect(lifetime.signal.aborted).toBe(true);
+  });
+
+  it('aborts the lifetime when client.close never settles', async () => {
+    vi.useFakeTimers();
+    const close = vi.fn(() => Promise.withResolvers<void>().promise);
+    const terminate = vi.fn(() => Promise.resolve());
+    const lifetime = startClosing(terminate, close);
+    await vi.runAllTimersAsync();
+    expect(terminate.mock.calls.length).toBe(1);
+    expect(close.mock.calls.length).toBe(1);
+    expect(lifetime.signal.aborted).toBe(true);
   });
 });

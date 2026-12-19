@@ -337,7 +337,10 @@ describe('processManualAnalysisStart', () => {
     ).resolves.toEqual({ status: 'started' });
 
     expect(startSecurityAnalysis).toHaveBeenCalledWith(
-      expect.objectContaining({ preReserved: true })
+      expect.objectContaining({
+        preReserved: true,
+        finding: expect.objectContaining({ id: finding.id }),
+      })
     );
   });
 

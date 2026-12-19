@@ -1197,6 +1197,18 @@ describe('auto routing worker', () => {
       ]);
     }
 
+    it('reads the routing table once per constrained request', async () => {
+      configGet.mockImplementation(async (key: string) =>
+        key === 'routing_table_v1' ? JSON.stringify(benchmarkRoutingTable) : null
+      );
+      const response = await decideRequest(
+        mirrorPayload({ constraints: { promptTokensEstimate: 100 } })
+      );
+      expect(response.status).toBe(200);
+      const routingTableReads = configGet.mock.calls.filter(([key]) => key === 'routing_table_v1');
+      expect(routingTableReads).toHaveLength(1);
+    });
+
     it('skips a non-vision top candidate on the fresh-classification path', async () => {
       setVisionBenchmark();
       setVisionCaps();

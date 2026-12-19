@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import catalogJson from '../catalog.json';
 import { createMcpHandler } from './index';
-import { mapExecutionStatus, RELATED_TASK_META_KEY, TASKS_EXTENSION_ID } from './tasks';
+import {
+  getMcpTaskResult,
+  mapExecutionStatus,
+  RELATED_TASK_META_KEY,
+  TASKS_EXTENSION_ID,
+} from './tasks';
 import type { Catalog, ForwardedAuth } from './types';
 
 const CATALOG = catalogJson as Catalog;
@@ -198,11 +203,49 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
       pollInterval: 5000,
     });
 
-    // tasks/result on a non-terminal task rejects with -32602 (never returns running snapshot as final)
-    const nonTerminalResult = (await rpc('tasks/result', { taskId: CHILD_ID_1 })) as {
-      error: { code: number; message: string };
-    };
-    expect(nonTerminalResult.error.code).toBe(-32602);
+    // tasks/result blocks while task is working and returns the final payload once terminal
+    let pollCount = 0;
+    const transitioningFetch = vi.fn(async () => {
+      pollCount += 1;
+      const status = pollCount < 2 ? 'running' : 'completed';
+      return new Response(
+        JSON.stringify({
+          result: {
+            data: realGetSessionPayload(CHILD_ID_1, status, { title: 'Finished on poll 2' }),
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+    const waited = await getMcpTaskResult(
+      {
+        auth: CHILD_AUTH,
+        catalog: CATALOG,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl: transitioningFetch,
+        resultPollIntervalMs: 10,
+        resultMaxWaitMs: 500,
+      },
+      CHILD_ID_1
+    );
+    expect(pollCount).toBe(2);
+    expect(waited._meta[RELATED_TASK_META_KEY]).toEqual({ taskId: CHILD_ID_1 });
+    expect(waited.content[0]!.text).toContain('Finished on poll 2');
+
+    // If task never reaches a terminal status within wait budget, tasks/result raises retryable -32000
+    await expect(
+      getMcpTaskResult(
+        {
+          auth: CHILD_AUTH,
+          catalog: CATALOG,
+          webBaseUrl: 'https://app.kilo.ai',
+          fetchImpl,
+          resultPollIntervalMs: 10,
+          resultMaxWaitMs: 25,
+        },
+        CHILD_ID_1
+      )
+    ).rejects.toMatchObject({ code: -32000, data: { retryable: true, status: 'working' } });
 
     // tasks/result on a completed task returns final payload + related-task metadata
     const doneResult = (await rpc('tasks/result', { taskId: CHILD_ID_2 })) as {

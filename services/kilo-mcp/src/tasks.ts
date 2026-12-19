@@ -48,6 +48,8 @@ export const taskIdParamsSchema = z
   .passthrough();
 
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
+const RESULT_WAIT_POLL_MS = 1_000;
+const RESULT_WAIT_MAX_MS = 25_000;
 
 /** Matches `listChildSessionsOutput` in `services/cloud-agent-next/src/router/handlers/list-child-sessions.ts`. */
 const ListChildSessionsOutputSchema = z.looseObject({
@@ -137,6 +139,9 @@ type TaskExecOptions = {
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
   trace?: TraceContext;
+  signal?: AbortSignal;
+  resultPollIntervalMs?: number;
+  resultMaxWaitMs?: number;
 };
 
 function assertValidCloudAgentAuthority(auth: ForwardedAuth) {
@@ -194,22 +199,21 @@ export async function listMcpTasks(
     throw new JsonRpcFailure(-32000, 'Unexpected response shape from listChildSessions.');
   }
   // `listChildSessions` returns IDs only (no status), so hydrate each child's real
-  // `execution.status` from `getSession` in parallel, falling back to `working` if a
-  // single child lookup fails transiently.
-  const tasks = await Promise.all(
+  // `execution.status` from `getSession` in parallel. Drop children whose lookup fails
+  // as deleted/not-found instead of fabricating a `working` status; rethrow authority or
+  // retryable upstream failures.
+  const hydrated = await Promise.all(
     parsed.data.sessions.map(async entry => {
       try {
         return await getMcpTask(options, entry.cloudAgentSessionId);
-      } catch {
-        return {
-          taskId: entry.cloudAgentSessionId,
-          status: 'working' as const,
-          ttl: null,
-          pollInterval: DEFAULT_POLL_INTERVAL_MS,
-        };
+      } catch (error) {
+        if (error instanceof ProtocolAuthorityFailure) throw error;
+        if (error instanceof JsonRpcFailure && error.data?.['retryable'] === true) throw error;
+        return null;
       }
     })
   );
+  const tasks = hydrated.filter((task): task is McpTask => task !== null);
   return {
     tasks,
     ...(parsed.data.nextCursor !== undefined ? { nextCursor: parsed.data.nextCursor } : {}),
@@ -252,6 +256,30 @@ export async function cancelMcpTask(options: TaskExecOptions, taskId: string): P
   };
 }
 
+function delayMs(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new JsonRpcFailure(-32000, 'Request cancelled while waiting for task result.'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new JsonRpcFailure(-32000, 'Request cancelled while waiting for task result.'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * SEP-1686 `tasks/result`: blocks until the child session reaches a terminal status
+ * (`completed`, `failed`, or `cancelled`) within the Worker request wait budget.
+ * If the task is still running when the wait budget expires, raises a retryable
+ * `-32000` transport timeout (never `-32602` and never a non-terminal snapshot).
+ */
 export async function getMcpTaskResult(
   options: TaskExecOptions,
   taskId: string
@@ -260,27 +288,38 @@ export async function getMcpTaskResult(
   isError?: boolean;
   _meta: { [RELATED_TASK_META_KEY]: { taskId: string } };
 }> {
-  const raw = await fetchChildProcedure(options, 'getSession', { cloudAgentSessionId: taskId });
-  const parsed = GetSessionOutputSchema.safeParse(raw);
-  if (!parsed.success) {
-    throw new JsonRpcFailure(-32000, 'Unexpected response shape from getSession.');
+  const pollMs = Math.max(10, options.resultPollIntervalMs ?? RESULT_WAIT_POLL_MS);
+  const maxWaitMs = Math.max(0, options.resultMaxWaitMs ?? RESULT_WAIT_MAX_MS);
+  const deadline = Date.now() + maxWaitMs;
+
+  while (true) {
+    const raw = await fetchChildProcedure(options, 'getSession', { cloudAgentSessionId: taskId });
+    const parsed = GetSessionOutputSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new JsonRpcFailure(-32000, 'Unexpected response shape from getSession.');
+    }
+    const task = getSessionToTask(parsed.data);
+    if (isTerminalTaskStatus(task.status)) {
+      const summaryPayload = {
+        sessionId: parsed.data.sessionId,
+        title: parsed.data.title ?? null,
+        status: task.status,
+        execution: parsed.data.execution ?? null,
+      };
+      return {
+        content: [{ type: 'text', text: JSON.stringify(summaryPayload) }],
+        ...(task.status === 'failed' ? { isError: true } : {}),
+        _meta: { [RELATED_TASK_META_KEY]: { taskId } },
+      };
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new JsonRpcFailure(
+        -32000,
+        `Task "${taskId}" is still "${task.status}" after waiting. Retry tasks/result or poll tasks/get.`,
+        { taskId, status: task.status, retryable: true }
+      );
+    }
+    await delayMs(Math.min(pollMs, remaining), options.signal);
   }
-  const task = getSessionToTask(parsed.data);
-  if (!isTerminalTaskStatus(task.status)) {
-    throw new JsonRpcFailure(
-      -32602,
-      `Task "${taskId}" is still "${task.status}" and has no final result yet. Poll tasks/get until completed, failed, or cancelled.`
-    );
-  }
-  const summaryPayload = {
-    sessionId: parsed.data.sessionId,
-    title: parsed.data.title ?? null,
-    status: task.status,
-    execution: parsed.data.execution ?? null,
-  };
-  return {
-    content: [{ type: 'text', text: JSON.stringify(summaryPayload) }],
-    ...(task.status === 'failed' ? { isError: true } : {}),
-    _meta: { [RELATED_TASK_META_KEY]: { taskId } },
-  };
 }

@@ -93,8 +93,9 @@ const BRIDGE_BOOTSTRAP = `
     }
   }
   window.addEventListener('message', function(ev) {
+    if (ev.source !== window.parent) return;
     const msg = ev.data;
-    if (!msg || typeof msg !== 'object') return;
+    if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
     if (msg.id === 1 && msg.result && msg.result.hostContext) {
       applyTheme(msg.result.hostContext);
       post({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} });
@@ -207,7 +208,7 @@ const CALL_RESULT_VIEWER_HTML = `<!doctype html>
 <body>
 <div class="header">
   <span class="title">Kilo API Result</span>
-  <span class="meta" id="status">Waiting for call result...</span>
+  <span class="badge meta" id="status">Waiting for call result...</span>
 </div>
 <div id="root"></div>
 <script>

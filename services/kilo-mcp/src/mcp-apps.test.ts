@@ -146,8 +146,21 @@ describe('MCP Apps (io.modelcontextprotocol/ui, SEP-1865)', () => {
       expect(content.text).toContain('ui/initialize');
       expect(content.text).toContain('ui/notifications/tool-result');
       expect(content.text).toContain('ui/notifications/size-changed');
-      // Security invariant: never assign untrusted data to innerHTML
-      expect(content.text).not.toContain('innerHTML');
+      // Security invariant: DOM-only rendering with no HTML-injection sinks and parent-source validation
+      expect(content.text).toContain('ev.source !== window.parent');
+      expect(content.text).toContain('textContent');
+      expect(content.text).toContain('replaceChildren');
+      for (const sink of [
+        'innerHTML',
+        'outerHTML',
+        'insertAdjacentHTML',
+        'document.write',
+        'eval(',
+        'new Function',
+        'javascript:',
+      ]) {
+        expect(content.text).not.toContain(sink);
+      }
     }
   });
 });

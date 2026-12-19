@@ -79,11 +79,13 @@ export function useEnvironmentSetupAgent({
         })) ??
     '';
   const variants = modelOptions.find(option => option.id === model)?.variants ?? [];
-  const variant = getPreferredInitialVariant({
-    availableVariants: variants,
-    currentVariant: selectedVariant,
-    lastUsedVariant: model === lastSelected?.model ? (lastSelected.variant ?? null) : null,
-  });
+  const variant =
+    selectedVariant && variants.includes(selectedVariant)
+      ? selectedVariant
+      : getPreferredInitialVariant({
+          availableVariants: variants,
+          lastUsedVariant: model === lastSelected?.model ? (lastSelected.variant ?? null) : null,
+        });
 
   const repositoryError =
     repositories.length > 0 && !supportsAgentSetup(repositories)

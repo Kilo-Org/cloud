@@ -1203,6 +1203,7 @@ describe('NewSessionPanel model preferences', () => {
   }
 
   afterEach(() => {
+    mockModelCatalog = mockDefaultModelCatalog;
     mockModelPreferences = {
       lastSelected: null,
       isLoading: false,
@@ -1213,6 +1214,13 @@ describe('NewSessionPanel model preferences', () => {
 
   it('ignores stale localStorage model preferences when the server has none', async () => {
     reset();
+    mockModelCatalog = {
+      data: mockDefaultModelCatalog.data.map(model =>
+        model.id === 'model-1'
+          ? { ...model, opencode: { variants: { medium: {}, high: {} } } }
+          : model
+      ),
+    };
     mockStorage.set(staleModelKey, 'model-2');
     mockStorage.set(staleVariantsKey, JSON.stringify({ 'model-1': 'high' }));
     const dom = installLinkedomDom();
@@ -1229,8 +1237,11 @@ describe('NewSessionPanel model preferences', () => {
         request: { input: { model?: string; variant?: string } };
       };
       expect(draft.request.input.model).toBe('model-1');
-      expect(draft.request.input.variant).toBeUndefined();
-      expect(mockModelPreferences.setLastSelected).toHaveBeenCalledWith({ model: 'model-1' });
+      expect(draft.request.input.variant).toBe('medium');
+      expect(mockModelPreferences.setLastSelected).toHaveBeenCalledWith({
+        model: 'model-1',
+        variant: 'medium',
+      });
     } finally {
       act(() => root.unmount());
       dom.cleanup();

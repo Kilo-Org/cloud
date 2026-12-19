@@ -1,4 +1,5 @@
 import type { Context } from 'hono';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { E2E_CALLBACK_TOKEN_TTL_MS, type E2eCallbackSink } from '../persistence/E2eCallbackSink.js';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
@@ -24,47 +25,6 @@ const CALLBACK_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-
 
 export function isCallbackToken(token: string): boolean {
   return token.length === 36 && CALLBACK_TOKEN.test(token);
-}
-
-/** A body read that either fits the limit or was cancelled at the first excess byte. */
-export type BoundedBodyResult = { ok: true; bytes: Uint8Array } | { ok: false };
-
-/**
- * Read at most `limit` bytes from `stream`. The first byte over the limit
- * cancels the stream and fails, so a chunked or `Content-Length`-less body is
- * never fully buffered before the limit applies. `null` is an empty body.
- */
-export async function readBoundedBody(
-  stream: ReadableStream<Uint8Array> | null,
-  limit: number = E2E_CALLBACK_BODY_LIMIT_BYTES
-): Promise<BoundedBodyResult> {
-  if (!stream) return { ok: true, bytes: new Uint8Array(0) };
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-      total += value.byteLength;
-      if (total > limit) {
-        await reader.cancel();
-        return { ok: false };
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { ok: true, bytes };
 }
 
 function callbackSink(env: Env, token: string): DurableObjectStub<E2eCallbackSink> {
@@ -109,12 +69,14 @@ export async function handleCallbackIngest(c: Context<HonoContext>): Promise<Res
     return new Response('Payload too large', { status: 413 });
   }
 
-  const body = await readBoundedBody(c.req.raw.body);
-  if (!body.ok) {
-    return new Response('Payload too large', { status: 413 });
+  let raw = '';
+  if (c.req.raw.body) {
+    const body = await readBoundedStream(c.req.raw.body, E2E_CALLBACK_BODY_LIMIT_BYTES);
+    if (!body.ok) {
+      return new Response('Payload too large', { status: 413 });
+    }
+    raw = new TextDecoder().decode(body.bytes);
   }
-
-  const raw = new TextDecoder().decode(body.bytes);
   try {
     JSON.parse(raw);
   } catch {

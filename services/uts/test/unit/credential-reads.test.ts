@@ -47,6 +47,7 @@ const state = {
   shareLocks: 0,
   executes: 0,
   executed: [] as { sql: string; params: unknown[] }[],
+  selected: [] as Record<string, unknown>[],
 };
 
 function selectBuilder(fields: Record<string, unknown> | undefined) {
@@ -76,6 +77,7 @@ function selectBuilder(fields: Record<string, unknown> | undefined) {
     },
     then(onFulfilled?: (value: Row[]) => unknown, onRejected?: (reason: unknown) => unknown) {
       state.queries++;
+      if (fields) state.selected.push(fields);
       const rows = fields && ('pats' in fields || 'keys' in fields) ? state.rows : state.holderRows;
       return Promise.resolve(rows).then(onFulfilled, onRejected);
     },
@@ -117,6 +119,7 @@ beforeEach(() => {
   state.shareLocks = 0;
   state.executes = 0;
   state.executed = [];
+  state.selected = [];
 });
 
 describe('readPats', () => {
@@ -279,6 +282,27 @@ describe('readBotKeys', () => {
     expect(state.executes).toBe(1);
     expect(state.queries).toBe(1);
     expect(state.shareLocks).toBe(0);
+  });
+
+  it('filters revoked keys so the partial index predicate is implied', async () => {
+    state.rows = [
+      {
+        selectedSsoConnection: 'conn_1',
+        selectedSsoOrganization: 'org_1',
+        keys: [],
+      },
+    ];
+
+    await readBotKeys(
+      db,
+      { ...INPUT, orgId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' },
+      null,
+      LIVE_AUTHORITY
+    );
+
+    const { sql, params } = compiled(state.selected[0]?.keys);
+    expect(sql).toContain('"org_bot_keys"."status" <> $');
+    expect(params).toContain('revoked');
   });
 
   it('refuses a missing holder session without reading keys', async () => {

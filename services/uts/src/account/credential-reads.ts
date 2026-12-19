@@ -1,5 +1,5 @@
 import { UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
-import { and, eq, gt, inArray, isNotNull, notExists, or, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, ne, notExists, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
 import { authMethod } from '../db/tables';
@@ -256,6 +256,7 @@ export async function readBotKeys(
   const keys = orgBotKeys;
   const live = and(
     eq(keys.orgId, input.orgId),
+    ne(keys.status, 'revoked'),
     gt(keys.expiresAt, now),
     or(
       inArray(keys.status, ['active', 'kept']),

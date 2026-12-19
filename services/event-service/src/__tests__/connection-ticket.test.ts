@@ -109,7 +109,7 @@ it.each([false, true])('rechecks a device-bound ticket (lookup failure: %s)', as
       JSON.stringify({
         event: fails ? 'device_session_check_failed' : 'device_session_revoked',
         receiver: 'event-service',
-        stage: 'ticket_redeem',
+        stage: 'socket_admission',
       })
     );
   } finally {
@@ -159,6 +159,33 @@ describe('event-service WebSocket connection tickets', () => {
 
     expect(ticket).not.toContain('kilo.jwt.');
     expect(ticket).not.toMatch(/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/);
+  });
+
+  it('looks up a device session once per upgrade and zero times without one', async () => {
+    const deviceSessionId = crypto.randomUUID();
+    const { ticket: deviceTicket } = await storeTicket({
+      userId: 'user-single-device-lookup',
+      deviceSessionId,
+      expiresAt: Date.now() + 30_000,
+    });
+    selectAccountRows.mockClear();
+    const deviceUpgrade = await connect(deviceTicket);
+    expect(deviceUpgrade.status).toBe(101);
+    expect(deviceUpgrade.headers.get('Sec-WebSocket-Protocol')).toBe(ACCEPTED_PROTOCOL);
+    expect(selectAccountRows).toHaveBeenCalledTimes(1);
+    deviceUpgrade.webSocket?.accept();
+    deviceUpgrade.webSocket?.close();
+
+    const { ticket: plainTicket } = await storeTicket({
+      userId: 'user-no-device-lookup',
+      expiresAt: Date.now() + 30_000,
+    });
+    selectAccountRows.mockClear();
+    const plainUpgrade = await connect(plainTicket);
+    expect(plainUpgrade.status).toBe(101);
+    expect(selectAccountRows).not.toHaveBeenCalled();
+    plainUpgrade.webSocket?.accept();
+    plainUpgrade.webSocket?.close();
   });
 
   it('accepts a fresh ticket once and echoes only the constant subprotocol', async () => {

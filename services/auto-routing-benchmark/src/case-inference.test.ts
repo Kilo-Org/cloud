@@ -10,6 +10,7 @@ import {
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS,
   CASE_INFERENCE_GATEWAY_PATH,
+  CASE_INFERENCE_MAX_OUTPUT_TOKENS,
   caseInferenceApiFromPath,
   caseUpstreamHeaders,
   forwardCaseInference,
@@ -19,10 +20,15 @@ import {
   type CaseInferencePayer,
 } from './case-inference';
 import {
+  CASE_INFERENCE_MAX_REQUESTS,
+  CASE_INFERENCE_MAX_SPEND_MICRODOLLARS,
+} from './paid-case-store';
+import {
   BENCHMARK_CASE_STOP_HEADER as RUNNER_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS as RUNNER_CASE_STOP_REASONS,
 } from './cli-runner';
 
+const STOP = BENCHMARK_CASE_STOP_HEADER;
 const SECRET = 'synthetic-case-inference-secret';
 const GATEWAY = 'https://gateway.test';
 const MODEL_REQUEST_ID = '44444444-4444-4444-8444-444444444444';
@@ -58,6 +64,35 @@ let sqlite: ReturnType<typeof openPaidDatabase>['sqlite'];
 let db: D1Database;
 let upstream: { url: string; init: RequestInit }[];
 let gatewayReplies: Response[];
+
+const AT = '2026-01-01T00:00:00.000Z';
+
+function seedExecutedRequest(
+  input: { id?: string; generation?: number; state?: string } = {}
+): string {
+  const id = input.id ?? crypto.randomUUID();
+  sqlite
+    .prepare(
+      `INSERT INTO paid_model_requests
+        (id, engine_identity, model, variant, rep, case_id, generation, state, created_at,
+          updated_at)
+      VALUES (?, 'engine-test', 'vendor/alpha', 'high', 0, 'case-a', ?, ?, ?, ?)`
+    )
+    .run(id, input.generation ?? 1, input.state ?? 'admitted', AT, AT);
+  return id;
+}
+
+function seedAttemptUsage(modelRequestId: string, microdollars: number): void {
+  sqlite
+    .prepare(
+      `INSERT INTO paid_attempt_usage
+        (usage_id, model_request_id, request_id, engine_identity, model, variant, rep, case_id,
+          generation, owner_type, owner_id, microdollars, platform_covered, created_at)
+      VALUES (?, ?, '', 'engine-test', 'vendor/alpha', 'high', 0, 'case-a', 1, 'user', 'user-1',
+        ?, 0, ?)`
+    )
+    .run(crypto.randomUUID(), modelRequestId, microdollars, AT);
+}
 
 function seedRun(input: { status?: string; generation?: number; executorRunId?: string } = {}) {
   sqlite
@@ -349,6 +384,216 @@ describe('case inference handler', () => {
     expect(auto.status).toBe(400);
     expect(await auto.json()).toMatchObject({ error: { code: 'auto_model_refused' } });
     expect(upstream).toHaveLength(0);
+  });
+
+  it('rejects invalid and over-cap output token limits and completion fan-out', async () => {
+    const invalid = [
+      { max_tokens: 0 },
+      { max_tokens: 1.5 },
+      { max_completion_tokens: -1 },
+      { max_output_tokens: '100' },
+      { thinking: { budget_tokens: 0 } },
+      { n: 0 },
+    ];
+    for (const extra of invalid) {
+      const response = await handleCaseInference(deps(), {
+        api: 'chat/completions',
+        request: await request({ model: 'vendor/alpha', ...extra }),
+        db,
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: { code: 'invalid_token_limit' },
+      });
+    }
+
+    const overCap = [
+      { max_tokens: CASE_INFERENCE_MAX_OUTPUT_TOKENS + 1 },
+      { max_completion_tokens: CASE_INFERENCE_MAX_OUTPUT_TOKENS + 1 },
+      { max_output_tokens: CASE_INFERENCE_MAX_OUTPUT_TOKENS + 1 },
+      { thinking: { budget_tokens: CASE_INFERENCE_MAX_OUTPUT_TOKENS + 1 } },
+      { n: 2 },
+      { best_of: 2 },
+    ];
+    for (const extra of overCap) {
+      const response = await handleCaseInference(deps(), {
+        api: 'chat/completions',
+        request: await request({ model: 'vendor/alpha', ...extra }),
+        db,
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: { code: 'token_limit_exceeded' },
+      });
+    }
+    expect(upstream).toHaveLength(0);
+
+    gatewayReplies = [sse()];
+    const valid = await handleCaseInference(deps(), {
+      api: 'chat/completions',
+      request: await request({
+        model: 'vendor/alpha',
+        max_tokens: CASE_INFERENCE_MAX_OUTPUT_TOKENS,
+        thinking: { budget_tokens: CASE_INFERENCE_MAX_OUTPUT_TOKENS },
+        n: 1,
+        best_of: 1,
+      }),
+      db,
+    });
+    expect(valid.status).toBe(200);
+    expect(upstream).toHaveLength(1);
+  });
+
+  it('treats null token limits and fan-out fields as unset', async () => {
+    gatewayReplies = [sse()];
+    const response = await handleCaseInference(deps(), {
+      api: 'chat/completions',
+      request: await request({
+        model: 'vendor/alpha',
+        max_tokens: null,
+        max_completion_tokens: null,
+        max_output_tokens: null,
+        thinking: { budget_tokens: null },
+        n: null,
+        best_of: null,
+      }),
+      db,
+    });
+    expect(response.status).toBe(200);
+    expect(upstream).toHaveLength(1);
+  });
+
+  it('refuses a case generation that exhausted its request cap before selection', async () => {
+    for (let index = 0; index < CASE_INFERENCE_MAX_REQUESTS; index += 1) seedExecutedRequest();
+    const resolvePayer = vi.fn(async () => PAYER);
+    const response = await handleCaseInference(deps({ resolvePayer }), {
+      api: 'chat/completions',
+      request: await request(),
+      db,
+    });
+    expect(response.status).toBe(403);
+    expect(response.headers.get(STOP)).not.toBe('no_payer');
+    expect(await response.json()).toMatchObject({
+      error: { code: 'case_request_limit_exceeded' },
+    });
+    expect(resolvePayer).not.toHaveBeenCalled();
+    expect(upstream).toHaveLength(0);
+  });
+
+  it('refuses a case generation that exhausted its spend cap before selection', async () => {
+    const requestId = seedExecutedRequest();
+    seedAttemptUsage(requestId, CASE_INFERENCE_MAX_SPEND_MICRODOLLARS);
+    const resolvePayer = vi.fn(async () => PAYER);
+    const response = await handleCaseInference(deps({ resolvePayer }), {
+      api: 'chat/completions',
+      request: await request(),
+      db,
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: { code: 'case_spend_limit_exceeded' },
+    });
+    expect(resolvePayer).not.toHaveBeenCalled();
+    expect(upstream).toHaveLength(0);
+  });
+
+  it('re-checks the spend cap after reconciling prior receipts and before dispatch', async () => {
+    const requestId = seedExecutedRequest({ state: 'completed' });
+    const response = await handleCaseInference(
+      deps({
+        reconcilePayer: async () => {
+          seedAttemptUsage(requestId, CASE_INFERENCE_MAX_SPEND_MICRODOLLARS);
+        },
+      }),
+      {
+        api: 'chat/completions',
+        request: await request(),
+        db,
+      }
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: { code: 'case_spend_limit_exceeded' },
+    });
+    expect(upstream).toHaveLength(0);
+  });
+
+  it('turns a store cap refusal into the same terminal 403 without detaching', async () => {
+    const resolvePayer = vi.fn(async () => ({ refused: 'case_request_limit_exceeded' }));
+    const refusePayer = vi.fn(async () => true);
+    const response = await handleCaseInference(deps({ resolvePayer, refusePayer }), {
+      api: 'chat/completions',
+      request: await request(),
+      db,
+    });
+    expect(response.status).toBe(403);
+    expect(response.headers.get(STOP)).not.toBe('no_payer');
+    expect(await response.json()).toMatchObject({
+      error: { code: 'case_request_limit_exceeded' },
+    });
+    expect(refusePayer).not.toHaveBeenCalled();
+    expect(upstream).toHaveLength(0);
+  });
+
+  it('answers a confirmed gateway pre-upstream budget refusal with a terminal 403 and no detach', async () => {
+    const prior = seedExecutedRequest({ state: 'completed' });
+    const refusePayer = vi.fn(async () => true);
+    const response = await handleCaseInference(
+      deps({
+        refusePayer,
+        fetchImpl: (async (url: string, init: RequestInit) => {
+          upstream.push({ url, init });
+          // Another request spends the generation to its cap while this one is at the gateway.
+          seedAttemptUsage(prior, CASE_INFERENCE_MAX_SPEND_MICRODOLLARS);
+          return new Response(
+            JSON.stringify({
+              error: { code: 'pre_upstream_refused', reason: 'pre_upstream_refused' },
+            }),
+            {
+              status: 403,
+              headers: { 'content-type': 'application/json', ...admissionHeaders('refused') },
+            }
+          );
+        }) as unknown as typeof fetch,
+      }),
+      {
+        api: 'chat/completions',
+        request: await request(),
+        db,
+      }
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.get(STOP)).not.toBe('no_payer');
+    expect(await response.json()).toMatchObject({
+      error: { code: 'case_budget_exceeded' },
+    });
+    expect(refusePayer).not.toHaveBeenCalled();
+    expect(upstream).toHaveLength(1);
+  });
+
+  it('keeps a gateway pre-upstream refusal generic when no cap was exhausted', async () => {
+    gatewayReplies = [
+      new Response(
+        JSON.stringify({ error: { code: 'pre_upstream_refused', reason: 'pre_upstream_refused' } }),
+        {
+          status: 403,
+          headers: { 'content-type': 'application/json', ...admissionHeaders('refused') },
+        }
+      ),
+    ];
+    const refusePayer = vi.fn(async () => true);
+    const response = await handleCaseInference(deps({ refusePayer }), {
+      api: 'chat/completions',
+      request: await request(),
+      db,
+    });
+    expect(response.status).toBe(403);
+    expect(response.headers.get(STOP)).toBe('infra_unavailable');
+    expect(await response.json()).toMatchObject({
+      error: { code: 'admission_unknown' },
+    });
+    expect(refusePayer).not.toHaveBeenCalled();
+    expect(upstream).toHaveLength(1);
   });
 
   it('fails closed when no payer boundary is configured, never inventing a payer', async () => {

@@ -178,6 +178,7 @@ describe('resolveScopedChildSession', () => {
     expect(result.kind).toBe('ok');
     if (result.kind !== 'ok') return;
     expect(result.rootScopeId).toBe('workspace_root');
+    expect(result.memberRootSessionId).toBe(memberRootId);
     expect(fake.selectConditions).toHaveLength(1);
     expect(fake.ancestryQueries).toHaveLength(1);
   });

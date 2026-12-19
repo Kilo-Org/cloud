@@ -16,13 +16,49 @@ export const SESSION_ACCESS_CACHE_TTL_MS = 60_000;
  */
 export const SESSION_ACCESS_TOMBSTONE_TTL_MS = 24 * 60 * 60 * 1000;
 
+/** Hard cap on cached scoped child-session resolutions per user. */
+export const MAX_SCOPED_CHILD_CACHE_ENTRIES = 128;
+
 const DELETED_SESSION_KEY_PREFIX = 'deletedSession/';
+const SCOPED_CHILD_KEY_PREFIX = 'scopedChild/';
 
 export type CachedSessionAccess = {
   sessionId: string;
   organizationId: string | null;
   cloudAgentSessionScopeId: string | null;
 };
+
+export type CachedScopedChildAccess = {
+  sessionId: string;
+  organizationId: string | null;
+  cloudAgentSessionScopeId: string;
+  cloudAgentWorktreeId: string;
+  memberRootKiloSessionId: string;
+};
+
+type StoredScopedChildAccess = {
+  organizationId: string | null;
+  cloudAgentSessionScopeId: string;
+  cloudAgentWorktreeId: string;
+  memberRootKiloSessionId: string;
+  expiresAt: number;
+};
+
+function scopedChildKey(sessionId: string): string {
+  return `${SCOPED_CHILD_KEY_PREFIX}${sessionId}`;
+}
+
+function isStoredScopedChildAccess(value: unknown): value is StoredScopedChildAccess {
+  if (typeof value !== 'object' || value === null) return false;
+  const entry = value as Record<string, unknown>;
+  return (
+    (entry.organizationId === null || typeof entry.organizationId === 'string') &&
+    typeof entry.cloudAgentSessionScopeId === 'string' &&
+    typeof entry.cloudAgentWorktreeId === 'string' &&
+    typeof entry.memberRootKiloSessionId === 'string' &&
+    typeof entry.expiresAt === 'number'
+  );
+}
 
 /**
  * Strongly-consistent per-user cache of recently validated session access.
@@ -68,6 +104,62 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     return;
   }
 
+  async getScopedChildAccess(sessionId: string): Promise<CachedScopedChildAccess | null> {
+    if (this.tombstoneExpiresAt(sessionId) !== null) return null;
+    const key = scopedChildKey(sessionId);
+    const stored = this.ctx.storage.kv.get<unknown>(key);
+    if (stored === undefined) return null;
+    if (!isStoredScopedChildAccess(stored)) {
+      this.ctx.storage.kv.delete(key);
+      return null;
+    }
+    if (stored.expiresAt <= Date.now()) {
+      this.ctx.storage.kv.delete(key);
+      return null;
+    }
+    return {
+      sessionId,
+      organizationId: stored.organizationId,
+      cloudAgentSessionScopeId: stored.cloudAgentSessionScopeId,
+      cloudAgentWorktreeId: stored.cloudAgentWorktreeId,
+      memberRootKiloSessionId: stored.memberRootKiloSessionId,
+    };
+  }
+
+  async putScopedChildValidated(access: CachedScopedChildAccess): Promise<void> {
+    if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
+    const scopeKey = `cloudAgentScope/${access.sessionId}`;
+    const scopeIdentity = JSON.stringify([access.cloudAgentSessionScopeId, access.organizationId]);
+    const existingScope = this.ctx.storage.kv.get(scopeKey);
+    if (existingScope !== undefined && existingScope !== scopeIdentity) return;
+
+    const key = scopedChildKey(access.sessionId);
+    const now = Date.now();
+    const existing = this.ctx.storage.kv.get<unknown>(key);
+    if (existing !== undefined && isStoredScopedChildAccess(existing)) {
+      if (
+        existing.expiresAt > now &&
+        (existing.organizationId !== access.organizationId ||
+          existing.cloudAgentSessionScopeId !== access.cloudAgentSessionScopeId ||
+          existing.cloudAgentWorktreeId !== access.cloudAgentWorktreeId ||
+          existing.memberRootKiloSessionId !== access.memberRootKiloSessionId)
+      ) {
+        return;
+      }
+    }
+
+    this.pruneScopedChildEntries(now, key);
+    this.ctx.storage.kv.put(scopeKey, scopeIdentity);
+    const stored: StoredScopedChildAccess = {
+      organizationId: access.organizationId,
+      cloudAgentSessionScopeId: access.cloudAgentSessionScopeId,
+      cloudAgentWorktreeId: access.cloudAgentWorktreeId,
+      memberRootKiloSessionId: access.memberRootKiloSessionId,
+      expiresAt: now + SESSION_ACCESS_CACHE_TTL_MS,
+    };
+    this.ctx.storage.kv.put(key, stored);
+  }
+
   async putValidated(access: CachedSessionAccess): Promise<void> {
     if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
     const scopeKey = `cloudAgentScope/${access.sessionId}`;
@@ -109,18 +201,30 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
       Date.now() + SESSION_ACCESS_TOMBSTONE_TTL_MS
     );
     this.ctx.storage.kv.delete(`cloudAgentScope/${sessionId}`);
+    this.ctx.storage.kv.delete(scopedChildKey(sessionId));
     this.db.delete(sessions).where(eq(sessions.session_id, sessionId)).run();
   }
 
   async remove(sessionId: string): Promise<void> {
+    this.ctx.storage.kv.delete(scopedChildKey(sessionId));
     this.db.delete(sessions).where(eq(sessions.session_id, sessionId)).run();
   }
 
   async invalidateOrganization(organizationId: string): Promise<void> {
+    for (const [key, value] of this.ctx.storage.kv.list<unknown>({
+      prefix: SCOPED_CHILD_KEY_PREFIX,
+    })) {
+      if (isStoredScopedChildAccess(value) && value.organizationId === organizationId) {
+        this.ctx.storage.kv.delete(key);
+      }
+    }
     this.db.delete(sessions).where(eq(sessions.organization_id, organizationId)).run();
   }
 
   async invalidateAll(): Promise<void> {
+    for (const [key] of this.ctx.storage.kv.list<unknown>({ prefix: SCOPED_CHILD_KEY_PREFIX })) {
+      this.ctx.storage.kv.delete(key);
+    }
     this.db.delete(sessions).run();
   }
 
@@ -142,6 +246,26 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     if (stored > now) return stored;
     this.ctx.storage.kv.delete(key);
     return null;
+  }
+
+  /** Drops expired scoped child entries and evicts the oldest ones past the hard cap. */
+  private pruneScopedChildEntries(now: number, currentKey: string): void {
+    const live: Array<{ key: string; expiresAt: number }> = [];
+    for (const [key, value] of this.ctx.storage.kv.list<unknown>({
+      prefix: SCOPED_CHILD_KEY_PREFIX,
+    })) {
+      if (!isStoredScopedChildAccess(value) || value.expiresAt <= now) {
+        this.ctx.storage.kv.delete(key);
+        continue;
+      }
+      live.push({ key, expiresAt: value.expiresAt });
+    }
+    if (live.some(entry => entry.key === currentKey)) return;
+    live.sort((a, b) => a.expiresAt - b.expiresAt);
+    while (live.length >= MAX_SCOPED_CHILD_CACHE_ENTRIES) {
+      const oldest = live.shift();
+      if (oldest) this.ctx.storage.kv.delete(oldest.key);
+    }
   }
 
   /** Drops lapsed tombstones and upgrades legacy boolean ones, so per-user storage stays bounded. */

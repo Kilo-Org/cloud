@@ -53,6 +53,7 @@ export const UTS_FACTORY_WORKFLOW_VERIFY_PATH = '/internal/workflow-grants/verif
 export const UTS_FACTORY_WORKFLOW_VERIFY_SCOPE = STS_UTS_WORKFLOW_GRANT_VERIFY.scope;
 export const UTS_FACTORY_WORKFLOW_RECOVER_PATH = '/internal/workflow-grants/recover-factory';
 export const UTS_FACTORY_WORKFLOW_REVOKE_PATH = '/internal/workflow-grants/revoke-factory';
+export const UTS_FACTORY_WORKFLOW_INACTIVE_HEADER = 'X-Kilo-Factory-Grant-Inactive';
 export const UTS_FACTORY_WORKFLOW_MANAGE_SCOPE = STS_UTS_FACTORY_WORKFLOW_MANAGE.scope;
 
 const canonicalUuid = z.uuid().transform(value => value.toLowerCase());

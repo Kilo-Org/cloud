@@ -19,6 +19,7 @@ import {
   readApproval,
   revokeApproval,
   sameBinding,
+  startApprovalIssuance,
   transitionApproval,
 } from '@/lib/factory-workflows/approval-state';
 
@@ -95,7 +96,11 @@ export async function POST(request: Request) {
       browserGrantHandle(setup, auth, request.headers.get('cookie')),
     ]);
     if (eligibility.status !== 'eligible' || !handle) return back();
-    const issuing = await transitionApproval(key, eligibility.approval, 'issuing');
+    const issuing = await startApprovalIssuance(
+      key,
+      eligibility.approval,
+      eligibility.ssoPolicyPin
+    );
     if (!issuing) return back();
 
     const result = await setup.browser.client.createWorkflowGrant(handle, {

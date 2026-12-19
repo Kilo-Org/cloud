@@ -1,5 +1,7 @@
+import { deriveFactoryWorkflowGrantId } from '@kilocode/uts-contracts';
 import {
   authenticatedFactoryRequest,
+  currentApprovalSso,
   currentRepository,
   factoryApprovalSetup,
   recoverFactoryGrant,
@@ -18,6 +20,7 @@ import {
   sameRepository,
   transitionApproval,
   type Approval,
+  type DispatchVerification,
 } from '@/lib/factory-workflows/approval-state';
 import { readBoundedJson, BoundedJsonTooLargeError } from '@/lib/auth/bounded-json';
 import { isAppOriginRequest } from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -108,6 +111,60 @@ async function approvalStatus(setup: FactoryApprovalSetup, key: string, record: 
   });
 }
 
+async function verifyDispatch(setup: FactoryApprovalSetup, request: DispatchVerification) {
+  const denied = () => reply({ error: 'dispatch_denied' }, 403);
+  if (request.deployment !== setup.deployment || request.organizationId !== setup.organizationId)
+    return denied();
+
+  try {
+    const key = approvalKey(
+      setup.browser.appOrigin,
+      setup.deployment,
+      request.factory.activationVersion
+    );
+    const record = await readApproval(key);
+    if (
+      !record ||
+      record.phase !== 'approved' ||
+      !record.revision ||
+      !record.ssoPolicyPin ||
+      !sameBinding(record.binding, request) ||
+      !record.repository?.liveInventory ||
+      record.repository.associationId !== request.integrationId
+    ) {
+      return denied();
+    }
+
+    const expectedGrantId = await deriveFactoryWorkflowGrantId({
+      accountId: record.binding.userId,
+      idempotencyKey: record.idempotencyKey,
+      environment: 'development',
+    });
+    if (request.grantId !== expectedGrantId) return denied();
+
+    const grantId = await recoverFactoryGrant(setup, record, { requireExplicitRefusal: true });
+    if (grantId === null) return denied();
+    if (grantId !== expectedGrantId) throw new Error('Unexpected recovered grant');
+    const current = await currentRepository(record.binding, record.repository);
+    if (
+      !current?.repository.liveInventory ||
+      !sameRepository(record.repository, current.repository)
+    )
+      return denied();
+    const sso = await currentApprovalSso(record.binding.organizationId);
+    if (sso?.pin !== record.ssoPolicyPin) {
+      // Fence this activation immediately; the consent status/revoke flow settles the UTS revocation.
+      await transitionApproval(key, record, 'revoking');
+      return denied();
+    }
+    const latest = await readApproval(key);
+    if (latest?.phase !== 'approved' || latest.revision !== record.revision) return denied();
+    return reply({ status: 'verified', ...request });
+  } catch {
+    return reply({ error: 'dispatch_unavailable' }, 503);
+  }
+}
+
 export async function POST(request: Request) {
   try {
     const setup = factoryApprovalSetup();
@@ -118,6 +175,10 @@ export async function POST(request: Request) {
       return reply({ error: 'unauthorized' }, 401);
     const body = handoffRequestSchema.safeParse(await readBoundedJson(request, 4096));
     if (!body.success) return reply({ error: 'invalid_request' }, 400);
+    if (body.data.action === 'verify') {
+      const { action: _action, ...verification } = body.data;
+      return await verifyDispatch(setup, verification);
+    }
     const { action, ...binding } = body.data;
     if (
       binding.deployment !== setup.deployment ||

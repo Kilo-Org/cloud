@@ -3,7 +3,7 @@ export function normalizeOpenRouterEndpointSlug(slug: string): string {
   return slug.trim().toLowerCase();
 }
 
-export function isOpenRouterEndpointVariantSlug(slug: string): boolean {
+export function isOpenRouterSpecificEndpointSlug(slug: string): boolean {
   return normalizeOpenRouterEndpointSlug(slug).includes('/');
 }
 
@@ -17,7 +17,7 @@ const openRouterTierSlugSuffixes = new Set([
   'ultrafast',
 ]);
 
-function canonicalOpenRouterEndpointSlug(slug: string): string {
+export function canonicalOpenRouterEndpointSlug(slug: string): string {
   const segments = normalizeOpenRouterEndpointSlug(slug).split('/');
   const lastSegment = segments.at(-1);
   if (lastSegment === 'fast') segments[segments.length - 1] = 'priority';

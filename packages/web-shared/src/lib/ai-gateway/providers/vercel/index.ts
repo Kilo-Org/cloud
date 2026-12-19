@@ -11,7 +11,7 @@ import {
   normalizeVercelInferenceProviderIdForRouting,
   openRouterEndpointSlugMatches,
   openRouterToVercelInferenceProviderIdsForRouting,
-  isOpenRouterEndpointVariantSlug,
+  isOpenRouterSpecificEndpointSlug,
   VertexCredentialsSchema,
   VercelUserByokInferenceProviderIdSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
@@ -212,7 +212,7 @@ function endpointAllowedByProviderSettings(
 }
 
 /**
- * Whether the first explicitly ordered endpoint is an OpenRouter endpoint variant Vercel cannot
+ * Whether the first explicitly ordered endpoint is a specific OpenRouter endpoint Vercel cannot
  * represent. A later base-provider fallback can still run on OpenRouter, but Vercel cannot honor
  * the caller's first preference at all.
  */
@@ -221,7 +221,7 @@ async function prefersOpenRouterForEndpointOrder(
   provider: OpenRouterProviderConfig | undefined
 ): Promise<boolean> {
   const preferredEndpoint = provider?.order?.[0];
-  if (!preferredEndpoint || !isOpenRouterEndpointVariantSlug(preferredEndpoint)) return false;
+  if (!preferredEndpoint || !isOpenRouterSpecificEndpointSlug(preferredEndpoint)) return false;
   if (provider?.allow_fallbacks === false) return true;
 
   const openRouterModels = await readCachedWithSource(getOpenRouterModelsMetadataFromDatabase);
@@ -485,7 +485,7 @@ export async function canRouteToVercel(
     openRouterToVercelInferenceProviderIdsForRouting(provider.only).length === 0
   ) {
     console.debug(
-      '[shouldRouteToVercel] none of the requested endpoint variants are representable on Vercel'
+      '[shouldRouteToVercel] none of the requested endpoint-specific slugs are representable on Vercel'
     );
     return false;
   }

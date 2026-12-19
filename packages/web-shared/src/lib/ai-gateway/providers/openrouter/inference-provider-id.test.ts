@@ -112,6 +112,9 @@ describe('inference provider ids', () => {
     expect(openRouterEndpointSlugMatches('fireworks/spot', 'fireworks/spot/us')).toBe(true);
     expect(openRouterEndpointSlugMatches('fireworks/spot', 'fireworks/spot/flex')).toBe(false);
     expect(openRouterEndpointSlugMatches('fireworks/spot/flex', 'fireworks')).toBe(false);
+    expect(openRouterEndpointSlugMatches('baseten/fp4', 'baseten/fp4/us')).toBe(true);
+    expect(openRouterEndpointSlugMatches('baseten/fp4', 'baseten/fp4/us/priority')).toBe(false);
+    expect(openRouterEndpointSlugMatches('baseten/fp4/us', 'baseten/fp4/us/priority')).toBe(false);
     expect(openRouterEndpointSlugMatches('openai/fast', 'openai/priority')).toBe(true);
     expect(openRouterEndpointSlugMatches('Fireworks/Spot/Flex ', 'fireworks/spot/flex')).toBe(true);
   });

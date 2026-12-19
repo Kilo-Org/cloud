@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { OpenRouterProviderConfig } from './providers/openrouter/types';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
-  normalizeOpenRouterEndpointSlug,
+  canonicalOpenRouterEndpointSlug,
   openRouterEndpointSlugMatches,
 } from './providers/openrouter/endpoint-slug';
 
@@ -45,7 +45,10 @@ function intersectEndpointSlugLists(first: readonly string[], second: readonly s
       } else if (openRouterEndpointSlugMatches(firstSlug, secondSlug)) {
         overlap = secondSlug;
       }
-      if (overlap) intersections.set(normalizeOpenRouterEndpointSlug(overlap), overlap);
+      if (overlap) {
+        const canonical = canonicalOpenRouterEndpointSlug(overlap);
+        intersections.set(canonical, canonical);
+      }
     }
   }
 

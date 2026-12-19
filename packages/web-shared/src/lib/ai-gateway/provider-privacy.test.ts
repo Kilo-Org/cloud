@@ -166,6 +166,30 @@ describe('composeProviderPreferences', () => {
     ).toEqual({ kind: 'none' });
   });
 
+  it('normalizes the endpoint spelling it forwards upstream', () => {
+    const requestProvider: OpenRouterProviderConfig = { only: [' Fireworks/Spot/Flex '] };
+
+    expect(
+      composeProviderPreferences({
+        requestProvider,
+        organizationOnly: ['fireworks'],
+        effectivePrivacy: getEffectiveProviderPrivacy(requestProvider),
+      })
+    ).toEqual({ kind: 'eligible', provider: { only: ['fireworks/spot/flex'] } });
+  });
+
+  it('dedupes interchangeable fast and priority endpoint spellings', () => {
+    const requestProvider: OpenRouterProviderConfig = { only: ['openai/fast', 'openai/priority'] };
+
+    expect(
+      composeProviderPreferences({
+        requestProvider,
+        organizationOnly: ['openai/priority'],
+        effectivePrivacy: getEffectiveProviderPrivacy(requestProvider),
+      })
+    ).toEqual({ kind: 'eligible', provider: { only: ['openai/priority'] } });
+  });
+
   it('drops an ignored provider from the intersection and keeps the ignore list', () => {
     const requestProvider: OpenRouterProviderConfig = {
       only: ['openai', 'azure'],

@@ -4,9 +4,9 @@ import { ByokPrivateProviderIdSchema, type ByokPrivateProviderId } from '@kiloco
 // The canonical provider-slug rule lives in app-shared so the mobile editor and
 // every web read path compare with the same rule.
 import { normalizeInferenceProviderId as normalizeInferenceProviderIdFromAppShared } from '@kilocode/app-shared/organizations/model-access-providers';
-import { isOpenRouterEndpointVariantSlug, normalizeOpenRouterEndpointSlug } from './endpoint-slug';
+import { isOpenRouterSpecificEndpointSlug, normalizeOpenRouterEndpointSlug } from './endpoint-slug';
 
-export { isOpenRouterEndpointVariantSlug, openRouterEndpointSlugMatches } from './endpoint-slug';
+export { isOpenRouterSpecificEndpointSlug, openRouterEndpointSlugMatches } from './endpoint-slug';
 
 // To sync the provider lists in this file with the live OpenRouter and Vercel AI Gateway
 // catalogs, follow the inference-provider-sync skill (.kilo/skills/inference-provider-sync).
@@ -329,13 +329,13 @@ export function openRouterToVercelInferenceProviderId(providerId: string): strin
 }
 
 /**
- * The Vercel provider for a base OpenRouter provider slug, or null for an endpoint variant.
+ * The Vercel provider for a base OpenRouter provider slug, or null for a specific endpoint.
  * Vercel's routing namespace names providers rather than OpenRouter endpoint variants, so mapping
  * `fireworks/spot/flex` to `fireworks` would silently widen the caller's constraint.
  */
 export function openRouterToVercelInferenceProviderIdForRouting(providerId: string): string | null {
   const normalizedSlug = normalizeOpenRouterEndpointSlug(providerId);
-  if (isOpenRouterEndpointVariantSlug(normalizedSlug)) return null;
+  if (isOpenRouterSpecificEndpointSlug(normalizedSlug)) return null;
   return openRouterToVercelInferenceProviderId(normalizedSlug);
 }
 

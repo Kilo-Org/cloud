@@ -225,6 +225,7 @@ function authorizeRest(
   let owner: string;
   let name: string;
   let rest: string[];
+  let archiveUrl = url;
   if (parts[1] === 'repositories') {
     // `/repositories/<id>` addresses only the granted repository, by its numeric ID.
     const id = /^[1-9][0-9]*$/.test(parts[2] ?? '') ? Number(parts[2]) : NaN;
@@ -234,6 +235,8 @@ function authorizeRest(
     owner = grant.repository.owner;
     name = grant.repository.name;
     rest = parts.slice(3);
+    archiveUrl = new URL(url.href);
+    archiveUrl.pathname = ['', 'repos', owner, name, ...rest].join('/');
   } else {
     // Decode only path components after the owner/repository boundary.
     if (
@@ -250,7 +253,7 @@ function authorizeRest(
   const path = decodeURIComponent(rest.join('/'));
   const download = () => repositoryRead(owner, name, grant);
   if (read) {
-    if (getGitHubTaskArchive(url)) return download();
+    if (getGitHubTaskArchive(archiveUrl)) return download();
     const allowed =
       path === '' ||
       /^(?:contents(?:\/.*)?|readme|branches(?:\/[^/]+)?|tags|languages)$/.test(path) ||

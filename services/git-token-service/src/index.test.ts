@@ -2425,6 +2425,66 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['https://api.github.com/repositories/101/pulls', { success: true, source: 'installation' }],
+    [
+      'https://api.github.com/repositories/202/pulls',
+      { success: false, reason: 'repository_mismatch' },
+    ],
+  ])(
+    'verifies an installation numeric repository path through the GitHub egress: %s',
+    async (requestUrl, expected) => {
+      const service = createService();
+      const issued = await service.issueGitHubSessionCapability({
+        githubRepo: 'acme/repo',
+        userId: 'user_1',
+        outboundContainerId,
+      });
+      if (!issued.success) throw new Error('Expected legacy issuance');
+      expect(issued).toMatchObject({ source: 'installation' });
+      const egressFetch = vi.fn(async () => Response.json({ id: 101, full_name: 'acme/repo' }));
+      egressMocks.forInstallation.mockResolvedValue(egressFetch);
+      vi.mocked(fetch).mockClear();
+
+      const result = await service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId,
+        requestMethod: 'GET',
+        requestUrl,
+      });
+
+      expect(result).toMatchObject(expected);
+      expect(egressMocks.forInstallation).toHaveBeenCalledWith('123');
+      expect(egressFetch).toHaveBeenCalledWith(
+        'https://api.github.com/repos/acme/repo',
+        expect.objectContaining({ redirect: 'manual' })
+      );
+      expect(fetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it('fails closed when the installation egress cannot be resolved for a numeric repository path', async () => {
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId,
+    });
+    if (!issued.success) throw new Error('Expected legacy issuance');
+    egressMocks.forInstallation.mockRejectedValue(new Error('egress unavailable'));
+    vi.mocked(fetch).mockClear();
+
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId,
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repositories/101/pulls',
+      })
+    ).resolves.toEqual({ success: false, reason: 'source_unavailable' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('issues an opaque GitHub capability while preserving non-secret attribution metadata', async () => {
     const result = await createService().issueGitHubSessionCapability({
       githubRepo: 'Acme/Repo',

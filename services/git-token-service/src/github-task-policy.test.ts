@@ -39,6 +39,21 @@ describe('numeric GitHub repository paths', () => {
       expect(authorize({ method: 'GET', url })).toEqual(read);
     }
   );
+  it.each([`${numeric}/tarball`, `${numeric}/zipball/main`, `${numeric}/tarball/v1.0.0`])(
+    'reads an archive of the granted repository by numeric ID: %s',
+    url => {
+      expect(authorize({ method: 'GET', url })).toEqual(read);
+    }
+  );
+  it.each([
+    'https://api.github.com/repositories/202/tarball',
+    'https://api.github.com/repositories/202/zipball/main',
+  ])('rejects an archive of another numeric repository ID: %s', url => {
+    expect(authorize({ method: 'GET', url })).toEqual({
+      allowed: false,
+      reason: 'repository_mismatch',
+    });
+  });
   it('applies the repository write policy to the granted numeric ID', () => {
     expect(authorize(json(`${numeric}/issues/42/comments`, { body: 'done' }))).toEqual(write);
     expect(authorize(json(`${numeric}/hooks`, { name: 'web' }))).toEqual({

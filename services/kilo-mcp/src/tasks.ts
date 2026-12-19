@@ -314,9 +314,12 @@ async function resolveTaskSnapshot(
   }
 
   // Session has no initialMessageId recorded yet — fall back to getSession execution state.
+  if (!session) {
+    throw new JsonRpcFailure(-32602, `Task not found: "${taskId}".`);
+  }
   return {
-    task: sessionFallbackToTask(session!),
-    session: session!,
+    task: sessionFallbackToTask(session),
+    session,
   };
 }
 

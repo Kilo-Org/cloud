@@ -174,7 +174,8 @@ export const runDebugChrome = async (options: DebugChromeOptions): Promise<void>
 
   const raceShutdown = async <Result>(
     operation: () => Promise<Result>,
-    handleLateResolution?: (value: Result) => void | Promise<void>
+    handleLateResolution?: (value: Result) => void | Promise<void>,
+    handleLateFailure?: () => void | Promise<void>
   ): Promise<Result> => {
     if (shutdownRequested) {
       throw new ShutdownInterruptError();
@@ -183,11 +184,21 @@ export const runDebugChrome = async (options: DebugChromeOptions): Promise<void>
     const result = await Promise.race([shutdownWatcher, pending]);
     if (result === shutdownSentinel) {
       void (async () => {
+        let value: Result;
         try {
-          const value = await pending;
+          value = await pending;
+        } catch {
+          try {
+            await handleLateFailure?.();
+          } catch {
+            // Interrupted work failure cleanup is best-effort.
+          }
+          return;
+        }
+        try {
           await handleLateResolution?.(value);
         } catch {
-          // Interrupted work that fails late is best-effort to clean up.
+          // Interrupted work that resolves late is best-effort to clean up.
         }
       })();
       throw new ShutdownInterruptError();
@@ -209,9 +220,13 @@ export const runDebugChrome = async (options: DebugChromeOptions): Promise<void>
     const context = await raceShutdown(
       () => options.launchContext(userDataDir, options.extensionPath),
       async late => {
-        await late.close();
-        await removeDir(userDataDir);
-      }
+        try {
+          await late.close();
+        } finally {
+          await removeDir(userDataDir);
+        }
+      },
+      () => removeDir(userDataDir)
     );
     resources.context = context;
     const [existingServiceWorker] = context.serviceWorkers();

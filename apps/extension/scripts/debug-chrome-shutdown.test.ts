@@ -1,5 +1,5 @@
 /* eslint-disable import/no-nodejs-modules, promise/avoid-new -- exercises deferred startup interruption and temporary profile cleanup. */
-import { access, mkdtemp, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -9,6 +9,11 @@ const createProfileDir = async (): Promise<string> => {
   const dir = await mkdtemp(join(tmpdir(), 'kilo-debug-test-'));
   await writeFile(join(dir, 'Preferences'), '{}');
   return dir;
+};
+
+const recreateProfileDir = async (dir: string): Promise<void> => {
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'Preferences'), '{}');
 };
 
 describe('chrome debug startup shutdown handling', () => {
@@ -56,6 +61,7 @@ describe('chrome debug startup shutdown handling', () => {
       close: vi.fn(async () => {
         contextCloseCalls += 1;
         await Promise.resolve();
+        await recreateProfileDir(userDataDir);
         contextClosed.request();
       }),
       newPage: vi.fn(() => Promise.reject(new Error('unexpected page'))),
@@ -94,7 +100,105 @@ describe('chrome debug startup shutdown handling', () => {
     await contextClosed.promise;
     expect(contextCloseCalls).toBe(1);
     expect(context.newPage).not.toHaveBeenCalled();
-    await expect(access(userDataDir)).rejects.toThrow('ENOENT');
+    await vi.waitFor(async () => {
+      await expect(access(userDataDir)).rejects.toThrow('ENOENT');
+    });
+  });
+
+  it('removes a late profile even when closing the late context fails', async () => {
+    const shutdown = createShutdownSignal();
+    const userDataDir = await createProfileDir();
+    const contextClosed = createShutdownSignal();
+    let launchStartedResolve: () => void = () => {};
+    const launchStarted = new Promise<void>(resolve => {
+      launchStartedResolve = resolve;
+    });
+    const context = {
+      close: vi.fn(async () => {
+        await Promise.resolve();
+        await recreateProfileDir(userDataDir);
+        contextClosed.request();
+        throw new Error('context close failed');
+      }),
+      newPage: vi.fn(() => Promise.reject(new Error('unexpected page'))),
+      serviceWorkers: vi.fn(() => []),
+      waitForEvent: vi.fn(() => Promise.reject(new Error('unexpected event'))),
+    };
+    let resolveLaunchContext: (value: typeof context) => void = () => {};
+
+    const run = runDebugChrome({
+      accessManifest: () => Promise.resolve(),
+      createUserDataDir: () => Promise.resolve(userDataDir),
+      extensionPath: '/extension',
+      launchContext: () => {
+        const pending = new Promise<typeof context>(resolve => {
+          resolveLaunchContext = resolve;
+        });
+        launchStartedResolve();
+        return pending;
+      },
+      log: () => {},
+      shutdown: shutdown.promise,
+      startFixtureServer: () =>
+        Promise.resolve({
+          close: async () => {
+            await Promise.resolve();
+          },
+          url: 'https://example.test',
+        }),
+    });
+
+    await launchStarted;
+    shutdown.request();
+    await expect(run).rejects.toThrow('interrupted by shutdown signal');
+
+    resolveLaunchContext(context);
+    await contextClosed.promise;
+    await vi.waitFor(async () => {
+      await expect(access(userDataDir)).rejects.toThrow('ENOENT');
+    });
+  });
+
+  it('removes a late profile when the launch rejects after shutdown interrupts startup', async () => {
+    const shutdown = createShutdownSignal();
+    const userDataDir = await createProfileDir();
+    let launchStartedResolve: () => void = () => {};
+    const launchStarted = new Promise<void>(resolve => {
+      launchStartedResolve = resolve;
+    });
+    let rejectLaunchContext: (error: Error) => void = () => {};
+
+    const run = runDebugChrome({
+      accessManifest: () => Promise.resolve(),
+      createUserDataDir: () => Promise.resolve(userDataDir),
+      extensionPath: '/extension',
+      launchContext: () => {
+        const pending = new Promise<never>((_resolve, reject) => {
+          rejectLaunchContext = reject;
+        });
+        launchStartedResolve();
+        return pending;
+      },
+      log: () => {},
+      shutdown: shutdown.promise,
+      startFixtureServer: () =>
+        Promise.resolve({
+          close: async () => {
+            await Promise.resolve();
+          },
+          url: 'https://example.test',
+        }),
+    });
+
+    await launchStarted;
+    shutdown.request();
+    await expect(run).rejects.toThrow('interrupted by shutdown signal');
+
+    await recreateProfileDir(userDataDir);
+    rejectLaunchContext(new Error('launch failed late'));
+    await vi.waitFor(async () => {
+      await expect(access(userDataDir)).rejects.toThrow('ENOENT');
+    });
   });
 
   it('closes a fixture server that starts after shutdown interrupts startup', async () => {

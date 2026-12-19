@@ -1,3 +1,6 @@
+import type * as pg from 'pg';
+import type * as drizzleNodePg from 'drizzle-orm/node-postgres';
+import type { DISCORD_RUN_STREAM_PATHS } from '@kilocode/uts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   botRuntimeDelegations,
@@ -34,7 +37,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('pg', async importOriginal => {
-  const actual = await importOriginal<typeof import('pg')>();
+  const actual = await importOriginal<typeof pg>();
   class FakeClient {
     connected = false;
     constructor() {
@@ -124,7 +127,7 @@ function fakeDb() {
 }
 
 vi.mock('drizzle-orm/node-postgres', async importOriginal => {
-  const actual = await importOriginal<typeof import('drizzle-orm/node-postgres')>();
+  const actual = await importOriginal<typeof drizzleNodePg>();
   return {
     ...actual,
     drizzle: () => fakeDb(),
@@ -148,10 +151,7 @@ const LINK = {
   organizationId: ORG_ID,
 };
 
-function request(
-  path: keyof typeof import('@kilocode/uts-contracts').DISCORD_RUN_STREAM_PATHS,
-  body: unknown
-) {
+function request(path: keyof typeof DISCORD_RUN_STREAM_PATHS, body: unknown) {
   return new Request(`https://uts.example${path}`, {
     method: 'POST',
     headers: { Authorization: 'Bearer test', 'content-type': 'application/json' },

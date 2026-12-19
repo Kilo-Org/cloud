@@ -34,7 +34,7 @@ export type PatRow = {
 };
 
 /** One lookup by the raw SHA-256; throws `IdentityStoreError` when the identity store fails. */
-export type PatLookupStore = (hash: Uint8Array) => Promise<PatRow | null>;
+export type PatLookupStore = (hash: Uint8Array, deadlineMs?: number) => Promise<PatRow | null>;
 
 export type BotKeyRow = {
   botKeyId: string;
@@ -46,7 +46,10 @@ export type BotKeyRow = {
 };
 
 /** One bot key lookup by the raw SHA-256; throws `IdentityStoreError` on a store failure. */
-export type BotKeyLookupStore = (hash: Uint8Array) => Promise<BotKeyRow | null>;
+export type BotKeyLookupStore = (
+  hash: Uint8Array,
+  deadlineMs?: number
+) => Promise<BotKeyRow | null>;
 
 /**
  * A lookup that has not answered after this long answers `unavailable`, connecting included.
@@ -63,6 +66,12 @@ export const PAT_LOOKUP_DEADLINE_MS = 5 * 1000;
  * isolate.
  */
 export const PAT_LOOKUP_LEASE_MS = 2 * PAT_LOOKUP_DEADLINE_MS;
+
+/** Clamps a lookup deadline to the PAT lookup budget: at least 1 ms, at most the deadline. */
+function lookupDeadline(deadlineMs: number | undefined): number {
+  if (deadlineMs === undefined || !Number.isFinite(deadlineMs)) return PAT_LOOKUP_DEADLINE_MS;
+  return Math.min(PAT_LOOKUP_DEADLINE_MS, Math.max(1, deadlineMs));
+}
 
 /** The one answer of one hash lookup, whichever kind of credential it names. */
 type LookupOutcome<Row> =
@@ -128,22 +137,29 @@ export function identityStorePatLookup(
   context: WaitUntil,
   target?: PatLookupTarget
 ): PatLookupStore {
-  return hash =>
-    withIdentityStore(connectionString, context, async store => {
-      const row = await lookupPat(store, hash, target);
-      return row === null
-        ? null
-        : {
-            patId: row.pat_id,
-            accountId: row.account_id,
-            audience: row.audience,
-            scope: row.scope,
-            scopes: row.scopes,
-            orgId: row.org_id,
-            ssoOrg: row.sso_organization_id,
-            expiresAt: row.expires_at,
-          };
-    });
+  return (hash, deadlineMs) => {
+    const deadline = lookupDeadline(deadlineMs);
+    return withIdentityStore(
+      connectionString,
+      context,
+      async store => {
+        const row = await lookupPat(store, hash, target);
+        return row === null
+          ? null
+          : {
+              patId: row.pat_id,
+              accountId: row.account_id,
+              audience: row.audience,
+              scope: row.scope,
+              scopes: row.scopes,
+              orgId: row.org_id,
+              ssoOrg: row.sso_organization_id,
+              expiresAt: row.expires_at,
+            };
+      },
+      { connectDeadlineMillis: deadline, operationDeadlineMillis: deadline }
+    );
+  };
 }
 
 /**
@@ -158,7 +174,7 @@ export function identityStorePatLookup(
 async function lookupHash<Row>(
   event: 'pat_lookup' | 'bot_key_lookup',
   hash: string,
-  store: (hash: Uint8Array) => Promise<Row | null>,
+  store: (hash: Uint8Array, deadlineMs?: number) => Promise<Row | null>,
   inFlightCap: number,
   limiter: LookupLimiter,
   now: number,
@@ -241,7 +257,7 @@ async function lookupHash<Row>(
     const deadline = Promise.withResolvers<typeof TIMED_OUT>();
     const timer = setTimeout(() => deadline.resolve(TIMED_OUT), remainingMs);
     try {
-      const pending = store(hashOfHex(hash));
+      const pending = store(hashOfHex(hash), remainingMs);
       const answer = await Promise.race([pending, deadline.promise]);
       if (answer === TIMED_OUT) {
         held = true;
@@ -348,18 +364,25 @@ export function identityStoreBotKeyLookup(
   context: WaitUntil,
   target?: PatLookupTarget
 ): BotKeyLookupStore {
-  return hash =>
-    withIdentityStore(connectionString, context, async store => {
-      const row = await lookupBotKey(store, hash, target);
-      return row === null
-        ? null
-        : {
-            botKeyId: row.bot_key_id,
-            orgId: row.org_id,
-            ...(row.bot_user_id ? { botUserId: row.bot_user_id } : {}),
-            audience: row.audience,
-            scope: row.scope,
-            validUntil: row.valid_until,
-          };
-    });
+  return (hash, deadlineMs) => {
+    const deadline = lookupDeadline(deadlineMs);
+    return withIdentityStore(
+      connectionString,
+      context,
+      async store => {
+        const row = await lookupBotKey(store, hash, target);
+        return row === null
+          ? null
+          : {
+              botKeyId: row.bot_key_id,
+              orgId: row.org_id,
+              ...(row.bot_user_id ? { botUserId: row.bot_user_id } : {}),
+              audience: row.audience,
+              scope: row.scope,
+              validUntil: row.valid_until,
+            };
+      },
+      { connectDeadlineMillis: deadline, operationDeadlineMillis: deadline }
+    );
+  };
 }

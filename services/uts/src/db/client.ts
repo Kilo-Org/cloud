@@ -374,14 +374,17 @@ export async function withIdentityStore<Result>(
     operationDeadlineMillis = OPERATION_DEADLINE_MS,
     ...clientOptions
   } = options;
+  const startedAt = Date.now();
   const client = await connectClient(
     connectionString,
     context,
     clientOptions,
-    connectDeadlineMillis
+    Math.min(connectDeadlineMillis, operationDeadlineMillis)
   );
   try {
-    return await runOperation(new IdentityStore(client), work, operationDeadlineMillis);
+    const remaining = operationDeadlineMillis - (Date.now() - startedAt);
+    if (remaining <= 0) throw deadlineError();
+    return await runOperation(new IdentityStore(client), work, remaining);
   } finally {
     // Ending the client invalidates the hung socket; the request itself already settled.
     context.waitUntil(client.end().catch(() => undefined));

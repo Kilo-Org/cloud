@@ -1,8 +1,11 @@
+import pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import {
   PAT_LOOKUP_DEADLINE_MS,
   type BotKeyRow,
   type PatRow,
+  identityStoreBotKeyLookup,
+  identityStorePatLookup,
   lookupBotKeyHash,
   lookupLimiter,
   lookupPatHash,
@@ -223,5 +226,247 @@ describe('the credential hash lookup', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+type PgClientRecord = { ended: boolean };
+
+/** Mocks pg's socket methods: connect may take `connectDelayMs`, queries never settle. */
+function mockStalledPg(options: { connectDelayMs?: number } = {}): PgClientRecord[] {
+  const clients: PgClientRecord[] = [];
+  vi.spyOn(pg.Client.prototype, 'connect').mockImplementation(async function (this: pg.Client) {
+    const record: PgClientRecord = { ended: false };
+    (this as unknown as { record?: PgClientRecord }).record = record;
+    clients.push(record);
+    if (options.connectDelayMs !== undefined) {
+      await new Promise(resolve => setTimeout(resolve, options.connectDelayMs));
+    }
+  });
+  vi.spyOn(pg.Client.prototype, 'end').mockImplementation(async function (this: pg.Client) {
+    const record = (this as unknown as { record?: PgClientRecord }).record;
+    if (record !== undefined) record.ended = true;
+  });
+  vi.spyOn(pg.Client.prototype, 'query').mockImplementation(
+    () => new Promise(() => undefined) as never
+  );
+  return clients;
+}
+
+async function expectCoalescedDeadline<Row>(
+  run: (store: (hash: Uint8Array, deadlineMs?: number) => Promise<Row | null>) => Promise<unknown>,
+  row: () => Row
+): Promise<void> {
+  vi.useFakeTimers();
+  try {
+    const seen: (number | undefined)[] = [];
+    const ownerGate = Promise.withResolvers<Row | null>();
+    const owner = run(async (_hash, deadlineMs) => {
+      seen.push(deadlineMs);
+      return await ownerGate.promise;
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    const waiter = run(async (_hash, deadlineMs) => {
+      seen.push(deadlineMs);
+      return null;
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    ownerGate.resolve(row());
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(5);
+    await Promise.all([owner, waiter]);
+    expect(seen[0]).toBe(PAT_LOOKUP_DEADLINE_MS);
+    expect(seen[1]).toBeGreaterThan(0);
+    expect(seen[1]).toBeLessThan(PAT_LOOKUP_DEADLINE_MS);
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+async function expectLeaseReleasedByDeadline(
+  run: (
+    context: { waitUntil(promise: Promise<unknown>): void },
+    limiter: ReturnType<typeof lookupLimiter>
+  ) => Promise<unknown>
+): Promise<void> {
+  vi.useFakeTimers();
+  try {
+    const clients = mockStalledPg();
+    const pending: Promise<unknown>[] = [];
+    const limiter = lookupLimiter();
+    const answer = run({ waitUntil: p => pending.push(p) }, limiter);
+    await vi.advanceTimersByTimeAsync(PAT_LOOKUP_DEADLINE_MS - 1);
+    expect(limiter.leases.size).toBe(1);
+    expect(clients[0]?.ended).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await answer).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(clients[0]?.ended).toBe(true);
+    expect(limiter.leases.size).toBe(0);
+    await Promise.all(pending);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
+}
+
+describe('the lookup deadline', () => {
+  it('passes the remaining deadline to a fresh PAT lookup store', async () => {
+    vi.useFakeTimers();
+    try {
+      const seen: (number | undefined)[] = [];
+      await lookupPatHash(
+        HASH,
+        async (_hash, deadlineMs) => {
+          seen.push(deadlineMs);
+          return null;
+        },
+        4,
+        lookupLimiter()
+      );
+      expect(seen).toEqual([PAT_LOOKUP_DEADLINE_MS]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('passes the remaining deadline to a fresh bot-key lookup store', async () => {
+    vi.useFakeTimers();
+    try {
+      const seen: (number | undefined)[] = [];
+      await lookupBotKeyHash(
+        HASH,
+        async (_hash, deadlineMs) => {
+          seen.push(deadlineMs);
+          return null;
+        },
+        4,
+        lookupLimiter()
+      );
+      expect(seen).toEqual([PAT_LOOKUP_DEADLINE_MS]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('passes the reduced remaining deadline to a PAT store rerun after coalescing', async () => {
+    const limiter = lookupLimiter();
+    await expectCoalescedDeadline(
+      store => lookupPatHash(HASH, store, 4, limiter),
+      () => patRow()
+    );
+  });
+
+  it('passes the reduced remaining deadline to a bot-key store rerun after coalescing', async () => {
+    const limiter = lookupLimiter();
+    await expectCoalescedDeadline(
+      store => lookupBotKeyHash(HASH, store, 4, limiter),
+      () => botKeyRow()
+    );
+  });
+
+  for (const [kind, factory] of [
+    ['PAT', identityStorePatLookup],
+    ['bot key', identityStoreBotKeyLookup],
+  ] as const) {
+    it(`ends a stalled ${kind} lookup client at a reduced propagated deadline`, async () => {
+      vi.useFakeTimers();
+      try {
+        const clients = mockStalledPg();
+        const pending: Promise<unknown>[] = [];
+        const store = factory('postgres://unused', { waitUntil: p => pending.push(p) });
+        let failure: unknown;
+        void store(new Uint8Array(32), 1500).catch(error => {
+          failure = error;
+        });
+        await vi.advanceTimersByTimeAsync(1499);
+        expect(failure).toBeUndefined();
+        expect(clients[0]?.ended).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(failure).toMatchObject({ failure: 'retryable', systemCode: 'ETIMEDOUT' });
+        expect(clients).toHaveLength(1);
+        expect(clients[0]?.ended).toBe(true);
+        await Promise.all(pending);
+      } finally {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+      }
+    });
+
+    it(`bounds a slow connect plus stalled ${kind} query by the combined deadline`, async () => {
+      vi.useFakeTimers();
+      try {
+        const clients = mockStalledPg({ connectDelayMs: 3000 });
+        const pending: Promise<unknown>[] = [];
+        const store = factory('postgres://unused', { waitUntil: p => pending.push(p) });
+        let failure: unknown;
+        void store(new Uint8Array(32), PAT_LOOKUP_DEADLINE_MS).catch(error => {
+          failure = error;
+        });
+        await vi.advanceTimersByTimeAsync(PAT_LOOKUP_DEADLINE_MS);
+        expect(failure).toMatchObject({ failure: 'retryable', systemCode: 'ETIMEDOUT' });
+        expect(clients).toHaveLength(1);
+        expect(clients[0]?.ended).toBe(true);
+        await Promise.all(pending);
+      } finally {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+      }
+    });
+  }
+
+  it('defaults and clamps direct lookup store deadlines to the PAT lookup budget', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const [deadlineMs, elapsed] of [
+        [undefined, PAT_LOOKUP_DEADLINE_MS],
+        [60_000, PAT_LOOKUP_DEADLINE_MS],
+        [Number.NaN, PAT_LOOKUP_DEADLINE_MS],
+        [1500, 1500],
+        [0, 1],
+        [-100, 1],
+      ] as const) {
+        const clients = mockStalledPg();
+        const pending: Promise<unknown>[] = [];
+        const store = identityStorePatLookup('postgres://unused', {
+          waitUntil: p => pending.push(p),
+        });
+        let failure: unknown;
+        void store(new Uint8Array(32), deadlineMs).catch(error => {
+          failure = error;
+        });
+        await vi.advanceTimersByTimeAsync(elapsed);
+        expect(failure).toMatchObject({ failure: 'retryable', systemCode: 'ETIMEDOUT' });
+        expect(clients[0]?.ended).toBe(true);
+        await Promise.all(pending);
+        vi.restoreAllMocks();
+      }
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('releases a stalled PAT lookup lease by the caller deadline', async () => {
+    await expectLeaseReleasedByDeadline((context, limiter) =>
+      lookupPatHash(
+        HASH,
+        identityStorePatLookup('postgres://unused', context),
+        4,
+        limiter,
+        Date.now()
+      )
+    );
+  });
+
+  it('releases a stalled bot-key lookup lease by the caller deadline', async () => {
+    await expectLeaseReleasedByDeadline((context, limiter) =>
+      lookupBotKeyHash(
+        HASH,
+        identityStoreBotKeyLookup('postgres://unused', context),
+        4,
+        limiter,
+        Date.now()
+      )
+    );
   });
 });

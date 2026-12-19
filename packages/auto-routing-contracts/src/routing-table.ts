@@ -205,7 +205,7 @@ export const EffortByComplexitySchema = z
 export type EffortByComplexity = z.infer<typeof EffortByComplexitySchema>;
 
 const routingTableFields = {
-  // Benchmark run id.
+  // Deterministic content hash of assembly contributors and policy knobs.
   version: z.string().min(1),
   generatedAt: z.string().min(1),
   minAccuracy: POLICY_SETTING_VALUE_SCHEMAS.minAccuracy,

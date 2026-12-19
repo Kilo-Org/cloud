@@ -402,7 +402,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
     expect(first).toEqual({ kind: 'no_tokens' });
     expect(second).toEqual({ kind: 'duplicate' });
     expect(dbState.tokens).toEqual([]);
-    expect(dbState.deleteCalls).toBe(2);
+    expect(dbState.deleteCalls).toBe(1);
     expect(receiptSpy).not.toHaveBeenCalled();
     await expect(stub.listNonZeroBuckets()).resolves.toEqual([
       { badgeBucket: 'conv1', badgeCount: 1 },

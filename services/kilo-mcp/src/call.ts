@@ -381,19 +381,49 @@ function catalogRowFor(catalog: Catalog, path: string): CatalogRow | undefined {
  * required key in a single step without re-running `search`. Reads ONLY static
  * schema metadata — never echoes caller keys or values.
  */
-function summarizeExpectedInput(inputSchema: Record<string, unknown>): string | null {
-  const properties = inputSchema['properties'];
-  if (typeof properties !== 'object' || properties === null || Array.isArray(properties)) {
-    return null;
+function collectSchemaProperties(
+  schema: Record<string, unknown>,
+  propertiesOut: Map<string, unknown>,
+  requiredOut: Set<string>,
+  depth = 0
+): void {
+  if (depth > 3) return;
+  const properties = schema['properties'];
+  if (typeof properties === 'object' && properties !== null && !Array.isArray(properties)) {
+    for (const [key, prop] of Object.entries(properties as Record<string, unknown>)) {
+      if (!propertiesOut.has(key)) propertiesOut.set(key, prop);
+    }
   }
-  const entries = Object.entries(properties as Record<string, unknown>);
-  if (entries.length === 0) return null;
+  if (Array.isArray(schema['required'])) {
+    for (const key of schema['required']) {
+      if (typeof key === 'string') requiredOut.add(key);
+    }
+  }
+  // Collect fields from top-level schema compositions (e.g. organizations.* allOf schemas).
+  for (const combiner of ['allOf', 'anyOf', 'oneOf'] as const) {
+    const branches = schema[combiner];
+    if (!Array.isArray(branches)) continue;
+    for (const branch of branches) {
+      if (typeof branch === 'object' && branch !== null && !Array.isArray(branch)) {
+        // Only mark required keys from allOf (anyOf/oneOf branches have alternative requirements).
+        const targetRequired = combiner === 'allOf' ? requiredOut : new Set<string>();
+        collectSchemaProperties(
+          branch as Record<string, unknown>,
+          propertiesOut,
+          targetRequired,
+          depth + 1
+        );
+      }
+    }
+  }
+}
 
-  const requiredSet = new Set(
-    Array.isArray(inputSchema['required'])
-      ? inputSchema['required'].filter((key): key is string => typeof key === 'string')
-      : []
-  );
+function summarizeExpectedInput(inputSchema: Record<string, unknown>): string | null {
+  const collected = new Map<string, unknown>();
+  const requiredSet = new Set<string>();
+  collectSchemaProperties(inputSchema, collected, requiredSet);
+  const entries = [...collected.entries()];
+  if (entries.length === 0) return null;
 
   // Place required fields first so truncation never drops a required parameter.
   const ordered = [

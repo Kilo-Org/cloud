@@ -99,10 +99,32 @@ describe('agent-friendliness ergonomics', () => {
     expect(stemToken('saved')).toBe(stemToken('save'));
     expect(stemToken('moving')).toBe(stemToken('move'));
     expect(stemToken('moved')).toBe(stemToken('move'));
+    expect(stemToken('using')).toBe(stemToken('use'));
+    expect(stemToken('used')).toBe(stemToken('use'));
+    expect(stemToken('running')).toBe(stemToken('run'));
+    expect(stemToken('applied')).toBe(stemToken('apply'));
     expect(stemToken('settings')).toBe(stemToken('setting'));
     expect(stemToken('linked')).toBe('link');
     expect(stemToken('pass')).toBe('pass');
     expect(stemToken('status')).toBe('status');
+  });
+
+  it('matches exact full paths even when camelCase segmentation has zero token overlap', async () => {
+    const customCatalog: Catalog = {
+      'fooBarBaz.quxQuuxCorge': {
+        path: 'fooBarBaz.quxQuuxCorge',
+        kind: 'query',
+        summary: '',
+        tags: [],
+        searchBlob: '',
+        inputSchema: {},
+      },
+    };
+    const results = await searchCatalog('foobarbaz.quxquuxcorge', {
+      catalog: customCatalog,
+      limit: 5,
+    });
+    expect(results.map(r => r.path)).toEqual(['fooBarBaz.quxQuuxCorge']);
   });
 
   it('handles Object.prototype property names in queries without throwing', async () => {
@@ -264,5 +286,17 @@ describe('agent-friendliness ergonomics', () => {
       wideCaught = err;
     }
     expect((wideCaught as Error).message).toContain('criticalRequiredField* (string)');
+
+    // Composed allOf schemas (e.g. organizations.* endpoints) must still emit Expected fields.
+    const composedRow = liveCatalog['organizations.bitbucket.connect'];
+    if (!composedRow) throw new Error('Expected organizations.bitbucket.connect in catalog.json');
+    let composedCaught: unknown;
+    try {
+      assertInputMatchesSchema(composedRow, 'organizations.bitbucket.connect', {});
+    } catch (err) {
+      composedCaught = err;
+    }
+    expect((composedCaught as Error).message).toContain('Expected fields:');
+    expect((composedCaught as Error).message).toContain('organizationId*');
   });
 });

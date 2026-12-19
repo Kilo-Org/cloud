@@ -159,7 +159,7 @@ const WRITE_INTENT_TOKENS = new Set([
  * `organizations`, `pr` vs `pull request`, `repo` vs `repository`). Applied
  * only when the primary token/stem did not match directly.
  */
-const GENERAL_ABBREVIATIONS: ReadonlyMap<string, readonly string[]> = new Map([
+const RAW_GENERAL_ABBREVIATIONS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['org', ['organization']],
   ['orgs', ['organization']],
   ['pr', ['pull', 'request', 'pr']],
@@ -184,7 +184,7 @@ const GENERAL_ABBREVIATIONS: ReadonlyMap<string, readonly string[]> = new Map([
   ['start', ['create', 'start', 'begin', 'prepare']],
   ['change', ['update', 'change', 'set']],
   ['stop', ['interrupt', 'cancel', 'stop']],
-]);
+];
 
 const ORG_INTENT_TOKENS = new Set(['org', 'orgs', 'organization', 'organizations']);
 
@@ -209,15 +209,38 @@ export function tokenize(text: string): string[] {
  * "repositories" / "repository", "deleting" / "delete", "linked" / "link")
  * match endpoint path and tag identifiers without an external NLP dependency.
  */
+function stripDoubledFinalConsonant(base: string): string {
+  if (base.length < 4) return base;
+  const last = base[base.length - 1];
+  const prev = base[base.length - 2];
+  if (
+    last !== undefined &&
+    last === prev &&
+    /[bcdfghjklmnpqrstvwxz]/.test(last) &&
+    last !== 's' &&
+    last !== 'l' &&
+    last !== 'f' &&
+    last !== 'z' &&
+    last !== 'd'
+  ) {
+    return base.slice(0, -1);
+  }
+  return base;
+}
+
 export function stemToken(token: string): string {
-  if (token.length <= 3) return token;
+  if (token.length < 3) return token;
   let current = token;
   if (current.endsWith('ies') && current.length > 4) {
+    return `${current.slice(0, -3)}y`;
+  }
+  if (current.endsWith('ied') && current.length > 4) {
     return `${current.slice(0, -3)}y`;
   }
   if (current.endsWith('es') && current.length > 4 && /(s|x|z|ch|sh)es$/.test(current)) {
     current = current.slice(0, -2);
   } else if (
+    current.length >= 4 &&
     current.endsWith('s') &&
     !current.endsWith('ss') &&
     !current.endsWith('us') &&
@@ -225,23 +248,33 @@ export function stemToken(token: string): string {
   ) {
     current = current.slice(0, -1);
   }
-  if (current.endsWith('ing') && current.length > 5) {
-    return current.slice(0, -3);
+  if (current.endsWith('ing') && current.length >= 5) {
+    return stripDoubledFinalConsonant(current.slice(0, -3));
   }
-  if (current.endsWith('ed') && current.length > 4) {
-    return current.slice(0, -2);
+  if (current.endsWith('ed') && current.length >= 4) {
+    return stripDoubledFinalConsonant(current.slice(0, -2));
   }
-  if (
-    current.endsWith('e') &&
-    current.length >= 4 &&
-    !current.endsWith('ee') &&
-    !current.endsWith('ie') &&
-    !current.endsWith('ye')
-  ) {
+  if (current.endsWith('e') && current.length >= 3 && !/(?:ee|ie|ye|he|me|we|be)$/.test(current)) {
     return current.slice(0, -1);
   }
   return current;
 }
+
+/**
+ * Stem-keyed lookup table so inflected queries (`views`, `checks`, `removing`)
+ * expand identically to their base forms (`view`, `check`, `remove`).
+ */
+const GENERAL_ABBREVIATIONS: ReadonlyMap<string, readonly string[]> = new Map(
+  RAW_GENERAL_ABBREVIATIONS.flatMap(([key, syns]) => {
+    const stemmedKey = stemToken(key);
+    return stemmedKey === key
+      ? ([[key, syns]] as const)
+      : ([
+          [key, syns],
+          [stemmedKey, syns],
+        ] as const);
+  })
+);
 
 /**
  * Build adjacent two-token compounds from camelCase path tokens (e.g.
@@ -261,7 +294,8 @@ function adjacentCompounds(tokens: string[]): string[] {
 
 type IndexedRow = {
   pathTokens: string[];
-  basePathStemCount: number;
+  basePathStems: Set<string>;
+  compoundParts: Map<string, readonly [string, string]>;
   pathStems: Set<string>;
   tagStems: Set<string>;
   summaryExact: Set<string>;
@@ -291,22 +325,34 @@ function indexFor(catalog: Catalog): CatalogIndex {
 
   for (const row of allRows) {
     const pathTokens = tokenize(row.path);
-    const basePathStems = pathTokens.map(stemToken);
+    const basePathStemList = pathTokens.map(stemToken);
+    const basePathStems = new Set(basePathStemList);
     const compounds = adjacentCompounds(pathTokens);
-    const pathStems = new Set([...basePathStems, ...compounds.map(stemToken)]);
+    const compoundParts = new Map<string, readonly [string, string]>();
+    for (let i = 0; i < compounds.length; i += 1) {
+      const comp = compounds[i];
+      const a = basePathStemList[i];
+      const b = basePathStemList[i + 1];
+      if (comp && a && b) {
+        compoundParts.set(stemToken(comp), [a, b]);
+      }
+    }
+    const pathStems = new Set([...basePathStems, ...compoundParts.keys()]);
     const tagStems = new Set(row.tags.flatMap(tag => tokenize(tag)).map(stemToken));
     const summaryExact = new Set(tokenize(row.summary));
     const blobExact = new Set(tokenize(row.searchBlob));
 
     const dfStems = new Set<string>([...pathStems, ...tagStems]);
     for (const tok of summaryExact) dfStems.add(stemToken(tok));
+    for (const tok of blobExact) dfStems.add(stemToken(tok));
     for (const stem of dfStems) {
       docFreq.set(stem, (docFreq.get(stem) ?? 0) + 1);
     }
 
     rows.set(row.path, {
       pathTokens,
-      basePathStemCount: new Set(basePathStems).size,
+      basePathStems,
+      compoundParts,
       pathStems,
       tagStems,
       summaryExact,
@@ -364,7 +410,7 @@ function prepareQuery(query: string, index: CatalogIndex): PreparedQuery | null 
     if (seenStems.has(stem)) continue;
     seenStems.add(stem);
     const weight = index.idf.get(stem) ?? unseenWeight;
-    const rawSyns = GENERAL_ABBREVIATIONS.get(token);
+    const rawSyns = GENERAL_ABBREVIATIONS.get(token) ?? GENERAL_ABBREVIATIONS.get(stem);
     const synonyms = rawSyns ? [...new Set(rawSyns.map(stemToken))] : [];
     units.push({ raw: token, stem, synonyms, weight });
     totalWeight += weight;
@@ -387,9 +433,24 @@ function prepareQuery(query: string, index: CatalogIndex): PreparedQuery | null 
   };
 }
 
+function recordMatchedPathStems(
+  stem: string,
+  indexed: IndexedRow,
+  matchedBasePathStems: Set<string>
+): void {
+  if (indexed.basePathStems.has(stem)) {
+    matchedBasePathStems.add(stem);
+  }
+  const parts = indexed.compoundParts.get(stem);
+  if (parts) {
+    matchedBasePathStems.add(parts[0]);
+    matchedBasePathStems.add(parts[1]);
+  }
+}
+
 function lexicalScore(prepared: PreparedQuery, row: CatalogRow, indexed: IndexedRow): number {
   let matchedWeight = 0;
-  let pathMatchedCount = 0;
+  const matchedBasePathStems = new Set<string>();
   let anyMatch = false;
 
   for (const unit of prepared.units) {
@@ -399,34 +460,44 @@ function lexicalScore(prepared: PreparedQuery, row: CatalogRow, indexed: Indexed
     if (indexed.pathStems.has(unit.stem)) {
       anyMatch = true;
       matchedWeight += unit.weight * PATH_EXACT_WEIGHT;
-      pathMatchedCount += 1;
+      recordMatchedPathStems(unit.stem, indexed, matchedBasePathStems);
     } else if (indexed.tagStems.has(unit.stem) || indexed.summaryExact.has(unit.raw)) {
       anyMatch = true;
       matchedWeight += unit.weight * SUMMARY_EXACT_WEIGHT;
-    } else if (unit.synonyms.length > 0 && unit.synonyms.some(syn => indexed.pathStems.has(syn))) {
-      anyMatch = true;
-      matchedWeight += unit.weight * SYNONYM_PATH_WEIGHT;
-      pathMatchedCount += 1;
-    } else if (
-      unit.synonyms.length > 0 &&
-      unit.synonyms.some(syn => indexed.tagStems.has(syn) || indexed.summaryExact.has(syn))
-    ) {
-      anyMatch = true;
-      matchedWeight += unit.weight * SYNONYM_SUMMARY_WEIGHT;
+    } else if (unit.synonyms.length > 0) {
+      const matchedPathSyns = unit.synonyms.filter(syn => indexed.pathStems.has(syn));
+      if (matchedPathSyns.length > 0) {
+        anyMatch = true;
+        matchedWeight += unit.weight * SYNONYM_PATH_WEIGHT;
+        for (const syn of matchedPathSyns) {
+          recordMatchedPathStems(syn, indexed, matchedBasePathStems);
+        }
+      } else if (
+        unit.synonyms.some(syn => indexed.tagStems.has(syn) || indexed.summaryExact.has(syn))
+      ) {
+        anyMatch = true;
+        matchedWeight += unit.weight * SYNONYM_SUMMARY_WEIGHT;
+      } else if (indexed.blobExact.has(unit.raw)) {
+        anyMatch = true;
+        matchedWeight += unit.weight * BLOB_FALLBACK_WEIGHT;
+      }
     } else if (indexed.blobExact.has(unit.raw)) {
       anyMatch = true;
       matchedWeight += unit.weight * BLOB_FALLBACK_WEIGHT;
     }
   }
 
-  if (!anyMatch) return 0;
+  const isExactPath =
+    prepared.normalizedQuery.length > 0 && prepared.normalizedQuery === row.path.toLowerCase();
+  if (!anyMatch && !isExactPath) return 0;
 
   let score = (matchedWeight / prepared.totalWeight) * OVERLAP_WEIGHT;
 
-  // BM25 path-coverage precision tiebreaker on multi-token queries: prefer
-  // concise exact-domain paths over longer incidental paths with extra words.
-  if (prepared.units.length >= 2 && indexed.basePathStemCount > 0) {
-    const pathCoverage = Math.min(1, pathMatchedCount / indexed.basePathStemCount);
+  // BM25 path-coverage precision tiebreaker on multi-token queries: count
+  // distinct matched base path stems so duplicate query words or synonyms
+  // cannot inflate coverage above actual matched path tokens.
+  if (prepared.units.length >= 2 && indexed.basePathStems.size > 0) {
+    const pathCoverage = matchedBasePathStems.size / indexed.basePathStems.size;
     score += pathCoverage * PATH_COVERAGE_BONUS;
   }
 
@@ -447,7 +518,7 @@ function lexicalScore(prepared: PreparedQuery, row: CatalogRow, indexed: Indexed
   ) {
     score += PATH_SEQUENCE_BONUS;
   }
-  if (prepared.normalizedQuery.length > 0 && prepared.normalizedQuery === row.path.toLowerCase()) {
+  if (isExactPath) {
     score += EXACT_PATH_BONUS;
   }
 

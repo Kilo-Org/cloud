@@ -3085,11 +3085,7 @@ describe('platform membership latch ordering', () => {
   ) {
     const status = options.status ?? 'pending';
     const runId =
-      options.runId !== undefined
-        ? options.runId
-        : status === 'ready'
-          ? 'run-measured'
-          : null;
+      options.runId !== undefined ? options.runId : status === 'ready' ? 'run-measured' : null;
     sqlite
       .prepare(
         `INSERT INTO benchmark_profiles (

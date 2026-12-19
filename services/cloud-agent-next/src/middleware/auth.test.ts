@@ -2419,9 +2419,7 @@ describe('UTS concurrent auth lookups', () => {
 
   it('returns an account refusal without waiting for a slow SSO lookup', async () => {
     vi.mocked(findKiloUserPepper).mockResolvedValue(undefined);
-    admitsInteractiveOrganizationCredential.mockImplementation(
-      () => new Promise(() => undefined)
-    );
+    admitsInteractiveOrganizationCredential.mockImplementation(() => new Promise(() => undefined));
     const token = await mobileToken();
 
     const response = await request(token, {

@@ -677,12 +677,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           );
           const ssoLookup = isInteractiveUserUtsGrant(decision.claims)
             ? beginLookup(() =>
-                organizationSsoRefusal(
-                  c,
-                  requestOrg,
-                  decision.claims,
-                  'getPendingInteractions'
-                )
+                organizationSsoRefusal(c, requestOrg, decision.claims, 'getPendingInteractions')
               )
             : null;
           const account = await accountLookup();

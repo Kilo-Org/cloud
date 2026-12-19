@@ -540,10 +540,7 @@ describe('benchmark browser launch', () => {
       let launchCalls = 0;
       const launched = launchContext('/tmp/unused-profile', () => {
         launchCalls += 1;
-        if (launchCalls === 1) {
-          return Promise.withResolvers<BrowserContext>().promise;
-        }
-        return Promise.resolve(readyContext());
+        return Promise.withResolvers<BrowserContext>().promise;
       });
 
       await vi.advanceTimersByTimeAsync(60_000);
@@ -559,11 +556,13 @@ describe('benchmark browser launch', () => {
 
   it('falls back to headless without re-awaiting a rejected headed launch', async () => {
     const headlessModes: boolean[] = [];
+    const launches: Promise<BrowserContext>[] = [
+      Promise.reject(new Error('headed launch failed')),
+      Promise.resolve(readyContext()),
+    ];
     const result = await launchContext('/tmp/unused-profile', (_dir, options) => {
       headlessModes.push(options.headless);
-      return options.headless
-        ? Promise.resolve(readyContext())
-        : Promise.reject(new Error('headed launch failed'));
+      return launches.shift()!;
     });
 
     expect(headlessModes).toStrictEqual([false, true]);

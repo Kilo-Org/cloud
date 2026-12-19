@@ -850,6 +850,65 @@ type LaunchPersistentContext = (
 const defaultLaunchPersistentContext: LaunchPersistentContext = (userDataDir, options) =>
   chromium.launchPersistentContext(userDataDir, options);
 
+type HeadedSettlement =
+  | { readonly kind: 'proceed' }
+  | { readonly kind: 'result'; readonly result: LaunchContextResult };
+
+const settleTimedOutHeadedLaunch = async (
+  headedLaunch: Promise<BrowserContext>,
+  headedError: TimeoutError,
+  closeWhenReady: (launch: Promise<BrowserContext>) => Promise<void>
+): Promise<HeadedSettlement> => {
+  let headedContext: BrowserContext;
+  try {
+    headedContext = await withTimeout(
+      headedLaunch,
+      30_000,
+      'the headed browser launch did not settle within 30s'
+    );
+  } catch (settleError) {
+    if (!(settleError instanceof TimeoutError)) {
+      return { kind: 'proceed' };
+    }
+    return {
+      kind: 'result',
+      result: {
+        error: headedError,
+        headless: false,
+        kind: 'pending-cleanup',
+        pendingCleanup: closeWhenReady(headedLaunch),
+      },
+    };
+  }
+  const closePromise = headedContext.close();
+  try {
+    await withTimeout(closePromise, 30_000, 'headed browser close timed out');
+  } catch (closeError) {
+    if (closeError instanceof TimeoutError) {
+      return {
+        kind: 'result',
+        result: {
+          error: closeError,
+          headless: false,
+          kind: 'pending-cleanup',
+          pendingCleanup: closePromise,
+        },
+      };
+    }
+    return {
+      kind: 'result',
+      result: {
+        cleanupFailure: errorToReason(closeError),
+        context: headedContext,
+        error: closeError,
+        headless: false,
+        kind: 'failed',
+      },
+    };
+  }
+  return { kind: 'proceed' };
+};
+
 export const launchContext = async (
   userDataDir: string,
   launchPersistentContext: LaunchPersistentContext = defaultLaunchPersistentContext
@@ -871,44 +930,13 @@ export const launchContext = async (
     // A headed launch that rejected outright cannot settle later, so fall
     // straight through to headless instead of re-awaiting the rejected promise.
     if (headedError instanceof TimeoutError) {
-      let headedContext: BrowserContext | undefined;
-      try {
-        headedContext = await withTimeout(
-          headedLaunch,
-          30_000,
-          'the headed browser launch did not settle within 30s'
-        );
-      } catch (settleError) {
-        if (settleError instanceof TimeoutError) {
-          return {
-            error: headedError,
-            headless: false,
-            kind: 'pending-cleanup',
-            pendingCleanup: closeWhenReady(headedLaunch),
-          };
-        }
-      }
-      if (headedContext !== undefined) {
-        const closePromise = headedContext.close();
-        try {
-          await withTimeout(closePromise, 30_000, 'headed browser close timed out');
-        } catch (closeError) {
-          if (closeError instanceof TimeoutError) {
-            return {
-              error: closeError,
-              headless: false,
-              kind: 'pending-cleanup',
-              pendingCleanup: closePromise,
-            };
-          }
-          return {
-            cleanupFailure: errorToReason(closeError),
-            context: headedContext,
-            error: closeError,
-            headless: false,
-            kind: 'failed',
-          };
-        }
+      const settlement = await settleTimedOutHeadedLaunch(
+        headedLaunch,
+        headedError,
+        closeWhenReady
+      );
+      if (settlement.kind === 'result') {
+        return settlement.result;
       }
     }
 
@@ -931,8 +959,7 @@ export const launchContext = async (
   try {
     const [existingServiceWorker] = context.serviceWorkers();
     const serviceWorker =
-      existingServiceWorker ??
-      (await context.waitForEvent('serviceworker', { timeout: 30_000 }));
+      existingServiceWorker ?? (await context.waitForEvent('serviceworker', { timeout: 30_000 }));
     const extensionId = new URL(serviceWorker.url()).host;
     return { kind: 'ready', context, extensionId, headless };
   } catch (error) {

@@ -19,7 +19,8 @@ type SessionStorage = {
    *
    * An implementation may coalesce: it need not apply the chunk or publish it
    * to `parts:{messageId}` subscribers before this call returns, as long as
-   * `getParts` returns the deltas it has already accepted.
+   * `getParts`, `getPart`, `hasPart`, and `getPartIds` reflect the deltas it
+   * has already accepted.
    */
   applyPartDelta(messageId: string, partId: string, field: string, delta: string): void;
   deletePart(messageId: string, partId: string): void;
@@ -34,8 +35,10 @@ type SessionStorage = {
    */
   getPart(messageId: string, partId: string): ReadonlyPart | undefined;
   /**
-   * Whether the message stores the part. Optional so existing custom storage
-   * implementations remain compatible; callers fall back to `getPart`.
+   * Whether the message stores the part, including deltas `applyPartDelta`
+   * already accepted. Same visibility as `getPart`/`getParts`. Optional so
+   * existing custom storage implementations remain compatible; callers fall
+   * back to `getPart`.
    */
   hasPart?(messageId: string, partId: string): boolean;
   /**

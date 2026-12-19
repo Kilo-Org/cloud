@@ -1310,6 +1310,65 @@ describe.each([
     expect((stored[0] satisfies Part as TextPart).text).toBe(`streamed${'x'.repeat(40)}`);
   });
 
+  it('resolves same-cursor presence through hasPart when the storage provides it', () => {
+    const base = createStorage();
+    const hasPart = jest.fn(
+      (messageId: string, partId: string) =>
+        base.hasPart?.(messageId, partId) ?? base.getPart(messageId, partId) !== undefined
+    );
+    const getPart = jest.fn((messageId: string, partId: string) => base.getPart(messageId, partId));
+    const processor = createChatProcessor({ ...base, hasPart, getPart });
+    const part = makeTextPart('part-1', 'msg-1', 'streamed');
+    const version = { sourceId, eventId: 1, cursor: 10 };
+
+    processor.process({ type: 'message.part.updated', part, version });
+    hasPart.mockClear();
+    getPart.mockClear();
+
+    expect(processor.process({ type: 'message.part.updated', part, version })).toBe(false);
+    expect(hasPart).toHaveBeenCalledWith(part.messageID, part.id);
+    expect(getPart).not.toHaveBeenCalled();
+  });
+
+  it('accepts a same-cursor event when hasPart reports the part absent', () => {
+    const base = createStorage();
+    const hasPart = jest.fn(
+      (messageId: string, partId: string) =>
+        base.hasPart?.(messageId, partId) ?? base.getPart(messageId, partId) !== undefined
+    );
+    const getPart = jest.fn((messageId: string, partId: string) => base.getPart(messageId, partId));
+    const processor = createChatProcessor({ ...base, hasPart, getPart });
+    const part = makeTextPart('part-1', 'msg-1', 'streamed');
+    const version = { sourceId, eventId: 1, cursor: 10 };
+
+    processor.process({ type: 'message.part.updated', part, version });
+    base.deletePart(part.messageID, part.id);
+    hasPart.mockClear();
+    getPart.mockClear();
+
+    expect(processor.process({ type: 'message.part.updated', part, version })).toBe(true);
+    expect(hasPart).toHaveBeenCalledWith(part.messageID, part.id);
+    expect(getPart).not.toHaveBeenCalled();
+    expect((base.getPart(part.messageID, part.id) as Part & { text: string }).text).toBe(
+      'streamed'
+    );
+  });
+
+  it('falls back to getPart for same-cursor presence when the storage lacks hasPart', () => {
+    const base = createStorage();
+    const { hasPart: _hasPart, ...legacyStorage } = base;
+    const getPart = jest.fn((messageId: string, partId: string) => base.getPart(messageId, partId));
+    const processor = createChatProcessor({ ...legacyStorage, getPart });
+    const part = makeTextPart('part-1', 'msg-1', 'streamed');
+    const version = { sourceId, eventId: 1, cursor: 10 };
+
+    processor.process({ type: 'message.part.updated', part, version });
+    getPart.mockClear();
+
+    expect(processor.process({ type: 'message.part.updated', part, version })).toBe(false);
+    expect(getPart).toHaveBeenCalledWith(part.messageID, part.id);
+  });
+
   it('re-accepts the part version after the versioned removal took the row out', () => {
     const storage = createStorage();
     const processor = createChatProcessor(storage);

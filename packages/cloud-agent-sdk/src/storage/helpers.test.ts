@@ -6,6 +6,7 @@ import {
   appendPartTextChunks,
   applyTextDeltas,
   clonePart,
+  createLazyTextPartView,
   createPartViewCache,
   createReadonlyPartView,
   createSeedTextPart,
@@ -13,6 +14,7 @@ import {
   forgetPartUpdateTime,
   insertSortedBy,
   isSupportedDeltaField,
+  mergePendingPartIds,
   messageIdsKey,
   messageKey,
   messageIdKey,
@@ -1155,6 +1157,90 @@ describe('createReadonlyPartView', () => {
     expect((stored as Part & { text: string }).text).toBe('hello');
     expect(stored.id).toBe('p1');
     expect((view as { text: string }).text).toBe('hello');
+  });
+});
+
+describe('createLazyTextPartView', () => {
+  test('materializes text only when read and caches it', () => {
+    const readText = jest.fn(() => 'materialized');
+    const view = createLazyTextPartView(makePart('p1', 'stored'), readText);
+
+    expect(view.id).toBe('p1');
+    expect(readText).not.toHaveBeenCalled();
+    expect((view as Part & { text: string }).text).toBe('materialized');
+    expect(readText).toHaveBeenCalledTimes(1);
+    expect((view as Part & { text: string }).text).toBe('materialized');
+    expect(readText).toHaveBeenCalledTimes(1);
+  });
+
+  test('setting a property is silently ignored and does not reach the stored part', () => {
+    const stored = makePart('p1', 'stored');
+    const view = createLazyTextPartView(stored, () => 'materialized');
+
+    (view as Part & { text: string }).text = 'changed';
+    // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+    delete (view as Record<string, unknown>)['id'];
+
+    expect((view as Part & { text: string }).text).toBe('materialized');
+    expect((stored as Part & { text: string }).text).toBe('stored');
+  });
+
+  test('exposes materialized text through property descriptors without eager reads on other keys', () => {
+    const readText = jest.fn(() => 'materialized');
+    const view = createLazyTextPartView(makePart('p1', 'stored'), readText);
+
+    expect(Object.getOwnPropertyDescriptor(view, 'id')?.value).toBe('p1');
+    expect(readText).not.toHaveBeenCalled();
+    expect(Object.getOwnPropertyDescriptor(view, 'text')?.value).toBe('materialized');
+    expect(readText).toHaveBeenCalledTimes(1);
+    expect((view as Part & { text: string }).text).toBe('materialized');
+    expect(readText).toHaveBeenCalledTimes(1);
+  });
+
+  test('materializes text on a frozen part without violating proxy invariants', () => {
+    const frozen = Object.freeze(makePart('p1', 'stored'));
+    const readText = jest.fn(() => 'materialized');
+    const view = createLazyTextPartView(frozen, readText);
+
+    expect(view.id).toBe('p1');
+    expect(readText).not.toHaveBeenCalled();
+    expect((view as Part & { text: string }).text).toBe('materialized');
+    expect(Object.getOwnPropertyDescriptor(view, 'text')?.value).toBe('materialized');
+    expect(readText).toHaveBeenCalledTimes(1);
+    expect((frozen as Part & { text: string }).text).toBe('stored');
+  });
+});
+
+describe('mergePendingPartIds', () => {
+  test('merges missing pending ids in sorted order without mutating inputs', () => {
+    const stored = ['a', 'c'];
+    const pending = new Map<string, unknown>([
+      ['d', []],
+      ['a', []],
+      ['b', []],
+    ]);
+
+    const merged = mergePendingPartIds(stored, pending);
+
+    expect(merged).toEqual(['a', 'b', 'c', 'd']);
+    expect(merged).not.toBe(stored);
+    expect(stored).toEqual(['a', 'c']);
+  });
+
+  test('returns a copy even when every pending id is already stored', () => {
+    const stored = ['a'];
+    const merged = mergePendingPartIds(stored, new Map([['a', []]]));
+
+    expect(merged).toEqual(['a']);
+    expect(merged).not.toBe(stored);
+  });
+
+  test('returns a copy when there are no pending ids', () => {
+    const stored = ['a'];
+    const merged = mergePendingPartIds(stored, new Map());
+
+    expect(merged).toEqual(['a']);
+    expect(merged).not.toBe(stored);
   });
 });
 

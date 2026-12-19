@@ -459,16 +459,31 @@ function createReadonlyPartView(part: Part): ReadonlyPart {
 function createLazyTextPartView(part: Part, readText: () => string): ReadonlyPart {
   let materialized = false;
   let text = '';
-  return new Proxy(part, {
+  let materialize: (() => string) | null = readText;
+  const resolveText = (): string => {
+    if (!materialized) {
+      text = materialize ? materialize() : '';
+      materialize = null;
+      materialized = true;
+    }
+    return text;
+  };
+  const textDescriptor = Object.getOwnPropertyDescriptor(part, 'text');
+  // Proxy `get` / `getOwnPropertyDescriptor` traps cannot report a different
+  // value for a non-configurable target property (e.g. a frozen `Part`), so
+  // shadow onto a shallow copy only when needed.
+  const targetPart = textDescriptor && !textDescriptor.configurable ? { ...part } : part;
+  return new Proxy(targetPart, {
     get(target, prop, receiver) {
-      if (prop === 'text') {
-        if (!materialized) {
-          text = readText();
-          materialized = true;
-        }
-        return text;
-      }
+      if (prop === 'text') return resolveText();
       return Reflect.get(target, prop, receiver);
+    },
+    getOwnPropertyDescriptor(target, prop) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, prop);
+      if (prop === 'text' && descriptor && 'value' in descriptor) {
+        return { ...descriptor, value: resolveText() };
+      }
+      return descriptor;
     },
     set() {
       return true;

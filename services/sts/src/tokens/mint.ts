@@ -1,6 +1,7 @@
 import {
   MintRequestSchema,
   STS_SCOPE_REGISTRY,
+  TOKEN_SIGNER_DEADLINE_MS,
   isRegisteredStsScope,
   type IssuedToken,
   type MintDeniedReason,
@@ -11,7 +12,6 @@ import {
 import { recordDenial, type TokenDenial } from '../audit/denials';
 import {
   MIN_TOKEN_LIFETIME_SECONDS,
-  TOKEN_SIGNER_DEADLINE_MS,
   TOKEN_SIGNER_RETRY_AFTER_SECONDS,
   TOKEN_SIGNER_SLOW_MS,
 } from '../constants';

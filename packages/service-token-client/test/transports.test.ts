@@ -1,3 +1,4 @@
+import type * as StsContracts from '@kilocode/sts-contracts';
 import {
   PendingIdentityDenialError,
   StsTransportError,
@@ -792,5 +793,74 @@ describe('failure codes', () => {
       deniedReason: 'invalid_request',
       code: 'configuration',
     });
+  });
+});
+
+describe('token-signer deadline contract', () => {
+  it('derives HTTP and Worker timeouts and the mint reserve from TOKEN_SIGNER_DEADLINE_MS', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, TOKEN_SIGNER_DEADLINE_MS: 7_000 };
+    });
+    try {
+      const http = await import('../src/http');
+      const worker = await import('../src/worker');
+      expect(http.HTTP_ATTEMPT_TIMEOUT_MS).toBe(20_000 + 7_000 + 5_000);
+      expect(worker.WORKER_ATTEMPT_TIMEOUT_MS).toBe(7_000 + 5_000);
+
+      let signal: AbortSignal | undefined;
+      const tokens = http.createHttpServiceTokens({
+        stsUrl: 'https://sts.test',
+        getIdentityToken: () => 'identity-token',
+        fetch: (async (_url, init) => {
+          signal = init?.signal ?? undefined;
+          if (signal === undefined) throw new Error('the request carried no signal');
+          return stalledResponse(signal);
+        }) as typeof fetch,
+      });
+      const reading = tokens.get(WEB).catch((caught: unknown) => caught);
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+      expect(signal).toBeInstanceOf(AbortSignal);
+      // The request timeout is the 7 s deadline plus 5 s of transit, not a fixed 10 s.
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(signal?.aborted).toBe(true);
+      expect(await reading).toBeInstanceOf(ServiceTokenError);
+
+      // The mint reserve is also derived: with a pending identity token the attempt gives up
+      // 7 s before its deadline (24.5 s in), not at the old hardcoded 5 s reserve (26.5 s in).
+      const pendingToken = Promise.withResolvers<string>();
+      const getIdentityToken = vi.fn(() => pendingToken.promise);
+      const fetchFn = vi.fn<typeof fetch>();
+      const identityTokens = http.createHttpServiceTokens({
+        stsUrl: 'https://sts.test',
+        getIdentityToken,
+        fetch: fetchFn,
+      });
+      let identityError: unknown = null;
+      void identityTokens.get(WEB).catch((caught: unknown) => {
+        identityError = caught;
+      });
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+      expect(getIdentityToken).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(24_498);
+      expect(identityError).toBeNull();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(identityError).toMatchObject({
+        reason: 'unavailable',
+        code: 'timeout',
+        cause: {
+          name: 'StsTransportError',
+          code: 'timeout',
+          message: 'the STS identity token was not ready in time for a mint',
+        },
+      });
+      expect(fetchFn).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
   });
 });

@@ -2,6 +2,7 @@ import {
   STS_GITHUB_APP_RELAY,
   STS_GITHUB_APP_RELAY_INSTALLATIONS,
   TOKEN_CLOCK_SKEW_SECONDS,
+  TOKEN_SIGNER_DEADLINE_MS,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 
@@ -123,13 +124,6 @@ export const BUNDLE_OBJECT_RETRY_AFTER_SECONDS = 30;
 
 /** A mint request is at most 8 audience and scope pairs; anything above this is refused unread. */
 export const TOKEN_REQUEST_MAX_BODY_BYTES = 4 * 1024;
-
-/**
- * STS stops waiting for the token signer after this long and answers `unavailable`. A mint signs at
- * most 8 tokens and appends one row, with no call out of the object, so 5 s covers a cold start of
- * the object in the EU with room to spare; a caller cannot cancel an RPC (see serveBundle).
- */
-export const TOKEN_SIGNER_DEADLINE_MS = 5_000;
 
 /**
  * A failed mint (signer error, deadline, failed audit append): the caller retries after this. A

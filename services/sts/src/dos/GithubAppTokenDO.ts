@@ -4,6 +4,7 @@ import {
   SERVICE_TOKEN_RENEW_FRACTION,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_INTERNAL_WORKLOAD,
+  TOKEN_SIGNER_DEADLINE_MS,
   StsEnvironmentSchema,
   type GithubAppTokenLimitedReason,
 } from '@kilocode/sts-contracts';
@@ -25,7 +26,6 @@ import {
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
   GITHUB_APP_TOKEN_ROW_RETENTION_MS,
   STS_INTERNAL_IDENTITY,
-  TOKEN_SIGNER_DEADLINE_MS,
   type GithubAppInstallationConfig,
 } from '../constants';
 import { createEncryptionKey, openJson, sealJson, type SealedPayload } from '../crypto/aes';

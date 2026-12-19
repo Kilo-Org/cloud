@@ -6,13 +6,14 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import {
-  decodeSessionHistoryCursor,
-  encodeCursor,
-  MAX_SESSION_PAGE_BYTES,
-  MAX_SESSION_PREVIEW_PAGE_BYTES,
-  type readSessionMessagesPage,
+  createHistoryCursor,
+  finalizeHistoryPage,
+  resolveHistoryCursor,
+  sessionPageBudget,
   type HistoryCursor,
+  type readSessionMessagesPage,
   type SessionSnapshotRows,
+  type TurnBoundary,
 } from './history.js';
 import { events } from './sqlite-schema.js';
 import { projectKilo2MessageForDisplay } from '../../shared/tool-display-projection.js';
@@ -50,14 +51,8 @@ export function readKilo2MessagesPage(
   source: Kilo2MessagesPage['source']
 ): Kilo2MessagesPage {
   const { db, sessionId, rootKiloSessionId, kiloSessionId } = input;
-  const cursor = input.cursor === undefined ? undefined : decodeSessionHistoryCursor(input.cursor);
-  if (
-    cursor &&
-    (cursor.sessionId !== sessionId ||
-      cursor.rootKiloSessionId !== rootKiloSessionId ||
-      cursor.kiloSessionId !== kiloSessionId)
-  )
-    throw new Error('Session history cursor belongs to another session');
+  const ownership = { sessionId, rootKiloSessionId, kiloSessionId };
+  const cursor = resolveHistoryCursor(input.cursor, ownership);
   if (source.session.id !== kiloSessionId)
     throw new Error('Conversation source belongs to another session');
   // Keep malformed payloads a read failure instead of silently dropping the row
@@ -109,16 +104,12 @@ export function readKilo2MessagesPage(
     updateCursor: input.queries.getUpdateCursor(),
     totalCostMicrodollars: input.queries.getTotalCostMicrodollars(sessionId, kiloSessionId),
   };
-  const size = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
-  const preview = input.toolDisplay === 'preview';
   // The caller's appended rows stay outside the hard cap; the soft budget still
   // decides when a page stops early.
-  const pageLimit = MAX_SESSION_PAGE_BYTES - (input.reservedBytes ?? 0);
-  const softBudget = preview ? MAX_SESSION_PREVIEW_PAGE_BYTES : MAX_SESSION_PAGE_BYTES;
+  const { preview, pageLimit, softBudget, limit, size } = sessionPageBudget(input);
   // Reserve the maximum cursor before accepting a native message. Read payloads
   // only after checking their stored size, as in the v1 history reader.
   let bytes = size({ ...page, nextCursor: 'x'.repeat(2048) });
-  const limit = input.limit ?? 50;
   const rows = db
     .select({
       id: events.id,
@@ -133,9 +124,7 @@ export function readKilo2MessagesPage(
     .limit(limit + 1)
     .all();
   let consumed: HistoryCursor | undefined;
-  let turnBoundary:
-    | { messageCount: number; cursor: HistoryCursor; omittedItemCount: number }
-    | undefined;
+  let turnBoundary: TurnBoundary | undefined;
   let more = rows.length > limit;
   const candidates = rows.slice(0, limit);
   const payloads = new Map<number, string>();
@@ -170,15 +159,7 @@ export function readKilo2MessagesPage(
     if (ids.length > 0) readPayloads(ids);
   };
   for (const [index, row] of candidates.entries()) {
-    const key: HistoryCursor = {
-      version: 1,
-      sessionId,
-      rootKiloSessionId,
-      kiloSessionId,
-      createdAt: row.createdAt,
-      messageId: row.messageId,
-      rowId: row.id,
-    };
+    const key = createHistoryCursor(ownership, row);
     // Once the page is past the soft budget, no further row can fit; stop before reading it.
     if (page.messages.length && bytes > softBudget) {
       more = true;
@@ -233,21 +214,13 @@ export function readKilo2MessagesPage(
       turnBoundary = {
         messageCount: page.messages.length,
         cursor: key,
-        omittedItemCount: page.omittedItemCount,
+        omittedCount: page.omittedItemCount,
       };
     }
   }
-  if (more && turnBoundary) {
-    page.messages.length = turnBoundary.messageCount;
-    consumed = turnBoundary.cursor;
-    page.omittedItemCount = turnBoundary.omittedItemCount;
-  }
-  if (more && consumed) page.nextCursor = encodeCursor(consumed);
-  page.messages.reverse();
-  return page;
+  return finalizeHistoryPage(page, more, consumed, turnBoundary);
 }
 
-const encoder = new TextEncoder();
 const storedMessageSchema = z.object({ properties: kilo2ConversationMessageSchema });
 
 function parseMessage(

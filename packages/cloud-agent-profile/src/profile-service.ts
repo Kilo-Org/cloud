@@ -101,8 +101,6 @@ export async function updateProfile(
   owner: ProfileOwner,
   updates: { name?: string; description?: string }
 ): Promise<void> {
-  await verifyProfileOwnership(db, profileId, owner);
-
   const updateData: Partial<Pick<AgentEnvironmentProfile, 'name' | 'description'>> = {};
   if (updates.name !== undefined) {
     updateData.name = updates.name;
@@ -112,13 +110,25 @@ export async function updateProfile(
   }
 
   if (Object.keys(updateData).length === 0) {
+    const [profile] = await db
+      .select({ id: agent_environment_profiles.id })
+      .from(agent_environment_profiles)
+      .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+      .limit(1);
+    if (!profile) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Profile not found' });
+    }
     return;
   }
 
-  await db
+  const updated = await db
     .update(agent_environment_profiles)
     .set(updateData)
-    .where(eq(agent_environment_profiles.id, profileId));
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .returning({ id: agent_environment_profiles.id });
+  if (updated.length === 0) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Profile not found' });
+  }
 }
 
 /**
@@ -402,12 +412,14 @@ export async function clearDefaultProfile(
   profileId: string,
   owner: ProfileOwner
 ): Promise<void> {
-  await verifyProfileOwnership(db, profileId, owner);
-
-  await db
+  const updated = await db
     .update(agent_environment_profiles)
     .set({ is_default: false })
-    .where(eq(agent_environment_profiles.id, profileId));
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .returning({ id: agent_environment_profiles.id });
+  if (updated.length === 0) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Profile not found' });
+  }
 }
 
 /**

@@ -64,13 +64,13 @@ async function assertAgentLimit(tx: AgentWriteTransaction, profileId: string): P
   }
 }
 
-async function fetchAgent(
-  db: WorkerDb,
-  agentId: string,
-  profileId: string
-): Promise<AgentEnvironmentProfileAgent> {
+function agentNotFound(): TRPCError {
+  return new TRPCError({ code: 'NOT_FOUND', message: 'Agent not found' });
+}
+
+async function assertAgentExists(db: WorkerDb, agentId: string, profileId: string): Promise<void> {
   const [row] = await db
-    .select()
+    .select({ id: agent_environment_profile_agents.id })
     .from(agent_environment_profile_agents)
     .where(
       and(
@@ -80,9 +80,8 @@ async function fetchAgent(
     )
     .limit(1);
   if (!row) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Agent not found' });
+    throw agentNotFound();
   }
-  return row;
 }
 
 /**
@@ -158,19 +157,30 @@ export async function updateAgent(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchAgent(db, agentId, profileId);
 
   const updates: Partial<AgentEnvironmentProfileAgent> = {};
   if (input.slug !== undefined) updates.slug = input.slug;
   if (input.name !== undefined) updates.name = input.name;
   if (input.config !== undefined) updates.config = input.config;
 
-  if (Object.keys(updates).length === 0) return;
+  if (Object.keys(updates).length === 0) {
+    await assertAgentExists(db, agentId, profileId);
+    return;
+  }
 
-  await db
+  const updated = await db
     .update(agent_environment_profile_agents)
     .set(updates)
-    .where(eq(agent_environment_profile_agents.id, agentId));
+    .where(
+      and(
+        eq(agent_environment_profile_agents.id, agentId),
+        eq(agent_environment_profile_agents.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_agents.id });
+  if (updated.length === 0) {
+    throw agentNotFound();
+  }
 }
 
 export async function deleteAgent(
@@ -180,10 +190,18 @@ export async function deleteAgent(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchAgent(db, agentId, profileId);
-  await db
+  const deleted = await db
     .delete(agent_environment_profile_agents)
-    .where(eq(agent_environment_profile_agents.id, agentId));
+    .where(
+      and(
+        eq(agent_environment_profile_agents.id, agentId),
+        eq(agent_environment_profile_agents.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_agents.id });
+  if (deleted.length === 0) {
+    throw agentNotFound();
+  }
 }
 
 /**

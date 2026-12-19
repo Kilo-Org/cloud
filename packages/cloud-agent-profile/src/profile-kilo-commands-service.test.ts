@@ -17,6 +17,9 @@ import {
   BUILTIN_COMMAND_NAMES,
   reorderKiloCommands,
   createKiloCommand,
+  updateKiloCommand,
+  deleteKiloCommand,
+  setKiloCommandEnabled,
   type KiloCommandCreateInput,
 } from './profile-kilo-commands-service';
 import { createLimitTestDb, TEST_PROFILE_ID } from './profile-limit-test-db';
@@ -46,10 +49,7 @@ function createReorderServiceDb(options: { profileExists?: boolean; ownedIds?: s
         if (table === agent_environment_profiles) {
           return { limit: () => Promise.resolve(profileExists ? [{ id: PROFILE_ID }] : []) };
         }
-        if (table === agent_environment_profile_kilo_commands) {
-          return Promise.resolve(ownedIds.map(id => ({ id })));
-        }
-        throw new Error('reorder service test db: unexpected table');
+        throw new Error('reorder service test db: unexpected pre-read');
       },
     }),
   });
@@ -58,7 +58,9 @@ function createReorderServiceDb(options: { profileExists?: boolean; ownedIds?: s
     set: (values: Record<string, unknown>) => ({
       where: () => {
         state.updateSets.push(values);
-        return Promise.resolve(undefined);
+        return {
+          returning: () => Promise.resolve(ownedIds.map(id => ({ id }))),
+        };
       },
     }),
   });
@@ -371,13 +373,133 @@ describe('reorderKiloCommands', () => {
     expect(state.updateSets).toHaveLength(0);
   });
 
-  test('rejects an id the profile does not own before writing', async () => {
+  test('rejects an id the profile does not own and rolls back the update', async () => {
     const owned = [commandId(1), commandId(2)];
     const { db, state } = createReorderServiceDb({ ownedIds: owned });
 
     await expect(
       reorderKiloCommands(db, PROFILE_ID, [owned[0], commandId(9), owned[1]], OWNER)
     ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(state.updateSets).toHaveLength(1);
+  });
+});
+
+function createCommandMutationDb(options: { matched?: boolean; allowChildSelect?: boolean } = {}) {
+  const matched = options.matched ?? true;
+  const state = {
+    updateSets: [] as Array<Record<string, unknown>>,
+    conditions: [] as unknown[],
+  };
+  const commandIdValue = commandId(1);
+
+  const select = () => ({
+    from: (table: unknown) => ({
+      where: () => {
+        if (table === agent_environment_profiles) {
+          return {
+            limit: () => Promise.resolve([{ id: PROFILE_ID, owned_by_user_id: OWNER.id }]),
+          };
+        }
+        if (table === agent_environment_profile_kilo_commands && options.allowChildSelect) {
+          return {
+            limit: () => Promise.resolve(matched ? [{ id: commandIdValue }] : []),
+          };
+        }
+        throw new Error('command mutation test db: unexpected pre-read');
+      },
+    }),
+  });
+
+  const update = () => ({
+    set: (values: Record<string, unknown>) => ({
+      where: (condition: unknown) => {
+        state.updateSets.push(values);
+        state.conditions.push(condition);
+        return {
+          returning: () => Promise.resolve(matched ? [{ id: commandIdValue }] : []),
+        };
+      },
+    }),
+  });
+
+  const remove = () => ({
+    where: (condition: unknown) => {
+      state.conditions.push(condition);
+      return {
+        returning: () => Promise.resolve(matched ? [{ id: commandIdValue }] : []),
+      };
+    },
+  });
+
+  const db = { select, update, delete: remove } as unknown as WorkerDb;
+  return { db, state };
+}
+
+function assertProfileScopedCondition(condition: unknown, rowId: string) {
+  const rendered = new PgDialect().sqlToQuery(condition as SQL);
+  expect(rendered.sql.toLowerCase()).toContain('"profile_id" =');
+  expect(rendered.params).toEqual(expect.arrayContaining([rowId, PROFILE_ID]));
+}
+
+describe('scoped command mutations', () => {
+  test('updates a command with a profile-scoped write without pre-reading the row', async () => {
+    const { db, state } = createCommandMutationDb();
+
+    await updateKiloCommand(db, PROFILE_ID, commandId(1), { template: 'New template' }, OWNER);
+
+    expect(state.updateSets).toEqual([{ template: 'New template' }]);
+    assertProfileScopedCondition(state.conditions[0], commandId(1));
+  });
+
+  test('deletes a command with a profile-scoped write without pre-reading the row', async () => {
+    const { db, state } = createCommandMutationDb();
+
+    await deleteKiloCommand(db, PROFILE_ID, commandId(1), OWNER);
+
+    assertProfileScopedCondition(state.conditions[0], commandId(1));
+  });
+
+  test('toggles a command with a profile-scoped write without pre-reading the row', async () => {
+    const { db, state } = createCommandMutationDb();
+
+    await setKiloCommandEnabled(db, PROFILE_ID, commandId(1), false, OWNER);
+
+    expect(state.updateSets).toEqual([{ enabled: false }]);
+    assertProfileScopedCondition(state.conditions[0], commandId(1));
+  });
+
+  test('throws NOT_FOUND when a scoped write matches no command row', async () => {
+    const { db } = createCommandMutationDb({ matched: false });
+
+    await expect(
+      updateKiloCommand(db, PROFILE_ID, commandId(1), { template: 'New template' }, OWNER)
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Command not found' });
+    await expect(deleteKiloCommand(db, PROFILE_ID, commandId(1), OWNER)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Command not found',
+    });
+    await expect(
+      setKiloCommandEnabled(db, PROFILE_ID, commandId(1), false, OWNER)
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Command not found' });
+  });
+
+  test('verifies an empty update without writing', async () => {
+    const { db, state } = createCommandMutationDb({ allowChildSelect: true });
+
+    await updateKiloCommand(db, PROFILE_ID, commandId(1), {}, OWNER);
+
+    expect(state.updateSets).toHaveLength(0);
+  });
+
+  test('throws NOT_FOUND for an empty update when the command is missing', async () => {
+    const { db, state } = createCommandMutationDb({
+      matched: false,
+      allowChildSelect: true,
+    });
+
+    await expect(
+      updateKiloCommand(db, PROFILE_ID, commandId(1), {}, OWNER)
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Command not found' });
     expect(state.updateSets).toHaveLength(0);
   });
 });

@@ -258,7 +258,7 @@ export function createLimitTestDb(
             state.lockCalls += 1;
             return chain;
           },
-          limit: () => Promise.resolve(resolve()),
+          limit: () => chain,
           then,
         };
         return chain;
@@ -359,6 +359,8 @@ export function createLimitTestDb(
 
   const channel = { select, insert, update, delete: remove, execute };
   const db = {
+    // `withProfileTransaction` recognizes a pool-backed database by `$client`.
+    $client: {},
     select,
     insert,
     update,

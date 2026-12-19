@@ -199,9 +199,109 @@ const fieldDescriptions: Record<string, string> = {
   attachmentId: 'Use a different UUID for each file.',
 };
 
-export function childSessionTools(authority: CloudAgentAuthority) {
+type ChildOperation = (typeof childOperations)[number];
+
+const childOperationByName: ReadonlyMap<string, ChildOperation> = new Map(
+  childOperations.map(operation => [operation.name, operation])
+);
+
+const CHILD_SESSION_TOOL_SCHEMA_CACHE_MAX_ENTRIES = 128;
+const CHILD_SESSION_TOOL_SCHEMA_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type CachedChildSessionToolSchema = {
+  inputSchema: Record<string, unknown>;
+  expiresAt: number;
+};
+
+const childSessionToolSchemaCache = new Map<string, CachedChildSessionToolSchema>();
+
+export function clearChildSessionToolSchemaCache(): void {
+  childSessionToolSchemaCache.clear();
+}
+
+function childOperationPath(authority: CloudAgentAuthority, operation: ChildOperation): string {
   const prefix =
     authority.organizationId === null ? 'cloudAgentNext' : 'organizations.cloudAgentNext';
+  return operation.procedure === 'cloudEnvironments.list' ||
+    operation.procedure.startsWith('workspaceFolders.')
+    ? operation.procedure
+    : `${prefix}.${operation.procedure}`;
+}
+
+function buildChildOperationInputSchema(
+  authority: CloudAgentAuthority,
+  operation: ChildOperation
+): Record<string, unknown> {
+  const path = childOperationPath(authority, operation);
+  const schema = cloudAgentAuthorityInputSchema(authority, path);
+  const properties = { ...(schema.properties as Record<string, Record<string, unknown>>) };
+  delete properties.organizationId;
+  delete properties.autoInitiate;
+  delete properties.baseBranch;
+  delete properties.upstreamSha;
+  if (operation.procedure !== 'prepareSession') delete properties.stackOnWorktreeId;
+  if (authority.organizationId === null) delete properties.bitbucketRepo;
+  delete properties.verificationOf;
+  for (const [key, property] of Object.entries(properties)) {
+    properties[key] = {
+      ...property,
+      description: fieldDescriptions[key] ?? property.description,
+    };
+  }
+  const required = Array.isArray(schema.required)
+    ? schema.required.filter(
+        key => key !== 'organizationId' && key !== 'autoInitiate' && key !== 'verificationOf'
+      )
+    : [];
+  if (operation.procedure === 'prepareSession') required.push('operationKey');
+  return { ...schema, properties, required };
+}
+
+function childOperationInputSchema(
+  authority: CloudAgentAuthority,
+  operation: ChildOperation
+): Record<string, unknown> {
+  const key = `${authority.organizationId === null ? 'personal' : 'org'}\u0000${
+    authority.environmentSetup ? 'environment-setup' : 'default'
+  }\u0000${operation.name}`;
+  const now = Date.now();
+  const cached = childSessionToolSchemaCache.get(key);
+  if (cached && cached.expiresAt > now) return cached.inputSchema;
+  if (cached) childSessionToolSchemaCache.delete(key);
+  const inputSchema = buildChildOperationInputSchema(authority, operation);
+  if (childSessionToolSchemaCache.size >= CHILD_SESSION_TOOL_SCHEMA_CACHE_MAX_ENTRIES) {
+    const oldestKey = childSessionToolSchemaCache.keys().next().value;
+    if (oldestKey !== undefined) childSessionToolSchemaCache.delete(oldestKey);
+  }
+  childSessionToolSchemaCache.set(key, {
+    inputSchema,
+    expiresAt: now + CHILD_SESSION_TOOL_SCHEMA_CACHE_TTL_MS,
+  });
+  return inputSchema;
+}
+
+function childOperationTool(authority: CloudAgentAuthority, operation: ChildOperation) {
+  const path = childOperationPath(authority, operation);
+  const readOnly = cloudAgentAuthorityProcedureKind(path) === 'query';
+  return {
+    name: operation.name,
+    description: operation.description,
+    inputSchema: childOperationInputSchema(authority, operation),
+    annotations: {
+      readOnlyHint: readOnly,
+      destructiveHint: [
+        'interruptSession',
+        'cancelQueuedMessage',
+        'restackWorktreeBranch',
+        'syncWorktreeBranch',
+      ].includes(operation.procedure),
+      idempotentHint: readOnly,
+      openWorldHint: true,
+    },
+  };
+}
+
+export function childSessionTools(authority: CloudAgentAuthority) {
   return [
     {
       name: 'list_repositories',
@@ -237,51 +337,7 @@ export function childSessionTools(authority: CloudAgentAuthority) {
         openWorldHint: false,
       },
     },
-    ...childOperations.map(tool => {
-      const path =
-        tool.procedure === 'cloudEnvironments.list' ||
-        tool.procedure.startsWith('workspaceFolders.')
-          ? tool.procedure
-          : `${prefix}.${tool.procedure}`;
-      const schema = cloudAgentAuthorityInputSchema(authority, path);
-      const properties = { ...(schema.properties as Record<string, Record<string, unknown>>) };
-      delete properties.organizationId;
-      delete properties.autoInitiate;
-      delete properties.baseBranch;
-      delete properties.upstreamSha;
-      if (tool.procedure !== 'prepareSession') delete properties.stackOnWorktreeId;
-      if (authority.organizationId === null) delete properties.bitbucketRepo;
-      delete properties.verificationOf;
-      for (const [key, property] of Object.entries(properties)) {
-        properties[key] = {
-          ...property,
-          description: fieldDescriptions[key] ?? property.description,
-        };
-      }
-      const required = Array.isArray(schema.required)
-        ? schema.required.filter(
-            key => key !== 'organizationId' && key !== 'autoInitiate' && key !== 'verificationOf'
-          )
-        : [];
-      if (tool.procedure === 'prepareSession') required.push('operationKey');
-      const readOnly = cloudAgentAuthorityProcedureKind(path) === 'query';
-      return {
-        name: tool.name,
-        description: tool.description,
-        inputSchema: { ...schema, properties, required },
-        annotations: {
-          readOnlyHint: readOnly,
-          destructiveHint: [
-            'interruptSession',
-            'cancelQueuedMessage',
-            'restackWorktreeBranch',
-            'syncWorktreeBranch',
-          ].includes(tool.procedure),
-          idempotentHint: readOnly,
-          openWorldHint: true,
-        },
-      };
-    }),
+    ...childOperations.map(operation => childOperationTool(authority, operation)),
   ];
 }
 
@@ -498,20 +554,15 @@ export async function runChildSessionTool(options: {
     }
     return { text, truncated: models.length < Math.min(matches.length, parsedArgs.data.limit) };
   }
-  const operation = childOperations.find(tool => tool.name === name);
-  const tool = childSessionTools(authority).find(tool => tool.name === name);
-  if (!operation || !tool) throw new JsonRpcFailure(-32602, 'Unknown child session tool.');
-  const prefix =
-    authority.organizationId === null ? 'cloudAgentNext' : 'organizations.cloudAgentNext';
+  const operation = childOperationByName.get(name);
+  if (!operation) throw new JsonRpcFailure(-32602, 'Unknown child session tool.');
   const folderOperation = operation.procedure.startsWith('workspaceFolders.');
-  const path =
-    operation.procedure === 'cloudEnvironments.list' || folderOperation
-      ? operation.procedure
-      : `${prefix}.${operation.procedure}`;
+  const path = childOperationPath(authority, operation);
   const row = catalog[path];
   if (!row)
     throw new JsonRpcFailure(-32000, 'Child session operation is unavailable in the Kilo catalog.');
-  assertInputMatchesSchema({ ...row, inputSchema: tool.inputSchema }, name, args);
+  const inputSchema = childOperationInputSchema(authority, operation);
+  assertInputMatchesSchema({ ...row, inputSchema }, name, args);
   const result = await callCatalogEndpoint({
     ...options,
     path,

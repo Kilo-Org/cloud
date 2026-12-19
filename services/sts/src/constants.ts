@@ -239,7 +239,7 @@ export const TOKEN_AUDIT_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
  * directly; the refresher drops it from its `/ci` copy, and no
  * policy may name a secret in `MINTING_SECRET_NAMES`, so no bundle can carry one.
  */
-export const MINTING_FOLDER = '/ci/minting';
+export { MINTING_FOLDER_PATH as MINTING_FOLDER } from '@kilocode/sts-contracts';
 
 /**
  * The account-owned Cloudflare API token that creates deploy tokens (`sts-minting-<environment>`,

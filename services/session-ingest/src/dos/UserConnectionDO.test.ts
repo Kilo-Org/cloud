@@ -13578,8 +13578,8 @@ it.each(['web', 'cli'])(
 );
 
 it('replaces an empty CLI connectionId query parameter with a generated UUID so it survives hibernation', async () => {
-  const mockCtx = createMockCtx();
-  const doInstance = new UserConnectionDO(mockCtx.build() as never, mockEnv);
+  const env = databaseEnv();
+  const { doInstance, mockCtx } = setup(env);
   const server = { ...createMockWs(), accept: vi.fn() };
   vi.stubGlobal(
     'WebSocketPair',
@@ -13609,7 +13609,7 @@ it('replaces an empty CLI connectionId query parameter with a generated UUID so 
     expect((attachment?.connectionId ?? '').length).toBeGreaterThan(0);
 
     // Reconstruct a fresh DO instance over the same hibernated socket and confirm it is not evicted.
-    const woken = new UserConnectionDO(mockCtx.build() as never, mockEnv);
+    const woken = new UserConnectionDO(mockCtx.build() as never, env);
     expect(woken.getActiveSessions()).toEqual([]);
     expect(server.close).not.toHaveBeenCalled();
   } finally {

@@ -110,8 +110,11 @@ function fixture(options: { metadata?: SessionMetadata | null } = {}) {
   const savedPayloads: NonNullable<SharedWorktreeChangesInput['saved']>[] = [];
   const seedResult = { snapshot: null };
   let seed: (input: SharedWorktreeChangesInput) => Promise<unknown> = async () => seedResult;
-  const refresh = vi.fn(async () => ({ status: 'failed' as const, snapshot: null }));
-  const getWorktreeChanges = vi.fn(async (input: SharedWorktreeChangesInput) => {
+  const refresh = vi.fn<SharedWorktreeChangesPeer['refreshWorktreeChanges']>(async () => ({
+    status: 'failed' as const,
+    snapshot: null,
+  }));
+  const getWorktreeChanges = vi.fn<SharedWorktreeChangesPeer['getWorktreeChanges']>(async input => {
     if (input.saved !== undefined) {
       savedPayloads.push(input.saved);
       await seed(input);
@@ -266,6 +269,22 @@ describe('control-plane worktree changes', () => {
     refreshGate.resolve({ status: 'failed', snapshot: refreshedSnapshot });
     await expect(refreshing).resolves.toEqual({ status: 'failed', snapshot: refreshedSnapshot });
     expect(getWorktreeChanges).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the durable shared snapshot when refresh returns early without one', async () => {
+    const { changes, values, getWorktreeChanges } = fixture();
+    seedLegacy(values);
+    await changes.get();
+    getWorktreeChanges.mockClear();
+    const sharedSnapshot: WorktreeChangesSnapshot = { ...legacySnapshot, revision: 5 };
+    getWorktreeChanges.mockResolvedValue({ snapshot: sharedSnapshot });
+    changes.beginPreparation();
+
+    await expect(changes.refresh()).resolves.toEqual({
+      status: 'offline',
+      snapshot: sharedSnapshot,
+    });
+    expect(getWorktreeChanges).toHaveBeenCalledTimes(1);
   });
 
   it('leaves standalone sessions without a worktree on local storage', async () => {

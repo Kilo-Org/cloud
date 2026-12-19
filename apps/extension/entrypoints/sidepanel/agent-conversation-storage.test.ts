@@ -25,6 +25,9 @@ vi.mock('#imports', () => ({
 
 // eslint-disable-next-line import/first
 import {
+  MAX_STORED_CONVERSATIONS,
+  MAX_STORED_EVENTS_PER_CONVERSATION,
+  applyConversationRetention,
   normalizeStoredConversationStore,
   toPersistedConversationStore,
 } from './agent-conversation-storage';
@@ -913,6 +916,66 @@ describe('single-pass store hydration parse', () => {
     };
 
     expect(toPersistedConversationStore(store)).toBe(store);
+  });
+
+  it('caps persisted events and drops orphaned leading tool results', () => {
+    const events: AgentConversationEvent[] = [];
+    for (let index = 0; index < 5; index += 1) {
+      events.push({ id: `m-${index}`, role: 'user', text: 'm', type: 'message' });
+    }
+    events.push({
+      id: 'orphaned-result',
+      ok: true,
+      toolCallId: 'truncated-call',
+      type: 'tool-result',
+    });
+    for (let index = 6; index < MAX_STORED_EVENTS_PER_CONVERSATION + 5; index += 1) {
+      events.push({ id: `m-${index}`, role: 'user', text: 'm', type: 'message' });
+    }
+    expect(events).toHaveLength(MAX_STORED_EVENTS_PER_CONVERSATION + 5);
+
+    const retained = applyConversationRetention({
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events,
+          id: 'conversation-1',
+          title: 'Long chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    });
+
+    const retainedEvents = retained.conversations[0]?.events ?? [];
+    expect(retainedEvents.length).toBeLessThanOrEqual(MAX_STORED_EVENTS_PER_CONVERSATION);
+    expect(retainedEvents[0]?.type).toBe('message');
+    expect(retainedEvents.at(-1)?.id).toBe(`m-${MAX_STORED_EVENTS_PER_CONVERSATION + 4}`);
+  });
+
+  it('evicts only the oldest closed conversations while preserving active and open tabs', () => {
+    const conversations = Array.from({ length: MAX_STORED_CONVERSATIONS + 5 }, (_value, index) => ({
+      events: [createUserMessage(`hello ${index}`)],
+      id: `conversation-${index + 1}`,
+      title: `Conversation ${index + 1}`,
+      updatedAt: new Date(Date.UTC(2026, 0, index + 1)).toISOString(),
+    }));
+    const openConversationIds = ['conversation-1', 'conversation-2'];
+    const retained = applyConversationRetention({
+      activeConversationId: 'conversation-1',
+      conversations,
+      openConversationIds,
+    });
+
+    expect(retained.conversations).toHaveLength(MAX_STORED_CONVERSATIONS);
+    expect(retained.conversations.some(c => c.id === 'conversation-1')).toBe(true);
+    expect(retained.conversations.some(c => c.id === 'conversation-2')).toBe(true);
+    expect(retained.conversations.some(c => c.id === 'conversation-3')).toBe(false);
+    expect(retained.conversations.some(c => c.id === 'conversation-6')).toBe(false);
+    expect(
+      retained.conversations.some(c => c.id === `conversation-${MAX_STORED_CONVERSATIONS + 5}`)
+    ).toBe(true);
+    expect(retained.openConversationIds).toStrictEqual(openConversationIds);
   });
 
   it('keeps untouched conversation references when a screenshot is stripped elsewhere', () => {

@@ -471,6 +471,10 @@ export const seedExtensionStorageAndReload = async (
     for (const [key, value] of Object.entries(storageItems)) {
       if (scoped.has(key)) {
         mirrored[`${key}:${subject}`] = value;
+      } else if (key.startsWith('kiloAgentConversationItem::')) {
+        mirrored[
+          `kiloAgentConversationItem:${subject}${key.slice('kiloAgentConversationItem'.length)}`
+        ] = value;
       } else {
         mirrored[key] = value;
       }
@@ -531,6 +535,10 @@ export const setExtensionStorage = async (
         for (const [key, value] of Object.entries(storageItems)) {
           if (scoped.has(key)) {
             mirrored[`${key}:${subject}`] = value;
+          } else if (key.startsWith('kiloAgentConversationItem::')) {
+            mirrored[
+              `kiloAgentConversationItem:${subject}${key.slice('kiloAgentConversationItem'.length)}`
+            ] = value;
           } else {
             mirrored[key] = value;
           }
@@ -769,7 +777,7 @@ export const waitForStoredConversationText = async (page: Page, text: string): P
                     storage?: {
                       local?: {
                         get: (
-                          keys: string[],
+                          keys: string[] | null,
                           callback: (items: Record<string, unknown>) => void
                         ) => void;
                       };
@@ -786,29 +794,24 @@ export const waitForStoredConversationText = async (page: Page, text: string): P
                 return;
               }
 
-              storage.get(
-                [
-                  'kiloAgentConversation',
-                  'kiloAgentConversations',
-                  'kiloAgentConversations:user-1',
-                ],
-                items => {
-                  const message = runtime.lastError?.message;
+              storage.get(null, items => {
+                const message = runtime.lastError?.message;
 
-                  if (message !== undefined && message !== '') {
-                    reject(new Error(message));
-                    return;
-                  }
-
-                  resolve(
-                    JSON.stringify({
-                      conversations: items['kiloAgentConversations'] ?? null,
-                      legacyConversation: items['kiloAgentConversation'] ?? null,
-                      scopedConversations: items['kiloAgentConversations:user-1'] ?? null,
-                    }).includes(expectedText)
-                  );
+                if (message !== undefined && message !== '') {
+                  reject(new Error(message));
+                  return;
                 }
-              );
+
+                resolve(
+                  JSON.stringify(
+                    Object.fromEntries(
+                      Object.entries(items).filter(([key]) =>
+                        key.startsWith('kiloAgentConversation')
+                      )
+                    )
+                  ).includes(expectedText)
+                );
+              });
             }),
           text
         ),

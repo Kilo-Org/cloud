@@ -142,8 +142,7 @@ export type ParsedConversationEvent = z.infer<typeof conversationEventSchema>;
 
 export const conversationEventsSchema = z.array(conversationEventSchema);
 
-export const storedConversationSchema = z.object({
-  events: conversationEventsSchema,
+const storedConversationMetadataShape = {
   id: z.string(),
   mode: z.enum(['dangerous', 'safe']).optional(),
   model: z.string().optional(),
@@ -151,10 +150,30 @@ export const storedConversationSchema = z.object({
   thinkingEffort: z.string().optional(),
   title: z.string(),
   updatedAt: z.string().optional(),
+};
+
+export const storedConversationSchema = z.object({
+  events: conversationEventsSchema,
+  ...storedConversationMetadataShape,
 });
 
 export const storedConversationsSchema = z.object({
   activeConversationId: z.string(),
   conversations: z.array(storedConversationSchema),
   openConversationIds: z.array(z.string()).optional(),
+});
+
+export const storedConversationMetadataSchema = z.object(storedConversationMetadataShape);
+
+export const storedConversationIndexSchema = z.object({
+  activeConversationId: z.string(),
+  conversations: z.array(storedConversationMetadataSchema),
+  openConversationIds: z.array(z.string()),
+  version: z.literal(2),
+});
+
+export type StoredConversationIndex = z.infer<typeof storedConversationIndexSchema>;
+
+export const storedConversationEventsSchema = z.object({
+  events: conversationEventsSchema,
 });

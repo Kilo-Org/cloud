@@ -85,6 +85,9 @@ describe('account storage on sign-out', () => {
 
   it('cleans one account’s scoped stores and leaves another account’s', async () => {
     const { local, storage } = createLocalStorage({
+      'kiloAgentConversationItem::conv-unscoped': { events: [] },
+      'kiloAgentConversationItem:user-1::conv-1': { events: ['old'] },
+      'kiloAgentConversationItem:user-2::conv-2': { events: ['kept'] },
       'kiloAgentConversations:user-1': { conversations: ['old'] },
       'kiloAgentConversations:user-2': { conversations: ['kept'] },
       kiloAgentDrafts: { unscoped: 'legacy' },
@@ -97,6 +100,7 @@ describe('account storage on sign-out', () => {
     await clearAccountStorage(storage, 'user-1');
 
     expect(Object.fromEntries(local)).toStrictEqual({
+      'kiloAgentConversationItem:user-2::conv-2': { events: ['kept'] },
       'kiloAgentConversations:user-2': { conversations: ['kept'] },
       'kiloRemoteMcpServers:user-2': { servers: [] },
       'kiloRemoteMcpTools:user-2': { tools: { 'server-2': [] } },
@@ -106,6 +110,7 @@ describe('account storage on sign-out', () => {
   it('migrates unkeyed stores to the first admitted account exactly once', async () => {
     const { local, storage } = createLocalStorage({
       kiloAgentConversation: { events: [] },
+      'kiloAgentConversationItem::conv-1': { events: ['legacy'] },
       kiloAgentConversations: { conversations: ['legacy'] },
       kiloAgentDrafts: { 'conversation-1': 'half typed' },
       kiloRemoteMcpServers: { servers: [] },
@@ -116,6 +121,7 @@ describe('account storage on sign-out', () => {
 
     expect(Object.fromEntries(local)).toStrictEqual({
       'kiloAgentConversation:user-1': { events: [] },
+      'kiloAgentConversationItem:user-1::conv-1': { events: ['legacy'] },
       'kiloAgentConversations:user-1': { conversations: ['legacy'] },
       'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
       'kiloRemoteMcpServers:user-1': { servers: [] },
@@ -125,6 +131,7 @@ describe('account storage on sign-out', () => {
     await migrateAccountStorage(storage, 'user-2');
     expect([...local.keys()].toSorted()).toStrictEqual([
       'kiloAgentConversation:user-1',
+      'kiloAgentConversationItem:user-1::conv-1',
       'kiloAgentConversations:user-1',
       'kiloAgentDrafts:user-1',
       'kiloRemoteMcpServers:user-1',
@@ -137,6 +144,7 @@ describe('legacy store quarantine', () => {
   it('moves unowned account data aside and keeps device settings', async () => {
     const { local, storage } = createLocalStorage({
       kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
+      'kiloAgentConversationItem::conv-1': { events: ['old'] },
       kiloAgentConversations: { conversations: [{ title: 'old' }] },
       kiloAgentDrafts: { draft: true },
       kiloLocalAgentSettings: { enabled: true },
@@ -145,9 +153,13 @@ describe('legacy store quarantine', () => {
 
     await quarantineAccountStorage(storage, 'user-1');
 
+    expect(local.get('kiloAgentConversationItem::conv-1')).toBeUndefined();
     expect(local.get('kiloAgentConversations')).toBeUndefined();
     expect(local.get('kiloAgentDrafts')).toBeUndefined();
     expect(local.get('kiloRemoteMcpTools')).toBeUndefined();
+    expect(local.get('kiloQuarantined:user-1:kiloAgentConversationItem::conv-1')).toStrictEqual({
+      events: ['old'],
+    });
     expect(local.get('kiloQuarantined:user-1:kiloRemoteMcpTools')).toStrictEqual({
       tools: { 'server-1': [] },
     });

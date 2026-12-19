@@ -3,15 +3,27 @@
  * mounted can only ever write its own account's keys: a stale document or a stale result cannot
  * put data back under another account's key, and a cleanup deletes exactly one account's key set.
  */
+export const AGENT_CONVERSATION_ITEM_STORE_KEY = 'local:kiloAgentConversationItem' as const;
+
 export const ACCOUNT_SCOPED_STORE_KEYS = [
   'local:kiloAgentConversation',
   'local:kiloAgentConversations',
+  AGENT_CONVERSATION_ITEM_STORE_KEY,
   'local:kiloAgentDrafts',
   'local:kiloRemoteMcpServers',
   'local:kiloRemoteMcpTools',
 ] as const;
 
 export type AccountScopedStoreKey = (typeof ACCOUNT_SCOPED_STORE_KEYS)[number];
+
+/** One account's per-conversation events key; unscoped keys use an empty account slot. */
+export const conversationItemStoreKey = (
+  subject: string | null,
+  conversationId: string
+): `local:${string}` =>
+  subject === null
+    ? `${AGENT_CONVERSATION_ITEM_STORE_KEY}::${encodeURIComponent(conversationId)}`
+    : `${AGENT_CONVERSATION_ITEM_STORE_KEY}:${subject}::${encodeURIComponent(conversationId)}`;
 
 let currentAccount: string | null = null;
 let scopeGeneration = 0;
@@ -46,8 +58,16 @@ export const accountStoreKey = <Key extends string>(
 /** The account a scoped key belongs to, or `null` for an unkeyed (legacy) key. */
 export const scopedKeyAccount = (key: string): string | null => {
   for (const base of ACCOUNT_SCOPED_STORE_KEYS) {
+    if (key.startsWith(`${base}::`)) {
+      return null;
+    }
     if (key.startsWith(`${base}:`)) {
-      return key.slice(base.length + 1);
+      const remainder = key.slice(base.length + 1);
+      if (base === AGENT_CONVERSATION_ITEM_STORE_KEY) {
+        const separator = remainder.indexOf('::');
+        return separator === -1 ? remainder : remainder.slice(0, separator);
+      }
+      return remainder;
     }
   }
   return null;

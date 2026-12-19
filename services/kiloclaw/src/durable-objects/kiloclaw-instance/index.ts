@@ -871,12 +871,15 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       throw new Error('Cannot provision: instance is restoring from snapshot');
     }
 
-    // For instance-keyed DOs (instanceId provided), derive sandboxId from instanceId.
-    // For legacy userId-keyed DOs, derive from userId.
-    const sandboxId = opts?.instanceId
-      ? sandboxIdFromInstanceId(opts.instanceId)
-      : sandboxIdFromUserId(userId);
     const isNew = !this.s.status;
+    // Keep sandboxId immutable across re-provisions so KMS AADs bound to this DO never drift.
+    // For new instance-keyed DOs, derive from instanceId; for legacy userId-keyed DOs, from userId.
+    const sandboxId =
+      !isNew && this.s.sandboxId
+        ? this.s.sandboxId
+        : opts?.instanceId
+          ? sandboxIdFromInstanceId(opts.instanceId)
+          : sandboxIdFromUserId(userId);
     if (opts?.instanceId && !opts.freshProvision && isNew) {
       throw Object.assign(new Error('Instance not provisioned'), {
         status: 404,

@@ -520,7 +520,9 @@ describe('scheduled tick D1 budget (production migrations, real handler)', () =>
     // The split is real, measured on this tick alone: the served plans together exceed the
     // chunk budget, so the read had to run more than once.
     expect(components.wideStoredBytes).toBeGreaterThan(2 * 1024 * 1024);
+    // Sized by the stored plan bytes, the 20 wide plans share chunks instead of one per query.
     expect(wide.planReads).toBeGreaterThanOrEqual(2);
+    expect(wide.planReads).toBeLessThanOrEqual(3);
     const wideStaged = wideSqlite
       .prepare(`SELECT COUNT(*) AS moved FROM paid_benchmark_requests WHERE staged_cases > 0`)
       .get() as { moved: number } | undefined;

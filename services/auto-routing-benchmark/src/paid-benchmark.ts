@@ -1116,7 +1116,9 @@ async function startPaidBenchmark(
   const now = options.now ?? Date.now();
   const owner = ownerOf(input.ownerType, input.ownerId);
   const quote = await readPaidBenchmarkQuote(db, input.quoteId);
-  if (!quote) return { status: 'quote_mismatch', reason: 'quote_not_found' };
+  // A quote row is pruned after it expires, so a missing row is indistinguishable from an
+  // expired one and must keep the dedicated expiry copy instead of a not-found mismatch.
+  if (!quote) return { status: 'quote_expired' };
   if (
     quote.owner_type !== owner.ownerType ||
     quote.owner_id !== owner.ownerId ||
@@ -1197,7 +1199,7 @@ async function startPaidBenchmark(
     // competing quote in another live request is reported as an active conflict without
     // consuming that request's quote.
     const reread = await readPaidBenchmarkQuote(db, quote.id);
-    if (!reread) return { status: 'quote_mismatch', reason: 'quote_not_found' };
+    if (!reread) return { status: 'quote_expired' };
     if (reread.started_request_id) {
       const winner = await readPaidBenchmarkRequest(db, reread.started_request_id);
       if (winner && requestOwnedBy(winner, owner, input.routerId))
@@ -1777,12 +1779,17 @@ export async function reconcilePaidBenchmarkRequests(
   const [preparingRows, activeRows] = await Promise.all([
     db
       .prepare(
-        `SELECT * FROM paid_benchmark_requests
-        WHERE status = 'preparing'
-        ORDER BY COALESCE(last_staged_at, created_at), id
+        // Measure the frozen plan's exact UTF-8 size in the same scan so chunking neither
+        // underestimates sparse plans nor overestimates wide ones, with no extra query.
+        `SELECT request.*,
+          COALESCE(length(CAST(quote.plan AS BLOB)), 0) AS plan_bytes
+        FROM paid_benchmark_requests AS request
+        LEFT JOIN paid_benchmark_quotes AS quote ON quote.id = request.quote_id
+        WHERE request.status = 'preparing'
+        ORDER BY COALESCE(request.last_staged_at, request.created_at), request.id
         LIMIT ${CRON_STAGE_MAX_REQUESTS_PER_TICK}`
       )
-      .all<PaidBenchmarkRequestRow>(),
+      .all<PaidBenchmarkRequestRow & { plan_bytes: number }>(),
     db
       .prepare(
         `SELECT * FROM paid_benchmark_requests
@@ -1812,7 +1819,7 @@ export async function reconcilePaidBenchmarkRequests(
   const served = preparingRows.results;
   const chunks = planReadChunks(
     served,
-    new Map(served.map(request => [request.quote_id, estimatePaidPlanBytes(request.plan_cases)]))
+    new Map(served.map(request => [request.quote_id, request.plan_bytes]))
   );
   const reconcileSafely = async (
     request: PaidBenchmarkRequestRow,
@@ -1929,17 +1936,6 @@ export async function reconcilePaidBenchmarkRequests(
  * bounding a single result far below D1's 50 MB result limit and the Worker's memory.
  */
 const PLAN_READ_BYTE_BUDGET = 2 * 1024 * 1024;
-
-/**
- * Conservative in-memory estimate of a frozen plan's JSON byte size from its slot count.
- * The stored plan's largest per-slot encoding is a repetition-1 cost integer plus its half of
- * the two bitsets, well below this constant, so wide-plan reads still split under the byte
- * budget without reading every plan blob twice just to measure it.
- */
-export function estimatePaidPlanBytes(planCases: number): number {
-  if (!Number.isFinite(planCases) || planCases <= 0) return 0;
-  return Math.trunc(planCases) * 16;
-}
 
 /**
  * Split the served requests into consecutive chunks whose plans fit `PLAN_READ_BYTE_BUDGET`.

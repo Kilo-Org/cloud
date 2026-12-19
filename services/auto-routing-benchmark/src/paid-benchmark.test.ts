@@ -23,7 +23,6 @@ import type { HonoEnv } from './hono-env';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import {
   PAID_RUN_TERMINAL_INCOMPLETE_REASON,
-  estimatePaidPlanBytes,
   pauseUnfundedPaidRequests,
   planReadChunks,
   stagePaidBenchmarkRequest,
@@ -408,6 +407,21 @@ describe('paid benchmark endpoint', () => {
       .prepare('UPDATE paid_benchmark_quotes SET expires_at = ?')
       .run('2020-01-01T00:00:00.000Z');
     expect((await startResult(await post(startRequest(quoted.id)))).status).toBe('quote_expired');
+  });
+
+  it('still reports an expired quote after the prune removes its row', async () => {
+    const quoted = await quote();
+    if (quoted.status !== 'ready') throw new Error('quote not ready');
+    sqlite
+      .prepare('UPDATE paid_benchmark_quotes SET expires_at = ?')
+      .run('2020-01-01T00:00:00.000Z');
+    await reconcilePaidBenchmarkRequests(paidBindings(db));
+    expect(
+      countRows('SELECT COUNT(*) AS count FROM paid_benchmark_quotes WHERE id = ?', quoted.id)
+    ).toBe(0);
+    expect(await startResult(await post(startRequest(quoted.id)))).toEqual({
+      status: 'quote_expired',
+    });
   });
 
   it('never benchmarks a second time when the same instant clicks twice', async () => {
@@ -3185,7 +3199,7 @@ describe('paid benchmark maintenance', () => {
     }
   });
 
-  it('reconciles plans without a length(plan) pre-pass query', async () => {
+  it('reconciles plans without a separate plan-length pre-pass query', async () => {
     const quoted = await quote();
     if (quoted.status !== 'ready') throw new Error('quote not ready');
     const storedQuote = sqlite
@@ -3235,7 +3249,7 @@ describe('paid benchmark maintenance', () => {
 
     await reconcilePaidBenchmarkRequests(paidBindings(proxied));
 
-    expect(captured.some(sql => /length\s*\(\s*plan\s*\)/i.test(sql))).toBe(false);
+    expect(captured.some(sql => /SELECT\s+id,\s*length\s*\(/i.test(sql))).toBe(false);
     expect(captured.some(sql => sql.includes('SELECT id, plan FROM paid_benchmark_quotes'))).toBe(
       true
     );
@@ -3243,20 +3257,6 @@ describe('paid benchmark maintenance', () => {
 });
 
 describe('bounded plan reads', () => {
-  it('estimates plan bytes from the slot count before chunking the read', () => {
-    const rows = (count: number) =>
-      Array.from({ length: count }, (_, index) => ({
-        quote_id: `q${index}`,
-        plan_cases: 10_000,
-      }));
-    const wide = new Map(
-      rows(20).map(row => [row.quote_id, estimatePaidPlanBytes(row.plan_cases)])
-    );
-    expect(planReadChunks(rows(20), wide).length).toBeGreaterThan(1);
-    expect(estimatePaidPlanBytes(121_788)).toBeGreaterThan(250_000);
-    expect(estimatePaidPlanBytes(0)).toBe(0);
-  });
-
   it('splits the served set so one plan query stays inside its byte budget', () => {
     const rows = (count: number) =>
       Array.from({ length: count }, (_, index) => ({ quote_id: `q${index}` }));

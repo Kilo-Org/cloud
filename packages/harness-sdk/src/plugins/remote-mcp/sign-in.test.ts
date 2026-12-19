@@ -1,6 +1,6 @@
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
-import { guardAuthProvider } from './credential.js';
+import { guardAuthProvider, withAuthorizationEndpointValidation } from './credential.js';
 import { destinationPolicyFor, makeDeadline } from './http.js';
 import { remoteMcpClient, remoteMcpSignIn } from './index.js';
 import { run } from './remote-mcp-fixture.js';
@@ -294,5 +294,77 @@ describe('oauth provider redirect reassignment', () => {
     } finally {
       stop();
     }
+  });
+});
+
+describe('oauth provider property descriptors', () => {
+  it('guards redirectToAuthorization read through a property descriptor', async () => {
+    const calls: string[] = [];
+    const provider = Object.assign(memoryProvider({ turnsBack: true }), {
+      redirectToAuthorization: async (url: URL) => {
+        calls.push(url.href);
+      },
+    });
+    const { guarded, stop } = guardFor(provider);
+    try {
+      const descriptor = Object.getOwnPropertyDescriptor(guarded, 'redirectToAuthorization');
+      expect(descriptor).toBeDefined();
+      const redirect = descriptor?.value as (url: URL) => Promise<void>;
+      expect(redirect).toBeTypeOf('function');
+      await expect(redirect(new URL(`https://${ipv4(192, 0, 2, 10)}/authorize`))).rejects.toThrow(
+        /not public/iu
+      );
+      expect(calls).toEqual([]);
+      await redirect(new URL('https://idp.example.test/authorize'));
+      expect(calls).toEqual(['https://idp.example.test/authorize']);
+    } finally {
+      stop();
+    }
+  });
+
+  it('guards redirectToAuthorization read through an accessor descriptor', async () => {
+    const calls: string[] = [];
+    const provider = memoryProvider({ turnsBack: true });
+    Object.defineProperty(provider, 'redirectToAuthorization', {
+      configurable: true,
+      enumerable: true,
+      get: () => async (url: URL) => {
+        calls.push(url.href);
+      },
+    });
+    const { guarded, stop } = guardFor(provider);
+    try {
+      const descriptor = Object.getOwnPropertyDescriptor(guarded, 'redirectToAuthorization');
+      const redirect = descriptor?.get?.call(guarded) as (url: URL) => Promise<void>;
+      expect(redirect).toBeTypeOf('function');
+      await expect(redirect(new URL(credentialedUrl.href))).rejects.toThrow(
+        /credential|username|password/iu
+      );
+      expect(calls).toEqual([]);
+      await redirect(new URL('https://idp.example.test/authorize'));
+      expect(calls).toEqual(['https://idp.example.test/authorize']);
+    } finally {
+      stop();
+    }
+  });
+});
+
+describe('oauth metadata response release', () => {
+  it('cancels the response body when authorization endpoint validation throws', async () => {
+    let canceled = false;
+    const response = {
+      headers: new Headers({ 'content-type': 'application/json' }),
+      body: new ReadableStream({
+        cancel() {
+          canceled = true;
+        },
+      }),
+      clone: () => Response.json({ authorization_endpoint: scriptEndpoint }),
+    } as unknown as Response;
+    const wrapped = withAuthorizationEndpointValidation(async () => response);
+    await expect(
+      wrapped('https://idp.example.test/.well-known/oauth-authorization-server')
+    ).rejects.toThrow(/http or https/iu);
+    expect(canceled).toBe(true);
   });
 });

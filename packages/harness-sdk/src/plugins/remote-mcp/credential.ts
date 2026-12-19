@@ -1,6 +1,6 @@
 import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import { Effect } from 'effect';
-import { type Deadline, type RemoteMcpFetch, validatedDestinationUrl } from './http.js';
+import { type Deadline, type RemoteMcpFetch, discard, validatedDestinationUrl } from './http.js';
 import type { DestinationPolicy } from './url.js';
 import { RemoteMcpError, type RemoteMcpServer } from './server.js';
 
@@ -128,7 +128,12 @@ const withAuthorizationEndpointValidation =
   async (url, init) => {
     const response = await fetch(url, init);
     if (isAuthorizationServerMetadataUrl(url)) {
-      await validateAuthorizationEndpointMetadata(response);
+      try {
+        await validateAuthorizationEndpointMetadata(response);
+      } catch (error) {
+        discard(response);
+        throw error;
+      }
     }
     return response;
   };
@@ -210,6 +215,23 @@ const providerHandler = (
       const descriptor = Reflect.getOwnPropertyDescriptor(provider, property);
       if (descriptor === undefined) {
         return;
+      }
+      if (property === 'redirectToAuthorization') {
+        if ('value' in descriptor) {
+          return {
+            ...descriptor,
+            configurable: true,
+            value: guardProviderRedirect(redirectContext, descriptor.value),
+          };
+        }
+        const read = descriptor.get;
+        if (read !== undefined) {
+          return {
+            ...descriptor,
+            configurable: true,
+            get: () => guardProviderRedirect(redirectContext, Reflect.apply(read, provider, [])),
+          };
+        }
       }
       return { ...descriptor, configurable: true };
     },

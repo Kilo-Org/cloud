@@ -289,6 +289,7 @@ export {
   defaultCallTimeoutMs,
   defaultTimeoutMs,
   destinationPolicyFor,
+  discard,
   headersFor,
   makeDeadline,
   validatedDestinationUrl,

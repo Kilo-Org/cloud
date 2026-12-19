@@ -139,8 +139,7 @@ export const runIsolatedAgentProbe = (
       form !== null &&
       [...form.elements].some(
         input =>
-          ['input', 'select', 'textarea'].includes(htmlNameOf(input)) &&
-          kindOf(input) === 'payment'
+          ['input', 'select', 'textarea'].includes(htmlNameOf(input)) && kindOf(input) === 'payment'
       );
 
     return { fields, paymentFormSubmit };

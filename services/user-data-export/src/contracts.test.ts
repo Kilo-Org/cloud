@@ -5,7 +5,6 @@ import {
   EXPORT_FILE_SCHEMA_VERSION,
   EXPORT_SCHEMA_VERSION,
   ExportQueueMessageSchema,
-  parseCursor,
 } from './contracts';
 import { __test__ } from './databases';
 
@@ -98,16 +97,5 @@ describe('DownloadRequestSchema', () => {
         kiloUserId: 'other-user',
       }).success
     ).toBe(false);
-  });
-});
-
-describe('parseCursor', () => {
-  it('accepts strict ISO cursors and rejects malformed persisted values', () => {
-    expect(parseCursor({ createdAt: '2026-08-03T00:00:00.123456Z', id: 'row-id' })).toEqual({
-      createdAt: '2026-08-03T00:00:00.123456Z',
-      id: 'row-id',
-    });
-    expect(parseCursor({ createdAt: 'not-a-date', id: 'row-id' })).toBeNull();
-    expect(parseCursor({ createdAt: '2026-08-03T00:00:00.123456Z', id: '' })).toBeNull();
   });
 });

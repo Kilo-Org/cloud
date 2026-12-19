@@ -231,6 +231,9 @@ describe('getWorkerDb connection lifetime', () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain('terminating connection');
 
     await db.execute(sql`select 1`);
+    // The pool keeps its listener after emitting: an unhandled 'error' would throw.
+    expect(() => db.$client.emit('error', fatal)).not.toThrow();
+    expect(db.$client.listenerCount('error')).toBeGreaterThan(0);
     expect(RecordingClient.created.map(client => client.queries)).toEqual([['select 1']]);
     warn.mockRestore();
   });

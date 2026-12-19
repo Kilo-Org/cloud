@@ -165,7 +165,12 @@ function reportConnectionErrors(pool: pg.Pool): void {
       console.warn('Worker database connection failed', poolErrorFields(error));
     });
   });
-  pool.on('error', error => logPoolError('worker', error));
+  pool.on('error', (error: Error, client?: pg.PoolClient) => {
+    // pg-pool emits this when an idle client closes after its single use; that is the
+    // expected `maxUses: 1` teardown, not a connection failure to report.
+    if (client && released.has(client)) return;
+    logPoolError('worker', error);
+  });
 }
 
 /**

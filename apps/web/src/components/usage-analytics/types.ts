@@ -1,11 +1,16 @@
 import type { inferRouterOutputs } from '@trpc/server';
 import type { RootRouter } from '@/routers/root-router';
+import {
+  CostSourceSchema,
+  type CostSource,
+  type Dimension as RouterDimension,
+  type Granularity,
+  type Metric,
+} from '@/routers/usage-analytics-schemas';
 
 export type PeriodOption = 'today' | 'yesterday' | '7d' | '30d' | '1y';
 
-export type Granularity = 'hour' | 'day' | 'week' | 'month';
-
-export type CostSource = 'cost' | 'market';
+export type { CostSource, Granularity };
 
 /**
  * Tabs of the usage page. `feature-adoption` and `ai-usage` exist only for
@@ -23,21 +28,9 @@ export const VALID_USAGE_VIEWS: readonly UsageView[] = [
   'spend-alerts',
 ];
 
-export type Dimension = 'feature' | 'model' | 'mode' | 'user' | 'provider' | 'project';
+export type Dimension = Exclude<RouterDimension, 'autoModel' | 'inferenceProvider'>;
 
-export type MetricKey =
-  | 'cost'
-  | 'requests'
-  | 'tokens'
-  | 'inputTokens'
-  | 'outputTokens'
-  | 'errorRate'
-  | 'avgLatencyMs'
-  | 'avgGenerationTimeMs'
-  | 'costPerRequest'
-  | 'tokensPerRequest'
-  | 'cacheHitRatio'
-  | 'outputInputRatio';
+export type MetricKey = Metric;
 
 export type FilterDirection = 'include' | 'exclude';
 
@@ -94,7 +87,8 @@ export function parseCostSource(
   value: string | null | undefined,
   fallback: CostSource = 'cost'
 ): CostSource {
-  return value === 'cost' || value === 'market' ? value : fallback;
+  const parsed = CostSourceSchema.safeParse(value);
+  return parsed.success ? parsed.data : fallback;
 }
 
 export const METRIC_LABELS: Record<MetricKey, string> = {

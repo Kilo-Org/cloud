@@ -142,8 +142,6 @@ const WEB_PRODUCTION_SECRETS = [
   'GITHUB_APP_WEBHOOK_SECRET',
   'GITHUB_APP_WEBHOOK_SECRET_PREVIOUS',
   'GITHUB_CLIENT_SECRET',
-  'GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_CREDENTIALS',
-  'GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_ROLE_ARN',
   'GITHUB_LITE_APP_CLIENT_SECRET',
   'GITHUB_LITE_APP_PRIVATE_KEY',
   'GITHUB_LITE_APP_WEBHOOK_SECRET',
@@ -2163,15 +2161,9 @@ describe('dual-accept grants of the shipped policies', () => {
     });
   });
 
-  it('grants the enrolled Web secrets and the previous signing release grants', () => {
+  it('grants exactly the enrolled Web secrets', () => {
     const granted = policyIndex.get('production', 'web')?.secrets ?? [];
-    expect([...granted].sort()).toEqual(
-      [
-        ...WEB_PRODUCTION_SECRET_NAMES,
-        'GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_CREDENTIALS',
-        'GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_ROLE_ARN',
-      ].sort()
-    );
+    expect([...granted].sort()).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
   });
 
   it('grants exactly the production Gateway secrets the reader enrolls', () => {

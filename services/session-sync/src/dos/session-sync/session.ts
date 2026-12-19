@@ -1,4 +1,4 @@
-import { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts';
+import { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts/session-live-summary';
 import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import type { HostedSessionBinding } from '@kilocode/worker-utils/session-sync-internal-contract';
 import { and, desc, eq } from 'drizzle-orm';

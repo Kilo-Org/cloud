@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { afterEach, beforeEach, expect, test } from '@jest/globals';
+import { sql } from 'drizzle-orm';
 
 import { microdollar_usage, microdollar_usage_metadata } from '@kilocode/db/schema';
 import { SUBTASK_TYPE_CODES, TASK_TYPE_CODES } from '@kilocode/usage-contracts';
@@ -201,7 +202,7 @@ test('task breakdowns reconcile across live, mixed, and complete daily windows',
           .reduce((sum, row) => sum + row.requestCount, 0)
       ).toBe('implementation' in counts ? counts.implementation : 0);
 
-      // The Usage totals read the complete day from `usage_daily`; task reads stay hourly.
+      // Non-task reads and the Usage totals read the complete day from `usage_daily`; task reads stay hourly.
       const { timeseries } = await caller.getTimeseries({ ...filters, metric: 'cost' });
       const general = await usageCaller.getTimeseries({ ...filters, metric: 'cost' });
       expect(timeseries).toEqual(general.timeseries);
@@ -227,4 +228,91 @@ test('task breakdowns reconcile across live, mixed, and complete daily windows',
     });
     expect(Object.fromEntries(breakdown.map(item => [item.key, item.value]))).toEqual(counts);
   }
+});
+
+test('routes non-task reads to the general rows and task reads to the routing rollup', async () => {
+  const organization = await createTestOrganization('General reads', user.id, 0);
+  const day = '2026-12-14T00:00:00.000Z';
+  const dayEnd = '2026-12-15T00:00:00.000Z';
+  const hour = '2026-12-14T10:00:00.000Z';
+  await insertRawUsage({
+    userId: user.id,
+    organizationId: organization.id,
+    createdAt: hour,
+    autoModel: 'kilo-auto/frontier',
+    taskType: TASK_TYPE_CODES.implementation,
+    subtaskType: SUBTASK_TYPE_CODES.feature_development,
+    cost: 10,
+  });
+  await insertRawUsage({
+    userId: user.id,
+    organizationId: organization.id,
+    createdAt: hour,
+    cost: 20,
+  });
+  await rebuildUsageHourlyHour(hour, { db });
+  await expect(rebuildAutoRoutingUsageHour(hour, { db })).resolves.toBe(1);
+  await rebuildUsageDailyDay('2026-12-14', { db });
+  // The routing rollup diverges after the general rollups are built. Non-task
+  // reads must ignore it, while task reads still label usage from it.
+  await db.execute(sql`UPDATE auto_routing_usage_hourly SET request_count = request_count + 100`);
+
+  const caller = createCaller({ user });
+  const usageCaller = createUsageCaller({ user });
+  const base = {
+    startDate: day,
+    endDate: dayEnd,
+    granularity: 'day' as const,
+    organizationId: organization.id,
+  };
+
+  await expect(caller.getTimeseries({ ...base, metric: 'requests' })).resolves.toEqual(
+    await usageCaller.getTimeseries({ ...base, metric: 'requests' })
+  );
+  await expect(
+    caller.getBreakdown({ ...base, dimension: 'model', metric: 'requests' })
+  ).resolves.toEqual(
+    await usageCaller.getBreakdown({ ...base, dimension: 'model', metric: 'requests' })
+  );
+  await expect(caller.getTable({ ...base, groupBy: ['model'] })).resolves.toEqual(
+    await usageCaller.getTable({ ...base, groupBy: ['model'] })
+  );
+
+  // Empty task filter arrays do not select the task row source.
+  const emptyFilters = {
+    ...base,
+    taskTypes: [],
+    subtaskTypes: [],
+    excludedTaskTypes: [],
+    excludedSubtaskTypes: [],
+  };
+  await expect(
+    caller.getBreakdown({ ...emptyFilters, dimension: 'model', metric: 'requests' })
+  ).resolves.toEqual(
+    await usageCaller.getBreakdown({ ...base, dimension: 'model', metric: 'requests' })
+  );
+
+  // Hourly reads scan usage_hourly directly without the routing rollup.
+  const hourly = {
+    ...base,
+    startDate: hour,
+    endDate: '2026-12-14T11:00:00.000Z',
+    granularity: 'hour' as const,
+  };
+  await expect(caller.getTimeseries({ ...hourly, metric: 'requests' })).resolves.toEqual(
+    await usageCaller.getTimeseries({ ...hourly, metric: 'requests' })
+  );
+  await expect(caller.getTable({ ...hourly, groupBy: ['model'] })).resolves.toEqual(
+    await usageCaller.getTable({ ...hourly, groupBy: ['model'] })
+  );
+
+  const taskBreakdown = await caller.getBreakdown({
+    ...base,
+    dimension: 'taskType',
+    metric: 'requests',
+  });
+  expect(Object.fromEntries(taskBreakdown.breakdown.map(item => [item.key, item.value]))).toEqual({
+    implementation: 101,
+    unknown: 1,
+  });
 });

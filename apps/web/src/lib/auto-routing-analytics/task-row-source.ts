@@ -157,6 +157,26 @@ export function hasTaskFilters(filters: TaskFilters): boolean {
   return TASK_FILTERS.some(keys => keys.some(key => (filters[key]?.length ?? 0) > 0));
 }
 
+const TASK_DIMENSIONS: ReadonlySet<AutoRoutingBreakdownDimension> = new Set([
+  'taskType',
+  'subtaskType',
+]);
+
+/**
+ * Whether a read needs task and subtask labels: it breaks down by a task
+ * dimension or narrows by a non-empty task or subtask filter. Only such reads
+ * read `taskRowSource`, whose labels are checked per hour.
+ */
+export function usesTaskLabels(
+  dimensions: readonly (AutoRoutingBreakdownDimension | undefined)[],
+  filters: TaskFilters
+): boolean {
+  return (
+    hasTaskFilters(filters) ||
+    dimensions.some(dimension => dimension !== undefined && TASK_DIMENSIONS.has(dimension))
+  );
+}
+
 /**
  * Whether a routing row's `column` reads as one of `labels`, never NULL.
  * `unknown` matches a NULL or unrecognized code, as `codedDimension` labels

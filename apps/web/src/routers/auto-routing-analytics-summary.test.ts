@@ -6,6 +6,7 @@ import {
   TASK_FILTER_DESCRIPTION,
   TASK_LABELS_AVAILABLE_SINCE_DESCRIPTION,
   TASK_LABELS_DESCRIPTION,
+  USAGE_SELECTION_DESCRIPTION,
 } from './auto-routing-analytics-schemas';
 
 // The MCP catalog publishes input schemas only, so the summaries carry the
@@ -20,6 +21,17 @@ describe('autoRoutingAnalytics MCP summaries', () => {
       }
     | undefined
   >;
+
+  test('autoRoutingAnalytics.getSummary publishes the selection description', () => {
+    const summary = catalog['autoRoutingAnalytics.getSummary']?.summary;
+    expect(summary).toContain(USAGE_SELECTION_DESCRIPTION);
+    // The summary reads general usage rows, including usage_daily for whole
+    // built days, so the published contract must say so.
+    const usageSourceStatement =
+      'Like general usage reads, the summary reads `usage_daily` for whole built days and `usage_hourly` for the rest.';
+    expect(USAGE_SELECTION_DESCRIPTION).toContain(usageSourceStatement);
+    expect(summary).toContain(usageSourceStatement);
+  });
 
   test.each([
     'autoRoutingAnalytics.getTimeseries',

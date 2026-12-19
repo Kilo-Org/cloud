@@ -111,9 +111,8 @@ const clearDraft = async (storage: UnifiedStorage, kind: ApprovalKind): Promise<
 };
 
 const clearDraftBestEffort = (storage: UnifiedStorage, kind: ApprovalKind): void => {
-  void clearDraft(storage, kind).catch(() => {
-    // Abort settlement is first-wins; draft cleanup is best-effort and must not reject unhandled.
-  });
+  // eslint-disable-next-line promise/prefer-await-to-then -- abort settlement is first-wins and draft cleanup must not reject unhandled
+  void clearDraft(storage, kind).catch(() => {});
 };
 
 /**

@@ -169,7 +169,7 @@ export async function getMcpTask(options: TaskExecOptions, taskId: string): Prom
   const rawResult = await runChildSessionTool({
     ...options,
     name: 'get_session',
-    args: { sessionId: taskId },
+    args: { cloudAgentSessionId: taskId },
   });
   let rawJson: unknown;
   try {

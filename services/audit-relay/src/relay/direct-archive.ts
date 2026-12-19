@@ -120,22 +120,34 @@ export async function writeDirectBatch(
 }
 
 /**
- * The hot path for one valid batch: the create-only immutable R2 write, then the same events to
- * Axiom with their original `id`s. The legacy ingest endpoint documents no idempotency header and
- * no event-id dedup, so this is at-least-once delivery and deduplication is a query-time
- * responsibility on `id`, not physical exactly-once. Axiom is attempted on every delivery,
- * including when R2 already holds the object, because an earlier post may not have completed. Any
- * Axiom answer other than a receipt proving every event ingested throws, and the queue retries
- * with nothing acked.
+ * The hot path for one valid batch: the create-only immutable R2 write and the same events to
+ * Axiom with their original `id`s overlap concurrently. The legacy ingest endpoint documents no
+ * idempotency header and no event-id dedup, so this is at-least-once delivery and deduplication
+ * is a query-time responsibility on `id`, not physical exactly-once. Axiom is attempted on every
+ * delivery, including when R2 already holds the object, because an earlier post may not have
+ * completed. Any Axiom answer other than a receipt proving every event ingested throws, and the
+ * queue retries with nothing acked. Both sinks settle before delivery settles, and an R2 failure
+ * takes precedence over an Axiom failure so a final DLQ attempt preserves the dead letter.
  */
 export async function deliverBatch(
   env: Env,
   batch: AuditBatch
 ): Promise<{ archive: 'written' | 'existing'; r2Ms: number; axiomMs: number }> {
   const started = Date.now();
-  const { archive, key, digest } = await writeDirectBatch(env.AUDIT_ARCHIVE, batch);
-  const archivedAt = Date.now();
-  await deliverAxiom(env, batch);
+  const [r2Outcome, axiomOutcome] = await Promise.allSettled([
+    (async () => {
+      const written = await writeDirectBatch(env.AUDIT_ARCHIVE, batch);
+      return { ...written, ms: Date.now() - started };
+    })(),
+    (async () => {
+      await deliverAxiom(env, batch);
+      return Date.now() - started;
+    })(),
+  ]);
+  if (r2Outcome.status === 'rejected') throw r2Outcome.reason;
+  if (axiomOutcome.status === 'rejected') throw axiomOutcome.reason;
+  const { archive, key, digest, ms: r2Ms } = r2Outcome.value;
+  const axiomMs = axiomOutcome.value;
   try {
     await noteAxiomAcked(env, batch.stream, batch.fromSeq, batch.toSeq, {
       digest,
@@ -158,7 +170,7 @@ export async function deliverBatch(
     // delivery (both sinks are idempotent) rather than settle with a lost receipt.
     throw new AxiomDeliveryError('unavailable', `ack note: ${errorName(error)}`);
   }
-  return { archive, r2Ms: archivedAt - started, axiomMs: Date.now() - archivedAt };
+  return { archive, r2Ms, axiomMs };
 }
 
 export async function deliverAxiom(env: Env, batch: AuditBatch): Promise<void> {

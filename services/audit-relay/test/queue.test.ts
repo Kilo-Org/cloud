@@ -221,7 +221,7 @@ describe('audit-relay direct hot path', () => {
     }
   });
 
-  it('writes R2, then Axiom, then acks; no ack on a failed sink and the same ids retry', async () => {
+  it('writes R2 and Axiom before acking; no ack on a failed sink and the same ids retry', async () => {
     const stream = uniqueStream('ack-order');
     const batch = auditBatch(1, 2, stream);
     const body = await encoded(batch);
@@ -234,7 +234,9 @@ describe('audit-relay direct hot path', () => {
     const good = axiomSink(post => receipt(post.ids.length), order);
     vi.stubGlobal('fetch', good.impl);
     const first = await runDelivery('kilo-audit', [{ body, attempts: 1 }], target, order);
-    expect(order).toEqual(['r2', posted, `ack:${first.batch.messages[0].id}`]);
+    expect(order).toHaveLength(3);
+    expect(order.slice(0, 2).sort()).toEqual(['r2', posted].sort());
+    expect(order[2]).toBe(`ack:${first.batch.messages[0].id}`);
 
     const down = axiomSink(() => new Response('down', { status: 503 }), order);
     vi.stubGlobal('fetch', down.impl);
@@ -247,17 +249,17 @@ describe('audit-relay direct hot path', () => {
     vi.stubGlobal('fetch', good.impl);
     const recovered = await runDelivery('kilo-audit', [{ body, attempts: 1 }], target, order);
     expect(recovered.result.explicitAcks).toHaveLength(1);
-    expect(order).toEqual([
-      'r2',
-      posted,
+    expect(order).toHaveLength(9);
+    const terminals = [
       `ack:${first.batch.messages[0].id}`,
-      'r2',
-      posted,
       `retry:${second.batch.messages[0].id}:60`,
-      'r2',
-      posted,
       `ack:${recovered.batch.messages[0].id}`,
-    ]);
+    ];
+    for (const [index, terminal] of terminals.entries()) {
+      const entries = order.slice(index * 3, index * 3 + 3);
+      expect(entries.slice(0, 2).sort()).toEqual(['r2', posted].sort());
+      expect(entries[2]).toBe(terminal);
+    }
     expect(counters).toMatchObject({ attempts: 3, written: 1, existing: 2 });
     // Every attempt posted the same CloudEvent ids; the reader dedupes at query time on `id`.
     expect(good.posts).toHaveLength(2);
@@ -266,11 +268,68 @@ describe('audit-relay direct hot path', () => {
     expect(down.posts[0].ids).toEqual(ids);
   });
 
+  it('starts the R2 archive write and Axiom ingest concurrently', async () => {
+    const stream = uniqueStream('overlap');
+    const batch = auditBatch(1, 2, stream);
+    const body = await encoded(batch);
+    let signalAxiomStart!: () => void;
+    const axiomStarted = new Promise<boolean>(resolve => {
+      signalAxiomStart = () => resolve(true);
+    });
+    let signalR2Start!: () => void;
+    const r2Started = new Promise<void>(resolve => {
+      signalR2Start = resolve;
+    });
+    let r2PutOpen = false;
+    let axiomStartedWhileR2Open = false;
+    const bucket = env.AUDIT_ARCHIVE;
+    const target: Env = {
+      ...env,
+      AUDIT_ARCHIVE: {
+        ...bucket,
+        put: async (...args: Parameters<R2Bucket['put']>) => {
+          r2PutOpen = true;
+          signalR2Start();
+          try {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              await Promise.race([
+                axiomStarted,
+                new Promise<boolean>(resolve => {
+                  timer = setTimeout(() => resolve(false), 100);
+                }),
+              ]);
+            } finally {
+              if (timer !== undefined) clearTimeout(timer);
+            }
+            return await bucket.put(...args);
+          } finally {
+            r2PutOpen = false;
+          }
+        },
+      },
+    };
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      await r2Started;
+      if (r2PutOpen) axiomStartedWhileR2Open = true;
+      signalAxiomStart();
+      return sink.impl(input, init);
+    });
+
+    const { result } = await runDelivery('kilo-audit', [{ body, attempts: 1 }], target);
+
+    expect(result.retryMessages).toEqual([]);
+    expect(result.explicitAcks).toHaveLength(1);
+    expect(sink.posts).toHaveLength(1);
+    expect(axiomStartedWhileR2Open).toBe(true);
+  });
+
   it.each([
     { queue: 'kilo-audit', attempts: 2, delay: archiveRetryDelaySeconds(2) },
     { queue: 'kilo-audit-dlq', attempts: 101, delay: 900 },
   ])(
-    'leaves a failed R2 write unacked on $queue without another copy or Axiom',
+    'leaves a failed R2 write unacked on $queue even while Axiom is attempted',
     async ({ queue, attempts, delay }) => {
       const stream = uniqueStream('primary-put-fail');
       const body = await encoded(auditBatch(1, 2, stream));
@@ -304,7 +363,7 @@ describe('audit-relay direct hot path', () => {
         ]);
         expect(order).toEqual([`retry:${batch.messages[0].id}:${delay}`]);
       }
-      expect(sink.posts).toEqual([]);
+      expect(sink.posts).toHaveLength(1);
     }
   );
 
@@ -410,10 +469,12 @@ describe('audit-relay direct hot path', () => {
     expect(counters).toMatchObject({ attempts: 3, written: 1, existing: 2 });
   });
 
-  it('a terminal put failure on the final DLQ attempt is held in backup; retries stay retryable', async () => {
+  it('a terminal put failure on the final DLQ attempt is held in backup even when Axiom fails; retries stay retryable', async () => {
     const stream = uniqueStream('terminal-drop');
     const body = await encoded(auditBatch(1, 1, stream));
     const logs = captureLogs();
+    const sink = axiomSink(() => new Response('down', { status: 503 }));
+    vi.stubGlobal('fetch', sink.impl);
     const failing: Env = {
       ...env,
       AUDIT_ARCHIVE: {
@@ -433,8 +494,10 @@ describe('audit-relay direct hot path', () => {
     const terminal = await runDelivery('kilo-audit-dlq', [{ body, attempts: 101 }], failing);
     expect(terminal.result.explicitAcks).toEqual([terminal.batch.messages[0].id]);
     expect(terminal.result.retryMessages).toEqual([]);
-    // R2 down at the final attempt no longer drops: the exact bytes are held in the
-    // stream's durable backup, so the ack is of preserved evidence, never a silent loss.
+    expect(sink.posts).toHaveLength(2);
+    // The R2 failure takes precedence over the Axiom failure, so the final attempt preserves
+    // the exact bytes in the stream's durable backup instead of acking as an owed Axiom copy.
+    expect(logs.events()).not.toContain('audit_relay.dead_letter_axiom_owed');
     expect(logs.events()).toContain('audit_relay.dead_letter_backup_held');
     expect(logs.events()).not.toContain('audit_relay.batch_delivery_dropped');
     expect(logs.events()).not.toContain('audit_relay.batch_delivery_lost');
@@ -565,7 +628,8 @@ describe('audit-relay direct hot path', () => {
     );
     expect(result.explicitAcks).toEqual([batch.messages[0].id]);
     expect(result.retryMessages).toEqual([]);
-    expect(sink.posts).toEqual([]);
+    expect(sink.posts).toHaveLength(1);
+    expect(logs.events()).not.toContain('audit_relay.dead_letter_axiom_owed');
     expect(logs.events()).toContain('audit_relay.dead_letter_backup_held');
     expect(logs.events()).not.toContain('audit_relay.batch_delivery_lost');
 
@@ -606,6 +670,8 @@ describe('audit-relay direct hot path', () => {
     });
     const body = await encoded(auditBatch(1, 1, stream));
     const logs = captureLogs();
+    const sink = axiomSink(() => new Response('down', { status: 503 }));
+    vi.stubGlobal('fetch', sink.impl);
     const failing: Env = {
       ...env,
       AUDIT_ARCHIVE: {
@@ -622,8 +688,10 @@ describe('audit-relay direct hot path', () => {
     );
     expect(result.explicitAcks).toEqual([batch.messages[0].id]);
     expect(result.retryMessages).toEqual([]);
+    expect(sink.posts).toHaveLength(1);
     expect(logs.events()).toContain('audit_relay.batch_delivery_lost');
     expect(logs.events()).not.toContain('audit_relay.dead_letter_backup_held');
+    expect(logs.events()).not.toContain('audit_relay.dead_letter_axiom_owed');
     const rows = await runInDurableObject(stub, async (_instance, state) => [
       ...(await state.storage.list({ prefix: 'dead_letter_backup:' })).keys(),
     ]);

@@ -418,7 +418,10 @@ async function canonicalizeStagedOwnerRepos(
   rows: NotificationFindingRow[],
   states: Map<OwnerKey, OwnerConfigState>
 ): Promise<void> {
-  const seen = new Set<string>();
+  const reposByOwner = new Map<
+    OwnerKey,
+    { owner: SecurityNotificationOwner; repoFullNames: Set<string> }
+  >();
   for (const row of rows) {
     const owner = rowOwner(row);
     if (!owner) continue;
@@ -427,17 +430,22 @@ async function canonicalizeStagedOwnerRepos(
     const state = states.get(key);
     if (state?.state !== 'enabled') continue;
 
-    const canonicalizationKey = `${key}:${row.repoFullName}`;
-    if (seen.has(canonicalizationKey)) continue;
-    seen.add(canonicalizationKey);
+    let entry = reposByOwner.get(key);
+    if (!entry) {
+      entry = { owner, repoFullNames: new Set() };
+      reposByOwner.set(key, entry);
+    }
+    entry.repoFullNames.add(row.repoFullName);
+  }
 
-    await supersedeDuplicateFindings(db, row.repoFullName, owner);
+  for (const { owner, repoFullNames } of reposByOwner.values()) {
+    await supersedeDuplicateFindings(db, [...repoFullNames], owner);
   }
 }
 
 async function supersedeDuplicateFindings(
   db: Pick<WorkerDb, 'transaction'>,
-  repoFullName: string,
+  repoFullNames: string[],
   owner: SecurityNotificationOwner
 ): Promise<void> {
   const partitionColumn = ownerPartitionColumn(owner);
@@ -473,7 +481,7 @@ async function supersedeDuplicateFindings(
             END DESC
           ) AS canonical_id
         FROM ${security_findings}
-        WHERE ${security_findings.repo_full_name} = ${repoFullName}
+        WHERE ${inArray(security_findings.repo_full_name, repoFullNames)}
           AND ${ownerPredicate(owner)}
           AND ${security_findings.source} = 'dependabot'
           AND ${security_findings.ghsa_id} IS NOT NULL

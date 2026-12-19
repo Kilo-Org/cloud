@@ -6768,6 +6768,10 @@ export const web_browser_continuations = pgTable(
     index('idx_web_browser_continuations_expires_at').on(table.expires_at),
     index('idx_web_browser_continuations_user_id').on(table.user_id),
     index('idx_web_browser_continuations_captcha_guid').on(table.captcha_guid),
+    index('idx_web_browser_continuations_retirement_due')
+      .on(sql`("facts"->>'environment')`, sql`("facts"->>'retryAt')`, table.expires_at)
+      .where(sql`starts_with(${table.proof_hash}, 'uts-session-retirement:')`)
+      .concurrently(),
   ]
 );
 

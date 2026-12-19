@@ -10,7 +10,10 @@ import { SeatUsageCard } from './SeatUsageCard';
 import { KiloPassUsageCard } from './KiloPassUsageCard';
 import { SSOSignupCard } from './SSOSignupCard';
 import { LockableContainer } from './LockableContainer';
-import { OrganizationAdminContextProvider } from './OrganizationContextWrapper';
+import {
+  OrganizationAdminContextProvider,
+  useEffectiveOrganizationRole,
+} from './OrganizationContextWrapper';
 import { OrganizationPageHeader } from './OrganizationPageHeader';
 import { OrganizationWelcomeHeader } from './OrganizationWelcomeHeader';
 import { NewOrganizationWelcomeHeader } from './NewOrganizationWelcomeHeader';
@@ -20,7 +23,6 @@ import {
   canManageOrganizationBilling,
 } from '@kilocode/app-shared/organizations';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { useRoleTesting } from '@/contexts/RoleTestingContext';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { OrganizationProvidersAndModelsConfigurationCard } from '@/components/organizations/OrganizationProvidersAndModelsConfigurationCard';
 import { OrganizationBrowserControlCard } from '@/components/organizations/OrganizationBrowserControlCard';
@@ -74,11 +76,7 @@ export function OrganizationDashboard({
   const [showNewOrgWelcome, setShowNewOrgWelcome] = useState(false);
   const [showTopupSuccess, setShowTopupSuccess] = useState(topupAmount !== 0);
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
-  const { assumedRole } = useRoleTesting();
-
-  // Use assumed role if available, otherwise use actual role
-  const currentRole = assumedRole === 'KILO ADMIN' ? 'owner' : assumedRole || role;
-  const isKiloAdmin = assumedRole === 'KILO ADMIN';
+  const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
 
   const trpc = useTRPC();
   const canBilling = canManageOrganizationBilling(currentRole);

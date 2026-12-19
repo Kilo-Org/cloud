@@ -50,8 +50,12 @@ jest.mock('@/lib/trpc/utils', () => ({
     },
   }),
 }));
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({ isAdmin: false }),
+}));
 jest.mock('@/contexts/RoleTestingContext', () => ({
   useRoleTesting: () => ({ assumedRole: null }),
+  useRoleTestingSafe: () => ({ assumedRole: null }),
 }));
 type SelectInjectedProps = { onValueChange?: (value: string) => void };
 

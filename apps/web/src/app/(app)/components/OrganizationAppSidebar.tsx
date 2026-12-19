@@ -29,7 +29,7 @@ import {
 import { usePathname } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import OrganizationSwitcher from './OrganizationSwitcher';
-import { useRoleTesting } from '@/contexts/RoleTestingContext';
+import { useEffectiveOrganizationRole } from '@/components/organizations/OrganizationContextWrapper';
 import HeaderLogo from '@/components/HeaderLogo';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { useOrgKiloClawNavState } from '@/hooks/useOrgKiloClaw';
@@ -47,7 +47,6 @@ export default function OrganizationAppSidebar({
 }: OrganizationAppSidebarProps) {
   const { data: user, isLoading } = useUser();
   const pathname = usePathname();
-  const { assumedRole, setAssumedRole, setOriginalRole } = useRoleTesting();
   // Fetch full organization data to access settings
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const kiloClawNavStateQuery = useOrgKiloClawNavState(organizationId);
@@ -56,9 +55,8 @@ export default function OrganizationAppSidebar({
   const currentOrg = organizationData;
   const actualRole = currentOrg?.callerRole;
 
-  // Use assumed role if available, otherwise use actual role
-  const currentRole =
-    assumedRole === 'KILO ADMIN' ? 'owner' : assumedRole || actualRole || 'member';
+  // Use the canonical effective role so sidebar gates agree with page gates.
+  const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(actualRole);
 
   // Show welcome if organization was created less than a week ago OR if currently on welcome page
   const showWelcome = useMemo(() => {
@@ -72,23 +70,7 @@ export default function OrganizationAppSidebar({
     return orgCreationDate > oneWeekAgo;
   }, [currentOrg?.created_at, pathname]);
 
-  // Update role testing state when organization changes
-  useEffect(() => {
-    if (actualRole) {
-      setOriginalRole(actualRole);
-      setAssumedRole(null);
-    } else if (user?.is_admin) {
-      // Admin user viewing an organization they're not a member of
-      // Set a default role for role testing and default to KILO ADMIN
-      setOriginalRole('member');
-      setAssumedRole('KILO ADMIN');
-    } else {
-      setOriginalRole(null);
-      setAssumedRole(null);
-    }
-  }, [actualRole, user?.is_admin, setOriginalRole, setAssumedRole]);
-
-  const hasOwnerLevelAccess = canManageOrganizationBilling(currentRole);
+  const hasOwnerLevelAccess = canManageOrganizationBilling(currentRole) || isKiloAdmin;
 
   // Dashboard group
   const dashboardItems: Array<{
@@ -234,7 +216,7 @@ export default function OrganizationAppSidebar({
       icon: Cable,
       url: `/organizations/${organizationId}/integrations`,
     },
-    ...(currentRole === 'owner' || currentRole === 'admin'
+    ...(isKiloAdmin || currentRole === 'owner' || currentRole === 'admin'
       ? [
           {
             title: 'Service Accounts',

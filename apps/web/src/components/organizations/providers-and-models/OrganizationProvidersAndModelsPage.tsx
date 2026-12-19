@@ -10,8 +10,10 @@ import {
 import { useOpenRouterModelsAndProviders } from '@/lib/hooks/use-openrouter-models';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
-import { useRoleTesting } from '@/contexts/RoleTestingContext';
-import { OrganizationContextProvider } from '../OrganizationContext';
+import {
+  OrganizationAdminContextProvider,
+  useEffectiveOrganizationRole,
+} from '../OrganizationContextWrapper';
 import { OrganizationPageHeader } from '../OrganizationPageHeader';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
@@ -88,9 +90,7 @@ function compareRecommendedThenSourceIndex(
 }
 
 export function OrganizationProvidersAndModelsPage({ organizationId, role }: Props) {
-  const { assumedRole } = useRoleTesting();
-  const isKiloAdmin = assumedRole === 'KILO ADMIN';
-  const currentRole = (isKiloAdmin ? 'owner' : assumedRole) ?? role;
+  const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
   const canEdit = isKiloAdmin || canManageOrganization(currentRole);
   // Auto routing card: owners, admins, billing managers, and platform admins may edit.
   // Do not widen page-level canEdit (provider allow-list stays owner/admin only).
@@ -503,7 +503,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
 
   if (!isEnterprise) {
     return (
-      <OrganizationContextProvider value={{ userRole: currentRole, isKiloAdmin }}>
+      <OrganizationAdminContextProvider role={role}>
         <div className="flex w-full flex-col gap-y-8">
           <OrganizationPageHeader
             organizationId={organizationId}
@@ -512,7 +512,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
           />
           <EnterpriseOnlyMessage />
         </div>
-      </OrganizationContextProvider>
+      </OrganizationAdminContextProvider>
     );
   }
 
@@ -529,7 +529,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     ) : null;
 
   return (
-    <OrganizationContextProvider value={{ userRole: currentRole, isKiloAdmin }}>
+    <OrganizationAdminContextProvider role={role}>
       <div className="flex w-full flex-col gap-y-8">
         <OrganizationPageHeader
           organizationId={organizationId}
@@ -670,6 +670,6 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
           onCancel={handleCancelChanges}
         />
       </div>
-    </OrganizationContextProvider>
+    </OrganizationAdminContextProvider>
   );
 }

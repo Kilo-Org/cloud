@@ -9,11 +9,12 @@ jest.mock('@/hooks/useUser', () => ({
   useUser: () => ({ data: { is_admin: false }, isLoading: false }),
 }));
 jest.mock('next/navigation', () => ({ usePathname: () => '/organizations/test-org' }));
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({ isAdmin: false }),
+}));
 jest.mock('@/contexts/RoleTestingContext', () => ({
-  useRoleTesting: () => ({
+  useRoleTestingSafe: () => ({
     assumedRole: null,
-    setAssumedRole: jest.fn(),
-    setOriginalRole: jest.fn(),
   }),
 }));
 jest.mock('@/app/api/organizations/hooks', () => ({

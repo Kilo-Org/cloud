@@ -99,7 +99,7 @@ type Libc = {
 
 type BunFfiRead = { i32(ptr: number): number };
 
-const ERRNO_CODES_LINUX: Record<number, string> = {
+const ERRNO_CODES_COMMON: Record<number, string> = {
   1: 'EPERM',
   2: 'ENOENT',
   13: 'EACCES',
@@ -110,22 +110,17 @@ const ERRNO_CODES_LINUX: Record<number, string> = {
   22: 'EINVAL',
   28: 'ENOSPC',
   30: 'EROFS',
+};
+
+const ERRNO_CODES_LINUX: Record<number, string> = {
+  ...ERRNO_CODES_COMMON,
   36: 'ENAMETOOLONG',
   39: 'ENOTEMPTY',
   40: 'ELOOP',
 };
 
 const ERRNO_CODES_DARWIN: Record<number, string> = {
-  1: 'EPERM',
-  2: 'ENOENT',
-  13: 'EACCES',
-  17: 'EEXIST',
-  18: 'EXDEV',
-  20: 'ENOTDIR',
-  21: 'EISDIR',
-  22: 'EINVAL',
-  28: 'ENOSPC',
-  30: 'EROFS',
+  ...ERRNO_CODES_COMMON,
   62: 'ELOOP',
   63: 'ENAMETOOLONG',
   66: 'ENOTEMPTY',
@@ -154,54 +149,24 @@ export function loadLibc(): Libc | null {
     cachedLibc = null;
     return null;
   }
+  const { i32, ptr, u32 } = FFIType;
+  type FfiType = typeof i32 | typeof ptr | typeof u32;
+  const sign = (returns: FfiType, ...args: FfiType[]) => ({ args, returns });
   const errnoSymbol = process.platform === 'darwin' ? '__error' : '__errno_location';
   for (const name of LIBC_NAMES) {
     try {
       const lib = dlopen(name, {
-        openat: {
-          args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.u32],
-          returns: FFIType.i32,
-        },
-        fchmod: {
-          args: [FFIType.i32, FFIType.u32],
-          returns: FFIType.i32,
-        },
-        fchown: {
-          args: [FFIType.i32, FFIType.u32, FFIType.u32],
-          returns: FFIType.i32,
-        },
-        fchownat: {
-          args: [FFIType.i32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.i32],
-          returns: FFIType.i32,
-        },
-        mkdirat: {
-          args: [FFIType.i32, FFIType.ptr, FFIType.u32],
-          returns: FFIType.i32,
-        },
-        renameat: {
-          args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.ptr],
-          returns: FFIType.i32,
-        },
-        linkat: {
-          args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.ptr, FFIType.i32],
-          returns: FFIType.i32,
-        },
-        unlinkat: {
-          args: [FFIType.i32, FFIType.ptr, FFIType.i32],
-          returns: FFIType.i32,
-        },
-        symlinkat: {
-          args: [FFIType.ptr, FFIType.i32, FFIType.ptr],
-          returns: FFIType.i32,
-        },
-        readlinkat: {
-          args: [FFIType.i32, FFIType.ptr, FFIType.ptr, FFIType.u32],
-          returns: FFIType.i32,
-        },
-        [errnoSymbol]: {
-          args: [],
-          returns: FFIType.ptr,
-        },
+        openat: sign(i32, i32, ptr, i32, u32),
+        fchmod: sign(i32, i32, u32),
+        fchown: sign(i32, i32, u32, u32),
+        fchownat: sign(i32, i32, ptr, u32, u32, i32),
+        mkdirat: sign(i32, i32, ptr, u32),
+        renameat: sign(i32, i32, ptr, i32, ptr),
+        linkat: sign(i32, i32, ptr, i32, ptr, i32),
+        unlinkat: sign(i32, i32, ptr, i32),
+        symlinkat: sign(i32, ptr, i32, ptr),
+        readlinkat: sign(i32, i32, ptr, ptr, u32),
+        [errnoSymbol]: sign(ptr),
       });
       const errnoLocation = (lib.symbols as unknown as Record<string, unknown>)[errnoSymbol];
       if (typeof errnoLocation !== 'function') continue;
@@ -426,6 +391,12 @@ function flagsForArch(): PlatformFlags {
   if (process.arch === 'arm64') return LINUX_ARM64_FLAGS;
   return LINUX_FLAGS;
 }
+
+/** Flags for opening a directory descriptor without following links or leaking it to children. */
+export function pinnedDirectoryOpenFlags(): number {
+  const flags = flagsForArch();
+  return O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC;
+}
 /**
  * Returns a path that resolves to an already-open descriptor without walking
  * the path it was opened from again.
@@ -615,10 +586,44 @@ function libcCallError(libc: Libc, message: string): NodeJS.ErrnoException {
 type TrustedChildKind = 'symlink' | 'directory' | 'file' | 'other';
 type TrustedChildInfo = { kind: TrustedChildKind };
 
+function trustedChildKind(info: Stats): TrustedChildKind {
+  return info.isSymbolicLink()
+    ? 'symlink'
+    : info.isDirectory()
+      ? 'directory'
+      : info.isFile()
+        ? 'file'
+        : 'other';
+}
+
 function probeOpenFlags(flags: PlatformFlags): number {
   return process.platform === 'darwin'
     ? 0x200000 | flags.O_CLOEXEC
     : 0o10000000 | flags.O_NOFOLLOW | flags.O_CLOEXEC;
+}
+
+/**
+ * Classifies a child from its parent directory listing. On Darwin `O_SYMLINK`
+ * opens a plain file read-only, so an unreadable regular file or special file
+ * fails both probe opens with `EACCES`; the dirent type is permission
+ * independent and still identifies it.
+ */
+function inspectListedChild(parentFd: number, name: string): TrustedChildInfo | null | undefined {
+  try {
+    const children = fs.readdirSync(pinnedDescriptorPath(parentFd), { withFileTypes: true });
+    if (children.length > MAX_TREE_ENTRIES) return undefined;
+    const child = children.find(entry => entry.name === name);
+    if (child === undefined) return null;
+    if (child.isSymbolicLink()) return { kind: 'symlink' };
+    if (child.isDirectory()) return { kind: 'directory' };
+    if (child.isFile()) return { kind: 'file' };
+    if (child.isFIFO() || child.isSocket() || child.isCharacterDevice() || child.isBlockDevice()) {
+      return { kind: 'other' };
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -642,10 +647,7 @@ function inspectTrustedChild(
   );
   if (direct >= 0) {
     try {
-      const info = fs.fstatSync(direct);
-      return {
-        kind: info.isDirectory() ? 'directory' : info.isFile() ? 'file' : 'other',
-      };
+      return { kind: trustedChildKind(fs.fstatSync(direct)) };
     } finally {
       closePinnedDescriptor(direct);
     }
@@ -653,16 +655,7 @@ function inspectTrustedChild(
   const probe = libc.openat(parentFd, cstring(name), probeOpenFlags(flags), 0);
   if (probe >= 0) {
     try {
-      const info = fs.fstatSync(probe);
-      return {
-        kind: info.isSymbolicLink()
-          ? 'symlink'
-          : info.isDirectory()
-            ? 'directory'
-            : info.isFile()
-              ? 'file'
-              : 'other',
-      };
+      return { kind: trustedChildKind(fs.fstatSync(probe)) };
     } finally {
       closePinnedDescriptor(probe);
     }
@@ -670,6 +663,10 @@ function inspectTrustedChild(
   const code = errnoCode(libc.errno());
   if (code === 'ENOENT') return null;
   if (code === 'ELOOP') return { kind: 'symlink' };
+  if (code === 'EACCES' || code === 'EPERM') {
+    const listed = inspectListedChild(parentFd, name);
+    if (listed !== undefined) return listed;
+  }
   throw trustedPathError(code, message);
 }
 
@@ -1066,6 +1063,30 @@ export function renameTrustedEntryAt(
   }
 }
 
+function removeChildDirectory(
+  libc: Libc,
+  flags: PlatformFlags,
+  parentFd: number,
+  name: string,
+  depth: number
+): void {
+  const childFd = libc.openat(
+    parentFd,
+    cstring(name),
+    O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
+    0
+  );
+  if (childFd < 0) throw libcCallError(libc, `Refusing to remove directory ${name}`);
+  try {
+    removeDirectoryContents(libc, flags, childFd, depth + 1, name);
+  } finally {
+    closePinnedDescriptor(childFd);
+  }
+  if (libc.unlinkat(parentFd, cstring(name), flags.AT_REMOVEDIR) !== 0) {
+    throw libcCallError(libc, `Refusing to remove directory ${name}`);
+  }
+}
+
 function removeDirectoryContents(
   libc: Libc,
   flags: PlatformFlags,
@@ -1075,24 +1096,13 @@ function removeDirectoryContents(
 ): void {
   if (depth > 64) throw trustedPathError('EACCES', `Refusing deep directory ${label}`);
   const children = fs.readdirSync(pinnedDescriptorPath(dirFd), { withFileTypes: true });
+  if (children.length > MAX_TREE_ENTRIES) {
+    throw trustedPathError('EACCES', `Refusing directory with too many entries ${label}`);
+  }
   for (const child of children) {
     const name = child.name;
     if (child.isDirectory()) {
-      const childFd = libc.openat(
-        dirFd,
-        cstring(name),
-        O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
-        0
-      );
-      if (childFd < 0) throw libcCallError(libc, `Refusing to remove directory ${name}`);
-      try {
-        removeDirectoryContents(libc, flags, childFd, depth + 1, name);
-      } finally {
-        closePinnedDescriptor(childFd);
-      }
-      if (libc.unlinkat(dirFd, cstring(name), flags.AT_REMOVEDIR) !== 0) {
-        throw libcCallError(libc, `Refusing to remove directory ${name}`);
-      }
+      removeChildDirectory(libc, flags, dirFd, name, depth);
       continue;
     }
     if (libc.unlinkat(dirFd, cstring(name), 0) === 0) continue;
@@ -1101,21 +1111,7 @@ function removeDirectoryContents(
     const info = inspectTrustedChild(dirFd, name, message);
     if (info === null) continue;
     if (info.kind === 'directory') {
-      const childFd = libc.openat(
-        dirFd,
-        cstring(name),
-        O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
-        0
-      );
-      if (childFd < 0) throw libcCallError(libc, `Refusing to remove directory ${name}`);
-      try {
-        removeDirectoryContents(libc, flags, childFd, depth + 1, name);
-      } finally {
-        closePinnedDescriptor(childFd);
-      }
-      if (libc.unlinkat(dirFd, cstring(name), flags.AT_REMOVEDIR) !== 0) {
-        throw libcCallError(libc, `Refusing to remove directory ${name}`);
-      }
+      removeChildDirectory(libc, flags, dirFd, name, depth);
       continue;
     }
     throw trustedPathError(unlinkCode, message);
@@ -1263,7 +1259,7 @@ function copyTrustedFile(
       if (sourceStat.size > 0) {
         let scratch = state.scratch;
         if (scratch === null) {
-          scratch = Buffer.allocUnsafe(Math.min(sourceStat.size, 64 * 1024));
+          scratch = Buffer.allocUnsafe(COPY_BUFFER_BYTES);
           state.scratch = scratch;
         }
         for (;;) {
@@ -1295,6 +1291,9 @@ function copyDirectoryContents(
 ): void {
   if (depth > 64) throw trustedPathError('EACCES', 'Refusing deep directory copy');
   const children = fs.readdirSync(pinnedDescriptorPath(sourceDirFd), { withFileTypes: true });
+  if (children.length > MAX_TREE_ENTRIES) {
+    throw trustedPathError('EACCES', 'Refusing directory with too many entries');
+  }
   for (const child of children) {
     const name = child.name;
     const info = inspectTrustedChild(sourceDirFd, name, `Refusing untrusted source entry ${name}`);
@@ -1399,6 +1398,7 @@ const UPLOAD_IDLE_MS = 60_000;
 const STAGING_MODE = 0o600;
 const MAX_LIST_LIMIT = 1000;
 const MAX_TREE_ENTRIES = 10_000;
+const COPY_BUFFER_BYTES = 64 * 1024;
 /** Linux and macOS refuse a longer path segment with ENAMETOOLONG. */
 const NAME_MAX = 255;
 

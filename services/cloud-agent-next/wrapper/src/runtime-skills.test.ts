@@ -1,9 +1,9 @@
 import { describe, expect, it, spyOn } from 'bun:test';
-import { existsSync } from 'node:fs';
+import fsSync, { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { loadLibc } from './control-plane/sandbox-files.js';
+import { closePinnedDescriptor, loadLibc } from './control-plane/sandbox-files.js';
 import { materializeRuntimeProfile } from './control-plane/runtime-profile.js';
 import { invalidateRuntimeSkillsPnpmCache, writeRuntimeSkills } from './runtime-skills.js';
 import type { ExecResult, ProcessOptions } from './utils.js';
@@ -306,6 +306,128 @@ describe('skills.sh container installation', () => {
       expect(await fs.readFile(path.join(outside, 'SKILL.md'), 'utf8')).toBe('# Outside');
     } finally {
       await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a symlinked installer .agents directory', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-agents-link-'));
+    const home = path.join(root, 'home');
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(home);
+    await fs.mkdir(path.join(outside, 'skills', 'find-skills'), { recursive: true });
+    await fs.writeFile(path.join(outside, 'skills', 'find-skills', 'SKILL.md'), '# Outside');
+    try {
+      const error = await captureRejection(
+        materializeRuntimeProfile(
+          home,
+          { runtimeSkills: [{ name: 'find-skills', source: 'vercel-labs/skills' }] },
+          {
+            pnpmCacheDir: path.join(home, 'pnpm-cache'),
+            run: async (_command, _args, options) => {
+              const installerHome = String(options?.env?.HOME);
+              await fs.mkdir(path.join(installerHome, '.agents'), { recursive: true });
+              await fs.rm(path.join(installerHome, '.agents'), { recursive: true, force: true });
+              await fs.symlink(outside, path.join(installerHome, '.agents'));
+              return success;
+            },
+          }
+        )
+      );
+      expect(error).toMatchObject({ code: 'ELOOP' });
+      expect(existsSync(path.join(home, '.kilocode/skills/find-skills'))).toBe(false);
+      expect(
+        await fs.readFile(path.join(outside, 'skills', 'find-skills', 'SKILL.md'), 'utf8')
+      ).toBe('# Outside');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('releases the pnpm cache when installer temp cleanup fails', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cleanup-fail-'));
+    const cacheDir = path.join(home, 'pnpm-cache');
+    const expired = path.join(cacheDir, 'expired.bin');
+    await fs.mkdir(cacheDir, { recursive: true });
+    await fs.writeFile(expired, 'old');
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1_000);
+    await fs.utimes(expired, twoHoursAgo, twoHoursAgo);
+    const originalRm = fs.rm.bind(fs);
+    const rmSpy = spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+      if (path.basename(String(target)).startsWith('profile-skills-')) {
+        throw new Error('temp cleanup failed');
+      }
+      return originalRm(target, options);
+    });
+    try {
+      const error = await captureRejection(
+        writeRuntimeSkills(home, [{ name: 'find-skills', source: 'vercel-labs/skills' }], {
+          pnpmCacheDir: cacheDir,
+          pnpmCacheTtlMs: 60 * 60 * 1_000,
+          run: async (_command, args, options) => {
+            await installNamedFixture(options, args[5]);
+            return success;
+          },
+        })
+      );
+      expect(error).toMatchObject({ message: 'temp cleanup failed' });
+      expect(existsSync(expired)).toBe(false);
+    } finally {
+      rmSpy.mockRestore();
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves the installation error and closes the skill descriptor when cleanup fails', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cleanup-order-'));
+    const cacheDir = path.join(home, 'pnpm-cache');
+    const homeFd = fsSync.openSync(home, fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY);
+    const libc = requireLibc();
+    const openat = libc.openat.bind(libc);
+    let skillsFd: number | undefined;
+    const openatSpy = spyOn(libc, 'openat').mockImplementation((dirfd, name, flags, mode) => {
+      const fd = openat(dirfd, name, flags, mode);
+      if (fd >= 0 && skillsFd === undefined && cName(name) === 'skills') skillsFd = fd;
+      return fd;
+    });
+    const closed = new Set<number>();
+    const closeSync = fsSync.closeSync.bind(fsSync);
+    const closeSpy = spyOn(fsSync, 'closeSync').mockImplementation((fd: number) => {
+      closed.add(fd);
+      return closeSync(fd);
+    });
+    const originalRm = fs.rm.bind(fs);
+    let failedCleanup: string | undefined;
+    const rmSpy = spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+      if (path.basename(String(target)).startsWith('profile-skills-')) {
+        failedCleanup = String(target);
+        throw new Error('temp cleanup failed');
+      }
+      return originalRm(target, options);
+    });
+    try {
+      const error = await captureRejection(
+        writeRuntimeSkills(home, [{ name: 'find-skills', source: 'vercel-labs/skills' }], {
+          homeFd,
+          pnpmCacheDir: cacheDir,
+          run: async () => ({ ...success, exitCode: 1 }),
+        })
+      );
+      expect(error).toMatchObject({
+        message: expect.stringContaining(
+          'Failed to install skills.sh skill vercel-labs/skills@find-skills'
+        ),
+      });
+      expect(skillsFd).toBeDefined();
+      expect(closed.has(skillsFd ?? -1)).toBe(true);
+    } finally {
+      rmSpy.mockRestore();
+      openatSpy.mockRestore();
+      closeSpy.mockRestore();
+      if (failedCleanup !== undefined) {
+        await originalRm(failedCleanup, { recursive: true, force: true }).catch(() => undefined);
+      }
+      closePinnedDescriptor(homeFd);
+      await fs.rm(home, { recursive: true, force: true });
     }
   });
 

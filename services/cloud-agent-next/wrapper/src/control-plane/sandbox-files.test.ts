@@ -13,6 +13,7 @@ import {
   pinTrustedHome,
   pinWorkspaceDirectory,
   readTrustedFileAt,
+  removeTrustedEntryAt,
   removeTrustedPathAt,
   sandboxFileError,
   writeTrustedFileAt,
@@ -843,6 +844,191 @@ describe('pinned trusted entries', () => {
       }
     }
   );
+
+  it.skipIf(process.getuid?.() === 0)(
+    'removes an unreadable file relative to a pinned root',
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-remove-unreadable-'));
+      const file = path.join(root, 'secret.txt');
+      await fs.writeFile(file, 'hidden');
+      await fs.chmod(file, 0o000);
+      const rootFd = fsSync.openSync(
+        root,
+        fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+      );
+      try {
+        expect(removeTrustedEntryAt(rootFd, 'secret.txt')).toBe('removed');
+        expect(fsSync.existsSync(file)).toBe(false);
+      } finally {
+        closePinnedDescriptor(rootFd);
+        await fs.chmod(file, 0o600).catch(() => undefined);
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    'classifies an entry from the directory listing when opening it is denied',
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-listed-child-'));
+      const parent = path.join(root, 'parent');
+      await fs.mkdir(parent);
+      await fs.symlink(path.join(outside, 'secret.txt'), path.join(parent, 'link'));
+      const parentFd = fsSync.openSync(
+        parent,
+        fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+      );
+      await fs.chmod(parent, 0o400);
+      try {
+        expect(() => readTrustedFileAt(parentFd, 'link')).toThrow(
+          expect.objectContaining({ code: 'ELOOP' })
+        );
+      } finally {
+        await fs.chmod(parent, 0o700).catch(() => undefined);
+        closePinnedDescriptor(parentFd);
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    'does not classify an unknown directory entry type from a partial listing',
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-unknown-child-'));
+      const parent = path.join(root, 'parent');
+      await fs.mkdir(path.join(parent, 'child'), { recursive: true });
+      const parentFd = fsSync.openSync(
+        parent,
+        fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+      );
+      await fs.chmod(parent, 0o400);
+      const readdir = spyOn(fsSync, 'readdirSync').mockReturnValue([
+        {
+          name: 'child',
+          isSymbolicLink: () => false,
+          isDirectory: () => false,
+          isFile: () => false,
+          isFIFO: () => false,
+          isSocket: () => false,
+          isCharacterDevice: () => false,
+          isBlockDevice: () => false,
+        },
+      ] as unknown as ReturnType<typeof fsSync.readdirSync>);
+      try {
+        expect(() => openTrustedChildDirectory(parentFd, 'child')).toThrow(
+          expect.objectContaining({ code: 'EACCES' })
+        );
+      } finally {
+        readdir.mockRestore();
+        await fs.chmod(parent, 0o700).catch(() => undefined);
+        closePinnedDescriptor(parentFd);
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it('preserves non-permission open errors instead of reporting a missing entry', async () => {
+    const rootFd = fsSync.openSync(
+      workspace,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    try {
+      expect(() => removeTrustedEntryAt(rootFd, 'a'.repeat(256))).toThrow(
+        expect.objectContaining({ code: 'ENAMETOOLONG' })
+      );
+    } finally {
+      closePinnedDescriptor(rootFd);
+    }
+  });
+
+  it('refuses to remove or copy a directory with too many entries', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-tree-limit-'));
+    const source = path.join(root, 'source');
+    const destination = path.join(root, 'destination');
+    await fs.mkdir(path.join(source, 'tree'), { recursive: true });
+    await fs.mkdir(destination);
+    const sourceFd = fsSync.openSync(
+      source,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    const destinationFd = fsSync.openSync(
+      destination,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    const readdir = spyOn(fsSync, 'readdirSync').mockReturnValue(
+      Array.from({ length: 10_001 }, (_, index) => ({
+        name: `entry-${index}`,
+      })) as unknown as ReturnType<typeof fsSync.readdirSync>
+    );
+    try {
+      expect(() => removeTrustedEntryAt(sourceFd, 'tree')).toThrow(
+        expect.objectContaining({ code: 'EACCES' })
+      );
+      expect(() => copyTrustedDirectoryAt(sourceFd, destinationFd, 'copy')).toThrow(
+        expect.objectContaining({ code: 'EACCES' })
+      );
+    } finally {
+      readdir.mockRestore();
+      closePinnedDescriptor(destinationFd);
+      closePinnedDescriptor(sourceFd);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reuses a full-size copy buffer after a small file', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-copy-buffer-'));
+    const source = path.join(root, 'source');
+    const destination = path.join(root, 'destination');
+    await fs.mkdir(source);
+    await fs.mkdir(destination);
+    await fs.writeFile(path.join(source, 'a.txt'), 'x');
+    const large = Buffer.alloc(16 * 1024, 1);
+    await fs.writeFile(path.join(source, 'b.bin'), large);
+    const sourceFd = fsSync.openSync(
+      source,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    const destinationFd = fsSync.openSync(
+      destination,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    const realReaddir = fsSync.readdirSync.bind(fsSync);
+    const realRead = fsSync.readSync.bind(fsSync);
+    const readdir = spyOn(fsSync, 'readdirSync').mockImplementation(((
+      target: string,
+      options: { withFileTypes: true }
+    ) => {
+      const entries = realReaddir(target, options);
+      return [...entries].sort((left, right) => {
+        if (left.name === 'a.txt') return -1;
+        if (right.name === 'a.txt') return 1;
+        return 0;
+      });
+    }) as unknown as typeof fsSync.readdirSync);
+    const readSizes: number[] = [];
+    const read = spyOn(fsSync, 'readSync').mockImplementation(((
+      fd: number,
+      buffer: NodeJS.ArrayBufferView,
+      offset: number,
+      length: number,
+      position: number | null
+    ) => {
+      readSizes.push(length);
+      return realRead(fd, buffer, offset, length, position);
+    }) as unknown as typeof fsSync.readSync);
+    try {
+      copyTrustedDirectoryAt(sourceFd, destinationFd, 'copy');
+      expect(await fs.readFile(path.join(destination, 'copy', 'b.bin'))).toEqual(large);
+      expect(readSizes.length).toBeGreaterThan(0);
+      expect(Math.min(...readSizes)).toBe(64 * 1024);
+    } finally {
+      read.mockRestore();
+      readdir.mockRestore();
+      closePinnedDescriptor(destinationFd);
+      closePinnedDescriptor(sourceFd);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 
   it('removes nested paths relative to a pinned root and refuses links', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-remove-'));

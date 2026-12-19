@@ -12,7 +12,9 @@ import {
   copyTrustedDirectoryAt,
   duplicatePinnedDirectory,
   ensureTrustedChildDirectory,
-  openPinnedDirectoryAt,
+  openTrustedChildDirectory,
+  openTrustedFileAt,
+  pinnedDirectoryOpenFlags,
   removeTrustedEntryAt,
   removeTrustedPathAt,
   renameTrustedEntryAt,
@@ -377,40 +379,63 @@ type SkillInstallTarget =
   | { kind: 'path'; skillDir: string }
   | { kind: 'fd'; skillsFd: number; skillName: string };
 
-function installPinnedSkillDirectory(installed: string, skillsFd: number, skillName: string): void {
-  const sourceParent = path.dirname(installed);
-  const sourceName = path.basename(installed);
-  const sourceParentFd = fsSync.openSync(
-    sourceParent,
-    fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY | fsSync.constants.O_NOFOLLOW
-  );
+type InstalledSkillDirectory = {
+  parentFd: number;
+  skillFd: number;
+};
+
+function openInstalledSkillDirectory(
+  installerHomeFd: number,
+  installerHome: string,
+  skillName: string
+): InstalledSkillDirectory | null {
+  const agentsFd = openTrustedChildDirectory(installerHomeFd, '.agents', {
+    lexicalParent: installerHome,
+  });
+  if (agentsFd === null) return null;
   try {
-    const sourceFd = openPinnedDirectoryAt(sourceParentFd, sourceName);
-    if (sourceFd === null) {
-      const info = fsSync.lstatSync(installed, { throwIfNoEntry: false });
-      throw Object.assign(new Error(`Refusing to install non-directory skill ${skillName}`), {
-        code: info?.isSymbolicLink() ? 'ELOOP' : 'ENOTDIR',
-      });
-    }
+    const agentsPath = path.join(installerHome, '.agents');
+    const parentFd = openTrustedChildDirectory(agentsFd, 'skills', {
+      lexicalParent: agentsPath,
+    });
+    if (parentFd === null) return null;
     try {
-      removeTrustedEntryAt(skillsFd, skillName);
-      try {
-        renameTrustedEntryAt(sourceParentFd, sourceName, skillsFd, skillName);
-        return;
-      } catch (error) {
-        if (!(error instanceof Error && 'code' in error && error.code === 'EXDEV')) throw error;
+      const skillFd = openTrustedChildDirectory(parentFd, skillName, {
+        lexicalParent: path.join(agentsPath, 'skills'),
+      });
+      if (skillFd === null) {
+        closePinnedDescriptor(parentFd);
+        return null;
       }
-      copyTrustedDirectoryAt(sourceFd, skillsFd, skillName);
-    } finally {
-      closePinnedDescriptor(sourceFd);
+      return { parentFd, skillFd };
+    } catch (error) {
+      closePinnedDescriptor(parentFd);
+      throw error;
     }
   } finally {
-    fsSync.closeSync(sourceParentFd);
+    closePinnedDescriptor(agentsFd);
   }
+}
+
+function installPinnedSkillDirectory(
+  installed: InstalledSkillDirectory,
+  sourceName: string,
+  skillsFd: number,
+  skillName: string
+): void {
+  removeTrustedEntryAt(skillsFd, skillName);
+  try {
+    renameTrustedEntryAt(installed.parentFd, sourceName, skillsFd, skillName);
+    return;
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'EXDEV')) throw error;
+  }
+  copyTrustedDirectoryAt(installed.skillFd, skillsFd, skillName);
 }
 
 async function installSkillsShSkill(
   installerHome: string,
+  installerHomeFd: number,
   cacheRoot: string,
   cacheTtlMs: number,
   target: SkillInstallTarget,
@@ -439,10 +464,7 @@ async function installSkillsShSkill(
   try {
     for (let attempt = 1; attempt <= 2; attempt++) {
       signal.throwIfAborted();
-      await fs.rm(path.join(installerHome, '.agents', 'skills', name), {
-        recursive: true,
-        force: true,
-      });
+      removeTrustedPathAt(installerHomeFd, path.join('.agents', 'skills', name));
       options.onProgress?.(`Installing skills.sh skill ${source}@${name} (attempt ${attempt}/2)`);
       const result = await (options.run ?? runProcess)(
         'pnpm',
@@ -491,8 +513,8 @@ async function installSkillsShSkill(
       }
       // skills@1.7.4 treats Kilo as a universal agent and installs to ~/.agents/skills.
       const installed = path.join(installerHome, '.agents', 'skills', name);
-      const manifest = await fs.stat(path.join(installed, 'SKILL.md')).catch(() => undefined);
-      if (!manifest?.isFile() || manifest.size === 0) {
+      const directory = openInstalledSkillDirectory(installerHomeFd, installerHome, name);
+      if (directory === null) {
         throw workspaceBootstrapError(
           'setup_command_failed',
           `skills.sh skill ${source}@${name} did not install a SKILL.md`,
@@ -500,10 +522,38 @@ async function installSkillsShSkill(
           false
         );
       }
-      if (target.kind === 'path') {
-        await fs.cp(installed, target.skillDir, { recursive: true });
-      } else {
-        installPinnedSkillDirectory(installed, target.skillsFd, target.skillName);
+      try {
+        let hasManifest = false;
+        try {
+          const manifestFd = openTrustedFileAt(directory.skillFd, 'SKILL.md', {
+            mode: 'read',
+            lexicalParent: installed,
+          });
+          try {
+            const manifest = fsSync.fstatSync(manifestFd);
+            hasManifest = manifest.isFile() && manifest.size > 0;
+          } finally {
+            closePinnedDescriptor(manifestFd);
+          }
+        } catch {
+          hasManifest = false;
+        }
+        if (!hasManifest) {
+          throw workspaceBootstrapError(
+            'setup_command_failed',
+            `skills.sh skill ${source}@${name} did not install a SKILL.md`,
+            undefined,
+            false
+          );
+        }
+        if (target.kind === 'path') {
+          await fs.cp(installed, target.skillDir, { recursive: true });
+        } else {
+          installPinnedSkillDirectory(directory, name, target.skillsFd, target.skillName);
+        }
+      } finally {
+        closePinnedDescriptor(directory.skillFd);
+        closePinnedDescriptor(directory.parentFd);
       }
       return;
     }
@@ -584,6 +634,7 @@ export async function writeRuntimeSkills(
   );
   const cacheTtlMs = Math.max(0, options.pnpmCacheTtlMs ?? RUNTIME_SKILLS_PNPM_CACHE_TTL_MS);
   let batchRoot: string | undefined;
+  let batchRootFd: number | null = null;
   let cacheAcquired = false;
   let completed = false;
   let skillsFd: number | null = null;
@@ -608,6 +659,7 @@ export async function writeRuntimeSkills(
 
   const runRemoteGroup = async (
     root: string,
+    rootFd: number,
     group: { name: string; skills: RuntimeSkillInput[] }
   ): Promise<void> => {
     const skillDir = path.join(baseDir, group.name);
@@ -623,33 +675,46 @@ export async function writeRuntimeSkills(
         continue;
       }
       const installerHome = await fs.mkdtemp(path.join(root, 'skill-'));
-      const target: SkillInstallTarget =
-        skillsFd !== null
-          ? { kind: 'fd', skillsFd, skillName: group.name }
-          : { kind: 'path', skillDir };
-      await installSkillsShSkill(
-        installerHome,
-        cacheRoot,
-        cacheTtlMs,
-        target,
-        skill.source,
-        skill.name,
-        options,
-        processSignal,
-        deadlineSignal,
-        batchAbort.signal
-      );
+      const installerHomeFd = openTrustedChildDirectory(rootFd, path.basename(installerHome), {
+        lexicalParent: root,
+      });
+      if (installerHomeFd === null) {
+        throw Object.assign(new Error(`Missing installer directory ${installerHome}`), {
+          code: 'ENOENT',
+        });
+      }
+      try {
+        const target: SkillInstallTarget =
+          skillsFd !== null
+            ? { kind: 'fd', skillsFd, skillName: group.name }
+            : { kind: 'path', skillDir };
+        await installSkillsShSkill(
+          installerHome,
+          installerHomeFd,
+          cacheRoot,
+          cacheTtlMs,
+          target,
+          skill.source,
+          skill.name,
+          options,
+          processSignal,
+          deadlineSignal,
+          batchAbort.signal
+        );
+      } finally {
+        closePinnedDescriptor(installerHomeFd);
+      }
     }
   };
 
-  const runRemoteGroups = async (root: string): Promise<void> => {
+  const runRemoteGroups = async (root: string, rootFd: number): Promise<void> => {
     let nextIndex = 0;
     const worker = async (): Promise<void> => {
       while (!remoteState.failed && !deadlineSignal.aborted) {
         const index = nextIndex++;
         if (index >= remoteGroups.length) return;
         try {
-          await runRemoteGroup(root, remoteGroups[index]);
+          await runRemoteGroup(root, rootFd, remoteGroups[index]);
         } catch (error) {
           if (!remoteState.failed) {
             remoteState.failed = true;
@@ -677,6 +742,8 @@ export async function writeRuntimeSkills(
     }
   }
 
+  let failure: unknown;
+  let hasFailure = false;
   let remoteCompletion: Promise<void> = Promise.resolve();
   try {
     throwIfAborted();
@@ -689,7 +756,9 @@ export async function writeRuntimeSkills(
       throwIfAborted();
       if (options.pnpmCacheFd === undefined) await fs.mkdir(cacheRoot, { recursive: true });
       batchRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'profile-skills-'));
-      remoteCompletion = runRemoteGroups(batchRoot);
+      const rootFd = fsSync.openSync(batchRoot, pinnedDirectoryOpenFlags());
+      batchRootFd = rootFd;
+      remoteCompletion = runRemoteGroups(batchRoot, rootFd);
     }
     for (const group of bundledGroups) {
       await writeBundledGroup(group);
@@ -700,18 +769,51 @@ export async function writeRuntimeSkills(
     completed = true;
   } catch (error) {
     batchAbort.abort(error);
-    await remoteCompletion.catch(() => undefined);
-    throw error;
+    failure = error;
+    hasFailure = true;
   } finally {
-    await remoteCompletion.catch(() => undefined);
-    if (batchRoot !== undefined) {
-      await fs.rm(batchRoot, { recursive: true, force: true });
+    let cleanupFailure: unknown;
+    let hasCleanupFailure = false;
+    const recordCleanupFailure = (error: unknown): void => {
+      if (hasCleanupFailure) return;
+      cleanupFailure = error;
+      hasCleanupFailure = true;
+    };
+    try {
+      await remoteCompletion.catch(() => undefined);
+      if (batchRoot !== undefined) {
+        try {
+          await fs.rm(batchRoot, { recursive: true, force: true });
+        } catch (error) {
+          recordCleanupFailure(error);
+        }
+      }
+    } finally {
+      try {
+        if (cacheAcquired) {
+          // Prune in the background on failures so abort/error propagation is not
+          // delayed by cache maintenance; successful batches wait for the result.
+          try {
+            await releasePnpmCache(
+              cacheRoot,
+              cacheMaxBytes,
+              cacheTtlMs,
+              completed,
+              options.pnpmCacheFd
+            );
+          } catch (error) {
+            recordCleanupFailure(error);
+          }
+        }
+      } finally {
+        if (batchRootFd !== null) closePinnedDescriptor(batchRootFd);
+        if (skillsFd !== null) closePinnedDescriptor(skillsFd);
+      }
     }
-    if (cacheAcquired) {
-      // Prune in the background on failures so abort/error propagation is not
-      // delayed by cache maintenance; successful batches wait for the result.
-      await releasePnpmCache(cacheRoot, cacheMaxBytes, cacheTtlMs, completed, options.pnpmCacheFd);
+    if (!hasFailure && hasCleanupFailure) {
+      failure = cleanupFailure;
+      hasFailure = true;
     }
-    if (skillsFd !== null) closePinnedDescriptor(skillsFd);
   }
+  if (hasFailure) throw failure;
 }

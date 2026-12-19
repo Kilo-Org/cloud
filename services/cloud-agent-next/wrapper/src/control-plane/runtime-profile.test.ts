@@ -45,6 +45,59 @@ async function waitForCondition(condition: () => boolean, timeoutMs = 2_000): Pr
   }
 }
 
+function trackOpenDescriptors(options?: {
+  openatFailure?: (parentFd: number, name: string) => Error | undefined;
+}): { leaked: () => number[]; restore: () => void } {
+  const libc = requireLibc();
+  const openat = libc.openat.bind(libc);
+  const openSync = fsSync.openSync;
+  const closeSync = fsSync.closeSync.bind(fsSync);
+  const counts = new Map<number, number>();
+  const markOpen = (fd: number | string): void => {
+    if (typeof fd !== 'number') return;
+    counts.set(fd, (counts.get(fd) ?? 0) + 1);
+  };
+  const openatSpy = spyOn(libc, 'openat').mockImplementation((dirfd, name, flags, mode) => {
+    const fd = openat(dirfd, name, flags, mode);
+    if (fd >= 0) {
+      const failure = options?.openatFailure?.(dirfd, cName(name));
+      if (failure !== undefined) {
+        closeSync(fd);
+        throw failure;
+      }
+      markOpen(fd);
+    }
+    return fd;
+  });
+  const openSpy = spyOn(fsSync, 'openSync').mockImplementation(((...args: unknown[]) => {
+    const fd = Reflect.apply(openSync, fsSync, args) as number | string;
+    markOpen(fd);
+    return fd;
+  }) as unknown as typeof fsSync.openSync);
+  const closeSpy = spyOn(fsSync, 'closeSync').mockImplementation((fd: number) => {
+    const count = counts.get(fd);
+    if (count !== undefined) counts.set(fd, count - 1);
+    closeSync(fd);
+  });
+  return {
+    leaked: () => [...counts].filter(([, count]) => count > 0).map(([fd]) => fd),
+    restore: () => {
+      closeSpy.mockRestore();
+      openSpy.mockRestore();
+      openatSpy.mockRestore();
+    },
+  };
+}
+
+function fdMatchesDirectory(fd: number, expected: { dev: number; ino: number }): boolean {
+  try {
+    const info = fsSync.fstatSync(fd);
+    return info.isDirectory() && info.dev === expected.dev && info.ino === expected.ino;
+  } catch {
+    return false;
+  }
+}
+
 const skillsShProfile = {
   runtimeSkills: [{ name: 'find-skills', source: 'vercel-labs/skills' }],
 };
@@ -1324,6 +1377,69 @@ describe('runtime profile trusted staging', () => {
       }
     } finally {
       await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('closes descriptors when the home skills directory cannot be opened during swap', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-swap-close-'));
+    try {
+      await materializeRuntimeProfile(home, {
+        runtimeSkills: [{ name: 'previous', rawMarkdown: 'Keep me' }],
+      });
+      const homeInfo = await fs.stat(home);
+      const failure = new Error('home skills unavailable');
+      let homeKilocodeOpens = 0;
+      const tracker = trackOpenDescriptors({
+        openatFailure: (parentFd, name) => {
+          if (name !== '.kilocode' || !fdMatchesDirectory(parentFd, homeInfo)) return undefined;
+          homeKilocodeOpens += 1;
+          return homeKilocodeOpens === 5 ? failure : undefined;
+        },
+      });
+      try {
+        const error = await captureRejection(
+          materializeRuntimeProfile(home, {
+            runtimeSkills: [{ name: 'next', rawMarkdown: 'Next' }],
+          })
+        );
+        expect(error).toBe(failure);
+        expect(tracker.leaked()).toEqual([]);
+      } finally {
+        tracker.restore();
+      }
+      expect(await fs.readFile(path.join(home, '.kilocode/skills/previous/SKILL.md'), 'utf8')).toBe(
+        'Keep me'
+      );
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('closes descriptors when the staged config directory cannot be opened during commit', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-commit-close-'));
+    try {
+      const failure = new Error('staged config unavailable');
+      let configOpens = 0;
+      const tracker = trackOpenDescriptors({
+        openatFailure: (_parentFd, name) => {
+          if (name !== '.config') return undefined;
+          configOpens += 1;
+          return configOpens === 3 ? failure : undefined;
+        },
+      });
+      try {
+        const error = await captureRejection(
+          materializeRuntimeProfile(home, {
+            kiloCommands: [{ name: 'review', template: 'Review' }],
+          })
+        );
+        expect(error).toBe(failure);
+        expect(tracker.leaked()).toEqual([]);
+      } finally {
+        tracker.restore();
+      }
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
     }
   });
 });

@@ -280,17 +280,25 @@ function profilePathError(message: string): NodeJS.ErrnoException {
   return Object.assign(new Error(message), { code: 'EACCES' });
 }
 
-function ensureTrustedSubdirectories(
+type TrustedChildOpener = (
+  parentFd: number,
+  segment: string,
+  lexicalParent: string
+) => number | null;
+
+function walkTrustedSubdirectories(
   parentFd: number,
   parentPath: string,
-  segments: readonly string[]
+  segments: readonly string[],
+  openChild: TrustedChildOpener
 ): number | null {
   let currentFd = parentFd;
   let owns = false;
   let currentPath = parentPath;
   try {
     for (const segment of segments) {
-      const next = ensureTrustedChildDirectory(currentFd, segment, { lexicalParent: currentPath });
+      const next = openChild(currentFd, segment, currentPath);
+      if (next === null) return null;
       if (owns) closePinnedDescriptor(currentFd);
       currentFd = next;
       owns = true;
@@ -304,29 +312,32 @@ function ensureTrustedSubdirectories(
   }
 }
 
+function ensureTrustedSubdirectories(
+  parentFd: number,
+  parentPath: string,
+  segments: readonly string[]
+): number | null {
+  return walkTrustedSubdirectories(
+    parentFd,
+    parentPath,
+    segments,
+    (currentFd, segment, lexicalParent) =>
+      ensureTrustedChildDirectory(currentFd, segment, { lexicalParent })
+  );
+}
+
 function openTrustedSubdirectory(
   parentFd: number,
   parentPath: string,
   segments: readonly string[]
 ): number | null {
-  let currentFd = parentFd;
-  let owns = false;
-  let currentPath = parentPath;
-  try {
-    for (const segment of segments) {
-      const next = openTrustedChildDirectory(currentFd, segment, { lexicalParent: currentPath });
-      if (next === null) return null;
-      if (owns) closePinnedDescriptor(currentFd);
-      currentFd = next;
-      owns = true;
-      currentPath = path.join(currentPath, segment);
-    }
-    if (!owns) return null;
-    owns = false;
-    return currentFd;
-  } finally {
-    if (owns) closePinnedDescriptor(currentFd);
-  }
+  return walkTrustedSubdirectories(
+    parentFd,
+    parentPath,
+    segments,
+    (currentFd, segment, lexicalParent) =>
+      openTrustedChildDirectory(currentFd, segment, { lexicalParent })
+  );
 }
 
 function verifyHomeIdentity(homePin: TrustedDirectoryPin): void {
@@ -450,12 +461,10 @@ function restorePreviousSkills(homePin: TrustedDirectoryPin, staging: StagingPin
 function swapStagedSkills(homePin: TrustedDirectoryPin, staging: StagingPin): void {
   const stagedKilocodeFd = openTrustedSubdirectory(staging.fd, staging.path, ['.kilocode']);
   if (stagedKilocodeFd === null) throw profilePathError('Missing staged skills directory');
-  const homeKilocodeFd = openTrustedSubdirectory(homePin.fd, homePin.path, ['.kilocode']);
-  if (homeKilocodeFd === null) {
-    closePinnedDescriptor(stagedKilocodeFd);
-    throw profilePathError('Missing home skills directory');
-  }
+  let homeKilocodeFd: number | null = null;
   try {
+    homeKilocodeFd = openTrustedSubdirectory(homePin.fd, homePin.path, ['.kilocode']);
+    if (homeKilocodeFd === null) throw profilePathError('Missing home skills directory');
     const stagedSkillsFd = openTrustedChildDirectory(stagedKilocodeFd, 'skills', {
       lexicalParent: path.join(staging.path, '.kilocode'),
     });
@@ -463,7 +472,7 @@ function swapStagedSkills(homePin: TrustedDirectoryPin, staging: StagingPin): vo
     closePinnedDescriptor(stagedSkillsFd);
     renameTrustedEntryAt(stagedKilocodeFd, 'skills', homeKilocodeFd, 'skills');
   } finally {
-    closePinnedDescriptor(homeKilocodeFd);
+    if (homeKilocodeFd !== null) closePinnedDescriptor(homeKilocodeFd);
     closePinnedDescriptor(stagedKilocodeFd);
   }
 }
@@ -621,6 +630,36 @@ async function stageRuntimeProfile(
   if (hasFailure) throw failure;
 }
 
+function removeTrustedConfigIfPresent(
+  configFd: number,
+  lexicalParent: string,
+  beforeRemove?: () => void
+): void {
+  try {
+    const existingFd = openTrustedFileAt(configFd, 'profile.json', {
+      mode: 'read',
+      lexicalParent,
+    });
+    closePinnedDescriptor(existingFd);
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+  }
+  beforeRemove?.();
+  unlinkTrustedFileAt(configFd, 'profile.json', { lexicalParent });
+}
+
+function assertTrustedConfigFile(configFd: number, lexicalParent: string, message: string): void {
+  const fileFd = openTrustedFileAt(configFd, 'profile.json', {
+    mode: 'read',
+    lexicalParent,
+  });
+  try {
+    if (!fstatSync(fileFd).isFile()) throw profilePathError(message);
+  } finally {
+    closePinnedDescriptor(fileFd);
+  }
+}
+
 async function commitRuntimeProfileConfig(
   hasConfig: boolean,
   homePin: TrustedDirectoryPin,
@@ -632,17 +671,7 @@ async function commitRuntimeProfileConfig(
     const configFd = openTrustedSubdirectory(homePin.fd, homePin.path, ['.config', 'kilo']);
     if (configFd === null) return;
     try {
-      try {
-        const existingFd = openTrustedFileAt(configFd, 'profile.json', {
-          mode: 'read',
-          lexicalParent: configPath,
-        });
-        closePinnedDescriptor(existingFd);
-      } catch (error) {
-        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
-      }
-      verifyStaging(homePin, staging);
-      unlinkTrustedFileAt(configFd, 'profile.json', { lexicalParent: configPath });
+      removeTrustedConfigIfPresent(configFd, configPath, () => verifyStaging(homePin, staging));
     } finally {
       closePinnedDescriptor(configFd);
     }
@@ -650,43 +679,27 @@ async function commitRuntimeProfileConfig(
   }
   const homeConfigFd = ensureTrustedSubdirectories(homePin.fd, homePin.path, ['.config', 'kilo']);
   if (homeConfigFd === null) throw profilePathError('Missing profile config directory');
-  const stagedConfigFd = openTrustedSubdirectory(staging.fd, staging.path, ['.config', 'kilo']);
-  if (stagedConfigFd === null) {
-    closePinnedDescriptor(homeConfigFd);
-    throw profilePathError('Missing staged profile config directory');
-  }
+  let stagedConfigFd: number | null = null;
   try {
+    stagedConfigFd = openTrustedSubdirectory(staging.fd, staging.path, ['.config', 'kilo']);
+    if (stagedConfigFd === null) {
+      throw profilePathError('Missing staged profile config directory');
+    }
     try {
-      const existingFd = openTrustedFileAt(homeConfigFd, 'profile.json', {
-        mode: 'read',
-        lexicalParent: configPath,
-      });
-      try {
-        if (!fstatSync(existingFd).isFile()) {
-          throw profilePathError('Refusing non-file profile config');
-        }
-      } finally {
-        closePinnedDescriptor(existingFd);
-      }
+      assertTrustedConfigFile(homeConfigFd, configPath, 'Refusing non-file profile config');
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
     }
     const stagedConfigPath = path.join(staging.path, '.config', 'kilo');
-    const stagedFileFd = openTrustedFileAt(stagedConfigFd, 'profile.json', {
-      mode: 'read',
-      lexicalParent: stagedConfigPath,
-    });
-    try {
-      if (!fstatSync(stagedFileFd).isFile()) {
-        throw profilePathError('Refusing non-file staged profile config');
-      }
-    } finally {
-      closePinnedDescriptor(stagedFileFd);
-    }
+    assertTrustedConfigFile(
+      stagedConfigFd,
+      stagedConfigPath,
+      'Refusing non-file staged profile config'
+    );
     verifyStaging(homePin, staging);
     renameTrustedEntryAt(stagedConfigFd, 'profile.json', homeConfigFd, 'profile.json');
   } finally {
-    closePinnedDescriptor(stagedConfigFd);
+    if (stagedConfigFd !== null) closePinnedDescriptor(stagedConfigFd);
     closePinnedDescriptor(homeConfigFd);
   }
 }
@@ -719,16 +732,7 @@ async function writeRuntimeProfileConfig(
     if (configFd === null) return false;
     const configPath = path.join(staging.path, '.config', 'kilo');
     try {
-      try {
-        const existingFd = openTrustedFileAt(configFd, 'profile.json', {
-          mode: 'read',
-          lexicalParent: configPath,
-        });
-        closePinnedDescriptor(existingFd);
-      } catch (error) {
-        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
-      }
-      unlinkTrustedFileAt(configFd, 'profile.json', { lexicalParent: configPath });
+      removeTrustedConfigIfPresent(configFd, configPath);
     } finally {
       closePinnedDescriptor(configFd);
     }

@@ -186,7 +186,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@chromatic-com/playwright": "0.12.8",
+    "@chromatic-com/playwright": "1.1.1",
     "@jest/globals": "30.3.0",
     "@kilocode/worker-uts-auth": "workspace:*",
     "@octokit/graphql-schema": "15.26.1",

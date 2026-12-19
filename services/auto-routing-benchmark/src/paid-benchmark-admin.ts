@@ -290,62 +290,6 @@ JOIN (
   AND a.model = rc.model AND a.variant = rc.variant
   AND a.rep = rc.rep AND a.case_id = rc.case_id`;
 
-/**
- * One request in the console's shape. `poolName` and owner labels stay null: the worker has
- * no PostgreSQL, so the web admin route resolves them.
- */
-export async function readPaidBenchmarkAdminRequest(
-  db: D1Database,
-  requestId: string
-): Promise<PaidBenchmarkAdminRequest | null> {
-  const row = await db
-    .prepare(`SELECT ${ADMIN_REQUEST_COLUMNS} FROM paid_benchmark_requests WHERE id = ?`)
-    .bind(requestId)
-    .first<AdminRequestRow>();
-  if (!row) return null;
-  const [counts, user, cover, payers, detachRows] = await Promise.all([
-    db
-      .prepare(
-        `SELECT status, COUNT(*) AS count FROM paid_benchmark_request_cases
-        WHERE request_id = ? GROUP BY status`
-      )
-      .bind(requestId)
-      .all<{ status: string; count: number }>(),
-    db
-      .prepare(`${USER_USAGE_SQL} AND u.request_id = ? GROUP BY u.request_id`)
-      .bind(requestId)
-      .first<UserUsageRow>(),
-    db.prepare(platformCoverageSql('r.id = ?')).bind(requestId).first<CoverageRow>(),
-    db
-      .prepare(`${PAYER_SPLIT_SQL} AND m.pool_request_id = ?
-      GROUP BY m.owner_type, m.owner_id`)
-      .bind(requestId)
-      .all<Omit<PayerRow, 'request_id'>>(),
-    db
-      .prepare(`${PAYER_DETACH_SQL} AND rc.request_id = ?
-      GROUP BY rc.request_id, a.owner_type, a.owner_id`)
-      .bind(requestId)
-      .all<DetachRow>(),
-  ]);
-  const statusCounts = emptyCounts();
-  for (const entry of counts.results) {
-    applyStatusCount(statusCounts, entry.status, Number(entry.count));
-  }
-  const totals = usageTotals(user, cover);
-  return requestFields(
-    row,
-    statusCounts,
-    totals,
-    payers.results.map(entry => ({ ...entry, request_id: requestId })),
-    new Map(
-      detachRows.results.map(entry => [
-        detachKey(entry.request_id, entry.owner_type, entry.owner_id),
-        entry.detach_reason,
-      ])
-    )
-  );
-}
-
 function encodeListCursor(row: { updated_at: string; id: string }): string {
   return encodeURIComponent(JSON.stringify([row.updated_at, row.id]));
 }

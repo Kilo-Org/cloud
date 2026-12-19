@@ -104,7 +104,6 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const browserSessions: 'uts' | 'nextauth' = servesUtsBrowserSignIn() ? 'uts' : 'nextauth';
   return (
     <html
       suppressHydrationWarning
@@ -113,7 +112,7 @@ export default async function RootLayout({
     >
       <head />
       <body>
-        <Providers stepUpEnabled={isAdminStepUpEnabled()} browserSessions={browserSessions}>
+        <Providers stepUpEnabled={isAdminStepUpEnabled()}>
           <DataLayerProvider />
           <ImpactIdentify />
           <PostHogProvider>{children}</PostHogProvider>

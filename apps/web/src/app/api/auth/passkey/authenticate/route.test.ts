@@ -43,8 +43,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
   ),
   utsBrowserSessionEnvironment: jest.fn(() => null),
 }));
-// The NextAuth entry's sign-in page check answers before NextAuth itself would run.
-jest.mock('@/lib/user/next-auth-options', () => ({ nextAuthHttpHandler: jest.fn() }));
 jest.mock('@/lib/auth/new-sign-in-check', () => ({
   scheduleNewSignInCheck: jest.fn(async () => {}),
 }));

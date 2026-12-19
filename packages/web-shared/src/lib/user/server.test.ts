@@ -21,11 +21,6 @@ const mockRedirect = jest.fn((url: string) => {
   throw new Error(`NEXT_REDIRECT:${url}`);
 });
 
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual('next-auth'),
-  getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
-}));
 
 jest.mock('next/navigation', () => ({
   ...jest.requireActual('next/navigation'),

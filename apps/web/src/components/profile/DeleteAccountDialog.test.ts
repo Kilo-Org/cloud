@@ -33,9 +33,6 @@ jest.mock('next/link', () => ({
     React.createElement('a', { href }, children),
 }));
 
-jest.mock('next-auth/react', () => ({
-  signOut: (...args: unknown[]) => mockSignOut(...args),
-}));
 
 jest.mock('sonner', () => ({
   toast: {

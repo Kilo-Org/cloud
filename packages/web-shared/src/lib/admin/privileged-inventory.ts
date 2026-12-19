@@ -1037,24 +1037,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     ],
   },
   {
-    id: 'internal.user.nextAuthOptions',
-    file: 'apps/web/src/lib/user/next-auth-options.ts',
-    actionClass: 'platform_read',
-    surface: 'server-component',
-    reads: [
-      { snippet: 'token.isAdmin=existingUser.is_admin;', use: 'claim' },
-      { snippet: 'token.isAdmin=existingUser.is_admin;', use: 'claim' },
-      { snippet: 'if(existingUser.is_admin)', use: 'audit_metadata' },
-    ],
-  },
-  {
-    id: 'internal.middleware.adminApiRoutes',
-    file: 'apps/web/src/middleware/withAuthenticatedAdminApiRoutes.ts',
-    actionClass: 'platform_read',
-    surface: 'rest',
-    reads: [{ snippet: 'authorized:({token})=>!!token?.isAdmin', use: 'claim' }],
-  },
-  {
     id: 'internal.routers.adminKiloclawInstances',
     file: 'apps/web/src/routers/admin-kiloclaw-instances-router.ts',
     actionClass: 'platform_write',

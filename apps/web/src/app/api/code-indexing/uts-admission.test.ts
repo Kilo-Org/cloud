@@ -27,11 +27,6 @@ jest.mock('next/headers', () => ({
   cookies: jest.fn(),
 }));
 
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual<Record<string, unknown>>('next-auth'),
-  getServerSession: async () => null,
-}));
 
 // The verifier is real (Ed25519, key set, signed revocation feed); only its transport is local.
 jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({

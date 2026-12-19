@@ -20,9 +20,6 @@ jest.mock('@/lib/trpc/utils', () => ({
   useRawTRPCClient: () => ({ factory: { uiAccess: { query: mockFactoryQuery } } }),
 }));
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }));
-jest.mock('next-auth/react', () => ({
-  signOut: (...args: unknown[]) => mockSignOut(...args),
-}));
 jest.mock('sonner', () => ({
   toast: { error: (...args: unknown[]) => mockToastError(...args) },
 }));

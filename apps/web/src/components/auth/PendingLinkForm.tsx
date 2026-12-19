@@ -2,7 +2,6 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { signIn } from 'next-auth/react';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import * as z from 'zod';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
@@ -225,11 +224,9 @@ export function PendingLinkForm({
           setRetryableError('Sign-in could not be completed. Try again.');
           return;
         }
-        await signIn('email', {
-          token: parsed.data.token,
-          callbackUrl: parsed.data.callbackUrl,
-          redirect: true,
-        });
+        window.location.assign(
+          `/api/auth/uts/start?callbackPath=${encodeURIComponent(parsed.data.callbackUrl)}`
+        );
         return;
       }
       const parsed = errorResponseSchema.safeParse(await response.json().catch(() => null));
@@ -382,7 +379,9 @@ export function PendingLinkForm({
           setTurnstileError(true);
           return;
         }
-        await signIn(provider, { callbackUrl: COMPLETE_URL });
+        window.location.assign(
+          `/api/auth/uts/start?callbackPath=${encodeURIComponent(COMPLETE_URL)}`
+        );
       } catch {
         if (isActive()) setTurnstileError(true);
       } finally {

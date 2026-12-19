@@ -37,12 +37,6 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   kiloApiUserVerifier: () => mockVerifierState(),
 }));
 
-// No browser session unless a case sets one: the anonymous cases reach NextAuth, which finds none.
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual<Record<string, unknown>>('next-auth'),
-  getServerSession: () => mockGetServerSession(),
-}));
 
 // Reached only by the cases that turn UTS browser sessions on and send their cookie.
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({

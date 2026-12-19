@@ -8,12 +8,6 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   kiloApiUserVerifier: () => mockVerifierState(),
 }));
 
-// No browser session answers these requests.
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual<Record<string, unknown>>('next-auth'),
-  getServerSession: async () => null,
-}));
 
 jest.mock('next/headers', () => ({
   headers: () => Promise.resolve(new Headers()),

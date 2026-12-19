@@ -13,9 +13,6 @@ jest.mock('@simplewebauthn/browser', () => ({
   startAuthentication: (options: unknown) => mockStartAuthentication(options),
 }));
 
-jest.mock('next-auth/react', () => ({
-  signIn: (...args: unknown[]) => mockSignIn(...args),
-}));
 
 const { PasskeySignInError, runPasskeySignIn } = require('./usePasskeySignIn') as {
   PasskeySignInError: new (failure: string) => Error & { failure: string };
@@ -59,27 +56,6 @@ beforeEach(() => {
 });
 
 describe('runPasskeySignIn', () => {
-  it('mints options, runs the ceremony, verifies and signs in on the callback url', async () => {
-    mockFetch
-      .mockResolvedValueOnce(
-        jsonResponse({ challengeId: 'challenge-1', options: { challenge: 'a' } })
-      )
-      .mockResolvedValueOnce(jsonResponse({ ticket: 'ticket-1' }));
-    mockStartAuthentication.mockResolvedValue(ASSERTION);
-
-    await runPasskeySignIn('/users/after-sign-in');
-
-    expect(callBody(0)).toEqual({ action: 'options' });
-    expect(callBody(1)).toEqual({
-      action: 'verify',
-      challengeId: 'challenge-1',
-      response: ASSERTION,
-    });
-    expect(mockSignIn).toHaveBeenCalledWith('passkey', {
-      ticket: 'ticket-1',
-      callbackUrl: '/users/after-sign-in',
-    });
-  });
 
   it.each([
     [409, 'browser_session_ended'],

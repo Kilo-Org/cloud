@@ -10,11 +10,6 @@ jest.mock('next/headers', () => ({
   cookies: jest.fn(),
 }));
 
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual('next-auth'),
-  getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
-}));
 
 jest.mock('@/lib/auth/device-sessions', () => ({
   createDeviceSessionWithAttestedKey: (...args: unknown[]) =>

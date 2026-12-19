@@ -7,11 +7,6 @@ jest.mock('next/headers', () => ({
 
 const mockGetServerSession = jest.fn();
 
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual('next-auth'),
-  getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
-}));
 
 const mockRedirect = jest.fn((url: string) => {
   throw new Error(`NEXT_REDIRECT:${url}`);
@@ -43,7 +38,17 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
-import type { Session } from 'next-auth';
+type Session = {
+  kiloUserId?: string;
+  webSessionPepper?: string | null;
+  webSessionId?: string;
+  isAdmin?: boolean;
+  isNewUser?: boolean;
+  authProvider?: string;
+  authenticatedAt?: number;
+  ssoSourceOrganizationId?: string;
+  user?: { id?: string; email?: string | null; name?: string | null };
+};
 import {
   kilocode_users,
   organization_sso_domains,

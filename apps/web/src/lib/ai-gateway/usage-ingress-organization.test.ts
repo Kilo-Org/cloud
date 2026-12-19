@@ -34,10 +34,6 @@ jest.mock('@kilocode/web-shared/lib/posthog', () => ({
   __esModule: true,
   default: () => ({ capture() {} }),
 }));
-jest.mock('next-auth', () => ({
-  ...jest.requireActual<object>('next-auth'),
-  getServerSession: async () => null,
-}));
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
   captureMessage: jest.fn(),

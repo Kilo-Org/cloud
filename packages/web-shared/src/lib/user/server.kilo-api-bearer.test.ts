@@ -12,11 +12,6 @@ jest.mock('next/headers', () => ({
   cookies: jest.fn(),
 }));
 
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual('next-auth'),
-  getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
-}));
 
 // The verifier is real; only its transport is local: a key set and a revocation feed this test
 // signs with its own Ed25519 keys, served through the library's own ports.

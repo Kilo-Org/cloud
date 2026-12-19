@@ -1,10 +1,8 @@
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { throwIfSessionCheckUnavailable } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
-import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { redirect } from 'next/navigation';
-import { getAuthPageProps, resolveAuthPageSearchParams } from '@/lib/auth/auth-page-wrapper';
+import { resolveAuthPageSearchParams } from '@/lib/auth/auth-page-wrapper';
 import { utsStartPath } from '@/lib/auth/uts-start-path';
 import { GetStartedPage } from '@/components/auth/GetStartedPage';
 import { SlackGetStartedFlow } from './_components/SlackGetStartedFlow';
@@ -24,26 +22,7 @@ export default async function GetStartedSlackPage({
   const { user } = auth;
 
   if (!user) {
-    // The UTS entry reuses the auth read above: a signed-out visitor needs only the sign-up link,
-    // whose start path validates the callback and keeps the attribution parameters.
-    if (servesUtsBrowserSignIn()) {
-      const { params, error } = await resolveAuthPageSearchParams(searchParams);
-      return (
-        <GetStartedPage
-          title={TITLE}
-          callbackPath={CALLBACK_PATH}
-          searchParams={params}
-          error={error}
-          signUpText={SIGN_UP_TEXT}
-          utsSignUpPath={utsStartPath(
-            { ...params, callbackPath: CALLBACK_PATH, signup: 'true' },
-            null,
-            'signup'
-          )}
-        />
-      );
-    }
-    const { params, error } = await getAuthPageProps(searchParams);
+    const { params, error } = await resolveAuthPageSearchParams(searchParams);
     return (
       <GetStartedPage
         title={TITLE}
@@ -51,7 +30,11 @@ export default async function GetStartedSlackPage({
         searchParams={params}
         error={error}
         signUpText={SIGN_UP_TEXT}
-        claudeSignInConfigured={Boolean(CLAUDE_SIGN_IN_CLIENT_ID)}
+        utsSignUpPath={utsStartPath(
+          { ...params, callbackPath: CALLBACK_PATH, signup: 'true' },
+          null,
+          'signup'
+        )}
       />
     );
   }

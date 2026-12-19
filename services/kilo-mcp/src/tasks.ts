@@ -172,42 +172,42 @@ type HistoryFallbackOutcome = {
 function deriveHistoryOutcome(
   messages: ReadonlyArray<Record<string, unknown>>
 ): HistoryFallbackOutcome {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const entry = messages[i];
-    if (!entry) continue;
-    const info = asRecord(entry['info']);
-    const message = asRecord(entry['message']);
-    const statusRaw = message?.['status'] ?? info?.['status'] ?? entry['status'];
-    const finishRaw = message?.['finish'] ?? info?.['finish'] ?? entry['finish'];
-    const errorVal = message?.['error'] ?? info?.['error'] ?? entry['error'];
+  // Check only the latest persisted entry so an older failed attempt does not
+  // override a newer successful retry.
+  const entry = messages[messages.length - 1];
+  if (!entry) return { status: 'completed' };
+  const info = asRecord(entry['info']);
+  const message = asRecord(entry['message']);
+  const statusRaw = message?.['status'] ?? info?.['status'] ?? entry['status'];
+  const finishRaw = message?.['finish'] ?? info?.['finish'] ?? entry['finish'];
+  const errorVal = message?.['error'] ?? info?.['error'] ?? entry['error'];
 
-    const errorRecord = asRecord(errorVal);
-    const errorText =
-      typeof errorVal === 'string' && errorVal.length > 0
-        ? errorVal
-        : typeof errorRecord?.['message'] === 'string' && errorRecord['message'].length > 0
-          ? errorRecord['message']
-          : typeof errorRecord?.['name'] === 'string' && errorRecord['name'].length > 0
-            ? errorRecord['name']
-            : undefined;
+  const errorRecord = asRecord(errorVal);
+  const errorText =
+    typeof errorVal === 'string' && errorVal.length > 0
+      ? errorVal
+      : typeof errorRecord?.['message'] === 'string' && errorRecord['message'].length > 0
+        ? errorRecord['message']
+        : typeof errorRecord?.['name'] === 'string' && errorRecord['name'].length > 0
+          ? errorRecord['name']
+          : undefined;
 
-    if (
-      statusRaw === 'interrupted' ||
-      statusRaw === 'cancelled' ||
-      statusRaw === 'aborted' ||
-      finishRaw === 'cancelled' ||
-      finishRaw === 'aborted'
-    ) {
-      return { status: 'cancelled', ...(errorText ? { statusMessage: errorText } : {}) };
-    }
-    if (
-      statusRaw === 'failed' ||
-      statusRaw === 'error' ||
-      finishRaw === 'error' ||
-      (errorVal !== undefined && errorVal !== null && errorVal !== false)
-    ) {
-      return { status: 'failed', ...(errorText ? { statusMessage: errorText } : {}) };
-    }
+  if (
+    statusRaw === 'interrupted' ||
+    statusRaw === 'cancelled' ||
+    statusRaw === 'aborted' ||
+    finishRaw === 'cancelled' ||
+    finishRaw === 'aborted'
+  ) {
+    return { status: 'cancelled', ...(errorText ? { statusMessage: errorText } : {}) };
+  }
+  if (
+    statusRaw === 'failed' ||
+    statusRaw === 'error' ||
+    finishRaw === 'error' ||
+    (errorVal !== undefined && errorVal !== null && errorVal !== false)
+  ) {
+    return { status: 'failed', ...(errorText ? { statusMessage: errorText } : {}) };
   }
   return { status: 'completed' };
 }

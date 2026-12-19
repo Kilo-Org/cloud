@@ -833,5 +833,66 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     );
     expect(failedFallback.status).toBe('failed');
     expect(failedFallback.statusMessage).toBe('Upstream sandbox crashed');
+
+    // Case E: older message failed, latest retry succeeded -> reports completed (latest wins)
+    const retriedSuccessFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                sessionId: CHILD_ID_1,
+                title: 'Retried sibling chat',
+                execution: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                kind: 'success',
+                messages: [
+                  {
+                    message: {
+                      type: 'assistant',
+                      status: 'failed',
+                      error: { message: 'Old transient failure' },
+                    },
+                  },
+                  {
+                    message: {
+                      type: 'assistant',
+                      status: 'completed',
+                    },
+                  },
+                ],
+                nextCursor: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const retriedFallback = await getMcpTask(
+      {
+        auth: CHILD_AUTH,
+        catalog: CATALOG,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl: retriedSuccessFetch,
+      },
+      CHILD_ID_1
+    );
+    expect(retriedFallback.status).toBe('completed');
   });
 });

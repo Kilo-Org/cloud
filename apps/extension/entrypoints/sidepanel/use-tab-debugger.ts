@@ -91,14 +91,14 @@ export const useTabDebugger = ({
 } = {}) => {
   const queryClient = useQueryClient();
   // Incremented when tab tracking detaches or a tab event requests a refresh so
-  // an in-flight snapshot is refreshed instead of committed as current.
+  // An in-flight snapshot is refreshed instead of committed as current.
   const tabsGenerationRef = useRef(0);
   // Mirrors the listener effect lifecycle; updated during render so a re-enable
-  // cannot race a pre-disable fetch settling before the passive effect runs.
+  // Cannot race a pre-disable fetch settling before the passive effect runs.
   const trackingRef = useRef(enabled);
   trackingRef.current = enabled;
   const wasEnabledRef = useRef(enabled);
-  const staleSnapshotRef = useRef<TabDebuggerSnapshot | undefined>(undefined);
+  const staleSnapshotRef = useRef<TabDebuggerSnapshot | null>(null);
   const awaitingFreshSnapshotRef = useRef(false);
   const {
     data,
@@ -107,23 +107,26 @@ export const useTabDebugger = ({
     isLoading,
   } = useQuery({
     enabled,
-    queryFn: async ({ signal }) => {
+    queryFn: ({ signal }) => {
+      const isStale = (generation: number): boolean =>
+        !signal.aborted && tabsGenerationRef.current !== generation && trackingRef.current;
+
       const loadStableSnapshot = async (generation: number): Promise<TabDebuggerSnapshot> => {
+        let snapshot: TabDebuggerSnapshot | null = null;
+
         try {
-          const snapshot = await fetchTabDebuggerSnapshot();
-
-          if (!signal.aborted && tabsGenerationRef.current !== generation && trackingRef.current) {
-            return loadStableSnapshot(tabsGenerationRef.current);
-          }
-
-          return snapshot;
+          snapshot = await fetchTabDebuggerSnapshot();
         } catch (error) {
-          if (!signal.aborted && tabsGenerationRef.current !== generation && trackingRef.current) {
-            return loadStableSnapshot(tabsGenerationRef.current);
+          if (!isStale(generation)) {
+            throw error;
           }
-
-          throw error;
         }
+
+        if (snapshot === null || isStale(generation)) {
+          return loadStableSnapshot(tabsGenerationRef.current);
+        }
+
+        return snapshot;
       };
 
       return loadStableSnapshot(tabsGenerationRef.current);
@@ -133,8 +136,8 @@ export const useTabDebugger = ({
     refetchOnWindowFocus: false,
     staleTime: 0,
     // Each fetch produces a new snapshot object; skipping structural sharing
-    // ensures unchanged payloads still notify so cached tabs stay hidden until
-    // the fresh fetch settles.
+    // Ensures unchanged payloads still notify so cached tabs stay hidden until
+    // The fresh fetch settles.
     structuralSharing: false,
   });
 
@@ -143,11 +146,11 @@ export const useTabDebugger = ({
     awaitingFreshSnapshotRef.current = false;
   } else if (!wasEnabledRef.current) {
     wasEnabledRef.current = true;
-    staleSnapshotRef.current = data;
+    staleSnapshotRef.current = data ?? null;
     awaitingFreshSnapshotRef.current = data !== undefined;
   } else if (awaitingFreshSnapshotRef.current && data !== staleSnapshotRef.current) {
     awaitingFreshSnapshotRef.current = false;
-    staleSnapshotRef.current = undefined;
+    staleSnapshotRef.current = null;
   }
 
   const isAwaitingFreshTabs = enabled && awaitingFreshSnapshotRef.current;

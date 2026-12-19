@@ -1337,13 +1337,35 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
 
     const result = await startPaidRequestRun(env, requestId);
 
-    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    expect(result).toEqual({
+      runId: null,
+      claimed: 0,
+      skipped: ['platform_coverage_changed'],
+    });
     expect(profileRow('vendor/alpha')).toEqual({
       status: 'pending',
       run_id: null,
       platform_requested: 1,
       user_requested: 0,
     });
+    expect(
+      sqlite
+        .prepare(
+          'SELECT status, failure_reason, failure_retryable FROM paid_benchmark_requests WHERE id = ?'
+        )
+        .get(requestId)
+    ).toEqual({
+      status: 'failed',
+      failure_reason: 'Kilo platform coverage for vendor/alpha changed; request a new estimate.',
+      failure_retryable: 1,
+    });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(0);
     expect(runCount()).toBe(0);
     expect(sent).toEqual([]);
   });
@@ -1367,13 +1389,35 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
 
     const result = await startPaidRequestRun(env, requestId);
 
-    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    expect(result).toEqual({
+      runId: null,
+      claimed: 0,
+      skipped: ['platform_coverage_changed'],
+    });
     expect(profileRow('vendor/alpha')).toEqual({
       status: 'pending',
       run_id: null,
       platform_requested: 1,
       user_requested: 0,
     });
+    expect(
+      sqlite
+        .prepare(
+          'SELECT status, failure_reason, failure_retryable FROM paid_benchmark_requests WHERE id = ?'
+        )
+        .get(requestId)
+    ).toEqual({
+      status: 'failed',
+      failure_reason: 'Kilo platform coverage for vendor/alpha changed; request a new estimate.',
+      failure_retryable: 1,
+    });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(0);
     expect(runCount()).toBe(0);
     expect(sent).toEqual([]);
   });
@@ -1427,7 +1471,11 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
 
     const result = await startPaidRequestRun(env, requestId);
 
-    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    expect(result).toEqual({
+      runId: null,
+      claimed: 0,
+      skipped: ['platform_coverage_changed'],
+    });
     const row = sqlite
       .prepare(
         `SELECT status, requested_at FROM benchmark_profiles
@@ -1436,6 +1484,53 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
       )
       .get(engineIdentity);
     expect(row).toEqual({ status: 'pending', requested_at: PARKED_REQUESTED_AT });
+    expect(
+      sqlite
+        .prepare(
+          'SELECT status, failure_reason, failure_retryable FROM paid_benchmark_requests WHERE id = ?'
+        )
+        .get(requestId)
+    ).toEqual({
+      status: 'failed',
+      failure_reason: 'Kilo platform coverage for vendor/alpha changed; request a new estimate.',
+      failure_retryable: 1,
+    });
+    expect(runCount()).toBe(0);
+  });
+
+  it('refuses a covered pair when the cutover marker is missing', async () => {
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }], {
+      covered: ['vendor/alpha'],
+    });
+    sqlite.prepare('DELETE FROM benchmark_cutover').run();
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            requested_at, updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'pending', NULL,
+          '2026-02-01T00:00:00.000Z', '2026-02-01T00:00:00.000Z', 1, 0)`
+      )
+      .run(engineIdentity);
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    expect(result).toEqual({
+      runId: null,
+      claimed: 0,
+      skipped: ['platform_coverage_changed'],
+    });
+    expect(
+      sqlite
+        .prepare(
+          'SELECT status, failure_reason, failure_retryable FROM paid_benchmark_requests WHERE id = ?'
+        )
+        .get(requestId)
+    ).toEqual({
+      status: 'failed',
+      failure_reason: 'Kilo platform coverage for vendor/alpha changed; request a new estimate.',
+      failure_retryable: 1,
+    });
     expect(runCount()).toBe(0);
   });
 

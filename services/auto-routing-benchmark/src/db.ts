@@ -3195,8 +3195,8 @@ export async function markProfilesRunningForRun(
     ${benchmarkProfiles.platform_requested} = 0
     OR (
       ${benchmarkProfiles.requested_at} <> ${PARKED_REQUESTED_AT}
-      AND ${benchmarkProfiles.requested_at} >= COALESCE(
-        (SELECT cutover_at FROM benchmark_cutover WHERE id = 1), ''
+      AND ${benchmarkProfiles.requested_at} >= (
+        SELECT cutover_at FROM benchmark_cutover WHERE id = 1
       )
     )
   )`;

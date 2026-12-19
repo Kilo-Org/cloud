@@ -120,8 +120,11 @@ import {
   pausePaidUnfundedCaseStatements,
   completePaidBenchmarkRequestStatements,
   enqueuePaidPoolPinsStatement,
+  failParkedCoveredPaidRequestStatements,
   failUnavailablePaidRequestStatements,
   markServingPairReusedStatements,
+  PARKED_REQUESTED_AT,
+  readCoveredRequestPairsStatement,
   readLiveRequestPairStatement,
   readOrphanedRunningCaseGenerations,
   readReusedRequestPairStatement,
@@ -6233,6 +6236,41 @@ function unavailablePaidPairStatement(
     .bind(current.router, current.engineIdentity, current.repetitions, JSON.stringify(asked));
 }
 
+function platformCoverageChangedReason(model: string): string {
+  return `Kilo platform coverage for ${model} changed; request a new estimate.`;
+}
+
+/**
+ * One row when any of these exact pairs is a pending platform row that is not live (parked,
+ * pre-cutover, or with no cutover marker). A paid launch with Kilo-covered slots may not claim
+ * such a row; the probe joins the asked pairs to the current identity's registry row.
+ */
+function parkedCoveredPaidPairStatement(
+  db: D1Database,
+  current: { router: string; engineIdentity: string; repetitions: number },
+  entries: readonly { model: string; variant: string | null }[]
+): D1PreparedStatement {
+  const asked = entries.map(entry => [entry.model, variantToStorage(entry.variant)]);
+  return db
+    .prepare(
+      `SELECT 1 AS blocked FROM json_each(?4) AS wanted
+      JOIN benchmark_profiles AS profile
+        ON profile.router = ?1 AND profile.model = wanted.value ->> 0
+        AND profile.variant = wanted.value ->> 1
+        AND profile.engine_identity = ?2 AND profile.repetitions = ?3
+      WHERE profile.status = 'pending' AND profile.platform_requested = 1
+        AND (
+          profile.requested_at = '${PARKED_REQUESTED_AT}'
+          OR NOT EXISTS (
+            SELECT 1 FROM benchmark_cutover
+            WHERE id = 1 AND profile.requested_at >= cutover_at
+          )
+        )
+      LIMIT 1`
+    )
+    .bind(current.router, current.engineIdentity, current.repetitions, JSON.stringify(asked));
+}
+
 /** The request id a paid run id names, or null when the id is not a paid run. */
 export function paidRequestIdFromRunId(runId: string): string | null {
   const marker = 'user-paid-';
@@ -6355,12 +6393,10 @@ export async function startPaidRequestRun(
     }
   }
   {
-    const coveredRows = await env.BENCH_DB.prepare(
-      `SELECT DISTINCT model, variant FROM paid_benchmark_request_cases
-      WHERE request_id = ? AND covered_by_kilo = 1`
-    )
-      .bind(request.id)
-      .all<{ model: string; variant: string }>();
+    const coveredRows = await readCoveredRequestPairsStatement(env.BENCH_DB, request.id).all<{
+      model: string;
+      variant: string;
+    }>();
     for (const row of coveredRows.results) {
       coveredPairKeys.add(exactPairKey(row.model, variantFromStorage(row.variant)));
     }
@@ -6518,8 +6554,7 @@ export async function startPaidRequestRun(
     // platform row may only be claimed for a pair with zero Kilo-covered slots.
     {
       includeRemeasures: false,
-      allowParkedPlatform: entry =>
-        !coveredPairKeys.has(exactPairKey(entry.model, entry.variant)),
+      allowParkedPlatform: entry => !coveredPairKeys.has(exactPairKey(entry.model, entry.variant)),
     }
   );
   if (claimed.length < measured.length) {
@@ -6532,12 +6567,17 @@ export async function startPaidRequestRun(
     const unclaimed = measured.filter(
       entry => !claimedKeys.has(exactPairKey(entry.model, entry.variant))
     );
-    // One transaction for all three facts: the claims go back, and the same round trip says
-    // whether an unclaimed pair is permanently unavailable and whether a concurrent launcher
-    // already committed this run, so neither diagnosis costs another query.
-    const [, unavailable, committed] = await env.BENCH_DB.batch([
+    const blockedCoveredPairs = unclaimed.filter(entry =>
+      coveredPairKeys.has(exactPairKey(entry.model, entry.variant))
+    );
+    // One transaction for all four facts: the claims go back, and the same round trip says
+    // whether an unclaimed pair is permanently unavailable, whether a covered pair is a
+    // parked platform row this launch may not claim, and whether a concurrent launcher
+    // already committed this run, so no diagnosis costs another query.
+    const [, unavailable, parkedCovered, committed] = await env.BENCH_DB.batch([
       releaseUncommittedRunClaimsStatement(env.BENCH_DB, runId),
       unavailablePaidPairStatement(env.BENCH_DB, current, unclaimed),
+      parkedCoveredPaidPairStatement(env.BENCH_DB, current, blockedCoveredPairs),
       env.BENCH_DB.prepare('SELECT 1 FROM benchmark_runs WHERE id = ?').bind(runId),
     ]);
     // A launcher that committed while this claim was partial owns the claims now, so report its
@@ -6567,6 +6607,37 @@ export async function startPaidRequestRun(
         () => false
       );
       if (closed) return { runId: null, claimed: 0, skipped: ['plan_unavailable'] };
+      // The refusal is stale. Report the run that exists, else attachment; never a failure.
+      const winner = await env.BENCH_DB.prepare('SELECT 1 FROM benchmark_runs WHERE id = ?')
+        .bind(runId)
+        .first();
+      return winner !== null
+        ? { runId, claimed: 0, skipped: ['run_exists'] }
+        : { runId: null, claimed: 0, skipped: ['pairs_claimed'] };
+    }
+    // A covered pair backed by a parked platform row cannot be claimed by a user-funded run:
+    // resuming it would continue Kilo-funded work after operator cancellation. Fail the
+    // request durably with a fresh-estimate reason instead of leaving it attached to no owner.
+    if (blockedCoveredPairs.length > 0 && (parkedCovered?.results.length ?? 0) > 0) {
+      const reason = platformCoverageChangedReason(blockedCoveredPairs[0]?.model ?? 'a model');
+      const closed = await env.BENCH_DB.batch(
+        failParkedCoveredPaidRequestStatements(env.BENCH_DB, {
+          requestId: request.id,
+          runId,
+          router,
+          engineIdentity,
+          repetitions: policy.deciderRepetitions,
+          pairs: blockedCoveredPairs.map(entry => ({
+            model: entry.model,
+            variant: variantToStorage(entry.variant),
+          })),
+          reason,
+        })
+      ).then(
+        result => Number(result[0]?.meta.changes ?? 0) > 0,
+        () => false
+      );
+      if (closed) return { runId: null, claimed: 0, skipped: ['platform_coverage_changed'] };
       // The refusal is stale. Report the run that exists, else attachment; never a failure.
       const winner = await env.BENCH_DB.prepare('SELECT 1 FROM benchmark_runs WHERE id = ?')
         .bind(runId)

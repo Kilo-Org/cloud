@@ -20,6 +20,7 @@ import {
   failUnreconciledServingPairStatements,
   PARKED_REQUESTED_AT,
   platformCoverageStatements,
+  READ_COVERED_REQUEST_PAIRS_SQL,
   readLiveRequestPairStatement,
   readPaidBenchmarkProgress,
   readReusedRequestPairStatement,
@@ -319,6 +320,11 @@ describe('lane cancelled accounting', () => {
 
 describe('platform coverage latch', () => {
   it('latches every uncovered live slot of the pair once and then writes nothing', async () => {
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2025-01-01T00:00:00.000Z')"
+      )
+      .run();
     insertRun('run-1', { status: 'running' });
     insertCaseRun({ model: 'vendor/alpha', caseId: 'case-a', status: 'queued' });
     insertCaseRun({ model: 'vendor/alpha', caseId: 'case-b', status: 'running' });
@@ -372,6 +378,11 @@ describe('platform coverage latch', () => {
   });
 
   it('never latches a parked platform-requested profile', async () => {
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-01-01T00:00:00.000Z')"
+      )
+      .run();
     insertRun('run-1', { status: 'running' });
     insertCaseRun({ model: 'vendor/alpha', caseId: 'case-a', status: 'queued' });
     insertProfile({
@@ -400,6 +411,41 @@ describe('platform coverage latch', () => {
         )
         .get()
     ).toEqual({ platform_covered: 0 });
+  });
+
+  it('never latches before the cutover marker exists', async () => {
+    insertRun('run-1', { status: 'running' });
+    insertCaseRun({ model: 'vendor/alpha', caseId: 'case-a', status: 'queued' });
+    insertProfile({ model: 'vendor/alpha', status: 'pending', platformRequested: 1 });
+    const db = sqliteD1(sqlite);
+    const latched = await db.batch(
+      platformCoverageStatements(db, {
+        membership: {
+          router: 'efficient',
+          engineIdentity: ENGINE,
+          model: 'vendor/alpha',
+          variant: '',
+          repetitions: 1,
+        },
+      })
+    );
+    expect(latched[0]?.meta.changes).toBe(0);
+    expect(
+      sqlite
+        .prepare(
+          "SELECT platform_covered FROM benchmark_case_runs WHERE model = 'vendor/alpha' AND case_id = 'case-a'"
+        )
+        .get()
+    ).toEqual({ platform_covered: 0 });
+  });
+});
+
+describe('covered staged pair lookup plan', () => {
+  it('seeks only covered rows through the covered partial index', () => {
+    const detail = plan(READ_COVERED_REQUEST_PAIRS_SQL);
+    expect(detail).toContain('IX_paid_benchmark_request_cases_covered');
+    expect(detail).not.toContain('SCAN paid_benchmark_request_cases');
+    expect(detail).not.toContain('TEMP B-TREE');
   });
 });
 
@@ -538,6 +584,11 @@ describe('paid staging', () => {
   it('writes one reused batch and one recount per slice and returns the exact count', async () => {
     const captured: string[] = [];
     const db = capturingD1(captured);
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-01-01T00:00:00.000Z')"
+      )
+      .run();
     insertRequest('request-1', { status: 'preparing', planCases: 4 });
     insertProfile({ model: 'vendor/covered', status: 'pending', platformRequested: 1 });
 

@@ -182,6 +182,8 @@ beforeEach(() => {
     CREATE TABLE paid_benchmark_request_cases (request_id TEXT, engine_identity TEXT, model TEXT, variant TEXT, rep INTEGER, case_id TEXT, status TEXT, covered_by_kilo INTEGER, reserved_microdollars INTEGER, charged_microdollars INTEGER, reason TEXT, updated_at TEXT, PRIMARY KEY(request_id, engine_identity, model, variant, rep, case_id));
     CREATE TABLE paid_benchmark_requests (id TEXT PRIMARY KEY, status TEXT, owner_type TEXT, owner_id TEXT);
     CREATE TABLE paid_benchmark_billing_outbox (seq INTEGER PRIMARY KEY, id TEXT, kind TEXT, request_id TEXT, amount_microdollars INTEGER, status TEXT);
+    CREATE TABLE benchmark_cutover (id INTEGER PRIMARY KEY, cutover_at TEXT);
+    INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-01-01T00:00:00.000Z');
   `);
   env = { BENCH_DB: d1(sqlite) } as Env;
   vi.mocked(getBenchmarkConfig).mockResolvedValue(config);

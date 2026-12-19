@@ -67,11 +67,12 @@ export const PARKED_REQUESTED_AT = '1970-01-01T00:00:00.000Z';
 /**
  * SQL predicate for a profile row that is live platform ownership: requested for the
  * platform, not parked, and requested at or after the paid cutover. Requires the profile
- * table to be aliased as `profile`. The cutover probe is an uncorrelated scalar subquery.
+ * table to be aliased as `profile`. The cutover probe is an uncorrelated scalar subquery;
+ * a missing marker yields NULL, so the comparison fails closed.
  */
 export const LIVE_PLATFORM_PROFILE_SQL = `profile.platform_requested = 1
   AND profile.requested_at <> '${PARKED_REQUESTED_AT}'
-  AND profile.requested_at >= COALESCE((SELECT cutover_at FROM benchmark_cutover WHERE id = 1), '')`;
+  AND profile.requested_at >= (SELECT cutover_at FROM benchmark_cutover WHERE id = 1)`;
 
 export type PaidCaseKey = {
   engineIdentity: string;
@@ -3009,6 +3010,22 @@ export async function readPaidBenchmarkRequest(
     .first<PaidBenchmarkRequestRow>();
 }
 
+/**
+ * Distinct pairs with at least one Kilo-covered staged slot for a request. The partial
+ * `IX_paid_benchmark_request_cases_covered` index keeps this to covered rows instead of
+ * scanning the request's whole staged plan.
+ */
+export const READ_COVERED_REQUEST_PAIRS_SQL = `SELECT DISTINCT model, variant
+  FROM paid_benchmark_request_cases
+  WHERE request_id = ? AND covered_by_kilo = 1`;
+
+export function readCoveredRequestPairsStatement(
+  db: D1Database,
+  requestId: string
+): D1PreparedStatement {
+  return db.prepare(READ_COVERED_REQUEST_PAIRS_SQL).bind(requestId);
+}
+
 export type ActiveRequestLiveness = {
   /** Any display row still queued or running. */
   live: boolean;
@@ -3776,6 +3793,60 @@ export function failUnavailablePaidRequestStatements(
       input.engineIdentity,
       input.repetitions,
       JSON.stringify(input.pairs.map(pair => `${pair.model}\u001f${pair.variant}`)),
+    ],
+    now: input.now,
+  });
+}
+
+/**
+ * Durably refuse a confirmed plan whose Kilo-covered pair is a parked platform row that a
+ * user-funded launch may not claim. The refusal commits only while no launcher has committed
+ * this run and at least one named pair is still a parked platform row; otherwise it is stale,
+ * so the caller re-reads the state instead of failing a request whose work was re-admitted.
+ * The reason is retryable so the owner can confirm a fresh estimate.
+ */
+export function failParkedCoveredPaidRequestStatements(
+  db: D1Database,
+  input: {
+    requestId: string;
+    runId: string;
+    router: string;
+    engineIdentity: string;
+    repetitions: number;
+    /** Refused pairs, storage variant keys ('' = default). */
+    pairs: readonly { model: string; variant: string }[];
+    reason: string;
+    now?: number;
+  }
+): D1PreparedStatement[] {
+  return guardedPaidRequestFailStatements(db, {
+    requestId: input.requestId,
+    reason: input.reason,
+    retryable: true,
+    guardSql: `NOT EXISTS (
+        SELECT 1 FROM benchmark_runs AS committed_run WHERE committed_run.id = ?
+      )
+      AND EXISTS (
+        SELECT 1 FROM json_each(?) AS wanted
+        JOIN benchmark_profiles AS profile
+          ON profile.router = ? AND profile.model = wanted.value ->> 0
+          AND profile.variant = wanted.value ->> 1
+          AND profile.engine_identity = ? AND profile.repetitions = ?
+        WHERE profile.status = 'pending' AND profile.platform_requested = 1
+          AND (
+            profile.requested_at = '${PARKED_REQUESTED_AT}'
+            OR NOT EXISTS (
+              SELECT 1 FROM benchmark_cutover
+              WHERE id = 1 AND profile.requested_at >= cutover_at
+            )
+          )
+      )`,
+    guardParams: [
+      input.runId,
+      JSON.stringify(input.pairs.map(pair => [pair.model, pair.variant])),
+      input.router,
+      input.engineIdentity,
+      input.repetitions,
     ],
     now: input.now,
   });

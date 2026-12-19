@@ -66,6 +66,9 @@ describe('profile failure transitions (production migrations and real SQLite)', 
   beforeEach(() => {
     sqlite = new DatabaseSync(':memory:');
     applyBenchmarkMigrations(sqlite);
+    sqlite
+      .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
+      .run('1970-01-01T00:00:00.000Z');
     db = sqliteD1(sqlite);
     sqlite
       .prepare(

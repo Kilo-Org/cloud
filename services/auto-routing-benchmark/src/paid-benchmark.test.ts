@@ -2363,6 +2363,9 @@ describe('covered slot authorisation', () => {
    */
   async function startCoveredRequest(): Promise<PaidBenchmarkProgress> {
     sqlite
+      .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
+      .run('2025-01-01T00:00:00.000Z');
+    sqlite
       .prepare(
         `INSERT INTO benchmark_profiles
           (router, model, variant, engine_identity, repetitions, status, requested_at,

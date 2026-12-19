@@ -1019,6 +1019,9 @@ describe('paid benchmark plan', () => {
 describe('platform ownership', () => {
   it('quotes a platform-requested pair as Kilo-covered before any case run exists', async () => {
     const { db, sqlite } = openPaidDatabase();
+    sqlite
+      .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
+      .run('2025-01-01T00:00:00.000Z');
     // The platform subscription admitted this pair; its own run has not materialized a case.
     sqlite
       .prepare(
@@ -1050,6 +1053,9 @@ describe('platform ownership', () => {
   it('quotes a parked platform-requested pair at normal user cost', async () => {
     const { db, sqlite } = openPaidDatabase();
     sqlite
+      .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
+      .run('2025-01-01T00:00:00.000Z');
+    sqlite
       .prepare(
         `INSERT INTO benchmark_profiles
           (router, model, variant, engine_identity, repetitions, status, requested_at,
@@ -1057,6 +1063,34 @@ describe('platform ownership', () => {
         VALUES ('efficient', 'vendor/alpha', 'high', ?, 3, 'pending', ?, ?, 1, 0)`
       )
       .run(ENGINE, PARKED_REQUESTED_AT, PARKED_REQUESTED_AT);
+    const outcome = await buildPaidBenchmarkPlan(
+      { db, env: { KILO_WEB_API_BASE_URL: 'https://web.test' }, fetchImpl: fetchCatalog() },
+      {
+        context: context([{ kind: 'gateway', model: 'vendor/alpha' }]),
+        engineIdentity: ENGINE,
+        projectId: PROJECT_ID,
+        config: CONFIG,
+        cases: CASES,
+      }
+    );
+    expect(outcome.status).toBe('ready');
+    if (outcome.status !== 'ready') return;
+    expect(outcome.plan.counts).toEqual({ reused: 0, covered: 0, shared: 0, exclusive: 9 });
+    expect(outcome.plan.estimateMicrodollars).toBeGreaterThan(0);
+    expect(outcome.plan.maximumMicrodollars).toBeGreaterThan(0);
+  });
+
+  it('quotes a platform-requested pair at user cost before the cutover marker exists', async () => {
+    const { db, sqlite } = openPaidDatabase();
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, requested_at,
+            updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', 'high', ?, 3, 'pending',
+          '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 1, 0)`
+      )
+      .run(ENGINE);
     const outcome = await buildPaidBenchmarkPlan(
       { db, env: { KILO_WEB_API_BASE_URL: 'https://web.test' }, fetchImpl: fetchCatalog() },
       {
@@ -1148,6 +1182,9 @@ describe('D1 batching and parallel reads', () => {
 
   it('batches platform ownership for non-ready pairs and reads pair evidence in one wave', async () => {
     const { sqlite } = openPaidDatabase();
+    sqlite
+      .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
+      .run('2025-01-01T00:00:00.000Z');
     insertProfile(sqlite, { model: 'vendor/serving', status: 'ready', runId: 'run-ready' });
     insertProfile(sqlite, { model: 'vendor/two', status: 'pending', platformRequested: 1 });
     const { db, queries, maxInFlight } = instrumentedPlanDb(sqlite);

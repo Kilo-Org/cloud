@@ -1026,7 +1026,7 @@ describe('parked platform profile claims', () => {
        VALUES ('efficient', ?, '', 'engine-1', 1, 'pending', NULL, ?, ?, ?, ?)`
     );
     sqlite
-      .prepare("INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)")
+      .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
       .run('2026-01-01T00:00:00.000Z');
     try {
       insert.run('live-platform', '2026-02-01T00:00:00.000Z', '2026-02-01T00:00:00.000Z', 1, 0);
@@ -1046,7 +1046,7 @@ describe('parked platform profile claims', () => {
         { model: 'user-pending', variant: null },
       ]);
       const statuses = sqlite
-        .prepare("SELECT model, status, requested_at FROM benchmark_profiles ORDER BY model")
+        .prepare('SELECT model, status, requested_at FROM benchmark_profiles ORDER BY model')
         .all() as { model: string; status: string; requested_at: string }[];
       expect(statuses.find(row => row.model === 'parked-epoch')).toEqual({
         model: 'parked-epoch',
@@ -1068,6 +1068,33 @@ describe('parked platform profile claims', () => {
         { allowParkedPlatform: true }
       );
       expect(optedIn).toEqual(parkedEntries);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('fails closed without the cutover marker unless the launch opts in', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    const db = sqliteD1(sqlite);
+    const requestedAt = '2026-02-01T00:00:00.000Z';
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            requested_at, updated_at, platform_requested, user_requested)
+         VALUES ('efficient', 'platform-pending', '', 'engine-1', 1, 'pending', NULL, ?, ?, 1, 0)`
+      )
+      .run(requestedAt, requestedAt);
+    const current = { engineIdentity: 'engine-1', repetitions: 1 };
+    const entries = [{ model: 'platform-pending', variant: null }];
+    try {
+      expect(await markProfilesRunningForRun(db, 'run-1', entries, current)).toEqual([]);
+      expect(
+        await markProfilesRunningForRun(db, 'run-2', entries, current, undefined, {
+          allowParkedPlatform: true,
+        })
+      ).toEqual(entries);
     } finally {
       sqlite.close();
     }

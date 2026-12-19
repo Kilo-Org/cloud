@@ -2914,6 +2914,9 @@ describe('platform membership latch ordering', () => {
   beforeEach(async () => {
     sqlite = new DatabaseSync(':memory:');
     applyBenchmarkMigrations(sqlite);
+    sqlite
+      .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
+      .run('2026-01-01T00:00:00.000Z');
     db = sqliteD1(sqlite);
     seedRun(sqlite, 'run-1');
     seedChunk(sqlite, { chunkId: 'chunk-1', runId: 'run-1', token: 'token-1', slot: 1 });
@@ -2937,6 +2940,13 @@ describe('platform membership latch ordering', () => {
     seedProfile(1);
     await db.batch(latch(db));
     expect(await caseRun(db)).toMatchObject({ platform_covered: 1 });
+  });
+
+  it('does not latch before the cutover marker exists', async () => {
+    seedProfile(1);
+    sqlite.prepare('DELETE FROM benchmark_cutover').run();
+    await db.batch(latch(db));
+    expect(await caseRun(db)).toMatchObject({ platform_covered: 0 });
   });
 
   it('a stale latch after removal does not cover the case', async () => {

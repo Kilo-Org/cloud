@@ -1047,6 +1047,11 @@ export const paidBenchmarkRequestCases = sqliteTable(
       table.status,
       table.reason
     ),
+    // Covered-pair lookup for a paid launch: only the covered staged rows are indexed, so
+    // discovering covered pairs never scans the request's whole staged plan.
+    index('IX_paid_benchmark_request_cases_covered')
+      .on(table.request_id, table.model, table.variant)
+      .where(sql`${table.covered_by_kilo} = 1`),
   ]
 );
 

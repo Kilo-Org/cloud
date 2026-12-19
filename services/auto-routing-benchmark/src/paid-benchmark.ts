@@ -702,8 +702,9 @@ async function activateIfFullyStaged(
  *   being measured and this request will reuse them. Not a failure.
  * - `retryable`: the launch threw. That is infrastructure (storage, queue wake), so the
  *   request stays `active` and the next reconcile retries the same deterministic run id.
- * - `failed`: the launcher declined to create the run for a reason retrying cannot fix. The
- *   request is failed with a non-retryable reason so the owner sees it.
+ * - `failed`: the launcher declined to create the run and closed the request itself (an
+ *   unavailable pair, changed platform coverage, or a permanent plan refusal), so the owner
+ *   sees the durable failure instead of a request waiting on no run.
  *
  * The launch is scoped to this request's own deterministic run id, so no sibling request's
  * funded work is touched by any of these outcomes.
@@ -757,8 +758,13 @@ async function launchPaidRun(
   }
   if (outcome.runId !== null)
     return outcome.skipped.includes('run_exists') ? 'already_running' : 'started';
-  // The unavailable-plan close already failed the request durably, inside its own guard.
-  if (outcome.skipped.includes('plan_unavailable')) return 'failed';
+  // The unavailable-plan and parked-coverage closes already failed the request durably,
+  // inside their own guards.
+  if (
+    outcome.skipped.includes('plan_unavailable') ||
+    outcome.skipped.includes('platform_coverage_changed')
+  )
+    return 'failed';
   if (outcome.skipped.includes('pairs_claimed')) return 'attached';
   // Every other skip is benign for this request: it is already settled (`nothing_left`,
   // `already_ready`), not live (`request_not_active` — including a request a reconcile guard

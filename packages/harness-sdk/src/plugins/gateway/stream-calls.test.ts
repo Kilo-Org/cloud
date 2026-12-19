@@ -26,7 +26,7 @@ const start = (
   });
 
 const closeAtEnd = (state: Tally): Promise<readonly ModelEvent[]> =>
-  Effect.runPromise(Stream.runCollect(lastOf(state)));
+  Effect.runPromise(Effect.map(Stream.runCollect(lastOf(state)), events => [...events]));
 
 it('charges a sequential call id, name and text and releases them on close', () => {
   const state = tally();

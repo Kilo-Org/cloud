@@ -8,6 +8,17 @@ const MASKED_DATA_URL = 'data:image/png;base64,bWFza2Vk';
 const MASKED_BLOB = new Blob([MASKED_BYTES]);
 const IMAGE_RESPONSE = { blob: () => Promise.resolve(new Blob([], { type: 'image/png' })) };
 
+const createPngDataUrl = (width: number, height: number): string => {
+  const bytes = new Uint8Array(24);
+  bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  bytes.set([0, 0, 0, 13], 8);
+  bytes.set([73, 72, 68, 82], 12);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(16, width);
+  view.setUint32(20, height);
+  return `data:image/png;base64,${Buffer.from(bytes).toString('base64')}`;
+};
+
 interface FakeContext {
   drawImage: ReturnType<typeof vi.fn>;
   fillRect: ReturnType<typeof vi.fn>;
@@ -165,7 +176,7 @@ describe('masked screenshot data URLs', () => {
     expect(harness.convertToBlob).toHaveBeenCalledWith({ type: 'image/png' });
   });
 
-  it('ignores zero-area, negative-dimension, and non-finite boxes', async () => {
+  it('short-circuits PNG masking when no resolved box remains', async () => {
     const harness = createHarness();
 
     const result = await maskScreenshotDataUrl({
@@ -176,6 +187,76 @@ describe('masked screenshot data URLs', () => {
         { height: -1, left: 2, top: 2, width: 2 },
         { height: 2, left: Number.NaN, top: 0, width: 2 },
         { height: 2, left: 0, top: Infinity, width: 2 },
+        { height: 2, left: -2, top: 0, width: 2 },
+        { height: 2, left: 0, top: -2, width: 2 },
+      ],
+      dataUrl: DATA_URL,
+      mediaType: 'image/png',
+      scale: 1,
+    });
+
+    expect(result).toStrictEqual({ dataUrl: DATA_URL, ok: true });
+    expect(harness.fetch).not.toHaveBeenCalled();
+    expect(harness.createImageBitmap).not.toHaveBeenCalled();
+    expect(harness.canvases).toHaveLength(0);
+    expect(harness.fillRect).not.toHaveBeenCalled();
+  });
+
+  it('short-circuits PNG masking from IHDR when boxes miss the image', async () => {
+    const harness = createHarness();
+    const pngDataUrl = createPngDataUrl(4, 4);
+
+    const result = await maskScreenshotDataUrl({
+      boxes: [
+        { height: 2, left: 4, top: 1, width: 2 },
+        { height: 2, left: 1, top: 4, width: 2 },
+        { height: 2, left: 5, top: 5, width: 2 },
+      ],
+      dataUrl: pngDataUrl,
+      mediaType: 'image/png',
+      scale: 1,
+    });
+
+    expect(result).toStrictEqual({ dataUrl: pngDataUrl, ok: true });
+    expect(harness.fetch).not.toHaveBeenCalled();
+    expect(harness.createImageBitmap).not.toHaveBeenCalled();
+    expect(harness.canvases).toHaveLength(0);
+    expect(harness.context.drawImage).not.toHaveBeenCalled();
+    expect(harness.convertToBlob).not.toHaveBeenCalled();
+  });
+
+  it('closes the bitmap and short-circuits when decoded boxes miss the PNG', async () => {
+    const harness = createHarness();
+
+    const result = await maskScreenshotDataUrl({
+      boxes: [
+        { height: 2, left: 4, top: 1, width: 2 },
+        { height: 2, left: 1, top: 4, width: 2 },
+        { height: 2, left: 5, top: 5, width: 2 },
+      ],
+      dataUrl: DATA_URL,
+      mediaType: 'image/png',
+      scale: 1,
+    });
+
+    expect(result).toStrictEqual({ dataUrl: DATA_URL, ok: true });
+    expect(harness.fetch).toHaveBeenCalledWith(DATA_URL);
+    expect(harness.createImageBitmap).toHaveBeenCalledOnce();
+    expect(harness.bitmap.close).toHaveBeenCalledOnce();
+    expect(harness.canvases).toHaveLength(0);
+    expect(harness.getContext).not.toHaveBeenCalled();
+    expect(harness.context.drawImage).not.toHaveBeenCalled();
+    expect(harness.convertToBlob).not.toHaveBeenCalled();
+    expect(harness.fillRect).not.toHaveBeenCalled();
+  });
+
+  it('paints only intersecting rects with exact snapped bounds', async () => {
+    const harness = createHarness();
+
+    const result = await maskScreenshotDataUrl({
+      boxes: [
+        { height: 2, left: 4, top: 1, width: 2 },
+        { height: 2, left: -1, top: -1, width: 2 },
       ],
       dataUrl: DATA_URL,
       mediaType: 'image/png',
@@ -183,7 +264,44 @@ describe('masked screenshot data URLs', () => {
     });
 
     expect(result).toStrictEqual({ dataUrl: MASKED_DATA_URL, ok: true });
+    expect(harness.context.drawImage).toHaveBeenCalledWith(harness.bitmap, 0, 0);
+    expect(harness.fillRect).toHaveBeenCalledExactlyOnceWith(-1, -1, 2, 2);
+    expect(harness.bitmap.close).toHaveBeenCalledOnce();
+  });
+
+  it('paints a box whose snapped bounds end exactly at the image edge', async () => {
+    const harness = createHarness();
+
+    const result = await maskScreenshotDataUrl({
+      boxes: [{ height: 2, left: 2, top: 2, width: 2 }],
+      dataUrl: DATA_URL,
+      mediaType: 'image/png',
+      scale: 1,
+    });
+
+    expect(result).toStrictEqual({ dataUrl: MASKED_DATA_URL, ok: true });
+    expect(harness.context.drawImage).toHaveBeenCalledWith(harness.bitmap, 0, 0);
+    expect(harness.fillRect).toHaveBeenCalledExactlyOnceWith(2, 2, 2, 2);
+    expect(harness.bitmap.close).toHaveBeenCalledOnce();
+  });
+
+  it('re-encodes non-PNG input as PNG even when no box intersects the image', async () => {
+    const harness = createHarness();
+    const jpegDataUrl = 'data:image/jpeg;base64,AAAA';
+
+    const result = await maskScreenshotDataUrl({
+      boxes: [{ height: 2, left: 10, top: 10, width: 2 }],
+      dataUrl: jpegDataUrl,
+      mediaType: 'image/jpeg',
+      scale: 1,
+    });
+
+    expect(result).toStrictEqual({ dataUrl: MASKED_DATA_URL, ok: true });
+    expect(harness.fetch).toHaveBeenCalledWith(jpegDataUrl);
+    expect(harness.canvases).toHaveLength(1);
+    expect(harness.context.drawImage).toHaveBeenCalledWith(harness.bitmap, 0, 0);
     expect(harness.fillRect).not.toHaveBeenCalled();
+    expect(harness.convertToBlob).toHaveBeenCalledWith({ type: 'image/png' });
     expect(harness.bitmap.close).toHaveBeenCalledOnce();
   });
 
@@ -202,6 +320,25 @@ describe('masked screenshot data URLs', () => {
       expect(result).toStrictEqual({ error: MASK_FAILED_ERROR, ok: false });
       expect(harness.fetch).not.toHaveBeenCalled();
       expect(harness.fillRect).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([0, -1, Number.NaN, Infinity, -Infinity])(
+    'fails closed for invalid scale %s before the no-boxes short-circuit',
+    async scale => {
+      const harness = createHarness();
+
+      const result = await maskScreenshotDataUrl({
+        boxes: [],
+        dataUrl: DATA_URL,
+        mediaType: 'image/png',
+        scale,
+      });
+
+      expect(result).toStrictEqual({ error: MASK_FAILED_ERROR, ok: false });
+      expect(result).not.toHaveProperty('dataUrl');
+      expect(harness.fetch).not.toHaveBeenCalled();
+      expect(harness.canvases).toHaveLength(0);
     }
   );
 

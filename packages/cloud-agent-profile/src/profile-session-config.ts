@@ -1,6 +1,6 @@
 import type { WorkerDb } from '@kilocode/db';
 import { agent_environment_profiles } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, or } from 'drizzle-orm';
 import type { EncryptedEnvelope } from '@kilocode/encryption';
 import type { AgentConfig } from '@kilocode/db/schema-types';
 import { getEffectiveDefaultProfileId, getDefaultProfileId } from './profile-service';
@@ -146,28 +146,17 @@ async function verifyProfileIdAccessible(
   owner: ProfileOwner,
   userId?: string
 ): Promise<void> {
-  // Check direct ownership.
-  const [asOwner] = await db
+  // In org context, a user may also select their personal profile.
+  const ownership =
+    owner.type === 'organization' && userId
+      ? or(buildOwnershipCondition(owner), buildOwnershipCondition({ type: 'user', id: userId }))
+      : buildOwnershipCondition(owner);
+  const [accessible] = await db
     .select({ id: agent_environment_profiles.id })
     .from(agent_environment_profiles)
-    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .where(and(eq(agent_environment_profiles.id, profileId), ownership))
     .limit(1);
-  if (asOwner) return;
-
-  // In org context, a user may also select their personal profile.
-  if (owner.type === 'organization' && userId) {
-    const [asPersonal] = await db
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(
-        and(
-          eq(agent_environment_profiles.id, profileId),
-          buildOwnershipCondition({ type: 'user', id: userId })
-        )
-      )
-      .limit(1);
-    if (asPersonal) return;
-  }
+  if (accessible) return;
 
   throw new ProfileNotFoundError(profileId);
 }

@@ -50,9 +50,7 @@ describe('ConversationDO.destroyAndReturnMembers foreign keys', () => {
       return Object.fromEntries(
         TABLES.map(table => [
           table,
-          Number(
-            state.storage.sql.exec(`SELECT COUNT(*) AS count FROM ${table}`).one()['count']
-          ),
+          Number(state.storage.sql.exec(`SELECT COUNT(*) AS count FROM ${table}`).one()['count']),
         ])
       );
     });

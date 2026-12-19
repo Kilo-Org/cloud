@@ -11,12 +11,19 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
 const ORGANIZATION_WELCOME_PATH = /^\/organizations\/[0-9a-f-]{36}\/welcome$/;
+// The credits page owns the primary purchase CTA; a floating survey would cover
+// the purchase options on small viewports.
+const CREDITS_PATH = /^\/credits(?:\/|$)/;
 
 export function shouldShowCustomerSourceSurvey(
   customerSource: string | null | undefined,
   pathname: string
 ): boolean {
-  return customerSource === null && !ORGANIZATION_WELCOME_PATH.test(pathname);
+  return (
+    customerSource === null &&
+    !ORGANIZATION_WELCOME_PATH.test(pathname) &&
+    !CREDITS_PATH.test(pathname)
+  );
 }
 
 export function CustomerSourceSurvey() {

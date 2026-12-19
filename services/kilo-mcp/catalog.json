@@ -37860,6 +37860,120 @@
     ],
     "searchBlob": "organizations.modes.update Update an organization custom mode's name, slug, configuration, or model route. Use to edit an organization mode. organizations modes update organizationid modeid name slug config route_model organizationId modeId name slug config route_model"
   },
+  "organizations.policies.getBrowserPolicy": {
+    "path": "organizations.policies.getBrowserPolicy",
+    "kind": "query",
+    "summary": "Get an organization's effective browser automation policy: whether browser tools are allowed, the bundled browser is required, or browser access is off, plus the allowed origins every member's client must apply.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "policies",
+      "getbrowserpolicy",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.policies.getBrowserPolicy Get an organization's effective browser automation policy: whether browser tools are allowed, the bundled browser is required, or browser access is off, plus the allowed origins every member's client must apply. organizations policies getbrowserpolicy organizationid organizationId"
+  },
+  "organizations.policies.getDefaults": {
+    "path": "organizations.policies.getDefaults",
+    "kind": "query",
+    "summary": "Resolve an organization's effective default paid and free models after applying its model-access policy and catalog fallbacks.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "policies",
+      "getdefaults",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.policies.getDefaults Resolve an organization's effective default paid and free models after applying its model-access policy and catalog fallbacks. organizations policies getdefaults organizationid organizationId"
+  },
+  "organizations.policies.getGuardrails": {
+    "path": "organizations.policies.getGuardrails",
+    "kind": "query",
+    "summary": "Get the effective AI guardrails policy a member's client must apply: input scanning, MCP allow list and enforcement mode, and skill guardrails.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "policies",
+      "getguardrails",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.policies.getGuardrails Get the effective AI guardrails policy a member's client must apply: input scanning, MCP allow list and enforcement mode, and skill guardrails. organizations policies getguardrails organizationid organizationId"
+  },
+  "organizations.policies.getPermissionPolicy": {
+    "path": "organizations.policies.getPermissionPolicy",
+    "kind": "query",
+    "summary": "Get the caller's effective member permission policy snapshot for an organization, optionally filtered to a specific execution OS.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "executionOs": {
+          "type": "string",
+          "enum": [
+            "linux",
+            "macos",
+            "windows",
+            "other"
+          ]
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "policies",
+      "getpermissionpolicy",
+      "organizationid",
+      "executionos"
+    ],
+    "searchBlob": "organizations.policies.getPermissionPolicy Get the caller's effective member permission policy snapshot for an organization, optionally filtered to a specific execution OS. organizations policies getpermissionpolicy organizationid executionos organizationId executionOs"
+  },
   "organizations.requestLogs.getDetails": {
     "path": "organizations.requestLogs.getDetails",
     "kind": "query",

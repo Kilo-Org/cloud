@@ -101,6 +101,7 @@ import { organizationSubOrganizationsRouter } from '@/routers/organizations/orga
 import { organizationSalesDemoRouter } from '@/routers/organizations/organization-sales-demo-router';
 import { organizationMcpGuardrailsRouter } from './organization-mcp-guardrails-router';
 import { organizationGuardrailsRouter } from '@/routers/organizations/organization-guardrails-router';
+import { organizationPoliciesRouter } from '@/routers/organizations/organization-policies-router';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { readOrganizationEntitlementClassification } from '@kilocode/web-shared/lib/organizations/trial-middleware';
@@ -247,6 +248,7 @@ export const organizationsRouter = createTRPCRouter({
   salesDemo: organizationSalesDemoRouter,
   guardrails: organizationGuardrailsRouter,
   mcpGuardrails: organizationMcpGuardrailsRouter,
+  policies: organizationPoliciesRouter,
 
   list: baseProcedure.meta({ uts: KILO_API_UTS_SCOPES.organizationsRead }).query(async opts => {
     if (opts.ctx.utsPersonalScopeOnly || opts.ctx.utsVerifiedScope === KILO_API_MCP_CALL_SCOPE) {

@@ -116,7 +116,10 @@ export class UtsKeySetDO extends DurableObject<Env> {
       });
   }
 
-  /** Every signer's keys: the shard's copy while under 5 seconds old, else a new read. */
+  /**
+   * Every signer's and both feed objects' keys: the shard's copy while under 5 seconds old, else
+   * a new read.
+   */
   async signerKeys(): Promise<KeySetShardResult> {
     const phase = this.#phase;
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
@@ -136,10 +139,12 @@ export class UtsKeySetDO extends DurableObject<Env> {
   }
 
   /**
-   * Stores the held keys when a signer's kids changed or the stored copy is 10 minutes old, each
-   * array under its own entry. The stored mark is set before the write, so requests that answer
-   * meanwhile do not write the same keys again; a failed write puts the earlier mark back unless a
-   * newer write replaced it, and the answer still goes out.
+   * Stores each kind's held keys independently under its own entry — signers under `held-keys`,
+   * feeds under `held-feed-keys` — when `heldKindEntriesToStore` says that kind changed: kids
+   * changed, a missing or baseline mark, or an aged mark with advanced read times. An all-null
+   * array and an entry-identical copy aged alone are never stored. The stored mark is set before
+   * the write, so concurrent calls do not write the same keys again; a failed write puts the
+   * earlier mark back unless a newer write replaced it, and the answer still goes out.
    */
   async #storeHeld(cache: SignerKeysCache): Promise<void> {
     const now = Date.now();

@@ -1401,7 +1401,14 @@ export const paidBillingOutbox = sqliteTable(
     delivered_at: integer('delivered_at'),
     last_error: text('last_error'),
   },
-  table => [index('IX_paid_benchmark_billing_outbox_pending').on(table.status, table.available_at)]
+  table => [
+    index('IX_paid_benchmark_billing_outbox_pending').on(table.status, table.available_at),
+    // Claim predecessor probe: find an earlier pending intent for the same request without
+    // scanning every pending or historical row of the outbox.
+    index('IX_paid_benchmark_billing_outbox_request_pending')
+      .on(table.request_id, table.seq)
+      .where(sql`${table.status} = 'pending'`),
+  ]
 );
 
 /**

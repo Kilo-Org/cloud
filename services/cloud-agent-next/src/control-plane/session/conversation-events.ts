@@ -141,16 +141,15 @@ export function persistConversationEvent(input: {
     type = 'conversation.message.updated';
     properties = next;
   } else return null;
-  return stored(
-    queries.upsert({
-      executionId: '',
-      sessionId,
-      streamEventType: 'kilocode',
-      payload: payload(type, properties),
-      timestamp,
-      entityId,
-    })
-  );
+  const written = queries.upsertWithCursor({
+    executionId: '',
+    sessionId,
+    streamEventType: 'kilocode',
+    payload: payload(type, properties),
+    timestamp,
+    entityId,
+  });
+  return stored(written.id, written.cursor);
 }
 
 function payload(name: string, data: Record<string, unknown>) {

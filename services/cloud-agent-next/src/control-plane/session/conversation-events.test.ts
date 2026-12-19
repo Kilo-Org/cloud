@@ -216,6 +216,48 @@ it('reuses the cursor from advanceCursor for buffered v1 deltas without a cursor
   expect(stored?.mutation_cursor).toBe(queries.getUpdateCursor());
 });
 
+it('propagates the write cursor for persisted v1 and native events without a cursor read', async () => {
+  const { queries, statements, publish } = await fixture();
+  statements.length = 0;
+  const inserted = publish({ type: 'session.idle', properties: {} });
+  expect(inserted?.mutation_cursor).toBeGreaterThan(0);
+  expect(
+    statements.filter(statement => selectFrom(statement.sql, 'event_mutation_cursor'))
+  ).toHaveLength(0);
+  const insertedRow = queries.findByFilters({ fromId: 0 }).find(row => row.id === inserted?.id);
+  expect(insertedRow?.mutation_cursor).toBe(inserted?.mutation_cursor);
+
+  statements.length = 0;
+  const upserted = publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_cursor_upsert',
+        messageID: 'msg_cursor_upsert',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'Hello',
+      },
+    },
+  });
+  expect(upserted?.mutation_cursor).toBeGreaterThan(0);
+  expect(
+    statements.filter(statement => selectFrom(statement.sql, 'event_mutation_cursor'))
+  ).toHaveLength(0);
+  const upsertedRow = queries.findByEntityId('part/msg_cursor_upsert/prt_cursor_upsert');
+  expect(upsertedRow?.mutation_cursor).toBe(upserted?.mutation_cursor);
+
+  statements.length = 0;
+  const conversation = publish(assistantUpdate('msg_cursor_conversation', 'Hello'));
+  expect(conversation?.mutation_cursor).toBeGreaterThan(0);
+  expect(
+    statements.filter(statement => selectFrom(statement.sql, 'event_mutation_cursor'))
+  ).toHaveLength(0);
+  expect(queries.findByEntityId('message/msg_cursor_conversation')?.mutation_cursor).toBe(
+    conversation?.mutation_cursor
+  );
+});
+
 it('writes a buffered conversation .done event once without flushing or reading the row back', async () => {
   const { queries, statements, publish } = await fixture();
   publish({
@@ -376,8 +418,8 @@ it('restores the buffered message when a .done upsert throws inside the transact
     },
   });
 
-  const upsert = queries.upsert;
-  queries.upsert = () => {
+  const upsert = queries.upsertWithCursor;
+  queries.upsertWithCursor = () => {
     throw new Error('write failed');
   };
   try {
@@ -403,7 +445,7 @@ it('restores the buffered message when a .done upsert throws inside the transact
       )
     ).toThrow('write failed');
   } finally {
-    queries.upsert = upsert;
+    queries.upsertWithCursor = upsert;
   }
   expect(partText.get('message/msg_done_rollback', 'message')?.properties.message.content).toEqual([
     { type: 'text', text: 'Hello buffered' },

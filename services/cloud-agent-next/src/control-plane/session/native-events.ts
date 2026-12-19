@@ -225,13 +225,13 @@ export function persistSessionEvent(input: {
     payload,
     timestamp,
   };
-  const id =
-    entityId === undefined
-      ? persistedNames.has(type)
-        ? queries.insert(params)
-        : 0
-      : unique
-        ? queries.insertUnique({ ...params, entityId })
-        : queries.upsert({ ...params, entityId });
-  return id === null ? null : stored(id);
+  if (entityId === undefined) {
+    if (!persistedNames.has(type)) return stored(0);
+    const { id, cursor } = queries.insertWithCursor(params);
+    return stored(id, cursor);
+  }
+  const written = unique
+    ? queries.insertUniqueWithCursor({ ...params, entityId })
+    : queries.upsertWithCursor({ ...params, entityId });
+  return written === null ? null : stored(written.id, written.cursor);
 }

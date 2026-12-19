@@ -3278,8 +3278,9 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         // The original message reached the wrapper exactly once.
         expect(prompts).toHaveLength(1);
         expect(prompts[0]).toMatchObject({ payload: { messageId: 'm1' } });
-        // One preflight read per attempt: the first plus four retries.
-        expect(reads).toHaveLength(6);
+        // Each attempt verifies both artifacts concurrently: four failed attempts plus the
+        // successful one.
+        expect(reads).toHaveLength(10);
       } finally {
         wrapper.close();
       }

@@ -20,6 +20,50 @@ export type RuntimeReleaseStep = 'runtime_release_read' | 'runtime_release_artif
 /** R2's code for an internal error that clears without a configuration change. */
 const TRANSIENT_STORAGE_CODE = 10001;
 
+/** Bounds for the in-isolate cache of validated content-addressed descriptors. */
+export const RUNTIME_DESCRIPTOR_CACHE_MAX_ENTRIES = 32;
+export const RUNTIME_DESCRIPTOR_CACHE_TTL_MS = 5 * 60_000;
+
+type DescriptorCacheEntry = {
+  descriptor: RuntimeReleaseDescriptor;
+  expiresAt: number;
+};
+
+const descriptorCache = new Map<string, DescriptorCacheEntry>();
+let cacheGeneration = 0;
+
+/** Drops cached descriptors and prevents in-flight loads from repopulating them. */
+export function invalidateRuntimeReleaseCache(): void {
+  cacheGeneration += 1;
+  descriptorCache.clear();
+}
+
+function readCachedDescriptor(reference: string): RuntimeReleaseDescriptor | undefined {
+  const entry = descriptorCache.get(reference);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    descriptorCache.delete(reference);
+    return undefined;
+  }
+  // Refresh recency for LRU eviction.
+  descriptorCache.delete(reference);
+  descriptorCache.set(reference, entry);
+  return entry.descriptor;
+}
+
+function writeCachedDescriptor(reference: string, descriptor: RuntimeReleaseDescriptor): void {
+  descriptorCache.delete(reference);
+  descriptorCache.set(reference, {
+    descriptor,
+    expiresAt: Date.now() + RUNTIME_DESCRIPTOR_CACHE_TTL_MS,
+  });
+  while (descriptorCache.size > RUNTIME_DESCRIPTOR_CACHE_MAX_ENTRIES) {
+    const oldest = descriptorCache.keys().next().value;
+    if (oldest === undefined) break;
+    descriptorCache.delete(oldest);
+  }
+}
+
 /**
  * An R2 failure in the runtime-release preflight. It keeps an Error's message
  * and `step` names the failing subsystem for the create diagnostic so triage
@@ -76,6 +120,21 @@ async function readDescriptor(reference: string, reader: RuntimeArtifactReader):
   return new TextDecoder().decode(result.bytes);
 }
 
+async function verifyRuntimeArtifacts(
+  release: RuntimeReleaseDescriptor,
+  reader: RuntimeArtifactReader
+): Promise<void> {
+  await Promise.all(
+    release.artifacts.map(async artifact => {
+      const object = await storageStep('runtime_release_artifact_head', () =>
+        reader.head(runtimeArtifactObjectKey(artifact.sha256))
+      );
+      if (object === null || object.size !== artifact.transferBytes)
+        throw new ProviderCreationError('invalid_configuration');
+    })
+  );
+}
+
 /**
  * Descriptor and payload checks precede provider work. Storage errors are
  * typed and may retry on the ladder when transient; a missing or mismatched
@@ -86,6 +145,17 @@ export async function loadRuntimeRelease(
   reader: RuntimeArtifactReader | undefined
 ): Promise<RuntimeReleaseDescriptor> {
   if (!reader) throw new ProviderCreationError('invalid_configuration');
+  const contentAddressed = SHA256_PATTERN.test(descriptor);
+  if (contentAddressed) {
+    // Preserve the configuration error before consulting the cache.
+    if (typeof reader.get !== 'function') throw new ProviderCreationError('invalid_configuration');
+    const cached = readCachedDescriptor(descriptor);
+    if (cached) {
+      await verifyRuntimeArtifacts(cached, reader);
+      return cached;
+    }
+  }
+  const generation = cacheGeneration;
   const contents = await readDescriptor(descriptor, reader);
   let release: RuntimeReleaseDescriptor;
   try {
@@ -93,12 +163,9 @@ export async function loadRuntimeRelease(
   } catch {
     throw new ProviderCreationError('invalid_configuration');
   }
-  for (const artifact of release.artifacts) {
-    const object = await storageStep('runtime_release_artifact_head', () =>
-      reader.head(runtimeArtifactObjectKey(artifact.sha256))
-    );
-    if (object === null || object.size !== artifact.transferBytes)
-      throw new ProviderCreationError('invalid_configuration');
+  await verifyRuntimeArtifacts(release, reader);
+  if (contentAddressed && generation === cacheGeneration) {
+    writeCachedDescriptor(descriptor, release);
   }
   return release;
 }

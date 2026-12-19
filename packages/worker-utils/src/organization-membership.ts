@@ -294,10 +294,22 @@ export async function hasOrganizationAccess(
 }
 
 /**
+ * The stronger of a direct membership role and an inherited parent role, by
+ * {@link ORGANIZATION_ROLE_PRIORITY}. A caller holding neither yields `null`.
+ */
+export function resolveEffectiveOrganizationRole(
+  directRole: OrganizationRole | null | undefined,
+  inheritedRole: OrganizationRole | null | undefined
+): OrganizationRole | null {
+  const heldRoles = [directRole, inheritedRole];
+  return ORGANIZATION_ROLE_PRIORITY.find(role => heldRoles.includes(role)) ?? null;
+}
+
+/**
  * The caller's role for acting for the organization. One statement reads the
  * direct membership role in the live organization and the inherited role from
- * its live parent organization, then {@link ORGANIZATION_ROLE_PRIORITY} picks
- * the stronger of the two. A caller with no membership yields `null`.
+ * its live parent organization, then {@link resolveEffectiveOrganizationRole}
+ * picks the stronger of the two. A caller with no membership yields `null`.
  * {@link activeOrganizationAccessSql} holds the same conditions in predicate
  * form. This role is the role for reads: every direct role qualifies, and an
  * inherited parent role qualifies when it is listed in
@@ -334,8 +346,7 @@ export async function findEffectiveOrganizationMemberRole(
   const row = rows[0];
   if (!row) return null;
 
-  const heldRoles = [row.directRole, row.inheritedRole];
-  return ORGANIZATION_ROLE_PRIORITY.find(role => heldRoles.includes(role)) ?? null;
+  return resolveEffectiveOrganizationRole(row.directRole, row.inheritedRole);
 }
 
 /**

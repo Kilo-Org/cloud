@@ -221,10 +221,16 @@ describe('MCP 2025-11-25 HTTP wire-schema conformance', () => {
 
   const runOfficial = process.env['KILO_MCP_RUN_OFFICIAL_CONFORMANCE'] === '1';
   it.skipIf(!runOfficial)(
-    'passes official @modelcontextprotocol/conformance@0.2.0 (2025-11-25: server-initialize, ping, tools-list)',
+    'passes official @modelcontextprotocol/conformance@0.2.0 (2026-07-28 & 2025-11-25)',
     async () => {
       await withLoopbackServer(async mcpUrl => {
-        for (const scenario of ['server-initialize', 'ping', 'tools-list']) {
+        const scenarios: Array<[string, string]> = [
+          ['2026-07-28', 'tools-list'],
+          ['2025-11-25', 'server-initialize'],
+          ['2025-11-25', 'ping'],
+          ['2025-11-25', 'tools-list'],
+        ];
+        for (const [specVersion, scenario] of scenarios) {
           const code = await new Promise<number>((resolve, reject) => {
             const child = spawn(
               'npx',
@@ -235,7 +241,7 @@ describe('MCP 2025-11-25 HTTP wire-schema conformance', () => {
                 '--url',
                 mcpUrl,
                 '--spec-version',
-                '2025-11-25',
+                specVersion,
                 '--scenario',
                 scenario,
               ],
@@ -244,10 +250,10 @@ describe('MCP 2025-11-25 HTTP wire-schema conformance', () => {
             child.on('error', reject);
             child.on('exit', exitCode => resolve(exitCode ?? 1));
           });
-          expect(code, `conformance scenario ${scenario}`).toBe(0);
+          expect(code, `conformance ${specVersion}/${scenario}`).toBe(0);
         }
       });
     },
-    60_000
+    90_000
   );
 });

@@ -52,6 +52,15 @@ import {
 import { resourceMetadataUrlOf } from './uts/reader';
 import { extractTraceContext, logTracedMcpOperation, type TraceContext } from './trace';
 import { discoveryRoute } from './discovery';
+import {
+  extractModernMeta,
+  HEADER_MISMATCH_ERROR_CODE,
+  MODERN_PROTOCOL_VERSION,
+  PRIVATE_DISCOVERY_TTL_MS,
+  UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE,
+  validateModernHeaders,
+  wrapResultForVersion,
+} from './protocol-2026';
 import { isUtsBearer } from './uts/bearer';
 import { isGuardedRow } from './search';
 import { fetchUserIsAdmin } from './oauth/kilo-pairing';
@@ -152,8 +161,9 @@ const INTERNAL_ERROR = -32000;
 /** The library already authenticated the request; this is the post-auth "no Kilo token bound" case. */
 const UNAUTHORIZED = -32001;
 
-const PROTOCOL_VERSION = '2025-11-25';
+const LEGACY_PROTOCOL_VERSION = '2025-11-25';
 export const SUPPORTED_PROTOCOL_VERSIONS_ORDERED = [
+  MODERN_PROTOCOL_VERSION,
   '2025-11-25',
   '2025-06-18',
   '2025-03-26',
@@ -162,8 +172,17 @@ const SUPPORTED_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = {
   '2025-03-26': true,
   '2025-06-18': true,
   '2025-11-25': true,
+  [MODERN_PROTOCOL_VERSION]: true,
 };
-const SUPPORTED_PROTOCOL_VERSION_LIST = Object.keys(SUPPORTED_PROTOCOL_VERSIONS).join(', ');
+const LEGACY_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = {
+  '2025-03-26': true,
+  '2025-06-18': true,
+  '2025-11-25': true,
+};
+const TOOLS_WITH_PATH_HEADER: Readonly<Record<string, true>> = {
+  call: true,
+  call_protected: true,
+};
 export const SERVER_INFO = {
   name: 'kilo-mcp',
   title: 'Kilo MCP',
@@ -206,7 +225,7 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers':
-    'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version',
+    'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Param-Path',
   'Access-Control-Expose-Headers': 'Mcp-Session-Id, WWW-Authenticate, Retry-After',
 };
 
@@ -234,9 +253,13 @@ function jsonRpcError(
   id: string | number | null,
   code: number,
   message: string,
-  data?: Record<string, unknown>
+  data?: Record<string, unknown>,
+  status = 200
 ): Response {
-  return jsonResponse({ jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } });
+  return jsonResponse(
+    { jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } },
+    status
+  );
 }
 
 /** Render zod issues without echoing any caller value (paths and messages only). */
@@ -314,6 +337,7 @@ const TOOLS = [
         path: {
           type: 'string',
           description: 'A catalog endpoint path returned by search, e.g. "organizations.list".',
+          'x-mcp-header': 'Path',
         },
         input: {
           description:
@@ -397,6 +421,7 @@ const PROTECTED_TOOLS = [
           type: 'string',
           description:
             'An admin or debug catalog endpoint path returned by search, e.g. "organizations.admin.getMetrics". The call tool refuses these paths.',
+          'x-mcp-header': 'Path',
         },
         input: {
           description:
@@ -1055,19 +1080,32 @@ async function runTool(
   throw unknownTool(name, feedbackAvailable);
 }
 
+function instructionsFor(auth: ForwardedAuth, feedbackSuffix: string): string {
+  const baseInstructions = auth.cloudAgentAuthority
+    ? `${CHILD_SESSION_INSTRUCTIONS}${auth.cloudAgentAuthority.environmentSetup ? ` ${ENVIRONMENT_SETUP_INSTRUCTIONS}` : ''}`
+    : canUseProtectedActions(auth)
+      ? 'This server exposes the Kilo API through two tools: search (find catalog endpoints) and call (invoke one by path). Search before every call. Each result carries a kind: "query" reads data, "mutation" changes it. Call a mutation path only when the user asked for that change, and if it fails with an ambiguous transport error, check the current state before retrying. This connection may also run admin and debug endpoints: use call_protected to submit one, then submit_otp with the code the user reads from their authenticator app to approve it. The endpoint and payload are fixed once call_protected returns.'
+      : 'This server exposes the Kilo API through two tools: search (find catalog endpoints) and call (invoke one by path). Search before every call. Each result carries a kind: "query" reads data, "mutation" changes it. Call a mutation path only when the user asked for that change, and if it fails with an ambiguous transport error, check the current state before retrying.';
+  return `${baseInstructions}${feedbackSuffix}`;
+}
+
 async function handleRpcMessage(
   message: JsonRpcEnvelope,
   auth: ForwardedAuth,
   deps: McpHandlerDeps,
   sessionHash: string | undefined,
-  headerProtocolVersion: string | undefined
+  headerProtocolVersion: string | undefined,
+  isModern: boolean,
+  modernClientName: string | undefined
 ): Promise<Response> {
   const id = message.id ?? null;
   const method = message.method;
   const analytics = deps.analytics ?? noopAnalytics;
   const callerIdentity = identity(auth);
   const trace = extractTraceContext(message.params);
-  const effectiveProtocolVersion = headerProtocolVersion ?? PROTOCOL_VERSION;
+  const effectiveProtocolVersion = isModern
+    ? MODERN_PROTOCOL_VERSION
+    : (headerProtocolVersion ?? '2025-03-26');
 
   // Notifications carry no id and get no JSON-RPC response body.
   if (id === null && method.startsWith('notifications/')) {
@@ -1079,7 +1117,38 @@ async function handleRpcMessage(
 
   try {
     switch (method) {
+      case 'server/discover': {
+        analytics.sessionStarted({
+          identity: callerIdentity,
+          protocolVersion: MODERN_PROTOCOL_VERSION,
+          ...(modernClientName !== undefined ? { clientName: modernClientName } : {}),
+          ...(sessionHash !== undefined ? { sessionHash } : {}),
+        });
+        return jsonRpcResult(
+          id ?? 0,
+          wrapResultForVersion(
+            {
+              supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS_ORDERED],
+              capabilities: { tools: {} },
+              instructions: instructionsFor(auth, feedbackSuffix),
+              ttlMs: PRIVATE_DISCOVERY_TTL_MS,
+              cacheScope: 'private',
+            },
+            true,
+            SERVER_INFO
+          )
+        );
+      }
       case 'initialize': {
+        if (isModern) {
+          return jsonRpcError(
+            id,
+            METHOD_NOT_FOUND,
+            'Unknown method "initialize" in protocol 2026-07-28; use "server/discover".',
+            undefined,
+            404
+          );
+        }
         const parsed = initializeParamsSchema.safeParse(message.params ?? {});
         if (!parsed.success) {
           throw new JsonRpcFailure(
@@ -1090,9 +1159,9 @@ async function handleRpcMessage(
         const params = parsed.data;
         const protocolVersion =
           params.protocolVersion !== undefined &&
-          Object.prototype.hasOwnProperty.call(SUPPORTED_PROTOCOL_VERSIONS, params.protocolVersion)
+          Object.prototype.hasOwnProperty.call(LEGACY_PROTOCOL_VERSIONS, params.protocolVersion)
             ? params.protocolVersion
-            : PROTOCOL_VERSION;
+            : LEGACY_PROTOCOL_VERSION;
         const clientName = params.clientInfo?.name;
         analytics.sessionStarted({
           identity: callerIdentity,
@@ -1100,40 +1169,53 @@ async function handleRpcMessage(
           ...(clientName !== undefined ? { clientName } : {}),
           ...(sessionHash !== undefined ? { sessionHash } : {}),
         });
-        const baseInstructions = auth.cloudAgentAuthority
-          ? `${CHILD_SESSION_INSTRUCTIONS}${auth.cloudAgentAuthority.environmentSetup ? ` ${ENVIRONMENT_SETUP_INSTRUCTIONS}` : ''}`
-          : canUseProtectedActions(auth)
-            ? 'This server exposes the Kilo API through two tools: search (find catalog endpoints) and call (invoke one by path). Search before every call. Each result carries a kind: "query" reads data, "mutation" changes it. Call a mutation path only when the user asked for that change, and if it fails with an ambiguous transport error, check the current state before retrying. This connection may also run admin and debug endpoints: use call_protected to submit one, then submit_otp with the code the user reads from their authenticator app to approve it. The endpoint and payload are fixed once call_protected returns.'
-            : 'This server exposes the Kilo API through two tools: search (find catalog endpoints) and call (invoke one by path). Search before every call. Each result carries a kind: "query" reads data, "mutation" changes it. Call a mutation path only when the user asked for that change, and if it fails with an ambiguous transport error, check the current state before retrying.';
         return jsonRpcResult(id ?? 0, {
           protocolVersion,
           capabilities: { tools: {} },
           serverInfo: SERVER_INFO,
-          instructions: `${baseInstructions}${feedbackSuffix}`,
+          instructions: instructionsFor(auth, feedbackSuffix),
         });
       }
       case 'ping':
+        if (isModern) {
+          return jsonRpcError(
+            id,
+            METHOD_NOT_FOUND,
+            'Unknown method "ping" in protocol 2026-07-28.',
+            undefined,
+            404
+          );
+        }
         return jsonRpcResult(id ?? 0, {});
       case 'tools/list': {
         const generalTools = feedbackAvailable ? [...TOOLS, SEND_FEEDBACK_TOOL] : [...TOOLS];
-        return jsonRpcResult(id ?? 0, {
-          tools: auth.cloudAgentAuthority
-            ? [
-                ...childSessionToolsForList(
-                  auth.cloudAgentAuthority,
-                  await workspaceFolderToolsVisible({
-                    auth,
-                    catalog: deps.catalog,
-                    webBaseUrl: deps.webBaseUrl,
-                    ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-                  })
-                ),
-                ...environmentSetupTools(auth.cloudAgentAuthority),
-              ]
-            : canUseProtectedActions(auth)
-              ? [...generalTools, ...PROTECTED_TOOLS]
-              : generalTools,
-        });
+        const tools = auth.cloudAgentAuthority
+          ? [
+              ...childSessionToolsForList(
+                auth.cloudAgentAuthority,
+                await workspaceFolderToolsVisible({
+                  auth,
+                  catalog: deps.catalog,
+                  webBaseUrl: deps.webBaseUrl,
+                  ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+                })
+              ),
+              ...environmentSetupTools(auth.cloudAgentAuthority),
+            ]
+          : canUseProtectedActions(auth)
+            ? [...generalTools, ...PROTECTED_TOOLS]
+            : generalTools;
+        return jsonRpcResult(
+          id ?? 0,
+          wrapResultForVersion(
+            {
+              tools,
+              ...(isModern ? { ttlMs: PRIVATE_DISCOVERY_TTL_MS, cacheScope: 'private' } : {}),
+            },
+            isModern,
+            SERVER_INFO
+          )
+        );
       }
       case 'tools/call': {
         const parsed = toolsCallParamsSchema.safeParse(message.params);
@@ -1187,7 +1269,7 @@ async function handleRpcMessage(
             latencyMs: durationMs,
             ...(sessionHash !== undefined ? { sessionHash } : {}),
           });
-          return jsonRpcResult(id ?? 0, result);
+          return jsonRpcResult(id ?? 0, wrapResultForVersion(result, isModern, SERVER_INFO));
         } catch (error) {
           const durationMs = performance.now() - startedAt;
           if (trace) {
@@ -1237,7 +1319,10 @@ async function handleRpcMessage(
             !(error instanceof UnknownToolFailure) &&
             error.code !== UNAUTHORIZED
           ) {
-            return jsonRpcResult(id ?? 0, toolErrorResult(error, includeFeedback));
+            return jsonRpcResult(
+              id ?? 0,
+              wrapResultForVersion(toolErrorResult(error, includeFeedback), isModern, SERVER_INFO)
+            );
           }
           if (error instanceof JsonRpcFailure && includeFeedback) {
             throw new JsonRpcFailure(error.code, error.message, {
@@ -1249,7 +1334,13 @@ async function handleRpcMessage(
         }
       }
       default:
-        return jsonRpcError(id, METHOD_NOT_FOUND, `Unknown method "${method}".`);
+        return jsonRpcError(
+          id,
+          METHOD_NOT_FOUND,
+          `Unknown method "${method}".`,
+          undefined,
+          isModern ? 404 : 200
+        );
     }
   } catch (error) {
     if (error instanceof JsonRpcFailure) {
@@ -1328,25 +1419,6 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         415
       );
     }
-    const headerProtocolVersion = request.headers.get('MCP-Protocol-Version')?.trim();
-    if (
-      headerProtocolVersion !== undefined &&
-      headerProtocolVersion.length > 0 &&
-      !Object.prototype.hasOwnProperty.call(SUPPORTED_PROTOCOL_VERSIONS, headerProtocolVersion)
-    ) {
-      return jsonResponse(
-        {
-          jsonrpc: '2.0',
-          id: null,
-          error: {
-            code: INVALID_REQUEST,
-            message: `Unsupported MCP-Protocol-Version "${headerProtocolVersion}". Supported versions: ${SUPPORTED_PROTOCOL_VERSION_LIST}.`,
-          },
-        },
-        400
-      );
-    }
-
     let raw: unknown;
     try {
       raw = await request.json();
@@ -1371,6 +1443,69 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         'Expected a JSON-RPC 2.0 request with a string "method".'
       );
     }
+
+    const reqId = parsed.data.id ?? null;
+    const headerProtocolVersion = request.headers.get('MCP-Protocol-Version')?.trim();
+    const normalizedHeaderVersion =
+      headerProtocolVersion && headerProtocolVersion.length > 0 ? headerProtocolVersion : undefined;
+    const modernMeta = extractModernMeta(parsed.data.params);
+
+    // Check header-vs-body version mismatch before checking whether the version is supported
+    // so a mismatched header/body always returns HeaderMismatch (-32020) per SEP-2243.
+    if (
+      normalizedHeaderVersion !== undefined &&
+      modernMeta.protocolVersion !== undefined &&
+      normalizedHeaderVersion !== modernMeta.protocolVersion
+    ) {
+      return jsonRpcError(
+        reqId,
+        HEADER_MISMATCH_ERROR_CODE,
+        `Header mismatch: MCP-Protocol-Version "${normalizedHeaderVersion}" does not match params._meta "${modernMeta.protocolVersion}".`,
+        undefined,
+        400
+      );
+    }
+
+    const requestedVersion = modernMeta.protocolVersion ?? normalizedHeaderVersion;
+
+    if (
+      requestedVersion !== undefined &&
+      !Object.prototype.hasOwnProperty.call(SUPPORTED_PROTOCOL_VERSIONS, requestedVersion)
+    ) {
+      return jsonRpcError(
+        reqId,
+        UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE,
+        'Unsupported protocol version',
+        {
+          supported: [...SUPPORTED_PROTOCOL_VERSIONS_ORDERED],
+          requested: requestedVersion,
+        },
+        400
+      );
+    }
+
+    const isModern =
+      requestedVersion === MODERN_PROTOCOL_VERSION || parsed.data.method === 'server/discover';
+
+    if (isModern) {
+      const validationFailure = validateModernHeaders({
+        request,
+        method: parsed.data.method,
+        params: parsed.data.params,
+        meta: modernMeta,
+        toolsWithPathHeader: TOOLS_WITH_PATH_HEADER,
+      });
+      if (validationFailure !== null) {
+        return jsonRpcError(
+          reqId,
+          validationFailure.kind === 'invalid_meta' ? INVALID_PARAMS : HEADER_MISMATCH_ERROR_CODE,
+          validationFailure.message,
+          undefined,
+          400
+        );
+      }
+    }
+
     // Hash only verified server-issued grant session IDs; never hash a
     // caller-controlled header such as `Mcp-Session-Id`.
     const sessionHash = await hashSessionId(
@@ -1383,9 +1518,9 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         auth,
         deps,
         sessionHash,
-        headerProtocolVersion && headerProtocolVersion.length > 0
-          ? headerProtocolVersion
-          : undefined
+        normalizedHeaderVersion,
+        isModern,
+        modernMeta.clientName
       );
     } catch (error) {
       if (auth.credential === 'uts' && error instanceof DelegationRefused) {

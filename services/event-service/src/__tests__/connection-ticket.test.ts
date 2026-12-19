@@ -3,11 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import { signKiloToken } from '@kilocode/worker-utils';
 import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
-import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-auth/testing';
+import {
+  createUtsFixture,
+  FIXTURE_REVOKED_SUBJECT,
+  FIXTURE_SESSION,
+} from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
 import type { UserSessionDO } from '../do/user-session-do';
+import { eventServiceUserGate } from '../auth';
 import { TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
-import { signConnectionTicket } from '../ticket-mac';
+import { parseConnectionTicket, signConnectionTicket } from '../ticket-mac';
 import { getWorkerDb } from '@kilocode/db/client';
 import { selectAccountRows } from './setup';
 
@@ -652,6 +657,293 @@ describe('event-service WebSocket connection tickets', () => {
       sentinel: undefined,
       alarm: null,
       keys: [],
+    });
+  });
+
+  it('persists UTS session metadata and caps ticket expiry to the token exp', async () => {
+    const stub = ticketNamespace().get(ticketNamespace().newUniqueId());
+    const secret = crypto.randomUUID();
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const session = {
+      sub: 'user-uts-ticket-cap',
+      sid: FIXTURE_SESSION,
+      issuedAt: nowSeconds - 10,
+      expiresAt: nowSeconds + 10,
+      kid: 'uts-token-00-test',
+    };
+
+    await stub.mint({
+      userId: session.sub,
+      secret,
+      expiresAt: Date.now() + 300_000,
+      session,
+    });
+
+    await expect(ticketStorage(stub)).resolves.toEqual({
+      ticket: {
+        userId: session.sub,
+        session,
+        secret,
+        expiresAt: session.expiresAt * 1000,
+      },
+      sentinel: undefined,
+      alarm: session.expiresAt * 1000,
+      keys: ['ticket'],
+    });
+    await expect(stub.consume(secret)).resolves.toEqual({
+      userId: session.sub,
+      session,
+    });
+  });
+
+  it('refuses to mint a ticket for an expired or subject-mismatched UTS session', async () => {
+    const stub = ticketNamespace().get(ticketNamespace().newUniqueId());
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const session = {
+      sub: 'user-uts-mint-reject',
+      sid: FIXTURE_SESSION,
+      issuedAt: nowSeconds - 10,
+      expiresAt: nowSeconds + 60,
+      kid: 'uts-token-00-test',
+    };
+
+    await expect(
+      stub.mint({
+        userId: session.sub,
+        secret: crypto.randomUUID(),
+        expiresAt: Date.now() + 30_000,
+        session: { ...session, expiresAt: nowSeconds - 1 },
+      })
+    ).resolves.toBe(false);
+    await expect(
+      stub.mint({
+        userId: 'another-user',
+        secret: crypto.randomUUID(),
+        expiresAt: Date.now() + 30_000,
+        session,
+      })
+    ).resolves.toBe(false);
+
+    await expect(ticketStorage(stub)).resolves.toEqual({
+      ticket: undefined,
+      sentinel: undefined,
+      alarm: null,
+      keys: [],
+    });
+  });
+
+  it.each<[string, string, (now: number) => number]>([
+    ['expired UTS session', 'user-uts-consume-expired', (now: number) => now - 1],
+    ['subject-mismatched UTS session', 'user-uts-consume-other', (now: number) => now + 60],
+  ])('burns a ticket whose stored %s fails validation', async (_label, userId, expiry) => {
+    const { stub, secret } = await storeTicket({
+      userId,
+      expiresAt: Date.now() + 30_000,
+    });
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('ticket', {
+        userId,
+        secret,
+        expiresAt: Date.now() + 30_000,
+        session: {
+          sub: userId.endsWith('other') ? 'different-user' : userId,
+          sid: FIXTURE_SESSION,
+          issuedAt: nowSeconds - 10,
+          expiresAt: expiry(nowSeconds),
+          kid: 'uts-token-00-test',
+        },
+      });
+    });
+
+    await expect(stub.consume(secret)).resolves.toBeNull();
+    await expect(ticketStorage(stub)).resolves.toEqual({
+      ticket: undefined,
+      sentinel: undefined,
+      alarm: null,
+      keys: [],
+    });
+  });
+
+  it('cleans up a ticket whose UTS session expired when the alarm runs', async () => {
+    const { stub, secret } = await storeTicket({
+      userId: 'user-uts-alarm-expiry',
+      expiresAt: Date.now() + 30_000,
+    });
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('ticket', {
+        userId: 'user-uts-alarm-expiry',
+        secret,
+        expiresAt: Date.now() + 30_000,
+        session: {
+          sub: 'user-uts-alarm-expiry',
+          sid: FIXTURE_SESSION,
+          issuedAt: nowSeconds - 10,
+          expiresAt: nowSeconds - 1,
+          kid: 'uts-token-00-test',
+        },
+      });
+    });
+
+    await expect(runDurableObjectAlarm(stub)).resolves.toBe(true);
+    await expect(ticketStorage(stub)).resolves.toEqual({
+      ticket: undefined,
+      sentinel: undefined,
+      alarm: null,
+      keys: [],
+    });
+  });
+
+  async function withUtsFixture<T>(
+    run: (fixture: Awaited<ReturnType<typeof createUtsFixture>>) => Promise<T>
+  ): Promise<T> {
+    const fixture = await createUtsFixture('production');
+    const previous = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+    try {
+      return await run(fixture);
+    } finally {
+      if (previous === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', previous);
+    }
+  }
+
+  async function mintUtsTicket(
+    fixture: Awaited<ReturnType<typeof createUtsFixture>>,
+    userId: string,
+    exp?: number
+  ): Promise<string> {
+    const token = await fixture.mint({
+      aud: 'event-service',
+      scope: 'event-service:events.subscribe',
+      sub: userId,
+      ...(exp === undefined ? {} : { exp }),
+    });
+    const response = await SELF.fetch('https://events.test/connect-ticket', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json<{ ticket: string }>();
+    return body.ticket;
+  }
+
+  it('caps a minted UTS ticket lifetime to the token expiry', async () => {
+    await withUtsFixture(async fixture => {
+      const userId = 'user-uts-route-cap';
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const expiresAt = nowSeconds + 15;
+      const ticket = await mintUtsTicket(fixture, userId, expiresAt);
+      const parsed = parseConnectionTicket(ticket);
+      expect(parsed).not.toBeNull();
+      expect(parsed!.expiresAt).toBe(expiresAt * 1000);
+      expect(parsed!.expiresAt).toBeLessThanOrEqual(Date.now() + 30_000);
+
+      const stub = ticketNamespace().get(ticketNamespace().idFromString(parsed!.objectId));
+      const stored = await runInDurableObject(stub, async (_instance, state) =>
+        state.storage.get('ticket')
+      );
+      expect(stored).toMatchObject({
+        userId,
+        expiresAt: expiresAt * 1000,
+        session: { sub: userId, sid: FIXTURE_SESSION, expiresAt },
+      });
+    });
+  });
+
+  it('rechecks UTS revocation on connect and returns 401 without opening a session socket', async () => {
+    await withUtsFixture(async fixture => {
+      const userId = 'user-uts-route-revoked';
+      const ticket = await mintUtsTicket(fixture, userId);
+      fixture.setHeadAgeSeconds(-1);
+      await fixture.setRevokedSessions([FIXTURE_SESSION]);
+      const get = vi.spyOn(env.USER_SESSION_DO, 'get');
+      try {
+        const res = await connect(ticket);
+        expect(res.status).toBe(401);
+        expect(get).not.toHaveBeenCalled();
+      } finally {
+        get.mockRestore();
+      }
+    });
+  });
+
+  it('returns 503 with Retry-After when UTS revocation refresh is unavailable on connect', async () => {
+    await withUtsFixture(async fixture => {
+      const userId = 'user-uts-route-feed-down';
+      const ticket = await mintUtsTicket(fixture, userId);
+      fixture.setAvailable(false);
+      const get = vi.spyOn(env.USER_SESSION_DO, 'get');
+      try {
+        const res = await connect(ticket);
+        expect(res.status).toBe(503);
+        expect(Number(res.headers.get('Retry-After'))).toBeGreaterThan(0);
+        expect(get).not.toHaveBeenCalled();
+      } finally {
+        get.mockRestore();
+      }
+    });
+  });
+
+  it.each<[string, () => { ok: true; feedHeadAt?: number }]>([
+    ['a missing feed head', () => ({ ok: true })],
+    ['a stale feed head', () => ({ ok: true, feedHeadAt: Date.now() - 31_000 })],
+    ['a future feed head', () => ({ ok: true, feedHeadAt: Date.now() + 31_000 })],
+  ])('rejects %s on connect with 503 and Retry-After', async (_label, makeResult) => {
+    await withUtsFixture(async fixture => {
+      const userId = 'user-uts-route-bad-head';
+      const ticket = await mintUtsTicket(fixture, userId);
+      const check = vi
+        .spyOn(eventServiceUserGate, 'checkTokenRecord')
+        .mockResolvedValueOnce(makeResult());
+      const get = vi.spyOn(env.USER_SESSION_DO, 'get');
+      try {
+        const res = await connect(ticket);
+        expect(res.status).toBe(503);
+        expect(Number(res.headers.get('Retry-After'))).toBeGreaterThan(0);
+        expect(get).not.toHaveBeenCalled();
+      } finally {
+        check.mockRestore();
+        get.mockRestore();
+      }
+    });
+  });
+
+  it('strips client UTS query parameters and forwards verified session metadata', async () => {
+    await withUtsFixture(async fixture => {
+      const userId = 'user-uts-route-query';
+      const ticket = await mintUtsTicket(fixture, userId);
+      let forwarded: URL | null = null;
+      const get = vi.spyOn(env.USER_SESSION_DO, 'get').mockReturnValue({
+        fetch: async (request: Request) => {
+          forwarded = new URL(request.url);
+          return new Response(null, { status: 401 });
+        },
+      } as unknown as ReturnType<typeof env.USER_SESSION_DO.get>);
+      try {
+        const res = await SELF.fetch(
+          `https://events.test/connect?ticket=${ticket}&deviceSessionId=forged&utsSub=attacker&utsSessionSid=attacker&utsExpiresAt=9999999999&uts_feed_head_at=123`,
+          {
+            headers: {
+              Upgrade: 'websocket',
+              'Sec-WebSocket-Protocol': ACCEPTED_PROTOCOL,
+            },
+          }
+        );
+        expect(res.status).toBe(401);
+        expect(forwarded).not.toBeNull();
+        const params = forwarded!.searchParams;
+        expect(params.get('utsSub')).toBe(userId);
+        expect(params.get('utsSessionSub')).toBeNull();
+        expect(params.get('utsSid')).toBe(FIXTURE_SESSION);
+        expect(params.get('utsExpiresAt')).not.toBe('9999999999');
+        expect(params.get('uts_feed_head_at')).toBeNull();
+        expect(params.get('utsFeedHeadAt')).toBeTruthy();
+        expect(params.get('deviceSessionId')).toBeNull();
+      } finally {
+        get.mockRestore();
+      }
     });
   });
 

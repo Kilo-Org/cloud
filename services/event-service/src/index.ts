@@ -24,10 +24,16 @@ import {
 } from '@kilocode/worker-utils';
 import {
   authenticateBearer,
+  checkUtsSession,
   DeviceSessionCheckError,
   type BearerAuthEnv,
   type BearerAuthStage,
   eventServiceUserGate,
+  isFreshUtsFeedHead,
+  type UtsSessionCheckResult,
+  type UtsSessionMetadata,
+  UTS_SESSION_QUERY_PARAMS,
+  UTS_SESSION_QUERY_PARAM_NAMES,
 } from './auth';
 import { TICKET_MINT_BUDGET_MS } from './ticket-mint-budget';
 import {
@@ -305,13 +311,15 @@ function acceptsWebSocketProtocol(header: string | undefined): boolean {
 type ConnectionTicketMint =
   | { kind: 'minted'; ticket: string }
   | { kind: 'rejected' }
+  | { kind: 'expired' }
   | { kind: 'unavailable'; reason: DurableObjectFailureReason };
 
 async function mintConnectionTicket(
   env: Env,
   userId: string,
   deviceSessionId?: string,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  utsSession?: UtsSessionMetadata
 ): Promise<ConnectionTicketMint> {
   // Read the signer on every request before allocating an object: a transient STS outage must
   // answer a retryable 503 and never instantiate a Durable Object.
@@ -336,15 +344,24 @@ async function mintConnectionTicket(
     });
     return { kind: 'rejected' };
   }
+  const now = Date.now();
+  if (utsSession && (utsSession.sub !== userId || utsSession.expiresAt * 1000 <= now)) {
+    return { kind: 'expired' };
+  }
+  const expiresAt = utsSession
+    ? Math.min(now + CONNECTION_TICKET_TTL_MS, utsSession.expiresAt * 1000)
+    : now + CONNECTION_TICKET_TTL_MS;
   const body = {
     userId,
     ...(deviceSessionId ? { deviceSessionId } : {}),
+    ...(utsSession ? { session: utsSession } : {}),
     secret: crypto.randomUUID(),
-    expiresAt: Date.now() + CONNECTION_TICKET_TTL_MS,
+    expiresAt,
   } satisfies TicketMintRequest;
   try {
     const id = env.CONNECTION_TICKET_DO.newUniqueId();
-    await env.CONNECTION_TICKET_DO.get(id).mint(body);
+    const accepted = await env.CONNECTION_TICKET_DO.get(id).mint(body);
+    if (!accepted) return { kind: utsSession ? 'expired' : 'rejected' };
     const prefix = await signConnectionTicket(signingSecret, id.toString(), body.expiresAt);
     return { kind: 'minted', ticket: `${prefix}.${body.secret}` };
   } catch (error) {
@@ -356,7 +373,12 @@ async function mintConnectionTicket(
 }
 
 type ConnectionTicketConsume =
-  | { kind: 'ok'; userId: string; deviceSessionId?: string }
+  | {
+      kind: 'ok';
+      userId: string;
+      deviceSessionId?: string;
+      session?: UtsSessionMetadata;
+    }
   | { kind: 'invalid' }
   | { kind: 'secret_unavailable' }
   | { kind: 'unavailable'; reason: DurableObjectFailureReason };
@@ -447,14 +469,27 @@ async function authenticateAndMintTicket(
         return { outcome: 'unauthorized' } satisfies TicketMintResult;
       }
 
+      if (auth.utsSession && auth.utsSession.expiresAt * 1000 <= Date.now()) {
+        return { outcome: 'unauthorized' } satisfies TicketMintResult;
+      }
+
       progress.stage = 'do_mint';
-      const minted = await mintConnectionTicket(env, auth.userId, auth.deviceSessionId, ctx);
+      const minted = await mintConnectionTicket(
+        env,
+        auth.userId,
+        auth.deviceSessionId,
+        ctx,
+        auth.utsSession
+      );
       if (minted.kind === 'unavailable') {
         return {
           outcome: 'mint_unavailable',
           stage: progress.stage,
           reason: minted.reason,
         } satisfies TicketMintResult;
+      }
+      if (minted.kind === 'expired') {
+        return { outcome: 'unauthorized' } satisfies TicketMintResult;
       }
       if (minted.kind === 'rejected') {
         return { outcome: 'mint_rejected', stage: progress.stage } satisfies TicketMintResult;
@@ -602,9 +637,48 @@ app.get('/connect', async c => {
     logger.debug('connect: ticket consume failed');
     return c.json({ error: 'Unauthorized' }, 401);
   }
-  const { userId, deviceSessionId } = consumed;
+  const { userId, deviceSessionId, session } = consumed;
   logger.setTags({ userId });
   logger.debug('connect: websocket upgrade', { userId });
+
+  let verifiedUts: { session: UtsSessionMetadata; feedHeadAt: number } | undefined;
+  if (session) {
+    if (session.sub !== userId || session.expiresAt * 1000 <= Date.now()) {
+      logger.debug('connect: uts session expired or subject mismatch');
+      return c.json({ error: 'Unauthorized' }, 401);
+    }
+    const ctx = requestContext(c);
+    let checked: UtsSessionCheckResult;
+    try {
+      checked = await checkUtsSession(session, c.env as BearerAuthEnv, {
+        feed: 'refresh',
+        waitUntil: work => {
+          ctx?.waitUntil(work);
+        },
+      });
+    } catch {
+      return c.json({ error: 'Service temporarily unavailable' }, 503, {
+        'retry-after': UNAVAILABLE_RETRY_AFTER_SECONDS,
+      });
+    }
+    if (!checked.ok) {
+      if (checked.status === 503) {
+        return c.json({ error: 'Service temporarily unavailable' }, 503, {
+          'retry-after': String(
+            checked.retryAfterSeconds ?? Number(UNAVAILABLE_RETRY_AFTER_SECONDS)
+          ),
+        });
+      }
+      logger.debug('connect: uts session revoked', { reason: checked.reason });
+      return c.json({ error: 'Unauthorized' }, 401);
+    }
+    if (checked.feedHeadAt === undefined || !isFreshUtsFeedHead(checked.feedHeadAt, Date.now())) {
+      return c.json({ error: 'Service temporarily unavailable' }, 503, {
+        'retry-after': UNAVAILABLE_RETRY_AFTER_SECONDS,
+      });
+    }
+    verifiedUts = { session, feedHeadAt: checked.feedHeadAt };
+  }
 
   const doId = c.env.USER_SESSION_DO.idFromName(userId);
   const stub = c.env.USER_SESSION_DO.get(doId);
@@ -612,8 +686,30 @@ app.get('/connect', async c => {
 
   const upstreamUrl = new URL(c.req.raw.url);
   upstreamUrl.searchParams.delete('deviceSessionId');
+  for (const name of UTS_SESSION_QUERY_PARAM_NAMES) {
+    upstreamUrl.searchParams.delete(name);
+  }
   if (deviceSessionId) {
     upstreamUrl.searchParams.set('deviceSessionId', deviceSessionId);
+  }
+  if (verifiedUts) {
+    upstreamUrl.searchParams.set(UTS_SESSION_QUERY_PARAMS.sub, verifiedUts.session.sub);
+    upstreamUrl.searchParams.set(UTS_SESSION_QUERY_PARAMS.sid, verifiedUts.session.sid);
+    upstreamUrl.searchParams.set(
+      UTS_SESSION_QUERY_PARAMS.issuedAt,
+      String(verifiedUts.session.issuedAt)
+    );
+    upstreamUrl.searchParams.set(
+      UTS_SESSION_QUERY_PARAMS.expiresAt,
+      String(verifiedUts.session.expiresAt)
+    );
+    if (verifiedUts.session.kid !== undefined) {
+      upstreamUrl.searchParams.set(UTS_SESSION_QUERY_PARAMS.kid, verifiedUts.session.kid);
+    }
+    upstreamUrl.searchParams.set(
+      UTS_SESSION_QUERY_PARAMS.feedHeadAt,
+      String(verifiedUts.feedHeadAt)
+    );
   }
   const upstreamHeaders = new Headers(c.req.raw.headers);
   if (shouldEchoProtocol) {

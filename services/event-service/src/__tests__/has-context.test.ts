@@ -78,4 +78,66 @@ describe('UserSessionDO.hasContext', () => {
     ]);
     expect(observed.attachmentsAfter).toEqual(observed.attachmentsBefore);
   });
+
+  it('ignores UTS sockets past their authorization or freshness deadline without mutating them', async () => {
+    const userId = 'has-context-uts-deadlines';
+    const stub = getStub(userId);
+    const ws = await attachContexts(stub, ['/presence/web']);
+    const now = Date.now();
+    const session = {
+      sub: userId,
+      sid: 'f15358d0-b1a0-4db6-bbef-4dc7c3acfe91',
+      issuedAt: Math.floor(now / 1000) - 60,
+      expiresAt: Math.floor(now / 1000) + 600,
+      kid: 'uts-token-00-test',
+    };
+
+    const observed = await runInDurableObject(stub, async (instance: UserSessionDO, state) => {
+      const socket = state.getWebSockets()[0]!;
+      const raw = socket.deserializeAttachment() as Record<string, unknown>;
+
+      socket.serializeAttachment({
+        ...raw,
+        utsSession: session,
+        utsAuthorizedAt: now - 13 * 60 * 60 * 1000,
+        utsCheckBy: now + 30_000,
+      });
+      const hardDeadlineAttachment = socket.deserializeAttachment();
+      const liveBeforeDeadline = await instance.hasContext('/presence/web');
+      const hardDeadlineAfter = socket.deserializeAttachment();
+
+      socket.serializeAttachment({
+        ...raw,
+        utsSession: session,
+        utsAuthorizedAt: now,
+        utsCheckBy: now + 30_000,
+      });
+      const live = await instance.hasContext('/presence/web');
+
+      socket.serializeAttachment({
+        ...raw,
+        utsSession: session,
+        utsAuthorizedAt: now,
+        utsCheckBy: now - 1,
+      });
+      const staleBefore = socket.deserializeAttachment();
+      const stale = await instance.hasContext('/presence/web');
+      return {
+        liveBeforeDeadline,
+        live,
+        stale,
+        hardDeadlineAfter,
+        hardDeadlineAttachment,
+        staleAfter: socket.deserializeAttachment(),
+        staleBefore,
+      };
+    });
+
+    expect(observed.liveBeforeDeadline).toBe(false);
+    expect(observed.live).toBe(true);
+    expect(observed.stale).toBe(false);
+    expect(observed.hardDeadlineAfter).toEqual(observed.hardDeadlineAttachment);
+    expect(observed.staleAfter).toEqual(observed.staleBefore);
+    ws.close();
+  });
 });

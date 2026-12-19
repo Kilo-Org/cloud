@@ -1,4 +1,5 @@
 import { EVENT_SERVICE_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { z } from 'zod';
 import {
   findKiloUserPepper,
   findKiloUserPepperWithDeviceSession,
@@ -29,6 +30,67 @@ import {
 export class DeviceSessionCheckError extends Error {}
 
 export type AuthResult = { userId: string; deviceSessionId?: string };
+
+const UTS_SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** A UTS-authenticated WebSocket may live at most this long after its authorization. */
+export const UTS_MAX_AUTHORIZATION_MS = 12 * 60 * 60 * 1000;
+
+/** How long a signed revocation-feed head confirms a UTS session without another refresh. */
+export const UTS_REVOCATION_FRESHNESS_MS = 30_000;
+
+export function isFreshUtsFeedHead(feedHeadAt: number, now: number): boolean {
+  return (
+    Number.isSafeInteger(feedHeadAt) &&
+    feedHeadAt > 0 &&
+    feedHeadAt + UTS_REVOCATION_FRESHNESS_MS > now &&
+    feedHeadAt <= now + UTS_REVOCATION_FRESHNESS_MS
+  );
+}
+
+/** Verified UTS access-token metadata carried from `POST /connect-ticket` to the session object. */
+export const utsSessionSchema = z.object({
+  sub: z.string().min(1).max(255),
+  sid: z.string().regex(UTS_SESSION_ID_PATTERN),
+  issuedAt: z.number().int().positive(),
+  expiresAt: z.number().int().positive(),
+  kid: z.string().min(1).max(255).optional(),
+});
+
+export type UtsSessionMetadata = z.infer<typeof utsSessionSchema>;
+
+/**
+ * Query parameters the Worker forwards to `UserSessionDO` after verifying a ticket's UTS session.
+ * Every name is deleted from the upstream URL before the verified values are set, so a client can
+ * never inject or override session metadata.
+ */
+export const UTS_SESSION_QUERY_PARAMS = {
+  sub: 'utsSub',
+  sid: 'utsSid',
+  issuedAt: 'utsIssuedAt',
+  expiresAt: 'utsExpiresAt',
+  kid: 'utsKid',
+  feedHeadAt: 'utsFeedHeadAt',
+} as const;
+
+/** Every spelling accepted from the Worker and stripped from client query strings. */
+export const UTS_SESSION_QUERY_PARAM_ALIASES = {
+  sub: ['utsSub', 'utsSessionSub', 'uts_sub', 'uts_session_sub'],
+  sid: ['utsSid', 'utsSessionSid', 'uts_sid', 'uts_session_sid'],
+  issuedAt: ['utsIssuedAt', 'utsSessionIssuedAt', 'uts_issued_at', 'uts_session_issued_at'],
+  expiresAt: ['utsExpiresAt', 'utsSessionExpiresAt', 'uts_expires_at', 'uts_session_expires_at'],
+  kid: ['utsKid', 'utsSessionKid', 'uts_kid', 'uts_session_kid'],
+  feedHeadAt: [
+    'utsFeedHeadAt',
+    'utsSessionFeedHeadAt',
+    'uts_feed_head_at',
+    'uts_session_feed_head_at',
+  ],
+} as const;
+
+export const UTS_SESSION_QUERY_PARAM_NAMES: readonly string[] = [
+  ...new Set(Object.values(UTS_SESSION_QUERY_PARAM_ALIASES).flat()),
+];
 export type AuthEnv = Pick<Env, 'WORKER_ENV'> &
   EventServiceSecretsEnv & {
     HYPERDRIVE: Pick<Env['HYPERDRIVE'], 'connectionString'>;
@@ -159,7 +221,7 @@ export type BearerAuthEnv = AuthEnv & {
 export type BearerAuthStage = 'bearer_gate' | 'legacy_auth' | 'uts_account';
 
 export type BearerAuthResult =
-  | ({ outcome: 'user' } & AuthResult)
+  | ({ outcome: 'user' } & AuthResult & { utsSession?: UtsSessionMetadata })
   | { outcome: 'unauthorized' }
   /** A UTS answer to send as is: 401/403 with the challenge, 503 with Retry-After, or 500. */
   | { outcome: 'refused'; response: Response };
@@ -205,6 +267,13 @@ export async function authenticateBearer(
 
   options.onStage?.('uts_account');
   const userId = decision.caller.userId;
+  const utsSession: UtsSessionMetadata = {
+    sub: userId,
+    sid: decision.caller.sessionId,
+    issuedAt: decision.claims.iat,
+    expiresAt: decision.claims.exp,
+    ...(decision.kid !== undefined && { kid: decision.kid }),
+  };
   let account: KiloUserPepperResult | null | undefined;
   try {
     account = await (options.getUserPepper ?? findKiloUserPepper)(
@@ -226,5 +295,42 @@ export async function authenticateBearer(
       ),
     };
   }
-  return account && !account.blocked ? { outcome: 'user', userId } : { outcome: 'unauthorized' };
+  return account && !account.blocked
+    ? { outcome: 'user', userId, utsSession }
+    : { outcome: 'unauthorized' };
+}
+
+export type UtsSessionCheckResult = Awaited<
+  ReturnType<UtsUserGate<'connectTicket'>['checkTokenRecord']>
+>;
+
+/**
+ * Recheck a previously verified UTS session against the revocation feed. Used by `GET /connect`
+ * (fresh refresh before upgrade) and by `UserSessionDO` (periodic freshness rechecks). A missing
+ * signing key id falls back to the session check, which applies the same revocation rules.
+ */
+export async function checkUtsSession(
+  session: UtsSessionMetadata,
+  env: BearerAuthEnv,
+  options: {
+    gate?: UtsUserGate<'connectTicket'>;
+    feed?: 'refresh' | 'held-only';
+    waitUntil?: (work: Promise<unknown>) => void;
+  } = {}
+): Promise<UtsSessionCheckResult> {
+  const gate = options.gate ?? eventServiceUserGate;
+  const waitUntil = options.waitUntil ?? (() => undefined);
+  const record = { sub: session.sub, sid: session.sid, issuedAt: session.issuedAt };
+  const userEnv = {
+    environment: env.WORKER_ENV,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, 'event-service'),
+  };
+  if (session.kid !== undefined) {
+    return gate.checkTokenRecord({ ...record, kid: session.kid }, userEnv, waitUntil, options.feed);
+  }
+  return gate.checkSession(record, userEnv, {
+    waitUntil,
+    ...(options.feed !== undefined && { feed: options.feed }),
+  });
 }

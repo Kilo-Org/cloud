@@ -6,11 +6,12 @@ import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   FIXTURE_CLIENT,
   FIXTURE_REVOKED_SUBJECT,
+  FIXTURE_SESSION,
   createUtsFixture,
   fixtureScopeRegistry,
   type FixtureClaims,
 } from '@kilocode/worker-uts-auth/testing';
-import { type AuthEnv, authenticateBearer, authenticateToken } from '../auth';
+import { type AuthEnv, authenticateBearer, authenticateToken, checkUtsSession } from '../auth';
 import {
   resetStsReadMarkerForTest,
   SECRET_UNAVAILABLE_EVENT,
@@ -383,10 +384,17 @@ describe('authenticateBearer', () => {
       ...claims,
     });
 
-  it('admits a UTS token for the subscribe scope', async () => {
+  it('admits a UTS token for the subscribe scope and preserves its session metadata', async () => {
     await expect(authenticate(await mint())).resolves.toEqual({
       outcome: 'user',
       userId: 'user-uts-1',
+      utsSession: {
+        sub: 'user-uts-1',
+        sid: FIXTURE_SESSION,
+        issuedAt: expect.any(Number),
+        expiresAt: expect.any(Number),
+        kid: expect.stringMatching(/^uts-token-/),
+      },
     });
   });
 
@@ -427,7 +435,17 @@ describe('authenticateBearer', () => {
   it('refuses a bad signature from a known key without reading the account', async () => {
     const lookup = vi.fn(getUserPepper);
     const valid = await mint();
-    await expect(authenticate(valid)).resolves.toEqual({ outcome: 'user', userId: 'user-uts-1' });
+    await expect(authenticate(valid)).resolves.toEqual({
+      outcome: 'user',
+      userId: 'user-uts-1',
+      utsSession: {
+        sub: 'user-uts-1',
+        sid: FIXTURE_SESSION,
+        issuedAt: expect.any(Number),
+        expiresAt: expect.any(Number),
+        kid: expect.stringMatching(/^uts-token-/),
+      },
+    });
     const signatureStart = valid.lastIndexOf('.') + 1;
     const replacement = valid[signatureStart] === 'A' ? 'B' : 'A';
     const token = valid.slice(0, signatureStart) + replacement + valid.slice(signatureStart + 1);
@@ -456,6 +474,29 @@ describe('authenticateBearer', () => {
     );
     expect(result.outcome === 'refused' && result.response.status).toBe(503);
     expect(result.outcome === 'refused' && result.response.headers.get('retry-after')).toBe('5');
+  });
+
+  it('rechecks a verified UTS session against a refreshed feed and reports the signed head', async () => {
+    const { feed } = await fixture;
+    const auth = await authenticate(await mint());
+    if (auth.outcome !== 'user' || auth.utsSession === undefined) {
+      throw new Error('expected an admitted UTS session');
+    }
+    const pending: Promise<unknown>[] = [];
+    const withTokenKey = await checkUtsSession(
+      auth.utsSession,
+      { ...makeEnv(), UTS_FEED: feed },
+      { gate, feed: 'refresh', waitUntil: promise => void pending.push(promise) }
+    );
+    const { kid: _kid, ...sessionWithoutKid } = auth.utsSession;
+    const withoutTokenKey = await checkUtsSession(
+      sessionWithoutKid,
+      { ...makeEnv(), UTS_FEED: feed },
+      { gate, feed: 'refresh', waitUntil: promise => void pending.push(promise) }
+    );
+    await Promise.allSettled(pending);
+    expect(withTokenKey).toMatchObject({ ok: true, feedHeadAt: expect.any(Number) });
+    expect(withoutTokenKey).toMatchObject({ ok: true, feedHeadAt: expect.any(Number) });
   });
 });
 

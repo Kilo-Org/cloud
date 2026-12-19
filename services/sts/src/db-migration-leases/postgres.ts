@@ -2,7 +2,9 @@ import type pg from 'pg';
 import {
   DbMigrationRoleNameSchema,
   dbLeaseRolePrefixForTarget,
+  dbOperatorAccessModeForTarget,
   isDbOperatorLeaseTarget,
+  isValidDbOperatorStatementTimeoutForTarget,
   type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
 import { SCRAM_VERIFIER_PATTERN } from '@kilocode/worker-utils';
@@ -419,13 +421,15 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
     if (!SCRAM_VERIFIER_PATTERN.test(params.passwordVerifier)) {
       return { status: 'refused', detail: 'invalid SCRAM verifier format' };
     }
-    const operator = isDbOperatorLeaseTarget(params.target);
-    if (operator) {
-      if (params.statementTimeoutMs === undefined) {
-        return { status: 'refused', detail: 'operator lease requires a statement timeout' };
-      }
-    } else if (params.statementTimeoutMs !== undefined) {
-      return { status: 'refused', detail: 'migration lease takes no statement timeout' };
+    const operatorTarget = isDbOperatorLeaseTarget(params.target) ? params.target : undefined;
+    if (!isValidDbOperatorStatementTimeoutForTarget(params.target, params.statementTimeoutMs)) {
+      const detail =
+        operatorTarget === undefined
+          ? 'migration lease takes no statement timeout'
+          : params.statementTimeoutMs === undefined
+            ? 'operator lease requires a statement timeout'
+            : 'operator lease statement timeout is out of range';
+      return { status: 'refused', detail };
     }
     let client: pg.Client | null = null;
     try {
@@ -434,7 +438,7 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
       await client.connect();
       const connected = client;
       await inTransaction(connected, deadlineMs, () =>
-        operator
+        operatorTarget !== undefined
           ? runQuery(
               connected,
               'SELECT kilo_mig_lease.create_operator_lease($1, $2, $3::timestamptz, $4, $5)',
@@ -442,7 +446,7 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
                 params.roleName,
                 params.passwordVerifier,
                 params.validUntil.toISOString(),
-                params.target === 'app-readonly' ? 'readonly' : 'dml',
+                dbOperatorAccessModeForTarget(operatorTarget),
                 String(params.statementTimeoutMs),
               ],
               deadlineMs

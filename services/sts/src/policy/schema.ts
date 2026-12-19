@@ -5,9 +5,8 @@ import {
   DB_MIGRATION_LEASE_DEFAULT_TTL_SECONDS,
   DB_MIGRATION_LEASE_MAX_TTL_SECONDS,
   DB_MIGRATION_LEASE_MIN_TTL_SECONDS,
-  DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS,
-  DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS,
   DbMigrationLeaseTargetSchema,
+  DbOperatorStatementTimeoutMsSchema,
   GithubAppPermissionMapSchema,
   GithubRepositoryNameSchema,
   STS_RESERVED_SCOPES,
@@ -18,6 +17,7 @@ import {
   StsEnvironmentSchema,
   WorkloadNameSchema,
   isDbOperatorLeaseTarget,
+  isValidDbOperatorStatementTimeoutForTarget,
   type StsEnvironment,
   isRegisteredStsScope,
   scopeAudience,
@@ -840,19 +840,9 @@ export const DbMigrationLeaseGrantSchema = z.strictObject({
   maxPerRun: z.number().int().min(1).max(DB_MIGRATION_LEASE_MAX_PER_RUN_CEILING).default(2),
   maxPerHour: z.number().int().min(1).max(DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING).default(60),
   /** Operator targets only: the default `statement_timeout`, in milliseconds. */
-  defaultStatementTimeoutMs: z
-    .number()
-    .int()
-    .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
-    .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
-    .optional(),
+  defaultStatementTimeoutMs: DbOperatorStatementTimeoutMsSchema.optional(),
   /** Operator targets only: the largest `statement_timeout` a caller may request. */
-  maxStatementTimeoutMs: z
-    .number()
-    .int()
-    .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
-    .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
-    .optional(),
+  maxStatementTimeoutMs: DbOperatorStatementTimeoutMsSchema.optional(),
 });
 
 export type DbMigrationLeaseGrant = z.infer<typeof DbMigrationLeaseGrantSchema>;
@@ -1120,8 +1110,11 @@ function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant):
   } else {
     if (
       entry.defaultStatementTimeoutMs !== undefined &&
-      entry.defaultStatementTimeoutMs >
-        (entry.maxStatementTimeoutMs ?? DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
+      !isValidDbOperatorStatementTimeoutForTarget(
+        entry.target,
+        entry.defaultStatementTimeoutMs,
+        entry.maxStatementTimeoutMs
+      )
     ) {
       problems.push(
         `dynamic ${DB_MIGRATION_LEASE_GRANT}: defaultStatementTimeoutMs is above maxStatementTimeoutMs`

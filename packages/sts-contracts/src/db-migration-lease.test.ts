@@ -16,7 +16,10 @@ import {
   dbLeaseRolePrefixForTarget,
   dbMigrationLeaseResultHttpStatus,
   dbMigrationLeaseRevokeResultHttpStatus,
+  dbOperatorAccessModeForTarget,
   isDbOperatorLeaseTarget,
+  isValidDbOperatorStatementTimeoutForTarget,
+  resolveDbOperatorStatementTimeoutMs,
 } from './db-migration-lease';
 
 describe('db-migration-lease contracts', () => {
@@ -31,6 +34,52 @@ describe('db-migration-lease contracts', () => {
     expect(dbLeaseRolePrefixForTarget('uts')).toBe('kilo_mig_');
     expect(dbLeaseRolePrefixForTarget('app-readonly')).toBe('kilo_ro_');
     expect(dbLeaseRolePrefixForTarget('app-dml')).toBe('kilo_op_');
+  });
+
+  it('maps operator targets to access modes and validates their statement timeouts', () => {
+    expect(dbOperatorAccessModeForTarget('app-readonly')).toBe('readonly');
+    expect(dbOperatorAccessModeForTarget('app-dml')).toBe('dml');
+
+    expect(isValidDbOperatorStatementTimeoutForTarget('app', undefined)).toBe(true);
+    expect(isValidDbOperatorStatementTimeoutForTarget('app', 60_000)).toBe(false);
+    expect(isValidDbOperatorStatementTimeoutForTarget('app-readonly', undefined)).toBe(false);
+    expect(
+      isValidDbOperatorStatementTimeoutForTarget(
+        'app-readonly',
+        DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS
+      )
+    ).toBe(true);
+    expect(
+      isValidDbOperatorStatementTimeoutForTarget(
+        'app-readonly',
+        DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS - 1
+      )
+    ).toBe(false);
+    expect(isValidDbOperatorStatementTimeoutForTarget('app-dml', 60_000, 30_000)).toBe(false);
+    expect(isValidDbOperatorStatementTimeoutForTarget('app-dml', 30_000, 30_000)).toBe(true);
+
+    expect(resolveDbOperatorStatementTimeoutMs('app', undefined)).toEqual({
+      ok: true,
+      statementTimeoutMs: undefined,
+    });
+    expect(resolveDbOperatorStatementTimeoutMs('app', 60_000)).toEqual({ ok: false });
+    expect(resolveDbOperatorStatementTimeoutMs('app-dml', undefined)).toEqual({
+      ok: true,
+      statementTimeoutMs: DB_OPERATOR_STATEMENT_TIMEOUT_DEFAULT_MS,
+    });
+    expect(
+      resolveDbOperatorStatementTimeoutMs('app-dml', undefined, {
+        defaultStatementTimeoutMs: 30_000,
+      })
+    ).toEqual({ ok: true, statementTimeoutMs: 30_000 });
+    expect(
+      resolveDbOperatorStatementTimeoutMs('app-readonly', 120_000, {
+        maxStatementTimeoutMs: 60_000,
+      })
+    ).toEqual({ ok: true, statementTimeoutMs: 60_000 });
+    expect(
+      resolveDbOperatorStatementTimeoutMs('app-readonly', DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS + 1)
+    ).toEqual({ ok: false });
   });
 
   it('accepts valid issue and revoke requests and rejects unknown fields or out-of-range TTLs', () => {

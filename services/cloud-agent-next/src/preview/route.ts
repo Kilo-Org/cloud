@@ -1,4 +1,4 @@
-import { revalidatePreviewCredential } from '../v1/auth.js';
+import { clearOrgRevalidationCache, revalidatePreviewCredential } from '../v1/auth.js';
 import { V1Failure } from '../v1/errors.js';
 import { TRPCError } from '@trpc/server';
 import { PreviewTicketTargetSchema, UTS_PREVIEW_SESSION_PREFIX } from '@kilocode/uts-contracts';
@@ -172,10 +172,15 @@ type AccessInflightEntry = {
   targetGlobalEpoch: number;
 };
 
+type CredentialInflightEntry = {
+  cached: boolean;
+  promise: Promise<CredentialOutcome>;
+};
+
 type PreviewLookupState = {
   cache: Map<string, CachedProxyLookup>;
   accessInflight: Map<string, AccessInflightEntry>;
-  credentialInflight: Map<string, Promise<CredentialOutcome>>;
+  credentialInflight: Map<string, CredentialInflightEntry>;
   epoch: number;
 };
 
@@ -220,6 +225,7 @@ function previewLookupState(deps: PreviewRouteDeps): PreviewLookupState {
  */
 export function invalidatePreviewProxyLookup(targetId?: string, deps?: PreviewRouteDeps): void {
   invalidateUtsPreviewSessionCache(targetId);
+  if (targetId === undefined) clearOrgRevalidationCache();
   if (deps === undefined) {
     if (targetId === undefined) {
       previewLookupGlobalEpoch += 1;
@@ -414,14 +420,16 @@ function revalidatePreviewCredentialCoalesced(
   claims: PreviewEntryClaims | PreviewClaims,
   env: Env,
   deps: PreviewRouteDeps,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  allowCached = false
 ): Promise<CredentialOutcome> {
   const credential = claims.credential;
   if (credential === undefined) return Promise.resolve({ status: 'ok' });
   const state = previewLookupState(deps);
   const key = credentialLookupKey(claims, env);
   const existing = state.credentialInflight.get(key);
-  if (existing !== undefined) return existing;
+  // Cached HTTP checks may join any in-flight check; live checks never inherit a cached one.
+  if (existing !== undefined && (allowCached || !existing.cached)) return existing.promise;
   const created = (async (): Promise<CredentialOutcome> => {
     try {
       const valid = await revalidatePreviewCredential(
@@ -431,7 +439,8 @@ function revalidatePreviewCredentialCoalesced(
           orgId: claims.organizationId ?? null,
         },
         credential,
-        ctx
+        ctx,
+        { allowCached }
       );
       return valid ? { status: 'ok' } : { status: 'denied' };
     } catch (error) {
@@ -439,10 +448,12 @@ function revalidatePreviewCredentialCoalesced(
       return { status: 'unavailable' };
     }
   })();
-  state.credentialInflight.set(key, created);
+  state.credentialInflight.set(key, { cached: allowCached, promise: created });
   created
     .finally(() => {
-      if (state.credentialInflight.get(key) === created) state.credentialInflight.delete(key);
+      if (state.credentialInflight.get(key)?.promise === created) {
+        state.credentialInflight.delete(key);
+      }
     })
     .catch(() => {});
   return created;
@@ -1031,10 +1042,22 @@ async function handleProxy(
           kid: parentCredential.kid,
         };
       }
-      credentialOutcome = revalidatePreviewCredentialCoalesced(tokenClaims, env, deps, ctx);
+      credentialOutcome = revalidatePreviewCredentialCoalesced(
+        tokenClaims,
+        env,
+        deps,
+        ctx,
+        !websocket
+      );
       if (websocket) {
         socketCheck = async () => {
-          const outcome = await revalidatePreviewCredentialCoalesced(tokenClaims, env, deps, ctx);
+          const outcome = await revalidatePreviewCredentialCoalesced(
+            tokenClaims,
+            env,
+            deps,
+            ctx,
+            false
+          );
           if (outcome.status === 'ok') return 'live';
           if (outcome.status === 'unavailable') return 'unavailable';
           return 'revoked';

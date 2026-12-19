@@ -35,7 +35,7 @@ async function backfillInstance(
     doKey = doKeyFromActiveInstance(row);
   } catch {
     // A sandboxId that maps to no DO key cannot reach a DO through any platform route either.
-    console.warn(JSON.stringify({ event: 'kms_backfill_unroutable_instance', instanceId: row.id }));
+    console.warn(JSON.stringify({ event: 'kms_backfill_unroutable_instance' }));
     return { scanned: 1, skipped: 1 };
   }
   const stub = env.KILOCLAW_INSTANCE.get(env.KILOCLAW_INSTANCE.idFromName(doKey));

@@ -195,6 +195,9 @@ print_plan() {
   fi
   echo "gcloud kms keys add-iam-policy-binding scm-oauth --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$GIT_TOKEN_SERVICE_SA_EMAIL --role=roles/cloudkms.cryptoKeyDecrypter --quiet"
   echo "gcloud kms keys add-iam-policy-binding byoc-credentials --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$CLOUD_AGENT_NEXT_SA_EMAIL --role=roles/cloudkms.cryptoKeyDecrypter --quiet"
+  if [ "$BYOC_BACKFILL_WRITES" = "1" ]; then
+    echo "gcloud kms keys add-iam-policy-binding byoc-credentials --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$CLOUD_AGENT_NEXT_SA_EMAIL --role=roles/cloudkms.cryptoKeyEncrypter --quiet"
+  fi
   echo "gcloud kms keys add-iam-policy-binding cloud-agent-env --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$CLOUD_AGENT_NEXT_SA_EMAIL --role=roles/cloudkms.cryptoKeyDecrypter --quiet"
   if [ "$CLOUD_AGENT_NEXT_V1_WRITES" = "1" ]; then
     echo "gcloud kms keys add-iam-policy-binding cloud-agent-env --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$CLOUD_AGENT_NEXT_SA_EMAIL --role=roles/cloudkms.cryptoKeyEncrypter --quiet"

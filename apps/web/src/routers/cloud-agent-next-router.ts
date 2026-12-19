@@ -171,6 +171,7 @@ import {
   sessionItemNotFoundError,
   sessionReadNotRegisteredError,
   sessionReadTrpcError,
+  sessionTrpcErrorCode,
 } from '@/lib/session-trpc-errors';
 
 /**
@@ -185,6 +186,20 @@ const WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE =
 const WORKSPACE_ARTIFACT_NOT_FOUND_MESSAGE = 'Workspace artifact not found';
 const SESSION_NOT_FOUND_MESSAGE = WORKER_SESSION_NOT_FOUND_MESSAGE;
 const BRANCH_LISTING_UNAVAILABLE_MESSAGE = 'Repository branches took too long to load. Try again.';
+const SANDBOX_STATUS_UNAVAILABLE_MESSAGE = 'Sandbox status is temporarily unavailable. Try again.';
+
+/**
+ * A Worker precondition failure on a passive session read is its transport
+ * "not ready" or invalid-data refusal. It answers the same retryable copy as
+ * the other session-read failures instead of escaping as an internal error.
+ */
+function workerSessionReadPreconditionError(
+  error: unknown,
+  message: string
+): TRPCError | undefined {
+  if (sessionTrpcErrorCode(error) !== 'PRECONDITION_FAILED') return undefined;
+  return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message, cause: error });
+}
 
 function messageResultUnavailable(): TRPCError {
   return new TRPCError({
@@ -1226,17 +1241,33 @@ export const cloudAgentNextRouter = createTRPCRouter({
       const { authToken } = await authorizeSessionWithControlToken(ctx, input.sessionId);
       const client = createCloudAgentNextClient(authToken);
       const readBudgetMs = controlPlaneReadBudgetMs(ctx);
-      return withControlPlaneReadBudget({
-        clock: ctx,
-        message: SESSION_STATE_UNAVAILABLE_MESSAGE,
-        read: () =>
-          client.getWakeup(input.sessionId, {
-            signal,
-            ...(readBudgetMs === null
-              ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
-              : { deadlineAt: Date.now() + readBudgetMs }),
-          }),
-      });
+      const readStartedAt = performance.now();
+      try {
+        return await withControlPlaneReadBudget({
+          clock: ctx,
+          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          read: () =>
+            client.getWakeup(input.sessionId, {
+              signal,
+              ...(readBudgetMs === null
+                ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
+                : { deadlineAt: Date.now() + readBudgetMs }),
+            }),
+        });
+      } catch (error) {
+        const messages = {
+          notFound: SESSION_NOT_FOUND_MESSAGE,
+          unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+        };
+        throw (
+          sessionReadTrpcError(error, messages, {
+            path: ctx.trpcPath,
+            startedAt: readStartedAt,
+          }) ??
+          workerSessionReadPreconditionError(error, messages.unavailable) ??
+          error
+        );
+      }
     }),
 
   cancelWakeup: personalProcedure
@@ -1510,17 +1541,33 @@ export const cloudAgentNextRouter = createTRPCRouter({
       const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
       const client = createCloudAgentNextClient(authToken);
       const readBudgetMs = controlPlaneReadBudgetMs(ctx);
-      return withControlPlaneReadBudget({
-        clock: ctx,
-        message: SESSION_STATE_UNAVAILABLE_MESSAGE,
-        read: () =>
-          client.getBackgroundActivity(input.cloudAgentSessionId, {
-            signal,
-            ...(readBudgetMs === null
-              ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
-              : { deadlineAt: Date.now() + readBudgetMs }),
-          }),
-      });
+      const readStartedAt = performance.now();
+      try {
+        return await withControlPlaneReadBudget({
+          clock: ctx,
+          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          read: () =>
+            client.getBackgroundActivity(input.cloudAgentSessionId, {
+              signal,
+              ...(readBudgetMs === null
+                ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
+                : { deadlineAt: Date.now() + readBudgetMs }),
+            }),
+        });
+      } catch (error) {
+        const messages = {
+          notFound: SESSION_NOT_FOUND_MESSAGE,
+          unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+        };
+        throw (
+          sessionReadTrpcError(error, messages, {
+            path: ctx.trpcPath,
+            startedAt: readStartedAt,
+          }) ??
+          workerSessionReadPreconditionError(error, messages.unavailable) ??
+          error
+        );
+      }
     }),
 
   getAgentBoard: personalProcedure
@@ -1531,17 +1578,33 @@ export const cloudAgentNextRouter = createTRPCRouter({
       const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
       const client = createCloudAgentNextClient(authToken);
       const readBudgetMs = controlPlaneReadBudgetMs(ctx);
-      return withControlPlaneReadBudget({
-        clock: ctx,
-        message: SESSION_STATE_UNAVAILABLE_MESSAGE,
-        read: () =>
-          client.getAgentBoard(input.cloudAgentSessionId, {
-            signal,
-            ...(readBudgetMs === null
-              ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
-              : { deadlineAt: Date.now() + readBudgetMs }),
-          }),
-      });
+      const readStartedAt = performance.now();
+      try {
+        return await withControlPlaneReadBudget({
+          clock: ctx,
+          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          read: () =>
+            client.getAgentBoard(input.cloudAgentSessionId, {
+              signal,
+              ...(readBudgetMs === null
+                ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
+                : { deadlineAt: Date.now() + readBudgetMs }),
+            }),
+        });
+      } catch (error) {
+        const messages = {
+          notFound: SESSION_NOT_FOUND_MESSAGE,
+          unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+        };
+        throw (
+          sessionReadTrpcError(error, messages, {
+            path: ctx.trpcPath,
+            startedAt: readStartedAt,
+          }) ??
+          workerSessionReadPreconditionError(error, messages.unavailable) ??
+          error
+        );
+      }
     }),
 
   /** Complete stored details for an expanded tool preview; authorized on every read. */
@@ -1568,11 +1631,27 @@ export const cloudAgentNextRouter = createTRPCRouter({
         createCloudAgentControlToken(ctx.user, ctx.headersList),
       ]);
       const client = createCloudAgentNextClient(authToken);
-      return await withControlPlaneReadBudget({
-        clock: ctx,
-        message: 'Sandbox status is temporarily unavailable. Try again.',
-        read: () => client.getSandboxStatus(input.cloudAgentSessionId),
-      });
+      const readStartedAt = performance.now();
+      try {
+        return await withControlPlaneReadBudget({
+          clock: ctx,
+          message: SANDBOX_STATUS_UNAVAILABLE_MESSAGE,
+          read: () => client.getSandboxStatus(input.cloudAgentSessionId),
+        });
+      } catch (error) {
+        const messages = {
+          notFound: SESSION_NOT_FOUND_MESSAGE,
+          unavailable: SANDBOX_STATUS_UNAVAILABLE_MESSAGE,
+        };
+        throw (
+          sessionReadTrpcError(error, messages, {
+            path: ctx.trpcPath,
+            startedAt: readStartedAt,
+          }) ??
+          workerSessionReadPreconditionError(error, messages.unavailable) ??
+          error
+        );
+      }
     }),
 
   /**

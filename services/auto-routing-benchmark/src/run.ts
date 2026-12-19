@@ -1119,16 +1119,44 @@ function fnv1aHex(input: string): string {
 // (plus repetitions + reasoning_effort) produced comparable measurements, so a
 // model's prior summaries can be carried instead of re-run. The hash covers the
 // cases of ENGINE_IDENTITY_REVISION; later measurement revisions keep it.
+const ENGINE_IDENTITY_CACHE_MAX_SIZE = 16;
+const ENGINE_IDENTITY_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type EngineIdentityCacheEntry = {
+  identity: string;
+  expiresAt: number;
+};
+
+const engineIdentityCache = new Map<string, EngineIdentityCacheEntry>();
+
+/** Clears the memoized engine identities (used by tests and after dataset changes). */
+export function clearEngineIdentityCache(): void {
+  engineIdentityCache.clear();
+}
+
 export function computeEngineIdentity(
   kind: BenchmarkKind,
   router: AutoRouter = 'efficient'
 ): string {
   const selectedRouter = kind === 'classifier' ? 'efficient' : router;
+  const cacheKey = `${kind}:${selectedRouter}`;
+  const now = Date.now();
+  const cached = engineIdentityCache.get(cacheKey);
+  if (cached) {
+    if (cached.expiresAt > now) return cached.identity;
+    engineIdentityCache.delete(cacheKey);
+  }
   const datasetSignature =
     kind === 'classifier'
       ? { engine: 'system-one', cases: CLASSIFIER_CASES }
       : deciderCasesForRouter(selectedRouter, ENGINE_IDENTITY_REVISION);
-  return `${selectedRouter}:v${BENCHMARK_ENGINE_VERSION}:${fnv1aHex(JSON.stringify(datasetSignature))}`;
+  const identity = `${selectedRouter}:v${BENCHMARK_ENGINE_VERSION}:${fnv1aHex(JSON.stringify(datasetSignature))}`;
+  if (engineIdentityCache.size >= ENGINE_IDENTITY_CACHE_MAX_SIZE) {
+    const oldestKey = engineIdentityCache.keys().next().value;
+    if (oldestKey !== undefined) engineIdentityCache.delete(oldestKey);
+  }
+  engineIdentityCache.set(cacheKey, { identity, expiresAt: now + ENGINE_IDENTITY_CACHE_TTL_MS });
+  return identity;
 }
 
 function normalizeRunModelEntries(models: readonly (string | RunModelEntry)[]): RunModelEntry[] {

@@ -12,14 +12,20 @@ export async function loadRunProgress(
 ): Promise<Map<string, BenchmarkRunProgress>> {
   const rows = await listRunProgressCounts(db, runIds);
   const progress = new Map<string, BenchmarkRunProgress>();
+  const currentDatasetHashes = new Map<string, string>();
   for (const row of rows) {
     // The identity ends with a hash of the dataset contents. A different hash
     // means the dataset changed after the run started, so the current dataset's
     // length is not this run's length. An engine-version bump alone keeps the
     // dataset, so the total stays known.
-    const datasetChanged =
-      datasetHashOf(row.engineIdentity) !==
-      datasetHashOf(computeEngineIdentity(row.kind, row.router));
+    const selectedRouter = row.kind === 'classifier' ? 'efficient' : row.router;
+    const cacheKey = `${row.kind}:${selectedRouter}`;
+    let currentDatasetHash = currentDatasetHashes.get(cacheKey);
+    if (currentDatasetHash === undefined) {
+      currentDatasetHash = datasetHashOf(computeEngineIdentity(row.kind, row.router));
+      currentDatasetHashes.set(cacheKey, currentDatasetHash);
+    }
+    const datasetChanged = datasetHashOf(row.engineIdentity) !== currentDatasetHash;
     progress.set(row.runId, {
       completedCases: row.completedCases,
       totalCases: datasetChanged

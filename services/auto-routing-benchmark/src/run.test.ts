@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CaseResultRow } from './db';
 import { chunkArray } from '@kilocode/worker-utils/chunk-array';
 import {
   BenchmarkJobMessageSchema,
   buildClassifierMessages,
+  clearEngineIdentityCache,
   computeEngineIdentity,
   getDeciderContainerInstanceName,
   runCasesWithConcurrency,
@@ -382,6 +383,48 @@ describe('computeEngineIdentity', () => {
         `${router}:v1:${(hash >>> 0).toString(16).padStart(8, '0')}`
       );
     }
+  });
+});
+
+describe('computeEngineIdentity memoization', () => {
+  afterEach(() => {
+    clearEngineIdentityCache();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('serializes the dataset once for repeated calls sharing a normalized key', () => {
+    clearEngineIdentityCache();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const first = computeEngineIdentity('classifier', 'frontier');
+    const second = computeEngineIdentity('classifier');
+    expect(second).toBe(first);
+    expect(computeEngineIdentity('decider', 'efficient')).toBe(computeEngineIdentity('decider'));
+    expect(stringify).toHaveBeenCalledTimes(2);
+  });
+
+  it('recomputes after the cache TTL expires', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    clearEngineIdentityCache();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const first = computeEngineIdentity('decider', 'efficient');
+    vi.advanceTimersByTime(5 * 60 * 1000 - 1);
+    expect(computeEngineIdentity('decider', 'efficient')).toBe(first);
+    expect(stringify).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(computeEngineIdentity('decider', 'efficient')).toBe(first);
+    expect(stringify).toHaveBeenCalledTimes(2);
+  });
+
+  it('recomputes after explicit cache invalidation', () => {
+    clearEngineIdentityCache();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const first = computeEngineIdentity('decider', 'frontier');
+    clearEngineIdentityCache();
+    const second = computeEngineIdentity('decider', 'frontier');
+    expect(second).toBe(first);
+    expect(stringify).toHaveBeenCalledTimes(2);
   });
 });
 

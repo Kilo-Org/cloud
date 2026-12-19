@@ -65,6 +65,26 @@ function isProtectedBranchName(name: string): boolean {
   return name === 'main' || name === 'master';
 }
 
+type BranchStatus = { dirty: boolean; upstream: string | undefined };
+
+/**
+ * Reads the worktree state and branch tracking target from a single
+ * `git status --porcelain=v2 --branch` invocation.
+ */
+function parseBranchStatus(stdout: string): BranchStatus {
+  let upstream: string | undefined;
+  let dirty = false;
+  for (const line of stdout.split('\n')) {
+    if (line.startsWith('# branch.upstream ')) {
+      const value = line.slice('# branch.upstream '.length).trim();
+      if (value !== '') upstream = value;
+    } else if (line !== '' && !line.startsWith('# ')) {
+      dirty = true;
+    }
+  }
+  return { dirty, upstream };
+}
+
 function allowsProtectedBranch(
   target: string,
   currentBranch: string,
@@ -522,9 +542,9 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       );
     }
 
-    // Check for uncommitted changes before resolving the upstream: a clean
-    // worktree skips without spawning any upstream lookup.
-    const status = await git(['status', '--porcelain'], {
+    // Check for uncommitted changes and the upstream target in one call: a
+    // clean worktree skips without any additional Git subprocess.
+    const status = await git(['status', '--porcelain=v2', '--branch'], {
       cwd: workspacePath,
       ...(env ? { env, inheritEnv: false } : {}),
       timeoutMs: GIT_LOCAL_TIMEOUT_MS,
@@ -543,7 +563,8 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       return { success: false, error: msg };
     }
     logToFile(`auto-commit: git status exitCode=${status.exitCode}`);
-    if (!status.stdout.trim()) {
+    const branchStatus = parseBranchStatus(status.stdout);
+    if (!branchStatus.dirty) {
       logToFile('auto-commit: skipping - no uncommitted changes');
       emitCompleted(
         onEvent,
@@ -565,7 +586,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     };
 
     // Check actual git upstream (not stale config) to decide push strategy.
-    const upstreamName = await resolveUpstreamBranch();
+    const upstreamName = branchStatus.upstream;
     let trackingUpstream = upstreamName !== undefined;
     logToFile(`auto-commit: hasGitUpstream=${trackingUpstream}`);
     if (upstreamName !== undefined && upstreamName.startsWith('origin/')) {
@@ -761,7 +782,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
         workspacePath,
         remoteUrl: destination.url,
         branch,
-        trackingUpstream,
+        upstream: committedUpstreamName,
         ...(env === undefined ? {} : { env }),
         ...(signal === undefined ? {} : { signal }),
         log: logToFile,

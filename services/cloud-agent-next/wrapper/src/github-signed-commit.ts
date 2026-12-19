@@ -69,7 +69,8 @@ export type GitHubSignedCommitOptions = {
   /** The resolved clone URL of the repository to publish to. Defaults to the configured origin remote. */
   remoteUrl?: string;
   branch: string;
-  trackingUpstream: boolean;
+  /** The validated upstream remote-tracking ref, e.g. `origin/feature`; undefined means none. */
+  upstream: string | undefined;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   log: (message: string) => void;
@@ -647,7 +648,8 @@ function mutationError(
 export async function publishSignedCommit(
   options: GitHubSignedCommitOptions
 ): Promise<GitHubSignedCommitOutcome> {
-  const { workspacePath, branch, trackingUpstream, env, signal, log } = options;
+  const { workspacePath, branch, upstream, env, signal, log } = options;
+  const trackingUpstream = upstream !== undefined;
   const fetchImpl = options.fetchImpl ?? fetch;
   const run = (args: string[], timeoutMs: number): Promise<ExecResult> =>
     git(args, {
@@ -684,14 +686,8 @@ export async function publishSignedCommit(
     if (repository === null || repository.owner.toLowerCase() !== 'kilo-org')
       return { kind: 'not_required' };
     kiloOrg = true;
-    if (trackingUpstream) {
-      const upstream = await run(
-        ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
-        GITHUB_LOCAL_TIMEOUT_MS
-      );
-      if (upstream.exitCode !== 0 || !upstream.stdout.trim().startsWith('origin/'))
-        return unavailable('the branch tracks a remote other than origin');
-    }
+    if (upstream !== undefined && !upstream.startsWith('origin/'))
+      return unavailable('the branch tracks a remote other than origin');
     const token = await resolveToken(repository, env);
     if (token === undefined)
       return unavailable('no GitHub credential is available for the repository');

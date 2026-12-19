@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, mock } from 'bun:test';
 import * as realFs from 'node:fs';
-import { closeSync, constants, fstatSync, mkdtempSync, openSync, rmSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ControlDiagnosticFields } from '../../../src/shared/control-diagnostics.js';
@@ -84,6 +92,53 @@ suite('managed workload sweep diagnostics', () => {
     }
     for (const descriptor of descriptors.splice(0)) closeSync(descriptor);
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  });
+
+  it('creates managed placement subgroups and reports server memory protection', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'owned-processes-managed-'));
+    roots.push(root);
+    const events: { event: string; fields: ControlDiagnosticFields }[] = [];
+    const parentFd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY);
+    descriptors.push(parentFd);
+    const parent = fstatSync(parentFd);
+    const placement = {
+      parentFd,
+      parentDev: parent.dev,
+      parentIno: parent.ino,
+      parentReference: root,
+      parentDirectory: root,
+      aggregateMaxBytes: 4 * 1024 ** 3,
+      toolsMaxBytes: 2 * 1024 ** 3,
+      appliedReadbackBytes: 4 * 1024 ** 3,
+      containerLimitBytes: 4 * 1024 ** 3,
+      limitSource: 'explicit' as const,
+      cpuWeight: 100,
+      cpuController: true,
+      sweepIntervalMs: 1_000,
+      report: (event: string, fields: ControlDiagnosticFields) => events.push({ event, fields }),
+    };
+    seedCgroupDirectories = true;
+    const scope = createOwnedProcessScope(placement);
+    scopes.push(scope);
+    const child = scope.spawn('sleep', ['30'], {});
+    children.push(child);
+    child.stdout.resume();
+    child.stderr.resume();
+
+    expect(
+      events.some(
+        ({ fields }) =>
+          fields.phase === 'completed' &&
+          fields.workloadPhase === 'protection' &&
+          typeof fields.serverMinBytes === 'number' &&
+          fields.serverMinBytes > 0
+      )
+    ).toBe(true);
+    const group = readdirSync(root).find(name => name.startsWith('kilo-control-'));
+    expect(group).toBeDefined();
+    const entries = readdirSync(path.join(root, group ?? ''));
+    expect(entries).toContain('server');
+    expect(entries).toContain('tools');
   });
 
   it('does not report a post-migration stats abort as a migration failure', async () => {

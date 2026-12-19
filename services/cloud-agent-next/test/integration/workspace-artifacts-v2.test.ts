@@ -17,7 +17,11 @@ import {
   WORKSPACE_ARTIFACT_RESERVATION_TTL_MS,
   type WorkspaceArtifactIdentity,
 } from '../../src/shared/workspace-artifacts.js';
-import { createWorkspaceArtifactIndex } from '../../src/control-plane/sandbox/workspace-artifacts.js';
+import type { Platform } from '../../src/control-plane/sandbox/platform.js';
+import {
+  clearWorkspaceArtifactsForDeletion,
+  createWorkspaceArtifactIndex,
+} from '../../src/control-plane/sandbox/workspace-artifacts.js';
 import { waitFor } from './wait-for.js';
 import { alarmAt, sandboxDb } from './helpers/sandbox-control.js';
 
@@ -414,6 +418,42 @@ describe('workspace artifact index', () => {
     });
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     await waitFor(async () => expect(await artifactsBucket.head(reserved.objectKey)).toBeNull());
+  });
+
+  it('schedules the orphan sweep only when clearing leaves queued orphans', async () => {
+    const sandboxId = `artifacts_${crypto.randomUUID()}`;
+    const stub = newSandbox(sandboxId);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const artifacts = createWorkspaceArtifactIndex({
+        db,
+        storage: state.storage,
+        sandboxId,
+      });
+      const reschedule = vi.fn(async () => {});
+      const platform = {
+        sandboxId,
+        env: () => ({ WORKSPACE_ARTIFACTS_BUCKET: artifactsBucket }),
+        reschedule,
+      } as unknown as Platform;
+      await state.storage.deleteAlarm();
+
+      await clearWorkspaceArtifactsForDeletion(platform, state.storage, db, { artifacts });
+      expect(reschedule).not.toHaveBeenCalled();
+
+      db.insert(workspaceArtifacts)
+        .values({
+          relative_path: 'queued.txt',
+          object_key: `${sandboxId}/queued`,
+          content_hash: HASH_A,
+          size_bytes: 4,
+          content_type: 'text/plain',
+          updated_at: Date.now(),
+        })
+        .run();
+      await clearWorkspaceArtifactsForDeletion(platform, state.storage, db, { artifacts });
+      expect(reschedule).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('retires a chat route without clearing workspace artifacts when a sibling route remains', async () => {

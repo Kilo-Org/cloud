@@ -139,27 +139,25 @@ export function createWorkspaceArtifactIndex(input: {
     };
   }
 
-  function totals(tx: WorkspaceArtifactTransaction): { count: number; bytes: number } {
-    const rows = tx
-      .select({ sizeBytes: workspaceArtifacts.size_bytes })
+  type ArtifactTotals = { count: number; bytes: number };
+
+  function totals(tx: WorkspaceArtifactTransaction): ArtifactTotals {
+    const row = tx
+      .select({
+        count: count(),
+        bytes: sql<number>`coalesce(sum(${workspaceArtifacts.size_bytes}), 0)`,
+      })
       .from(workspaceArtifacts)
-      .all();
-    return {
-      count: rows.length,
-      bytes: rows.reduce((total, row) => total + row.sizeBytes, 0),
-    };
+      .get();
+    return { count: row?.count ?? 0, bytes: row?.bytes ?? 0 };
   }
 
   function withinQuota(
-    tx: WorkspaceArtifactTransaction,
+    current: ArtifactTotals,
     sizeBytes: number,
     previousSizeBytes: number | null,
     reservedBytes = 0
   ): boolean {
-    if (previousSizeBytes !== null && sizeBytes <= previousSizeBytes && reservedBytes === 0) {
-      return true;
-    }
-    const current = totals(tx);
     if (previousSizeBytes === null && current.count + 1 > WORKSPACE_ARTIFACT_MAX_FILES)
       return false;
     const growth = Math.max(0, sizeBytes - (previousSizeBytes ?? 0));
@@ -181,13 +179,13 @@ export function createWorkspaceArtifactIndex(input: {
   }
 
   function withinReservationQuota(
-    tx: WorkspaceArtifactTransaction,
+    current: ArtifactTotals,
+    queued: number,
     replacesExistingPath: boolean
   ): boolean {
-    const queued = queuedOrphanCount(tx);
     if (queued >= WORKSPACE_ARTIFACT_MAX_FILES) return false;
     if (replacesExistingPath) return true;
-    return totals(tx).count + queued < WORKSPACE_ARTIFACT_MAX_FILES;
+    return current.count + queued < WORKSPACE_ARTIFACT_MAX_FILES;
   }
 
   function clearRows(): number {
@@ -231,9 +229,10 @@ export function createWorkspaceArtifactIndex(input: {
           .where(eq(workspaceArtifacts.relative_path, parsed.data.relativePath))
           .get();
         const previousSizeBytes = existing?.sizeBytes ?? null;
+        const current = totals(tx);
         if (
-          !withinQuota(tx, parsed.data.sizeBytes, previousSizeBytes) ||
-          !withinReservationQuota(tx, existing !== undefined)
+          !withinQuota(current, parsed.data.sizeBytes, previousSizeBytes) ||
+          !withinReservationQuota(current, queuedOrphanCount(tx), existing !== undefined)
         ) {
           return { status: 'quota_exceeded' };
         }
@@ -242,7 +241,7 @@ export function createWorkspaceArtifactIndex(input: {
         const active = activeReservations(at);
         if (
           active.count >= WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS ||
-          !withinQuota(tx, parsed.data.sizeBytes, previousSizeBytes, active.bytes)
+          !withinQuota(current, parsed.data.sizeBytes, previousSizeBytes, active.bytes)
         ) {
           return { status: 'busy' };
         }
@@ -303,7 +302,11 @@ export function createWorkspaceArtifactIndex(input: {
           }
           return { status: 'unchanged', revision: revision() };
         }
-        if (!withinQuota(tx, sizeBytes, existing?.size_bytes ?? null)) {
+        const previousSizeBytes = existing?.size_bytes ?? null;
+        if (
+          !(previousSizeBytes !== null && sizeBytes <= previousSizeBytes) &&
+          !withinQuota(totals(tx), sizeBytes, previousSizeBytes)
+        ) {
           deleteReservation(objectKey);
           return { status: 'quota_exceeded' };
         }
@@ -517,25 +520,16 @@ export function nextWorkspaceArtifactOrphanSweepAt(
   );
 }
 
-async function scheduleWorkspaceArtifactOrphanSweepIfNeeded(
-  platform: Platform,
-  storage: DurableObjectStorage,
-  owners: Pick<ArtifactOwners, 'artifacts'>
-): Promise<void> {
-  if (nextWorkspaceArtifactOrphanSweepAt(platform, owners) !== null) {
-    await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
-  }
-}
-
 async function scheduleWorkspaceArtifactOrphanSweep(
   platform: Platform,
   storage: DurableObjectStorage,
   owners: Pick<ArtifactOwners, 'artifacts'>
 ): Promise<void> {
-  // An upload must not push an earlier pending sweep alarm later.
   const sweepAt = nextWorkspaceArtifactOrphanSweepAt(platform, owners);
+  if (sweepAt === null) return;
+  // An upload must not push an earlier pending sweep alarm later.
   const existing = await storage.getAlarm();
-  if (sweepAt !== null && existing !== null && existing <= sweepAt) return;
+  if (existing !== null && existing <= sweepAt) return;
   await platform.reschedule();
 }
 
@@ -588,7 +582,7 @@ export function commitArtifact(
     const fence = workspaceArtifactFence(platform.sandboxId, state, parsed.data);
     if (fence !== 'ok') return { status: fence };
     const result = owners.artifacts.commit(input);
-    await scheduleWorkspaceArtifactOrphanSweepIfNeeded(platform, storage, owners);
+    await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
     return result;
   });
 }
@@ -607,7 +601,7 @@ export function deleteArtifact(
     const fence = workspaceArtifactFence(platform.sandboxId, state, parsed.data);
     if (fence !== 'ok') return { status: fence };
     const result = owners.artifacts.deleteForUser(input);
-    await scheduleWorkspaceArtifactOrphanSweepIfNeeded(platform, storage, owners);
+    await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
     return result;
   });
 }
@@ -620,7 +614,7 @@ export function deleteArtifactForUser(
 ): Promise<DeleteWorkspaceArtifactForUserResult> {
   return platform.enqueue(async () => {
     const result = owners.artifacts.deleteForUser(input);
-    await scheduleWorkspaceArtifactOrphanSweepIfNeeded(platform, storage, owners);
+    await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
     return result;
   });
 }
@@ -646,7 +640,7 @@ export function queueReplayArtifactExpiry(
     }
     const key = `${V1_REPLAY_ARTIFACT_PREFIX}${input.worktreeId}/${input.rowId}/${input.claimToken}.json`;
     owners.artifacts.queueReplayArtifact(key, input.expiresAt);
-    await scheduleWorkspaceArtifactOrphanSweepIfNeeded(platform, storage, owners);
+    await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
     return key;
   });
 }
@@ -693,5 +687,5 @@ export async function sweepWorkspaceArtifactOrphans(
     return;
   }
   await platform.enqueue(async () => owners.artifacts.removeOrphans(keys));
-  await scheduleWorkspaceArtifactOrphanSweepIfNeeded(platform, storage, owners);
+  await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
 }

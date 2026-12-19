@@ -356,9 +356,9 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
       .all() as Array<{ name: string }>;
     expect(tables.map(row => row.name)).not.toContain('oauth_pending_authorizations');
-    const indexes = db
-      .prepare("SELECT name FROM sqlite_master WHERE type='index'")
-      .all() as Array<{ name: string }>;
+    const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all() as Array<{
+      name: string;
+    }>;
     expect(indexes.map(row => row.name)).not.toContain(
       'uq_oauth_pending_authorizations_device_auth_code'
     );

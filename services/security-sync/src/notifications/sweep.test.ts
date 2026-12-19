@@ -6,6 +6,7 @@ import { ServiceTokenError, type MintBinding } from '@kilocode/service-token-cli
 import { STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH } from '@kilocode/sts-contracts';
 import { resolveNotificationRecipientUserIdsForOwners } from './recipients.js';
 import { dispatchNotification, runSecurityNotificationSweep } from './sweep.js';
+import { supersededSecurityFindingResultSchema } from '../security-finding-supersession.js';
 
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
@@ -29,9 +30,10 @@ function createStagedRecoveryDb(
       ignoredReason: null,
     },
   ],
-  supersededRows = [
+  supersededRows: Array<Record<string, unknown>> = [
     {
       findingId: '11111111-1111-4111-8111-111111111111',
+      wasInserted: false,
       previousStatus: 'open',
       previousSeverity: 'high',
       effectiveStatus: 'ignored',
@@ -60,6 +62,9 @@ function createStagedRecoveryDb(
   ]
 ) {
   const operations: string[] = [];
+  const dialect = new PgDialect();
+  const canonicalizeQueries: Array<{ sql: string; params: unknown[] }> = [];
+  const auditValues: Array<Record<string, unknown>> = [];
   let updateCount = 0;
   let selectCount = 0;
   let selectRowsCount = 0;
@@ -83,13 +88,15 @@ function createStagedRecoveryDb(
     }),
     transaction: async <T>(callback: (tx: unknown) => Promise<T>) => {
       const tx = {
-        execute: async () => {
+        execute: async (query: unknown) => {
           operations.push('canonicalize');
+          canonicalizeQueries.push(dialect.sqlToQuery(query as never));
           return { rows: supersededRows };
         },
         insert: () => ({
           values: (values: Record<string, unknown>) => {
             operations.push(`insert-audit:${String(values.action)}`);
+            auditValues.push(values);
             return {
               onConflictDoNothing: () => ({
                 returning: async () => [{ id: 'audit-1' }],
@@ -152,7 +159,7 @@ function createStagedRecoveryDb(
     },
   };
 
-  return { db, operations };
+  return { db, operations, canonicalizeQueries, auditValues };
 }
 
 describe('resolveNotificationRecipientUserIdsForOwners', () => {
@@ -315,6 +322,7 @@ describe('runSecurityNotificationSweep', () => {
       ignoredReason: null,
     };
     const supersededBase = {
+      wasInserted: false,
       previousStatus: 'open',
       previousSeverity: 'high',
       effectiveStatus: 'ignored',
@@ -379,6 +387,74 @@ describe('runSecurityNotificationSweep', () => {
     const auditInserts = operations.filter(op => op === 'insert-audit:security.finding.superseded');
     expect(auditInserts).toHaveLength(2);
     expect(operations.filter(op => op === 'publish-staged')).toHaveLength(2);
+  });
+
+  it('partitions canonicalization by repository identity and normalizes Date timestamps', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const createdAt = new Date('2026-06-01T10:00:00.000Z');
+    const firstDetectedAt = new Date('2026-06-01T10:00:00.000Z');
+    const fixedAt = new Date('2026-06-02T10:00:00.000Z');
+    const slaDueAt = new Date('2026-06-08T10:00:00.000Z');
+    const supersededRow = {
+      findingId: '11111111-1111-4111-8111-111111111111',
+      wasInserted: false,
+      previousStatus: 'open',
+      previousSeverity: 'high',
+      effectiveStatus: 'ignored',
+      effectiveSeverity: 'high',
+      findingCreatedAt: createdAt,
+      ownedByUserId: 'user-1',
+      ownedByOrganizationId: null,
+      source: 'dependabot',
+      sourceId: '42',
+      repoFullName: 'acme/api',
+      title: 'Prototype Pollution in lodash',
+      packageName: 'lodash',
+      packageEcosystem: 'npm',
+      manifestPath: 'package.json',
+      patchedVersion: '4.17.21',
+      ghsaId: 'GHSA-xxxx-yyyy-zzzz',
+      cveId: null,
+      cweIds: null,
+      cvssScore: null,
+      dependabotHtmlUrl: null,
+      firstDetectedAt,
+      fixedAt,
+      slaDueAt,
+      canonicalFindingId: '22222222-2222-4222-8222-222222222222',
+    };
+    const { db, canonicalizeQueries, auditValues } = createStagedRecoveryDb(
+      { new_finding_notifications_enabled: true },
+      undefined,
+      [supersededRow]
+    );
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+    });
+
+    expect(canonicalizeQueries).toHaveLength(1);
+    const partitionClauses = canonicalizeQueries[0]!.sql.match(/PARTITION BY[^)]*\)/gi) ?? [];
+    expect(partitionClauses).toHaveLength(2);
+    for (const clause of partitionClauses) {
+      expect(clause).toMatch(/provider_repository_id/);
+    }
+
+    const parsed = supersededSecurityFindingResultSchema.parse(supersededRow);
+    expect(parsed.findingCreatedAt).toBe('2026-06-01T10:00:00.000Z');
+    expect(parsed.firstDetectedAt).toBe('2026-06-01T10:00:00.000Z');
+    expect(parsed.fixedAt).toBe('2026-06-02T10:00:00.000Z');
+    expect(parsed.slaDueAt).toBe('2026-06-08T10:00:00.000Z');
+
+    const audit = auditValues.find(
+      values => String(values.action) === 'security.finding.superseded'
+    );
+    expect(audit).toBeDefined();
+    expect((audit!.finding_snapshot as Record<string, unknown>).first_detected_at).toBe(
+      '2026-06-01T10:00:00.000Z'
+    );
   });
 });
 

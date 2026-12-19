@@ -42,10 +42,18 @@ import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
-  type SecurityFindingAuditEventFinding,
-  type SecurityFindingAuditOwner,
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
+import {
+  findingOwnerPredicate,
+  ownerAuditKeyPart,
+  securitySeveritySchema,
+  supersedeDuplicateFindingsInRepositories,
+  toAuditEventFinding,
+  toSecurityFindingAuditOwner,
+  upsertSecurityFindingResultSchema,
+  type UpsertSecurityFindingResult,
+} from './security-finding-supersession';
 import {
   SecurityNotificationPolicySchema,
   isOpenFindingEligibleForNewFindingNotification,
@@ -66,7 +74,6 @@ const SecurityFindingStatus = {
 } as const;
 type SecurityFindingStatus = (typeof SecurityFindingStatus)[keyof typeof SecurityFindingStatus];
 
-const securitySeveritySchema = z.enum(['critical', 'high', 'medium', 'low']);
 type SecuritySeverity = z.infer<typeof securitySeveritySchema>;
 
 const dependabotAlertStateSchema = z.enum(['open', 'fixed', 'dismissed', 'auto_dismissed']);
@@ -781,13 +788,6 @@ function analysisOwnerStateFilter(owner: SecurityReviewOwner) {
   return eq(security_analysis_owner_state.owned_by_user_id, owner.userId);
 }
 
-function findingOwnerPredicate(owner: SecurityReviewOwner) {
-  if (isOrgOwner(owner)) {
-    return eq(security_findings.owned_by_organization_id, owner.organizationId);
-  }
-  return eq(security_findings.owned_by_user_id, owner.userId);
-}
-
 /** The alert's fixed fields differ from the older ID-less row that holds its name and number. */
 class LegacyFindingMismatchError extends Error {
   constructor() {
@@ -801,12 +801,6 @@ function findingRepositoryConflictTarget(owner: SecurityReviewOwner) {
     ? security_findings.owned_by_organization_id
     : security_findings.owned_by_user_id;
   return sql`(${sql.identifier(ownerColumn.name)}, ${sql.identifier(security_findings.provider_repository_id.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(ownerColumn.name)} IS NOT NULL AND ${sql.identifier(security_findings.provider_repository_id.name)} IS NOT NULL`;
-}
-
-function findingOwnerPartitionColumn(owner: SecurityReviewOwner) {
-  return isOrgOwner(owner)
-    ? security_findings.owned_by_organization_id
-    : security_findings.owned_by_user_id;
 }
 
 type EnabledOwnerConfig = {
@@ -1215,53 +1209,6 @@ function calculateSlaDueAt(firstDetectedAt: string, slaDays: number): string {
   return date.toISOString();
 }
 
-const securityFindingStatusSchema = z.enum([
-  SecurityFindingStatus.OPEN,
-  SecurityFindingStatus.FIXED,
-  SecurityFindingStatus.IGNORED,
-]);
-
-const dbTimestampSchema = z
-  .union([z.string(), z.date()])
-  .transform(value =>
-    value instanceof Date ? value.toISOString() : new Date(value).toISOString()
-  );
-const nullableDbTimestampSchema = dbTimestampSchema.nullable();
-
-const upsertSecurityFindingResultSchema = z.object({
-  findingId: z.string().uuid(),
-  wasInserted: z.boolean(),
-  previousStatus: securityFindingStatusSchema.nullable(),
-  previousSeverity: securitySeveritySchema.nullable(),
-  effectiveStatus: securityFindingStatusSchema,
-  effectiveSeverity: securitySeveritySchema,
-  findingCreatedAt: dbTimestampSchema,
-  ownedByUserId: z.string().nullable(),
-  ownedByOrganizationId: z.string().uuid().nullable(),
-  source: z.string(),
-  sourceId: z.string(),
-  repoFullName: z.string(),
-  title: z.string(),
-  packageName: z.string(),
-  packageEcosystem: z.string(),
-  manifestPath: z.string().nullable(),
-  patchedVersion: z.string().nullable(),
-  ghsaId: z.string().nullable(),
-  cveId: z.string().nullable(),
-  cweIds: z.array(z.string()).nullable(),
-  cvssScore: z.union([z.string(), z.number()]).nullable(),
-  dependabotHtmlUrl: z.string().nullable(),
-  firstDetectedAt: dbTimestampSchema,
-  fixedAt: nullableDbTimestampSchema,
-  slaDueAt: nullableDbTimestampSchema,
-});
-
-type UpsertSecurityFindingResult = z.infer<typeof upsertSecurityFindingResultSchema>;
-const supersededSecurityFindingResultSchema = upsertSecurityFindingResultSchema.extend({
-  canonicalFindingId: z.string().uuid(),
-});
-type SupersededSecurityFindingResult = z.infer<typeof supersededSecurityFindingResultSchema>;
-
 async function upsertSecurityFinding(
   db: Pick<WorkerDb, 'execute'>,
   params: {
@@ -1610,44 +1557,6 @@ async function upsertSecurityFinding(
     if (!recovered) throw new Error('Failed to upsert security finding');
     return upsertSecurityFindingResultSchema.parse(recovered);
   }
-}
-
-function toSecurityFindingAuditOwner(owner: SecurityReviewOwner): SecurityFindingAuditOwner {
-  return isOrgOwner(owner)
-    ? { type: 'organization', organizationId: owner.organizationId }
-    : { type: 'user', userId: owner.userId };
-}
-
-function ownerAuditKeyPart(owner: SecurityReviewOwner): string {
-  return isOrgOwner(owner) ? `organization:${owner.organizationId}` : `user:${owner.userId}`;
-}
-
-function toAuditEventFinding(
-  upserted: UpsertSecurityFindingResult
-): SecurityFindingAuditEventFinding {
-  return {
-    id: upserted.findingId,
-    owned_by_user_id: upserted.ownedByUserId,
-    owned_by_organization_id: upserted.ownedByOrganizationId,
-    source: upserted.source,
-    source_id: upserted.sourceId,
-    repo_full_name: upserted.repoFullName,
-    title: upserted.title,
-    severity: upserted.effectiveSeverity,
-    status: upserted.effectiveStatus,
-    package_name: upserted.packageName,
-    package_ecosystem: upserted.packageEcosystem,
-    manifest_path: upserted.manifestPath,
-    patched_version: upserted.patchedVersion,
-    ghsa_id: upserted.ghsaId,
-    cve_id: upserted.cveId,
-    cwe_ids: upserted.cweIds,
-    cvss_score: upserted.cvssScore,
-    dependabot_html_url: upserted.dependabotHtmlUrl,
-    first_detected_at: upserted.firstDetectedAt,
-    fixed_at: upserted.fixedAt,
-    sla_due_at: upserted.slaDueAt,
-  };
 }
 
 async function writeSyncFindingAuditEvents(
@@ -2007,111 +1916,12 @@ async function supersedeDuplicateFindings(
   repoFullName: string,
   owner: SecurityReviewOwner
 ): Promise<SupersedeResult> {
-  const ownerPartitionColumn = findingOwnerPartitionColumn(owner);
-  const result = await db.execute<Record<string, unknown>>(sql`
-      WITH ranked AS (
-        SELECT
-          id,
-          status AS previous_status,
-          severity AS previous_severity,
-          ROW_NUMBER() OVER (
-            PARTITION BY ${ownerPartitionColumn}, repo_full_name, provider_repository_id, source, ghsa_id, package_name, manifest_path
-            ORDER BY CASE WHEN source_id ~ '^[0-9]+$' THEN source_id::int ELSE 0 END DESC
-          ) AS rn,
-          FIRST_VALUE(id) OVER (
-            PARTITION BY ${ownerPartitionColumn}, repo_full_name, provider_repository_id, source, ghsa_id, package_name, manifest_path
-            ORDER BY CASE WHEN source_id ~ '^[0-9]+$' THEN source_id::int ELSE 0 END DESC
-          ) AS canonical_id
-        FROM security_findings
-        WHERE repo_full_name = ${repoFullName}
-          AND ${findingOwnerPredicate(owner)}
-          AND source = 'dependabot'
-          AND ghsa_id IS NOT NULL
-          AND status = 'open'
-      ),
-      superseded AS (
-        UPDATE security_findings
-        SET
-          status = 'ignored',
-          ignored_reason = 'superseded:' || ranked.canonical_id,
-          ignored_by = 'system',
-          updated_at = now()
-        FROM ranked
-        WHERE security_findings.id = ranked.id
-          AND ranked.rn > 1
-        RETURNING
-          security_findings.id AS "findingId",
-          false AS "wasInserted",
-          ranked.previous_status AS "previousStatus",
-          ranked.previous_severity AS "previousSeverity",
-          security_findings.status AS "effectiveStatus",
-          security_findings.severity AS "effectiveSeverity",
-          security_findings.created_at AS "findingCreatedAt",
-          security_findings.owned_by_user_id AS "ownedByUserId",
-          security_findings.owned_by_organization_id AS "ownedByOrganizationId",
-          security_findings.source AS "source",
-          security_findings.source_id AS "sourceId",
-          security_findings.repo_full_name AS "repoFullName",
-          security_findings.title AS "title",
-          security_findings.package_name AS "packageName",
-          security_findings.package_ecosystem AS "packageEcosystem",
-          security_findings.manifest_path AS "manifestPath",
-          security_findings.patched_version AS "patchedVersion",
-          security_findings.ghsa_id AS "ghsaId",
-          security_findings.cve_id AS "cveId",
-          security_findings.cwe_ids AS "cweIds",
-          security_findings.cvss_score AS "cvssScore",
-          security_findings.dependabot_html_url AS "dependabotHtmlUrl",
-          security_findings.first_detected_at AS "firstDetectedAt",
-          security_findings.fixed_at AS "fixedAt",
-          security_findings.sla_due_at AS "slaDueAt",
-          ranked.canonical_id AS "canonicalFindingId"
-      )
-      SELECT * FROM superseded
-    `);
-  const superseded = result.rows.map(row => supersededSecurityFindingResultSchema.parse(row));
-  const occurredAt = new Date().toISOString();
-  for (const finding of superseded) {
-    await writeSupersededFindingAuditEvent(db, { owner, finding, occurredAt });
-  }
+  const superseded = await supersedeDuplicateFindingsInRepositories(db, {
+    owner,
+    repoFullNames: [repoFullName],
+  });
   const supersededFindingIds = superseded.map(r => r.findingId);
   return { count: supersededFindingIds.length, supersededFindingIds };
-}
-
-async function writeSupersededFindingAuditEvent(
-  db: SecurityFindingAuditWriterDb,
-  params: {
-    owner: SecurityReviewOwner;
-    finding: SupersededSecurityFindingResult;
-    occurredAt: string;
-  }
-): Promise<void> {
-  const { owner, finding, occurredAt } = params;
-  await insertSecurityFindingAuditEvent(db, {
-    owner: toSecurityFindingAuditOwner(owner),
-    finding: toAuditEventFinding(finding),
-    actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
-    action: SecurityAuditLogAction.FindingSuperseded,
-    occurredAt,
-    eventKey: deriveSecurityFindingAuditEventKey([
-      ownerAuditKeyPart(owner),
-      finding.findingId,
-      SecurityAuditLogAction.FindingSuperseded,
-      finding.canonicalFindingId,
-    ]),
-    sourceContext: SecurityFindingAuditSourceContext.SecuritySync,
-    snapshotExtras: { canonical_finding_id: finding.canonicalFindingId },
-    beforeState: { status: finding.previousStatus ?? SecurityFindingStatus.OPEN },
-    afterState: {
-      status: finding.effectiveStatus,
-      reason_code: 'superseded',
-      canonical_finding_id: finding.canonicalFindingId,
-    },
-    metadata: {
-      repo_full_name: finding.repoFullName,
-      source_alert_number: finding.sourceId,
-    },
-  });
 }
 
 /**

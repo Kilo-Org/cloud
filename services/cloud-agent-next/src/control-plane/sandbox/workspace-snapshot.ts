@@ -1024,7 +1024,8 @@ export function workspaceSnapshotRouteEligible(
 
 /**
  * Captures the workspace disk once it has been idle long enough, unless a capture or a stop is in
- * flight. Rearms the alarm when it ends, whatever the outcome.
+ * flight. Rearms the alarm when a capture actually activated, so an idle no-op leaves the alarm to
+ * the caller.
  */
 export async function runIdleSnapshotCapture(
   platform: Platform,

@@ -466,8 +466,10 @@ Production authenticates to Google Play Integrity only through the `PLAY_INTEGRI
 `federated_credentials` (`provider: "gcp"`) binding and needs no STS secret; production without
 that binding refuses the client and names `PLAY_INTEGRITY_GCP`, and never reads a static service
 account key. Development without that binding reads the stand-in key from the local bundle
-(`UTS_LOCAL_SECRETS`); with a var set and no usable bundle, the client is still sent to sign in and
-its code exchange answers 503 with `Retry-After` until the key can be read.
+(`UTS_LOCAL_SECRETS`): with an attestation var set and the key absent from the local bundle,
+`/authorize` refuses the client as misconfigured naming `ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY`;
+only when an `STS` bundle itself is unreachable (`unavailable`) is the client sent to sign in with
+its code exchange answering 503 and `Retry-After`.
 
 | Name | Kind | Value |
 |---|---|---|

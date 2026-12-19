@@ -369,68 +369,24 @@ WHERE EXISTS (
 ON CONFLICT (router, model, variant, engine_identity, run_id) DO NOTHING`;
 
 /**
- * Pre-update form of the reset marker: the row selection the batch's UPDATE will apply is
- * evaluated inside the same transaction BEFORE that UPDATE, so a row a concurrent writer
- * moved out of the selection (e.g. bulk requeue to `pending` in the same millisecond)
- * inserts nothing. `guard.sql` must use numbered parameters ?1..?6 and
- * `guard.availableSql` ?4, matching the selection bindings of its caller; the marker
- * parameters follow as ?7..?13.
- */
-function profileAttemptResetBeforeUpdateSql(guardSql: string, availableSql: string): string {
-  return `
-INSERT INTO profile_attempt_history (
-  router, model, variant, engine_identity, run_id, repetitions, outcome,
-  failure_class, failure_reason, attempted_at
-)
-SELECT ?7, ?8, ?9, ?10, ?11, ?12, 'reset', NULL, NULL, ?13
-WHERE EXISTS (
-  SELECT 1 FROM benchmark_profiles
-  WHERE ${guardSql}
-    AND benchmark_profiles.model = ?8 AND benchmark_profiles.variant = ?9
-    AND (${availableSql})
-)
-ON CONFLICT (router, model, variant, engine_identity, run_id) DO NOTHING`;
-}
-
-/**
  * The one write an explicit re-admission makes to the attempt history. It must be applied
  * in the same batch as the profile UPDATE that clears the failure history: the UPDATE's
  * streak read uses the row's pre-update `first_failed_at`, which the re-admission sets to
  * NULL, so without this marker the next failure would count the pre-admission streak.
  *
- * `guard` selects the pre-update form: applied before the profile UPDATE in the batch, the
- * marker writes only when the UPDATE's own row selection matches, so its existence is
- * positive proof that this batch re-admitted the row.
+ * The post-update form checks the `requested_at`/`updated_at` stamp the batch's UPDATE
+ * writes, so the marker only writes for a row carrying this stamp.
  */
 export function profileAdmissionResetStatement(
   db: D1Database,
   input: ProfileFailurePair & {
     repetitions: number;
-    /**
-     * The re-admission time. In the post-update form the batch's UPDATE writes it to
-     * `requested_at` and `updated_at`, so the marker only writes for a row carrying this
-     * stamp; the pre-update form checks the row selection instead.
-     */
+    /** The re-admission time written to the profile by the batch's UPDATE. */
     admittedAt: string;
     /** Distinguishes a re-admission from an earlier one at the same instant. */
     requestId: string;
-  },
-  guard?: { sql: string; availableSql: string; bindings: readonly unknown[] }
-): D1PreparedStatement {
-  if (guard) {
-    return db
-      .prepare(profileAttemptResetBeforeUpdateSql(guard.sql, guard.availableSql))
-      .bind(
-        ...guard.bindings,
-        input.router,
-        input.model,
-        input.variant,
-        input.engineIdentity,
-        `admit:${input.admittedAt}:${input.requestId}`,
-        input.repetitions,
-        input.admittedAt
-      );
   }
+): D1PreparedStatement {
   return db
     .prepare(PROFILE_ATTEMPT_RESET_INSERT_SQL)
     .bind(
@@ -441,6 +397,77 @@ export function profileAdmissionResetStatement(
       `admit:${input.admittedAt}:${input.requestId}`,
       input.repetitions,
       input.admittedAt
+    );
+}
+
+export type ProfileAdmissionResetBatchInput = {
+  router: AutoRouter;
+  engineIdentity: string;
+  repetitions: number;
+  mode: 'refresh' | 'repair_unavailable' | 'readmit';
+  /** JSON array of requested entries with `model`, `variant`, `available`, `repairRunId`. */
+  selectionJson: string;
+  admittedAt: string;
+  batchId: string;
+};
+
+const PROFILE_ADMISSION_RESET_BATCH_SQL = `
+INSERT INTO profile_attempt_history (
+  router, model, variant, engine_identity, run_id, repetitions, outcome,
+  failure_class, failure_reason, attempted_at
+)
+SELECT profile.router, profile.model, profile.variant, profile.engine_identity,
+  'admit:' || ?6 || ':' || ?7 || ':' || profile.model || ':' || profile.variant,
+  profile.repetitions, 'reset', NULL, NULL, ?6
+FROM json_each(?4) AS requested
+CROSS JOIN benchmark_profiles AS profile
+  ON profile.router = ?1
+ AND profile.model = json_extract(requested.value, '$.model')
+ AND profile.variant = json_extract(requested.value, '$.variant')
+ AND profile.engine_identity = ?2
+ AND profile.repetitions = ?3
+WHERE json_extract(requested.value, '$.available') = 1
+  AND profile.status != 'running'
+  AND NOT EXISTS (
+    SELECT 1 FROM json_each(?4) AS checked
+    CROSS JOIN benchmark_profiles AS running
+      ON running.router = ?1
+     AND running.model = json_extract(checked.value, '$.model')
+     AND running.variant = json_extract(checked.value, '$.variant')
+     AND running.engine_identity = ?2
+     AND running.repetitions = ?3
+    WHERE running.status = 'running' OR EXISTS (
+      SELECT 1 FROM scheduler_chunks AS chunk
+      WHERE chunk.run_id = running.run_id AND chunk.model = running.model
+        AND chunk.variant = running.variant AND chunk.status IN ('queued', 'active')
+    )
+  )
+  AND (?5 <> 'readmit' OR profile.status IN ('failed', 'unavailable'))
+  AND (?5 IN ('refresh', 'readmit')
+    OR profile.run_id = json_extract(requested.value, '$.repairRunId'))
+ON CONFLICT (router, model, variant, engine_identity, run_id) DO NOTHING`;
+
+/**
+ * Pre-update form of the reset markers for a bulk admission: evaluate the same row
+ * selection the batch's UPDATE will apply inside the same transaction BEFORE that UPDATE.
+ * One set-based statement covers every requested pair, so a concurrent writer that moved
+ * any requested row out of the selection (or into a running/chunked state) inserts nothing.
+ * The row's existence is positive proof that THIS batch re-admitted it.
+ */
+export function profileAdmissionResetBatchStatement(
+  db: D1Database,
+  input: ProfileAdmissionResetBatchInput
+): D1PreparedStatement {
+  return db
+    .prepare(PROFILE_ADMISSION_RESET_BATCH_SQL)
+    .bind(
+      input.router,
+      input.engineIdentity,
+      input.repetitions,
+      input.selectionJson,
+      input.mode,
+      input.admittedAt,
+      input.batchId
     );
 }
 

@@ -218,6 +218,11 @@ export async function ticketAuthorityTarget(db: UtsDb, ticketHash: Uint8Array) {
       connection: sql<
         string | null
       >`coalesce(${browserSessions.ssoConnectionId}, ${refreshGrants.selectedSsoConnection})`,
+      status: tickets.status,
+      unexpired: sql<boolean>`${tickets.expiresAt} > now()`,
+      audience: tickets.audience,
+      purpose: tickets.purpose,
+      resource: tickets.resource,
     })
     .from(tickets)
     .leftJoin(browserSessions, eq(browserSessions.id, tickets.webSessionId))

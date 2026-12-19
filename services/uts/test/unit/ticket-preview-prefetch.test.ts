@@ -1,8 +1,16 @@
 import { UTS_SANDBOX_WORKLOAD } from '@kilocode/uts-contracts';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DbClient from '../../src/db/client';
 import type { IdentityStore } from '../../src/db/client';
-import { browserSessions, previewSessions, refreshGrants, tickets } from '../../src/db/schema';
+import {
+  accounts,
+  browserSessions,
+  deviceSessions,
+  previewSessions,
+  refreshGrants,
+  tickets,
+} from '../../src/db/schema';
 import type { OrgsDirectory, SsoAuthority } from '../../src/sso-authority/ports';
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
@@ -51,10 +59,14 @@ function tableName(table: unknown): string {
   if (table === browserSessions) return 'browser_sessions';
   if (table === refreshGrants) return 'refresh_grants';
   if (table === previewSessions) return 'preview_sessions';
+  if (table === deviceSessions) return 'device_sessions';
+  if (table === accounts) return 'accounts';
   throw new Error('unexpected table');
 }
 
-function fakeDb(queries: QueryRecord[], rows: unknown[]) {
+const dialect = new PgDialect();
+
+function fakeDb(queries: QueryRecord[], rows: unknown[], whereSql?: string[]) {
   return {
     select() {
       const record: QueryRecord = { from: '', joins: [] };
@@ -71,7 +83,13 @@ function fakeDb(queries: QueryRecord[], rows: unknown[]) {
           record.joins.push(`left:${tableName(table)}`);
           return query;
         },
-        where() {
+        where(condition: unknown) {
+          if (whereSql !== undefined && condition !== undefined) {
+            const compiled = dialect.sqlToQuery(condition as never);
+            whereSql.push(
+              `${compiled.sql} ${JSON.stringify(compiled.params)}`.toLowerCase().replaceAll('"', '')
+            );
+          }
           queries.push(record);
           return Promise.resolve(rows);
         },
@@ -194,7 +212,18 @@ describe('ticket and preview-session authority prefetch', () => {
       return connectionGate.promise;
     });
     const { store, txCalls } = fakeStore(
-      fakeDb(queries, [{ accountId: 'acc-1', orgId: ORG_ID, connection: 'conn_ticket' }])
+      fakeDb(queries, [
+        {
+          accountId: 'acc-1',
+          orgId: ORG_ID,
+          connection: 'conn_ticket',
+          status: 'issued',
+          unexpired: true,
+          audience: 'aud',
+          purpose: 'preview',
+          resource: null,
+        },
+      ])
     );
     const ticketStore = identityStoreTickets(store, { orgs, sso });
 
@@ -238,12 +267,197 @@ describe('ticket and preview-session authority prefetch', () => {
     expect(sso).not.toHaveBeenCalled();
   });
 
+  it('short-circuits expired unconsumed tickets before authority RPCs and transactions', async () => {
+    const queries: QueryRecord[] = [];
+    const orgs = vi.fn<OrgsDirectory>();
+    const sso = vi.fn<SsoAuthority>();
+    const { store, txCalls } = fakeStore(
+      fakeDb(queries, [
+        {
+          accountId: 'acc-1',
+          orgId: ORG_ID,
+          connection: 'conn_ticket',
+          status: 'issued',
+          unexpired: false,
+          audience: 'aud',
+          purpose: 'preview',
+          resource: null,
+        },
+      ])
+    );
+    const ticketStore = identityStoreTickets(store, { orgs, sso });
+
+    await expect(
+      ticketStore.redeem('development', bytes(1), 'aud', 'preview', null)
+    ).resolves.toEqual({ outcome: 'unknown' });
+
+    expect(queries).toHaveLength(1);
+    expect(txCalls()).toBe(0);
+    expect(orgs).not.toHaveBeenCalled();
+    expect(sso).not.toHaveBeenCalled();
+    expect(mocks.redeemTicket).not.toHaveBeenCalled();
+  });
+
+  it('skips authority RPCs for consumed and mismatched tickets but still records audit in a transaction', async () => {
+    const cases = [
+      {
+        label: 'consumed',
+        row: {
+          status: 'consumed',
+          unexpired: false,
+          audience: 'aud',
+          purpose: 'preview',
+          resource: null,
+        },
+      },
+      {
+        label: 'audience mismatch',
+        row: {
+          status: 'issued',
+          unexpired: true,
+          audience: 'other-aud',
+          purpose: 'preview',
+          resource: null,
+        },
+      },
+      {
+        label: 'purpose mismatch',
+        row: {
+          status: 'issued',
+          unexpired: true,
+          audience: 'aud',
+          purpose: 'stream',
+          resource: null,
+        },
+      },
+      {
+        label: 'resource mismatch',
+        row: {
+          status: 'issued',
+          unexpired: true,
+          audience: 'aud',
+          purpose: 'preview',
+          resource: 'other-resource',
+        },
+      },
+    ] as const;
+    for (const { row } of cases) {
+      mocks.redeemTicket.mockClear();
+      const queries: QueryRecord[] = [];
+      const orgs = vi.fn<OrgsDirectory>();
+      const sso = vi.fn<SsoAuthority>();
+      const { store, txCalls } = fakeStore(
+        fakeDb(queries, [
+          {
+            accountId: 'acc-1',
+            orgId: ORG_ID,
+            connection: 'conn_ticket',
+            ...row,
+          },
+        ])
+      );
+      const ticketStore = identityStoreTickets(store, { orgs, sso });
+
+      await ticketStore.redeem('development', bytes(1), 'aud', 'preview', null);
+
+      expect(queries).toHaveLength(1);
+      expect(txCalls()).toBe(1);
+      expect(orgs).not.toHaveBeenCalled();
+      expect(sso).not.toHaveBeenCalled();
+      expect(mocks.redeemTicket).toHaveBeenCalledTimes(1);
+      const args = mocks.redeemTicket.mock.calls[0] ?? [];
+      expect(args[6]).toBeNull();
+      expect(args[7]).toBeNull();
+    }
+  });
+
+  it('filters non-live, wrong-client and non-root grants in presentedGrant before RPCs', async () => {
+    const queries: QueryRecord[] = [];
+    const whereSql: string[] = [];
+    const orgs = vi.fn<OrgsDirectory>();
+    const sso = vi.fn<SsoAuthority>();
+    const { store, txCalls } = fakeStore(fakeDb(queries, [], whereSql));
+    const ticketStore = identityStoreTickets(store, { orgs, sso });
+
+    await expect(
+      ticketStore.issue({
+        environment: 'development',
+        tokenHash: bytes(1),
+        grantId: '33333333-3333-4333-8333-333333333333',
+        clientId: 'kilo-mobile',
+        proof: { jkt: bytes(2) } as never,
+        ticketHash: bytes(3),
+        purpose: 'preview',
+        audience: 'cloud-agent-stream',
+        resource: null,
+      })
+    ).resolves.toEqual({ outcome: 'invalid_grant' });
+
+    expect(queries).toEqual([
+      { from: 'refresh_grants', joins: ['inner:accounts', 'inner:device_sessions'] },
+    ]);
+    expect(txCalls()).toBe(0);
+    expect(orgs).not.toHaveBeenCalled();
+    expect(sso).not.toHaveBeenCalled();
+    expect(whereSql).toHaveLength(1);
+    const sqlText = whereSql[0] ?? '';
+    expect(sqlText).toContain('refresh_grants.token_hash =');
+    expect(sqlText).toContain('refresh_grants.id =');
+    expect(sqlText).toContain('refresh_grants.client_id =');
+    expect(sqlText).toContain('refresh_grants.status =');
+    expect(sqlText).toContain('device_sessions.status =');
+    expect(sqlText).toContain('refresh_grants.expires_at > now()');
+    expect(sqlText).toContain('refresh_grants.idle_expires_at > now()');
+    expect(sqlText).toContain('refresh_grants.parent_grant_id is null');
+    expect(sqlText).not.toContain('accounts.status');
+  });
+
+  it('rejects disallowed scoped ticket targets before queries or transactions', async () => {
+    const queries: QueryRecord[] = [];
+    const orgs = vi.fn<OrgsDirectory>();
+    const sso = vi.fn<SsoAuthority>();
+    const { store, txCalls } = fakeStore(fakeDb(queries, []));
+    const ticketStore = identityStoreTickets(store, { orgs, sso });
+    const base = {
+      environment: 'development' as const,
+      tokenHash: bytes(1),
+      grantId: '33333333-3333-4333-8333-333333333333',
+      clientId: 'kilo-mobile',
+      proof: { jkt: bytes(2) } as never,
+      ticketHash: bytes(3),
+      purpose: 'stream' as const,
+      audience: 'cloud-agent-stream',
+      resource: null,
+      orgId: null,
+    };
+
+    await expect(
+      ticketStore.issueForScope({ ...base, scope: 'kilo-api:other', clientId: 'other-client' })
+    ).resolves.toEqual({ outcome: 'invalid_target' });
+
+    expect(queries).toHaveLength(0);
+    expect(txCalls()).toBe(0);
+    expect(orgs).not.toHaveBeenCalled();
+    expect(sso).not.toHaveBeenCalled();
+  });
+
   it('keeps a null ticket SSO connection and null organization off the Web ports', async () => {
     const queries: QueryRecord[] = [];
     const orgs = vi.fn<OrgsDirectory>();
     const sso = vi.fn<SsoAuthority>();
     const { store } = fakeStore(
-      fakeDb(queries, [{ accountId: 'acc-1', orgId: null, connection: null }])
+      fakeDb(queries, [
+        {
+          accountId: 'acc-1',
+          orgId: null,
+          connection: null,
+          status: 'issued',
+          unexpired: true,
+          audience: 'aud',
+          purpose: 'preview',
+          resource: null,
+        },
+      ])
     );
     const ticketStore = identityStoreTickets(store, { orgs, sso });
 

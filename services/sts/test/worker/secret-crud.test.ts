@@ -4136,6 +4136,183 @@ describe('secret-crud serve flow', () => {
     expect(result).toEqual({ ok: false, reason: 'not_configured' });
   });
 
+  it('cold-start migration adds missing columns to legacy ledger tables and preserves upsert semantics', async () => {
+    const now = Date.now();
+    const writeRequestId = 'legacy-write-request';
+    const releaseRequestId = 'legacy-release-request';
+    const legacyChallengeRequestId = 'legacy-challenge-request';
+    let stub = getSecretCrudStub(env, config);
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(`
+        DROP TABLE IF EXISTS secret_change_requests;
+        DROP TABLE IF EXISTS approval_challenges;
+        CREATE TABLE secret_change_requests (
+          id TEXT PRIMARY KEY,
+          operation TEXT NOT NULL,
+          folder TEXT NOT NULL,
+          key TEXT NOT NULL,
+          reason_code TEXT NOT NULL,
+          ticket_ref TEXT NOT NULL,
+          requester_sub TEXT NOT NULL,
+          status TEXT NOT NULL,
+          approver1_sub TEXT,
+          approver1_at INTEGER,
+          approver2_sub TEXT,
+          approver2_at INTEGER,
+          slot_token_hash TEXT,
+          slot_open_count INTEGER NOT NULL DEFAULT 0,
+          slot_expires_at INTEGER,
+          slot_consumed_at INTEGER,
+          infisical_version INTEGER,
+          failure_code TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE approval_challenges (
+          request_id TEXT NOT NULL,
+          approver_sub TEXT NOT NULL,
+          nonce_hash TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          consumed_at INTEGER,
+          PRIMARY KEY (request_id, approver_sub)
+        );
+      `);
+      const insertLegacyRow = (id: string, key: string, slotTokenHash: string) => {
+        state.storage.sql.exec(
+          `INSERT INTO secret_change_requests (
+             id, operation, folder, key, reason_code, ticket_ref, requester_sub, status,
+             approver1_sub, approver1_at, slot_token_hash, slot_expires_at, created_at, updated_at
+           ) VALUES (?, 'update', '/workloads/fly-app', ?, 'key_rotation', 'PR#1',
+             'requester-serve', 'approved_awaiting_write', 'admin-1', ?, ?, ?, ?, ?)`,
+          id,
+          key,
+          now,
+          slotTokenHash,
+          now + 3_600_000,
+          now,
+          now
+        );
+      };
+      insertLegacyRow(writeRequestId, 'APP_SECRET', 'legacy-slot-a');
+      insertLegacyRow(releaseRequestId, 'SHARED_KEY', 'legacy-slot-b');
+      state.storage.sql.exec(
+        `INSERT INTO approval_challenges (request_id, approver_sub, nonce_hash, expires_at, consumed_at)
+         VALUES (?, 'admin-1', 'legacy-nonce', ?, NULL)`,
+        legacyChallengeRequestId,
+        now + 60_000
+      );
+    });
+    await runInDurableObject(stub, (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+    stub = getSecretCrudStub(env, config);
+
+    // The first RPC re-instantiates the object and runs the cold-start schema reconciliation.
+    const submitted = await stub.submit({
+      id: 'post-migration-request',
+      operation: 'update',
+      folder: '/workloads/fly-app',
+      key: 'ORPHAN_CANDIDATE',
+      reasonCode: 'key_rotation',
+      ticketRef: 'PR#2',
+      requesterSub: 'requester-serve',
+      now,
+    });
+    expect(submitted).toMatchObject({ ok: true });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const migrated = state.storage.sql
+        .exec<{
+          rejected_by_sub: string | null;
+          claim_attempt_id: string | null;
+          settlement_auth_attempt_id: string | null;
+          slot_open_count: number;
+        }>(
+          `SELECT rejected_by_sub, claim_attempt_id, settlement_auth_attempt_id, slot_open_count
+           FROM secret_change_requests WHERE id = ?`,
+          writeRequestId
+        )
+        .one();
+      expect(migrated).toEqual({
+        rejected_by_sub: null,
+        claim_attempt_id: null,
+        settlement_auth_attempt_id: null,
+        slot_open_count: 0,
+      });
+      expect(
+        state.storage.sql
+          .exec<{ decision: string }>(
+            'SELECT decision FROM approval_challenges WHERE request_id = ?',
+            legacyChallengeRequestId
+          )
+          .one()
+      ).toEqual({ decision: 'approve' });
+    });
+
+    const consumed = await stub.consumeSlot({
+      requestId: writeRequestId,
+      requesterSub: 'requester-serve',
+      slotTokenHash: 'legacy-slot-a',
+      protocolVersion: 2,
+      now,
+    });
+    expect(consumed).toMatchObject({ ok: true });
+    const afterConsume = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ claim_attempt_id: string | null; settlement_auth_attempt_id: string | null }>(
+          `SELECT claim_attempt_id, settlement_auth_attempt_id
+           FROM secret_change_requests WHERE id = ?`,
+          writeRequestId
+        )
+        .one()
+    );
+    expect(afterConsume.claim_attempt_id).not.toBeNull();
+    expect(afterConsume.settlement_auth_attempt_id).toBe(afterConsume.claim_attempt_id);
+
+    const executed = await stub.markExecuted({
+      requestId: writeRequestId,
+      requesterSub: 'requester-serve',
+      infisicalVersion: 7,
+      now: now + 1,
+    });
+    expect(executed).toMatchObject({ ok: true });
+    await expect(
+      runInDurableObject(stub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ settlement_auth_attempt_id: string | null }>(
+            'SELECT settlement_auth_attempt_id FROM secret_change_requests WHERE id = ?',
+            writeRequestId
+          )
+          .one()
+      )
+    ).resolves.toEqual({ settlement_auth_attempt_id: afterConsume.claim_attempt_id });
+
+    const consumedForRelease = await stub.consumeSlot({
+      requestId: releaseRequestId,
+      requesterSub: 'requester-serve',
+      slotTokenHash: 'legacy-slot-b',
+      protocolVersion: 2,
+      now,
+    });
+    expect(consumedForRelease).toMatchObject({ ok: true });
+    const released = await stub.releaseExecution({
+      requestId: releaseRequestId,
+      requesterSub: 'requester-serve',
+      now: now + 2,
+    });
+    expect(released).toMatchObject({ ok: true });
+    await expect(
+      runInDurableObject(stub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ settlement_auth_attempt_id: string | null; status: string }>(
+            'SELECT settlement_auth_attempt_id, status FROM secret_change_requests WHERE id = ?',
+            releaseRequestId
+          )
+          .one()
+      )
+    ).resolves.toEqual({ settlement_auth_attempt_id: null, status: 'approved_awaiting_write' });
+  });
+
   it('caps active requests per requester at five', async () => {
     const stub = getSecretCrudStub(env, config);
     let accepted = 0;

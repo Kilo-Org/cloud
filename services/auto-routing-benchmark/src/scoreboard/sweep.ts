@@ -261,7 +261,7 @@ export function containerTtftMs(lines: string[], startedAt: number): number | nu
   return null;
 }
 
-function median(values: number[]): number | null {
+export function median(values: number[]): number | null {
   if (values.length === 0) return null;
   values.sort((a, b) => a - b);
   const middle = Math.floor(values.length / 2);
@@ -279,6 +279,25 @@ export function isGradedSweepResult(
       result.error === 'Container response is missing answer content')
   );
 }
+export function summarizeSweepResults(results: readonly SweepResult[]) {
+  const graded = results.filter(isGradedSweepResult);
+  const costs = graded.flatMap(result => (result.costUsd === null ? [] : [result.costUsd]));
+  const latencies = graded.map(result => result.latencyMs);
+  const ttfts = graded.flatMap(result => (result.ttftMs == null ? [] : [result.ttftMs]));
+  return {
+    cases: graded.length,
+    pricedCases: costs.length,
+    errors: results.length - graded.length,
+    accuracy:
+      graded.length > 0
+        ? graded.reduce((sum, result) => sum + result.score, 0) / graded.length
+        : null,
+    avgCostUsd: costs.length > 0 ? costs.reduce((sum, cost) => sum + cost, 0) / costs.length : null,
+    p50LatencyMs: median(latencies),
+    p50TtftMs: median(ttfts),
+  };
+}
+
 export function summarizeSweep(pairs: OfflineSweep['pairs']): OfflineSweep['summaries'] {
   return pairs.flatMap(pair => {
     const groups = new Map<string, SweepResult[]>();
@@ -289,25 +308,18 @@ export function summarizeSweep(pairs: OfflineSweep['pairs']): OfflineSweep['summ
       else groups.set(key, [result]);
     }
     return [...groups.values()].map(results => {
-      const graded = results.filter(isGradedSweepResult);
-      const costs = graded.flatMap(result => (result.costUsd === null ? [] : [result.costUsd]));
-      const latencies = graded.map(result => result.latencyMs);
-      const ttfts = graded.flatMap(result => (result.ttftMs == null ? [] : [result.ttftMs]));
+      const metrics = summarizeSweepResults(results);
       return {
         model: pair.model,
         variant: pair.variant,
         routeKey: results[0].routeKey,
         split: results[0].split,
-        accuracy:
-          graded.length > 0
-            ? graded.reduce((sum, result) => sum + result.score, 0) / graded.length
-            : null,
-        cases: graded.length,
-        errors: results.length - graded.length,
-        avgCostUsd:
-          costs.length > 0 ? costs.reduce((sum, cost) => sum + cost, 0) / costs.length : null,
-        p50LatencyMs: median(latencies),
-        p50TtftMs: median(ttfts),
+        accuracy: metrics.accuracy,
+        cases: metrics.cases,
+        errors: metrics.errors,
+        avgCostUsd: metrics.avgCostUsd,
+        p50LatencyMs: metrics.p50LatencyMs,
+        p50TtftMs: metrics.p50TtftMs,
       };
     });
   });

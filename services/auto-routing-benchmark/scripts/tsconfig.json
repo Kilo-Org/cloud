@@ -13,6 +13,7 @@
     "../src/bindings.d.ts",
     "router-runtime.ts",
     "router-isolated-worker.ts",
-    "render-deployed-custom-table.ts"
+    "render-deployed-custom-table.ts",
+    "screen-candidates.ts"
   ]
 }

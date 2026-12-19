@@ -20,7 +20,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import type { BenchmarkModelSummaryWithRun } from './db';
 import type { OfflineSweep } from './scoreboard/schema';
-import { isGradedSweepResult } from './scoreboard/sweep';
+import { isGradedSweepResult, median } from './scoreboard/sweep';
 
 export const MIN_COMPLEXITY_CASES = 6;
 
@@ -41,13 +41,6 @@ type ComplexityBucketAccumulator = {
 };
 
 type ComplexitySummary = OfflineSweep['summaries'][number];
-
-function medianMetric(values: number[]): number | null {
-  if (values.length === 0) return null;
-  values.sort((a, b) => a - b);
-  const middle = Math.floor(values.length / 2);
-  return values.length % 2 === 0 ? (values[middle - 1] + values[middle]) / 2 : values[middle];
-}
 
 export function buildEffortByComplexity(
   routes: RoutingTable['routes'],
@@ -127,8 +120,8 @@ export function buildEffortByComplexity(
         cases: acc.cases,
         errors: acc.total - acc.cases,
         avgCostUsd: acc.costCount > 0 ? acc.costSum / acc.costCount : null,
-        p50LatencyMs: medianMetric(acc.latencies),
-        p50TtftMs: medianMetric(acc.ttfts),
+        p50LatencyMs: median(acc.latencies),
+        p50TtftMs: median(acc.ttfts),
       };
       const summaryKey = `${accKey}\u0000${pair.model}`;
       const summaries = summariesByKey.get(summaryKey);

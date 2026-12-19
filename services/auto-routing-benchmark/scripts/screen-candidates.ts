@@ -36,6 +36,7 @@ import {
 import {
   requestDirectSweepCompletion,
   selectSweepCases,
+  summarizeSweepResults,
   type SweepTokenUsage,
 } from '../src/scoreboard/sweep';
 
@@ -322,43 +323,26 @@ export function* screenCandidateJobs(
   }
 }
 
-function median(values: number[]): number | null {
-  if (values.length === 0) return null;
-  values.sort((a, b) => a - b);
-  const middle = Math.floor(values.length / 2);
-  return values.length % 2 === 0 ? (values[middle - 1] + values[middle]) / 2 : values[middle];
-}
-
 export function screenMetrics(
   results: readonly Result[],
   pricing: CandidatePricing,
   profile: ProductionTokenProfile | null
 ): ScreenMetrics {
-  const graded = results.filter(
-    (result): result is Result & { score: number } =>
-      result.score !== null &&
-      (result.error === null ||
-        result.error === 'usage_missing' ||
-        result.error === 'OpenRouter response is missing answer content')
-  );
-  const accuracy =
-    graded.length > 0
-      ? graded.reduce((sum, result) => sum + result.score, 0) / graded.length
-      : null;
-  const costs = graded.flatMap(result => (result.costUsd === null ? [] : [result.costUsd]));
-  const avgCostUsd =
-    costs.length > 0 ? costs.reduce((sum, cost) => sum + cost, 0) / costs.length : null;
+  const metrics = summarizeSweepResults(results);
   return {
-    cases: graded.length,
-    pricedCases: costs.length,
-    errors: results.length - graded.length,
-    accuracy,
-    wilsonLowerBound: accuracy === null ? null : wilsonLowerBound(accuracy, graded.length),
-    avgCostUsd,
+    cases: metrics.cases,
+    pricedCases: metrics.pricedCases,
+    errors: metrics.errors,
+    accuracy: metrics.accuracy,
+    wilsonLowerBound:
+      metrics.accuracy === null ? null : wilsonLowerBound(metrics.accuracy, metrics.cases),
+    avgCostUsd: metrics.avgCostUsd,
     estimatedRequestCostUsd:
-      avgCostUsd === null ? null : estimateRequestCostUsd({ avgCostUsd, pricing }, profile),
-    p50LatencyMs: median(graded.map(result => result.latencyMs)),
-    p50TtftMs: median(graded.flatMap(result => (result.ttftMs == null ? [] : [result.ttftMs]))),
+      metrics.avgCostUsd === null
+        ? null
+        : estimateRequestCostUsd({ avgCostUsd: metrics.avgCostUsd, pricing }, profile),
+    p50LatencyMs: metrics.p50LatencyMs,
+    p50TtftMs: metrics.p50TtftMs,
   };
 }
 

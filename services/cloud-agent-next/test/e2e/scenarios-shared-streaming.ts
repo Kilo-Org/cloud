@@ -37,18 +37,22 @@ function deltaCount(events: readonly StreamEvent[]): number {
 }
 
 /**
- * chunked-streaming: drives `__fake__:slow:<n>:<ms>` (default 5:50). The fake
- * emits <n> assistant content chunks separated by <ms>ms delays. Assert the turn
- * completes and multiple `message.part.delta` events are observed downstream,
- * proving SSE chunks are not coalesced into one event.
+ * Shared lifecycle for the streaming scenarios: start a turn, open its stream
+ * before observing the container, wait for the terminal, then report the delta
+ * count. Each caller supplies its completion assertion and error-message shape.
  */
-async function runChunkedStreaming(
-  args: LifecycleArgs,
-  env: ScenarioEnvironment
-): Promise<LifecycleResult> {
+async function runStreamingScenario(input: {
+  name: string;
+  args: LifecycleArgs;
+  env: ScenarioEnvironment;
+  directive: string;
+  complete: (deltas: number, terminal: StreamEvent | null, messageId: string) => boolean;
+  formatError: (phase: string, error: unknown) => string;
+  eventsOnError: (stream: StreamConnection | undefined) => StreamEvent[];
+}): Promise<LifecycleResult> {
+  const { name, args, env, directive, complete, formatError, eventsOnError } = input;
   const start = Date.now();
   const { config, conversation, timeoutMs = 60_000, api = 'unified' } = args;
-  const directive = conversation && conversation !== '_' ? conversation : 'slow:5:50';
   let stream: StreamConnection | undefined;
   let phase = 'start session';
   try {
@@ -64,7 +68,7 @@ async function runChunkedStreaming(
     if (container === null) {
       stream.close();
       return {
-        name: 'chunked-streaming',
+        name,
         conversation,
         ok: false,
         message: 'sandbox did not appear',
@@ -79,22 +83,21 @@ async function runChunkedStreaming(
     stream.close();
 
     const deltas = deltaCount(events);
-    const ok = isMessageCompleted(terminal, session.messageId);
     return {
-      name: 'chunked-streaming',
+      name,
       conversation,
-      ok: ok && deltas >= 2,
+      ok: complete(deltas, terminal, session.messageId),
       message: `terminal=${terminal?.streamEventType ?? 'none'}, deltas=${deltas}`,
       events,
       durationMs: Date.now() - start,
     };
   } catch (error) {
     return {
-      name: 'chunked-streaming',
+      name,
       conversation,
       ok: false,
-      message: `${phase}: ${errorMessage(error)}`,
-      events: stream?.events ?? [],
+      message: formatError(phase, error),
+      events: eventsOnError(stream),
       durationMs: Date.now() - start,
     };
   } finally {
@@ -107,6 +110,30 @@ async function runChunkedStreaming(
 }
 
 /**
+ * chunked-streaming: drives `__fake__:slow:<n>:<ms>` (default 5:50). The fake
+ * emits <n> assistant content chunks separated by <ms>ms delays. Assert the turn
+ * completes and multiple `message.part.delta` events are observed downstream,
+ * proving SSE chunks are not coalesced into one event.
+ */
+async function runChunkedStreaming(
+  args: LifecycleArgs,
+  env: ScenarioEnvironment
+): Promise<LifecycleResult> {
+  const { conversation } = args;
+  const directive = conversation && conversation !== '_' ? conversation : 'slow:5:50';
+  return runStreamingScenario({
+    name: 'chunked-streaming',
+    args,
+    env,
+    directive,
+    complete: (deltas, terminal, messageId) =>
+      isMessageCompleted(terminal, messageId) && deltas >= 2,
+    formatError: (phase, error) => `${phase}: ${errorMessage(error)}`,
+    eventsOnError: stream => stream?.events ?? [],
+  });
+}
+
+/**
  * empty-response: drives `__fake__:idle` so the fake emits a single empty
  * assistant chunk + finish + [DONE]. Assert the worker tolerates a zero-content
  * assistant message — the session completes with no `message.part.delta`.
@@ -115,59 +142,16 @@ async function runEmptyResponse(
   args: LifecycleArgs,
   env: ScenarioEnvironment
 ): Promise<LifecycleResult> {
-  const start = Date.now();
-  const { config, conversation, timeoutMs = 60_000, api = 'unified' } = args;
-  let stream: StreamConnection | undefined;
-  try {
-    const session = await startSession(config, { prompt: fakeDirective('idle') }, api);
-    stream = openStream(config, session.cloudAgentSessionId, { replay: false });
-    const container = await requireContainer(
-      env.sessionSandbox,
-      session,
-      DEFAULT_SANDBOX_TIMEOUT_MS
-    );
-    if (container === null) {
-      stream.close();
-      return {
-        name: 'empty-response',
-        conversation,
-        ok: false,
-        message: 'sandbox did not appear',
-        events: [],
-        durationMs: Date.now() - start,
-      };
-    }
-
-    const terminal = await stream.waitForTerminal(timeoutMs, session.messageId);
-    const events = [...stream.events];
-    stream.close();
-
-    const deltas = deltaCount(events);
-    const completed = isMessageCompleted(terminal, session.messageId);
-    return {
-      name: 'empty-response',
-      conversation,
-      ok: completed && deltas === 0,
-      message: `terminal=${terminal?.streamEventType ?? 'none'}, deltas=${deltas}`,
-      events,
-      durationMs: Date.now() - start,
-    };
-  } catch (error) {
-    return {
-      name: 'empty-response',
-      conversation,
-      ok: false,
-      message: `threw: ${errorMessage(error)}`,
-      events: [],
-      durationMs: Date.now() - start,
-    };
-  } finally {
-    try {
-      stream?.close();
-    } catch {
-      // A close failure must not replace the scenario result.
-    }
-  }
+  return runStreamingScenario({
+    name: 'empty-response',
+    args,
+    env,
+    directive: 'idle',
+    complete: (deltas, terminal, messageId) =>
+      isMessageCompleted(terminal, messageId) && deltas === 0,
+    formatError: (_phase, error) => `threw: ${errorMessage(error)}`,
+    eventsOnError: () => [],
+  });
 }
 
 export const STREAMING_SHARED_SCENARIOS: Record<string, SharedScenario> = {

@@ -1,4 +1,3 @@
-import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
@@ -25,11 +24,6 @@ import type {
   SandboxSessionV2,
 } from '../../src/control-plane/session/session-do.js';
 import { controlPlaneMessages, events } from '../../src/control-plane/session/sqlite-schema.js';
-import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  StopResult,
-} from '../../src/sandbox-control/provider.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { BOT_SESSION_ID } from '../../src/bot-work-grant.js';
 import { sessionDoName } from '../../src/session-identity.js';
@@ -49,16 +43,12 @@ import type {
   PublishCloudAgentSessionStatusParams,
   RecordCloudAgentSessionHarnessParams,
 } from '@kilocode/session-ingest-contracts';
-import {
-  createFakeCredentialBroker,
-  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-  installFakeSandboxEnv,
-} from './helpers/fake-credentials.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
+import { createFakeProvider } from './helpers/fake-provider.js';
+import { installSandbox } from './helpers/sandbox-fixture.js';
 import { waitFor } from './wait-for.js';
 import { router } from '../../src/router/auth.js';
 import { createSessionManagementHandlers } from '../../src/router/handlers/session-management.js';
-import { installFakeProvider } from './helpers/sandbox-seams.js';
 
 const stopTestAccess = vi.hoisted(() => new Map<string, string>());
 vi.mock(import('../../src/session-access.js'), async importOriginal => {
@@ -74,9 +64,7 @@ vi.mock(import('../../src/session-access.js'), async importOriginal => {
   };
 });
 
-type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
-const sandboxes = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace }).SANDBOX_CONTROL;
 const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDBOX_SESSION;
 
 const USER_ID = 'user_123';
@@ -192,54 +180,6 @@ function promptPayload(messageId: string, prompt = 'hello'): ControlPlanePromptP
     turn: { type: 'prompt', prompt },
     agent: { mode: 'code', model: 'test/model' },
   };
-}
-
-function createFakeProvider(): { adapter: ProviderAdapter; createCalls: number } {
-  const provider = { adapter: null as unknown as ProviderAdapter, createCalls: 0 };
-  provider.adapter = {
-    async ensureBillingAdmission() {},
-    async create(intent: ProviderCreateIntent) {
-      provider.createCalls += 1;
-      return { providerRef: `mem_${intent.intentId}` };
-    },
-    async launch() {
-      return { startSource: 'image' as const };
-    },
-    async observe(ref) {
-      return { status: 'active', ...(ref === null ? {} : { providerRef: ref }) };
-    },
-    async stop() {
-      return 'terminal' as StopResult;
-    },
-    async ensureLeaseAtLeast() {},
-    async applyContainedCredentials() {},
-    async logs() {
-      return '';
-    },
-  };
-  return provider;
-}
-
-async function installSandbox(
-  sandboxId: string,
-  provider: ProviderAdapter
-): Promise<DurableObjectStub<SandboxControlV2>> {
-  const sandboxStub = sandboxes.getByName(sandboxId);
-  const broker = createFakeCredentialBroker();
-  await runInDurableObject(sandboxStub, async instance => {
-    await instance.getAllocationState();
-    // Isolated sessions address their containment namespace by `ses-` prefix.
-    installFakeSandboxEnv(instance, broker, {
-      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-      WORKER_URL: 'https://control.test',
-      KILOCODE_BACKEND_BASE_URL: 'https://control.test',
-      KILO_OPENROUTER_BASE: 'https://control.test',
-      KILO_SESSION_INGEST_URL: 'https://control.test',
-    });
-    installFakeRuntimeProxyPeer(instance);
-    installFakeProvider(instance, provider);
-  });
-  return sandboxStub;
 }
 
 async function readSandboxRouteRow(
@@ -2445,7 +2385,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     // session: proves the DO records the given selection and never re-derives (H2).
     const providedSandboxId = await generateSandboxId('other_session');
     const provider = createFakeProvider();
-    const sandboxStub = await installSandbox(providedSandboxId, provider.adapter);
+    const sandboxStub = await installSandbox(providedSandboxId, provider);
 
     const sessionStub = sessions.getByName(sessionId);
     const firstMessageId = messageId();
@@ -2524,7 +2464,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     const identityPath = getWorktreeWorkspacePath(ORG_ID, USER_ID, worktreeId);
     const sandboxId = await generateSandboxId(sessionId);
     const provider = createFakeProvider();
-    const sandboxStub = await installSandbox(sandboxId, provider.adapter);
+    const sandboxStub = await installSandbox(sandboxId, provider);
 
     const startStub = sessions.getByName(sessionId);
     await startStub.createSessionWithInitialAdmission({
@@ -2639,7 +2579,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const provider = createFakeProvider();
-    await installSandbox(sandboxId, provider.adapter);
+    await installSandbox(sandboxId, provider);
     const sessionStub = sessions.getByName(sessionId);
     const first = messageId();
     const second = messageId();

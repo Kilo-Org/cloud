@@ -4,7 +4,7 @@ import {
   cloud_agent_environment_setup_runs,
   cloud_agent_environment_vars,
 } from '@kilocode/db/schema';
-import { encryptWithPublicKey } from '@kilocode/encryption';
+import { bindEnvelopeAad, encryptWithPublicKey } from '@kilocode/encryption';
 import { and, eq, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import {
@@ -29,7 +29,10 @@ import {
 } from '@kilocode/worker-utils/network-secrets';
 import { assertValidEnvironmentKey, validateEnvironmentSecretValue } from './environment-contracts';
 
-/** A Cloudflare row seals the value to the Worker; an EC2 row names its stack's SSM version. */
+/**
+ * A Cloudflare row seals the value to the Worker, as a legacy RSA or a GCP KMS envelope; an EC2
+ * row names its stack's SSM version.
+ */
 const storedNetworkValueSchema = z.union([
   z.object({ network: networkSecretEnvelopeSchema }).strict(),
   z.object({ aws: awsNetworkSecretRefSchema }).strict(),
@@ -50,8 +53,8 @@ export function storedAwsNetworkSecret(value: string): AwsNetworkSecretRef | und
   }
 }
 
-function storeShape(value: StoredNetworkValue) {
-  return 'aws' in value ? { aws: value.aws } : { envelope: value.network };
+function storeShape(value: StoredNetworkValue, aad: () => string) {
+  return 'aws' in value ? { aws: value.aws } : { envelope: bindEnvelopeAad(value.network, aad) };
 }
 
 /**
@@ -71,7 +74,10 @@ export function networkSecretAllocationStore(
   const error =
     count > 0 && store === null
       ? networkSecretStoreError(null, [{}])
-      : networkSecretStoreError(store, retained.map(storeShape));
+      : networkSecretStoreError(
+          store,
+          retained.map(value => ('aws' in value ? { aws: value.aws } : { envelope: value.network }))
+        );
   if (error) throw new TRPCError({ code: 'BAD_REQUEST', message: error });
   return store ?? 'envelope';
 }
@@ -256,16 +262,23 @@ export function assertNetworkSecretKeySpace(
   }
 }
 
-export function storedNetworkSecret(variable: {
-  value: string;
-  allowedHosts: string[] | null;
-  locations: string[] | null;
-}): NetworkSecrets[string] {
+/**
+ * A loaded network secret row. `aad` derives the row-identity AAD, attached only to a KMS
+ * envelope so the Worker can open it after the row is gone from view.
+ */
+export function storedNetworkSecret(
+  variable: {
+    value: string;
+    allowedHosts: string[] | null;
+    locations: string[] | null;
+  },
+  aad: () => string
+): NetworkSecrets[string] {
   return {
     ...networkSecretStoredPolicySchema.parse({
       allowedHosts: variable.allowedHosts,
       locations: variable.locations,
     }),
-    ...storeShape(parseStoredNetworkValue(variable.value)),
+    ...storeShape(parseStoredNetworkValue(variable.value), aad),
   };
 }

@@ -1277,7 +1277,6 @@ async function allocateNewSession(
       ctx.env,
       { userId: ctx.userId, orgId },
       requestedAllocation,
-      input.repository.type,
       capability,
       ctx.executionCtx
     );
@@ -2065,17 +2064,10 @@ export async function registerNewSession(
   options?: { billingOrigin?: string; signal?: AbortSignal }
 ): Promise<SessionRegistrationResult> {
   assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
-  const input = await withTrustedCodeReviewAllocationFallback(rawInput, {
-    env: ctx.env,
-    userId: ctx.userId,
-    repositoryType: rawInput.repository.type,
-    ...(options?.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
-    ...(ctx.internalServiceWorkload === undefined
-      ? {}
-      : { internalServiceWorkload: ctx.internalServiceWorkload }),
-    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
-    ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
-  });
+  const input = await withTrustedCodeReviewAllocationFallback(
+    rawInput,
+    trustedCodeReviewFallbackArgs(ctx, options)
+  );
   const reportStore = createCloudAgentReportStore(getPgDb(ctx.env));
   let allocation: NewSessionAllocation;
   try {
@@ -2412,17 +2404,10 @@ export async function startNewSession(
   assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
   // A ledger create has resolved the saved allocation already; this is a no-op then.
   const resolved = await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options));
-  const input = await withTrustedCodeReviewAllocationFallback(resolved, {
-    env: ctx.env,
-    userId: ctx.userId,
-    repositoryType: resolved.repository.type,
-    ...(options?.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
-    ...(ctx.internalServiceWorkload === undefined
-      ? {}
-      : { internalServiceWorkload: ctx.internalServiceWorkload }),
-    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
-    ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
-  });
+  const input = await withTrustedCodeReviewAllocationFallback(
+    resolved,
+    trustedCodeReviewFallbackArgs(ctx, options)
+  );
   const reportStore = ledger?.reportStore ?? createCloudAgentReportStore(getPgDb(ctx.env));
   const allocation = await allocateSessionForCreate(input, ctx, reportStore, options, ledger);
   return registerAndAdmitInitialTurn(input, ctx, reportStore, options, allocation, ledger);
@@ -2459,6 +2444,22 @@ function savedAllocationArgs(
     ctx: ctx.executionCtx,
     userId: ctx.userId,
     ...(options?.billingOrigin ? { billingOrigin: options.billingOrigin } : {}),
+  };
+}
+
+function trustedCodeReviewFallbackArgs(
+  ctx: SessionRegistrationContext,
+  options?: { billingOrigin?: string }
+) {
+  return {
+    env: ctx.env,
+    userId: ctx.userId,
+    ...(options?.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
+    ...(ctx.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: ctx.internalServiceWorkload }),
+    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
+    ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
   };
 }
 
@@ -2865,7 +2866,6 @@ export async function createSessionWithLedger(
     // so the trusted review drops an unavailable one here instead of failing
     // after admission.
     const capabilities = await getSandboxSelectionCapabilities(ctx.env, owner, {
-      repositoryType: input.repository.type,
       ...(capability ? { capability } : {}),
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
     });
@@ -2903,7 +2903,6 @@ export async function createSessionWithLedger(
             ctx.env,
             owner,
             allocation,
-            input.repository.type,
             capability,
             ctx.executionCtx
           );

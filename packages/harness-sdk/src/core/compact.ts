@@ -1,10 +1,10 @@
 import { Effect, Option, Ref, Stream } from 'effect';
 import { ModelError, type ModelUsage, type StopReason } from './model.js';
-import { appendTurn, sinceSummary } from './session.js';
+import { sessionRequest } from './request.js';
+import { appendTurn } from './session.js';
 import { onStore, type StoreError } from './storage.js';
 import { countUsage } from './usage.js';
 import { makeTurn } from './turn.js';
-import { definitionsOf } from './tool.js';
 import type { Wiring } from './wiring.js';
 
 /**
@@ -99,47 +99,25 @@ const checkedSummary = (said: string, stop: StopReason): Effect.Effect<string, M
  */
 const summaryOf = (wiring: Wiring): Effect.Effect<string, ModelError> =>
   Effect.flatMap(Ref.get(wiring.state), session => {
-    const prompt = wiring.assembler.assemble({
-      system: wiring.system,
-      turns: sinceSummary(session.turns),
+    const request = sessionRequest(wiring, session, {
+      maxTokens: wiring.summaryTokens ?? defaultSummaryTokens,
+      instruction,
     });
-    const tools = definitionsOf(wiring.tools, wiring.inlineFor);
-    return wiring.client
-      .stream({
-        prompt: {
-          system: prompt.system,
-          messages: [
-            ...prompt.messages,
-            { role: 'user', parts: [{ kind: 'text', text: instruction }], cache: false },
-          ],
-        },
-        model: wiring.model,
-        maxTokens: wiring.summaryTokens ?? defaultSummaryTokens,
-        ...(wiring.effort === undefined ? {} : { effort: wiring.effort }),
-        /* The same key every other call of this session carries. The gateway
-           reads it as the session, so without it the summary routes on its own
-           and pays full price for a prefix the session already has cached. */
-        cacheKey: wiring.id,
-        /* The tools sit in front of the system prompt on the wire, so a
-           summary sent without them changes the prefix from byte 0 and cannot
-           hit the cache entry the session just wrote. */
-        ...(tools.length === 0 ? {} : { tools }),
-      })
-      .pipe(
-        Stream.tap(event => (event.kind === 'done' ? countUsage(wiring, event) : Effect.void)),
-        Stream.runFold(
-          (): { said: string; stop: StopReason } => ({ said: '', stop: 'unknown' }),
-          (held, event) => {
-            if (event.kind === 'delta') {
-              held.said += event.text;
-            } else if (event.kind === 'done') {
-              held.stop = event.stop;
-            }
-            return held;
+    return wiring.client.stream(request).pipe(
+      Stream.tap(event => (event.kind === 'done' ? countUsage(wiring, event) : Effect.void)),
+      Stream.runFold(
+        (): { said: string; stop: StopReason } => ({ said: '', stop: 'unknown' }),
+        (held, event) => {
+          if (event.kind === 'delta') {
+            held.said += event.text;
+          } else if (event.kind === 'done') {
+            held.stop = event.stop;
           }
-        ),
-        Effect.flatMap(({ said, stop }) => checkedSummary(said, stop))
-      );
+          return held;
+        }
+      ),
+      Effect.flatMap(({ said, stop }) => checkedSummary(said, stop))
+    );
   });
 
 /**

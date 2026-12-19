@@ -5,6 +5,7 @@ import { gitCommitSigningFacadeUrl } from '../../runtime-credential-proxy.js';
 import { snapshotRestorePending } from './workspace-snapshot.js';
 import { withTimeout } from '@kilocode/worker-utils';
 import { readCloudAgentNextSecret } from '../../secrets.js';
+import { cloudAgentEnvelopeKeys } from '../../kms-envelope.js';
 import {
   CLOUD_AGENT_MCP_URL_OVERRIDE_KEY,
   INVALID_CLOUD_AGENT_MCP_URL_OVERRIDE,
@@ -1705,14 +1706,17 @@ async function sendPreparedRouteFrame(
     return;
   }
   const cloudAgentMcp = await tryIssueCloudAgentMcpGrant(platform, cred, owners, latest);
-  const privateKey = await readCloudAgentNextSecret(
-    platform.env(),
-    'AGENT_ENV_VARS_PRIVATE_KEY',
-    secretsContext(platform)
-  ).catch(() => undefined);
+  // The legacy RSA key is read only when a legacy envelope needs it.
+  const keys = cloudAgentEnvelopeKeys(platform.env(), 'cloud-agent-env', () =>
+    readCloudAgentNextSecret(
+      platform.env(),
+      'AGENT_ENV_VARS_PRIVATE_KEY',
+      secretsContext(platform)
+    ).catch(() => undefined)
+  );
   let frame: MaterializedPrepareFrame;
   try {
-    frame = owners.routes.prepareFrame(latest, socket, privateKey);
+    frame = await owners.routes.prepareFrame(latest, socket, keys);
   } catch (error) {
     logPrepareFrameMaterializationFailure(platform, latest, error);
     await owners.routes.failAttempt(sessionId, attemptId, materializationStage(error));

@@ -7,6 +7,7 @@ import {
 } from '../../src/sandbox-control/session-credentials.js';
 import { mintNetworkSecretGrants } from '../../src/network-secrets/grants.js';
 import type { ScmAdmissionContext } from '../../src/scm-broker/admission.js';
+import { cloudAgentEnvelopeKeys } from '../../src/kms-envelope.js';
 
 export async function networkSecretFixture() {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -77,6 +78,7 @@ export async function networkSecretFixture() {
     deps,
     preparation,
     privateKeyPem,
+    keys: cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => privateKeyPem),
     snapshot,
     value,
     alias: networkSecrets[0].alias,

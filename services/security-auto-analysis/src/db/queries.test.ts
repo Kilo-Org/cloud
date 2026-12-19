@@ -5,6 +5,7 @@ import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils
 import { resolveSecurityAgentModels } from '../types.js';
 import {
   claimRowsForOwner,
+  getSecurityFindingStatusById,
   getSecurityFindingsByIds,
   parseSecurityConfig,
   reconcileStaleAnalysisQueueRows,
@@ -514,5 +515,23 @@ describe('reconcileStaleAnalysisQueueRows', () => {
       requeuedPendingCount: 0,
       failedRunningCount: 0,
     });
+  });
+});
+
+describe('getSecurityFindingStatusById', () => {
+  it('selects only the scalar status column and returns null when absent', async () => {
+    const select = vi.fn((_selection: object) => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [],
+        }),
+      }),
+    }));
+
+    await expect(
+      getSecurityFindingStatusById({ select } as never, 'finding-1')
+    ).resolves.toBeNull();
+
+    expect(Object.keys(select.mock.calls[0]![0])).toEqual(['status']);
   });
 });

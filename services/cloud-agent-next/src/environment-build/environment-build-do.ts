@@ -22,7 +22,7 @@ import {
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { getPgDb } from '../db/pg.js';
 import { logger } from '../logger.js';
-import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../utils/encryption.js';
+import { cloudAgentEnvelopeKeys, openStoredSecrets } from '../kms-envelope.js';
 import type { Env, SandboxId } from '../types.js';
 import type {
   EnvironmentBuildEvents,
@@ -251,12 +251,13 @@ export class EnvironmentBuild extends DurableObject<Env> {
       },
       preparation: createBuilderPreparation({
         scm: { 'aws-ec2': aws, 'cloudflare-containers': nativeScm },
-        decryptSecrets: async encrypted =>
-          mergeEnvVarsWithSecrets(
-            {},
-            encrypted as EncryptedSecrets,
-            await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', this.ctx).catch(
-              () => undefined
+        decryptSecrets: encrypted =>
+          openStoredSecrets(
+            encrypted,
+            cloudAgentEnvelopeKeys(env, 'cloud-agent-env', () =>
+              readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', this.ctx).catch(
+                () => undefined
+              )
             )
           ),
       }),

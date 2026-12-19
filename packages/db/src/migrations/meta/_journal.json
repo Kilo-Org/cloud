@@ -3690,6 +3690,13 @@
       "when": 1797685037502,
       "tag": "0526_cli_sessions_v2_user_cloud_agent_created_index",
       "breakpoints": true
+    },
+    {
+      "idx": 527,
+      "version": "7",
+      "when": 1797685037503,
+      "tag": "0527_claude_billing_connections_owner_lookup_indexes",
+      "breakpoints": true
     }
   ]
 }

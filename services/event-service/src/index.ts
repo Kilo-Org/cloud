@@ -288,8 +288,9 @@ function acceptsWebSocketProtocol(header: string | undefined): boolean {
  * extra hop is where production mints missed the 8s budget.
  *
  * The mint hop is reported in three parts: a minted ticket, a rejection by the
- * object (a defect or a refusal — retrying answers the same), and a transient
- * platform failure (overload, isolate reset, dropped connection) that the
+ * object (a defect or a refusal — retrying answers the same, so the route
+ * answers 500), and a transient platform failure (overload, isolate reset,
+ * dropped connection) that the route answers as a retryable 503 and the
  * client's reconnect-and-retry clears.
  */
 type ConnectionTicketMint =
@@ -350,9 +351,11 @@ async function consumeConnectionTicket(env: Env, ticket: string): Promise<Connec
  * (the legacy JWT and pepper read, or the UTS verification with its key-set and
  * revocation-feed reads and then the account lookup) and the mint share the
  * same budget, so a stalled hop in any of them resolves the route with
- * `timeout` with the stage still in flight. Authentication exceptions and
- * rejected mints remain 500; transient DO failures remain 503. A refused
- * UTS bearer answers the gate's own response without changing its headers.
+ * `timeout` with the stage still in flight. Deadline expiry, transient DO
+ * failures, device-session check failures, and unavailable auth secrets
+ * (`SecretUnavailableError` with reason `unavailable`) return retryable 503
+ * responses; other authentication exceptions and rejected mints remain 500. A
+ * refused UTS bearer answers the gate's own response without changing its headers.
  */
 async function authenticateAndMintTicket(
   env: Bindings,
@@ -447,11 +450,16 @@ app.post('/connect-ticket', async c => {
       response = c.json({ ticket: result.ticket } satisfies ConnectTicketResponse);
       break;
     default: {
-      // A deadline expiry means a hop never answered, and a transient platform
-      // failure means the platform dropped it: the mint is unknown, not broken
-      // here, so both answer the retryable status and the client's
-      // reconnect-and-retry path owns it. A rejected mint stays 500 — the
-      // Durable Object did answer, and it answered with an error.
+      // A deadline expiry means a hop never answered, a transient platform
+      // failure means the platform dropped it, a device-session check can fail
+      // transiently, and an unavailable auth secret means the verifier could
+      // not read its credentials: the mint is unknown or a dependency is
+      // temporarily unavailable, not a defect here, so all answer the retryable
+      // 503 status with Retry-After and the client's reconnect-and-retry path
+      // owns them. The remaining failures stay 500: rejected mints and
+      // unclassified authentication exceptions (e.g. a legacy auth lookup
+      // error, an empty signing secret, or a permanently unavailable secret)
+      // are not retryable dependency outages.
       switch (result.outcome) {
         case 'timeout':
           reason = result.reason ?? 'deadline_exceeded';

@@ -42,16 +42,19 @@ import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { getWorktreeCredentialContainment } from '../../sandbox-control/credential-containment.js';
 import { retireAcceptedHandlesSync } from './accepted-handles.js';
 import { clearRuntimeProxyMembers, isWorkspaceProxyScope } from './scope-handle-adoption.js';
-import { MCPServerConfigSchema } from '../../persistence/schemas.js';
+import { StoredMCPServerConfigSchema } from '../../persistence/schemas.js';
 import {
   McpAttachValidationError,
   McpConfigurationError,
   mcpConfigurationFailureReason,
   mcpValidationMessage,
   materializeMcpServers,
+  openMcpServers,
   parseSessionAttachMcpServers,
   type CliMcpServer,
 } from '../../mcp-config.js';
+import type { EnvelopeKeys } from '../../kms-envelope.js';
+import { GcpKmsTransientError } from '@kilocode/encryption';
 import {
   attachmentSpecFromRouteSpec,
   workspaceConfigFromSpec,
@@ -127,11 +130,15 @@ import { matchesActiveEgressPolicy } from '../../sandbox-control/egress-policy.j
 import { type StoredProviderPin } from './provider-adapters.js';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 
-/** Separates an old wrapper from a decrypt/parse failure; both fail the attempt. */
+/**
+ * Separates an old wrapper, a Cloud KMS outage and a decrypt/parse failure; each fails the
+ * attempt. A KMS outage can succeed on the session's next attempt, so it keeps its own stage.
+ */
 type PrepareFrameMaterializationStage =
   | 'wrapper_redaction_unsupported'
   | 'wrapper_skills_sh_unsupported'
   | 'wrapper_auto_git_unsupported'
+  | 'secret_decryption_unavailable'
   | 'frame_materialization_failed';
 
 /**
@@ -386,16 +393,8 @@ export function createRoutes(
         stage,
         reason
       ),
-    prepareFrame: (route: RouteRecord, socket: WebSocket, privateKey: string | undefined) =>
-      materializePrepareFrame(
-        wire.platform(),
-        storage,
-        db,
-        wire.owners(),
-        route,
-        socket,
-        privateKey
-      ),
+    prepareFrame: (route: RouteRecord, socket: WebSocket, keys: EnvelopeKeys) =>
+      materializePrepareFrame(wire.platform(), storage, db, wire.owners(), route, socket, keys),
   };
 }
 
@@ -1175,16 +1174,18 @@ async function onAllocationStopped(
  * sending a frame the wrapper would drop while the route waits out its
  * preparation timeout.
  */
-function materializeRouteMcp(
+async function materializeRouteMcp(
   route: RouteRecord,
-  privateKey: string | undefined
-): ControlPlaneRouteSpec['mcp'] {
+  keys: EnvelopeKeys
+): Promise<ControlPlaneRouteSpec['mcp']> {
   const encrypted = route.credentialSource?.mcpServers;
   if (encrypted === undefined || Object.keys(encrypted).length === 0) return undefined;
-  const servers = z.record(z.string().min(1).max(100), MCPServerConfigSchema).parse(encrypted);
+  const servers = z
+    .record(z.string().min(1).max(100), StoredMCPServerConfigSchema)
+    .parse(encrypted);
   let materialized: Record<string, CliMcpServer>;
   try {
-    materialized = materializeMcpServers(servers, privateKey);
+    materialized = materializeMcpServers(await openMcpServers(servers, keys));
   } catch (error) {
     if (error instanceof McpConfigurationError) {
       throw new McpAttachValidationError(
@@ -1257,15 +1258,15 @@ function wrapperAcceptsWorkspaceConfiguration(owners: RouteOwners, socket: WebSo
  * A failure throws rather than sending a frame the wrapper would drop while the
  * route waits out its preparation deadline.
  */
-function materializePrepareFrame(
+async function materializePrepareFrame(
   platform: Platform,
   storage: DurableObjectStorage,
   db: RouteDatabase,
   owners: RouteOwners,
   route: RouteRecord,
   socket: WebSocket,
-  privateKey: string | undefined
-): MaterializedPrepareFrame {
+  keys: EnvelopeKeys
+): Promise<MaterializedPrepareFrame> {
   if (
     route.spec.runtimeSkills?.some(skill => 'source' in skill) &&
     !wrapperInstallsSkillsSh(owners, socket)
@@ -1333,10 +1334,10 @@ function materializePrepareFrame(
   }
   const encryptedSecrets = route.credentialSource?.encryptedSecrets;
   try {
-    const frameEnv = buildFrameEnv({
+    const frameEnv = await buildFrameEnv({
       specEnv: route.spec.env,
       encryptedSecrets,
-      privateKey,
+      keys,
     });
     // Fail closed only when a secret value would actually reach the frame and
     // the wrapper cannot redact it by name; a snapshot whose keys are all
@@ -1360,7 +1361,7 @@ function materializePrepareFrame(
       ...(frameEnv.secretEnvKeys.length === 0 ? {} : { secretEnvKeys: frameEnv.secretEnvKeys }),
     });
     if (!wrapperAcceptsWorkspaceConfiguration(owners, socket)) {
-      const mcp = materializeRouteMcp(route, privateKey);
+      const mcp = await materializeRouteMcp(route, keys);
       return {
         type: 'session.prepare',
         spec: controlPlaneRouteSpecSchema.parse({
@@ -1373,10 +1374,16 @@ function materializePrepareFrame(
     return {
       type: 'session.attach',
       spec: attachmentSpecFromRouteSpec(frameSpec),
-      workspace: workspaceConfigFromSpec(frameSpec, materializeRouteMcp(route, privateKey)),
+      workspace: workspaceConfigFromSpec(frameSpec, await materializeRouteMcp(route, keys)),
     };
   } catch (error) {
     if (error instanceof PrepareFrameMaterializationError) throw error;
+    if (error instanceof GcpKmsTransientError) {
+      throw new PrepareFrameMaterializationError(
+        'secret_decryption_unavailable',
+        errorClassName(error)
+      );
+    }
     // Preserve the sanitized, bounded MCP reason for diagnosis.
     if (error instanceof McpAttachValidationError) {
       logger

@@ -13,9 +13,9 @@ import {
   thinking,
 } from './exchange.js';
 import type { ModelError, ModelEvent, ModelRequest } from './model.js';
-import { sinceSummary } from './session.js';
+import { sessionRequest } from './request.js';
 import type { StoreError } from './storage.js';
-import { definitionsOf, type ToolCall } from './tool.js';
+import type { ToolCall } from './tool.js';
 import { callsIn, resultsTurn, runCalls } from './tools.js';
 import type { Wiring } from './wiring.js';
 
@@ -86,20 +86,9 @@ type RoundStart = Pick<Round, 'wiring' | 'exchange' | 'options'>;
 const requestFor = (round: Round, offer: boolean): Effect.Effect<ModelRequest> =>
   Effect.gen(function* () {
     const { wiring } = round;
-    const { turns } = yield* Ref.get(wiring.state);
-    /* Everything from the last summary onward. Before the first compaction
-       that is every turn, and the call costs one scan of a list already held. */
-    const asked = sinceSummary(turns);
+    const session = yield* Ref.get(wiring.state);
     const maxTokens = yield* ceilingOf(wiring, round.options);
-    const tools = offer ? definitionsOf(wiring.tools, wiring.inlineFor) : [];
-    return {
-      prompt: wiring.assembler.assemble({ system: wiring.system, turns: asked }),
-      model: wiring.model,
-      maxTokens,
-      ...(wiring.effort === undefined ? {} : { effort: wiring.effort }),
-      cacheKey: wiring.id,
-      ...(tools.length === 0 ? {} : { tools }),
-    };
+    return sessionRequest(wiring, session, { maxTokens, offerTools: offer });
   });
 
 /** Everything one round hears, kept where it belongs. */

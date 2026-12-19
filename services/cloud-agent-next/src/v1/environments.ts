@@ -233,7 +233,7 @@ function allocationOfferedReason(
     item => getSandboxAllocation(item.allocation) === allocation
   );
   if (option === undefined) return 'This sandbox allocation is no longer offered';
-  return option.repositoryUnavailableReason ?? option.unavailableReason;
+  return option.unavailableReason;
 }
 
 /**
@@ -250,18 +250,17 @@ async function assertEnvironmentAllocationOffered(
   if (!sandboxAllocationSchema.safeParse(allocation).success) {
     throw invalid('invalid_allocation', 'Unknown sandbox allocation');
   }
-  for (const platform of new Set(platforms)) {
-    const capabilities = await getSandboxSelectionCapabilities(
-      env,
-      {
-        userId: auth.principal.userId,
-        ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
-      },
-      { repositoryType: platform, ctx: requestContext(ctx) }
-    );
-    const reason = allocationOfferedReason(capabilities, allocation);
-    if (reason !== undefined) throw invalid('allocation_not_offered', reason);
-  }
+  if (platforms.length === 0) return;
+  const capabilities = await getSandboxSelectionCapabilities(
+    env,
+    {
+      userId: auth.principal.userId,
+      ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
+    },
+    { ctx: requestContext(ctx) }
+  );
+  const reason = allocationOfferedReason(capabilities, allocation);
+  if (reason !== undefined) throw invalid('allocation_not_offered', reason);
 }
 
 /**

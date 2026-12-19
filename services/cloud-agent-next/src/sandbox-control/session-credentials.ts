@@ -27,7 +27,11 @@ import {
   providerUsesOutboundCredentialProxy,
 } from '../shared/sandbox-provider.js';
 import { isValidSandboxId } from '../sandbox-id.js';
-import { buildSessionAttachPayload } from '../sandbox-session/attach-payload.js';
+import {
+  buildSessionAttachPayload,
+  openSessionMcpServers,
+} from '../sandbox-session/attach-payload.js';
+import { cloudAgentEnvelopeKeys } from '../kms-envelope.js';
 import {
   issueCloudAgentBitbucketSessionCapability,
   issueCloudAgentGitHubSessionCapability,
@@ -594,6 +598,7 @@ type CredentialEnv = Pick<Env, 'SANDBOX_CONTAINERS'> &
       | 'GITHUB_APP_BOT_USER_ID'
       | 'GITHUB_LITE_APP_BOT_USER_ID'
       | 'AGENT_ENV_VARS_PRIVATE_KEY'
+      | 'KMS_GCP'
     >
   > &
   KiloTargetEnv;
@@ -1908,13 +1913,15 @@ export async function prepareSessionCredentials(input: {
   ) {
     invalidCredentials();
   }
-  // A missing key stays optional, as before; the attach payload then carries no decrypted values.
-  const agentEnvVarsPrivateKey = await readCloudAgentNextSecret(
-    env,
-    'AGENT_ENV_VARS_PRIVATE_KEY',
-    input.ctx
-  ).catch(() => undefined);
-  const payload = buildSessionAttachPayload(metadata, undefined, agentEnvVarsPrivateKey);
+  // A missing legacy key stays optional, as before: it is read only for a legacy MCP envelope.
+  const keys = cloudAgentEnvelopeKeys(env, 'cloud-agent-env', () =>
+    readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', input.ctx).catch(() => undefined)
+  );
+  const payload = buildSessionAttachPayload(
+    metadata,
+    undefined,
+    await openSessionMcpServers(metadata, keys)
+  );
   return prepareCredentialGrant({
     env,
     source: credentialSourceFromMetadata(metadata),

@@ -294,6 +294,68 @@ describe('explicit-profile-only resolution', () => {
   });
 });
 
+describe('encrypted profile values', () => {
+  const kmsEnvelope = {
+    scheme: 'gcp-kms-aes-256-gcm',
+    version: 1,
+    kmsKeyVersionName:
+      'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/cloud-agent-env/cryptoKeyVersions/1',
+    wrappedDek: Buffer.alloc(48, 1).toString('base64'),
+    iv: Buffer.alloc(12, 2).toString('base64'),
+    tag: Buffer.alloc(16, 3).toString('base64'),
+    ciphertext: Buffer.from('sealed').toString('base64'),
+  };
+  const rsaEnvelope = {
+    encryptedData: 'data',
+    encryptedDEK: 'dek',
+    algorithm: 'rsa-aes-256-gcm',
+    version: 1,
+  };
+
+  it('binds each KMS secret to its profile row AAD and keeps legacy RSA secrets unchanged', async () => {
+    getVarsForSession.mockResolvedValue([
+      { ...environmentVar('KMS_SECRET', JSON.stringify(kmsEnvelope)), isSecret: true },
+      { ...environmentVar('RSA_SECRET', JSON.stringify(rsaEnvelope)), isSecret: true },
+      {
+        key: 'NPM_TOKEN',
+        value: JSON.stringify({ network: kmsEnvelope }),
+        isSecret: true,
+        delivery: 'network',
+        allowedHosts: ['registry.npmjs.org'],
+        locations: ['header'],
+      },
+    ]);
+
+    const merged = await mergeExplicitProfileConfiguration(fakeDb(), {
+      profileId: PROFILE_ID,
+      owner: OWNER,
+    });
+
+    expect(merged.encryptedSecrets).toEqual({
+      KMS_SECRET: { ...kmsEnvelope, aad: `agent-profile-var:v1:${PROFILE_ID}:KMS_SECRET` },
+      RSA_SECRET: rsaEnvelope,
+    });
+    expect(merged.networkSecrets?.NPM_TOKEN).toEqual({
+      allowedHosts: ['registry.npmjs.org'],
+      locations: ['header'],
+      envelope: { ...kmsEnvelope, aad: `agent-profile-network-secret:v1:${PROFILE_ID}:NPM_TOKEN` },
+    });
+  });
+
+  it('refuses a tampered KMS secret instead of reading it as legacy RSA', async () => {
+    getVarsForSession.mockResolvedValue([
+      {
+        ...environmentVar('KMS_SECRET', JSON.stringify({ ...kmsEnvelope, iv: 'AAAA' })),
+        isSecret: true,
+      },
+    ]);
+
+    await expect(
+      mergeExplicitProfileConfiguration(fakeDb(), { profileId: PROFILE_ID, owner: OWNER })
+    ).rejects.toThrow();
+  });
+});
+
 describe('profile access verification', () => {
   it('selects a personal profile in organization context with one ownership query', async () => {
     const personalProfileId = '44444444-4444-4444-8444-444444444444';

@@ -62,7 +62,6 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
     const owner = { userId, orgId: organizationId };
     const capability = input.capability;
     const capabilitiesPromise = getSandboxSelectionCapabilities(ctx.env, owner, {
-      ...(input.repositoryType ? { repositoryType: input.repositoryType } : {}),
       ...(capability ? { capability } : {}),
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
     });
@@ -76,7 +75,6 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
       env: ctx.env,
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
       owner,
-      repositoryType,
       ...(repositoryFullName && (repositoryType === 'github' || repositoryType === 'gitlab')
         ? { target: { platform: repositoryType, fullName: repositoryFullName } }
         : {}),

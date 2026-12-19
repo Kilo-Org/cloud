@@ -21,7 +21,52 @@ import {
   type EnvironmentTransaction,
 } from './environment-service';
 import { networkSecretWrites, type AwsNetworkSecretStore } from './network-secret-storage';
-import type { EnvironmentOwner } from './environment-contracts';
+import type { EnvironmentBuildInput, EnvironmentOwner } from './environment-contracts';
+import {
+  buildAgentEnvVarAad,
+  buildAgentNetworkSecretAad,
+  createGcpKmsDecrypter,
+  createGcpKmsEncrypter,
+  GcpKmsRejectedError,
+  type GcpFederatedBinding,
+} from '@kilocode/encryption';
+import { crc32c } from '@kilocode/encryption/gcp-kms';
+
+/** Cloud KMS stand-in: refuses an unwrap under any AAD other than the one it wrapped with. */
+function inMemoryKms(): GcpFederatedBinding {
+  const wrapped = new Map<string, { aad: string; dek: string }>();
+  const crc = (value: string) => String(crc32c(Buffer.from(value, 'base64')));
+  return {
+    async fetch(input, init) {
+      const url = String(input instanceof Request ? input.url : input);
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '') as Record<
+        string,
+        string
+      >;
+      if (url.endsWith(':encrypt')) {
+        const ciphertext = Buffer.from(crypto.getRandomValues(new Uint8Array(48))).toString(
+          'base64'
+        );
+        wrapped.set(ciphertext, { aad: body.additionalAuthenticatedData, dek: body.plaintext });
+        return Response.json({
+          name: `${url.slice(url.indexOf('/v1/') + 4, -':encrypt'.length)}/cryptoKeyVersions/1`,
+          ciphertext,
+          ciphertextCrc32c: crc(ciphertext),
+          verifiedPlaintextCrc32c: true,
+          verifiedAdditionalAuthenticatedDataCrc32c: true,
+        });
+      }
+      const entry = wrapped.get(body.ciphertext);
+      if (!entry || entry.aad !== body.additionalAuthenticatedData) {
+        return Response.json(
+          { error: { code: 400, message: 'Decryption failed' } },
+          { status: 400 }
+        );
+      }
+      return Response.json({ plaintext: entry.dek, plaintextCrc32c: crc(entry.dek) });
+    },
+  };
+}
 
 const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const publicKeyBase64 = Buffer.from(publicKey.export({ type: 'spki', format: 'pem' })).toString(
@@ -484,6 +529,83 @@ describe('environment service statement work', () => {
     expect(build?.plainVars).toEqual({ PLAIN: 'plain-value' });
     expect(buildFake.state.statements).toHaveLength(1);
     expect(buildFake.state.statements[0]).toMatchObject({ kind: 'select' });
+  });
+
+  test('a KMS secret survives a draft fork and publish copy and stays bound to its owner', async () => {
+    const kms = inMemoryKms();
+    const keyName =
+      'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/cloud-agent-env';
+    const encrypter = createGcpKmsEncrypter({ keyName, federatedBinding: kms });
+    const decrypter = createGcpKmsDecrypter({ keyName, federatedBinding: kms });
+    // The Wave 2 writer seals the target environment's rows under the owner AAD.
+    const envValue = await encrypter.encrypt('env-secret', buildAgentEnvVarAad(ORG_OWNER, 'TOKEN'));
+    const networkValue = JSON.stringify({
+      network: JSON.parse(
+        await encrypter.encrypt(
+          'network-secret',
+          buildAgentNetworkSecretAad(ORG_OWNER, 'NPM_TOKEN')
+        )
+      ),
+    });
+    // `copiedSecrets` and `replaceVariables` copy these values verbatim between environment ids.
+    const vars = [
+      {
+        key: 'TOKEN',
+        value: envValue,
+        isSecret: true,
+        delivery: 'env',
+        allowedHosts: null,
+        locations: null,
+      },
+      {
+        key: 'NPM_TOKEN',
+        value: networkValue,
+        isSecret: true,
+        delivery: 'network',
+        allowedHosts: ['registry.npmjs.org'],
+        locations: ['header'],
+      },
+    ];
+    const load = (environment: CloudAgentEnvironment) =>
+      loadEnvironmentBuildInput(
+        createFakeDatabase({
+          select: ({ table }) =>
+            table === cloud_agent_environments ? [{ environment, vars }] : [],
+        }).db,
+        environment.id
+      );
+    const open = async (input: EnvironmentBuildInput | null) => {
+      const secret = input?.encryptedSecrets.TOKEN;
+      const network = input?.networkSecrets?.NPM_TOKEN;
+      if (!secret || !('aad' in secret) || !network || !('envelope' in network)) {
+        throw new Error('Expected KMS secrets bound to their AAD');
+      }
+      if (!('aad' in network.envelope)) throw new Error('Expected a bound network envelope');
+      const { aad: secretAad, ...secretEnvelope } = secret;
+      const { aad: networkAad, ...networkEnvelope } = network.envelope;
+      return [
+        await decrypter.decrypt(secretEnvelope, secretAad),
+        await decrypter.decrypt(networkEnvelope, networkAad),
+      ];
+    };
+    const owned = { owned_by_organization_id: ORG_ID, owned_by_user_id: null };
+
+    const target = environmentRow(owned);
+    const draft = environmentRow({
+      ...owned,
+      id: '33333333-3333-4333-8333-333333333333',
+      is_draft: true,
+      draft_for_environment_id: ENV_ID,
+    });
+    await expect(open(await load(target))).resolves.toEqual(['env-secret', 'network-secret']);
+    await expect(open(await load(draft))).resolves.toEqual(['env-secret', 'network-secret']);
+
+    const otherTenant = environmentRow({
+      id: '44444444-4444-4444-8444-444444444444',
+      owned_by_organization_id: '55555555-5555-4555-8555-555555555555',
+      owned_by_user_id: null,
+    });
+    await expect(open(await load(otherTenant))).rejects.toBeInstanceOf(GcpKmsRejectedError);
   });
 
   test('getEnvironment reads every variable in one key-ordered SELECT that masks secrets in SQL', async () => {

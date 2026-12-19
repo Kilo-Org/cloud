@@ -4,6 +4,7 @@ import { buildFrameEnv } from '../control-plane/sandbox/frame-env.js';
 import { validateControlSessionOptions } from '../sandbox-session/attach-payload.js';
 import { envVarsSchema } from '../types.js';
 import { encryptWithPublicKey } from '../utils/encryption.js';
+import { cloudAgentEnvelopeKeys } from '../kms-envelope.js';
 import {
   CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
   CONTROL_RUNTIME_RESERVED_ENV_VARS,
@@ -63,13 +64,13 @@ describe('cloud-agent Sentry reserved environment names', () => {
     ).toBe(true);
   });
 
-  it('strips decrypted persisted overrides without injecting telemetry into the session spec', () => {
+  it('strips decrypted persisted overrides without injecting telemetry into the session spec', async () => {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
       modulusLength: 2048,
       publicKeyEncoding: { type: 'spki', format: 'pem' },
       privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
     });
-    const result = buildFrameEnv({
+    const result = await buildFrameEnv({
       specEnv: { PUBLIC_VALUE: 'preserved' },
       encryptedSecrets: {
         CLOUD_AGENT_SENTRY_DSN: encryptWithPublicKey(
@@ -79,7 +80,7 @@ describe('cloud-agent Sentry reserved environment names', () => {
         CLOUD_AGENT_SENTRY_ENVIRONMENT: encryptWithPublicKey('forged', publicKey),
         SENTRY_DSN: encryptWithPublicKey('application-dsn', publicKey),
       },
-      privateKey,
+      keys: cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => privateKey),
     });
 
     expect(result.env).toEqual({ PUBLIC_VALUE: 'preserved', SENTRY_DSN: 'application-dsn' });

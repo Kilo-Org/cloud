@@ -7,6 +7,7 @@ import {
   clearSupersededAnalysisStatus,
   getSecurityAgentConfigForOwner,
   getSecurityFindingById,
+  getSecurityFindingStatusById,
   markScheduledAnalysisRegistrationUnconfirmed,
   setFindingPending,
   tryAcquireAnalysisStartLease,
@@ -32,6 +33,7 @@ vi.mock('./db/queries.js', () => ({
   clearSupersededAnalysisStatus: vi.fn(),
   getSecurityAgentConfigForOwner: vi.fn(),
   getSecurityFindingById: vi.fn(),
+  getSecurityFindingStatusById: vi.fn(),
   markScheduledAnalysisRegistrationUnconfirmed: vi.fn(),
   setFindingPending: vi.fn(),
   tryAcquireAnalysisStartLease: vi.fn(),
@@ -1234,5 +1236,131 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     expect(firstCallOrder(vi.mocked(triageSecurityFinding))).toBeLessThan(
       firstCallOrder(cloudAgentFetch)
     );
+  });
+});
+
+describe('startSecurityAnalysis preloaded finding', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(tryAcquireAnalysisStartLease).mockResolvedValue(true);
+    vi.mocked(generateControlToken).mockResolvedValue('control-token');
+    vi.mocked(generateTriageToken).mockResolvedValue('triage-token');
+    vi.mocked(setFindingPending).mockResolvedValue('written');
+    vi.mocked(transitionAnalysisStartLifecycle).mockResolvedValue({ transitioned: true });
+    vi.mocked(readAnalysisCreditAdmission).mockResolvedValue({ outcome: 'admitted' });
+    vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);
+  });
+
+  function launchFetch() {
+    return vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(prepareSessionResponse())
+      .mockResolvedValueOnce(
+        Response.json({ result: { data: { executionId: 'exec-123', status: 'running' } } })
+      );
+  }
+
+  it('reuses a matching preloaded finding without refetching by id', async () => {
+    const params = { ...createParams(false, launchFetch() as never), finding: finding as never };
+
+    await expect(startSecurityAnalysis(params)).resolves.toMatchObject({ started: true });
+
+    expect(getSecurityFindingById).not.toHaveBeenCalled();
+  });
+
+  it('falls back to getSecurityFindingById when the preloaded finding does not match', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
+    vi.mocked(tryAcquireAnalysisStartLease).mockResolvedValue(false);
+    const params = {
+      ...createParams(false, vi.fn() as never),
+      finding: { ...finding, id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' } as never,
+    };
+
+    await expect(startSecurityAnalysis(params)).resolves.toEqual({
+      started: false,
+      error: 'Analysis already in progress',
+    });
+
+    expect(getSecurityFindingById).toHaveBeenCalledWith({}, finding.id);
+    expect(getSecurityFindingStatusById).not.toHaveBeenCalled();
+  });
+
+  it('revalidates only scalar status when the lease fails for a preloaded finding', async () => {
+    vi.mocked(tryAcquireAnalysisStartLease).mockResolvedValue(false);
+    vi.mocked(getSecurityFindingStatusById).mockResolvedValue({ status: 'fixed' } as never);
+    const params = {
+      ...createParams(false, vi.fn() as never),
+      finding: { ...finding, status: 'open' } as never,
+    };
+
+    await expect(startSecurityAnalysis(params)).resolves.toEqual({
+      started: false,
+      error: "Finding status is 'fixed', analysis requires 'open' status",
+    });
+
+    expect(getSecurityFindingById).not.toHaveBeenCalled();
+    expect(getSecurityFindingStatusById).toHaveBeenCalledWith({}, finding.id);
+  });
+
+  it('reports a deleted preloaded finding as not found when the lease fails', async () => {
+    vi.mocked(tryAcquireAnalysisStartLease).mockResolvedValue(false);
+    vi.mocked(getSecurityFindingStatusById).mockResolvedValue(null);
+    const params = { ...createParams(false, vi.fn() as never), finding: finding as never };
+
+    await expect(startSecurityAnalysis(params)).resolves.toEqual({
+      started: false,
+      error: `Finding not found: ${finding.id}`,
+    });
+
+    expect(getSecurityFindingById).not.toHaveBeenCalled();
+  });
+
+  it('reports a deleted preloaded finding as not found when the lease is skipped', async () => {
+    vi.mocked(getSecurityFindingStatusById).mockResolvedValue(null);
+    const params = {
+      ...createParams(false, vi.fn() as never),
+      preReserved: true,
+      finding: finding as never,
+    };
+
+    await expect(startSecurityAnalysis(params)).resolves.toEqual({
+      started: false,
+      error: `Finding not found: ${finding.id}`,
+    });
+
+    expect(tryAcquireAnalysisStartLease).not.toHaveBeenCalled();
+    expect(getSecurityFindingById).not.toHaveBeenCalled();
+    expect(getSecurityFindingStatusById).toHaveBeenCalledWith({}, finding.id);
+  });
+
+  it('rejects a superseded preloaded finding when the lease is skipped', async () => {
+    vi.mocked(getSecurityFindingStatusById).mockResolvedValue({ status: 'fixed' } as never);
+    const params = {
+      ...createParams(false, vi.fn() as never),
+      preReserved: true,
+      finding: finding as never,
+    };
+
+    await expect(startSecurityAnalysis(params)).resolves.toEqual({
+      started: false,
+      error: "Finding status is 'fixed', analysis requires 'open' status",
+    });
+
+    expect(getSecurityFindingStatusById).toHaveBeenCalledWith({}, finding.id);
+  });
+
+  it('starts a current preloaded finding when the lease is skipped', async () => {
+    vi.mocked(getSecurityFindingStatusById).mockResolvedValue({ status: 'open' } as never);
+    const params = {
+      ...createParams(false, launchFetch() as never),
+      preReserved: true,
+      finding: finding as never,
+    };
+
+    await expect(startSecurityAnalysis(params)).resolves.toMatchObject({ started: true });
+
+    expect(tryAcquireAnalysisStartLease).not.toHaveBeenCalled();
+    expect(getSecurityFindingById).not.toHaveBeenCalled();
+    expect(getSecurityFindingStatusById).toHaveBeenCalledWith({}, finding.id);
   });
 });

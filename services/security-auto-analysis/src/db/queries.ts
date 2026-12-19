@@ -754,6 +754,20 @@ export async function getSecurityFindingById(db: WorkerDb, findingId: string) {
 
 export type SecurityFindingRecord = NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
 
+/** Reads only the mutable scalar status column without fetching wide JSONB fields. */
+export async function getSecurityFindingStatusById(
+  db: WorkerDb,
+  findingId: string
+): Promise<{ status: SecurityFindingRecord['status'] } | null> {
+  const rows = await db
+    .select({ status: security_findings.status })
+    .from(security_findings)
+    .where(eq(security_findings.id, findingId))
+    .limit(1);
+
+  return rows[0] ?? null;
+}
+
 export async function getSecurityFindingsByIds(
   db: WorkerDb,
   findingIds: readonly string[]

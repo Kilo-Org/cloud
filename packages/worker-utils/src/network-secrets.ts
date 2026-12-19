@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { aadBoundGcpKmsEnvelopeSchema, gcpKmsEnvelopeSchema } from '@kilocode/encryption/gcp-kms';
 import { egressDomainSchema } from './egress-allowlist';
 import type { SandboxProviderId } from './sandbox-provider-capabilities';
 import {
@@ -58,6 +59,14 @@ const scmEnvironmentKeys = new Set([
   'GITLAB_SUBFOLDER',
   'BITBUCKET_TOKEN',
 ]);
+
+const rsaNetworkSecretEnvelopeSchema = z.object({
+  encryptedData: z.string().min(1),
+  encryptedDEK: z.string().min(1),
+  algorithm: z.literal('rsa-aes-256-gcm'),
+  version: z.literal(1),
+});
+
 export const networkSecretKeySchema = z
   .string()
   .min(1)
@@ -68,12 +77,23 @@ export const networkSecretKeySchema = z
     'This variable belongs to managed SCM. Use another name, such as NPM_TOKEN.'
   );
 
-export const networkSecretEnvelopeSchema = z.object({
-  encryptedData: z.string().min(1),
-  encryptedDEK: z.string().min(1),
-  algorithm: z.literal('rsa-aes-256-gcm'),
-  version: z.literal(1),
-});
+/**
+ * The envelope of a `{ network: <envelope> }` row and of a `put_secret` request: a legacy RSA
+ * envelope or a GCP KMS envelope. Its AAD is the row's or request's identity, never a field.
+ */
+export const networkSecretEnvelopeSchema = z.union([
+  rsaNetworkSecretEnvelopeSchema,
+  gcpKmsEnvelopeSchema,
+]);
+
+/**
+ * The envelope of a loaded network secret. A KMS envelope carries the row AAD its reader
+ * derived, because a session snapshot or grant no longer knows the row it came from.
+ */
+export const boundNetworkSecretEnvelopeSchema = z.union([
+  rsaNetworkSecretEnvelopeSchema,
+  aadBoundGcpKmsEnvelopeSchema,
+]);
 
 /**
  * An EC2 stack keeps the value in its own SSM Parameter Store; Postgres keeps only this reference.
@@ -96,7 +116,7 @@ export const awsNetworkSecretRefSchema = z
 export type AwsNetworkSecretRef = z.infer<typeof awsNetworkSecretRefSchema>;
 
 const storedNetworkSecretSchema = z.union([
-  networkSecretStoredPolicySchema.extend({ envelope: networkSecretEnvelopeSchema }),
+  networkSecretStoredPolicySchema.extend({ envelope: boundNetworkSecretEnvelopeSchema }),
   networkSecretStoredPolicySchema.extend({ aws: awsNetworkSecretRefSchema }),
 ]);
 export type StoredNetworkSecret = z.infer<typeof storedNetworkSecretSchema>;
@@ -190,6 +210,14 @@ export function networkSecretStoreError(
   if (store === 'envelope' && values.some(secret => !storedIn(secret, 'envelope')))
     return NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_in_aws;
   return null;
+}
+
+/** True when a target URL is HTTPS with no non-default port or userinfo and its host is allowed. */
+export function isNetworkSecretAllowedTarget(url: URL, allowedHosts: readonly string[]): boolean {
+  const { protocol, port, username, password, hostname } = url;
+  return (
+    protocol === 'https:' && !port && !username && !password && allowedHosts.includes(hostname)
+  );
 }
 
 export function assertNetworkSecretDestinations(

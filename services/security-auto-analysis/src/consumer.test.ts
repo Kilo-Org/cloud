@@ -231,7 +231,11 @@ describe('consumeOwnerBatch repository identity', () => {
     );
     expect(getTokenForRepo).not.toHaveBeenCalled();
     expect(startSecurityAnalysis).toHaveBeenCalledWith(
-      expect.objectContaining({ githubRepo: 'kilo/new-name', githubToken: 'github-token' })
+      expect.objectContaining({
+        githubRepo: 'kilo/new-name',
+        githubToken: 'github-token',
+        finding: expect.objectContaining({ id: findingId }),
+      })
     );
     expect(message.ack).toHaveBeenCalledTimes(1);
   });

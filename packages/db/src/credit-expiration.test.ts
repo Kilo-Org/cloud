@@ -1,4 +1,6 @@
 import { describe, expect, it, jest } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   computeCreditLotAllocations,
   computeExpiration,
@@ -462,13 +464,17 @@ describe('credit expiration reconciliation scans', () => {
       selects: 0,
       lotScans: 0,
       inserts: [] as Record<string, unknown>[],
+      lotWhere: undefined as SQL | undefined,
       baselineUpdates: 0,
     };
     const select = () => {
       let isOwnerQuery = false;
       const query: Record<string, unknown> = {};
       query.from = () => query;
-      query.where = () => query;
+      query.where = (condition?: unknown) => {
+        if (state.lotScans > 0) state.lotWhere = condition as SQL;
+        return query;
+      };
       query.limit = () => query;
       query.as = () => query;
       query.for = () => {
@@ -498,11 +504,7 @@ describe('credit expiration reconciliation scans', () => {
       execute: async () => {
         state.baselineUpdates += 1;
       },
-      update: () => ({
-        set: () => ({
-          where: async () => undefined,
-        }),
-      }),
+      update: () => ({ set: () => ({ where: async () => undefined }) }),
     };
     return { tx: tx as unknown as DrizzleTransaction, state };
   }
@@ -528,17 +530,18 @@ describe('credit expiration reconciliation scans', () => {
       next_credit_expiration_at: null,
     };
     const lots = [
-      makeLot({
-        id: 'due',
-        amount_microdollars: 100,
-        expiry_date: '2026-01-01T00:00:00.000Z',
-      }),
+      makeLot({ id: 'due', amount_microdollars: 100, expiry_date: '2026-01-01T00:00:00.000Z' }),
       makeLot({ id: 'never', amount_microdollars: 40, expiry_date: null }),
     ];
     const { tx, state } = makeFakeTransaction(entity, lots);
 
     const result = await reconcileCreditExpirationsInTransaction(scenario.owner, tx, NOW);
 
+    const lotWhere = state.lotWhere;
+    if (!lotWhere) throw new Error('missing lot scan predicate');
+    const lotQuery = new PgDialect().sqlToQuery(lotWhere);
+    expect(lotQuery.sql).toContain('"credit_transactions"."amount_microdollars" > 0');
+    expect(lotQuery.params).not.toContain(0);
     expect(state.selects).toBe(2);
     expect(state.lotScans).toBe(1);
     expect(state.inserts).toHaveLength(1);
@@ -564,12 +567,9 @@ describe('credit expiration reconciliation scans', () => {
       };
       const { tx, state } = makeFakeTransaction(entity, []);
 
-      await reconcileCreditExpirationsInTransaction(
-        { type: 'user', id: 'user-1' },
-        tx,
-        NOW,
-        { onlyIfDue: true }
-      );
+      await reconcileCreditExpirationsInTransaction({ type: 'user', id: 'user-1' }, tx, NOW, {
+        onlyIfDue: true,
+      });
 
       expect(state.selects).toBe(1);
       expect(state.lotScans).toBe(0);

@@ -5,7 +5,7 @@ import {
   organizations,
 } from './schema';
 import type { WorkerDb } from './client';
-import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 /**
@@ -530,7 +530,7 @@ export async function reconcileCreditExpirationsInTransaction(
     .where(
       and(
         ownerCondition,
-        gt(creditTransactionsTable.amount_microdollars, 0),
+        sql`${creditTransactionsTable.amount_microdollars} > 0`,
         isNull(expiredCredits.original_transaction_id)
       )
     );

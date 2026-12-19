@@ -100,7 +100,14 @@ function createStagedRecoveryDb(
       };
       return callback(tx);
     },
-    select: () => {
+    select: (fields?: Record<string, unknown>) => {
+      if (fields && 'id' in fields) {
+        return {
+          from: () => ({
+            where: async () => [{ id: 'user-1' }],
+          }),
+        };
+      }
       selectCount++;
       if (selectCount === 1) {
         return {
@@ -154,16 +161,22 @@ describe('resolveNotificationRecipientUserIdsForOwners', () => {
     const queries: RenderedQuery[] = [];
     const db = {
       select: () => ({
-        from: () => ({
-          where: async (condition: unknown) => {
-            queries.push(dialect.sqlToQuery(condition as never));
-            return [
-              { organizationId: 'org-1', userId: 'user-1' },
-              { organizationId: 'org-1', userId: 'user-1' },
-              { organizationId: 'org-2', userId: 'user-2' },
-            ];
-          },
-        }),
+        from: () => {
+          const query = {
+            innerJoin() {
+              return query;
+            },
+            where: async (condition: unknown) => {
+              queries.push(dialect.sqlToQuery(condition as never));
+              return [
+                { organizationId: 'org-1', userId: 'user-1' },
+                { organizationId: 'org-1', userId: 'user-1' },
+                { organizationId: 'org-2', userId: 'user-2' },
+              ];
+            },
+          };
+          return query;
+        },
       }),
     };
 
@@ -171,7 +184,6 @@ describe('resolveNotificationRecipientUserIdsForOwners', () => {
       { organizationId: 'org-1' },
       { organizationId: 'org-2' },
       { organizationId: 'org-empty' },
-      { userId: 'user-3' },
     ]);
 
     expect(queries).toHaveLength(1);
@@ -180,24 +192,50 @@ describe('resolveNotificationRecipientUserIdsForOwners', () => {
     expect([...(recipients.get('org:org-1') ?? [])]).toEqual(['user-1']);
     expect([...(recipients.get('org:org-2') ?? [])]).toEqual(['user-2']);
     expect([...(recipients.get('org:org-empty') ?? [])]).toEqual([]);
-    expect([...(recipients.get('user:user-3') ?? [])]).toEqual(['user-3']);
   });
 
-  it('runs no membership query when only user owners are resolved', async () => {
-    let selectCount = 0;
+  it('filters blocked users and soft-deleted organization memberships', async () => {
+    const dialect = new PgDialect();
+    const queries: Array<{ fields: string[]; query: RenderedQuery }> = [];
     const db = {
-      select: () => {
-        selectCount++;
-        return { from: () => ({ where: async () => [] }) };
-      },
+      select: (fields: Record<string, unknown>) => ({
+        from: () => {
+          const query = {
+            innerJoin() {
+              return query;
+            },
+            where: async (condition: unknown) => {
+              queries.push({
+                fields: Object.keys(fields),
+                query: dialect.sqlToQuery(condition as never),
+              });
+              if ('id' in fields) return [{ id: 'user-3' }];
+              return [{ organizationId: 'org-1', userId: 'user-1' }];
+            },
+          };
+          return query;
+        },
+      }),
     };
 
     const recipients = await resolveNotificationRecipientUserIdsForOwners(db as never, [
-      { userId: 'user-1' },
+      { userId: 'user-3' },
+      { userId: 'user-blocked' },
+      { organizationId: 'org-1' },
     ]);
 
-    expect(selectCount).toBe(0);
-    expect([...(recipients.get('user:user-1') ?? [])]).toEqual(['user-1']);
+    const userQuery = queries.find(entry => entry.fields.includes('id'));
+    const organizationQuery = queries.find(entry => entry.fields.includes('organizationId'));
+    expect(userQuery).toBeDefined();
+    expect(userQuery!.query.sql).toMatch(/"kilocode_users"\."blocked_at" is null/i);
+    expect(userQuery!.query.sql).toMatch(/"kilocode_users"\."blocked_reason" is null/i);
+    expect(organizationQuery).toBeDefined();
+    expect(organizationQuery!.query.sql).toMatch(/"organizations"\."deleted_at" is null/i);
+    expect(organizationQuery!.query.sql).toMatch(/"kilocode_users"\."blocked_at" is null/i);
+    expect(organizationQuery!.query.sql).toMatch(/"kilocode_users"\."blocked_reason" is null/i);
+    expect([...(recipients.get('user:user-3') ?? [])]).toEqual(['user-3']);
+    expect([...(recipients.get('user:user-blocked') ?? [])]).toEqual([]);
+    expect([...(recipients.get('org:org-1') ?? [])]).toEqual(['user-1']);
   });
 });
 
@@ -409,26 +447,33 @@ function createSourceDispatchDb() {
         }),
       }),
     }),
-    select: () => ({
-      from: () => ({
-        // loadOwnerConfigStates awaits `where` directly.
-        where() {
-          return Object.assign(
-            Promise.resolve([
-              {
-                ownedByOrganizationId: null,
-                ownedByUserId: 'user-1',
-                isEnabled: true,
-                config: { new_finding_notifications_enabled: true },
-              },
-            ]),
-            { orderBy: () => ({ limit: async () => rows() }) }
-          );
-        },
-        innerJoin() {
-          return this;
-        },
-      }),
+    select: (fields?: Record<string, unknown>) => ({
+      from: () => {
+        if (fields && 'id' in fields) {
+          return {
+            where: async () => [{ id: 'user-1' }],
+          };
+        }
+        return {
+          // loadOwnerConfigStates awaits `where` directly.
+          where() {
+            return Object.assign(
+              Promise.resolve([
+                {
+                  ownedByOrganizationId: null,
+                  ownedByUserId: 'user-1',
+                  isEnabled: true,
+                  config: { new_finding_notifications_enabled: true },
+                },
+              ]),
+              { orderBy: () => ({ limit: async () => rows() }) }
+            );
+          },
+          innerJoin() {
+            return this;
+          },
+        };
+      },
     }),
     execute: async () => ({ rows: [] }),
   };
@@ -639,7 +684,14 @@ function createDispatchDb() {
         },
       }),
     }),
-    select: () => {
+    select: (fields?: Record<string, unknown>) => {
+      if (fields && 'id' in fields) {
+        return {
+          from: () => ({
+            where: async () => [{ id: 'user-1' }],
+          }),
+        };
+      }
       selectCount++;
       if (selectCount === 1) {
         return {
@@ -779,6 +831,7 @@ function slaConfig(overrides: Record<string, unknown> = {}) {
 function createSlaMaterializationDb(options: {
   states: Array<Record<string, unknown>>;
   organizationRecipients?: string[];
+  userRecipients?: string[];
   candidateRowsByQuery?: Array<Array<Record<string, unknown>>>;
   pendingDueRows?: Array<Record<string, unknown>>;
   reactivatedIds?: string[];
@@ -786,6 +839,7 @@ function createSlaMaterializationDb(options: {
 }) {
   const dialect = new PgDialect();
   const candidateQueries: RenderedQuery[] = [];
+  const orderByQueries: RenderedQuery[] = [];
   const reactivationUpdates: Array<{ values: Record<string, unknown>; where: RenderedQuery }> = [];
   const insertBatches: Array<Array<Record<string, unknown>>> = [];
   let notificationLimitCount = 0;
@@ -795,7 +849,14 @@ function createSlaMaterializationDb(options: {
       from: () => chain,
       innerJoin: () => chain,
       where: () => chain,
-      orderBy: () => chain,
+      orderBy: (...expressions: unknown[]) => {
+        for (const expression of expressions) {
+          if (expression && typeof expression === 'object' && 'queryChunks' in expression) {
+            orderByQueries.push(dialect.sqlToQuery(expression as never));
+          }
+        }
+        return chain;
+      },
       limit: async () => {
         const index = notificationLimitCount++;
         if (index === 0) return [];
@@ -815,16 +876,26 @@ function createSlaMaterializationDb(options: {
           }),
         };
       }
-      if (fields && 'userId' in fields) {
+      if (fields && 'id' in fields) {
         return {
           from: () => ({
             where: async () =>
-              (options.organizationRecipients ?? []).map(userId => ({
-                organizationId: 'org-1',
-                userId,
+              (options.userRecipients ?? ['user-1']).map(id => ({
+                id,
               })),
           }),
         };
+      }
+      if (fields && 'userId' in fields) {
+        const query = {
+          innerJoin: () => query,
+          where: async () =>
+            (options.organizationRecipients ?? []).map(userId => ({
+              organizationId: 'org-1',
+              userId,
+            })),
+        };
+        return { from: () => query };
       }
       return notificationSelection();
     },
@@ -849,9 +920,10 @@ function createSlaMaterializationDb(options: {
                 return (options.reactivatedIds ?? []).map(id => ({ id }));
               }
               if (isClaim) {
-                return (options.pendingDueRows ?? []).slice(0, 1).map(row => ({
-                  id: String(row.notificationId),
-                }));
+                const rendered = dialect.sqlToQuery(condition as never);
+                return (options.pendingDueRows ?? [])
+                  .filter(row => rendered.params.includes(String(row.notificationId)))
+                  .map(row => ({ id: String(row.notificationId) }));
               }
               return [];
             },
@@ -881,7 +953,7 @@ function createSlaMaterializationDb(options: {
     },
   };
 
-  return { db, candidateQueries, reactivationUpdates, insertBatches };
+  return { db, candidateQueries, orderByQueries, reactivationUpdates, insertBatches };
 }
 
 describe('SLA notification materialization', () => {
@@ -1057,6 +1129,7 @@ describe('SLA notification materialization', () => {
           config: slaConfig({ new_finding_notifications_enabled: true }),
         },
       ],
+      userRecipients: ['user-1', 'user-2'],
       candidateRowsByQuery: [noopCandidates, []],
       pendingDueRows: [pendingRow],
       insertResult: () => [],
@@ -1072,9 +1145,9 @@ describe('SLA notification materialization', () => {
       INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
     });
 
-    expect(candidateQueries).toHaveLength(1);
+    expect(candidateQueries).toHaveLength(2);
     expect(insertBatches).toHaveLength(1);
-    expect(insertBatches[0]).toHaveLength(1000);
+    expect(insertBatches[0]).toHaveLength(250);
     expect(result).toMatchObject({
       materialized: 0,
       reactivated: 0,
@@ -1085,7 +1158,152 @@ describe('SLA notification materialization', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('detects single-owner overflow from LIMIT remaining + 1', async () => {
+  it('bounds per-owner materialization and continues to remaining owners after overflow', async () => {
+    const overflowCandidates = Array.from({ length: 251 }, (_, index) => ({
+      findingId: `finding-${index}`,
+      recipientUserId: 'user-1',
+      kind: 'sla_breach',
+      notificationId: null,
+      slaDueAt: '2026-01-01T00:00:00.000Z',
+    }));
+    const { db, candidateQueries, insertBatches } = createSlaMaterializationDb({
+      states: [
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-1',
+          isEnabled: true,
+          config: slaConfig(),
+        },
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-2',
+          isEnabled: true,
+          config: slaConfig(),
+        },
+      ],
+      userRecipients: ['user-1', 'user-2'],
+      candidateRowsByQuery: [overflowCandidates, overflowCandidates],
+      insertResult: values => values.map((_, index) => ({ id: `inserted-${index}` })),
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+    });
+
+    expect(candidateQueries).toHaveLength(2);
+    for (const query of candidateQueries) {
+      expect(query.params).toContain(251);
+    }
+    expect(insertBatches).toHaveLength(2);
+    expect(insertBatches[0]).toHaveLength(250);
+    expect(insertBatches[1]).toHaveLength(250);
+    expect(result).toMatchObject({
+      materialized: 500,
+      materializationCapReached: true,
+    });
+  });
+
+  it('partitions due pending selection by owner rank', async () => {
+    const pendingRow = {
+      notificationId: 'notification-1',
+      findingId: '11111111-1111-4111-8111-111111111111',
+      recipientUserId: 'user-1',
+      kind: 'new_finding',
+      status: 'pending',
+      attemptCount: 0,
+      ownedByOrganizationId: null,
+      ownedByUserId: 'user-1',
+      repoFullName: 'acme/api',
+      findingStatus: 'open',
+      severity: 'high',
+      slaDueAt: null,
+      ignoredReason: null,
+    };
+    const { db, orderByQueries } = createSlaMaterializationDb({
+      states: [
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-1',
+          isEnabled: true,
+          config: slaConfig({ new_finding_notifications_enabled: true }),
+        },
+      ],
+      pendingDueRows: [pendingRow],
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ outcome: 'sent' }));
+
+    await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+      BACKEND_API_URL: 'https://web.test',
+      INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
+    });
+
+    const rankOrder = orderByQueries.find(query => /row_number\(\) over/i.test(query.sql));
+    expect(rankOrder).toBeDefined();
+    expect(rankOrder!.sql).toMatch(/partition by/i);
+    expect(rankOrder!.sql).toMatch(/COALESCE\('org:' \|\|/);
+  });
+
+  it('enforces a per-owner dispatch cap while dispatching other owners', async () => {
+    const rowFor = (ownerUserId: string, index: number) => ({
+      notificationId: `notification-${ownerUserId}-${index}`,
+      findingId: `finding-${ownerUserId}-${index}`,
+      recipientUserId: ownerUserId,
+      kind: 'new_finding',
+      status: 'pending',
+      attemptCount: 0,
+      ownedByOrganizationId: null,
+      ownedByUserId: ownerUserId,
+      repoFullName: 'acme/api',
+      findingStatus: 'open',
+      severity: 'high',
+      slaDueAt: null,
+      ignoredReason: null,
+    });
+    const pendingDueRows = [
+      ...Array.from({ length: 26 }, (_, index) => rowFor('user-1', index)),
+      ...Array.from({ length: 3 }, (_, index) => rowFor('user-2', index)),
+    ];
+    const { db } = createSlaMaterializationDb({
+      states: [
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-1',
+          isEnabled: true,
+          config: slaConfig({ new_finding_notifications_enabled: true }),
+        },
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-2',
+          isEnabled: true,
+          config: slaConfig({ new_finding_notifications_enabled: true }),
+        },
+      ],
+      userRecipients: ['user-1', 'user-2'],
+      pendingDueRows,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => Response.json({ outcome: 'sent' }));
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+      BACKEND_API_URL: 'https://web.test',
+      INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
+    });
+
+    expect(result).toMatchObject({
+      processed: 28,
+      sent: 28,
+      dispatchCapReached: true,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(28);
+  });
+
+  it('detects single-owner overflow from LIMIT owner cap + 1', async () => {
     const overflowCandidates = Array.from({ length: 1001 }, (_, index) => ({
       findingId: `finding-${index}`,
       recipientUserId: 'user-1',
@@ -1112,11 +1330,11 @@ describe('SLA notification materialization', () => {
     });
 
     expect(candidateQueries).toHaveLength(1);
-    expect(candidateQueries[0]!.params).toContain(1001);
+    expect(candidateQueries[0]!.params).toContain(251);
     expect(insertBatches).toHaveLength(1);
-    expect(insertBatches[0]).toHaveLength(1000);
+    expect(insertBatches[0]).toHaveLength(250);
     expect(result).toMatchObject({
-      materialized: 1000,
+      materialized: 250,
       materializationCapReached: true,
     });
   });

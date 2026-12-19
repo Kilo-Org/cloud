@@ -19,7 +19,6 @@ import {
   getSandboxSelectionCapabilities,
   isSandboxAllocationAvailable,
   type SandboxAllocationCapability,
-  type SessionRepositoryType,
 } from '../sandbox-selection.js';
 import { requiredProviderCapability } from '../session-identity.js';
 import type { Env } from '../types.js';
@@ -110,7 +109,6 @@ export async function resolveSavedSandboxAllocation(args: {
   /** The invocation's context, for a secret read's bundle revalidation. */
   ctx?: SecretsExecutionContext;
   owner: SelectionOwner;
-  repositoryType: SessionRepositoryType;
   target?: RepositoryAllocationTarget;
   capability?: SandboxAllocationCapability;
   environmentAllocation?: string;
@@ -118,9 +116,8 @@ export async function resolveSavedSandboxAllocation(args: {
   /** Precomputed or in-flight selection capabilities, so callers do not fetch them twice. */
   capabilities?: SandboxSelectionCapabilities | Promise<SandboxSelectionCapabilities>;
 }): Promise<SandboxAllocation | undefined> {
-  const { db, env, owner, repositoryType, target, capability, environmentAllocation } = args;
+  const { db, env, owner, target, capability, environmentAllocation } = args;
   const selectionOptions = {
-    repositoryType,
     ...(capability ? { capability } : {}),
     ...(args.ctx === undefined ? {} : { ctx: args.ctx }),
   };
@@ -194,7 +191,6 @@ export async function withSavedSandboxAllocation(
     env: args.env,
     ...(args.ctx === undefined ? {} : { ctx: args.ctx }),
     owner: { userId: args.userId, orgId: input.options?.kilocodeOrganizationId },
-    repositoryType: input.repository.type,
     ...(target ? { target } : {}),
     ...(capability ? { capability } : {}),
     ...(input.environmentSandboxAllocation
@@ -251,7 +247,6 @@ export async function withTrustedCodeReviewAllocationFallback(
   args: {
     env: Env;
     userId: string;
-    repositoryType: SessionRepositoryType;
     billingOrigin?: string;
     internalServiceWorkload?: string;
     botGrantPlatform?: string;
@@ -277,7 +272,6 @@ export async function withTrustedCodeReviewAllocationFallback(
       args.env,
       { userId: args.userId, ...(orgId === undefined ? {} : { orgId }) },
       allocation,
-      args.repositoryType,
       'review',
       args.ctx
     );

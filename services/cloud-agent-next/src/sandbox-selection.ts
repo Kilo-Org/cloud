@@ -45,8 +45,6 @@ function eligibilityOwnerFor(
   return owner.orgId === undefined ? {} : { orgId: owner.orgId };
 }
 
-export type SessionRepositoryType = 'github' | 'gitlab' | 'bitbucket' | 'git';
-
 export const RETIRED_SANDBOX_ALLOCATION_MESSAGE =
   'This sandbox allocation has been retired. Choose one of the available allocations.';
 
@@ -135,7 +133,6 @@ export async function getSandboxSelectionCapabilities(
   env: Env,
   owner: SelectionOwner,
   options?: {
-    repositoryType?: SessionRepositoryType;
     capability?: SandboxAllocationCapability;
     /** The invocation's context, for a secret read's bundle revalidation. */
     ctx?: SecretsExecutionContext;
@@ -351,7 +348,6 @@ export async function assertSandboxAllocationAvailable(
   env: Env,
   owner: SelectionOwner,
   allocation: SandboxAllocation,
-  repositoryType?: SessionRepositoryType,
   capability?: SandboxAllocationCapability,
   ctx?: SecretsExecutionContext
 ): Promise<void> {
@@ -361,7 +357,6 @@ export async function assertSandboxAllocationAvailable(
     throw new TRPCError({ code: 'BAD_REQUEST', message: RETIRED_SANDBOX_ALLOCATION_MESSAGE });
   }
   const capabilities = await getSandboxSelectionCapabilities(env, owner, {
-    ...(repositoryType ? { repositoryType } : {}),
     ...(capability ? { capability } : {}),
     ...(ctx === undefined ? {} : { ctx }),
   });
@@ -381,7 +376,6 @@ export async function assertSandboxAllocationAvailable(
     code: 'BAD_REQUEST',
     message:
       option?.unavailableReason ??
-      option?.repositoryUnavailableReason ??
       sandboxAllocationUnavailableReason(env, owner, effectiveAllocation, capability) ??
       'Sandbox allocation is unavailable',
   });

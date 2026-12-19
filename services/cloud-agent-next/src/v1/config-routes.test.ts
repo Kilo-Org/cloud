@@ -421,7 +421,7 @@ describe('environment reads and writes', () => {
     expect(capabilities).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
-      expect.objectContaining({ repositoryType: 'github' })
+      expect.objectContaining({ ctx: undefined })
     );
     expect(profile.updateEnvironment).not.toHaveBeenCalled();
   });

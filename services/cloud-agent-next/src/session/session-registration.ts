@@ -1277,7 +1277,6 @@ async function allocateNewSession(
       ctx.env,
       { userId: ctx.userId, orgId },
       requestedAllocation,
-      input.repository.type,
       capability,
       ctx.executionCtx
     );
@@ -2068,7 +2067,6 @@ export async function registerNewSession(
   const input = await withTrustedCodeReviewAllocationFallback(rawInput, {
     env: ctx.env,
     userId: ctx.userId,
-    repositoryType: rawInput.repository.type,
     ...(options?.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
     ...(ctx.internalServiceWorkload === undefined
       ? {}
@@ -2415,7 +2413,6 @@ export async function startNewSession(
   const input = await withTrustedCodeReviewAllocationFallback(resolved, {
     env: ctx.env,
     userId: ctx.userId,
-    repositoryType: resolved.repository.type,
     ...(options?.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
     ...(ctx.internalServiceWorkload === undefined
       ? {}
@@ -2865,7 +2862,6 @@ export async function createSessionWithLedger(
     // so the trusted review drops an unavailable one here instead of failing
     // after admission.
     const capabilities = await getSandboxSelectionCapabilities(ctx.env, owner, {
-      repositoryType: input.repository.type,
       ...(capability ? { capability } : {}),
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
     });
@@ -2903,7 +2899,6 @@ export async function createSessionWithLedger(
             ctx.env,
             owner,
             allocation,
-            input.repository.type,
             capability,
             ctx.executionCtx
           );

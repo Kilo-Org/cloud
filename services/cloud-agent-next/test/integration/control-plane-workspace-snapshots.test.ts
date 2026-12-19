@@ -1247,6 +1247,11 @@ describe('idle workspace disk checkpoint', () => {
           reply: { action: 'answer', questionId: 'q-1', answers: [['yes']] },
         });
       } else if (mutation === 'terminal') {
+        const generationBefore = await runInDurableObject(
+          test.sandbox,
+          (_instance, ctx) =>
+            readWorkspaceSnapshotAllocation(sandboxDb(ctx))?.invalidationGeneration ?? 0
+        );
         const request = test.sandbox.terminal({
           session: {
             sessionId: test.sessionId,
@@ -1265,6 +1270,12 @@ describe('idle workspace disk checkpoint', () => {
         if (frame?.type !== 'terminal.create') throw new Error('Missing terminal frame');
         wrapper.send({ type: 'terminal.result', requestId: frame.requestId, ok: true, result: {} });
         await request;
+        const generationAfter = await runInDurableObject(
+          test.sandbox,
+          (_instance, ctx) =>
+            readWorkspaceSnapshotAllocation(sandboxDb(ctx))?.invalidationGeneration ?? 0
+        );
+        expect(generationAfter - generationBefore).toBe(1);
       } else if (mutation === 'preparation') {
         await test.sandbox.prepare({
           spec: test.registration.spec,

@@ -6,6 +6,7 @@ import {
   addAcceptedHandleSync,
   invalidateAcceptedHandlesCache,
   listAcceptedHandlesForScopeIncludingExpired,
+  loadAcceptedHandles,
   lookupAcceptedHandle,
   retireAcceptedHandlesSync,
   type AcceptedHandleFence,
@@ -246,6 +247,25 @@ describe('accepted-handles cache', () => {
     const fresh = await listAcceptedHandlesForScopeIncludingExpired(asyncStorage, 'scope-1', FENCE);
     expect(fresh.map(entry => entry.handleDigest)).toEqual([handleDigest('a')]);
     expect(getCount).toBeGreaterThanOrEqual(2);
+  });
+
+  it('loads and validates the store once per turn and reuses the snapshot for reads and sync adds', async () => {
+    const state = fixture({ [KEY]: { 'scope-1': 'malformed' } });
+    const view = await loadAcceptedHandles(state.asyncStorage);
+    expect(state.gets()).toBe(1);
+
+    expect(view.listForScope('scope-1', FENCE, 50_000)).toEqual([]);
+    expect(view.listForScopeIncludingExpired('scope-1', FENCE)).toEqual([]);
+    expect(view.hasForScope('scope-1', FENCE)).toBe(false);
+    expect(await view.lookup(handleString('a'), FENCE, 50_000)).toBeUndefined();
+    expect(state.gets()).toBe(1);
+
+    expect(view.addSync(state.kv, 'scope-1', handle('a'), 50_000)).toBe('added');
+    expect(state.gets()).toBe(1);
+    expect(state.puts()).toBe(1);
+    expect(await view.lookup(handleString('a'), FENCE, 50_000)).toMatchObject({
+      scopeGrantId: 'scope-1',
+    });
   });
 });
 

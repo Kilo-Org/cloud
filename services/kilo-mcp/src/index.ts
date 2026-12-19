@@ -1179,13 +1179,7 @@ async function handleRpcMessage(
                   [SKILLS_EXTENSION_ID]: {},
                   [MCP_APPS_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] },
                   ...(auth.cloudAgentAuthority
-                    ? {
-                        [TASKS_EXTENSION_ID]: {
-                          list: {},
-                          cancel: {},
-                          requests: { tools: { call: {} } },
-                        },
-                      }
+                    ? { [TASKS_EXTENSION_ID]: { list: {}, cancel: {} } }
                     : {}),
                 },
               },
@@ -1237,13 +1231,7 @@ async function handleRpcMessage(
               [SKILLS_EXTENSION_ID]: {},
               [MCP_APPS_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] },
               ...(auth.cloudAgentAuthority
-                ? {
-                    [TASKS_EXTENSION_ID]: {
-                      list: {},
-                      cancel: {},
-                      requests: { tools: { call: {} } },
-                    },
-                  }
+                ? { [TASKS_EXTENSION_ID]: { list: {}, cancel: {} } }
                 : {}),
             },
           },

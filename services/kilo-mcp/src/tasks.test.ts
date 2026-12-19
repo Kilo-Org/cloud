@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import catalogJson from '../catalog.json';
 import { createMcpHandler } from './index';
-import { mapChildSessionStatus, RELATED_TASK_META_KEY, TASKS_EXTENSION_ID } from './tasks';
+import { mapExecutionStatus, RELATED_TASK_META_KEY, TASKS_EXTENSION_ID } from './tasks';
 import type { Catalog, ForwardedAuth } from './types';
 
 const CATALOG = catalogJson as Catalog;
 const CHILD_ID_1 = 'workspace_33333333-3333-4333-8333-333333333333';
 const CHILD_ID_2 = 'workspace_44444444-4444-4444-8444-444444444444';
+const CHILD_ID_3 = 'workspace_55555555-5555-4555-8555-555555555555';
+const NEXT_CURSOR = '66666666-6666-4666-8666-666666666666';
 
 const CHILD_AUTH: ForwardedAuth = {
   authorization: 'Bearer tok',
@@ -28,16 +30,38 @@ const GENERAL_AUTH: ForwardedAuth = {
   clientId: 'client_1',
 };
 
+function realGetSessionPayload(
+  sessionId: string,
+  execStatus: 'pending' | 'running' | 'completed' | 'failed' | 'interrupted',
+  opts: { title?: string; error?: string | null; prompt?: string } = {}
+) {
+  return {
+    sessionId,
+    userId: 'u_owner',
+    title: opts.title ?? 'Child task',
+    prompt: opts.prompt,
+    execution: {
+      id: `exec_${sessionId}`,
+      status: execStatus,
+      startedAt: 1766145600000,
+      lastHeartbeat: 1766145900000,
+      processId: null,
+      error: opts.error ?? null,
+      health: 'healthy' as const,
+    },
+  };
+}
+
 describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
-  it('maps child session statuses accurately to SEP-1686 TaskStatus', () => {
-    expect(mapChildSessionStatus('running')).toBe('working');
-    expect(mapChildSessionStatus('waiting_for_input')).toBe('input_required');
-    expect(mapChildSessionStatus('completed')).toBe('completed');
-    expect(mapChildSessionStatus('failed')).toBe('failed');
-    expect(mapChildSessionStatus('interrupted')).toBe('cancelled');
+  it('maps real baseGetSessionNextOutputSchema execution.status values to SEP-1686 TaskStatus', () => {
+    expect(mapExecutionStatus('pending')).toBe('working');
+    expect(mapExecutionStatus('running')).toBe('working');
+    expect(mapExecutionStatus('completed')).toBe('completed');
+    expect(mapExecutionStatus('failed')).toBe('failed');
+    expect(mapExecutionStatus('interrupted')).toBe('cancelled');
   });
 
-  it('advertises io.modelcontextprotocol/tasks only on Cloud Agent authority connections', async () => {
+  it('advertises io.modelcontextprotocol/tasks (without unimplemented requests.tools.call) only on Cloud Agent authority connections', async () => {
     const handler = createMcpHandler({ catalog: CATALOG, webBaseUrl: 'https://app.kilo.ai' });
 
     const childInit = (await (
@@ -50,7 +74,10 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
         CHILD_AUTH
       )
     ).json()) as { result: { capabilities: { extensions: Record<string, unknown> } } };
-    expect(childInit.result.capabilities.extensions[TASKS_EXTENSION_ID]).toBeDefined();
+    expect(childInit.result.capabilities.extensions[TASKS_EXTENSION_ID]).toEqual({
+      list: {},
+      cancel: {},
+    });
 
     const generalInit = (await (
       await handler(
@@ -64,7 +91,6 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     ).json()) as { result: { capabilities: { extensions: Record<string, unknown> } } };
     expect(generalInit.result.capabilities.extensions[TASKS_EXTENSION_ID]).toBeUndefined();
 
-    // Non-Cloud-Agent connections get -32601 on tasks/list
     const refused = (await (
       await handler(
         new Request('https://mcp.kiloapps.io/mcp', {
@@ -78,55 +104,59 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     expect(refused.error.code).toBe(-32601);
   });
 
-  it('bridges tasks/list, tasks/get, tasks/cancel, and tasks/result onto real child session procedures', async () => {
+  it('bridges real listChildSessionsOutput, baseGetSessionNextOutputSchema (including >16KiB prompts), and SEP-1686 cancel/result rules', async () => {
+    const statuses: Record<string, ReturnType<typeof realGetSessionPayload>> = {
+      [CHILD_ID_1]: realGetSessionPayload(CHILD_ID_1, 'running', {
+        title: 'Running child',
+        prompt: 'x'.repeat(24_000), // >16 KiB prompt must NOT truncate JSON parsing
+      }),
+      [CHILD_ID_2]: realGetSessionPayload(CHILD_ID_2, 'completed', { title: 'Done child' }),
+      [CHILD_ID_3]: realGetSessionPayload(CHILD_ID_3, 'failed', {
+        title: 'Broken child',
+        error: 'Build failed',
+      }),
+    };
+
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      if (url.includes('/api/trpc/cloudAgentNext.listChildSessions')) {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.listChildSessions') {
         return new Response(
           JSON.stringify({
             result: {
               data: {
                 sessions: [
-                  {
-                    sessionId: CHILD_ID_1,
-                    status: 'running',
-                    title: 'Fix auth bug',
-                    createdAt: '2026-12-19T12:00:00Z',
-                  },
-                  {
-                    sessionId: CHILD_ID_2,
-                    status: 'completed',
-                    title: 'Update docs',
-                    createdAt: '2026-12-19T11:00:00Z',
-                  },
+                  { cloudAgentSessionId: CHILD_ID_1 },
+                  { cloudAgentSessionId: CHILD_ID_2 },
+                  { cloudAgentSessionId: CHILD_ID_3 },
                 ],
-                nextCursor: 'cur_2',
+                nextCursor: NEXT_CURSOR,
               },
             },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
-      if (url.includes('/api/trpc/cloudAgentNext.getSession')) {
-        return new Response(
-          JSON.stringify({
-            result: {
-              data: {
-                sessionId: CHILD_ID_1,
-                status: 'completed',
-                title: 'Fix auth bug',
-                updatedAt: '2026-12-19T12:05:00Z',
-              },
-            },
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      if (url.includes('/api/trpc/cloudAgentNext.interruptSession')) {
-        return new Response(JSON.stringify({ result: { data: { interrupted: true } } }), {
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        const rawInput = JSON.parse(url.searchParams.get('input') ?? '{}') as {
+          cloudAgentSessionId?: string;
+        };
+        const payload = rawInput.cloudAgentSessionId
+          ? statuses[rawInput.cloudAgentSessionId]
+          : undefined;
+        return new Response(JSON.stringify({ result: { data: payload } }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.interruptSession') {
+        return new Response(
+          JSON.stringify({
+            result: { data: { success: true, message: 'Interrupted.', processesFound: 1 } },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
       }
       return new Response('not found', { status: 404 });
     }) as unknown as typeof fetch;
@@ -147,26 +177,59 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
         CHILD_AUTH
       ).then(r => r.json());
 
+    // tasks/list reads real `cloudAgentSessionId` and hydrates real `execution.status`
     const listed = (await rpc('tasks/list')) as {
       result: { tasks: Array<{ taskId: string; status: string }>; nextCursor?: string };
     };
     expect(listed.result.tasks).toMatchObject([
       { taskId: CHILD_ID_1, status: 'working' },
       { taskId: CHILD_ID_2, status: 'completed' },
+      { taskId: CHILD_ID_3, status: 'failed' },
     ]);
-    expect(listed.result.nextCursor).toBe('cur_2');
+    expect(listed.result.nextCursor).toBe(NEXT_CURSOR);
 
-    const fetched = (await rpc('tasks/get', { taskId: CHILD_ID_1 })) as {
-      result: { taskId: string; status: string };
+    // tasks/get parses >16 KiB prompt session cleanly via fetchCatalogCall
+    const runningTask = (await rpc('tasks/get', { taskId: CHILD_ID_1 })) as {
+      result: { taskId: string; status: string; pollInterval?: number };
     };
-    expect(fetched.result).toMatchObject({ taskId: CHILD_ID_1, status: 'completed' });
+    expect(runningTask.result).toMatchObject({
+      taskId: CHILD_ID_1,
+      status: 'working',
+      pollInterval: 5000,
+    });
 
-    const result = (await rpc('tasks/result', { taskId: CHILD_ID_1 })) as {
-      result: { content: Array<{ text: string }>; _meta: Record<string, unknown> };
+    // tasks/result on a non-terminal task rejects with -32602 (never returns running snapshot as final)
+    const nonTerminalResult = (await rpc('tasks/result', { taskId: CHILD_ID_1 })) as {
+      error: { code: number; message: string };
     };
-    expect(result.result._meta[RELATED_TASK_META_KEY]).toEqual({ taskId: CHILD_ID_1 });
-    expect(result.result.content[0]!.text).toContain('Fix auth bug');
+    expect(nonTerminalResult.error.code).toBe(-32602);
 
+    // tasks/result on a completed task returns final payload + related-task metadata
+    const doneResult = (await rpc('tasks/result', { taskId: CHILD_ID_2 })) as {
+      result: {
+        content: Array<{ text: string }>;
+        isError?: boolean;
+        _meta: Record<string, unknown>;
+      };
+    };
+    expect(doneResult.result._meta[RELATED_TASK_META_KEY]).toEqual({ taskId: CHILD_ID_2 });
+    expect(doneResult.result.isError).toBeUndefined();
+    expect(doneResult.result.content[0]!.text).toContain('Done child');
+
+    // tasks/result on a failed task sets isError: true
+    const failedResult = (await rpc('tasks/result', { taskId: CHILD_ID_3 })) as {
+      result: { isError?: boolean; content: Array<{ text: string }> };
+    };
+    expect(failedResult.result.isError).toBe(true);
+    expect(failedResult.result.content[0]!.text).toContain('Build failed');
+
+    // tasks/cancel on an already-terminal task rejects with -32602 per SEP-1686
+    const cancelTerminal = (await rpc('tasks/cancel', { taskId: CHILD_ID_2 })) as {
+      error: { code: number };
+    };
+    expect(cancelTerminal.error.code).toBe(-32602);
+
+    // tasks/cancel on a working task interrupts and returns cancelled
     const cancelled = (await rpc('tasks/cancel', { taskId: CHILD_ID_1 })) as {
       result: { taskId: string; status: string };
     };

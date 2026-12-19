@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import * as Sentry from '@sentry/cloudflare';
+import type { ErrorEvent } from '@sentry/core';
 import { isNetworkConnectionLost } from '@kilocode/worker-utils';
 import {
   RuntimeAuthorizationExpiredError,
@@ -29,9 +31,13 @@ import {
   type SentryIdentitySource,
 } from './sentry-identity.js';
 import {
+  currentDurableObjectSentryContext,
   markBuiltInHandlers,
   recordRpcMethodFailures,
+  registerDurableObjectSentryContext,
   rpcMethodForError,
+  runInDurableObjectSentryContext,
+  wrapDurableObjectMethodContext,
 } from './sentry-rpc-method.js';
 
 export function shouldCaptureCloudAgentException(error: unknown, component = 'worker'): boolean {
@@ -61,29 +67,35 @@ export function shouldCaptureCloudAgentException(error: unknown, component = 'wo
   return true;
 }
 
-export function cloudAgentSentryOptions(
-  env: Pick<
-    Env,
-    'CLOUD_AGENT_SENTRY_DSN' | 'CLOUD_AGENT_SENTRY_ENVIRONMENT' | 'CF_VERSION_METADATA'
-  >,
-  component = 'worker',
-  identity: Pick<CloudAgentSentryIdentity, 'sessionId' | 'sandboxId'> = {},
-  readIdentity?: SentryIdentityReader
+type CloudAgentSentryRuntimeConfig = { dsn: string; environment: string };
+
+type CloudAgentSentryOptionsContext = {
+  component: string;
+  identity: Pick<CloudAgentSentryIdentity, 'sessionId' | 'sandboxId'>;
+  readIdentity?: SentryIdentityReader;
+  release?: string;
+  environment?: string;
+};
+
+function buildCloudAgentSentryOptions(
+  config: CloudAgentSentryRuntimeConfig | undefined,
+  release: string | undefined,
+  contextFor: (event: ErrorEvent) => CloudAgentSentryOptionsContext
 ): Sentry.CloudflareOptions {
-  const config = getSentryConfig(env);
   return {
     ...SENTRY_ERROR_OPTIONS,
     ...config,
     dsn: config?.dsn ?? '',
     enabled: config !== undefined,
-    release: env.CF_VERSION_METADATA?.id,
+    release,
     spotlight: false,
     debug: false,
-    initialScope: { contexts: { cloud_agent: { component, ...identity } } },
     // The hook never throws or rejects: core then sends an internal event about
     // the failure, and that event skips beforeSend. A sanitize error drops the event.
     beforeSend(event, hint) {
       try {
+        const active = contextFor(event);
+        const { component, identity, readIdentity } = active;
         const originalException = hint.originalException;
         if (!shouldCaptureCloudAgentException(originalException, component)) return null;
         const logged = sentryLogIdentityOrEmpty(originalException);
@@ -101,6 +113,8 @@ export function cloudAgentSentryOptions(
           const sanitized = sanitizeSentryEvent(
             {
               ...event,
+              ...(active.release === undefined ? {} : { release: active.release }),
+              ...(active.environment === undefined ? {} : { environment: active.environment }),
               contexts: {
                 cloud_agent: {
                   ...cloudAgent,
@@ -159,6 +173,91 @@ export function cloudAgentSentryOptions(
   };
 }
 
+const workerSentryContext = new AsyncLocalStorage<CloudAgentSentryOptionsContext>();
+
+function resolveCloudAgentSentryContext(
+  event: ErrorEvent,
+  fallback: (event: ErrorEvent) => CloudAgentSentryOptionsContext
+): CloudAgentSentryOptionsContext {
+  // A Durable Object method runs inside its instance's async context. An active
+  // Durable Object context always wins over the Worker's invocation context,
+  // even when both share the isolate-wide cached Sentry client.
+  return currentDurableObjectSentryContext() ?? workerSentryContext.getStore() ?? fallback(event);
+}
+
+export function cloudAgentSentryOptions(
+  env: Pick<
+    Env,
+    'CLOUD_AGENT_SENTRY_DSN' | 'CLOUD_AGENT_SENTRY_ENVIRONMENT' | 'CF_VERSION_METADATA'
+  >,
+  component = 'worker',
+  identity: Pick<CloudAgentSentryIdentity, 'sessionId' | 'sandboxId'> = {},
+  readIdentity?: SentryIdentityReader
+): Sentry.CloudflareOptions {
+  const config = getSentryConfig(env);
+  const release = env.CF_VERSION_METADATA?.id;
+  return buildCloudAgentSentryOptions(config, release, event =>
+    resolveCloudAgentSentryContext(event, () => ({
+      component,
+      identity,
+      readIdentity,
+      release,
+      environment: config?.environment,
+    }))
+  );
+}
+
+const DURABLE_OBJECT_OPTIONS_CACHE_MAX_SIZE = 16;
+const DURABLE_OBJECT_OPTIONS_CACHE_TTL_MS = 60_000;
+const durableObjectOptionsCache = new Map<
+  string,
+  { options: Sentry.CloudflareOptions; expiresAt: number }
+>();
+
+export function invalidateDurableObjectSentryOptionsCache(): void {
+  durableObjectOptionsCache.clear();
+}
+
+function durableObjectSentryOptions(
+  env: Pick<
+    Env,
+    'CLOUD_AGENT_SENTRY_DSN' | 'CLOUD_AGENT_SENTRY_ENVIRONMENT' | 'CF_VERSION_METADATA'
+  >
+): Sentry.CloudflareOptions {
+  const config = getSentryConfig(env);
+  const release = env.CF_VERSION_METADATA?.id;
+  const key = `${config?.dsn ?? ''}\0${config?.environment ?? ''}\0${release ?? ''}`;
+  const now = Date.now();
+  const cached = durableObjectOptionsCache.get(key);
+  if (cached !== undefined && cached.expiresAt > now) return cached.options;
+  const options = buildCloudAgentSentryOptions(config, release, event =>
+    resolveCloudAgentSentryContext(event, () => {
+      const cloudAgent = event.contexts?.cloud_agent;
+      return {
+        component: typeof cloudAgent?.component === 'string' ? cloudAgent.component : 'worker',
+        identity: {
+          sessionId: typeof cloudAgent?.sessionId === 'string' ? cloudAgent.sessionId : undefined,
+          sandboxId: typeof cloudAgent?.sandboxId === 'string' ? cloudAgent.sandboxId : undefined,
+        },
+        release,
+        environment: config?.environment,
+      };
+    })
+  );
+  for (const [cachedKey, entry] of durableObjectOptionsCache) {
+    if (entry.expiresAt <= now) durableObjectOptionsCache.delete(cachedKey);
+  }
+  if (durableObjectOptionsCache.size >= DURABLE_OBJECT_OPTIONS_CACHE_MAX_SIZE) {
+    const oldest = durableObjectOptionsCache.keys().next().value;
+    if (oldest !== undefined) durableObjectOptionsCache.delete(oldest);
+  }
+  durableObjectOptionsCache.set(key, {
+    options,
+    expiresAt: now + DURABLE_OBJECT_OPTIONS_CACHE_TTL_MS,
+  });
+  return options;
+}
+
 // Log-tag identity is optional enrichment. An unreadable `cause` in an active
 // capture scope must not drop an event that has other identity inputs.
 function sentryLogIdentityOrEmpty(error: unknown): CloudAgentSentryIdentity {
@@ -194,21 +293,78 @@ export function instrumentCloudAgentWorker<
     // SDK request initialization otherwise mutates a shared current scope before awaiting.
     return withSentryLogTagCapture(() => Sentry.withScope(fn));
   }
+  function workerContextFor(env: Env, config: CloudAgentSentryRuntimeConfig) {
+    return {
+      component: 'worker',
+      identity: {},
+      release: env.CF_VERSION_METADATA?.id,
+      environment: config.environment,
+    };
+  }
   return {
     ...worker,
     fetch(...args: Parameters<T['fetch']>) {
-      if (!getSentryConfig(args[1])) return worker.fetch(args[0], args[1], args[2]);
-      return withRequestScope(() => instrumented.fetch(args[0], args[1], args[2]));
+      const config = getSentryConfig(args[1]);
+      if (!config) return worker.fetch(args[0], args[1], args[2]);
+      return workerSentryContext.run(workerContextFor(args[1], config), () =>
+        withRequestScope(() => instrumented.fetch(args[0], args[1], args[2]))
+      );
     },
     queue(...args: Parameters<T['queue']>) {
-      if (!getSentryConfig(args[1])) return worker.queue(args[0], args[1], args[2]);
-      return withRequestScope(() => instrumented.queue(args[0], args[1], args[2]));
+      const config = getSentryConfig(args[1]);
+      if (!config) return worker.queue(args[0], args[1], args[2]);
+      return workerSentryContext.run(workerContextFor(args[1], config), () =>
+        withRequestScope(() => instrumented.queue(args[0], args[1], args[2]))
+      );
     },
     scheduled(...args: Parameters<T['scheduled']>) {
-      if (!getSentryConfig(args[1])) return worker.scheduled(args[0], args[1], args[2]);
-      return withRequestScope(() => instrumented.scheduled(args[0], args[1], args[2]));
+      const config = getSentryConfig(args[1]);
+      if (!config) return worker.scheduled(args[0], args[1], args[2]);
+      return workerSentryContext.run(workerContextFor(args[1], config), () =>
+        withRequestScope(() => instrumented.scheduled(args[0], args[1], args[2]))
+      );
     },
   };
+}
+
+const instrumentedDurableObjectClasses = new WeakMap<
+  object,
+  new (ctx: DurableObjectState, env: Env) => unknown
+>();
+const preparedDurableObjectPrototypes = new WeakSet<object>();
+const finishedDurableObjectPrototypes = new WeakSet<object>();
+const retryableByDurableObjectPrototype = new WeakMap<object, ReadonlySet<string>>();
+
+function prepareDurableObjectPrototype(prototype: object): void {
+  if (preparedDurableObjectPrototypes.has(prototype)) return;
+  preparedDurableObjectPrototypes.add(prototype);
+  retryableByDurableObjectPrototype.set(prototype, retryableMethodNames(prototype));
+  // The SDK wraps the prototype methods itself, so the record of the failed
+  // method must sit below that wrapper. Its capture then reads the record.
+  recordRpcMethodFailures(prototype);
+}
+
+function finishDurableObjectPrototype(prototype: object): void {
+  if (finishedDurableObjectPrototypes.has(prototype)) return;
+  finishedDurableObjectPrototypes.add(prototype);
+  wrapDurableObjectMethodContext(prototype);
+  // The SDK replaced the prototype methods during construction, so the runtime
+  // dispatches to its wrapper. Re-apply the mark to the function it calls.
+  for (const methodName of retryableByDurableObjectPrototype.get(prototype) ?? []) {
+    const method: unknown = Reflect.get(prototype, methodName);
+    if (isRetryableFunction(method)) markRetryable(method);
+  }
+}
+
+function instrumentDurableObjectClass<C extends object>(target: C): C {
+  const existing = instrumentedDurableObjectClasses.get(target);
+  if (existing !== undefined) return existing as unknown as C;
+  const instrumented = Sentry.instrumentDurableObjectWithSentry(
+    (env: Env) => durableObjectSentryOptions(env),
+    target as never
+  ) as unknown as new (ctx: DurableObjectState, env: Env) => unknown;
+  instrumentedDurableObjectClasses.set(target, instrumented);
+  return instrumented as unknown as C;
 }
 
 export function instrumentCloudAgentDurableObject<
@@ -218,7 +374,8 @@ export function instrumentCloudAgentDurableObject<
   return new Proxy(DurableObjectClass, {
     construct(target, args, newTarget) {
       const [ctx, env] = args as [DurableObjectState, Env];
-      if (!getSentryConfig(env)) return Reflect.construct(target, args, newTarget) as T;
+      const config = getSentryConfig(env);
+      if (!config) return Reflect.construct(target, args, newTarget) as T;
       const name = ctx.id.name;
       const identity =
         component === 'session' || component === 'legacy-session'
@@ -226,23 +383,9 @@ export function instrumentCloudAgentDurableObject<
           : component === 'sandbox-control' || component === 'sandbox-container'
             ? { sandboxId: name }
             : {};
-      // The SDK wraps the prototype methods itself, so the record of the failed
-      // method must sit below that wrapper. Its capture then reads the record.
       const prototype = (newTarget as { prototype: object }).prototype;
-      const retryable = retryableMethodNames(prototype);
-      recordRpcMethodFailures(prototype);
-      const instrumented = Sentry.instrumentDurableObjectWithSentry(
-        (_env: Env) => ({
-          ...cloudAgentSentryOptions(env, component, identity, () =>
-            instance[readSentryIdentity]?.()
-          ),
-          // The identity reader and the component that beforeSend reports belong
-          // to this instance. The isolate-wide cached client would keep the options
-          // of the first instance that started in the isolate.
-          cacheClient: false,
-        }),
-        target
-      );
+      prepareDurableObjectPrototype(prototype);
+      const instrumented = instrumentDurableObjectClass(target);
       // The SDK's Durable Object instrumentation also appends a trailing trace-metadata
       // argument to RPC calls the instrumented `env` makes when RPC trace propagation is
       // enabled for that binding. A callee that reads a trailing parameter reads that
@@ -251,17 +394,25 @@ export function instrumentCloudAgentDurableObject<
       // The feed binding therefore reaches the Durable Object as the deployment bound it.
       const platformEnv: Env =
         env.UTS_FEED === undefined ? env : envWithPlainFeed(env, env.UTS_FEED);
-      const instance = Reflect.construct(instrumented, [ctx, platformEnv], newTarget) as T;
+      const instanceRef: { current?: T } = {};
+      const sentryContext = {
+        component,
+        identity,
+        readIdentity: () => instanceRef.current?.[readSentryIdentity]?.(),
+        release: env.CF_VERSION_METADATA?.id,
+        environment: config.environment,
+      };
+      const created = runInDurableObjectSentryContext(
+        sentryContext,
+        () => Reflect.construct(instrumented, [ctx, platformEnv], newTarget) as T
+      );
+      instanceRef.current = created;
+      registerDurableObjectSentryContext(created, sentryContext);
+      finishDurableObjectPrototype(prototype);
       // A method a built-in handler calls is not an RPC entry point, so the
       // handler's invocation starts below the record.
-      markBuiltInHandlers(instance);
-      // The SDK replaced the prototype methods during construction, so the runtime
-      // dispatches to its wrapper. Re-apply the mark to the function it calls.
-      for (const methodName of retryable) {
-        const method: unknown = Reflect.get(prototype, methodName);
-        if (isRetryableFunction(method)) markRetryable(method);
-      }
-      return instance;
+      markBuiltInHandlers(created);
+      return created;
     },
   });
 }

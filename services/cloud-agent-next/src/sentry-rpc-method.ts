@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getDefaultIsolationScope, getIsolationScope, setTag } from '@sentry/core';
+import type { CloudAgentSentryIdentity } from './shared/sentry.js';
+import type { SentryIdentityReader } from './sentry-identity.js';
 
 /**
  * Records the Durable Object RPC method that produced an error.
@@ -14,6 +16,55 @@ import { getDefaultIsolationScope, getIsolationScope, setTag } from '@sentry/cor
  */
 const rpcMethodByError = new WeakMap<object, string>();
 const wrappedPrototypes = new WeakSet<object>();
+const contextWrappedPrototypes = new WeakSet<object>();
+
+export type DurableObjectSentryContext = {
+  component: string;
+  identity: Pick<CloudAgentSentryIdentity, 'sessionId' | 'sandboxId'>;
+  readIdentity?: SentryIdentityReader;
+  release?: string;
+  environment?: string;
+};
+
+const durableObjectContexts = new WeakMap<object, DurableObjectSentryContext>();
+const activeDurableObjectContext = new AsyncLocalStorage<DurableObjectSentryContext>();
+
+export function registerDurableObjectSentryContext(
+  instance: object,
+  context: DurableObjectSentryContext
+): void {
+  durableObjectContexts.set(instance, context);
+}
+
+export function currentDurableObjectSentryContext(): DurableObjectSentryContext | undefined {
+  return activeDurableObjectContext.getStore();
+}
+
+export function runInDurableObjectSentryContext<T>(
+  context: DurableObjectSentryContext,
+  fn: () => T
+): T {
+  return activeDurableObjectContext.run(context, fn);
+}
+
+function enterDurableObjectContext<T>(instance: unknown, fn: () => T): T {
+  if (typeof instance !== 'object' || instance === null) return fn();
+  const context = durableObjectContexts.get(instance);
+  if (context === undefined || activeDurableObjectContext.getStore() === context) return fn();
+  return activeDurableObjectContext.run(context, fn);
+}
+
+// The Sentry SDK skips methods it has already wrapped by looking them up in an
+// isolate-wide map. Marking our outer context wrapper prevents the SDK from
+// wrapping it on every later construction, which would put the SDK's capture
+// outside the async context boundary.
+const SENTRY_INSTRUMENTED_MAP_KEY = '__SENTRY_INSTRUMENTED_MAP__';
+
+function markAsSentryInstrumented(value: object): void {
+  const scope = globalThis as { [SENTRY_INSTRUMENTED_MAP_KEY]?: WeakMap<object, object> };
+  const map = (scope[SENTRY_INSTRUMENTED_MAP_KEY] ??= new WeakMap());
+  map.set(value, value);
+}
 
 const BUILT_IN_HANDLER_NAMES = [
   'fetch',
@@ -115,6 +166,38 @@ export function recordRpcMethodFailures(prototype: object): void {
 }
 
 /**
+ * Wraps the final prototype methods with the active Durable Object instance
+ * context. Call this after the Sentry SDK has replaced the prototype methods so
+ * this wrapper sits above the SDK wrapper and its asynchronous capture observes
+ * the instance's context for the whole invocation.
+ */
+export function wrapDurableObjectMethodContext(prototype: object): void {
+  for (
+    let current: object | null = prototype;
+    current !== null && current !== Object.prototype;
+    current = Object.getPrototypeOf(current) as object | null
+  ) {
+    if (contextWrappedPrototypes.has(current)) continue;
+    contextWrappedPrototypes.add(current);
+    for (const name of Object.getOwnPropertyNames(current)) {
+      if (RESERVED_METHOD_NAMES.has(name)) continue;
+      const descriptor = Object.getOwnPropertyDescriptor(current, name);
+      if (!descriptor || typeof descriptor.value !== 'function') continue;
+      const method = descriptor.value as (this: unknown, ...args: unknown[]) => unknown;
+      const wrapped = function (this: unknown, ...args: unknown[]) {
+        return enterDurableObjectContext(this, () => Reflect.apply(method, this, args));
+      };
+      markAsSentryInstrumented(wrapped);
+      try {
+        Object.defineProperty(current, name, { ...descriptor, value: wrapped });
+      } catch {
+        // A non-configurable method keeps its previous function.
+      }
+    }
+  }
+}
+
+/**
  * Marks the built-in handlers the SDK installed on `instance` as the start of a
  * non-RPC invocation, so a method they call keeps the base fingerprint. The SDK
  * binds each handler before it installs it, so wrapping the own property keeps
@@ -129,8 +212,10 @@ export function markBuiltInHandlers(instance: object): void {
       Object.defineProperty(instance, name, {
         ...descriptor,
         value: function (this: unknown, ...args: unknown[]) {
-          if (callPath.getStore() === true) return Reflect.apply(handler, this, args);
-          return callPath.run(true, () => Reflect.apply(handler, this, args));
+          return enterDurableObjectContext(instance, () => {
+            if (callPath.getStore() === true) return Reflect.apply(handler, this, args);
+            return callPath.run(true, () => Reflect.apply(handler, this, args));
+          });
         },
       });
     } catch {

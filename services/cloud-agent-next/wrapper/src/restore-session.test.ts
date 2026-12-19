@@ -2635,7 +2635,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     expect(fs.existsSync(path.join(workspace, 'evil.txt'))).toBe(false);
   });
 
-  it('rejects a corrupt patch that git cannot parse before its second file header', async () => {
+  it('restores from after-content when a corrupt hunk consumes path header lines', async () => {
     Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
     fs.writeFileSync(path.join(workspace, 'target.txt'), 'old\n');
     mockFetchOk(
@@ -2666,15 +2666,13 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
 
     const result = await restoreSession(SESSION_ID, workspace);
 
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.diffs).toEqual({
-      applied: 0,
-      skipped: 1,
-      total: 1,
-      skippedDiffs: [{ file: 'target.txt', reason: 'outside_workspace' }],
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: { applied: 1, skipped: 0, total: 1 },
     });
-    expect(fs.readFileSync(path.join(workspace, 'target.txt'), 'utf8')).toBe('old\n');
+    expect(fs.readFileSync(path.join(workspace, 'target.txt'), 'utf8')).toBe('new\n');
     expect(fs.existsSync(path.join(workspace, 'evil.txt'))).toBe(false);
   });
 
@@ -3235,6 +3233,47 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     expect(fs.readFileSync(target, 'utf8')).toBe('restored after\n');
   });
 
+  it('restores from after-content when path-shaped hunk lines precede another hunk header', async () => {
+    Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
+    const target = path.join(workspace, 'target.txt');
+    fs.writeFileSync(target, 'old\n');
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        sessionDiff: [
+          {
+            file: 'target.txt',
+            patch: [
+              'diff --git a/target.txt b/target.txt',
+              '--- a/target.txt',
+              '+++ b/target.txt',
+              '@@ -1,3 +1,3 @@',
+              '-old',
+              '--- a/label',
+              '+++ b/label',
+              '@@ -5 +5 @@',
+              '-x',
+              '+y',
+              '',
+            ].join('\n'),
+            after: 'restored after\n',
+            status: 'modified',
+          },
+        ],
+      })
+    );
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: { applied: 1, skipped: 0, total: 1 },
+    });
+    expect(fs.readFileSync(target, 'utf8')).toBe('restored after\n');
+  });
+
   it('routes a mixed batch with an unparseable patch through per-file recovery', async () => {
     Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
     const a = path.join(workspace, 'a.txt');
@@ -3279,6 +3318,115 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     });
     expect(fs.readFileSync(a, 'utf8')).toBe('after\n');
     expect(fs.readFileSync(b, 'utf8')).toBe('restored-b\n');
+  });
+
+  it('does not bind batch numstat records to the wrong entry when a patch embeds a file section', async () => {
+    Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
+    const a = path.join(workspace, 'a.txt');
+    const b = path.join(workspace, 'b.txt');
+    fs.writeFileSync(a, 'before-a\n');
+    fs.writeFileSync(b, 'before-b\n');
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        sessionDiff: [
+          {
+            file: 'a.txt',
+            patch: [
+              'diff --git a/a.txt b/a.txt',
+              '--- a/a.txt',
+              '+++ b/a.txt',
+              '@@ -1 +1 @@',
+              '-before-a',
+              '+after-a',
+              '--- a/b.txt',
+              '+++ b/b.txt',
+              '@@ -1 +1 @@',
+              '-before-b',
+              '+embedded-b',
+              '',
+            ].join('\n'),
+            after: 'fallback-a\n',
+            status: 'modified',
+          },
+          {
+            file: 'b.txt',
+            patch: '   ',
+            after: 'fallback-b\n',
+            status: 'modified',
+          },
+        ],
+      })
+    );
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: {
+        applied: 1,
+        skipped: 1,
+        total: 2,
+        skippedDiffs: [{ file: 'a.txt', reason: 'outside_workspace' }],
+      },
+    });
+    expect(fs.readFileSync(a, 'utf8')).toBe('before-a\n');
+    expect(fs.readFileSync(b, 'utf8')).toBe('fallback-b\n');
+  });
+
+  it('does not bind batch numstat records across an embedded mode-only section', async () => {
+    Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
+    const a = path.join(workspace, 'a.txt');
+    const b = path.join(workspace, 'b.txt');
+    fs.writeFileSync(a, 'before-a\n');
+    fs.writeFileSync(b, 'before-b\n');
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        sessionDiff: [
+          {
+            file: 'a.txt',
+            patch: [
+              '--- a/a.txt',
+              '+++ b/a.txt',
+              '@@ -1 +1 @@',
+              '-before-a',
+              '+after-a',
+              'diff --git a/b.txt b/b.txt',
+              'old mode 100644',
+              'new mode 100755',
+              '',
+            ].join('\n'),
+            after: 'fallback-a\n',
+            status: 'modified',
+          },
+          {
+            file: 'b.txt',
+            patch: '   ',
+            after: 'fallback-b\n',
+            status: 'modified',
+          },
+        ],
+      })
+    );
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: {
+        applied: 1,
+        skipped: 1,
+        total: 2,
+        skippedDiffs: [{ file: 'a.txt', reason: 'outside_workspace' }],
+      },
+    });
+    expect(fs.readFileSync(a, 'utf8')).toBe('before-a\n');
+    expect(fs.readFileSync(b, 'utf8')).toBe('fallback-b\n');
   });
 
   it('continues restoring when a batch entry has malformed patch data', async () => {

@@ -1040,10 +1040,6 @@ function isPathHeaderPairAt(lines: string[], index: number): boolean {
   );
 }
 
-function pathHeaderPairPrecedes(lines: string[], index: number): boolean {
-  return index >= 2 && isPathHeaderPairAt(lines, index - 2);
-}
-
 function pathHeaderSectionAt(lines: string[], index: number): boolean {
   if (!isPathHeaderPairAt(lines, index)) return false;
   for (let next = index + 2; next < lines.length; next++) {
@@ -1110,7 +1106,8 @@ function patchBodyReferencesPathHeader(patch: string): boolean {
         hunk = null;
         continue;
       }
-      if (pathHeaderPairPrecedes(lines, index)) return true;
+      // Path-shaped lines consumed by the active hunk counts are hunk content.
+      // An embedded file section only starts after the declared counts end.
       hunk = nextHunk;
       index++;
       continue;
@@ -1181,26 +1178,21 @@ async function verifyPatchesTouchOnlyPaths(
   if (records.some(record => record.some(filePath => !allowedPaths.has(filePath)))) {
     return { ok: false, reason: 'outside_workspace' };
   }
+  // Each entry must contribute exactly one numstat record so records cannot
+  // shift across entry boundaries. Reject any patch that embeds another file
+  // header section before binding records by position.
+  if (entries.some(entry => patchBodyReferencesPathHeader(entry.patch))) {
+    return { ok: false, reason: 'outside_workspace' };
+  }
   if (exitCode !== 0 || records.length === 0) {
-    if (entries.some(entry => patchBodyReferencesPathHeader(entry.patch))) {
-      return { ok: false, reason: 'outside_workspace' };
-    }
     return { ok: false, reason: 'unparseable' };
   }
-  if (records.length > entries.length) return { ok: false, reason: 'outside_workspace' };
+  if (records.length !== entries.length) return { ok: false, reason: 'outside_workspace' };
   for (let index = 0; index < records.length; index++) {
     const record = records[index];
     if (record.length !== 1 || record[0] !== entries[index].relativeFile) {
       return { ok: false, reason: 'outside_workspace' };
     }
-  }
-  if (records.length < entries.length) {
-    for (let index = records.length; index < entries.length; index++) {
-      if (patchBodyReferencesPathHeader(entries[index].patch)) {
-        return { ok: false, reason: 'outside_workspace' };
-      }
-    }
-    return { ok: false, reason: 'unparseable' };
   }
   return { ok: true };
 }
@@ -1368,16 +1360,17 @@ function normalizePatchForWorkspace(workspacePath: string, diff: SnapshotDiff): 
   }
 
   const rawPatch = diff.patch;
+  const hunkMatch = /^@@ /m.exec(rawPatch);
   if (
     /^(?:rename|copy) (?:from|to|old|new) /m.test(rawPatch) ||
     !patchModesAreRegularFiles(rawPatch) ||
-    (rawPatch.match(/^diff --git /gm)?.length ?? 0) > 1
+    (rawPatch.match(/^diff --git /gm)?.length ?? 0) > 1 ||
+    (hunkMatch !== null && /^diff --git /m.test(rawPatch.slice(hunkMatch.index)))
   ) {
     log(`skipping invalid patch file=${diff.file}`);
     return { ok: false, reason: 'outside_workspace' };
   }
 
-  const hunkMatch = /^@@ /m.exec(rawPatch);
   const headerEnd = hunkMatch?.index ?? rawPatch.length;
   const headers = rawPatch.slice(0, headerEnd);
   const body = rawPatch.slice(headerEnd);

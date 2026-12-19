@@ -440,3 +440,25 @@ describe('access-gateway access code validation', () => {
     }
   });
 });
+
+describe('access-gateway userId validation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('rejects a userId containing a NUL byte without a database lookup', async () => {
+    const app = buildApp();
+
+    const response = await app.fetch(
+      new Request(
+        'https://claw.kilosessions.ai/kilo-access-gateway?userId=abc%00&auth_code=ABCDE-FGHJK'
+      ),
+      envBindings()
+    );
+
+    expect(response.status).toBe(401);
+    expect(await response.text()).toContain('Invalid or expired access code');
+    expect(vi.mocked(getWorkerDb)).not.toHaveBeenCalled();
+    expect(vi.mocked(validateAndRedeemAccessCode)).not.toHaveBeenCalled();
+  });
+});

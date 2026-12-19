@@ -6,7 +6,7 @@ import type * as IdempotencyModule from './idempotency.js';
 import type { HonoContext } from '../hono-context.js';
 import type { V1Auth } from './auth.js';
 import { V1Failure } from './errors.js';
-import { rememberAuth } from './http.js';
+import type { V1Handler } from './http.js';
 
 const requireEnvironmentAccess = vi.fn();
 const resolveTarget = vi.fn();
@@ -46,34 +46,47 @@ vi.mock('./idempotency.js', async importOriginal => ({
 vi.mock('../request-context.js', () => ({ requestContext: () => undefined }));
 vi.mock('../db/pg.js', () => ({ getPgDb: () => ({}) }));
 
-const { environmentBuildHandlers } = await import('./environment-builds.js');
+const { environmentBuildHandlers: rawEnvironmentBuildHandlers } =
+  await import('./environment-builds.js');
 
 const environmentId = '00000000-0000-4000-8000-000000000001';
 const buildId = '00000000-0000-4000-8000-0000000000b1';
 const auth = { principal: { userId: 'user-1', orgId: null }, token: 'internal' } as V1Auth;
+
+type TestContext = Context<HonoContext> & { v1Auth: V1Auth };
 
 function context(
   url: string,
   params: Record<string, string>,
   body?: unknown,
   headers: Record<string, string> = {}
-): Context<HonoContext> {
+): TestContext {
   const raw = new Request(url, {
     method: 'POST',
     headers: { ...headers, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  rememberAuth(raw, auth);
   return {
     env: { ENVIRONMENT_BUILD: { getByName } },
+    v1Auth: auth,
     req: {
       url,
       raw,
       param: (name: string) => params[name],
       header: (name: string) => raw.headers.get(name) ?? undefined,
     },
-  } as unknown as Context<HonoContext>;
+  } as unknown as TestContext;
 }
+
+function directHandlers<H extends Readonly<Record<string, V1Handler>>>(
+  handlers: H
+): { [K in keyof H]: (c: TestContext) => Promise<Response> } {
+  return Object.fromEntries(
+    Object.entries(handlers).map(([id, handler]) => [id, (c: TestContext) => handler(c, c.v1Auth)])
+  ) as { [K in keyof H]: (c: TestContext) => Promise<Response> };
+}
+
+const environmentBuildHandlers = directHandlers(rawEnvironmentBuildHandlers);
 
 async function failure(promise: Promise<unknown>): Promise<V1Failure> {
   const error = await promise.catch((caught: unknown) => caught);

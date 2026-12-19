@@ -19,7 +19,7 @@ import {
 import { requireEnvironmentAccess } from './environments.js';
 import { V1Failure, invalid, notFound, parseBody, parseQuery, readJsonBody } from './errors.js';
 import { claimIdempotency, readIdempotencyKey, replayResponse } from './idempotency.js';
-import { json, requireAuth, type V1Handler } from './http.js';
+import { json, type V1Handler } from './http.js';
 
 const BUILD_BODY_BYTES = 64 * 1024;
 const BUILD_CLAIM_MS = 2 * 60_000;
@@ -37,8 +37,7 @@ function buildIdOf(c: { req: { param(name: string): string | undefined } }): str
  * shadow managed builders skip the compute balance because neither writes a compute charge.
  */
 export const environmentBuildHandlers = {
-  'POST /v1/environments/:id/builds': async c => {
-    const auth = requireAuth(c);
+  'POST /v1/environments/:id/builds': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     const body = parseBody(
       requestEnvironmentBuildBodySchema,
@@ -148,8 +147,7 @@ export const environmentBuildHandlers = {
     }
   },
 
-  'GET /v1/environments/:id/builds/current': async c => {
-    const auth = requireAuth(c);
+  'GET /v1/environments/:id/builds/current': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     const reference = await requireEnvironmentAccess(c.env, auth, id, 'read');
     const environmentId = reference.environmentId;
@@ -161,8 +159,7 @@ export const environmentBuildHandlers = {
     return json(environmentBuildStatusSchema.parse(status));
   },
 
-  'GET /v1/environments/:id/builds/:buildId': async c => {
-    const auth = requireAuth(c);
+  'GET /v1/environments/:id/builds/:buildId': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     const buildId = buildIdOf(c);
     // The literal `current` route is registered first; this route only reads a real id.
@@ -178,8 +175,7 @@ export const environmentBuildHandlers = {
     return json(environmentBuildSummarySchema.parse(build));
   },
 
-  'GET /v1/environments/:id/builds/:buildId/logs': async c => {
-    const auth = requireAuth(c);
+  'GET /v1/environments/:id/builds/:buildId/logs': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     const buildId = buildIdOf(c);
     if (!isUuid(id)) throw notFound('No such environment');
@@ -197,8 +193,7 @@ export const environmentBuildHandlers = {
     return json(environmentBuildLogsSchema.parse(logs));
   },
 
-  'POST /v1/environments/:id/builds/:buildId/cancel': async c => {
-    const auth = requireAuth(c);
+  'POST /v1/environments/:id/builds/:buildId/cancel': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     const buildId = buildIdOf(c);
     if (!isUuid(id)) throw notFound('No such environment');

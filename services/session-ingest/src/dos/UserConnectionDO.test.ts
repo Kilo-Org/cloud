@@ -13610,7 +13610,7 @@ it('replaces an empty CLI connectionId query parameter with a generated UUID so 
 
     // Reconstruct a fresh DO instance over the same hibernated socket and confirm it is not evicted.
     const woken = new UserConnectionDO(mockCtx.build() as never, mockEnv);
-    expect(await woken.getActiveSessions()).toEqual([]);
+    expect(woken.getActiveSessions()).toEqual([]);
     expect(server.close).not.toHaveBeenCalled();
   } finally {
     vi.unstubAllGlobals();

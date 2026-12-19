@@ -1,0 +1,1 @@
+CREATE INDEX CONCURRENTLY "personal_access_tokens_account_expires_active_idx" ON "uts"."personal_access_tokens" USING btree ("account_id","expires_at") WHERE (status = 'active'::uts.credential_status);

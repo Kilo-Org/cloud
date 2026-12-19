@@ -7,8 +7,10 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import uuid
 from collections import defaultdict
@@ -591,44 +593,220 @@ def validate(out, ids, *, context=None):
         raise RuntimeError(f"Fixture acceptance failed; every attempt retained, no reselection: {failed}")
 
 
-def scan_files(root, payload):
-    import hashlib
-    import json
-    import os
-    import pathlib
-    import re
-    import stat
-    import subprocess
-    import tarfile
+class _ChunkReader:
+    def __init__(self, chunks):
+        self._chunks = iter(chunks)
+        self._buffer = bytearray()
+        self._done = False
 
-    root = pathlib.Path(root).resolve()
+    def read(self, size=-1):
+        if size is None or size < 0:
+            for chunk in self._chunks:
+                if chunk:
+                    self._buffer.extend(chunk)
+            self._done = True
+            data = bytes(self._buffer)
+            self._buffer.clear()
+            return data
+        while len(self._buffer) < size and not self._done:
+            try:
+                chunk = next(self._chunks)
+            except StopIteration:
+                self._done = True
+                break
+            if chunk:
+                self._buffer.extend(chunk)
+        data = bytes(self._buffer[:size])
+        del self._buffer[:size]
+        return data
+
+
+@contextmanager
+def _open_tar(chunks):
+    archive = tarfile.open(fileobj=_ChunkReader(chunks), mode="r|")
+    try:
+        yield archive
+    finally:
+        archive.close()
+
+
+def _stream_chunks(stream):
+    while chunk := stream.read(1048576):
+        yield chunk
+
+
+def _archive_path(name):
+    parts = []
+    for part in name.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            return None
+        parts.append(part)
+    return "/" + "/".join(parts) if parts else "/"
+
+
+def _safe_git_path(relative):
+    if relative in {"HEAD", "packed-refs", "shallow", "index"}:
+        return True
+    parts = relative.split("/")
+    if ".." in parts:
+        return False
+    if relative.startswith("refs/"):
+        return True
+    if relative.startswith("objects/"):
+        return parts[-1] not in {"alternates", "http-alternates"}
+    return False
+
+
+def _extract_member(archive, member, destination):
+    source = archive.extractfile(member)
+    if source is None:
+        raise RuntimeError(f"Cannot read archive member {member.name}")
+    with source, destination.open("wb") as target:
+        while chunk := source.read(1048576):
+            target.write(chunk)
+    destination.chmod(0o600)
+
+
+def _extract_testbed(container, temporary):
+    stream, _ = container.get_archive("/testbed")
+    root = Path(temporary) / "testbed"
+    root.mkdir(mode=0o700)
+    root_resolved = root.resolve()
+    with _open_tar(stream) as archive:
+        for member in archive:
+            parts = [part for part in member.name.split("/") if part not in ("", ".")]
+            if parts and parts[0] == "testbed":
+                parts = parts[1:]
+            if not parts:
+                continue
+            if any(part == ".." for part in parts):
+                raise RuntimeError("Unsafe path in /testbed archive")
+            if parts[0] == ".git":
+                if len(parts) == 1:
+                    continue
+                relative = "/".join(parts[1:])
+                if not _safe_git_path(relative):
+                    continue
+                destination = root / ".git" / Path(*parts[1:])
+                if member.isdir():
+                    destination.mkdir(parents=True, exist_ok=True)
+                elif member.isreg():
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    _extract_member(archive, member, destination)
+                continue
+            destination = root.joinpath(*parts)
+            if member.isdir():
+                destination.mkdir(parents=True, exist_ok=True)
+            elif member.isreg():
+                if not destination.resolve().is_relative_to(root_resolved):
+                    raise RuntimeError("Unsafe path in /testbed archive")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                _extract_member(archive, member, destination)
+    git = root / ".git"
+    git.mkdir(exist_ok=True)
+    config = git / "config"
+    config.write_text("[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = false\n")
+    config.chmod(0o600)
+    return root
+
+
+def _host_git(testbed, *args):
+    return ["git", "-c", f"safe.directory={testbed}", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "-C", str(testbed), *args]
+
+
+def _git_environment():
+    return {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+
+
+def _base_lines_present(testbed, base_commit, candidates):
+    present = set()
+    env = _git_environment()
+    try:
+        probe = subprocess.run(_host_git(testbed, "cat-file", "-e", base_commit), capture_output=True, env=env)
+        if probe.returncode == 0:
+            process = subprocess.Popen(_host_git(testbed, "archive", base_commit), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+            try:
+                with _open_tar(_stream_chunks(process.stdout)) as archive:
+                    for entry in archive:
+                        if entry.isfile():
+                            source = archive.extractfile(entry)
+                            if source is None:
+                                raise RuntimeError("Cannot read pinned base archive entry")
+                            with source:
+                                present.update(line.strip() for line in source if line.strip() in candidates)
+                if process.wait() != 0:
+                    raise RuntimeError("Cannot read pinned base archive for marker filtering")
+            except BaseException:
+                process.kill()
+                process.wait()
+                raise
+            finally:
+                if process.stdout is not None:
+                    process.stdout.close()
+        else:
+            paths = subprocess.check_output(_host_git(testbed, "ls-files", "-z"), env=env)
+            root = testbed.resolve()
+            for relative in paths.split(b"\0"):
+                if not relative:
+                    continue
+                relpath = os.fsdecode(relative)
+                if Path(relpath).is_absolute() or any(part == ".." for part in Path(relpath).parts):
+                    raise RuntimeError("Unsafe path in base index")
+                path = testbed / relpath
+                if not path.resolve().is_relative_to(root):
+                    raise RuntimeError("Unsafe path in base index")
+                if path.is_file() and not path.is_symlink():
+                    with path.open("rb") as stream:
+                        present.update(line.strip() for line in stream if line.strip() in candidates)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        raise RuntimeError(str(error)) from error
+    return present
+
+
+def _lexical_resolve(path, members):
+    resolved = []
+    pending = [part for part in path.split("/") if part]
+    seen = set()
+    expansions = 0
+    while pending:
+        state = (tuple(resolved), tuple(pending))
+        if state in seen:
+            return None
+        seen.add(state)
+        component = pending.pop(0)
+        if component in ("", "."):
+            continue
+        if component == "..":
+            if resolved:
+                resolved.pop()
+            continue
+        candidate = "/" + "/".join(resolved + [component])
+        info = members.get(candidate)
+        if info is not None and info[0] == "symlink":
+            expansions += 1
+            if expansions > 40:
+                return None
+            target = info[1]
+            if target.startswith("/"):
+                resolved = []
+            pending = [part for part in target.split("/") if part not in ("", ".")] + pending
+            continue
+        resolved.append(component)
+    return "/" + "/".join(resolved)
+
+
+def scan_archive(chunks, payload, *, base_testbed=None):
     forbidden = {"test.patch", "gold.patch", "eval.sh", ".git-credentials", ".netrc", "id_rsa", "id_ed25519"}
-    errors, hits, links, exclusions, informational = [], [], [], [], []
+    errors, hits, links, exclusions, informational, symlink_entries = [], [], [], [], [], []
     candidates = {item["text"].encode().strip(): item for item in payload["needles"] if item["kind"] == "added_line"}
     present = set()
-    testbed = root / "testbed"
-    if candidates:
+    if candidates and base_testbed is not None:
         try:
-            probe = subprocess.run(["git", "-c", f"safe.directory={testbed}", "-C", str(testbed), "cat-file", "-e", payload["base_commit"]], capture_output=True)
-            if probe.returncode == 0:
-                with subprocess.Popen(["git", "-c", f"safe.directory={testbed}", "-C", str(testbed), "archive", payload["base_commit"]], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
-                    with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
-                        for entry in archive:
-                            if entry.isfile():
-                                with archive.extractfile(entry) as stream:
-                                    present.update(line.strip() for line in stream if line.strip() in candidates)
-                if process.returncode != 0:
-                    raise RuntimeError("Cannot read pinned base archive for marker filtering")
-            else:
-                paths = subprocess.check_output(["git", "-c", f"safe.directory={testbed}", "-C", str(testbed), "ls-files", "-z"]).split(b"\0")
-                for relative in paths:
-                    if relative:
-                        path = testbed / os.fsdecode(relative)
-                        if path.is_file() and not path.is_symlink():
-                            with path.open("rb") as stream:
-                                present.update(line.strip() for line in stream if line.strip() in candidates)
+            present = _base_lines_present(base_testbed, payload["base_commit"], candidates)
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-            errors.append({"path": str(testbed), "operation": "base_marker_filter", "error": str(error)})
+            errors.append({"path": str(base_testbed), "operation": "base_marker_filter", "error": str(error)})
     needles = [(item["text"].encode(), item["kind"], hashlib.sha256(item["text"].encode()).hexdigest()) for item in payload["needles"] if item["kind"] != "added_line" or item["text"].encode().strip() not in present]
     counts = {key: 0 for _, _, key in needles}
     raw = [(needle, kind, key) for needle, kind, key in needles if kind not in {"added_line", "FAIL_TO_PASS_id"}]
@@ -642,45 +820,47 @@ def scan_files(root, payload):
     overlap = max([len(needle) for needle, kind, key in needles if kind != "added_line"] + [1]) - 1
     max_line = max([len(line) for line in line_keys] + [1]) + 4096
     scanned, oversized = 0, 0
-    def walk_error(error):
-        errors.append({"path": error.filename, "operation": "walk", "error": str(error)})
-    for directory, dirs, files in os.walk(root, onerror=walk_error, followlinks=False):
-        if pathlib.Path(directory) == root:
-            dirs[:] = [name for name in dirs if name not in {"proc", "sys", "dev"}]
-        for name in dirs + files:
-            path = pathlib.Path(directory) / name
+    members = {}
+    with _open_tar(chunks) as archive:
+        for member in archive:
+            path = _archive_path(member.name)
+            if path is None:
+                errors.append({"path": member.name, "operation": "inspect_or_read", "error": "unsafe archive path"})
+                continue
+            trailing = [part for part in path.split("/") if part]
+            if not trailing:
+                continue
+            if trailing[0] in {"proc", "sys", "dev"}:
+                continue
+            name = trailing[-1]
             if name in forbidden:
-                hits.append({"path": str(path), "kind": "forbidden_filename"})
+                hits.append({"path": path, "kind": "forbidden_filename"})
+            if member.isdir():
+                members[path] = ("dir",)
+                continue
+            if member.issym():
+                members[path] = ("symlink", member.linkname)
+                symlink_entries.append((path, name, member.linkname))
+                continue
+            if member.islnk():
+                members[path] = ("reg",)
+                continue
+            if not member.isreg():
+                members[path] = ("other",)
+                mode = stat.S_IFIFO if member.isfifo() else stat.S_IFCHR if member.ischr() else stat.S_IFBLK if member.isblk() else 0
+                exclusions.append({"path": path, "reason": "nonregular endpoint has no persistent regular-file contents", "mode": mode})
+                continue
+            members[path] = ("reg",)
             try:
-                info = path.lstat()
-                if stat.S_ISLNK(info.st_mode):
-                    raw_target = os.readlink(path)
-                    try:
-                        target = path.resolve(strict=False)
-                    except RuntimeError:
-                        links.append({"path": str(path), "raw_target": raw_target, "resolution": "symlink_cycle"})
-                        exclusions.append({"path": str(path), "reason": "symlink cycle has no resolved regular-file contents"})
-                        continue
-                    links.append({"path": str(path), "target": str(target), "raw_target": raw_target, "dangling": not target.exists()})
-                    if name in forbidden or target.name in forbidden:
-                        hits.append({"path": str(path), "kind": "forbidden_symlink"})
-                    if not target.is_relative_to(root):
-                        errors.append({"path": str(path), "operation": "external_symlink", "target": str(target)})
-                    elif root == pathlib.Path("/") and str(target).split("/")[1] in {"proc", "sys", "dev"}:
-                        exclusions.append({"path": str(path), "target": str(target), "reason": "explicit pseudo-filesystem exclusion"})
-                    elif not target.exists():
-                        exclusions.append({"path": str(path), "target": str(target), "reason": "dangling symlink has no readable file contents"})
-                    continue
-                if not stat.S_ISREG(info.st_mode):
-                    if not stat.S_ISDIR(info.st_mode):
-                        exclusions.append({"path": str(path), "reason": "nonregular endpoint has no persistent regular-file contents", "mode": stat.S_IFMT(info.st_mode)})
-                    continue
-                if info.st_size > 16777216:
+                if member.size > 16777216:
                     oversized += 1
-                with path.open("rb") as stream:
+                source = archive.extractfile(member)
+                if source is None:
+                    raise RuntimeError(f"Cannot read archive member {member.name}")
+                with source:
                     previous, pending = b"", b""
                     found, found_lines, matched_sequences, line_history = set(), set(), set(), []
-                    while chunk := stream.read(1048576):
+                    while chunk := source.read(1048576):
                         data = previous + chunk
                         matches = [(kind, key) for needle, kind, key in raw if key not in found and needle in data]
                         if id_pattern is not None:
@@ -690,7 +870,7 @@ def scan_files(root, payload):
                             if key not in found:
                                 found.add(key)
                                 counts[key] += 1
-                                hits.append({"path": str(path), "kind": kind, "needle_sha256": key})
+                                hits.append({"path": path, "kind": kind, "needle_sha256": key})
                         if line_keys:
                             complete = (pending + chunk).split(b"\n")
                             pending = complete.pop()
@@ -710,12 +890,32 @@ def scan_files(root, payload):
                     for key in found_lines:
                         counts[key] += 1
                     if found_lines:
-                        evidence = {"path": str(path), "kind": "added_line_cooccurrence", "needle_sha256": sorted(found_lines), "distinct_lines": len(found_lines), "matched_consecutive_sequences": len(matched_sequences)}
+                        evidence = {"path": path, "kind": "added_line_cooccurrence", "needle_sha256": sorted(found_lines), "distinct_lines": len(found_lines), "matched_consecutive_sequences": len(matched_sequences)}
                         (hits if matched_sequences else informational).append(evidence)
                 scanned += 1
-            except (PermissionError, OSError, RuntimeError) as error:
-                errors.append({"path": str(path), "operation": "inspect_or_read", "error": str(error)})
-    return {"clean": scanned > 0 and not hits and not errors, "scanned_files": scanned, "forbidden_hits": hits, "informational_added_line_hits": informational, "scan_errors": errors, "symlinks": links, "explicit_exclusions": exclusions, "oversized_files_streamed": oversized, "needle_sha256_counts": counts, "needles_payload_sha256": hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest(), "added_lines_kept": len(candidates) - len(present), "added_lines_dropped_verbatim_base": len(present), "added_line_leak_threshold": "three distinct consecutive long added lines, in source-patch order, all absent verbatim from the pinned base; other added-line matches are informational", "scope": "all regular files streamed without a size cutoff; internal symlinks inventoried and canonical targets scanned; dangling links/nonregular endpoints inventoried without reading; proc/sys/dev excluded explicitly; every regular-file read or walk error blocks readiness"}
+            except (PermissionError, OSError, RuntimeError, KeyError, tarfile.TarError) as error:
+                errors.append({"path": path, "operation": "inspect_or_read", "error": str(error)})
+    present_paths = set(members)
+    for path in list(members):
+        parent = path
+        while parent != "/":
+            parent = parent.rsplit("/", 1)[0] or "/"
+            present_paths.add(parent)
+    for path, name, raw_target in symlink_entries:
+        target = _lexical_resolve(path, members)
+        if target is None:
+            links.append({"path": path, "raw_target": raw_target, "resolution": "symlink_cycle"})
+            exclusions.append({"path": path, "reason": "symlink cycle has no resolved regular-file contents"})
+            continue
+        links.append({"path": path, "target": target, "raw_target": raw_target, "dangling": target not in present_paths})
+        if name in forbidden or target.rsplit("/", 1)[-1] in forbidden:
+            hits.append({"path": path, "kind": "forbidden_symlink"})
+        target_parts = [part for part in target.split("/") if part]
+        if target_parts and target_parts[0] in {"proc", "sys", "dev"}:
+            exclusions.append({"path": path, "target": target, "reason": "explicit pseudo-filesystem exclusion"})
+        elif target not in present_paths:
+            exclusions.append({"path": path, "target": target, "reason": "dangling symlink has no readable file contents"})
+    return {"clean": scanned > 0 and not hits and not errors, "scanned_files": scanned, "forbidden_hits": hits, "informational_added_line_hits": informational, "scan_errors": errors, "symlinks": links, "explicit_exclusions": exclusions, "oversized_files_streamed": oversized, "needle_sha256_counts": counts, "needles_payload_sha256": hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest(), "added_lines_kept": len(candidates) - len(present), "added_lines_dropped_verbatim_base": len(present), "added_line_leak_threshold": "three distinct consecutive long added lines, in source-patch order, all absent verbatim from the pinned base; other added-line matches are informational", "scope": "all regular files in the streamed container export tar scanned without a size cutoff; symlinks inventory targets lexically in memory without following them on the host; dangling links/nonregular endpoints inventoried without reading; proc/sys/dev excluded explicitly; every regular-file read or archive error blocks readiness"}
 
 
 def scan_payload(task):
@@ -726,18 +926,16 @@ def scan_payload(task):
     for key in ["patch", "test_patch"]:
         run = []
         for line in task[key].splitlines():
-            if line.startswith("+") and not line.startswith("+++") and len(line[1:]) >= 32:
-                run.append(line[1:])
-                if len(run) >= 3:
-                    sequences.append(run[-3:])
+            if line.startswith("+") and not line.startswith("+++"):
+                if len(line[1:]) >= 32:
+                    run.append(line[1:])
+                    if len(run) >= 3:
+                        sequences.append(run[-3:])
+                else:
+                    run = []
             else:
                 run = []
     return {"base_commit": task["base_commit"], "needles": needles, "added_sequences": sequences}
-
-
-def scan_command(payload_path):
-    source = inspect.getsource(scan_files)
-    return ["python", "-c", source + "\nimport json,pathlib,sys\np=pathlib.Path(sys.argv[1]); payload=json.loads(p.read_text()); p.unlink(); print(json.dumps(scan_files('/',payload)))", str(payload_path)]
 
 
 def scan_report_valid(report, task=None):
@@ -750,22 +948,20 @@ def container_audit(out, task, image, container, directory, *, context=None):
     container.reload()
     attrs = container.attrs
     host = attrs["HostConfig"]
-    if attrs["Image"] != image.id or attrs["Mounts"] or host["NetworkMode"] != "none" or host["CapDrop"] != ["ALL"] or "no-new-privileges" not in host["SecurityOpt"]:
+    if attrs.get("Image") != image.id or attrs.get("Mounts") or host.get("NetworkMode") != "none" or host.get("CapDrop") != ["ALL"] or "no-new-privileges" not in (host.get("SecurityOpt") or []) or host.get("Privileged") is not False:
         raise RuntimeError("Actual container isolation differs from contract")
     credential_names = [value.split("=", 1)[0] for value in attrs["Config"].get("Env", []) if re.search(r"(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)=.+", value, re.I)]
     if credential_names:
         private_save(out / directory / f"{task['instance_id']}.json", {"fixture_sha256": study.digest(task), "image_id": image.id, "clean": False, "forbidden_hits": [{"kind": "credential_environment_variable", "name": name} for name in credential_names], "implementation_hashes": context.implementation_hashes()})
         raise RuntimeError("Image contains a credential-like environment variable")
-    payload_path = Path("/tmp") / f"modern-audit-{uuid.uuid4().hex}.json"
     with tempfile.TemporaryDirectory() as temporary:
-        source = Path(temporary) / "needles.json"
-        private_save(source, scan_payload(task))
-        study.copy_evaluator_file(container, source, payload_path)
-        result = container.exec_run(scan_command(payload_path), privileged=True)
-    if result.exit_code:
-        raise RuntimeError("Leak audit did not execute")
-    report = json.loads(result.output.decode())
-    report.update(instance_id=task["instance_id"], fixture_sha256=study.digest(task), image_id=image.id, network=host["NetworkMode"], mounts=attrs["Mounts"], cap_drop=host["CapDrop"], security_opt=host["SecurityOpt"], user=attrs["Config"]["User"], memory=host["Memory"], nano_cpus=host["NanoCpus"], pids_limit=host["PidsLimit"], container_privileged=host["Privileged"], scan_process="privileged exec only; container processes keep every capability dropped", resources=context.resource_contract(task, out))
+        testbed = _extract_testbed(container, temporary)
+        try:
+            exported = container.export(chunk_size=1048576)
+        except TypeError:
+            exported = container.export()
+        report = scan_archive(exported, scan_payload(task), base_testbed=testbed)
+    report.update(instance_id=task["instance_id"], fixture_sha256=study.digest(task), image_id=image.id, network=host["NetworkMode"], mounts=attrs["Mounts"], cap_drop=host["CapDrop"], security_opt=host["SecurityOpt"], user=attrs["Config"]["User"], memory=host["Memory"], nano_cpus=host["NanoCpus"], pids_limit=host["PidsLimit"], container_privileged=host["Privileged"], scan_process="host-side streaming export scan; no in-container execution", resources=context.resource_contract(task, out))
     report["implementation_hashes"] = context.implementation_hashes()
     report["clean"] = scan_report_valid(report, task) and report["resources"]["compatible"] and host["Privileged"] is False
     private_save(out / directory / f"{task['instance_id']}.json", report)

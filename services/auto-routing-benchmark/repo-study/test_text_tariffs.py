@@ -24,6 +24,7 @@ sys.path.insert(0, str(HERE))
 import analyze
 import text_tariffs as tariffs
 import study
+from test_modern_panel import HostSideContainerAudit  # noqa: F401
 
 ORG_ID = "123e4567-e89b-12d3-a456-426614174000"
 CFG = {"max_input_tokens": 1000, "max_output_tokens": 16384, "kilo_organization_id": ORG_ID, "candidate": {"model": "x/y", "effort": "effort=low"}}

@@ -1,0 +1,265 @@
+"""Offline tests for host-side container audit in modern_panel."""
+
+import io
+from pathlib import Path
+from types import SimpleNamespace
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import modern_panel
+
+PATCH_LINES = [
+    "def leaked_alpha_function_name(argument_one, argument_two):",
+    "    return leaked_beta_expression(argument_one, argument_two)",
+    "    # leaked_gamma_comment_text_for_sequence_matching",
+]
+PATCH = "@@ -0,0 +1,3 @@\n" + "".join(f"+{line}\n" for line in PATCH_LINES)
+
+
+def make_tar(entries):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for kind, name, value in entries:
+            info = tarfile.TarInfo(name)
+            if kind == "dir":
+                info.type = tarfile.DIRTYPE
+                info.mode = 0o755
+                archive.addfile(info)
+            elif kind == "symlink":
+                info.type = tarfile.SYMTYPE
+                info.linkname = value
+                info.mode = 0o777
+                archive.addfile(info)
+            else:
+                payload = value.encode() if isinstance(value, str) else value
+                info.type = tarfile.REGTYPE
+                info.size = len(payload)
+                info.mode = 0o644
+                archive.addfile(info, io.BytesIO(payload))
+    return buffer.getvalue()
+
+
+def chunks(data, size=4096):
+    for offset in range(0, len(data), size):
+        yield data[offset : offset + size]
+
+
+class FakeContainer:
+    def __init__(self, export_tar, testbed_tar, *, privileged=False, cap_drop=None):
+        self.export_tar = export_tar
+        self.testbed_tar = testbed_tar
+        self.privileged = privileged
+        self.export_called = False
+        self.get_archive_called = False
+        self.attrs = {
+            "Image": "sha256:" + "b" * 64,
+            "Mounts": [],
+            "HostConfig": {
+                "NetworkMode": "none",
+                "CapDrop": ["ALL"] if cap_drop is None else cap_drop,
+                "SecurityOpt": ["no-new-privileges"],
+                "Privileged": privileged,
+                "Memory": 6 * 1024**3,
+                "NanoCpus": 2000000000,
+                "PidsLimit": 256,
+            },
+            "Config": {"User": "root", "Env": []},
+        }
+
+    def reload(self):
+        pass
+
+    def export(self, chunk_size=None):
+        self.export_called = True
+        self.export_chunk_size = chunk_size
+        return chunks(self.export_tar)
+
+    def get_archive(self, path):
+        assert path == "/testbed", path
+        self.get_archive_called = True
+        return chunks(self.testbed_tar), {"name": "testbed", "size": len(self.testbed_tar)}
+
+    def exec_run(self, *args, **kwargs):
+        raise AssertionError("container_audit must not execute commands inside the container")
+
+    def put_archive(self, *args, **kwargs):
+        raise AssertionError("container_audit must not write into the container")
+
+    def copy_evaluator_file(self, *args, **kwargs):
+        raise AssertionError("container_audit must not copy files into the container")
+
+
+def make_task(base_commit, **overrides):
+    task = {
+        "instance_id": "fixture__task-1",
+        "base_commit": base_commit,
+        "problem_statement": "fixture task",
+        "patch": PATCH,
+        "test_patch": "",
+        "hints_text": "",
+        "interface": "",
+        "FAIL_TO_PASS": ["tests/test_mod.py::test_unique_failure_case"],
+        "PASS_TO_PASS": [],
+    }
+    task.update(overrides)
+    return task
+
+
+def make_repo(directory, files, *, config_setup=None):
+    repo = directory / "repo"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "fixture@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Fixture"], cwd=repo, check=True)
+    for name, content in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, check=True)
+    base_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    if config_setup:
+        config_setup(repo)
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        archive.add(str(repo), arcname="testbed")
+    return buffer.getvalue(), base_commit
+
+
+class HostSideContainerAudit(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.out = self.root / "out"
+        self.context = SimpleNamespace(implementation_hashes=lambda: {"modern_panel.py": "fixture"}, resource_contract=lambda task, out: {"compatible": True})
+        self.image = SimpleNamespace(id="sha256:" + "b" * 64)
+
+    def audit(self, container, task):
+        return modern_panel.container_audit(self.out, task, self.image, container, "image-audits", context=self.context)
+
+    def failed_audit_report(self, container, task):
+        with self.assertRaises(RuntimeError):
+            self.audit(container, task)
+        return modern_panel.study.load(self.out / "image-audits" / f"{task['instance_id']}.json")
+
+    def test_clean_container_exports_are_scanned_without_container_execution(self):
+        testbed_tar, base_commit = make_repo(self.root, {"src/app.py": "def ok():\n    return 1\n"})
+        task = make_task(base_commit)
+        export_tar = make_tar([("file", "testbed/src/app.py", "def ok():\n    return 1\n"), ("file", "usr/bin/tool", "harmless\n")])
+        container = FakeContainer(export_tar, testbed_tar)
+        report = self.audit(container, task)
+        self.assertTrue(container.export_called)
+        self.assertEqual(container.export_chunk_size, 1048576)
+        self.assertTrue(container.get_archive_called)
+        self.assertTrue(report["clean"])
+        self.assertTrue(modern_panel.scan_report_valid(report, task))
+        self.assertIs(report["container_privileged"], False)
+        self.assertGreaterEqual(report["scanned_files"], 2)
+        self.assertEqual(report["scan_errors"], [])
+
+    def test_streamed_archive_detects_raw_patch_and_symlink_leaks(self):
+        testbed_tar, base_commit = make_repo(self.root, {"src/app.py": "base\n"})
+        task = make_task(base_commit)
+        export_tar = make_tar(
+            [
+                ("file", "testbed/src/app.py", "base\n"),
+                ("file", "root/leak.txt", PATCH),
+                ("symlink", "testbed/link", "/test.patch"),
+                ("symlink", "testbed/dangle", "/missing-file"),
+                ("symlink", "testbed/cycle-a", "cycle-b"),
+                ("symlink", "testbed/cycle-b", "cycle-a"),
+                ("symlink", "testbed/pseudo", "/proc/self/environ"),
+            ]
+        )
+        report = self.failed_audit_report(FakeContainer(export_tar, testbed_tar), task)
+        self.assertFalse(report["clean"])
+        self.assertFalse(modern_panel.scan_report_valid(report, task))
+        kinds = [(hit["path"], hit["kind"]) for hit in report["forbidden_hits"]]
+        self.assertIn(("/root/leak.txt", "patch"), kinds)
+        self.assertIn(("/testbed/link", "forbidden_symlink"), kinds)
+        resolutions = {link["path"]: link.get("resolution") for link in report["symlinks"]}
+        self.assertEqual(resolutions["/testbed/cycle-a"], "symlink_cycle")
+        reasons = {item["path"]: item["reason"] for item in report["explicit_exclusions"]}
+        self.assertIn("dangling", reasons["/testbed/dangle"])
+        self.assertIn("symlink cycle", reasons["/testbed/cycle-a"])
+        self.assertIn("pseudo-filesystem", reasons["/testbed/pseudo"])
+
+    def test_added_line_sequence_detected_and_base_verbatim_lines_filtered(self):
+        leak_tar = make_tar([("file", "testbed/marker.txt", "\n".join(PATCH_LINES) + "\n")])
+        testbed_tar, base_commit = make_repo(self.root, {"base.txt": "unrelated\n"})
+        task = make_task(base_commit)
+        report = self.failed_audit_report(FakeContainer(leak_tar, testbed_tar), task)
+        self.assertFalse(report["clean"])
+        self.assertTrue(any(hit["kind"] == "added_line_cooccurrence" and hit["matched_consecutive_sequences"] for hit in report["forbidden_hits"]))
+        self.assertEqual(report["added_lines_dropped_verbatim_base"], 0)
+
+        clean_tar = make_tar([("file", "testbed/base.txt", "\n".join(PATCH_LINES) + "\n")])
+        base_tar, base_commit = make_repo(self.root / "clean", {"base.txt": "\n".join(PATCH_LINES) + "\n"})
+        task = make_task(base_commit)
+        report = self.audit(FakeContainer(clean_tar, base_tar), task)
+        self.assertTrue(report["clean"], report)
+        self.assertEqual(report["added_lines_dropped_verbatim_base"], len(PATCH_LINES))
+        self.assertEqual(report["added_lines_kept"], 0)
+
+    def test_host_git_ignores_container_git_config_and_hooks(self):
+        marker = self.root / "marker"
+        def setup(repo):
+            subprocess.run(["git", "config", "core.fsmonitor", f"touch {marker}"], cwd=repo, check=True)
+            hook = repo / ".git" / "hooks" / "pre-commit"
+            hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+            hook.chmod(0o755)
+        testbed_tar, base_commit = make_repo(self.root, {"base.txt": "\n".join(PATCH_LINES) + "\n"}, config_setup=setup)
+        task = make_task(base_commit)
+        export_tar = make_tar([("file", "testbed/base.txt", "\n".join(PATCH_LINES) + "\n")])
+        report = self.audit(FakeContainer(export_tar, testbed_tar), task)
+        self.assertTrue(report["clean"], report)
+        self.assertFalse(marker.exists())
+
+    def test_self_expanding_symlink_is_rejected_as_cycle_without_hanging(self):
+        testbed_tar, base_commit = make_repo(self.root, {"src/app.py": "base\n"})
+        task = make_task(base_commit)
+        export_tar = make_tar(
+            [
+                ("file", "testbed/src/app.py", "base\n"),
+                ("symlink", "testbed/a", "/testbed/a/x"),
+            ]
+        )
+        report = self.audit(FakeContainer(export_tar, testbed_tar), task)
+        self.assertTrue(report["clean"], report)
+        links = {link["path"]: link for link in report["symlinks"]}
+        self.assertEqual(links["/testbed/a"]["resolution"], "symlink_cycle")
+        reasons = {item["path"]: item["reason"] for item in report["explicit_exclusions"]}
+        self.assertIn("symlink cycle", reasons["/testbed/a"])
+
+    def test_base_marker_fallback_uses_extracted_git_index(self):
+        testbed_tar, _ = make_repo(self.root / "fallback", {"base.txt": "\n".join(PATCH_LINES) + "\n"})
+        task = make_task("0" * 40)
+        export_tar = make_tar([("file", "testbed/base.txt", "\n".join(PATCH_LINES) + "\n")])
+        report = self.audit(FakeContainer(export_tar, testbed_tar), task)
+        self.assertTrue(report["clean"], report)
+        self.assertEqual(report["added_lines_dropped_verbatim_base"], len(PATCH_LINES))
+        self.assertEqual(report["added_lines_kept"], 0)
+
+    def test_isolation_contract_rejects_privileged_or_deviating_containers_before_audit(self):
+        testbed_tar, base_commit = make_repo(self.root, {"base.txt": "base\n"})
+        task = make_task(base_commit)
+        export_tar = make_tar([("file", "testbed/base.txt", "base\n")])
+        for container in [
+            FakeContainer(export_tar, testbed_tar, privileged=True),
+            FakeContainer(export_tar, testbed_tar, cap_drop=[]),
+        ]:
+            with self.assertRaises(RuntimeError):
+                self.audit(container, task)
+            self.assertFalse(container.export_called)
+            self.assertFalse(container.get_archive_called)
+
+
+if __name__ == "__main__":
+    unittest.main()

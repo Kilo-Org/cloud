@@ -15,11 +15,21 @@ import {
   revokeGrant,
   targetResources,
 } from './uts-auth-wire';
+import type { ExtensionUtsScope } from './uts-scopes';
 import { EXTENSION_ORG_AGENT_SCOPES, EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
 import type { UtsTarget } from './uts-target';
 import { UTS_TARGETS } from './uts-target';
 
 const REQUESTED_SCOPES = EXTENSION_UTS_SCOPE_LIST.slice(0, 8);
+
+function firstRequestedScope(): ExtensionUtsScope {
+  const [scope] = REQUESTED_SCOPES;
+  if (scope === undefined) {
+    throw new Error('the extension requests at least one scope');
+  }
+  return scope;
+}
+
 const { dev, production } = UTS_TARGETS;
 const state = 'local-state';
 const code = 'A'.repeat(43);
@@ -77,7 +87,7 @@ function accessToken(
     sso_org?: string;
     future_claim?: string;
   } = {},
-  scope = 'kilo-api:profile.read'
+  scope = firstRequestedScope()
 ): string {
   const now = Math.floor(Date.now() / 1000);
   const claims = {
@@ -370,7 +380,7 @@ describe('token exchange per environment', () => {
   it.each([
     ['issuer', { iss: dev.issuer }],
     ['environment', { env: dev.environment }],
-    ['audience', { aud: 'gateway', scope: 'gateway:profile.read' }],
+    ['audience', { aud: 'gateway' }],
   ])('refuses a production grant whose %s claim names another target', async (_claim, override) => {
     const jwt = accessToken(production, production.environment, override);
     vi.stubGlobal('fetch', () => Promise.resolve(Response.json(tokenBody(production, false, jwt))));

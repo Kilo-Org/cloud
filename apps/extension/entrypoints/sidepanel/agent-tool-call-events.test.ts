@@ -7,6 +7,13 @@ import {
   isWorkflowToolName,
   toToolCallEvents,
 } from './agent-tool-call-events';
+import {
+  KILO_BROWSER_TOOL_CALL_PREFIX,
+  REMOTE_MCP_TOOL_PREFIX,
+  SAFE_TOOL_NAMES,
+  WORKFLOW_TOOL_NAMES,
+  isSafeToolName,
+} from '@/src/shared/agent-conversation';
 import type { KiloGatewayToolCallRequest } from '@/src/shared/kilo-api-client';
 import type { RemoteMcpToolRoute } from '@/src/shared/remote-mcp-tools';
 import type { WebMcpToolRoute } from '@/src/shared/web-mcp-tools';
@@ -130,13 +137,28 @@ describe('workflow tool call events', () => {
   it('does not confuse workflow names with remote MCP names', () => {
     expect(isRemoteMcpToolName('search_workflows')).toBe(false);
     expect(isRemoteMcpToolName('run_workflow')).toBe(false);
-    expect(isRemoteMcpToolName('mcp_test_search_workflows')).toBe(true);
+    expect(isRemoteMcpToolName(`${REMOTE_MCP_TOOL_PREFIX}test_search_workflows`)).toBe(true);
+  });
+
+  it('routes every canonical workflow and safe tool name', () => {
+    for (const name of WORKFLOW_TOOL_NAMES) {
+      expect(isWorkflowToolName(name)).toBe(true);
+      expect(
+        toToolCallEvents([gatewayCall('call-workflow', name)], routingContext())
+      ).toMatchObject([{ name, type: 'tool-call' }]);
+    }
+    for (const name of SAFE_TOOL_NAMES) {
+      expect(isSafeToolName(name)).toBe(true);
+      expect(toToolCallEvents([gatewayCall('call-safe', name)], routingContext())).toMatchObject([
+        { name, type: 'tool-call' },
+      ]);
+    }
   });
 });
 
 describe('kilo browser tool call events', () => {
   it('recognizes only kilo_browser_ names', () => {
-    expect(isKiloBrowserToolCallName('kilo_browser_click')).toBe(true);
+    expect(isKiloBrowserToolCallName(`${KILO_BROWSER_TOOL_CALL_PREFIX}click`)).toBe(true);
     expect(isKiloBrowserToolCallName('kilo_browser_snapshot')).toBe(true);
     expect(isKiloBrowserToolCallName('browser_click')).toBe(false);
     expect(isKiloBrowserToolCallName('get_page_snapshot')).toBe(false);

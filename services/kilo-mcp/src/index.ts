@@ -87,6 +87,7 @@ import {
   PRIVATE_DISCOVERY_TTL_MS,
   UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE,
   validateModernHeaders,
+  validatePresentMcpHeaders,
   wrapResultForVersion,
 } from './protocol-2026';
 import { isUtsBearer } from './uts/bearer';
@@ -1775,6 +1776,22 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         return jsonRpcError(
           reqId,
           validationFailure.kind === 'invalid_meta' ? INVALID_PARAMS : HEADER_MISMATCH_ERROR_CODE,
+          validationFailure.message,
+          undefined,
+          400
+        );
+      }
+    } else {
+      const validationFailure = validatePresentMcpHeaders({
+        request,
+        method: parsed.data.method,
+        params: parsed.data.params,
+        toolsWithPathHeader: TOOLS_WITH_PATH_HEADER,
+      });
+      if (validationFailure !== null) {
+        return jsonRpcError(
+          reqId,
+          HEADER_MISMATCH_ERROR_CODE,
           validationFailure.message,
           undefined,
           400

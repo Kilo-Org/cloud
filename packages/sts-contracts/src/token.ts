@@ -59,6 +59,49 @@ export const STS_TOKEN_HTTP_PATH = '/v1/token';
 /** Issuer prefix of a Vercel team token: `https://oidc.vercel.com/<team slug>`. */
 export const VERCEL_ISSUER_PREFIX = 'https://oidc.vercel.com/';
 
+/** Audience prefix of an exchanged Vercel function token: `https://vercel.com/<team slug>`. */
+export const VERCEL_DEFAULT_AUDIENCE_PREFIX = 'https://vercel.com/';
+
+/** A non-empty team slug without `/`, or `null` when the value cannot be one. */
+function vercelTeamSlug(value: unknown): string | null {
+  if (typeof value !== 'string' || value === '' || value.includes('/')) return null;
+  return value;
+}
+
+/**
+ * True when an exchanged Vercel function token came from a function's own token: `act` names the
+ * team's default audience, the base token's, with no nested `act`. With `expectedIssuer` the team
+ * slug comes from that issuer and the token's `iss` must equal it; otherwise the slug comes from
+ * the token's `owner` and `iss` must name that owner.
+ */
+export function isVercelExchangedFunctionToken(
+  claims: Record<string, unknown>,
+  expectedIssuer?: string
+): boolean {
+  let teamSlug: string | null;
+  if (expectedIssuer !== undefined) {
+    if (!expectedIssuer.startsWith(VERCEL_ISSUER_PREFIX)) return false;
+    teamSlug = vercelTeamSlug(expectedIssuer.slice(VERCEL_ISSUER_PREFIX.length));
+    if (teamSlug === null || claims.iss !== expectedIssuer) return false;
+  } else {
+    teamSlug = vercelTeamSlug(claims.owner);
+    if (teamSlug === null || claims.iss !== `${VERCEL_ISSUER_PREFIX}${teamSlug}`) return false;
+  }
+  const act = claims.act;
+  if (typeof act !== 'object' || act === null || Array.isArray(act) || 'act' in act) return false;
+  return 'aud' in act && act.aud === `${VERCEL_DEFAULT_AUDIENCE_PREFIX}${teamSlug}`;
+}
+
+/**
+ * True when a Vercel token belongs to a custom environment: it carries `custom_environment_id` or
+ * its `environment` is neither `preview` nor `production`. A custom environment may share a Runtime
+ * Cache partition with preview, so the token must stay out of the shared cache.
+ */
+export function isVercelCustomEnvironment(claims: Record<string, unknown>): boolean {
+  if (claims.custom_environment_id !== undefined) return true;
+  return claims.environment !== 'preview' && claims.environment !== 'production';
+}
+
 /**
  * The issuer `sts-local` serves: the local block of `services/sts/wrangler.jsonc` runs the
  * development environment and signs with its own keys, served at this origin's

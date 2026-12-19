@@ -9,6 +9,7 @@ import { buildSecurityFindingAnalysisInput } from '@kilocode/worker-utils/securi
 import {
   clearSupersededAnalysisStatus,
   getSecurityFindingById,
+  getSecurityFindingStatusById,
   markScheduledAnalysisRegistrationUnconfirmed,
   setFindingPending,
   tryAcquireAnalysisStartLease,
@@ -119,6 +120,8 @@ type StartSecurityAnalysisParams = {
   /** The invoking request or queue context; a token renewal runs under its `waitUntil`. */
   ctx?: ExecutionContext;
   findingId: string;
+  /** Preloaded finding row; reused when its id matches findingId. */
+  finding?: SecurityFindingRecord;
   actorUser: {
     id: string;
     api_token_pepper: string | null;
@@ -203,7 +206,8 @@ export async function startSecurityAnalysis(
 ): Promise<StartSecurityAnalysisResult> {
   const correlationId = randomUUID();
 
-  const finding = await getSecurityFindingById(params.db, params.findingId);
+  const preloadedFinding = params.finding?.id === params.findingId ? params.finding : undefined;
+  const finding = preloadedFinding ?? (await getSecurityFindingById(params.db, params.findingId));
   if (!finding) {
     return { started: false, error: `Finding not found: ${params.findingId}` };
   }
@@ -214,10 +218,22 @@ export async function startSecurityAnalysis(
     ? true
     : await tryAcquireAnalysisStartLease(params.db, params.findingId);
   if (!leaseAcquired) {
-    if (finding.status !== 'open') {
+    // A preloaded row can be stale or deleted; revalidate only the mutable
+    // scalar status so classification stays exact without refetching JSONB.
+    let status: SecurityFindingRecord['status'];
+    if (preloadedFinding) {
+      const current = await getSecurityFindingStatusById(params.db, params.findingId);
+      if (!current) {
+        return { started: false, error: `Finding not found: ${params.findingId}` };
+      }
+      status = current.status;
+    } else {
+      status = finding.status;
+    }
+    if (status !== 'open') {
       return {
         started: false,
-        error: `Finding status is '${finding.status}', analysis requires 'open' status`,
+        error: `Finding status is '${status}', analysis requires 'open' status`,
       };
     }
     return { started: false, error: 'Analysis already in progress' };

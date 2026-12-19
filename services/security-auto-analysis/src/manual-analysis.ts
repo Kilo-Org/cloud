@@ -505,6 +505,7 @@ export async function processManualAnalysisStart(params: {
       env: params.env,
       ctx: params.ctx,
       findingId: finding.id,
+      finding,
       actorUser: actor,
       githubToken: repository.token,
       githubRepo: repository.githubRepo,

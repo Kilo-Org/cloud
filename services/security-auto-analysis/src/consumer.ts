@@ -619,6 +619,7 @@ async function processOwnerMessage(params: {
         env: params.env,
         ctx: params.ctx,
         findingId: finding.id,
+        finding,
         actorUser: actorResolution.user,
         githubToken: repository.token,
         githubRepo: repository.fullName,

@@ -1,11 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { SignJWT } from 'jose';
 import { getWorkerDb } from '@kilocode/db/client';
 
 import { clearSecretCacheForTest } from './cached-secret';
 import { KILO_TOKEN_MAX_LIFETIME_SECONDS, signKiloToken } from './kilo-token';
+import { DeviceSessionLookupError } from './device-session-auth';
 import {
   findKiloUserPepper,
+  findKiloUserPepperWithDeviceSession,
   verifyKiloBearerAgainstCurrentPepper,
   verifyKiloBearerOrInternalAssertionAgainstCurrentPepper,
   type KiloUserPepperResult,
@@ -46,6 +50,102 @@ describe('findKiloUserPepper', () => {
       connectionTimeoutMillis: 2_000,
       query_timeout: 2_000,
     });
+  });
+});
+
+describe('findKiloUserPepperWithDeviceSession', () => {
+  const dialect = new PgDialect();
+  const deviceSessionId = '11111111-1111-4111-8111-111111111111';
+
+  beforeEach(() => {
+    vi.mocked(getWorkerDb).mockReset();
+  });
+
+  function fakeDb(rows: unknown[] | Error) {
+    const limit = vi.fn(async () => {
+      if (rows instanceof Error) throw rows;
+      return rows;
+    });
+    const select = vi.fn((_fields: Record<string, unknown>) => ({
+      from: () => ({ where: () => ({ limit }) }),
+    }));
+    return { db: { select }, select, limit };
+  }
+
+  it('reads the account and live device session in one query on one connection', async () => {
+    const { db, select, limit } = fakeDb([
+      {
+        api_token_pepper: 'pepper-current',
+        blocked_at: null,
+        blocked_reason: null,
+        device_session_active: true,
+        checked_at: new Date(),
+      },
+    ]);
+    vi.mocked(getWorkerDb).mockReturnValue(db as unknown as ReturnType<typeof getWorkerDb>);
+
+    await expect(
+      findKiloUserPepperWithDeviceSession('fixture-connection', 'fixture-user', deviceSessionId)
+    ).resolves.toEqual({
+      pepper: 'pepper-current',
+      blocked: false,
+      deviceSessionActive: true,
+    });
+    expect(getWorkerDb).toHaveBeenCalledExactlyOnceWith('fixture-connection', {
+      connectionTimeoutMillis: 2_000,
+      query_timeout: 2_000,
+    });
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(limit).toHaveBeenCalledTimes(1);
+
+    const fields = select.mock.calls[0]![0];
+    const exists = dialect.sqlToQuery(fields.device_session_active as SQL);
+    expect(exists.sql).toContain('EXISTS (SELECT 1 FROM "device_sessions"');
+    expect(exists.sql).toContain('"device_sessions"."revoked_at" IS NULL');
+    expect(exists.params).toContain('fixture-user');
+    expect(dialect.sqlToQuery(fields.checked_at as SQL).sql).toBe('NOW()');
+  });
+
+  it('reports a missing user as undefined and a blocked account as blocked', async () => {
+    const missing = fakeDb([]);
+    vi.mocked(getWorkerDb).mockReturnValueOnce(
+      missing.db as unknown as ReturnType<typeof getWorkerDb>
+    );
+    await expect(
+      findKiloUserPepperWithDeviceSession('fixture-connection', 'fixture-user', deviceSessionId)
+    ).resolves.toBeUndefined();
+
+    const blocked = fakeDb([
+      {
+        api_token_pepper: null,
+        blocked_at: new Date(),
+        blocked_reason: 'fixture block',
+        device_session_active: false,
+        checked_at: new Date(),
+      },
+    ]);
+    vi.mocked(getWorkerDb).mockReturnValueOnce(
+      blocked.db as unknown as ReturnType<typeof getWorkerDb>
+    );
+    await expect(
+      findKiloUserPepperWithDeviceSession('fixture-connection', 'fixture-user', deviceSessionId)
+    ).resolves.toEqual({ pepper: null, blocked: true, deviceSessionActive: false });
+  });
+
+  it('scrubs lookup failures without SQL parameters or the original cause', async () => {
+    const { db } = fakeDb(new Error('connection postgres://secret failed'));
+    vi.mocked(getWorkerDb).mockReturnValue(db as unknown as ReturnType<typeof getWorkerDb>);
+
+    const error = await findKiloUserPepperWithDeviceSession(
+      'fixture-connection',
+      'fixture-user',
+      deviceSessionId
+    ).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(DeviceSessionLookupError);
+    expect((error as Error).message).toBe('Device session lookup unavailable');
+    expect((error as Error).cause).toBeUndefined();
+    expect(JSON.stringify(error)).not.toContain('secret');
   });
 });
 

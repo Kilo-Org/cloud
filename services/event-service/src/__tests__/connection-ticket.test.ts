@@ -6,6 +6,7 @@ import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
 import { TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
+import { getWorkerDb } from '@kilocode/db/client';
 import { selectAccountRows } from './setup';
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
@@ -159,6 +160,30 @@ describe('event-service WebSocket connection tickets', () => {
 
     expect(ticket).not.toContain('kilo.jwt.');
     expect(ticket).not.toMatch(/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/);
+  });
+
+  it('authenticates a legacy device-bound connect-ticket with one account and device lookup', async () => {
+    const deviceSessionId = crypto.randomUUID();
+    const { token } = await signKiloToken({
+      userId: 'user-legacy-device-ticket',
+      pepper: null,
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 3600,
+      env: workerEnv(),
+      extra: { tokenSource: 'kilo-chat', deviceSessionId },
+    });
+    vi.mocked(getWorkerDb).mockClear();
+    selectAccountRows.mockClear();
+
+    const res = await SELF.fetch('https://events.test/connect-ticket', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+    });
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ ticket: expect.any(String) });
+    expect(vi.mocked(getWorkerDb)).toHaveBeenCalledTimes(1);
+    expect(selectAccountRows).toHaveBeenCalledTimes(1);
   });
 
   it('looks up a device session once per upgrade and zero times without one', async () => {

@@ -501,6 +501,12 @@ async function handleRequest(
     // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.
     response = new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
   }
+  if (!response && (await isMalformedJsonPost(request))) {
+    response = NextResponse.json(
+      { error: 'Invalid JSON' },
+      { status: 400, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
   const answer = response ?? (await handlerInner(request, context, isScoped, browserAuthority));
   if (nextauth[0] === 'callback') {
     const needsXfo = !answer.headers.has('x-frame-options');
@@ -521,10 +527,11 @@ async function handleRequest(
 
 /**
  * NextAuth v4 parses a POST body it labels `application/json` with an unguarded `req.json()`,
- * so a malformed body would surface as a 500. A body that is not JSON is the client's error.
+ * so a malformed or empty body would surface as a 500. A body that is not valid JSON is the
+ * client's error.
  */
 async function isMalformedJsonPost(request: NextRequest): Promise<boolean> {
-  if (request.method !== 'POST' || !request.body) return false;
+  if (request.method !== 'POST') return false;
   if (!request.headers.get('content-type')?.includes('application/json')) return false;
   try {
     JSON.parse(await request.clone().text());
@@ -535,12 +542,6 @@ async function isMalformedJsonPost(request: NextRequest): Promise<boolean> {
 }
 
 async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
-  if (await isMalformedJsonPost(request)) {
-    return NextResponse.json(
-      { error: 'Invalid JSON' },
-      { status: 400, headers: { 'Cache-Control': 'no-store' } }
-    );
-  }
   return withAfterSignInAttributionProof(request, () => handleRequest(request, context));
 }
 

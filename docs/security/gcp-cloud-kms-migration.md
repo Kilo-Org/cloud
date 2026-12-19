@@ -74,15 +74,20 @@ the access token, refresh token, and a custom client secret). It holds
 `cryptoKeyEncrypter` on `scm-oauth` (`GIT_TOKEN_SERVICE_REFRESH_WRITES=1`, the
 default), so with `KMS_GCP` bound every refresh writes a `gcp-kms` envelope.
 
-Every refresh wraps its new DEKs (`GcpKmsEncrypter.prepareSeal`) before it claims
-the refresh lease, so the lease window covers only the provider exchange and the
-local commit. GitHub refresh tokens are single-use and GitLab and Bitbucket rotate
-theirs, so a Cloud KMS failure after the exchange would discard the rotated grant.
+Every refresh wraps its new DEKs (`GcpKmsEncrypter.prepareSeal`) and unwraps the
+stored refresh token (and a GitLab custom client secret) before it claims the
+refresh lease, outside any transaction, so the lease window covers only the provider
+exchange and the local commit. Under the claim lock the row must still store the
+exact ciphertexts that were unwrapped; a row that changed gives the lease back.
+GitHub refresh tokens are single-use and GitLab and Bitbucket rotate theirs, so a
+Cloud KMS failure after the exchange would discard the rotated grant.
 When the pre-wrap fails, the refresh claims no lease, never calls the provider, and
 leaves the stored generation untouched. The commit transaction then seals locally
 with AES-256-GCM and makes no Cloud KMS call under its lock; each prepared DEK is
-one-shot and zeroed after use or abort. A GitHub disconnect prepares its writer
-from an unlocked read before it opens its transaction.
+one-shot and zeroed after use or abort. A GitHub disconnect prepares its writer and
+unwraps the stored access and refresh tokens from an unlocked read before it opens
+its transaction, and revokes with the access token its refresh returned; only a row
+that changed in between is unwrapped again.
 
 ### Wave 1 readers (`IMP-19` Phase 2)
 

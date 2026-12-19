@@ -6,6 +6,7 @@ import {
   oauth_refresh_exchange_leases,
 } from '@kilocode/db/schema';
 import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
+import { buildGitLabOAuthCredentialAad } from '@kilocode/worker-utils/gitlab-credential';
 import { GitLabOAuthCredentialRefresher } from './gitlab-oauth-credential-refresher.js';
 import { fakeKmsBinding } from './kms-test-fixture';
 
@@ -543,9 +544,9 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const state = installDatabase([candidate, winner]);
     const crypto = new GitLabCredentialCrypto({});
     stubSeals(crypto);
-    // The refresh token is only read once the exchange already owns the
-    // credential, and here the winner's row replaces it before that.
-    vi.spyOn(crypto, 'decrypt').mockResolvedValueOnce({
+    // Every unwrap answers the winner's token: the candidate's secrets are opened before
+    // the lease, and the winner's access token after the transaction.
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({
       status: 'available',
       token: 'winner-token',
     });
@@ -585,7 +586,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const state = installDatabase([candidate, winner]);
     const crypto = new GitLabCredentialCrypto({});
     stubSeals(crypto);
-    vi.spyOn(crypto, 'decrypt').mockResolvedValueOnce({
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({
       status: 'available',
       token: 'winner-token',
     });
@@ -801,5 +802,66 @@ describe('GitLabOAuthCredentialRefresher', () => {
     expect(JSON.parse(String(update?.refresh_token_encrypted))).toMatchObject({
       scheme: 'gcp-kms-aes-256-gcm',
     });
+  });
+
+  it('unwraps a KMS refresh token before the lease and makes no KMS call inside a transaction', async () => {
+    const kms = fakeKmsBinding();
+    const base = refreshInput();
+    const refreshAad = buildGitLabOAuthCredentialAad({
+      credentialId: base.credential.id,
+      integrationId: base.credential.platform_integration_id,
+      providerBaseUrl: base.credential.provider_base_url,
+      owner: base.owner,
+      authorizedByUserId: base.credential.authorized_by_user_id,
+      credentialVersion: base.credential.credential_version,
+      kind: 'refresh',
+    });
+    const input = {
+      ...base,
+      credential: {
+        ...base.credential,
+        refresh_token_encrypted: await kms.seal('kms-refresh-token', refreshAad),
+      },
+    };
+    const state = installDatabase([loadedRow(input)]);
+    let kmsCallsInTransaction = 0;
+    const binding = {
+      fetch: (request: RequestInfo | URL, init?: RequestInit) => {
+        if (state.depth > 0) kmsCallsInTransaction += 1;
+        return kms.binding.fetch(request, init);
+      },
+    };
+    const crypto = new GitLabCredentialCrypto({ KMS_GCP: binding });
+    let exchangedRefreshToken: unknown;
+    let kmsCallsAtExchange = -1;
+    const providerFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      kmsCallsAtExchange = kms.calls.length;
+      // The test's own request body, built by `requestOAuthRefresh`.
+      const body = JSON.parse(String(init?.body)) as { refresh_token: string };
+      exchangedRefreshToken = body.refresh_token;
+      return refreshedTokenResponse();
+    });
+    const callsBeforeRefresh = kms.calls.length;
+
+    await expect(
+      new GitLabOAuthCredentialRefresher(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
+          GITLAB_CLIENT_ID: 'client-id',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
+        },
+        {
+          crypto,
+          now: () => new Date('2026-07-13T12:00:00.000Z'),
+          fetch: providerFetch as unknown as typeof fetch,
+        }
+      ).refresh(input)
+    ).resolves.toEqual({ status: 'available', token: 'new-access-token', credentialVersion: 2 });
+    expect(exchangedRefreshToken).toBe('kms-refresh-token');
+    // Two wraps and one unwrap, all before the lease; none during or after the exchange.
+    expect(kmsCallsAtExchange - callsBeforeRefresh).toBe(3);
+    expect(kms.calls.length).toBe(kmsCallsAtExchange);
+    expect(kmsCallsInTransaction).toBe(0);
   });
 });

@@ -356,15 +356,19 @@ export class BitbucketAuthorizationService {
     candidate: ActiveAuthorization,
     minimumValidityMs: number
   ): Promise<BitbucketRefreshOutcome> {
-    // Wrap before claiming the exchange lease: a Cloud KMS failure after the exchange
-    // would discard Bitbucket's rotated refresh token, and Cloud KMS latency inside the
-    // lease would eat the window the exchange needs. The candidate names the AAD.
-    const writer = await this.prepareCredentialWriter(candidate);
+    // Every Cloud KMS call runs before the exchange lease is claimed: wrapping the new
+    // DEKs (a failure after the exchange would discard Bitbucket's rotated refresh token)
+    // and unwrapping the stored refresh token. KMS latency inside the lease would eat
+    // the window the exchange needs.
+    const [writer, refreshToken] = await Promise.all([
+      this.prepareCredentialWriter(candidate),
+      this.decryptCredential(candidate, 'refresh'),
+    ]);
     if (!writer) return { status: 'temporarily_unavailable' };
     try {
       const attemptId = newRefreshLeaseAttemptId();
       const decision = await db.transaction(tx =>
-        this.readRefreshDecision(tx, candidate, attemptId, minimumValidityMs)
+        this.readRefreshDecision(tx, candidate, attemptId, minimumValidityMs, refreshToken)
       );
       if (decision.status !== 'refresh') return decision;
       const refreshed = await this.requestRefreshToken(decision.inputs);
@@ -393,7 +397,8 @@ export class BitbucketAuthorizationService {
     tx: WorkerTransaction,
     candidate: ActiveAuthorization,
     attemptId: string,
-    minimumValidityMs: number
+    minimumValidityMs: number,
+    decryptedRefresh: DecryptedCredential
   ): Promise<{ status: 'refresh'; inputs: BitbucketRefreshInputs } | BitbucketRefreshOutcome> {
     const lease = {
       kind: 'platform-oauth-credential' as const,
@@ -433,11 +438,22 @@ export class BitbucketAuthorizationService {
       return current;
     }
 
+    // The refresh token was opened before the lease; a row that now stores another one
+    // changed concurrently, so give the lease back rather than unwrap inside it.
+    if (
+      current.authorization.credential.refresh_token_encrypted !==
+      candidate.credential.refresh_token_encrypted
+    ) {
+      await releaseRefreshLease(tx, { ...lease, attemptId });
+      return { status: 'temporarily_unavailable' };
+    }
+
     const clientId = this.env.BITBUCKET_CLIENT_ID;
-    const [clientSecret, decryptedRefresh] = await Promise.all([
-      readGitTokenServiceSecret(this.env, 'BITBUCKET_CLIENT_SECRET', this.ctx),
-      this.decryptCredential(current.authorization, 'refresh'),
-    ]);
+    const clientSecret = await readGitTokenServiceSecret(
+      this.env,
+      'BITBUCKET_CLIENT_SECRET',
+      this.ctx
+    );
     if (decryptedRefresh.status === 'temporarily_unavailable') {
       await releaseRefreshLease(tx, { ...lease, attemptId });
       return decryptedRefresh;

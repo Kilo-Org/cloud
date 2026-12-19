@@ -58,11 +58,27 @@ export type SealedSlackCredential = {
   readonly input: WriteSlackCredentialInput;
   readonly credentialId: string;
   readonly credentialVersion: number;
-  /** The unlocked read already saw a row, so an only-if-absent write skips. */
-  readonly observedExisting: boolean;
   readonly accessTokenEncrypted: string;
   readonly refreshTokenEncrypted: string | null;
 };
+
+type ObservedSlackCredential = { id: string; credentialVersion: number } | undefined;
+
+/** The integration's credential row as an unlocked read sees it, before any lock. */
+async function readObservedSlackCredential(
+  integrationId: string,
+  database: typeof db | DrizzleTransaction
+): Promise<ObservedSlackCredential> {
+  const [observed] = await database
+    .select({
+      id: slack_oauth_credentials.id,
+      credentialVersion: slack_oauth_credentials.credential_version,
+    })
+    .from(slack_oauth_credentials)
+    .where(eq(slack_oauth_credentials.platform_integration_id, integrationId))
+    .limit(1);
+  return observed;
+}
 
 /**
  * Seals the tokens outside any lock: the Cloud KMS round trip (or the RSA keyset read)
@@ -72,14 +88,16 @@ export async function sealSlackCredential(
   input: WriteSlackCredentialInput,
   database: typeof db | DrizzleTransaction = db
 ): Promise<SealedSlackCredential> {
-  const [observed] = await database
-    .select({
-      id: slack_oauth_credentials.id,
-      credentialVersion: slack_oauth_credentials.credential_version,
-    })
-    .from(slack_oauth_credentials)
-    .where(eq(slack_oauth_credentials.platform_integration_id, input.integrationId))
-    .limit(1);
+  return sealObservedSlackCredential(
+    input,
+    await readObservedSlackCredential(input.integrationId, database)
+  );
+}
+
+async function sealObservedSlackCredential(
+  input: WriteSlackCredentialInput,
+  observed: ObservedSlackCredential
+): Promise<SealedSlackCredential> {
   const credentialId = observed?.id ?? randomUUID();
   const credentialVersion = (observed?.credentialVersion ?? 0) + 1;
   const identity: SlackCredentialIdentity = {
@@ -100,7 +118,6 @@ export async function sealSlackCredential(
     input,
     credentialId,
     credentialVersion,
-    observedExisting: observed !== undefined,
     accessTokenEncrypted,
     refreshTokenEncrypted,
   };
@@ -153,8 +170,10 @@ export async function createSlackCredentialIfAbsent(
   input: WriteSlackCredentialInput
 ): Promise<SlackCredentialWriteOutcome> {
   return retryStaleCredentialSeal(async () => {
-    const sealed = await sealSlackCredential(input);
-    if (sealed.observedExisting) return { status: 'skipped_existing' };
+    // An existing row wins without a Cloud KMS call; the locked write re-checks it.
+    const observed = await readObservedSlackCredential(input.integrationId, db);
+    if (observed) return { status: 'skipped_existing' };
+    const sealed = await sealObservedSlackCredential(input, observed);
     return persistSealedSlackCredential(sealed, { onlyIfAbsent: true });
   });
 }

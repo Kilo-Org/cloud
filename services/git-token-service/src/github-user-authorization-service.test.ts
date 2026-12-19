@@ -1796,6 +1796,92 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
     });
   });
 
+  /** An expired grant whose access and refresh tokens are both stored as KMS envelopes. */
+  async function kmsSealedRow(kms: { seal(plaintext: string, aad: string): Promise<string> }) {
+    return {
+      ...makeRow(),
+      access_token_encrypted: await kms.seal('kms-access-token', aad('access')),
+      refresh_token_encrypted: await kms.seal('kms-refresh-token', aad('refresh')),
+      access_token_expires_at: new Date(Date.now() - 1000).toISOString(),
+    };
+  }
+
+  /** Forwards to the fake Cloud KMS and counts every call made inside a transaction. */
+  function countingBinding(kms: { binding: { fetch: typeof fetch } }) {
+    const counts = { inTransaction: 0 };
+    const binding = {
+      fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+        if (database.depth > 0) counts.inTransaction += 1;
+        return kms.binding.fetch(input, init);
+      },
+    };
+    return { binding, counts };
+  }
+
+  it('refreshes a KMS-stored grant with every KMS call before the lease and none in a transaction', async () => {
+    const kms = fakeKmsBinding();
+    database.rows = [await kmsSealedRow(kms)];
+    const { binding, counts } = countingBinding(kms);
+    const callsBefore = kms.calls.length;
+    let kmsCallsAtExchange = -1;
+    let exchangedRefreshToken: unknown;
+    const base = providerFetch();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        if (String(input) === TOKEN_URL) {
+          kmsCallsAtExchange = kms.calls.length - callsBefore;
+          // The test's own request body, built by `requestAuthorizationRefresh`.
+          const body = JSON.parse(String(init?.body)) as { refresh_token: string };
+          exchangedRefreshToken = body.refresh_token;
+        }
+        return base(input);
+      })
+    );
+
+    await makeService({ KMS_GCP: binding }).selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+
+    expect(exchangedRefreshToken).toBe('kms-refresh-token');
+    // Two wraps and one unwrap of the stored refresh token, all before the lease.
+    expect(kmsCallsAtExchange).toBe(3);
+    expect(counts.inTransaction).toBe(0);
+  });
+
+  it('disconnects a KMS-stored grant with every KMS call before its transactions', async () => {
+    const kms = fakeKmsBinding();
+    const row = await kmsSealedRow(kms);
+    database.rows = [row];
+    database.updatedRow = { ...row, credential_version: 2 };
+    const { binding, counts } = countingBinding(kms);
+    const callsBefore = kms.calls.length;
+    const revokedTokens: unknown[] = [];
+    const base = providerFetch();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        if (!String(input).includes('/grant')) return base(input);
+        const body = JSON.parse(String(init?.body)) as { access_token: string };
+        revokedTokens.push(body.access_token);
+        return new Response(null, { status: 204 });
+      })
+    );
+
+    await makeService({ KMS_GCP: binding }).disconnectUserAuthorization('user_1', {
+      authorizationId: 'authorization_1',
+      credentialVersion: 1,
+    });
+
+    // Two wraps and two unwraps (access and refresh), all before the first transaction;
+    // the revocation uses the access token the refresh returned.
+    expect(kms.calls.length - callsBefore).toBe(4);
+    expect(counts.inTransaction).toBe(0);
+    expect(revokedTokens).toEqual(['next-access-token']);
+    expect(database.deleted).toBe(true);
+  });
+
   it('fails a disconnect as retryable before GitHub rotates the grant when Cloud KMS is down', async () => {
     const kms = fakeKmsBinding();
     kms.failWith(503);

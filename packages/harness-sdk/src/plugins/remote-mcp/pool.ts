@@ -1,14 +1,19 @@
-import type { RemoteMcpClientDeps } from './deps.js';
-import type { RemoteMcpServer } from './server.js';
+import type {
+  CheckedIn,
+  Entry,
+  PoolState,
+  SessionPool,
+  SessionPoolOptions,
+  Taken,
+  UrlState,
+} from './pool-types.js';
 
 /**
  * A bounded pool of idle sessions, keyed by everything that makes two sessions
- * interchangeable. Checkout removes an entry so no two operations share it;
- * check-in returns it to the idle set, where an idle cap, a global LRU bound
- * and an idle TTL decide whether it is kept or closed.
- *
- * Expiry is checked on checkout and check-in rather than by a background
- * timer, so an idle pool holds no running work.
+ * interchangeable: checkout removes an entry, check-in returns it where an idle
+ * cap, LRU bound and idle TTL decide whether it is kept or closed. An unref'd
+ * timer closes the earliest expiring idle session without further activity, and
+ * a per-URL revision stops a pre-invalidation checkout from being pooled later.
  */
 
 /** How many idle sessions the pool keeps across all keys. */
@@ -20,98 +25,24 @@ const maxIdleSessionsPerKey = 4;
 /** How long a session may sit idle before it is closed instead of reused. */
 const idleSessionTtlMs = 60_000;
 
-interface SessionPoolOptions<T> {
-  readonly maxSize: number;
-  readonly maxIdlePerKey: number;
-  readonly idleTtlMs: number;
-  readonly now?: () => number;
-  readonly dispose: (value: T) => void;
-}
+declare const setTimeout: (handler: () => void, timeoutMs: number) => unknown;
+declare const clearTimeout: (handle: unknown) => void;
 
-interface SessionPool<T> {
-  /** Removes and returns the newest unexpired idle session for a key. */
-  take(key: string): T | undefined;
-  /** Returns a healthy session to the idle set, evicting what the bounds refuse. */
-  put(key: string, url: string, value: T): void;
-  /** Drops one already-closed session if it is still idle. */
-  remove(key: string, value: T): void;
-  /** Drops and closes every idle session for one server URL. */
-  invalidateUrl(url: string): void;
-}
-
-interface Entry<T> {
-  readonly key: string;
-  readonly url: string;
-  readonly value: T;
-  readonly idleSince: number;
-}
-
-interface PoolState<T> {
-  readonly options: SessionPoolOptions<T>;
-  readonly idle: Map<Entry<T>, true>;
-  readonly byKey: Map<string, Entry<T>[]>;
-  readonly clock: () => number;
-}
-
-/** A session's key and destination, before it is checked in. */
-interface SessionIdentity {
-  readonly key: string;
-  readonly url: string;
-}
-
-const identities = new WeakMap<object, number>();
-const identitySequence = { next: 0 };
-
-const identityOf = (value: object): number => {
-  const held = identities.get(value);
-  if (held !== undefined) {
-    return held;
+const unrefTimer = (timer: unknown): void => {
+  if (typeof timer !== 'object' || timer === null) {
+    return;
   }
-  identitySequence.next += 1;
-  identities.set(value, identitySequence.next);
-  return identitySequence.next;
+  const unref: unknown = Reflect.get(timer, 'unref');
+  if (typeof unref === 'function') {
+    Reflect.apply(unref, timer, []);
+  }
 };
 
-const identityAt = (holder: object, name: string): number => {
-  const value: unknown = Reflect.get(holder, name);
-  if (typeof value === 'function' || (typeof value === 'object' && value !== null)) {
-    return identityOf(value);
+const dropUrlState = <T>(state: PoolState<T>, urlState: UrlState): void => {
+  if (urlState.active === 0 && urlState.idle === 0 && state.urls.get(urlState.url) === urlState) {
+    state.urls.delete(urlState.url);
   }
-  return 0;
 };
-
-const compareText = (left: string, right: string): number => {
-  if (left < right) {
-    return -1;
-  }
-  if (left > right) {
-    return 1;
-  }
-  return 0;
-};
-
-const canonicalEntries = (
-  value: Readonly<Record<string, string>> | undefined
-): readonly (readonly [string, string])[] => {
-  const headers: Readonly<Record<string, string>> = value ?? {};
-  return Object.entries(headers).sort(([left], [right]) => compareText(left, right));
-};
-
-const connectionKey = (
-  server: RemoteMcpServer,
-  deps: RemoteMcpClientDeps,
-  credential: Readonly<Record<string, string>>
-): string =>
-  JSON.stringify([
-    server.url,
-    server.auth.type,
-    canonicalEntries(server.headers),
-    identityAt(deps, 'fetch'),
-    identityAt(deps, 'resolveHostAddresses'),
-    identityAt(deps, 'jsonSchemaValidator'),
-    identityAt(deps, 'authProvider'),
-    canonicalEntries(credential),
-  ]);
 
 const removeFromKey = <T>(state: PoolState<T>, entry: Entry<T>): void => {
   const entries = state.byKey.get(entry.key);
@@ -130,6 +61,8 @@ const removeFromKey = <T>(state: PoolState<T>, entry: Entry<T>): void => {
 const dropEntry = <T>(state: PoolState<T>, entry: Entry<T>, close: boolean): void => {
   state.idle.delete(entry);
   removeFromKey(state, entry);
+  entry.urlState.idle -= 1;
+  dropUrlState(state, entry.urlState);
   if (close) {
     state.options.dispose(entry.value);
   }
@@ -143,6 +76,46 @@ const sweep = <T>(state: PoolState<T>, now: number): void => {
   }
 };
 
+const clearTimer = <T>(state: PoolState<T>): void => {
+  if (state.timer !== undefined) {
+    clearTimeout(state.timer);
+    state.timer = undefined;
+  }
+};
+
+const earliestExpiry = <T>(state: PoolState<T>): number => {
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const entry of state.idle.keys()) {
+    const expires = entry.idleSince + state.options.idleTtlMs;
+    if (expires < earliest) {
+      earliest = expires;
+    }
+  }
+  return earliest;
+};
+
+const armTimer = <T>(state: PoolState<T>, delay: number): void => {
+  const timer = setTimeout(() => {
+    state.timer = undefined;
+    sweep(state, state.clock());
+    schedule(state);
+  }, delay);
+  unrefTimer(timer);
+  state.timer = timer;
+};
+
+const schedule = <T>(state: PoolState<T>): void => {
+  clearTimer(state);
+  if (state.idle.size === 0) {
+    return;
+  }
+  const earliest = earliestExpiry(state);
+  if (!Number.isFinite(earliest)) {
+    return;
+  }
+  armTimer(state, Math.max(0, earliest - state.clock()));
+};
+
 const evictOldest = <T>(state: PoolState<T>): void => {
   const [oldest] = state.idle.keys();
   if (oldest !== undefined) {
@@ -150,20 +123,27 @@ const evictOldest = <T>(state: PoolState<T>): void => {
   }
 };
 
-const takeEntry = <T>(state: PoolState<T>, key: string): Entry<T> | undefined => {
+const popEntry = <T>(state: PoolState<T>, key: string): Entry<T> | undefined => {
   const entries = state.byKey.get(key);
   if (entries === undefined) {
     return undefined;
   }
   const entry = entries.pop();
-  if (entry === undefined) {
-    return undefined;
-  }
   if (entries.length === 0) {
     state.byKey.delete(key);
   }
-  state.idle.delete(entry);
   return entry;
+};
+
+const takeEntry = <T>(state: PoolState<T>, key: string): Taken<T> | undefined => {
+  const entry = popEntry(state, key);
+  if (entry === undefined) {
+    return undefined;
+  }
+  state.idle.delete(entry);
+  entry.urlState.idle -= 1;
+  entry.urlState.active += 1;
+  return { value: entry.value, revision: entry.urlState.revision };
 };
 
 const enforceKeyCap = <T>(state: PoolState<T>, key: string): void => {
@@ -191,38 +171,75 @@ const addEntry = <T>(state: PoolState<T>, entry: Entry<T>): void => {
     entries.push(entry);
   }
   state.idle.set(entry, true);
+  entry.urlState.idle += 1;
 };
 
-const putEntry = <T>(state: PoolState<T>, identity: SessionIdentity, value: T): void => {
-  const { options } = state;
-  if (options.maxSize <= 0 || options.maxIdlePerKey <= 0) {
-    options.dispose(value);
-    return;
+const prepareForIdle = <T>(
+  state: PoolState<T>,
+  { key, url, revision }: CheckedIn<T>
+): { readonly urlState: UrlState; readonly now: number } | undefined => {
+  const urlState = state.urls.get(url);
+  if (urlState === undefined || urlState.revision !== revision) {
+    return undefined;
+  }
+  if (state.options.maxSize <= 0 || state.options.maxIdlePerKey <= 0) {
+    return undefined;
   }
   const now = state.clock();
   sweep(state, now);
-  enforceKeyCap(state, identity.key);
+  enforceKeyCap(state, key);
   makeRoom(state);
-  addEntry(state, { ...identity, value, idleSince: now });
+  return { urlState, now };
+};
+
+const putEntry = <T>(state: PoolState<T>, input: CheckedIn<T>): boolean => {
+  const prepared = prepareForIdle(state, input);
+  if (prepared === undefined) {
+    return false;
+  }
+  const { urlState, now } = prepared;
+  urlState.active -= 1;
+  addEntry(state, {
+    key: input.key,
+    url: input.url,
+    value: input.value,
+    idleSince: now,
+    urlState,
+  });
+  schedule(state);
+  return true;
 };
 
 const removeEntry = <T>(state: PoolState<T>, key: string, value: T): void => {
   const entries = state.byKey.get(key);
-  if (entries === undefined) {
-    return;
-  }
-  const entry = entries.find(held => held.value === value);
+  const entry = entries?.find(held => held.value === value);
   if (entry !== undefined) {
     dropEntry(state, entry, false);
+    schedule(state);
   }
 };
 
 const invalidateUrlEntries = <T>(state: PoolState<T>, url: string): void => {
+  const urlState = state.urls.get(url);
+  if (urlState !== undefined) {
+    urlState.revision += 1;
+  }
   for (const entry of state.idle.keys()) {
     if (entry.url === url) {
       dropEntry(state, entry, true);
     }
   }
+  schedule(state);
+};
+
+const clearEntries = <T>(state: PoolState<T>): void => {
+  for (const urlState of state.urls.values()) {
+    urlState.revision += 1;
+  }
+  for (const entry of state.idle.keys()) {
+    dropEntry(state, entry, true);
+  }
+  schedule(state);
 };
 
 const createSessionPool = <T>(options: SessionPoolOptions<T>): SessionPool<T> => {
@@ -230,15 +247,36 @@ const createSessionPool = <T>(options: SessionPoolOptions<T>): SessionPool<T> =>
     options,
     idle: new Map(),
     byKey: new Map(),
+    urls: new Map(),
     clock: options.now ?? Date.now,
+    timer: undefined,
   };
   return {
     take: key => {
       sweep(state, state.clock());
-      return takeEntry(state, key)?.value;
+      const taken = takeEntry(state, key);
+      schedule(state);
+      return taken;
     },
-    put: (key, url, value) => {
-      putEntry(state, { key, url }, value);
+    checkout: url => {
+      const existing = state.urls.get(url);
+      if (existing !== undefined) {
+        existing.active += 1;
+        return existing.revision;
+      }
+      const created: UrlState = { url, revision: 0, active: 1, idle: 0 };
+      state.urls.set(url, created);
+      return created.revision;
+    },
+    put: input => putEntry(state, input),
+    isCurrent: (url, revision) => state.urls.get(url)?.revision === revision,
+    discard: url => {
+      const urlState = state.urls.get(url);
+      if (urlState === undefined) {
+        return;
+      }
+      urlState.active -= 1;
+      dropUrlState(state, urlState);
     },
     remove: (key, value) => {
       removeEntry(state, key, value);
@@ -246,14 +284,13 @@ const createSessionPool = <T>(options: SessionPoolOptions<T>): SessionPool<T> =>
     invalidateUrl: url => {
       invalidateUrlEntries(state, url);
     },
+    clear: () => {
+      clearEntries(state);
+    },
   };
 };
 
-export type { SessionPool, SessionPoolOptions };
-export {
-  connectionKey,
-  createSessionPool,
-  idleSessionTtlMs,
-  maxIdleSessions,
-  maxIdleSessionsPerKey,
-};
+export type { SessionPool, SessionPoolOptions } from './pool-types.js';
+export { closeConnection } from './connection-close.js';
+export { connectionKey } from './connection-key.js';
+export { createSessionPool, idleSessionTtlMs, maxIdleSessions, maxIdleSessionsPerKey };

@@ -98,25 +98,22 @@ interface Deadline {
   abort: () => void;
   /** Joins a signal to the deadline until `stop`. A signal joined twice is joined once. */
   link: (signal: RemoteMcpAbort) => void;
+  /** Takes one joined signal back off without ending the deadline. */
+  unlink: (signal: RemoteMcpAbort) => void;
   stop: () => void;
 }
 
 /**
- * The deadline every request of one operation shares.
- *
- * `AbortSignal.timeout` and `AbortSignal.any` are not on React Native's
- * `AbortSignal`, so the timer and the joined signals are linked by hand. The
- * release clears the timer and takes every listener back off, so a finished
- * operation leaves nothing running and nothing listening.
+ * The deadline every request of one operation shares. React Native's
+ * `AbortSignal` lacks `timeout` and `any`, so the timer and joined signals are
+ * linked by hand; release clears both, leaving nothing running or listening.
  */
-const makeDeadline = (timeoutMs: number, caller: RemoteMcpAbort | undefined): Deadline => {
+const makeDeadline = (timeoutMs?: number, caller?: RemoteMcpAbort): Deadline => {
   const controller = new AbortController();
-  const timer = setTimeout(() => {
-    controller.abort();
-  }, timeoutMs);
   const abort = (): void => {
     controller.abort();
   };
+  const timer = timeoutMs === undefined ? undefined : setTimeout(abort, timeoutMs);
   const linked = new Set<RemoteMcpAbort>();
   const link = (signal: RemoteMcpAbort): void => {
     if (linked.has(signal)) {
@@ -128,6 +125,10 @@ const makeDeadline = (timeoutMs: number, caller: RemoteMcpAbort | undefined): De
       abort();
     }
   };
+  const unlink = (signal: RemoteMcpAbort): void => {
+    linked.delete(signal);
+    signal.removeEventListener?.('abort', abort);
+  };
   if (caller !== undefined) {
     link(caller);
   }
@@ -135,8 +136,11 @@ const makeDeadline = (timeoutMs: number, caller: RemoteMcpAbort | undefined): De
     signal: controller.signal,
     abort,
     link,
+    unlink,
     stop: () => {
-      clearTimeout(timer);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
       for (const signal of linked) {
         signal.removeEventListener?.('abort', abort);
       }

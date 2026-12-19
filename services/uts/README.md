@@ -462,11 +462,12 @@ where the environment's attestation config is complete (`src/attest/config.ts`);
 refuses it at `/authorize` with `unauthorized_client` and logs `uts.attestation.misconfigured`
 with the names (never the values) of what is missing. The vars are the switch: development with
 none of them set serves it without attestation, for the local tests, whatever the bundle holds.
-Production authenticates to Google Play Integrity through the `PLAY_INTEGRITY_GCP` Cloudflare
-`federated_credentials` (`provider: "gcp"`) binding without needing an STS secret. When that
-binding is absent (local stand-ins or non-federated environments) and a var is set with no usable
-STS bundle (Deploys, "Runtime secrets"), the client is still sent to sign in and its code exchange
-answers 503 with `Retry-After` until the key can be read.
+Production authenticates to Google Play Integrity only through the `PLAY_INTEGRITY_GCP` Cloudflare
+`federated_credentials` (`provider: "gcp"`) binding and needs no STS secret; production without
+that binding refuses the client and names `PLAY_INTEGRITY_GCP`, and never reads a static service
+account key. Development without that binding reads the stand-in key from the local bundle
+(`UTS_LOCAL_SECRETS`); with a var set and no usable bundle, the client is still sent to sign in and
+its code exchange answers 503 with `Retry-After` until the key can be read.
 
 | Name | Kind | Value |
 |---|---|---|
@@ -474,8 +475,8 @@ answers 503 with `Retry-After` until the key can be read.
 | `ATTEST_APPLE_BUNDLE_ID` | var | the iOS bundle id; with the team id it is the App ID whose SHA-256 is the RP ID hash |
 | `ATTEST_PLAY_INTEGRITY_PACKAGE_NAME` | var | the Android package name |
 | `ATTEST_PLAY_INTEGRITY_CERT_DIGESTS` | var | comma-separated SHA-256 digests of the accepted app signing certificates (Play Console hex, with or without colons, or base64url) |
-| `PLAY_INTEGRITY_GCP` | federated credential binding (production) | Cloudflare GCP Workload Identity Federation binding impersonating `kilo-uts-integrity@kilo-app-integrity.iam.gserviceaccount.com` with scope `https://www.googleapis.com/auth/playintegrity` |
-| `ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY` | runtime secret (non-federated fallback / dev stand-in) | the JSON key of a Google service account allowed to call `decodeIntegrityToken` in the Cloud project linked to the app; unused when `PLAY_INTEGRITY_GCP` is bound |
+| `PLAY_INTEGRITY_GCP` | federated credential binding (production, required) | Cloudflare GCP Workload Identity Federation binding impersonating `kilo-uts-integrity@kilo-app-integrity.iam.gserviceaccount.com` with scope `https://www.googleapis.com/auth/playintegrity` |
+| `ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY` | development only (local bundle `UTS_LOCAL_SECRETS`) | the JSON key of the local stand-in service account (`scripts/attest-e2e.ts`); retired from STS, never granted by `services/sts/policy/uts.yaml` and never read in production; unused when `PLAY_INTEGRITY_GCP` is bound |
 | `ATTEST_DEV_ENDPOINTS` | development only | a stand-in App Attest root and Play Integrity origin on loopback; refused outside development or whenever `PLAY_INTEGRITY_GCP` is bound |
 
 The Apple App Attestation Root CA is pinned in code (`APPLE_APP_ATTEST_ROOT`, checked by its
@@ -2154,8 +2155,8 @@ admission.
 The runtime secrets (`UTS_SECRET_NAMES` in `src/secrets.ts`: `DEVICE_USER_CODE_KEY`,
 `SIGNIN_EMAIL_HASH_KEY`, `SIGNIN_<PROVIDER>_CLIENT_SECRET` for Google, OpenAI, Anaconda, GitHub,
 GitLab, Discord and LinkedIn, `SIGNIN_APPLE_PRIVATE_KEY`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY`,
-`SIGNIN_WORKOS_API_KEY`, `UTS_MAILGUN_SENDING_KEY`, `UTS_TURNSTILE_SECRET_KEY`,
-`ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY` and `UTS_RUNTIME_DELEGATION_PEPPER`) come only from the
+`SIGNIN_WORKOS_API_KEY`, `UTS_MAILGUN_SENDING_KEY`, `UTS_TURNSTILE_SECRET_KEY` and
+`UTS_RUNTIME_DELEGATION_PEPPER`) come only from the
 UTS STS bundle, `/workloads/uts` of the environment, over the `STS` binding (`SecretsBroker`,
 caller `uts`, policy `services/sts/policy/uts.yaml`). In production the five names that duplicate a
 Web credential — `SIGNIN_OPENAI_CLIENT_SECRET`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY`,

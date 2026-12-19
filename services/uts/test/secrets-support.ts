@@ -1,8 +1,13 @@
-import { type UtsSecretName, type UtsSecrets, isUtsSecretName } from '../src/secrets';
+import {
+  type UtsSecretName,
+  type UtsSecretValues,
+  type UtsSecrets,
+  isUtsSecretName,
+} from '../src/secrets';
 import type { SignInEnv, SignInInput, SignInVarName } from '../src/signin/providers/config';
 
 /** A secrets read holding `values`, as the bundle answers. */
-export function secretsOf(values: Partial<Record<UtsSecretName, string>> = {}): UtsSecrets {
+export function secretsOf(values: UtsSecretValues = {}): UtsSecrets {
   return { status: 'read', values };
 }
 

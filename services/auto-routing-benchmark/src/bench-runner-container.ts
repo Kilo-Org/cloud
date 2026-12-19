@@ -46,6 +46,12 @@ const CONTROL_TOKEN_HEADER = 'x-kilo-benchmark-control-token';
 const CONTROL_TOKEN_STORAGE_KEY = 'container-control-token';
 const CONTAINER_SCOPE_STORAGE_KEY = 'container-isolation-scope';
 const UNSCOPED_CONTAINER_SCOPE = 'unscoped';
+// Matches the worker's delivery window and bounds a background result delivery that is still
+// retrying after `/run` answered. Work that started before a caller disappeared can also run
+// for the CLI timeout plus that delivery window, so its recycle guard lasts at least that long.
+const CONTAINER_DELIVERY_WINDOW_MS = 420_000;
+const CONTAINER_ABORTED_WORK_WINDOW_MS = DECIDER_CLI_TIMEOUT_MS + CONTAINER_DELIVERY_WINDOW_MS;
+const CONTAINER_WORK_UNTIL_STORAGE_KEY = 'container-work-until';
 
 function randomControlToken(): string {
   const bytes = new Uint8Array(32);
@@ -158,7 +164,9 @@ export class BenchRunnerContainer extends Container<Env> {
   // Direct probe calls run in this object, not in the container, so the generation's abort
   // controller survives while another isolate asks to cancel it.
   private readonly probeRuns = new Map<string, AbortController>();
+  private readonly activeResponseStreams = new Set<() => void>();
   private activeContainerRequests = 0;
+  private containerWorkUntil = 0;
   private idleStopTransactions: Promise<void> = Promise.resolve();
   private scopeTransactions: Promise<void> = Promise.resolve();
   private controlToken: string | null = null;
@@ -183,10 +191,11 @@ export class BenchRunnerContainer extends Container<Env> {
       });
     }
     if (request.method === 'POST' && url.pathname === '/run') {
-      return this.trackContainerRequest(() => this.forwardToContainer(request), {
+      return this.trackContainerRequest(() => this.forwardTrackedRun(request), {
         admission: () => this.refusedRun(request),
         prepare: () => this.prepareScopeForRun(request),
         idleStopRequest: request,
+        trackResponseStream: true,
       });
     }
     if (request.method === 'POST' && url.pathname === '/warmup') {
@@ -204,6 +213,7 @@ export class BenchRunnerContainer extends Container<Env> {
       prepare?: () => Promise<Response | null>;
       idleStopRequest?: Request;
       clearIdleStopBeforeRun?: boolean;
+      trackResponseStream?: boolean;
     } = {}
   ): Promise<Response> {
     // Count the request synchronously, before any await, so a firing idle callback can never
@@ -225,24 +235,76 @@ export class BenchRunnerContainer extends Container<Env> {
     } finally {
       this.activeContainerRequests -= 1;
     }
+    if (options.trackResponseStream === true) response = this.trackResponseStream(response);
     if (options.idleStopRequest !== undefined) {
-      await this.schedulePostRequestIdleStopIfEligible(options.idleStopRequest, response);
+      try {
+        await this.schedulePostRequestIdleStopIfEligible(options.idleStopRequest, response);
+      } catch (error) {
+        // The caller will never receive this response, so release a tracked stream here
+        // instead of letting it pin the container to the old isolation scope forever.
+        await response.body?.cancel(error).catch(() => {});
+        throw error;
+      }
     }
     return response;
   }
 
-  private runIsolationScope(request: Request): string {
-    const generation = decodePaidGenerationHeader(request.headers.get(PAID_GENERATION_HEADER));
-    if (generation === null) return UNSCOPED_CONTAINER_SCOPE;
-    return containerScopeKey({
-      runId: generation.runId,
-      model: generation.model,
-      variant: generation.variant,
+  private trackResponseStream(response: Response): Response {
+    if (response.body === null) return response;
+    const release: () => void = () => {
+      this.activeResponseStreams.delete(release);
+    };
+    this.activeResponseStreams.add(release);
+    const reader = response.body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const chunk = await reader.read();
+          if (chunk.done) {
+            release();
+            controller.close();
+            return;
+          }
+          controller.enqueue(chunk.value);
+        } catch (error) {
+          release();
+          controller.error(error);
+        }
+      },
+      async cancel(reason) {
+        release();
+        await reader.cancel(reason).catch(() => {});
+      },
+    });
+    return new Response(body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
     });
   }
 
+  private runIsolationScope(request: Request): string | null {
+    const paid = request.headers.get(PAID_GENERATION_HEADER);
+    if (paid !== null) {
+      const generation = decodePaidGenerationHeader(paid);
+      if (generation === null) return null;
+      return containerScopeKey({
+        runId: generation.runId,
+        model: generation.model,
+        variant: generation.variant,
+      });
+    }
+    return decodeContainerScopeHeader(request.headers.get(CONTAINER_SCOPE_HEADER));
+  }
+
   private prepareScopeForRun(request: Request): Promise<Response | null> {
-    return this.prepareContainerScope(this.runIsolationScope(request));
+    const scope = this.runIsolationScope(request);
+    if (scope === null) {
+      return Promise.resolve(
+        Response.json({ error: 'invalid container isolation scope' }, { status: 400 })
+      );
+    }
+    return this.prepareContainerScope(scope);
   }
 
   private prepareScopeForWarmup(request: Request): Promise<Response | null> {
@@ -261,22 +323,67 @@ export class BenchRunnerContainer extends Container<Env> {
       try {
         const stored = await this.ctx.storage.get<string>(CONTAINER_SCOPE_STORAGE_KEY);
         if (stored === scope) return null;
-        if (typeof stored === 'string' && stored.length > 0) {
-          if (this.activeContainerRequests > 1) {
-            return Response.json(
-              { error: 'container busy with another isolation scope' },
-              { status: 503 }
-            );
-          }
-          await this.destroy();
-          await this.rotateControlToken();
+        const busy = this.scopeBusyResponse();
+        if (busy !== null) return busy;
+        if (await this.containerWorkPending()) {
+          return Response.json(
+            { error: 'container busy with another isolation scope' },
+            { status: 503 }
+          );
         }
+        // A request can arrive while the persisted work deadline is read, so re-check.
+        const busyAfterRead = this.scopeBusyResponse();
+        if (busyAfterRead !== null) return busyAfterRead;
+        // An old object may own a warm container without a persisted scope yet; recycle it
+        // instead of adopting a process whose isolation state predates this record.
+        await this.destroy();
+        await this.rotateControlToken();
         await this.ctx.storage.put(CONTAINER_SCOPE_STORAGE_KEY, scope);
         return null;
       } catch {
         return Response.json({ error: 'container isolation recycle failed' }, { status: 503 });
       }
     });
+  }
+
+  private scopeBusyResponse(): Response | null {
+    if (this.activeContainerRequests > 1 || this.activeResponseStreams.size > 0) {
+      return Response.json(
+        { error: 'container busy with another isolation scope' },
+        { status: 503 }
+      );
+    }
+    return null;
+  }
+
+  private async containerWorkPending(): Promise<boolean> {
+    let stored = 0;
+    try {
+      const value = await this.ctx.storage.get<number>(CONTAINER_WORK_UNTIL_STORAGE_KEY);
+      if (typeof value === 'number' && Number.isFinite(value)) stored = value;
+    } catch {
+      return true;
+    }
+    const until = Math.max(this.containerWorkUntil, stored);
+    if (until > Date.now()) return true;
+    if (until > 0) {
+      this.containerWorkUntil = 0;
+      await this.ctx.storage.delete(CONTAINER_WORK_UNTIL_STORAGE_KEY).catch(() => {});
+    }
+    return false;
+  }
+
+  private async markContainerWorkPending(durationMs: number): Promise<void> {
+    const until = Date.now() + durationMs;
+    if (until <= this.containerWorkUntil) return;
+    this.containerWorkUntil = until;
+    try {
+      const stored = await this.ctx.storage.get<number>(CONTAINER_WORK_UNTIL_STORAGE_KEY);
+      if (typeof stored === 'number' && stored >= until) return;
+      await this.ctx.storage.put(CONTAINER_WORK_UNTIL_STORAGE_KEY, until);
+    } catch {
+      // The in-memory deadline still guards this live object; expiry unblocks the slot.
+    }
   }
 
   private serializeScopeTransaction<T>(run: () => Promise<T>): Promise<T> {
@@ -319,7 +426,7 @@ export class BenchRunnerContainer extends Container<Env> {
 
   private destroyContainerForAdmin(): Promise<Response> {
     return this.serializeScopeTransaction(async () => {
-      if (this.activeContainerRequests > 0) {
+      if (this.activeContainerRequests > 0 || this.activeResponseStreams.size > 0) {
         return Response.json({ error: 'container busy with an active request' }, { status: 503 });
       }
       await this.destroy();
@@ -332,10 +439,13 @@ export class BenchRunnerContainer extends Container<Env> {
   // the clear is in progress.
   private async clearPersistedContainerStateLocked(): Promise<void> {
     this.controlToken = null;
+    this.containerWorkUntil = 0;
+    for (const release of [...this.activeResponseStreams]) release();
     this.envVars = { KILO_CLI_API_URL: this.env.KILO_CLI_API_URL };
     await Promise.all([
       this.ctx.storage.delete(CONTROL_TOKEN_STORAGE_KEY),
       this.ctx.storage.delete(CONTAINER_SCOPE_STORAGE_KEY),
+      this.ctx.storage.delete(CONTAINER_WORK_UNTIL_STORAGE_KEY),
     ]);
   }
 
@@ -344,6 +454,42 @@ export class BenchRunnerContainer extends Container<Env> {
     const headers = new Headers(request.headers);
     headers.set(CONTROL_TOKEN_HEADER, token);
     return super.fetch(withCallerCancellation(request, headers));
+  }
+
+  private async forwardTrackedRun(request: Request): Promise<Response> {
+    try {
+      const response = await this.forwardToContainer(request);
+      await this.recordRunResponse(response, request.signal.aborted);
+      return response;
+    } catch (error) {
+      const notReached = error instanceof Error && isContainerNotReachedBody(error.message);
+      if (request.signal.aborted || !notReached) {
+        await this.markContainerWorkPending(CONTAINER_ABORTED_WORK_WINDOW_MS);
+      }
+      throw error;
+    }
+  }
+
+  private async recordRunResponse(response: Response, callerGone: boolean): Promise<void> {
+    if (callerGone) {
+      await this.markContainerWorkPending(CONTAINER_ABORTED_WORK_WINDOW_MS);
+      return;
+    }
+    await this.recordDeliveryWork(response);
+  }
+
+  private async recordCancelResponse(response: Response): Promise<void> {
+    await this.recordDeliveryWork(response);
+  }
+
+  // A settled response only says this request has no pending delivery. It must not clear a
+  // deadline left by an earlier request whose background delivery may still be running.
+  private async recordDeliveryWork(response: Response): Promise<void> {
+    const deliveryState = response.headers.get(RUN_DELIVERY_STATE_HEADER);
+    if (deliveryState === RUN_DELIVERY_SETTLED) return;
+    if (deliveryState === 'retrying' || response.ok || response.status === 409) {
+      await this.markContainerWorkPending(CONTAINER_DELIVERY_WINDOW_MS);
+    }
   }
 
   private async forwardToContainer(request: Request): Promise<Response> {
@@ -384,6 +530,9 @@ export class BenchRunnerContainer extends Container<Env> {
       if (response.headers.get(RUN_DELIVERY_STATE_HEADER) !== RUN_DELIVERY_SETTLED) return;
       await this.serializeIdleStopTransaction(async () => {
         if (callerGone() || this.activeContainerRequests !== 0) return;
+        // Earlier work in this scope may still be delivering its result; keep the full
+        // `sleepAfter` fallback instead of stopping the container under that delivery.
+        if (await this.containerWorkPending()) return;
         const token = await this.nextIdleStopToken();
         // New work may have arrived while the token was persisted; that request cancels the
         // schedule, and arming one here would leave a live callback matching storage.
@@ -437,16 +586,21 @@ export class BenchRunnerContainer extends Container<Env> {
   // schedule a no-op; an active request or a stopped container also leaves it alone.
   async postRunIdleStop(token?: unknown): Promise<void> {
     if (typeof token !== 'number') return;
-    if (this.activeContainerRequests > 0) return;
+    if (this.activeContainerRequests > 0 || this.activeResponseStreams.size > 0) return;
     try {
       await this.serializeScopeTransaction(async () => {
-        if (this.activeContainerRequests > 0) return;
+        if (this.activeContainerRequests > 0 || this.activeResponseStreams.size > 0) return;
         if (token !== (await this.currentIdleStopToken())) return;
         const state = await this.getState();
-        if (token !== (await this.currentIdleStopToken()) || this.activeContainerRequests > 0) {
+        if (
+          token !== (await this.currentIdleStopToken()) ||
+          this.activeContainerRequests > 0 ||
+          this.activeResponseStreams.size > 0
+        ) {
           return;
         }
         if (state.status !== 'running' && state.status !== 'healthy') return;
+        if (await this.containerWorkPending()) return;
         await this.stop();
         await this.clearPersistedContainerStateLocked();
       });
@@ -461,7 +615,21 @@ export class BenchRunnerContainer extends Container<Env> {
   // start; an unverifiable admission refuses too (fail closed).
   private async refusedRun(request: Request): Promise<Response | null> {
     const header = request.headers.get(PAID_GENERATION_HEADER);
-    if (header === null) return null;
+    if (header === null) {
+      // A debug run has no paid generation; it must still identify a per-run isolation scope
+      // so it can never share a warm container with another run.
+      const scope = request.headers.get(CONTAINER_SCOPE_HEADER);
+      if (scope === null) {
+        return Response.json(
+          { error: 'paid generation or isolation scope header is required' },
+          { status: 400 }
+        );
+      }
+      if (decodeContainerScopeHeader(scope) === null) {
+        return Response.json({ error: 'invalid container isolation scope' }, { status: 400 });
+      }
+      return null;
+    }
     const generation = decodePaidGenerationHeader(header);
     if (generation === null) {
       return Response.json({ error: 'invalid paid generation header' }, { status: 400 });
@@ -511,13 +679,21 @@ export class BenchRunnerContainer extends Container<Env> {
     // The request is rebuilt without the caller's signal: a pause must stop the subprocess
     // even when the request that carries it ends. An instance with no running container has
     // no subprocess of any generation, and answering above keeps it asleep.
-    return this.fetchContainer(
-      new Request(`http://${INTERNAL_HOST}/cancel`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ execution: generation }),
-      })
-    );
+    try {
+      const response = await this.fetchContainer(
+        new Request(`http://${INTERNAL_HOST}/cancel`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ execution: generation }),
+        })
+      );
+      await this.recordCancelResponse(response);
+      return response;
+    } catch (error) {
+      const notReached = error instanceof Error && isContainerNotReachedBody(error.message);
+      if (!notReached) await this.markContainerWorkPending(CONTAINER_DELIVERY_WINDOW_MS);
+      throw error;
+    }
   }
 
   private async runProbe(request: Request): Promise<Response> {

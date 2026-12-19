@@ -19,6 +19,8 @@ import {
   summarizeSweep,
 } from './sweep';
 
+const CONTAINER_CONTROL_TOKEN_HEADER = 'x-kilo-benchmark-control-token';
+
 const catalogSchema = z.object({
   data: z.array(
     z.object({
@@ -100,10 +102,11 @@ export async function runOfflineSweep(
   const containerUrl = values['container-url'] ? new URL(values['container-url']) : null;
   const cliApiUrl = values['cli-api-url'] ?? env.KILO_CLI_API_URL;
   const kiloToken = env.KILO_TOKEN;
+  const controlToken = env.KILO_BENCHMARK_CONTROL_TOKEN;
   if (cases.some(benchCase => benchCase.taskType === 'agentic_execution')) {
-    if (!containerUrl || !cliApiUrl || !kiloToken) {
+    if (!containerUrl || !cliApiUrl || !kiloToken || !controlToken) {
       throw new Error(
-        'Agentic cases require --container-url, --cli-api-url (or KILO_CLI_API_URL), and KILO_TOKEN'
+        'Agentic cases require --container-url, --cli-api-url (or KILO_CLI_API_URL), KILO_TOKEN, and KILO_BENCHMARK_CONTROL_TOKEN'
       );
     }
     z.url().parse(cliApiUrl);
@@ -269,10 +272,17 @@ export async function runOfflineSweep(
           error = 'Sweep budget exhausted before request';
         } else {
           try {
-            if (!containerUrl) throw new Error('Agentic cases require a container URL');
+            if (!containerUrl || !controlToken) {
+              throw new Error(
+                'Agentic cases require a container URL and KILO_BENCHMARK_CONTROL_TOKEN'
+              );
+            }
             const response = await fetch(new URL('/run', containerUrl), {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                [CONTAINER_CONTROL_TOKEN_HEADER]: controlToken,
+              },
               body,
               signal: AbortSignal.timeout(195_000 * agenticConcurrency),
             });

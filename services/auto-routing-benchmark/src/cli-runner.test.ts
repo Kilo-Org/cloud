@@ -11,6 +11,7 @@ import {
   catalogLoadFailureDetail,
   checkPaidCaseAdmission,
   containerScopeKey,
+  debugRunCli,
   decodeContainerScopeHeader,
   decodePaidGenerationHeader,
   destroyDeciderCliContainer,
@@ -627,6 +628,31 @@ describe('exact CLI model unavailability', () => {
     expect(parseCalls).toBe(lines.length);
     expect(result?.stderrTail).toBe('\nHTTP 429 provider throttle');
     expect(result?.unavailableModelId).toBe('kilo/candidate/model');
+  });
+});
+
+describe('debugRunCli', () => {
+  it('sends a distinct per-run isolation scope on every debug request', async () => {
+    const fetch = vi.fn(async (_request: Request) =>
+      Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
+    );
+    const { env } = createEnv(fetch);
+    const params = {
+      model: 'vendor/model',
+      prompt: 'hello',
+      kiloToken: 'kilo-user-token',
+      kiloApiUrl: 'https://api.example.com',
+    };
+
+    await debugRunCli(env, params);
+    await debugRunCli(env, params);
+
+    const scopes = fetch.mock.calls.map(call =>
+      decodeContainerScopeHeader(call[0].headers.get(CONTAINER_SCOPE_HEADER))
+    );
+    expect(scopes[0]).not.toBeNull();
+    expect(scopes[1]).not.toBeNull();
+    expect(scopes[0]).not.toBe(scopes[1]);
   });
 });
 

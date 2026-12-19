@@ -540,10 +540,18 @@ export async function debugRunCli(
   parsed: ReturnType<typeof parseKiloRunEvents>;
 }> {
   const stub = env.BENCH_RUNNER.get(env.BENCH_RUNNER.idFromName(`debug:${params.model}`));
+  const scope = encodeContainerScopeHeader({
+    runId: `debug:${crypto.randomUUID()}`,
+    model: params.model,
+    variant: '',
+  });
   const response = await stub.fetch(
     new Request('http://container/run', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        ...(scope === null ? {} : { [CONTAINER_SCOPE_HEADER]: scope }),
+      },
       body: JSON.stringify({
         model: params.model,
         prompt: params.prompt,
@@ -718,9 +726,10 @@ export async function cancelDeciderCase(
 export const PAID_GENERATION_HEADER = 'x-benchmark-paid-generation';
 
 /**
- * Header that carries the runner slot's isolation scope to the container warmup endpoint.
- * The object derives the same scope from the paid generation on `/run`, so a warmup and its
- * paid cases reuse one warm container while every other scope recycles it.
+ * Header that carries the runner slot's isolation scope to the container warmup endpoint,
+ * and a per-run scope for an ad-hoc debug `/run`. Paid `/run` calls derive the same slot
+ * scope from the paid generation, so a warmup and its paid cases reuse one warm container
+ * while every other scope recycles it.
  */
 export const CONTAINER_SCOPE_HEADER = 'x-benchmark-container-scope';
 
@@ -760,7 +769,12 @@ export function decodeContainerScopeHeader(value: string | null): string | null 
   try {
     const parsed: unknown = JSON.parse(text);
     if (!Array.isArray(parsed) || parsed.length !== 3) return null;
-    const [runId, model, variant] = parsed;
+    const runId: unknown = parsed[0];
+    const model: unknown = parsed[1];
+    const variant: unknown = parsed[2];
+    if (typeof runId !== 'string' || typeof model !== 'string' || typeof variant !== 'string') {
+      return null;
+    }
     const scope = { runId, model, variant };
     return validContainerIsolationScope(scope) ? containerScopeKey(scope) : null;
   } catch {

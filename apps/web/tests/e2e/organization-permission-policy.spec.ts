@@ -1143,7 +1143,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
   permissionPolicyTest(
     'guards tool limits and clears shell move errors after filter changes',
     { tag: '@permission-policy-write' },
-    async ({ baseURL, page, permissionFixture }) => {
+    async ({ page, permissionFixture }) => {
       permissionPolicyTest.setTimeout(120_000);
       const { admin, managed } = permissionFixture;
       await signInAs(page, admin.email, groupsPath(managed));
@@ -1335,7 +1335,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
   permissionPolicyTest(
     'pastes a Kilo configuration through the permissions import review',
     { tag: '@permission-policy-write' },
-    async ({ baseURL, page, permissionFixture }) => {
+    async ({ page, permissionFixture }) => {
       permissionPolicyTest.setTimeout(90_000);
       const { owner, managed } = permissionFixture;
       await signInAs(page, owner.email, groupsPath(managed));

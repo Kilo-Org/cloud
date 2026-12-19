@@ -1,11 +1,9 @@
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import 'server-only';
 import type { AccountBlockedRefusalReason } from '@kilocode/app-shared/auth';
 import {
   validateAuthorizationHeader,
   isRejectedCredentialReason,
   readKiloBearerSecret,
-  readNextAuthSecret,
 } from '@kilocode/web-shared/lib/tokens';
 import {
   CloudAgentNextRuntimeAuthorizationClaimSchema,
@@ -13,7 +11,7 @@ import {
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { createHash } from 'node:crypto';
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { headers } from 'next/headers';
 
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -28,7 +26,6 @@ import { redirect } from 'next/navigation';
 import type { Organization, User } from '@kilocode/db/schema';
 import { kilocode_users } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
-import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { isDeviceSessionActive } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { requestOrganizationId } from '@kilocode/worker-utils/account-access';
@@ -39,11 +36,7 @@ import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import jwt from 'jsonwebtoken';
-import {
-  logExceptInTest,
-  sentryLogger,
-  warnExceptInTest,
-} from '@kilocode/web-shared/lib/utils.server';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   authViaTokenFromHeaders,
   clientIpFromHeaders,
@@ -84,10 +77,6 @@ import type {
 import { z } from 'zod';
 import { v5 as uuidv5 } from 'uuid';
 import {
-  isWebSessionCurrent,
-  isWebSessionRevoked,
-} from '@kilocode/web-shared/lib/web-session-revocation';
-import {
   browserSessionCookieNames,
   browserSessionReadEpoch,
   cookieValues,
@@ -99,7 +88,6 @@ import {
   utsBrowserSessionServingEnvironment,
   type RequestSessionMintSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { createBrowserSessionSigner } from '@kilocode/web-shared/lib/uts-bff/browser-session-signer';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
   browserReservationIsLive,
@@ -2314,7 +2302,7 @@ async function resolveUserFromSession(
 async function resolveBrowserSession(
   opts: RequiredPermissions,
   cookieHeader: string | null,
-  { includeVerifiedExpiry, requestHeaders, freshIssuerRead }: CapturedSessionReadOptions
+  { requestHeaders, freshIssuerRead }: CapturedSessionReadOptions
 ): Promise<BrowserSessionResolution | null> {
   try {
     const scoped = await resolveScopedBrowserSession(opts, cookieHeader, false, {

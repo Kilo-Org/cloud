@@ -25,7 +25,6 @@ jest.mock('@/components/auth/AuthPageLayout', () => ({
 
 import { redirect } from 'next/navigation';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { GetStartedPage } from '@/components/auth/GetStartedPage';
 import { SlackGetStartedFlow } from './_components/SlackGetStartedFlow';
 import GetStartedSlackPage from './page';
 
@@ -36,21 +35,6 @@ function renderPage(searchParams: Record<string, string> = {}) {
   return GetStartedSlackPage({ searchParams: Promise.resolve(searchParams) });
 }
 
-type TestElementProps = { children?: React.ReactNode; [key: string]: unknown };
-
-function findElement(
-  node: React.ReactNode,
-  type: unknown
-): React.ReactElement<TestElementProps> | undefined {
-  if (!React.isValidElement<TestElementProps>(node)) return undefined;
-  if (node.type === type) return node;
-
-  let found: React.ReactElement<TestElementProps> | undefined;
-  React.Children.forEach(node.props.children, child => {
-    found ??= findElement(child, type);
-  });
-  return found;
-}
 
 function signInUser(overrides: Record<string, unknown>) {
   mockedGetUserFromAuth.mockResolvedValue({

@@ -27,14 +27,11 @@ import {
   hasBrowserBinding,
   hasScopedBrowserAuthority,
   readBrowserAuthority,
-  readBrowserContinuation,
-  releaseBrowserAuthority,
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   PASSKEY_BROWSER_SESSION_CURRENT,
-  PASSKEY_BROWSER_SESSION_READY,
   PASSKEY_BROWSER_SESSION_STATUS,
   PASSKEY_WEB_SIGN_IN_HEADER,
   type PasskeyBrowserSessionError,
@@ -107,7 +104,7 @@ async function scopedPasskeyRequest(
   request: NextRequest,
   { cookieHeader, mode }: WebPasskeyRequest,
   body: z.infer<typeof requestSchema>,
-  audit: AuthAuditRequest
+  _audit: AuthAuditRequest
 ): Promise<Response | null> {
   const bff = await import('@kilocode/web-shared/lib/uts-bff/browser-session');
   const refuse = (error: PasskeyBrowserSessionError, retryAfterSeconds?: number | null) =>

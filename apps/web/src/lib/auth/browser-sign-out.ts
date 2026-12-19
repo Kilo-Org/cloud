@@ -55,7 +55,6 @@ export type BrowserSignOutAttemptOptions = BrowserSignOutOptions & {
   onUnfinished?: () => void;
 };
 
-const REVOKE_PATH = '/api/auth/revoke-web-session';
 const END_PATH = '/api/auth/uts/end';
 
 /**

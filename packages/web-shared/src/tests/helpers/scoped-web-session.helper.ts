@@ -28,13 +28,13 @@ async function ensureFakeUts(): Promise<FakeUts> {
   }
   const activeUts = sharedUts.uts;
   const fallbackFetch = originalFetch;
-  globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+  globalThis.fetch = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (url.startsWith(activeUts.issuer)) {
       return activeUts.fetch(input, init);
     }
     return fallbackFetch(input, init);
-  }) as typeof fetch;
+  };
   return activeUts;
 }
 

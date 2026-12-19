@@ -8,7 +8,7 @@ jest.mock('@/components/auth/UtsSessionProvider', () => {
   const actual = jest.requireActual<Record<string, unknown>>(
     '@/components/auth/UtsSessionProvider'
   );
-  const { useRef } = jest.requireActual<typeof import('react')>('react');
+  const { useRef } = jest.requireActual<typeof ReactModule>('react');
   return {
     ...actual,
     usePinnedViewerUserId: (expectedUserId: string | undefined) => {
@@ -32,6 +32,7 @@ jest.mock('./StepUpDialog', () => ({
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { act, createElement, StrictMode } from 'react';
+import type * as ReactModule from 'react';
 import type { Root } from 'react-dom/client';
 import { AdminStepUpInterstitial } from './AdminStepUpInterstitial';
 import { BrowserSessionModeContext, type BrowserSessionMode } from '@/lib/auth/browser-sign-out';

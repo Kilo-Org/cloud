@@ -3,7 +3,6 @@
 // card can be narrower than the identity row's inline minimum (avatar + name +
 // Sign out). The row has to reflow there: without it the name and email are
 // crushed out of the card and Sign out draws past the card's edge.
-import { jest } from '@jest/globals';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { DeviceAuthClient as DeviceAuthClientType } from '@/app/device-auth/DeviceAuthClient';

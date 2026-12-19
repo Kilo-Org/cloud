@@ -67,12 +67,10 @@ import { NextRequest } from 'next/server';
 import { RequestCookies } from 'next/dist/server/web/spec-extension/cookies';
 import type { ReadonlyRequestCookies } from 'next/dist/server/web/spec-extension/adapters/request-cookies';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
-import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   createBrowserBinding,
   publishBrowserAuthority,
   readBrowserAuthority,
-  reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
@@ -176,13 +174,6 @@ function browserSends(cookie: string | null) {
   } as ReadonlyRequestCookies);
 }
 
-function selectBrowserSigner(value: string) {
-  installServerSecretRead(
-    Object.assign(async (name: string, env: string) => (name === 'NEXTAUTH_SECRET' ? value : env), {
-      fromSts: (name: string) => name === 'NEXTAUTH_SECRET',
-    })
-  );
-}
 
 async function startWithBinding() {
   const url = `${APP}/api/auth/uts/start?callbackPath=/profile`;

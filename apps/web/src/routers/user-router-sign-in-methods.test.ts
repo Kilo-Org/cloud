@@ -110,7 +110,6 @@ import {
 } from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   sendNewSignInMethodEmail,
   sendSignInMethodChangeCodeEmail,

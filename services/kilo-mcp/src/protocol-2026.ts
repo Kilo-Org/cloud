@@ -139,57 +139,120 @@ export function validateModernHeaders(options: {
     };
   }
 
+  return (
+    validateMcpNameHeader({ request, method, params, required: true }) ??
+    validateMcpParamPathHeader({ request, method, params, toolsWithPathHeader, required: true })
+  );
+}
+
+/**
+ * Validate whichever SEP-2243 `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-Path`
+ * headers are present on a legacy or version-omitted request. Absent headers
+ * remain valid for compatibility with clients that do not send them.
+ */
+export function validatePresentMcpHeaders(options: {
+  request: Request;
+  method: string;
+  params: unknown;
+  toolsWithPathHeader: Readonly<Record<string, true>>;
+}): ModernValidationFailure | null {
+  const { request, method, params, toolsWithPathHeader } = options;
+
+  const methodHeader = request.headers.get('Mcp-Method');
+  if (methodHeader !== null && methodHeader.trim() !== method) {
+    return {
+      kind: 'header_mismatch',
+      message: `Header mismatch: Mcp-Method "${methodHeader.trim()}" does not match body method "${method}".`,
+    };
+  }
+
+  return (
+    validateMcpNameHeader({ request, method, params, required: false }) ??
+    validateMcpParamPathHeader({ request, method, params, toolsWithPathHeader, required: false })
+  );
+}
+
+function validateMcpNameHeader(options: {
+  request: Request;
+  method: string;
+  params: unknown;
+  required: boolean;
+}): ModernValidationFailure | null {
+  const { request, method, params, required } = options;
+  const rawNameHeader = request.headers.get('Mcp-Name');
   const expectedName = expectedMcpName(method, params);
-  if (expectedName !== undefined) {
-    const rawNameHeader = request.headers.get('Mcp-Name');
-    if (rawNameHeader === null) {
+
+  if (rawNameHeader === null) {
+    if (required && expectedName !== undefined) {
       return {
         kind: 'header_mismatch',
         message: `Missing required Mcp-Name header for "${method}".`,
       };
     }
-    const decodedName = decodeMcpHeaderValue(rawNameHeader);
-    if (decodedName === null || decodedName !== expectedName) {
-      return {
-        kind: 'header_mismatch',
-        message: `Header mismatch: Mcp-Name does not match body value "${expectedName}".`,
-      };
-    }
+    return null;
   }
+  if (expectedName === undefined) {
+    return {
+      kind: 'header_mismatch',
+      message: `Header mismatch: Mcp-Name must be omitted for "${method}" when the body has no corresponding name.`,
+    };
+  }
+  const decodedName = decodeMcpHeaderValue(rawNameHeader);
+  if (decodedName === null || decodedName !== expectedName) {
+    return {
+      kind: 'header_mismatch',
+      message: `Header mismatch: Mcp-Name does not match body value "${expectedName}".`,
+    };
+  }
+  return null;
+}
 
-  if (
+function validateMcpParamPathHeader(options: {
+  request: Request;
+  method: string;
+  params: unknown;
+  toolsWithPathHeader: Readonly<Record<string, true>>;
+  required: boolean;
+}): ModernValidationFailure | null {
+  const { request, method, params, toolsWithPathHeader, required } = options;
+  const rawParamHeader = request.headers.get('Mcp-Param-Path');
+  const expectedName = expectedMcpName(method, params);
+  const annotated =
     method === 'tools/call' &&
     expectedName !== undefined &&
-    Object.prototype.hasOwnProperty.call(toolsWithPathHeader, expectedName)
-  ) {
-    const pathArg =
-      isPlainObject(params) && isPlainObject(params['arguments'])
-        ? params['arguments']['path']
-        : undefined;
-    const rawParamHeader = request.headers.get('Mcp-Param-Path');
-    if (typeof pathArg === 'string') {
-      if (rawParamHeader === null) {
+    Object.prototype.hasOwnProperty.call(toolsWithPathHeader, expectedName);
+  const pathArg =
+    annotated && isPlainObject(params) && isPlainObject(params['arguments'])
+      ? params['arguments']['path']
+      : undefined;
+
+  if (typeof pathArg === 'string') {
+    if (rawParamHeader === null) {
+      if (required) {
         return {
           kind: 'header_mismatch',
           message: 'Missing required Mcp-Param-Path header for annotated "path" argument.',
         };
       }
-      const decodedPath = decodeMcpHeaderValue(rawParamHeader);
-      if (decodedPath === null || decodedPath !== pathArg) {
-        return {
-          kind: 'header_mismatch',
-          message: 'Header mismatch: Mcp-Param-Path does not match body arguments.path.',
-        };
-      }
-    } else if (rawParamHeader !== null) {
+      return null;
+    }
+    const decodedPath = decodeMcpHeaderValue(rawParamHeader);
+    if (decodedPath === null || decodedPath !== pathArg) {
       return {
         kind: 'header_mismatch',
-        message:
-          'Header mismatch: Mcp-Param-Path must be omitted when arguments.path is absent or not a string.',
+        message: 'Header mismatch: Mcp-Param-Path does not match body arguments.path.',
       };
     }
+    return null;
   }
 
+  if (rawParamHeader !== null) {
+    return {
+      kind: 'header_mismatch',
+      message:
+        'Header mismatch: Mcp-Param-Path must be omitted when the request has no annotated string "path" argument.',
+    };
+  }
   return null;
 }
 

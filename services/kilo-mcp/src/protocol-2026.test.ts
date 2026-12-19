@@ -363,4 +363,139 @@ describe('MCP 2026-07-28 dual-era stateless protocol', () => {
     expect(initBody.result['protocolVersion']).toBe('2025-11-25');
     expect('resultType' in initBody.result).toBe(false);
   });
+
+  it('validates present SEP-2243 headers on legacy and version-omitted requests', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ result: { data: [{ id: 'org-1' }] } }));
+    const handler = createMcpHandler({
+      catalog: CATALOG,
+      webBaseUrl: 'https://app.kilo.ai',
+      fetchImpl,
+    });
+
+    const legacyRequest = (
+      method: string,
+      params: Record<string, unknown> | undefined,
+      headers: Record<string, string>,
+      id: number | null = 1
+    ): Request =>
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          ...(id === null ? {} : { id }),
+          method,
+          ...(params !== undefined ? { params } : {}),
+        }),
+      });
+
+    // Mismatched Mcp-Method is rejected with or without a legacy protocol version.
+    for (const version of [undefined, '2025-11-25']) {
+      const res = await handler(
+        legacyRequest(
+          'tools/list',
+          {},
+          {
+            ...(version !== undefined ? { 'MCP-Protocol-Version': version } : {}),
+            'Mcp-Method': 'tools/call',
+          }
+        ),
+        AUTH
+      );
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: { code: number } }).error.code).toBe(
+        HEADER_MISMATCH_ERROR_CODE
+      );
+    }
+
+    // Malformed Mcp-Name and mismatched Mcp-Param-Path are rejected on legacy tools/call.
+    const malformedName = await handler(
+      legacyRequest(
+        'tools/call',
+        { name: 'call', arguments: { path: 'organizations.list' } },
+        {
+          'MCP-Protocol-Version': '2025-11-25',
+          'Mcp-Method': 'tools/call',
+          'Mcp-Name': '=?base64?not!!valid?=',
+          'Mcp-Param-Path': 'organizations.list',
+        }
+      ),
+      AUTH
+    );
+    expect(malformedName.status).toBe(400);
+    expect(((await malformedName.json()) as { error: { code: number } }).error.code).toBe(
+      HEADER_MISMATCH_ERROR_CODE
+    );
+
+    const wrongPath = await handler(
+      legacyRequest(
+        'tools/call',
+        { name: 'call', arguments: { path: 'organizations.list' } },
+        {
+          'Mcp-Method': 'tools/call',
+          'Mcp-Name': 'call',
+          'Mcp-Param-Path': 'other.path',
+        }
+      ),
+      AUTH
+    );
+    expect(wrongPath.status).toBe(400);
+    expect(((await wrongPath.json()) as { error: { code: number } }).error.code).toBe(
+      HEADER_MISMATCH_ERROR_CODE
+    );
+
+    // Unexpected Mcp-Name on tools/list is rejected.
+    const unexpectedName = await handler(
+      legacyRequest('tools/list', {}, { 'Mcp-Method': 'tools/list', 'Mcp-Name': 'call' }),
+      AUTH
+    );
+    expect(unexpectedName.status).toBe(400);
+    expect(((await unexpectedName.json()) as { error: { code: number } }).error.code).toBe(
+      HEADER_MISMATCH_ERROR_CODE
+    );
+
+    // Unexpected Mcp-Param-Path without an annotated string path argument is rejected.
+    const unexpectedPath = await handler(
+      legacyRequest(
+        'tools/call',
+        { name: 'call', arguments: {} },
+        { 'Mcp-Name': 'call', 'Mcp-Param-Path': 'organizations.list' }
+      ),
+      AUTH
+    );
+    expect(unexpectedPath.status).toBe(400);
+    expect(((await unexpectedPath.json()) as { error: { code: number } }).error.code).toBe(
+      HEADER_MISMATCH_ERROR_CODE
+    );
+
+    // Matching present headers on legacy requests still succeed.
+    const matchingLegacy = await handler(
+      legacyRequest(
+        'tools/call',
+        { name: 'call', arguments: { path: 'organizations.list' } },
+        {
+          'MCP-Protocol-Version': '2025-11-25',
+          'Mcp-Method': 'tools/call',
+          'Mcp-Name': 'call',
+          'Mcp-Param-Path': 'organizations.list',
+        }
+      ),
+      AUTH
+    );
+    expect(matchingLegacy.status).toBe(200);
+
+    const matchingVersionOmitted = await handler(
+      legacyRequest('tools/list', {}, { 'Mcp-Method': 'tools/list' }),
+      AUTH
+    );
+    expect(matchingVersionOmitted.status).toBe(200);
+
+    // Notifications still return 202 Accepted with an empty body.
+    const notification = await handler(
+      legacyRequest('notifications/cancelled', {}, { 'Mcp-Method': 'tools/list' }, null),
+      AUTH
+    );
+    expect(notification.status).toBe(202);
+    expect(await notification.text()).toBe('');
+  });
 });

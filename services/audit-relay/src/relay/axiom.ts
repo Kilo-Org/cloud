@@ -1,4 +1,5 @@
 import type { AuditEvent } from '@kilocode/sts-contracts';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { z } from 'zod';
 import { errorName } from './error-name';
 import { timedFetch } from './timed-fetch';
@@ -44,28 +45,12 @@ async function readBoundedText(response: Response, limit: number): Promise<strin
     return null;
   }
   if (response.body === null) return '';
-  const stream: ReadableStream<unknown> = response.body;
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let text = '';
-  let total = 0;
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return text + decoder.decode();
-      if (!(value instanceof Uint8Array)) {
-        await reader.cancel();
-        return null;
-      }
-      total += value.byteLength;
-      if (total > limit) {
-        await reader.cancel();
-        return null;
-      }
-      text += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    reader.releaseLock();
+    const result = await readBoundedStream(response.body, limit);
+    return result.ok ? new TextDecoder().decode(result.bytes) : null;
+  } catch (error) {
+    if (error instanceof TypeError && error.message === 'Expected a byte stream') return null;
+    throw error;
   }
 }
 

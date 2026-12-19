@@ -563,23 +563,10 @@ async function collectWorktree(
     }
 
     const summary = sessionGitSummaryResultSchema.parse(result);
-    const files = temporaryDirectory
-      ? await collectSnapshotFiles({
-          root,
-          temporaryDirectory,
-          summary,
-          modes,
-          capturedUntracked: new Map(capturedUntracked),
-          failedFiles,
-          runGit: snapshotGit,
-          remainingTime: remainingFileTime,
-          reservedBytes: MAX_WORKTREE_CHANGES_BYTES + Buffer.byteLength(',"recovery":'),
-        })
-      : [];
-    let recovery: WorktreeRecovery | undefined;
+    let recoverySummary: SessionGitSummaryResult | undefined;
     if (temporaryDirectory) {
       const candidates = [...combined, ...recoveryUntracked];
-      const recoverySummary: SessionGitSummaryResult = { ...summary, files: [], truncated: false };
+      recoverySummary = { ...summary, files: [], truncated: false };
       let recoverySummaryBytes = encodedBytes(recoverySummary);
       for (const file of candidates) {
         const extra = encodedBytes(file) + (recoverySummary.files.length > 0 ? 1 : 0);
@@ -593,46 +580,76 @@ async function collectWorktree(
         recoverySummary.files.push(file);
         recoverySummaryBytes += extra;
       }
-      const displayByPath = new Map(
-        summary.files.map((file, index) => [file.path, { file, record: files[index] }])
-      );
-      const canReuseDisplayDiffs =
-        head === mergeBase &&
-        !summary.truncated &&
-        files.every(
-          record =>
-            (record.diff.status === 'available' ||
-              REUSABLE_DISPLAY_OMISSIONS.has(record.diff.reason)) &&
-            !(
-              record.content.status === 'unavailable' &&
-              record.content.reason === 'budget_exhausted'
-            )
-        );
-      let reuseDisplayRecords: WorktreeFileRecord[] | undefined;
-      if (canReuseDisplayDiffs) {
-        reuseDisplayRecords = [];
-        for (const file of recoverySummary.files) {
-          const display = displayByPath.get(file.path);
-          if (display?.file.status !== file.status || display.record === undefined) {
-            reuseDisplayRecords = undefined;
-            break;
-          }
-          reuseDisplayRecords.push(display.record);
-        }
-      }
-      const recoveryRecords =
-        reuseDisplayRecords ??
-        (await collectSnapshotFiles({
+    }
+    const generatedFiles = new Map<string, WorktreeChangesFile>();
+    for (const file of [...summary.files, ...(recoverySummary?.files ?? [])]) {
+      generatedFiles.set(file.path, file);
+    }
+    const generated = temporaryDirectory
+      ? await generatedPaths([...generatedFiles.values()], snapshotGit)
+      : new Set<string>();
+    const files = temporaryDirectory
+      ? await collectSnapshotFiles({
           root,
           temporaryDirectory,
-          summary: recoverySummary,
+          summary,
+          generated,
           modes,
           capturedUntracked: new Map(capturedUntracked),
           failedFiles,
           runGit: snapshotGit,
           remainingTime: remainingFileTime,
-          captureContent: false,
-        }));
+          reservedBytes: MAX_WORKTREE_CHANGES_BYTES + Buffer.byteLength(',"recovery":'),
+        })
+      : [];
+    let recovery: WorktreeRecovery | undefined;
+    if (recoverySummary && temporaryDirectory) {
+      const displayByPath = new Map<
+        string,
+        { file: WorktreeChangesFile; record: WorktreeFileRecord }
+      >();
+      const ambiguousDisplayPaths = new Set<string>();
+      for (const [index, file] of summary.files.entries()) {
+        const record = files[index];
+        if (displayByPath.has(file.path)) {
+          ambiguousDisplayPaths.add(file.path);
+          continue;
+        }
+        if (record) displayByPath.set(file.path, { file, record });
+      }
+      const displayRecords: WorktreeFileRecord[] = [];
+      let canReuseDisplayRecords = !summary.truncated;
+      for (const file of recoverySummary.files) {
+        const display = ambiguousDisplayPaths.has(file.path)
+          ? undefined
+          : displayByPath.get(file.path);
+        if (
+          display?.file.status !== file.status ||
+          display.record === undefined ||
+          !(
+            display.record.diff.status === 'available' ||
+            REUSABLE_DISPLAY_OMISSIONS.has(display.record.diff.reason)
+          )
+        ) {
+          canReuseDisplayRecords = false;
+          break;
+        }
+        displayRecords.push(display.record);
+      }
+      const recoveryRecords = canReuseDisplayRecords
+        ? displayRecords
+        : await collectSnapshotFiles({
+            root,
+            temporaryDirectory,
+            summary: recoverySummary,
+            generated,
+            modes,
+            capturedUntracked: new Map(capturedUntracked),
+            failedFiles,
+            runGit: snapshotGit,
+            remainingTime: remainingFileTime,
+            captureContent: false,
+          });
       const recoveryFiles: WorktreeRecovery['files'] = recoverySummary.files.map(file => ({
         path: file.path,
         status: file.status,
@@ -766,6 +783,7 @@ async function collectSnapshotFiles({
   root,
   temporaryDirectory,
   summary,
+  generated,
   modes,
   capturedUntracked,
   failedFiles,
@@ -777,6 +795,7 @@ async function collectSnapshotFiles({
   root: string;
   temporaryDirectory: string;
   summary: SessionGitSummaryResult;
+  generated: Set<string>;
   modes: Map<string, FileModes>;
   capturedUntracked: Map<string, CapturedUntrackedFile>;
   failedFiles: Map<string, FileOmissionReason>;
@@ -857,7 +876,6 @@ async function collectSnapshotFiles({
     }
   }
 
-  const generated = await generatedPaths(summary.files, runGit);
   const ordered = [...summary.files].sort(
     (left, right) =>
       Number(generated.has(left.path)) - Number(generated.has(right.path)) ||
@@ -993,11 +1011,15 @@ async function collectSnapshotFiles({
       if (file.tracked && file.status !== 'deleted' && state) {
         const afterHash = /^index [0-9a-f]+\.\.([0-9a-f]+)(?: [0-7]{6})?$/m.exec(patch)?.[1];
         if (afterHash) {
-          const actualHash = await withStableWorktreeFile(state, remainingTime, handle =>
-            runGit(['hash-object', `--path=${file.path}`, '--stdin'], {
-              stdinFd: handle.fd,
-              maxOutputBytes: 65,
-            })
+          const actualHash = await withStableWorktreeFile(
+            state,
+            remainingTime,
+            handle =>
+              runGit(['hash-object', `--path=${file.path}`, '--stdin'], {
+                stdinFd: handle.fd,
+                maxOutputBytes: 65,
+              }),
+            { preVerified: true }
           );
           if (decodeWorktreeUtf8(actualHash) !== `${afterHash}\n`) {
             throw new WorktreeFileCaptureError('inconsistent');

@@ -45,7 +45,7 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { appendFile, readFile, readdir } from 'fs/promises';
-import { join } from 'path';
+import { join, resolve, sep } from 'path';
 import {
   TOOL_CGROUP_CPU_WEIGHT_ENV,
   TOOL_CGROUP_OOM_GROUP_ENV,
@@ -190,14 +190,27 @@ export function readMemTotalBytes(procRoot: string): number | undefined {
 
 export type ProcessEntry = { pid: number; ppid: number; argv: string[] };
 
-async function readProcessEntry(procRoot: string, pid: number): Promise<ProcessEntry | undefined> {
+const DEFAULT_PROCESS_READ_CONCURRENCY = 16;
+
+type ProcessReadFile = (path: string, encoding: 'utf8') => Promise<string>;
+
+export type ReadProcessEntriesOptions = {
+  concurrency?: number;
+  readFile?: ProcessReadFile;
+};
+
+async function readProcessEntry(
+  procRoot: string,
+  pid: number,
+  reader: ProcessReadFile = readFile
+): Promise<ProcessEntry | undefined> {
   try {
-    const stat = await readFile(join(procRoot, String(pid), 'stat'), 'utf8');
+    const stat = await reader(join(procRoot, String(pid), 'stat'), 'utf8');
     // Format: `pid (comm) state ppid ...` — comm may contain spaces/parens.
     const afterComm = stat.slice(stat.lastIndexOf(')') + 2);
     const ppid = parseInt(afterComm.split(' ')[1], 10);
     if (isNaN(ppid)) return undefined;
-    const cmdline = await readFile(join(procRoot, String(pid), 'cmdline'), 'utf8');
+    const cmdline = await reader(join(procRoot, String(pid), 'cmdline'), 'utf8');
     return { pid, ppid, argv: cmdline.split('\0').filter(Boolean) };
   } catch {
     return undefined; // process exited mid-read
@@ -207,19 +220,33 @@ async function readProcessEntry(procRoot: string, pid: number): Promise<ProcessE
 /** Reads only the requested process entries, avoiding a container-wide /proc scan. */
 export async function readProcessEntries(
   procRoot: string,
-  pids: Iterable<number>
+  pids: Iterable<number>,
+  options: number | ReadProcessEntriesOptions = {}
 ): Promise<Map<number, ProcessEntry>> {
-  const table = new Map<number, ProcessEntry>();
   const uniquePids = [...new Set(pids)];
-  const entries = await Promise.all(uniquePids.map(pid => readProcessEntry(procRoot, pid)));
-  for (const entry of entries) {
-    if (entry) table.set(entry.pid, entry);
-  }
+  if (uniquePids.length === 0) return new Map();
+  const { concurrency = DEFAULT_PROCESS_READ_CONCURRENCY, readFile: reader = readFile } =
+    typeof options === 'number' ? { concurrency: options } : options;
+  const limit = Math.max(1, Math.floor(concurrency));
+  const table = new Map<number, ProcessEntry>();
+  let nextIndex = 0;
+  const worker = async () => {
+    for (;;) {
+      const index = nextIndex++;
+      if (index >= uniquePids.length) return;
+      const entry = await readProcessEntry(procRoot, uniquePids[index], reader);
+      if (entry) table.set(entry.pid, entry);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, uniquePids.length) }, () => worker()));
   return table;
 }
 
 /** Async so the periodic sweep never blocks the wrapper's single event-loop thread. */
-export async function readProcessTable(procRoot: string): Promise<Map<number, ProcessEntry>> {
+export async function readProcessTable(
+  procRoot: string,
+  options: number | ReadProcessEntriesOptions = {}
+): Promise<Map<number, ProcessEntry>> {
   let names: string[];
   try {
     names = await readdir(procRoot);
@@ -227,7 +254,7 @@ export async function readProcessTable(procRoot: string): Promise<Map<number, Pr
     return new Map();
   }
   const pids = names.filter(name => /^\d+$/.test(name)).map(name => parseInt(name, 10));
-  return readProcessEntries(procRoot, pids);
+  return readProcessEntries(procRoot, pids, options);
 }
 
 /** Basenames of the real kilo server entrypoint (script or re-exec shim). */
@@ -357,16 +384,17 @@ class CgroupSlice {
 
   /** Current cgroup members, read once per sweep so migrate() need not stat each pid. */
   async currentMembers(): Promise<Set<number>> {
+    return (await this.snapshotMembers()) ?? new Set();
+  }
+
+  /** Members for sweep scoping; null means a non-ENOENT read failure. */
+  async snapshotMembers(): Promise<Set<number> | null> {
     try {
       const content = await readFile(join(this.dir, 'cgroup.procs'), 'utf8');
-      return new Set(
-        content
-          .split('\n')
-          .filter(Boolean)
-          .map(line => parseInt(line, 10))
-      );
-    } catch {
-      return new Set();
+      return parseProcessIdList(content);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new Set();
+      return null;
     }
   }
 
@@ -504,6 +532,38 @@ function resetStaleControl(
   }
 }
 
+function parseProcessIdList(content: string): Set<number> {
+  const pids = new Set<number>();
+  for (const line of content.split('\n')) {
+    if (!line) continue;
+    const pid = parseInt(line, 10);
+    if (!isNaN(pid)) pids.add(pid);
+  }
+  return pids;
+}
+
+async function resolveSelfCgroupDir(
+  procRoot: string,
+  selfPid: number,
+  cgroupRoot: string
+): Promise<string | undefined> {
+  let content: string;
+  try {
+    content = await readFile(join(procRoot, String(selfPid), 'cgroup'), 'utf8');
+  } catch {
+    return undefined;
+  }
+  const line = content.split('\n').find(entry => entry.startsWith('0::'));
+  if (!line) return undefined;
+  const membership = line.slice(3).trim();
+  if (!membership.startsWith('/')) return undefined;
+  if (membership.split('/').includes('..')) return undefined;
+  const root = resolve(cgroupRoot);
+  const resolved = resolve(root, `.${membership}`);
+  if (resolved !== root && !resolved.startsWith(`${root}${sep}`)) return undefined;
+  return resolved;
+}
+
 export class ToolCgroupManager {
   private readonly config: ToolCgroupConfig;
   private readonly log: Logger;
@@ -572,7 +632,10 @@ export class ToolCgroupManager {
   /** One sweep tick: classify + migrate pids into their slice, then check OOM events. */
   async sweep(): Promise<void> {
     try {
-      const table = await readProcessTable(this.config.procRoot);
+      const scopedPids = await this.snapshotSweepPids();
+      const table = scopedPids
+        ? await readProcessEntries(this.config.procRoot, scopedPids)
+        : await readProcessTable(this.config.procRoot);
       const { toolPids, serverPids } = classifyProcesses(table, this.config.selfPid);
       const [toolMembers, serverMembers] = await Promise.all([
         this.toolSlice.currentMembers(),
@@ -593,6 +656,35 @@ export class ToolCgroupManager {
         `tool_cgroup_sweep_failed error=${error instanceof Error ? error.message : String(error)}`
       );
     }
+  }
+
+  /**
+   * PIDs worth inspecting this sweep: the wrapper's own cgroup plus the managed
+   * slices. Returns undefined to fall back to a full /proc scan whenever the
+   * wrapper's membership cannot be resolved safely or a cgroup.procs read fails
+   * for any reason other than absence.
+   */
+  private async snapshotSweepPids(): Promise<Set<number> | undefined> {
+    const selfDir = await resolveSelfCgroupDir(
+      this.config.procRoot,
+      this.config.selfPid,
+      this.config.cgroupRoot
+    );
+    if (!selfDir) return undefined;
+    const pids = new Set<number>();
+    try {
+      const content = await readFile(join(selfDir, 'cgroup.procs'), 'utf8');
+      for (const pid of parseProcessIdList(content)) pids.add(pid);
+    } catch {
+      return undefined;
+    }
+    for (const slice of [this.toolSlice, this.serverSlice]) {
+      const members = await slice.snapshotMembers();
+      if (members === null) return undefined;
+      for (const pid of members) pids.add(pid);
+    }
+    pids.delete(this.config.selfPid);
+    return pids;
   }
 
   health(): ToolCgroupHealth {

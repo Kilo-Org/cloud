@@ -177,10 +177,11 @@ export function validateModernHeaders(options: {
           message: 'Header mismatch: Mcp-Param-Path does not match body arguments.path.',
         };
       }
-    } else if (pathArg === null && rawParamHeader !== null) {
+    } else if (rawParamHeader !== null) {
       return {
         kind: 'header_mismatch',
-        message: 'Header mismatch: Mcp-Param-Path must be omitted when arguments.path is null.',
+        message:
+          'Header mismatch: Mcp-Param-Path must be omitted when arguments.path is absent or not a string.',
       };
     }
   }

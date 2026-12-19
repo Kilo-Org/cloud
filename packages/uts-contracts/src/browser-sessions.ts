@@ -18,6 +18,11 @@ import { TicketResponseSchema } from './signin';
  * it lives at most 300 seconds and its `jti` is accepted once.
  * Every response is `Cache-Control: no-store`. Errors use the RFC 6749 JSON shape, and only 429
  * and 503 carry `Retry-After`; a client retries only those.
+ *
+ * A live session whose active account a prepared authority hold masks answers HTTP 503 with
+ * error `account_held` and `Retry-After`. The hold is temporary: a retry after it aborts succeeds
+ * with a fresh client assertion (new `jti`), so clients keep the session handle and retry rather
+ * than treating the session as ended.
  */
 
 /** `POST <issuer>/account/browser-sessions/read`: the live session a handle names. */
@@ -28,7 +33,10 @@ export const UTS_BROWSER_SESSION_READ_PATH = '/account/browser-sessions/read';
  * that organization (design 5.8); a scope that needs the `org` claim requires it. UTS mints it only
  * while the session's subject is an active member there, in a role the scope allows, whose sign-in
  * meets the organization's SSO rule, all read in the minting statement; otherwise 403
- * `access_denied`. The token's `sub` is always the session's subject.
+ * `access_denied`. The token's `sub` is always the session's subject. An optional JSON-encoded
+ * `inherited_membership` (`BrowserInheritedMembership`) is accepted only with `org` on an
+ * organization resource scope for the `kilo-web` BFF; the live membership, role and SSO checks
+ * still decide, and the issuance audit records the inherited source.
  */
 export const UTS_BROWSER_SESSION_TOKEN_PATH = '/account/browser-sessions/token';
 /**
@@ -45,7 +53,12 @@ export const UTS_BROWSER_SESSION_DEADLINE_PARAM = 'include_session_deadline';
 /** The single-use secret-CRUD confirmation code a browser-session mint redeems. */
 export const UTS_BROWSER_CONFIRMATION_CODE_PARAM = 'confirmation_code';
 
-/** An effective membership in the organization named by the form's `org` field. */
+/**
+ * An effective membership in the organization named by the form's `org` field. The value is a
+ * JSON-encoded `BrowserInheritedMembership`, accepted only with `org` on an organization resource
+ * scope for the `kilo-web` BFF; the live membership, role and SSO proof still decide and the
+ * issuance audit records the inherited source.
+ */
 export const UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM = 'inherited_membership';
 export const BrowserInheritedMembershipSchema = z.strictObject({
   source: z.literal('inherited'),
@@ -192,7 +205,9 @@ const SSO_RULE = 'sso_connection and sso_organization appear only when amr inclu
  * The `kilo-web` code exchange's answer: the token response (no refresh members; `issued_tokens`
  * lists every token and the RFC 6749 members describe the first) plus the browser session. A retry
  * with the same code, redirect URI and PKCE verifier inside the code's lifetime gets the same
- * `session_id` and `session_handle` and new access tokens.
+ * `session_id` and `session_handle` and new access tokens. A prepared authority hold that masks the
+ * account answers 503 `account_held` with `Retry-After` without consuming the code, so the same
+ * callback completes once the hold aborts.
  */
 export const BrowserSessionGrantSchema = z
   .strictObject({

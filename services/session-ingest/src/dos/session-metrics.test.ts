@@ -1,4 +1,31 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import type * as ZodModule from 'zod';
+
+const zodParseCount = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock('zod', async importOriginal => {
+  const actual = await importOriginal<typeof ZodModule>();
+  type ZodObjectFactory = typeof actual.z.object;
+  const wrappedObject = ((...args: Parameters<ZodObjectFactory>) => {
+    const schema = actual.z.object(...args);
+    const originalSafeParse = schema.safeParse.bind(schema);
+    Object.defineProperty(schema, 'safeParse', {
+      value: (input: unknown) => {
+        zodParseCount.count++;
+        return originalSafeParse(input);
+      },
+    });
+    return schema;
+  }) as ZodObjectFactory;
+  const z = new Proxy(actual.z, {
+    get(target, prop, receiver) {
+      if (prop === 'object') return wrappedObject;
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  return { ...actual, z };
+});
+
 import {
   adjustRunningAssistantCostUsd,
   assistantMessageCostUsd,
@@ -290,6 +317,60 @@ describe('computeSessionMetrics', () => {
     });
   });
 
+  it('parses only the matching message and part schema for each raw discriminant', () => {
+    zodParseCount.count = 0;
+    const result = computeSessionMetrics(
+      [
+        makeItem('message', { role: 'user', time: { created: 1 } }),
+        makeItem('message', { role: 'user' }),
+        makeItem('message', {
+          role: 'assistant',
+          time: { created: 2 },
+          tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+          cost: 0.5,
+        }),
+        makeItem('message', { role: 'system', time: { created: 3 } }),
+        { item_type: 'message', item_data: 'null' },
+        { item_type: 'message', item_data: '[]' },
+        { item_type: 'message', item_data: '42' },
+        makeItem('part', { type: 'step-finish' }),
+        makeItem('part', {
+          type: 'tool',
+          tool: 'read',
+          state: { status: 'completed', input: {} },
+        }),
+        makeItem('part', { type: 'tool', tool: 'read', state: { status: 'bogus' } }),
+        makeItem('part', { type: 'compaction', auto: true }),
+        makeItem('part', { type: 'text', text: 'hi' }),
+        makeItem('part', { type: 'unknown' }),
+        { item_type: 'part', item_data: 'null' },
+        { item_type: 'part', item_data: '[]' },
+      ],
+      'completed'
+    );
+
+    expect(result.totalTurns).toBe(1);
+    expect(result.totalSteps).toBe(1);
+    expect(result.compactionCount).toBe(1);
+    expect(result.autoCompactionCount).toBe(1);
+    expect(result.totalCost).toBeCloseTo(0.5);
+    // user, malformed user, assistant, valid tool, malformed tool, compaction
+    expect(zodParseCount.count).toBe(6);
+  });
+
+  it('skips Zod parsing in assistantMessageCostUsd for non-assistant or non-record inputs', () => {
+    zodParseCount.count = 0;
+    expect(assistantMessageCostUsd({ role: 'user', time: { created: 1 } })).toBe(0);
+    expect(assistantMessageCostUsd(null)).toBe(0);
+    expect(assistantMessageCostUsd(42)).toBe(0);
+    expect(assistantMessageCostUsd([])).toBe(0);
+    expect(zodParseCount.count).toBe(0);
+
+    expect(assistantMessageCostUsd(JSON.parse(assistantMessage(0.5).item_data))).toBeCloseTo(0.5);
+    expect(assistantMessageCostUsd({ role: 'assistant' })).toBe(0);
+    expect(zodParseCount.count).toBe(2);
+  });
+
   it('handles malformed item_data gracefully', () => {
     const items = [
       { item_type: 'message', item_data: 'not json' },
@@ -516,6 +597,9 @@ describe('assistantMessageCostUsd', () => {
   it('contributes nothing for other item shapes', () => {
     expect(assistantMessageCostUsd({ role: 'user', time: { created: 1000 } })).toBe(0);
     expect(assistantMessageCostUsd(undefined)).toBe(0);
+    expect(assistantMessageCostUsd(null)).toBe(0);
+    expect(assistantMessageCostUsd([])).toBe(0);
+    expect(assistantMessageCostUsd(42)).toBe(0);
   });
 });
 

@@ -116,10 +116,6 @@ const CompactionPartSchema = z.object({
   auto: z.boolean(),
 });
 
-const PartTypeSchema = z.object({
-  type: z.string(),
-});
-
 // -- Core aggregation --
 
 type Accumulator = {
@@ -174,6 +170,10 @@ function nonNegative(value: number): number {
   return Math.max(0, value);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /**
  * Maximum accepted cost contribution for one assistant message, in USD.
  */
@@ -203,50 +203,49 @@ function processSession(acc: Accumulator, raw: unknown) {
 }
 
 function processMessage(acc: Accumulator, raw: unknown) {
-  {
+  if (!isRecord(raw)) return;
+
+  if (raw.role === 'user') {
     const parsed = UserMessageSchema.safeParse(raw);
-    if (parsed.success) {
-      acc.totalTurns++;
-      const t = parsed.data.time.created;
-      if (acc.firstUserMessageCreatedAt === undefined || t < acc.firstUserMessageCreatedAt) {
-        acc.firstUserMessageCreatedAt = t;
-      }
-      return;
+    if (!parsed.success) return;
+    acc.totalTurns++;
+    const t = parsed.data.time.created;
+    if (acc.firstUserMessageCreatedAt === undefined || t < acc.firstUserMessageCreatedAt) {
+      acc.firstUserMessageCreatedAt = t;
     }
+    return;
   }
-  {
+
+  if (raw.role === 'assistant') {
     const parsed = AssistantMessageSchema.safeParse(raw);
-    if (parsed.success) {
-      const msg = parsed.data;
-      const t = msg.time.created;
-      if (
-        acc.firstAssistantMessageCreatedAt === undefined ||
-        t < acc.firstAssistantMessageCreatedAt
-      ) {
-        acc.firstAssistantMessageCreatedAt = t;
-      }
+    if (!parsed.success) return;
+    const msg = parsed.data;
+    const t = msg.time.created;
+    if (
+      acc.firstAssistantMessageCreatedAt === undefined ||
+      t < acc.firstAssistantMessageCreatedAt
+    ) {
+      acc.firstAssistantMessageCreatedAt = t;
+    }
 
-      acc.totalTokens.input += nonNegative(msg.tokens.input);
-      acc.totalTokens.output += nonNegative(msg.tokens.output);
-      acc.totalTokens.reasoning += nonNegative(msg.tokens.reasoning);
-      acc.totalTokens.cacheRead += nonNegative(msg.tokens.cache.read);
-      acc.totalTokens.cacheWrite += nonNegative(msg.tokens.cache.write);
-      acc.totalCost += clampAssistantCostUsd(msg.cost);
+    acc.totalTokens.input += nonNegative(msg.tokens.input);
+    acc.totalTokens.output += nonNegative(msg.tokens.output);
+    acc.totalTokens.reasoning += nonNegative(msg.tokens.reasoning);
+    acc.totalTokens.cacheRead += nonNegative(msg.tokens.cache.read);
+    acc.totalTokens.cacheWrite += nonNegative(msg.tokens.cache.write);
+    acc.totalCost += clampAssistantCostUsd(msg.cost);
 
-      if (msg.error) {
-        acc.totalErrors++;
-        acc.errorsByType[msg.error.name] = (acc.errorsByType[msg.error.name] ?? 0) + 1;
-      }
+    if (msg.error) {
+      acc.totalErrors++;
+      acc.errorsByType[msg.error.name] = (acc.errorsByType[msg.error.name] ?? 0) + 1;
     }
   }
 }
 
 function processPart(acc: Accumulator, raw: unknown) {
-  // Determine part type first
-  const typeResult = PartTypeSchema.safeParse(raw);
-  if (!typeResult.success) return;
+  if (!isRecord(raw)) return;
 
-  switch (typeResult.data.type) {
+  switch (raw.type) {
     case 'step-finish': {
       acc.totalSteps++;
       break;
@@ -373,6 +372,7 @@ export function computeSessionMetrics(
  * everywhere the session cost is summed.
  */
 export function assistantMessageCostUsd(data: unknown): number {
+  if (!isRecord(data) || data.role !== 'assistant') return 0;
   const parsed = AssistantMessageSchema.safeParse(data);
   return parsed.success ? clampAssistantCostUsd(parsed.data.cost) : 0;
 }

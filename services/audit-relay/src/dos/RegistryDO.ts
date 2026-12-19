@@ -89,6 +89,12 @@ export const RECEIPT_RETENTION_MS = ROLLOUT_BASELINE_WARMUP_MS;
 /** Receipts one `noteAxiomAcked` call may inspect while pruning, so the scan stays bounded. */
 const RECEIPT_PRUNE_SCAN_LIMIT = 64;
 
+/** Keys read per bounded custody-inventory storage listing page. */
+export const CUSTODY_LIST_PAGE_SIZE = 256;
+
+/** Maximum pages one custody-inventory storage listing may scan before failing closed. */
+export const CUSTODY_LIST_MAX_PAGES = 50;
+
 /** Minimum elapsed ack-clock time between per-stream receipt prune passes. */
 export const RECEIPT_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -227,6 +233,33 @@ export class RegistryDO extends DurableObject<Env> {
   async noteCustodyStream(stream: string): Promise<void> {
     if (typeof stream !== 'string' || stream === '' || stream.length > 512) return;
     await this.ctx.storage.put(`custody_stream:${stream}`, true);
+  }
+
+  /**
+   * Lists every storage key under `prefix` using bounded pages. One extra key per page
+   * proves whether another page exists; scanning past the page cap throws rather than
+   * reporting partial custody totals.
+   */
+  async #listCustodyKeys(prefix: string): Promise<string[]> {
+    const keys: string[] = [];
+    let startAfter: string | undefined;
+    for (let page = 0; page < CUSTODY_LIST_MAX_PAGES; page += 1) {
+      const listed = await this.ctx.storage.list({
+        prefix: `${prefix}sts:`,
+        limit: CUSTODY_LIST_PAGE_SIZE + 1,
+        ...(startAfter === undefined ? {} : { startAfter }),
+      });
+      const entries = [...listed.keys()];
+      const hasMore = entries.length > CUSTODY_LIST_PAGE_SIZE;
+      const scanned = hasMore ? entries.slice(0, CUSTODY_LIST_PAGE_SIZE) : entries;
+      keys.push(...scanned);
+      if (!hasMore) return keys;
+      startAfter = scanned[scanned.length - 1];
+      if (page === CUSTODY_LIST_MAX_PAGES - 1) {
+        throw new Error(`custody storage listing truncated for prefix ${prefix}sts:`);
+      }
+    }
+    return keys;
   }
 
   /**
@@ -609,21 +642,21 @@ export class RegistryDO extends DurableObject<Env> {
       if (cursor === undefined) break;
       if (page === 49) throw new Error('sts bundle stream enumeration truncated');
     }
-    const heads = await this.ctx.storage.list({ prefix: 'head:' });
-    for (const key of heads.keys()) {
+    const listed = await this.#listCustodyKeys('head:');
+    for (const key of listed) {
       const stream = key.slice('head:'.length);
       if (/^sts:[^:]+:bundle:/.test(stream)) streams.add(stream);
     }
     // Durable inventories of streams that may hold only DO custody: registered on first
     // batch/row sight, and every stream with an Axiom ack row. A stream found only here is
     // still hole-checked and counted, never presumed clean.
-    const custodyStreams = await this.ctx.storage.list({ prefix: 'custody_stream:' });
-    for (const key of custodyStreams.keys()) {
+    const custodyStreams = await this.#listCustodyKeys('custody_stream:');
+    for (const key of custodyStreams) {
       const stream = key.slice('custody_stream:'.length);
       if (/^sts:[^:]+:bundle:/.test(stream)) streams.add(stream);
     }
-    const acked = await this.ctx.storage.list({ prefix: 'axiom_acked:' });
-    for (const key of acked.keys()) {
+    const acked = await this.#listCustodyKeys('axiom_acked:');
+    for (const key of acked) {
       const stream = key.slice('axiom_acked:'.length);
       if (/^sts:[^:]+:bundle:/.test(stream)) streams.add(stream);
     }

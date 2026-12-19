@@ -17,14 +17,14 @@ function manifest(io, bytes, protocol, keyId) {
   return { format: 1, version, url: io.url(sha256), sha256, keyId };
 }
 
-async function publish(io, bytes, unsigned) {
+async function publish(io, bytes, unsigned, checkArtifact) {
   const { sha256 } = unsigned;
   const signature = await io.sign(canonicalProxyReleasePayload(unsigned));
   const raw = JSON.stringify({ ...unsigned, signature });
   validate(io, raw);
   io.failureCode = 'proxy_publication_failed';
   await io.upload(sha256, bytes);
-  await io.checkArtifact(sha256);
+  await checkArtifact(sha256, unsigned.url, true);
   return raw;
 }
 
@@ -101,14 +101,14 @@ function fresh(link, now) {
   );
 }
 
-async function baseline(io, target, next, protocol) {
+async function baseline(io, target, next, protocol, checkArtifact) {
   const raw = await io.read(target);
   const previous = validate(io, raw);
   requireRelease(
     previous.sha256 === next.sha256 || previous.version !== next.version,
     'ambiguous version'
   );
-  await io.checkArtifact(previous.sha256, previous.url);
+  await checkArtifact(previous.sha256, previous.url);
   const health = await io.health(target);
   const link = health?.link;
   requireRelease(
@@ -219,14 +219,28 @@ export async function release(io, request) {
   const targets = inventory(request.targets);
   const next = manifest(io, bytes, protocol, keyId);
   io.failureCode = 'proxy_compatibility_failed';
+  const verified = new Map();
+  const checkArtifact = (sha256, url, force = false) => {
+    const key = sha256 + '\0' + url;
+    if (force) verified.delete(key);
+    if (!verified.has(key)) {
+      const check = Promise.resolve(io.checkArtifact(sha256, url));
+      verified.set(key, check);
+      check.catch(() => {
+        if (verified.get(key) === check) verified.delete(key);
+      });
+    }
+    return verified.get(key);
+  };
   const plan = [];
-  for (const target of targets) plan.push(await baseline(io, target, next, protocol));
+  for (const target of targets)
+    plan.push(await baseline(io, target, next, protocol, checkArtifact));
   const pending = [];
   io.failureCode = 'proxy_journal_failed';
   await io.save({ run, pending });
   if (plan.every(entry => entry.unchanged)) return;
   io.failureCode = 'proxy_signing_failed';
-  const candidate = { raw: await publish(io, bytes, next), protocol };
+  const candidate = { raw: await publish(io, bytes, next, checkArtifact), protocol };
   const promoted = [];
   let lastWindow = new Map();
   io.failureCode = 'proxy_rollout_failed';
@@ -235,7 +249,7 @@ export async function release(io, request) {
       const wave = plan.slice(i, i + (i === 0 ? 1 : 2));
       console.log(i === 0 ? 'Checking internal production' : 'Checking production wave');
       for (const entry of wave) {
-        const current = await baseline(io, entry.target, next, protocol);
+        const current = await baseline(io, entry.target, next, protocol, checkArtifact);
         requireRelease(
           current.raw === entry.raw && current.protocol === entry.protocol,
           'baseline changed'

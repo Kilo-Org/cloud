@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { test } from 'node:test';
-import { signProxyRelease } from './sign-proxy-release.mjs';
+import { canonicalProxyReleasePayload, signProxyRelease } from './sign-proxy-release.mjs';
 import { digest, release } from './rollout.mjs';
 
 function fixture(matching = []) {
@@ -84,6 +84,40 @@ function fixture(matching = []) {
     },
   };
 }
+
+test('reuses verified artifact checks for identical sha256 and url within one release', async () => {
+  const { io, request } = fixture();
+  const checks = new Map();
+  const checkArtifact = io.checkArtifact;
+  io.checkArtifact = async (sha, url) => {
+    const key = sha + '\0' + url;
+    checks.set(key, (checks.get(key) ?? 0) + 1);
+    await checkArtifact(sha, url);
+  };
+  await release(io, request);
+  assert.equal(checks.size, 5);
+  assert.ok([...checks.values()].every(count => count === 1));
+});
+
+test('mixed rollout verifies the uploaded artifact even when preflight checked its url', async () => {
+  const { io, request, current, writes } = fixture([0, 2]);
+  const sha256 = digest(request.bytes);
+  const manifest = {
+    format: 1,
+    version: 'p4.' + Buffer.from(sha256, 'hex').toString('base64url'),
+    url: io.url(sha256),
+    sha256,
+    keyId: 'fixture',
+  };
+  current[0] = JSON.stringify({
+    ...manifest,
+    signature: io.sign(canonicalProxyReleasePayload(manifest)),
+  });
+  const put = io.upload;
+  io.upload = (sha, bytes) => put(sha, Buffer.from('corrupt upload'));
+  await assert.rejects(release(io, request));
+  assert.deepEqual(writes, []);
+});
 
 test('verified internal soak, two at a time, idempotent release and stale run refusal', async () => {
   const { io, request, writes } = fixture();

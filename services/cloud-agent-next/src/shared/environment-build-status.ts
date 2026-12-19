@@ -1,4 +1,6 @@
 import { z } from 'zod';
+// Keep this cross-package import extensionless: the web build's bundler does
+// not remap a `.js` specifier to this TypeScript source.
 import {
   ENVIRONMENT_BUILD_PUBLIC_STATES,
   environmentBuildAcceptedSchema,
@@ -7,7 +9,7 @@ import {
   environmentBuildStatusSchema,
   environmentBuildSummarySchema,
   environmentSnapshotSummarySchema,
-} from '../../../../packages/sandbox-sdk/src/environment-build-status.js';
+} from '../../../../packages/sandbox-sdk/src/environment-build-status';
 
 export {
   ENVIRONMENT_BUILD_PUBLIC_STATES,
@@ -25,7 +27,7 @@ export type {
   EnvironmentBuildStatus,
   EnvironmentBuildSummary,
   EnvironmentSnapshotSummary,
-} from '../../../../packages/sandbox-sdk/src/environment-build-status.js';
+} from '../../../../packages/sandbox-sdk/src/environment-build-status';
 
 /**
  * Public environment build contracts (plan "Build admission and execution"),

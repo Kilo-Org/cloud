@@ -20,7 +20,7 @@ import type { UtsConfig } from '../env';
 import { readMediaBody } from '../request-body';
 import { classifyFailure } from '../oauth/errors';
 import { base64url, isRandomCredential, randomCredential, sha256 } from '../token/credentials';
-import type { OrgAuthority } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { uniqueCookie } from './cookies';
 import {
   cliOrgSsoReturnTo,
@@ -1027,7 +1027,7 @@ export async function beginConnectionFlow(
   request: Request,
   methods: SignInMethods,
   sso: Extract<SsoConfig, { status: 'on' }>,
-  target: SsoConnectionCard | CliOrgSsoBinding,
+  target: SsoConnectionCard | (CliOrgSsoBinding & { authority?: OrgAuthorityAnswer | null }),
   returnTo: string,
   answer: 'redirect' | 'page' = 'redirect'
 ): Promise<ConnectionStart> {
@@ -1043,12 +1043,17 @@ export async function beginConnectionFlow(
   } else {
     const token = sessionCookieValue(request);
     if (token === null) return { kind: 'changed' };
+    const { authority, ...binding } = target;
     start = await startStoredFlow(request, methods, 'workos', {
       returnTo,
-      intent: { kind: 'sign_in', cliOrgSso: { ...target, sessionTokenHash: await sha256(token) } },
+      intent: {
+        kind: 'sign_in',
+        cliOrgSso: { ...binding, sessionTokenHash: await sha256(token) },
+      },
       ssoDomain: null,
       ssoConnectionId: null,
       ssoConfirmed: null,
+      ...(authority === undefined ? {} : { cliAuthority: authority }),
     });
   }
   if (start.kind === 'changed') return { kind: 'changed' };
@@ -1117,6 +1122,8 @@ async function startStoredFlow(
     ssoConnectionId: string | null;
     /** The confirmed card's authority, re-checked by the store; null when no card was shown. */
     ssoConfirmed: { organizationId: string; domains: readonly string[] } | null;
+    /** A CLI org preflight's already-resolved live authority, reused by the start. */
+    cliAuthority?: OrgAuthorityAnswer | null;
   }
 ): Promise<FlowStart> {
   const retryAfter = anonymousWriteRetryAfter(
@@ -1140,6 +1147,7 @@ async function startStoredFlow(
         ssoConnectionId: params.ssoConnectionId,
         ssoConfirmed: params.ssoConfirmed,
         returnTo: params.returnTo,
+        ...(params.cliAuthority === undefined ? {} : { cliAuthority: params.cliAuthority }),
       })
     );
   } catch (error) {

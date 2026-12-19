@@ -110,6 +110,8 @@ export type CliOrgPreflight =
       session: BrowserSession;
       activation: string;
       organizationName?: string | null;
+      /** The live authority the preflight resolved, reusable by the same request's start. */
+      authority?: OrgAuthorityAnswer | null;
     };
 
 /** Where a request came from, for a browser session's row (design 8.2 network fields). */
@@ -663,6 +665,7 @@ export function identityStoreSignIn(
               session,
               activation: proof?.activation ?? localSsoActivation(session.sessionId, orgId),
               organizationName,
+              authority,
             };
       });
     },

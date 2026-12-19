@@ -291,17 +291,23 @@ export function oauthService(
     personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
   };
   const signInStore = signInAccess(binding.connectionString, ctx, sso, signInOptions, session);
-  const methodStore = providerSignInAccess(binding.connectionString, ctx, sso, {
-    freshSso: liveSso,
-    orgs: freshOrgs,
-    ...(options.orgsDirectory === undefined
-      ? {
-          signInOrgAdmission: stsSignInOrgAdmission(env.STS, config, ctx, () =>
-            brokerProofFromEnv(env, 'uts', config.environment)
-          ),
-        }
-      : {}),
-  });
+  const methodStore = providerSignInAccess(
+    binding.connectionString,
+    ctx,
+    sso,
+    {
+      freshSso: liveSso,
+      orgs: freshOrgs,
+      ...(options.orgsDirectory === undefined
+        ? {
+            signInOrgAdmission: stsSignInOrgAdmission(env.STS, config, ctx, () =>
+              brokerProofFromEnv(env, 'uts', config.environment)
+            ),
+          }
+        : {}),
+    },
+    session
+  );
 
   const signupJa4 = signupJa4Access(binding.connectionString, ctx);
   const handoff = options.authorizationHandoff;
@@ -322,6 +328,7 @@ export function oauthService(
     const signIn: SignInDeps = {
       config,
       signIn: signInStore,
+      withStoreScope: work => session.scope(work),
       secretCrudChallenge: secretCrudChallengeLookup(env.STS, () =>
         brokerProofFromEnv(env, 'uts', config.environment)
       ),

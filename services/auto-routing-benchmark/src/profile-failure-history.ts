@@ -309,60 +309,6 @@ export function profileAttemptInsertStatement(
   return orm.insert(profileAttemptHistory).values(attemptRow(input)).onConflictDoNothing();
 }
 
-/**
- * Explicit re-admission marker: moves the streak's lower bound forward. Not an attempt.
- * It only writes when the same batch's profile UPDATE actually re-admitted the pair: the
- * update sets `status='pending'` and stamps `requested_at`/`updated_at` with the
- * re-admission time, so a pair a concurrent claim kept out of the update gets no marker.
- * The guard deliberately ignores `invalidated_at`: re-admission must not discard
- * compatible prior results, so it no longer invalidates them.
- */
-export const PROFILE_ATTEMPT_RESET_INSERT_SQL = `
-INSERT INTO profile_attempt_history (
-  router, model, variant, engine_identity, run_id, repetitions, outcome,
-  failure_class, failure_reason, attempted_at
-)
-SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'reset', NULL, NULL, ?7
-WHERE EXISTS (
-  SELECT 1 FROM benchmark_profiles
-  WHERE router = ?1 AND model = ?2 AND variant = ?3
-    AND engine_identity = ?4 AND repetitions = ?6
-    AND status = 'pending' AND requested_at = ?7 AND updated_at = ?7
-)
-ON CONFLICT (router, model, variant, engine_identity, run_id) DO NOTHING`;
-
-/**
- * The one write an explicit re-admission makes to the attempt history. It must be applied
- * in the same batch as the profile UPDATE that clears the failure history: the UPDATE's
- * streak read uses the row's pre-update `first_failed_at`, which the re-admission sets to
- * NULL, so without this marker the next failure would count the pre-admission streak.
- *
- * The post-update form checks the `requested_at`/`updated_at` stamp the batch's UPDATE
- * writes, so the marker only writes for a row carrying this stamp.
- */
-export function profileAdmissionResetStatement(
-  db: D1Database,
-  input: ProfileFailurePair & {
-    repetitions: number;
-    /** The re-admission time written to the profile by the batch's UPDATE. */
-    admittedAt: string;
-    /** Distinguishes a re-admission from an earlier one at the same instant. */
-    requestId: string;
-  }
-): D1PreparedStatement {
-  return db
-    .prepare(PROFILE_ATTEMPT_RESET_INSERT_SQL)
-    .bind(
-      input.router,
-      input.model,
-      input.variant,
-      input.engineIdentity,
-      `admit:${input.admittedAt}:${input.requestId}`,
-      input.repetitions,
-      input.admittedAt
-    );
-}
-
 export type ProfileAdmissionResetBatchInput = {
   router: AutoRouter;
   engineIdentity: string;

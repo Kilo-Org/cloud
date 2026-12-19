@@ -6,7 +6,7 @@ import {
   COPIED_CASE_RESULT_COLUMNS,
   PROFILE_ATTEMPT_SKIP_REASONS,
   classifyProfileAttempt,
-  profileAdmissionResetStatement,
+  profileAdmissionResetBatchStatement,
   settleProfileRunAttempts,
   type CaseResultRow,
   type ProfileAttemptClassificationInput,
@@ -645,6 +645,19 @@ describe('profile failure history (production migrations and real SQLite)', () =
     await settleFailure(3);
     expect(stored().failure_attempts).toBe(3);
 
+    await db.batch([
+      profileAdmissionResetBatchStatement(db, {
+        router: 'efficient',
+        engineIdentity: ENGINE,
+        repetitions: 1,
+        mode: 'readmit',
+        selectionJson: JSON.stringify([
+          { model: MODEL, variant: '', available: true, repairRunId: null },
+        ]),
+        admittedAt: iso(T0 + 4 * HOUR),
+        batchId: 'readmit-1',
+      }),
+    ]);
     sqlite
       .prepare(
         `UPDATE benchmark_profiles SET status = 'pending', run_id = NULL, failure_class = NULL,
@@ -653,17 +666,6 @@ describe('profile failure history (production migrations and real SQLite)', () =
          WHERE model = ?`
       )
       .run(iso(T0 + 4 * HOUR), iso(T0 + 4 * HOUR), MODEL);
-    await db.batch([
-      profileAdmissionResetStatement(db, {
-        router: 'efficient',
-        model: MODEL,
-        variant: '',
-        engineIdentity: ENGINE,
-        repetitions: 1,
-        admittedAt: iso(T0 + 4 * HOUR),
-        requestId: 'readmit-1',
-      }),
-    ]);
 
     const settled = await settleFailure(5, { at: T0 + 5 * HOUR });
     expect(settled[0]).toMatchObject({ outcome: 'failed', permanent: false });

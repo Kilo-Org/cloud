@@ -9,6 +9,7 @@ import type { AppEnv, GmailPushQueueMessage } from './types';
 
 const MAX_RETRIES = 6;
 const BASE_DELAY_SECONDS = 60;
+const CONTROLLER_FETCH_TIMEOUT_MS = 10_000;
 
 /** Schema for the base64-decoded Pub/Sub message data from Gmail. */
 const GmailPubSubDataSchema = z.looseObject({
@@ -232,15 +233,25 @@ async function processMessage(
 
     // Forward push body to controller
     const machineUrl = `https://${status.flyAppName}.fly.dev`;
-    const controllerRes = await fetch(`${machineUrl}/_kilo/gmail-pubsub`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${gatewayToken}`,
-        'fly-force-instance-id': status.flyMachineId,
-      },
-      body: pubSubBody,
-    });
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), CONTROLLER_FETCH_TIMEOUT_MS);
+    let controllerRes: Response;
+    try {
+      controllerRes = await fetch(`${machineUrl}/_kilo/gmail-pubsub`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${gatewayToken}`,
+          'fly-force-instance-id': status.flyMachineId,
+        },
+        body: pubSubBody,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+    cancelUnusedResponse(controllerRes);
 
     if (controllerRes.ok) {
       message.ack();
@@ -252,6 +263,16 @@ async function processMessage(
       } else {
         await reporting;
       }
+      return;
+    }
+
+    // A 3xx redirect from a tenant machine is a permanent misconfiguration — never
+    // follow it and don't retry.
+    if (controllerRes.status >= 300 && controllerRes.status < 400) {
+      console.warn(
+        `[gmail-push] Controller returned redirect ${controllerRes.status} for user ${userId}, dropping`
+      );
+      message.ack();
       return;
     }
 

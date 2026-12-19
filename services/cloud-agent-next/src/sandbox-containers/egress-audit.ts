@@ -1,3 +1,6 @@
+import { asc, eq, gt, sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 import {
   EgressAuditRecordSchema,
@@ -7,14 +10,24 @@ import {
   type GetEgressAuditInput,
   type GetEgressAuditResponse,
 } from '../shared/egress-audit.js';
+import migrations from './drizzle/migrations.js';
+import { egressAudit, egressAuditMeta } from './sqlite-schema.js';
 
-type AuditStorage = Pick<DurableObjectStorage, 'put' | 'list' | 'transaction'>;
+type AuditStorage = Pick<DurableObjectStorage, 'sql' | 'transactionSync' | 'list' | 'delete'>;
+type AuditDatabase = ReturnType<typeof drizzle>;
+type EgressAuditRow = typeof egressAudit.$inferSelect;
 
 const CHUNK_PREFIX = 'containers:egress-audit:chunk:';
 const CHUNK_SIZE = 64;
 const MAX_CHUNKS = 256;
+const MAX_RECORDS = CHUNK_SIZE * MAX_CHUNKS;
 // Protect the caller's five-second retry deadline even during rapid rollover.
 const MIN_RETENTION_MS = 60_000;
+const LEGACY_MIGRATED_KEY = 'legacy_kv_migrated';
+const LEGACY_DELETE_BATCH_SIZE = 128;
+const ROW_COLUMNS = 14;
+// Durable Object SQLite allows at most 100 bound parameters per query.
+const INSERT_BATCH_ROWS = Math.floor(100 / ROW_COLUMNS);
 const chunkSchema = z
   .object({
     records: z.array(EgressAuditRecordSchema.strict()).min(1).max(CHUNK_SIZE),
@@ -22,17 +35,92 @@ const chunkSchema = z
   })
   .strict();
 type AuditChunk = z.infer<typeof chunkSchema>;
-type AuditCache = { chunks: AuditChunk[]; requests: Map<string, EgressAuditRecord> };
 
 function chunkKey(id: number): string {
   return `${CHUNK_PREFIX}${String(Math.floor((id - 1) / CHUNK_SIZE)).padStart(16, '0')}`;
 }
 
+function rowToRecord(row: EgressAuditRow): EgressAuditRecord {
+  return EgressAuditRecordSchema.parse({
+    id: row.id,
+    requestId: row.request_id,
+    allocationRef: row.allocation_ref,
+    timestamp: row.timestamp,
+    ...(row.scope === null ? {} : { scope: row.scope }),
+    method: row.method,
+    hostname: row.hostname,
+    protocol: row.protocol,
+    port: row.port,
+    decision: row.decision,
+    ...(row.credential_key === null ? {} : { credentialKey: row.credential_key }),
+    ...(row.credential_decision === null ? {} : { credentialDecision: row.credential_decision }),
+    ...(row.credential_decisions === null
+      ? {}
+      : { credentialDecisions: JSON.parse(row.credential_decisions) }),
+  });
+}
+
+function recordToRow(
+  record: EgressAuditRecord,
+  committedAtMs: number
+): typeof egressAudit.$inferInsert {
+  return {
+    id: record.id,
+    request_id: record.requestId,
+    allocation_ref: record.allocationRef,
+    timestamp: record.timestamp,
+    scope: record.scope ?? null,
+    method: record.method,
+    hostname: record.hostname,
+    protocol: record.protocol,
+    port: record.port,
+    decision: record.decision,
+    credential_key: record.credentialKey ?? null,
+    credential_decision: record.credentialDecision ?? null,
+    credential_decisions:
+      record.credentialDecisions === undefined ? null : JSON.stringify(record.credentialDecisions),
+    committed_at_ms: committedAtMs,
+  };
+}
+
+function parseLegacyChunks(
+  rows: Map<string, unknown>
+): { record: EgressAuditRecord; committedAtMs: number }[] {
+  if (rows.size > MAX_CHUNKS) throw new Error('Egress audit chunk limit exceeded');
+  const entries = [...rows.entries()].sort(([left], [right]) => left.localeCompare(right));
+  const migrated: { record: EgressAuditRecord; committedAtMs: number }[] = [];
+  const requestIds = new Set<string>();
+  let lastId: number | undefined;
+  for (const [key, value] of entries) {
+    const chunk: AuditChunk = chunkSchema.parse(value);
+    for (const [index, record] of chunk.records.entries()) {
+      if (
+        key !== chunkKey(record.id) ||
+        (record.id - 1) % CHUNK_SIZE !== index ||
+        (lastId !== undefined && record.id !== lastId + 1) ||
+        requestIds.has(record.requestId)
+      ) {
+        throw new Error('Invalid egress audit chunk history');
+      }
+      lastId = record.id;
+      requestIds.add(record.requestId);
+      migrated.push({ record, committedAtMs: chunk.lastCommittedAtMs });
+    }
+  }
+  return migrated;
+}
+
 export class EgressAuditStore {
   private queue: Promise<unknown> = Promise.resolve();
-  private cache: AuditCache | undefined;
+  private initialized: Promise<void> | undefined;
+  private database: AuditDatabase | undefined;
 
   constructor(private readonly storage: AuditStorage) {}
+
+  private get db(): AuditDatabase {
+    this.database ??= drizzle(this.storage as DurableObjectStorage, { logger: false });
+    return this.database;
+  }
 
   private serialize<T>(task: () => Promise<T>): Promise<T> {
     const result = this.queue.then(task);
@@ -43,73 +131,79 @@ export class EgressAuditStore {
     return result;
   }
 
-  private async load(): Promise<AuditCache> {
-    if (this.cache) return this.cache;
-    const rows = await this.storage.list<unknown>({ prefix: CHUNK_PREFIX, limit: MAX_CHUNKS + 1 });
-    if (rows.size > MAX_CHUNKS) throw new Error('Egress audit chunk limit exceeded');
-    const cache: AuditCache = { chunks: [], requests: new Map() };
-    let lastId: number | undefined;
-    for (const [key, value] of rows) {
-      const chunk = chunkSchema.parse(value);
-      for (const [index, record] of chunk.records.entries()) {
-        if (
-          key !== chunkKey(record.id) ||
-          (record.id - 1) % CHUNK_SIZE !== index ||
-          (lastId !== undefined && record.id !== lastId + 1) ||
-          cache.requests.has(record.requestId)
-        ) {
-          throw new Error('Invalid egress audit chunk history');
-        }
-        lastId = record.id;
-        cache.requests.set(record.requestId, record);
-      }
-      cache.chunks.push(chunk);
+  private ensureInitialized(): Promise<void> {
+    let initialization = this.initialized;
+    if (initialization === undefined) {
+      initialization = this.initialize();
+      this.initialized = initialization;
+      void initialization.catch(() => {
+        if (this.initialized === initialization) this.initialized = undefined;
+      });
     }
-    this.cache = cache;
-    return cache;
+    return initialization;
+  }
+
+  private async initialize(): Promise<void> {
+    await migrate(this.db, migrations);
+    const migrated = this.db
+      .select({ key: egressAuditMeta.key })
+      .from(egressAuditMeta)
+      .where(eq(egressAuditMeta.key, LEGACY_MIGRATED_KEY))
+      .get();
+    if (migrated !== undefined) return;
+    const rows = await this.storage.list<unknown>({ prefix: CHUNK_PREFIX, limit: MAX_CHUNKS + 1 });
+    const legacy = parseLegacyChunks(rows);
+    this.storage.transactionSync(() => {
+      for (let start = 0; start < legacy.length; start += INSERT_BATCH_ROWS) {
+        const batch = legacy
+          .slice(start, start + INSERT_BATCH_ROWS)
+          .map(({ record, committedAtMs }) => recordToRow(record, committedAtMs));
+        this.db.insert(egressAudit).values(batch).run();
+      }
+      this.db.insert(egressAuditMeta).values({ key: LEGACY_MIGRATED_KEY, value: '1' }).run();
+    });
+    const keys = [...rows.keys()];
+    for (let start = 0; start < keys.length; start += LEGACY_DELETE_BATCH_SIZE) {
+      await this.storage.delete(keys.slice(start, start + LEGACY_DELETE_BATCH_SIZE));
+    }
   }
 
   async recordEgressRequest(input: unknown): Promise<EgressAuditRecord> {
     const request = EgressAuditRequestSchema.parse(input);
     return this.serialize(async () => {
-      const cache = await this.load();
-      const existing = cache.requests.get(request.requestId);
-      if (existing) return { ...existing };
-      const newest = cache.chunks.at(-1);
-      const lastId = newest?.records.at(-1)?.id ?? 0;
+      await this.ensureInitialized();
+      const existing = this.db
+        .select()
+        .from(egressAudit)
+        .where(eq(egressAudit.request_id, request.requestId))
+        .get();
+      if (existing !== undefined) return rowToRecord(existing);
+      const newest = this.db
+        .select({ id: sql<number | null>`max(${egressAudit.id})` })
+        .from(egressAudit)
+        .get();
+      const lastId = newest?.id ?? 0;
       if (lastId === Number.MAX_SAFE_INTEGER) throw new Error('Egress audit id exhausted');
-      const record = { ...request, id: lastId + 1 };
-      const rollover = newest === undefined || newest.records.length === CHUNK_SIZE;
-      const oldest = rollover && cache.chunks.length === MAX_CHUNKS ? cache.chunks[0] : undefined;
+      const oldest = this.db
+        .select({ id: egressAudit.id, committedAtMs: egressAudit.committed_at_ms })
+        .from(egressAudit)
+        .orderBy(asc(egressAudit.id))
+        .limit(1)
+        .get();
+      const evict =
+        oldest !== undefined && lastId - oldest.id + 1 >= MAX_RECORDS ? oldest : undefined;
       const now = Date.now();
-      if (oldest && now - oldest.lastCommittedAtMs < MIN_RETENTION_MS) {
+      if (evict !== undefined && now - evict.committedAtMs < MIN_RETENTION_MS) {
         throw new Error('Egress audit capacity reached within retry retention window');
       }
-      const chunk: AuditChunk = {
-        records: rollover ? [record] : [...newest.records, record],
-        lastCommittedAtMs: now,
-      };
-      try {
-        if (oldest) {
-          await this.storage.transaction(async txn => {
-            await txn.put(chunkKey(record.id), chunk);
-            await txn.delete(chunkKey(oldest.records[0].id));
-          });
-        } else {
-          await this.storage.put(chunkKey(record.id), chunk);
+      const record: EgressAuditRecord = { ...request, id: lastId + 1 };
+      const row = recordToRow(record, now);
+      this.storage.transactionSync(() => {
+        this.db.insert(egressAudit).values(row).run();
+        if (evict !== undefined) {
+          this.db.delete(egressAudit).where(eq(egressAudit.id, evict.id)).run();
         }
-      } catch (error) {
-        // The write may have committed before its acknowledgement was lost.
-        this.cache = undefined;
-        throw error;
-      }
-      if (rollover) cache.chunks.push(chunk);
-      else cache.chunks[cache.chunks.length - 1] = chunk;
-      if (oldest) {
-        cache.chunks.shift();
-        for (const pruned of oldest.records) cache.requests.delete(pruned.requestId);
-      }
-      cache.requests.set(record.requestId, record);
+      });
       return { ...record };
     });
   }
@@ -117,14 +211,17 @@ export class EgressAuditStore {
   async getEgressAudit(input: GetEgressAuditInput = {}): Promise<GetEgressAuditResponse> {
     const { cursor = 0, limit = 50 } = GetEgressAuditInputSchema.parse(input);
     return this.serialize(async () => {
-      const cache = await this.load();
-      const records: EgressAuditRecord[] = [];
-      for (const record of cache.requests.values()) {
-        if (record.id > cursor) records.push({ ...record });
-        if (records.length > limit) break;
-      }
-      const hasMore = records.length > limit;
-      if (hasMore) records.pop();
+      await this.ensureInitialized();
+      const rows = this.db
+        .select()
+        .from(egressAudit)
+        .where(gt(egressAudit.id, cursor))
+        .orderBy(asc(egressAudit.id))
+        .limit(limit + 1)
+        .all();
+      const hasMore = rows.length > limit;
+      if (hasMore) rows.pop();
+      const records = rows.map(rowToRecord);
       return { records, nextCursor: hasMore ? (records.at(-1)?.id ?? null) : null };
     });
   }

@@ -38,11 +38,37 @@ async function seedFullHistory(stub: DurableObjectStub<SandboxContainers>, commi
       await state.storage.put(`${PREFIX}${String(index).padStart(16, '0')}`, chunk);
     }
     return {
-      pruned: chunks[0].records[63],
+      pruned: chunks[0].records[0],
       retained: chunks[1].records[0],
       last: chunks[255].records[63],
     };
   });
+}
+
+async function auditStats(stub: DurableObjectStub<SandboxContainers>) {
+  return runInDurableObject(stub, (_instance, state) => {
+    const [row] = [
+      ...state.storage.sql.exec<{ count: number; min: number | null; max: number | null }>(
+        'SELECT COUNT(*) AS count, MIN(id) AS min, MAX(id) AS max FROM egress_audit'
+      ),
+    ];
+    return { count: row?.count, min: row?.min, max: row?.max };
+  });
+}
+
+async function auditIds(stub: DurableObjectStub<SandboxContainers>) {
+  return runInDurableObject(stub, (_instance, state) =>
+    [...state.storage.sql.exec<{ id: number }>('SELECT id FROM egress_audit ORDER BY id ASC')].map(
+      row => row.id
+    )
+  );
+}
+
+async function legacyKeyCount(stub: DurableObjectStub<SandboxContainers>) {
+  return runInDurableObject(
+    stub,
+    async (_instance, state) => (await state.storage.list({ prefix: PREFIX })).size
+  );
 }
 
 afterEach(async () => {
@@ -70,16 +96,13 @@ describe('SandboxContainers egress audit RPC storage', () => {
     expect(record).toEqual({ ...input, id: 1 });
     await expect(stub.getEgressAudit()).resolves.toEqual({ records: [record], nextCursor: null });
     const persisted = await runInDurableObject(stub, (_instance, state) => state.storage.list());
-    expect([...persisted]).toEqual([
-      [
-        `${PREFIX}0000000000000000`,
-        {
-          records: [record],
-          lastCommittedAtMs: expect.any(Number),
-        },
-      ],
+    expect(persisted.size).toBe(0);
+    const rows = await runInDurableObject(stub, (_instance, state) => [
+      ...state.storage.sql.exec('SELECT * FROM egress_audit'),
     ]);
-    expect(JSON.stringify([...persisted])).not.toContain('secret');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.id).toBe(1);
+    expect(JSON.stringify(rows)).not.toContain('secret');
   });
 
   it('assigns unique monotonic ids to concurrent RPCs on cold and warm storage', async () => {
@@ -126,6 +149,7 @@ describe('SandboxContainers egress audit RPC storage', () => {
       nextCursor: null,
     });
     expect((await stub.recordEgressRequest(request())).id).toBe(2);
+    expect(await auditIds(stub)).toEqual([1, 2]);
   });
 
   it('replays an ambiguously acknowledged write after eviction without overwriting or consuming an id', async () => {
@@ -226,7 +250,7 @@ describe('SandboxContainers egress audit RPC storage', () => {
     expect((await stub.recordEgressRequest(request())).id).toBe(4);
   });
 
-  it('prunes a full chunk atomically and preserves retained retries, cursors, unrelated data, and high-water ids across eviction', async () => {
+  it('migrates legacy chunks once and prunes only the oldest row at capacity across eviction', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(NOW);
     let stub = env.SANDBOX_CONTAINERS.getByName(sandboxId);
     const { pruned, retained, last } = await seedFullHistory(stub, NOW - 60_000);
@@ -245,17 +269,13 @@ describe('SandboxContainers egress audit RPC storage', () => {
     await expect(stub.recordEgressRequest(pruned)).resolves.toEqual(pruned);
     const next = await stub.recordEgressRequest(request());
     expect(next.id).toBe(16_385);
-    const rows = await runInDurableObject(stub, (_instance, state) => state.storage.list());
-    expect(rows.size).toBe(258);
-    expect(rows.has(`${PREFIX}0000000000000000`)).toBe(false);
-    expect(rows.get(`${PREFIX}0000000000000256`)).toEqual({
-      records: [next],
-      lastCommittedAtMs: NOW,
-    });
-    for (const [key, value] of Object.entries(unrelated)) expect(rows.get(key)).toEqual(value);
+    expect(await legacyKeyCount(stub)).toBe(0);
+    const kvRows = await runInDurableObject(stub, (_instance, state) => state.storage.list());
+    for (const [key, value] of Object.entries(unrelated)) expect(kvRows.get(key)).toEqual(value);
+    expect(await auditStats(stub)).toEqual({ count: 16_384, min: 2, max: 16_385 });
     await expect(stub.getEgressAudit({ cursor: 1, limit: 1 })).resolves.toEqual({
-      records: [retained],
-      nextCursor: retained.id,
+      records: [expect.objectContaining({ id: 2 })],
+      nextCursor: 2,
     });
     await expect(stub.getEgressAudit({ cursor: last.id - 1 })).resolves.toEqual({
       records: [last, next],
@@ -266,10 +286,7 @@ describe('SandboxContainers egress audit RPC storage', () => {
     await expect(stub.recordEgressRequest(retained)).resolves.toEqual(retained);
     expect((await stub.recordEgressRequest(request())).id).toBe(16_386);
     expect((await stub.recordEgressRequest(pruned)).id).toBe(16_387);
-    expect(
-      (await runInDurableObject(stub, (_instance, state) => state.storage.list({ prefix: PREFIX })))
-        .size
-    ).toBe(256);
+    expect(await auditStats(stub)).toEqual({ count: 16_384, min: 4, max: 16_387 });
   });
 
   it('fails closed at capacity to protect recent retries and recovers after the retention window', async () => {
@@ -285,18 +302,13 @@ describe('SandboxContainers egress audit RPC storage', () => {
       );
     });
     await expect(stub.recordEgressRequest(pruned)).resolves.toEqual(pruned);
-    expect(
-      (await runInDurableObject(stub, (_instance, state) => state.storage.list({ prefix: PREFIX })))
-        .size
-    ).toBe(256);
+    expect(await legacyKeyCount(stub)).toBe(0);
+    expect(await auditStats(stub)).toEqual({ count: 16_384, min: 1, max: 16_384 });
     clock.mockReturnValue(NOW + 60_000);
     expect((await stub.recordEgressRequest(input)).id).toBe(16_385);
     await evictDurableObject(stub);
     stub = env.SANDBOX_CONTAINERS.getByName(sandboxId);
     expect((await stub.recordEgressRequest(input)).id).toBe(16_385);
-    expect(
-      (await runInDurableObject(stub, (_instance, state) => state.storage.list({ prefix: PREFIX })))
-        .size
-    ).toBe(256);
+    expect(await auditStats(stub)).toEqual({ count: 16_384, min: 2, max: 16_385 });
   });
 });

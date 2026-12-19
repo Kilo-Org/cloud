@@ -11,7 +11,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import { buildAgentEnvVarAad, parseGcpKmsEnvelope } from '@kilocode/encryption';
 import { inMemoryKmsSealer } from './kms-test-double';
-import type { EnvironmentOwner } from './environment-contracts';
+import { ENVIRONMENT_LIMITS, type EnvironmentOwner } from './environment-contracts';
 import type { EnvironmentTransaction } from './environment-service';
 import {
   completeSetupRun,
@@ -530,6 +530,41 @@ describe('environment setup mutation locks', () => {
         buildAgentEnvVarAad(ORG_OWNER, 'API_TOKEN')
       )
     ).resolves.toBe('initial-secret');
+  });
+
+  test('createSetupRunWithDraft rejects over-cap initial secrets before any Cloud KMS call', async () => {
+    const fake = createLockFakeDatabase({
+      insert: ({ table }) => environmentInsertRows(table),
+    });
+    let seals = 0;
+    const sealer = {
+      seal() {
+        seals += 1;
+        return Promise.reject(new Error('Cloud KMS must not be called'));
+      },
+    };
+    const initialSecrets = Object.fromEntries(
+      Array.from({ length: ENVIRONMENT_LIMITS.MAX_VARS + 1 }, (_, index) => [
+        `SECRET_${index}`,
+        'value',
+      ])
+    );
+
+    await expect(
+      createSetupRunWithDraft(fake.db, sealer, {
+        owner: OWNER,
+        createdByUserId: OWNER.id,
+        repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+        egressMode: 'unrestricted',
+        requirements: 'Run tests',
+        model: 'test/model',
+        launchRepoFullName: 'acme/widgets',
+        sandboxOptions: ['standard-2'],
+        initialSecrets,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(seals).toBe(0);
+    expect(fake.statements).toEqual([]);
   });
 
   test('createSetupRunWithDraft rejects a soft-deleted organization before writing', async () => {

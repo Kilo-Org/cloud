@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { WorkerDb } from '@kilocode/db';
+import { mapWithKmsConcurrency } from '@kilocode/encryption';
 import {
   agent_environment_profile_commands,
   agent_environment_profile_vars,
@@ -92,12 +93,10 @@ export async function createProfileWithContent(
   assertCreatableVars(vars);
   const stored = writableCommands(input.commands ?? []);
   const profileId = input.id ?? randomUUID();
-  const varRows = await Promise.all(
-    vars.map(async variable => ({
-      profile_id: profileId,
-      ...(await profileVarColumns(encryption, profileId, variable)),
-    }))
-  );
+  const varRows = await mapWithKmsConcurrency(vars, async variable => ({
+    profile_id: profileId,
+    ...(await profileVarColumns(encryption, profileId, variable)),
+  }));
 
   return await db.transaction(async tx => {
     await insertProfileRow(tx, owner, createdByUserId, input.name, input.description, profileId);

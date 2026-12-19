@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import {
   encryptWithPublicKey,
+  mapWithKmsConcurrency,
   type AnyEncryptedEnvelope,
   type GcpKmsEnvelope,
 } from '@kilocode/encryption';
@@ -40,8 +41,9 @@ export async function sealSecret(
  * Seals every listed secret now and returns an encryption that hands those envelopes back
  * without a Cloud KMS call. A caller that must hold row locks while it writes seals first, so
  * no lock is held across a Cloud KMS round trip. A seal of anything not listed fails closed.
- * The last entry for an AAD wins, as in a change list. The legacy RSA key is local and returned
- * unchanged.
+ * The last entry for an AAD wins, as in a change list. At most `KMS_CALL_CONCURRENCY` seals run
+ * at once, and the first failure starts no further seal. The caller bounds the list before this
+ * call. The legacy RSA key is local and returned unchanged.
  */
 export async function presealSecrets(
   encryption: SecretEncryption,
@@ -50,12 +52,10 @@ export async function presealSecrets(
   if (typeof encryption === 'string') return encryption;
   const plaintextByAad = new Map(secrets.map(({ plaintext, aad }) => [aad(), plaintext]));
   const sealed = new Map(
-    await Promise.all(
-      Array.from(
-        plaintextByAad,
-        async ([aad, plaintext]) =>
-          [aad, { plaintext, envelope: await encryption.seal(plaintext, aad) }] as const
-      )
+    await mapWithKmsConcurrency(
+      [...plaintextByAad],
+      async ([aad, plaintext]) =>
+        [aad, { plaintext, envelope: await encryption.seal(plaintext, aad) }] as const
     )
   );
   return {

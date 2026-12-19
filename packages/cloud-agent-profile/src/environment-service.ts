@@ -13,6 +13,7 @@ import {
   bindEnvelopeAad,
   buildAgentEnvVarAad,
   buildAgentNetworkSecretAad,
+  mapWithKmsConcurrency,
 } from '@kilocode/encryption';
 import { sealSecret, type SecretEncryption } from './secret-sealing';
 import {
@@ -120,26 +121,25 @@ function assertNoPlainSecretCollision(
 }
 
 /**
- * Seals env secrets under their owner AAD, keyed by variable name. Callers seal before they take
- * a row lock, so no lock is held across a Cloud KMS round trip.
+ * Seals env secrets under their owner AAD, keyed by variable name, with bounded Cloud KMS
+ * concurrency. Callers validate the count and seal before they take a row lock, so no lock is
+ * held across a Cloud KMS round trip.
  */
 async function sealEnvironmentSecrets(
   encryption: SecretEncryption,
   owner: EnvironmentOwner,
-  secrets: Iterable<readonly [key: string, value: string]>
+  secrets: readonly (readonly [key: string, value: string])[]
 ): Promise<Map<string, string>> {
   return new Map(
-    await Promise.all(
-      Array.from(
-        secrets,
-        async ([key, value]) =>
-          [
-            key,
-            JSON.stringify(
-              await sealSecret(encryption, value, () => buildAgentEnvVarAad(owner, key))
-            ),
-          ] as const
-      )
+    await mapWithKmsConcurrency(
+      secrets,
+      async ([key, value]) =>
+        [
+          key,
+          JSON.stringify(
+            await sealSecret(encryption, value, () => buildAgentEnvVarAad(owner, key))
+          ),
+        ] as const
     )
   );
 }
@@ -477,16 +477,16 @@ async function createEnvironmentInternal(
 
   // External SSM writes and Cloud KMS seals finish before any row lock is
   // taken, so no lock is held across network I/O.
-  const [networkRows, sealedSecrets] = await Promise.all([
-    Promise.all(
-      networkSecrets.map(secret =>
-        networkSecretRow(networkStore, encryption, secret, undefined, writes, () =>
-          buildAgentNetworkSecretAad(input.owner, secret.key)
-        )
-      )
-    ),
-    sealEnvironmentSecrets(encryption, input.owner, Object.entries(secrets)),
-  ]);
+  const networkRows = await mapWithKmsConcurrency(networkSecrets, secret =>
+    networkSecretRow(networkStore, encryption, secret, undefined, writes, () =>
+      buildAgentNetworkSecretAad(input.owner, secret.key)
+    )
+  );
+  const sealedSecrets = await sealEnvironmentSecrets(
+    encryption,
+    input.owner,
+    Object.entries(secrets)
+  );
 
   if (input.owner.type === 'organization' && !ownerAlreadyLocked) {
     await lockActiveOrganization(tx, input.owner.id);
@@ -831,21 +831,17 @@ async function updateEnvironmentInternal(
         ? await readUpdateVariables(tx, input.environmentId)
         : [];
     state = deriveUpdateState(preflight, preflightVars);
-    networkRows = await Promise.all(
-      networkChanges.flatMap(change =>
-        'delete' in change
-          ? []
-          : [
-              networkSecretRow(
-                state.networkStore,
-                encryption,
-                change,
-                state.storedNetwork.get(change.key),
-                writes,
-                () => buildAgentNetworkSecretAad(input.owner, change.key)
-              ),
-            ]
-      )
+    networkRows = await mapWithKmsConcurrency(
+      networkChanges.flatMap(change => ('delete' in change ? [] : [change])),
+      change =>
+        networkSecretRow(
+          state.networkStore,
+          encryption,
+          change,
+          state.storedNetwork.get(change.key),
+          writes,
+          () => buildAgentNetworkSecretAad(input.owner, change.key)
+        )
     );
 
     if (input.owner.type === 'organization') {

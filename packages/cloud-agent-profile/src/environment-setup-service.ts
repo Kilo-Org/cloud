@@ -35,6 +35,9 @@ import type { ENVIRONMENT_SETUP_STATUS_REASONS } from './environment-setup-contr
 import {
   assertValidEnvironmentKey,
   repositoryLeaf,
+  validateEnvironmentSecrets,
+  validateEnvironmentSecretValue,
+  validateEnvironmentVarCount,
   type EnvironmentOwner,
   type EnvironmentRepositoryEntry,
   type EnvironmentSecretChange,
@@ -443,15 +446,16 @@ export async function createSetupRunWithDraft(
     throw badRequest('The first repository must be a GitHub repository.');
   }
 
+  // Bounded and validated before the first Cloud KMS call; the resulting variable count is
+  // checked again once the target's stored variables are read.
+  const initialSecretEntries = Object.entries(validateEnvironmentSecrets(input.initialSecrets));
+  validateEnvironmentVarCount(initialSecretEntries.length);
   // Sealed before the owner lock, so no lock is held across Cloud KMS.
   const sealing = await presealSecrets(
     encryption,
-    Object.entries(input.initialSecrets ?? {}).map(([key, plaintext]) => ({
+    initialSecretEntries.map(([key, plaintext]) => ({
       plaintext,
-      aad: () => {
-        assertValidEnvironmentKey(key);
-        return buildAgentEnvVarAad(input.owner, key);
-      },
+      aad: () => buildAgentEnvVarAad(input.owner, key),
     }))
   );
 
@@ -684,22 +688,22 @@ export async function updateDraftByAgent(
   encryption: SecretEncryption,
   input: UpdateDraftByAgentInput
 ): Promise<{ configurationRevision: number }> {
+  // Bounded and validated before the first Cloud KMS call; the resulting variable count is
+  // checked again under the locks.
+  const upserts = (input.secrets ?? []).flatMap(change => {
+    assertValidEnvironmentKey(change.key);
+    return 'delete' in change
+      ? []
+      : [{ key: change.key, value: validateEnvironmentSecretValue(change.value) }];
+  });
+  validateEnvironmentVarCount(new Set(upserts.map(change => change.key)).size);
   // Sealed before the owner lock, so no lock is held across Cloud KMS.
   const sealing = await presealSecrets(
     encryption,
-    (input.secrets ?? []).flatMap(change =>
-      'delete' in change
-        ? []
-        : [
-            {
-              plaintext: change.value,
-              aad: () => {
-                assertValidEnvironmentKey(change.key);
-                return buildAgentEnvVarAad(input.owner, change.key);
-              },
-            },
-          ]
-    )
+    upserts.map(change => ({
+      plaintext: change.value,
+      aad: () => buildAgentEnvVarAad(input.owner, change.key),
+    }))
   );
   await lockOwnerOrganization(tx, input.owner);
   const run = await lockSetupRun(tx, input.runId, input.owner);

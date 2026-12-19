@@ -11,6 +11,7 @@ import {
   anyEncryptedEnvelopeSchema,
   bindEnvelopeAad,
   buildAgentProfileMcpSecretAad,
+  mapWithKmsConcurrency,
   type AadBoundEnvelope,
   type AgentProfileMcpSection,
   type AnyEncryptedEnvelope,
@@ -126,10 +127,9 @@ async function encryptRecord(
   values: Record<string, string> | undefined
 ): Promise<Record<string, StoredMcpSecretValue> | undefined> {
   if (!values) return undefined;
-  const entries = await Promise.all(
-    Object.entries(values).map(
-      async ([key, value]) => [key, await sealLeaf(target, key, value)] as const
-    )
+  const entries = await mapWithKmsConcurrency(
+    Object.entries(values),
+    async ([key, value]) => [key, await sealLeaf(target, key, value)] as const
   );
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
@@ -170,11 +170,9 @@ async function updateValueRecord(
     }
     out[key] = reused;
   }
-  await Promise.all(
-    fresh.map(async ([key, value]) => {
-      out[key] = await sealLeaf(target, key, value);
-    })
-  );
+  await mapWithKmsConcurrency(fresh, async ([key, value]) => {
+    out[key] = await sealLeaf(target, key, value);
+  });
   return Object.keys(out).length > 0 ? out : undefined;
 }
 

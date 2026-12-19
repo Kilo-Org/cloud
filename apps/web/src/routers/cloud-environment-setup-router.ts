@@ -87,7 +87,12 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
         name: z.string().trim().min(1).max(ENVIRONMENT_LIMITS.MAX_NAME_LENGTH).optional(),
         targetEnvironmentId: z.uuid().optional(),
         egressMode: egressModeSchema.optional(),
-        secrets: z.record(keySchema, z.string().min(1).max(8192)).optional(),
+        secrets: z
+          .record(keySchema, z.string().min(1).max(8192))
+          .refine(secrets => Object.keys(secrets).length <= ENVIRONMENT_LIMITS.MAX_VARS, {
+            message: `At most ${ENVIRONMENT_LIMITS.MAX_VARS} secrets are allowed`,
+          })
+          .optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {

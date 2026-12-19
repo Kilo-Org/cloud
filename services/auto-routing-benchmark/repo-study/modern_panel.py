@@ -996,6 +996,15 @@ def _error_scan_report(payload, operation, error):
     return {"clean": False, "scanned_files": 0, "forbidden_hits": [], "informational_added_line_hits": [], "scan_errors": [{"path": "/testbed", "operation": operation, "error": str(error)}], "symlinks": [], "explicit_exclusions": [], "oversized_files_streamed": 0, "needle_sha256_counts": {}, "needles_payload_sha256": hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest(), "added_lines_kept": 0, "added_lines_dropped_verbatim_base": 0}
 
 
+def _audit_error_types():
+    base = (OSError, EOFError, RuntimeError, tarfile.TarError)
+    try:
+        from docker.errors import DockerException
+    except ImportError:
+        return base
+    return (*base, DockerException)
+
+
 def container_audit(out, task, image, container, directory, *, context=None):
     context = context or sys.modules[__name__]
     container.reload()
@@ -1011,7 +1020,7 @@ def container_audit(out, task, image, container, directory, *, context=None):
     with tempfile.TemporaryDirectory() as temporary:
         try:
             testbed = _extract_testbed(container, temporary)
-        except (OSError, EOFError, RuntimeError, tarfile.TarError) as error:
+        except _audit_error_types() as error:
             report = _error_scan_report(payload, "extract_base_repository", error)
         else:
             try:
@@ -1019,7 +1028,7 @@ def container_audit(out, task, image, container, directory, *, context=None):
                     exported = container.export(chunk_size=1048576)
                 except TypeError:
                     exported = container.export()
-            except (OSError, EOFError, RuntimeError, tarfile.TarError) as error:
+            except _audit_error_types() as error:
                 report = _error_scan_report(payload, "export_container_filesystem", error)
             else:
                 report = scan_archive(exported, payload, base_testbed=testbed)

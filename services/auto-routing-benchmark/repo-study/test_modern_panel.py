@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -330,6 +331,37 @@ class HostSideContainerAudit(unittest.TestCase):
         report = self.failed_audit_report(FailingLegacyExport(export_tar, testbed_tar), task)
         self.assertFalse(report["clean"])
         self.assertTrue(any(item["operation"] == "export_container_filesystem" for item in report["scan_errors"]))
+
+    def test_container_api_errors_are_recorded_as_failed_audit_reports(self):
+        testbed_tar, base_commit = make_repo(self.root / "api-errors", {"src/app.py": "base\n"})
+        task = make_task(base_commit)
+        export_tar = make_tar([("file", "testbed/src/app.py", "base\n")])
+
+        errors_module = types.ModuleType("docker.errors")
+        class DockerException(Exception):
+            pass
+        errors_module.DockerException = DockerException
+        docker_module = types.ModuleType("docker")
+        docker_module.errors = errors_module
+
+        class MissingTestbed(FakeContainer):
+            def get_archive(self, path):
+                raise DockerException("404 Client Error: No such file or directory: /testbed")
+
+        class RejectedExport(FakeContainer):
+            def export(self, chunk_size=None):
+                raise DockerException("500 Server Error: daemon rejected export")
+
+        with mock.patch.dict(sys.modules, {"docker": docker_module, "docker.errors": errors_module}):
+            report = self.failed_audit_report(MissingTestbed(export_tar, testbed_tar), task)
+            self.assertFalse(report["clean"])
+            self.assertEqual([item["operation"] for item in report["scan_errors"]], ["extract_base_repository"])
+            self.assertIn("404 Client Error", report["scan_errors"][0]["error"])
+
+            report = self.failed_audit_report(RejectedExport(export_tar, testbed_tar), task)
+            self.assertFalse(report["clean"])
+            self.assertEqual([item["operation"] for item in report["scan_errors"]], ["export_container_filesystem"])
+            self.assertIn("500 Server Error", report["scan_errors"][0]["error"])
 
     def test_isolation_valid_requires_empty_cap_add(self):
         record = {"image": self.image.id, "network": "none", "mounts": [], "cap_drop": ["ALL"], "security_opt": ["no-new-privileges"], "output_filter": "iptables -A OUTPUT -j DROP", "interfaces": json.dumps([{"ifname": "lo"}]), "user": "root", "memory": 6 * 1024 ** 3, "nano_cpus": 2000000000, "pids_limit": 256}

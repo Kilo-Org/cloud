@@ -3449,47 +3449,53 @@ export async function markProfilesReadyForEntries(
   const cutoff = await sampleAliasReadinessCutoff(db);
   const orm = drizzle(db);
   const clear = aliasReadinessClearSql(cutoff);
-  const statements = [
-    orm
-      .update(benchmarkProfiles)
-      .set({
-        ...profileFailureResetAssignments,
-        status: 'ready',
-        updated_at: nowIso,
-        completed_at: nowIso,
-      })
-      .where(
-        and(
-          eq(benchmarkProfiles.run_id, runId),
-          sql`${benchmarkProfiles.status} = 'running'`,
-          clear,
-          or(
-            ...entries.map(entry =>
-              and(
-                eq(benchmarkProfiles.model, entry.model),
-                eq(benchmarkProfiles.variant, variantToStorage(entry.variant))
+  // Each pair binds two variables per statement, so chunk entries to stay under
+  // D1's 100-variable ceiling while still publishing everything in one batch.
+  const statements: { toSQL: () => { sql: string; params: unknown[] } }[] = [];
+  for (let i = 0; i < entries.length; i += PROFILE_ENTRY_FILTER_BATCH_SIZE) {
+    const chunk = entries.slice(i, i + PROFILE_ENTRY_FILTER_BATCH_SIZE);
+    statements.push(
+      orm
+        .update(benchmarkProfiles)
+        .set({
+          ...profileFailureResetAssignments,
+          status: 'ready',
+          updated_at: nowIso,
+          completed_at: nowIso,
+        })
+        .where(
+          and(
+            eq(benchmarkProfiles.run_id, runId),
+            sql`${benchmarkProfiles.status} = 'running'`,
+            clear,
+            or(
+              ...chunk.map(entry =>
+                and(
+                  eq(benchmarkProfiles.model, entry.model),
+                  eq(benchmarkProfiles.variant, variantToStorage(entry.variant))
+                )
+              )
+            )
+          )
+        ),
+      orm
+        .delete(profileRemeasures)
+        .where(
+          and(
+            eq(profileRemeasures.run_id, runId),
+            clear,
+            or(
+              ...chunk.map(entry =>
+                and(
+                  eq(profileRemeasures.model, entry.model),
+                  eq(profileRemeasures.variant, variantToStorage(entry.variant))
+                )
               )
             )
           )
         )
-      ),
-    orm
-      .delete(profileRemeasures)
-      .where(
-        and(
-          eq(profileRemeasures.run_id, runId),
-          clear,
-          or(
-            ...entries.map(entry =>
-              and(
-                eq(profileRemeasures.model, entry.model),
-                eq(profileRemeasures.variant, variantToStorage(entry.variant))
-              )
-            )
-          )
-        )
-      ),
-  ];
+    );
+  }
   const [fence] = await db.batch([
     aliasReadinessFenceReadStatement(db, cutoff),
     ...statements.map(statement => {
@@ -3512,40 +3518,48 @@ export async function releaseProfileClaimsForEntries(
 ): Promise<void> {
   if (entries.length === 0) return;
   const orm = drizzle(db);
-  await orm.batch([
-    orm
-      .update(benchmarkProfiles)
-      .set({ status: 'pending', run_id: null, updated_at: new Date().toISOString() })
-      .where(
-        and(
-          eq(benchmarkProfiles.run_id, runId),
-          sql`${benchmarkProfiles.status} = 'running'`,
-          or(
-            ...entries.map(entry =>
-              and(
-                eq(benchmarkProfiles.model, entry.model),
-                eq(benchmarkProfiles.variant, variantToStorage(entry.variant))
+  const nowIso = new Date().toISOString();
+  // Each pair binds two variables per statement, so chunk entries to stay under
+  // D1's 100-variable ceiling while still releasing everything in one batch.
+  const statements: BatchItem<'sqlite'>[] = [];
+  for (let i = 0; i < entries.length; i += PROFILE_ENTRY_FILTER_BATCH_SIZE) {
+    const chunk = entries.slice(i, i + PROFILE_ENTRY_FILTER_BATCH_SIZE);
+    statements.push(
+      orm
+        .update(benchmarkProfiles)
+        .set({ status: 'pending', run_id: null, updated_at: nowIso })
+        .where(
+          and(
+            eq(benchmarkProfiles.run_id, runId),
+            sql`${benchmarkProfiles.status} = 'running'`,
+            or(
+              ...chunk.map(entry =>
+                and(
+                  eq(benchmarkProfiles.model, entry.model),
+                  eq(benchmarkProfiles.variant, variantToStorage(entry.variant))
+                )
+              )
+            )
+          )
+        ),
+      orm
+        .delete(profileRemeasures)
+        .where(
+          and(
+            eq(profileRemeasures.run_id, runId),
+            or(
+              ...chunk.map(entry =>
+                and(
+                  eq(profileRemeasures.model, entry.model),
+                  eq(profileRemeasures.variant, variantToStorage(entry.variant))
+                )
               )
             )
           )
         )
-      ),
-    orm
-      .delete(profileRemeasures)
-      .where(
-        and(
-          eq(profileRemeasures.run_id, runId),
-          or(
-            ...entries.map(entry =>
-              and(
-                eq(profileRemeasures.model, entry.model),
-                eq(profileRemeasures.variant, variantToStorage(entry.variant))
-              )
-            )
-          )
-        )
-      ),
-  ]);
+    );
+  }
+  await orm.batch(statements as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]);
 }
 
 /**

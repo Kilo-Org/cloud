@@ -10,8 +10,10 @@ import {
   listReadyCurrentProfilesForEntries,
   mapRunRow,
   mapSummaryRow,
+  markProfilesReadyForEntries,
   markProfilesRunningForRun,
   readRunLaneAccounting,
+  releaseProfileClaimsForEntries,
   routingTableToRows,
   rowsToRoutingTable,
 } from './db';
@@ -840,6 +842,171 @@ describe('run lane accounting reads', () => {
       expect(legacy.initialized).toBe(false);
       expect(legacy.missingScheduled).toBeUndefined();
       expect(legacy.expectations.get(JSON.stringify(['vendor/m', '', 0]))).toBe(1);
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe('chunked profile finalization entry filters', () => {
+  const entries = Array.from({ length: 60 }, (_, index) => ({
+    model: `model-${index}`,
+    variant: index % 2 === 0 ? null : 'high',
+  }));
+
+  function seedProfiles(sqlite: DatabaseSync, runId: string) {
+    const now = '2026-01-01T00:00:00.000Z';
+    const insertProfile = sqlite.prepare(
+      `INSERT INTO benchmark_profiles
+        (router, model, variant, engine_identity, repetitions, status, run_id, requested_at, updated_at)
+       VALUES ('efficient', ?, ?, 'engine-1', 1, 'running', ?, ?, ?)`
+    );
+    const insertRemeasure = sqlite.prepare(
+      `INSERT INTO profile_remeasures
+        (router, model, variant, engine_identity, repetitions, run_id, requested_at)
+       VALUES ('efficient', ?, ?, 'engine-1', 1, ?, ?)`
+    );
+    for (const entry of entries) {
+      const variant = variantToStorage(entry.variant);
+      insertProfile.run(entry.model, variant, runId, now, now);
+      insertRemeasure.run(entry.model, variant, runId, now);
+    }
+    for (const [model, variant, profileRunId] of [
+      ['unlisted', '', runId],
+      ['other-run', '', 'run-other'],
+    ] as const) {
+      insertProfile.run(model, variant, profileRunId, now, now);
+      insertRemeasure.run(model, variant, profileRunId, now);
+    }
+  }
+
+  it('publishes more than 48 entries across chunks in one atomic round trip', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    seedProfiles(sqlite, 'run-1');
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    const nowIso = '2026-02-01T00:00:00.000Z';
+    try {
+      await expect(markProfilesReadyForEntries(db, 'run-1', entries, nowIso)).resolves.toBe(
+        'published'
+      );
+      expect(roundTrips).toBe(2);
+      const rows = sqlite
+        .prepare(
+          `SELECT model, variant, status, run_id, completed_at FROM benchmark_profiles ORDER BY model`
+        )
+        .all() as {
+        model: string;
+        variant: string;
+        status: string;
+        run_id: string;
+        completed_at: string | null;
+      }[];
+      const byModel = new Map(rows.map(row => [row.model, row]));
+      for (const entry of entries) {
+        const row = byModel.get(entry.model);
+        expect(row).toMatchObject({
+          variant: variantToStorage(entry.variant),
+          status: 'ready',
+          run_id: 'run-1',
+          completed_at: nowIso,
+        });
+      }
+      expect(byModel.get('unlisted')).toMatchObject({ status: 'running', completed_at: null });
+      expect(byModel.get('other-run')).toMatchObject({ status: 'running', completed_at: null });
+      const remeasureModels = (
+        sqlite.prepare('SELECT model FROM profile_remeasures ORDER BY model').all() as {
+          model: string;
+        }[]
+      ).map(row => row.model);
+      expect(remeasureModels).toEqual(['other-run', 'unlisted']);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('defers every chunk when an alias readiness lease is held', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    seedProfiles(sqlite, 'run-1');
+    sqlite
+      .prepare(
+        'INSERT OR REPLACE INTO scheduler_dispatch_lock (id, token, lease_until) VALUES (4, ?, ?)'
+      )
+      .run('held', 9_999_999_999_999);
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    try {
+      await expect(markProfilesReadyForEntries(db, 'run-1', entries)).resolves.toBe('deferred');
+      expect(roundTrips).toBe(2);
+      expect(
+        (
+          sqlite
+            .prepare("SELECT COUNT(*) AS count FROM benchmark_profiles WHERE status = 'running'")
+            .get() as { count: number }
+        ).count
+      ).toBe(entries.length + 2);
+      expect(
+        (
+          sqlite.prepare('SELECT COUNT(*) AS count FROM profile_remeasures').get() as {
+            count: number;
+          }
+        ).count
+      ).toBe(entries.length + 2);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('releases more than 48 entries across chunks in one atomic round trip', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    seedProfiles(sqlite, 'run-1');
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    try {
+      await releaseProfileClaimsForEntries(db, 'run-1', entries);
+      expect(roundTrips).toBe(1);
+      const rows = sqlite
+        .prepare(
+          'SELECT model, variant, status, run_id, updated_at FROM benchmark_profiles ORDER BY model'
+        )
+        .all() as {
+        model: string;
+        variant: string;
+        status: string;
+        run_id: string | null;
+        updated_at: string;
+      }[];
+      const byModel = new Map(rows.map(row => [row.model, row]));
+      const updatedAt = byModel.get(entries[0]!.model)!.updated_at;
+      for (const entry of entries) {
+        expect(byModel.get(entry.model)).toMatchObject({
+          variant: variantToStorage(entry.variant),
+          status: 'pending',
+          run_id: null,
+          updated_at: updatedAt,
+        });
+      }
+      expect(byModel.get('unlisted')).toMatchObject({ status: 'running', run_id: 'run-1' });
+      expect(byModel.get('other-run')).toMatchObject({ status: 'running', run_id: 'run-other' });
+      const remeasureModels = (
+        sqlite.prepare('SELECT model FROM profile_remeasures ORDER BY model').all() as {
+          model: string;
+        }[]
+      ).map(row => row.model);
+      expect(remeasureModels).toEqual(['other-run', 'unlisted']);
+
+      roundTrips = 0;
+      await releaseProfileClaimsForEntries(db, 'run-1', []);
+      expect(roundTrips).toBe(0);
     } finally {
       sqlite.close();
     }

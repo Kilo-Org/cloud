@@ -845,10 +845,7 @@ describe('environment secrets sealed with Cloud KMS', () => {
     );
   }
 
-  async function openWithReader(
-    rows: InsertedVar[],
-    decrypter: GcpKmsDecrypter
-  ) {
+  async function openWithReader(rows: InsertedVar[], decrypter: GcpKmsDecrypter) {
     const vars = rows.map(row => ({
       key: row.key,
       value: row.value,

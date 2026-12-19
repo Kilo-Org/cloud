@@ -62,9 +62,9 @@ describe('BYOC credentials sealed with Cloud KMS', () => {
     await expect(decrypter.decrypt(sealed, awsEc2PutSecretAad(owner, previous))).resolves.toBe(
       'npm-token'
     );
-    await expect(
-      decrypter.decrypt(sealed, awsEc2PutSecretAad(owner, undefined))
-    ).rejects.toThrow(GcpKmsError);
+    await expect(decrypter.decrypt(sealed, awsEc2PutSecretAad(owner, undefined))).rejects.toThrow(
+      GcpKmsError
+    );
   });
 
   it('fails closed when Cloud KMS fails and never writes an RSA envelope', async () => {
@@ -74,9 +74,9 @@ describe('BYOC credentials sealed with Cloud KMS', () => {
     await expect(sealAwsPutSecretValue('npm-token', owner, undefined, sealer)).rejects.toThrow(
       GcpKmsError
     );
-    await expect(
-      sealAwsByocEnvelope({}, awsEc2SetupEnvelope(binding), sealer)
-    ).rejects.toThrow(GcpKmsError);
+    await expect(sealAwsByocEnvelope({}, awsEc2SetupEnvelope(binding), sealer)).rejects.toThrow(
+      GcpKmsError
+    );
   });
 });
 

@@ -579,15 +579,7 @@ export async function createEnvironmentWithLockedOwner(
 ): Promise<{ id: string }> {
   // Pass no network secrets, so a caller bypassing the type cannot trigger
   // SSM I/O while the surrounding locks are held.
-  return createEnvironmentInternal(
-    tx,
-    encryption,
-    input,
-    undefined,
-    undefined,
-    true,
-    input.draft
-  );
+  return createEnvironmentInternal(tx, encryption, input, undefined, undefined, true, input.draft);
 }
 
 type StoredUpdateVarRow = {

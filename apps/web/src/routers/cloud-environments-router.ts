@@ -370,9 +370,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
       const writes = environmentNetworkSecretWrites(owner);
       return writes
         .settle(db, () =>
-          db.transaction(tx =>
-            createEnvironment(tx, agentSecretEncryption(), createInput, writes)
-          )
+          db.transaction(tx => createEnvironment(tx, agentSecretEncryption(), createInput, writes))
         )
         .catch(error => {
           if (isUniqueViolation(error)) {

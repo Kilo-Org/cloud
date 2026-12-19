@@ -4,7 +4,12 @@ import { encryptProvisionSecretsForWorker } from './provision-secrets';
 
 /** A recognisable envelope naming the slot and value it sealed. */
 function sealed(slot: string, value: string): EncryptedEnvelope {
-  return { encryptedData: `${slot}:${value}`, encryptedDEK: 'dek', algorithm: 'rsa-aes-256-gcm', version: 1 };
+  return {
+    encryptedData: `${slot}:${value}`,
+    encryptedDEK: 'dek',
+    algorithm: 'rsa-aes-256-gcm',
+    version: 1,
+  };
 }
 
 const sealer: KiloClawSecretSealer = {

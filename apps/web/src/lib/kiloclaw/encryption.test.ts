@@ -67,7 +67,10 @@ describe('KiloClaw secrets sealed with Cloud KMS', () => {
 
     expect(Object.keys(channels ?? {})).toEqual(['telegramBotToken']);
     await expect(
-      open(channels?.telegramBotToken, buildKiloClawChannelSecretAad(SANDBOX_ID, 'telegramBotToken'))
+      open(
+        channels?.telegramBotToken,
+        buildKiloClawChannelSecretAad(SANDBOX_ID, 'telegramBotToken')
+      )
     ).resolves.toBe('tg-token');
     // A channel field sent as a secret keeps the channel AAD, as the worker's reader expects.
     await expect(

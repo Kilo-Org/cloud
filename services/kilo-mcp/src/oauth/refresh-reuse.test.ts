@@ -115,6 +115,15 @@ function codeRequest(): Request {
   });
 }
 
+/** `Promise.withResolvers`, absent from this service's ES2022 lib. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve = () => {};
+  const promise = new Promise<void>(settle => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
 /** The handler's steps in order: read the body, look the token up, then decide. */
 async function guard(request: Request, deps: RefreshReuseDeps): Promise<Response | null> {
   const body = await readTokenBody(request);
@@ -563,6 +572,257 @@ describe('createRefreshReuseHandler (one per named DO)', () => {
       ).status
     ).toBe(200);
     expect(deps.revokeGrant).not.toHaveBeenCalled();
+  });
+
+  it('runs exchanges for distinct grants, auth codes and malformed tokens concurrently', async () => {
+    const deps = makeDeps();
+    const handle = createRefreshReuseHandler(deps);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const enter = () => {
+      inFlight += 1;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+    };
+    const firstStarted = deferred();
+    const releaseFirst = deferred();
+    const first = handle(refreshRequest('u:g:secret'), async () => {
+      enter();
+      try {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+        return Response.json({ refresh_token: 'u:g:next' });
+      } finally {
+        inFlight -= 1;
+      }
+    });
+    await firstStarted.promise;
+
+    const releaseOthers = deferred();
+    const started = [deferred(), deferred(), deferred(), deferred()];
+    const forwardFor = (index: number, refreshToken: string) =>
+      vi.fn(async () => {
+        enter();
+        try {
+          started[index]!.resolve();
+          await releaseOthers.promise;
+          return Response.json({ refresh_token: refreshToken });
+        } finally {
+          inFlight -= 1;
+        }
+      });
+    const forwards = [
+      forwardFor(0, 'u:other-grant:next'),
+      forwardFor(1, 'other-user:g:next'),
+      forwardFor(2, 'u2:g2:code'),
+      forwardFor(3, 'u3:g3:next'),
+    ];
+    const others = [
+      handle(refreshRequest('u:other-grant:secret'), forwards[0]!),
+      handle(refreshRequest('other-user:g:secret'), forwards[1]!),
+      handle(codeRequest(), forwards[2]!),
+      handle(refreshRequest('malformed'), forwards[3]!),
+    ];
+
+    // Hold u:g in flight while a different grant for the same user, the same
+    // grant for a different user, an authorization-code exchange, and a
+    // malformed token all overlap in forward and run to completion.
+    await Promise.all(started.map(signal => signal.promise));
+    expect(maxInFlight).toBe(5);
+    releaseOthers.resolve();
+
+    const otherResponses = await Promise.all(others);
+    expect(otherResponses.map(response => response.status)).toEqual([200, 200, 200, 200]);
+    expect(forwards.map(forward => forward.mock.calls.length)).toEqual([1, 1, 1, 1]);
+
+    releaseFirst.resolve();
+    expect((await first).status).toBe(200);
+  });
+
+  it('serializes exchanges for the same grant across different tokens through history persistence', async () => {
+    const deps = makeDeps();
+    const order: string[] = [];
+    const firstHash = await hashRefreshToken('u:g:first');
+    const secondHash = await hashRefreshToken('u:g:second');
+    const thirdHash = await hashRefreshToken('u:g:third');
+    const firstNextHash = await hashRefreshToken('u:g:next-1');
+
+    const firstForwardStarted = deferred();
+    const releaseFirstForward = deferred();
+    const firstRememberStarted = deferred();
+    const releaseFirstRemember = deferred();
+    const secondForwardStarted = deferred();
+    const releaseSecondForward = deferred();
+
+    const baseGet = deps.store.getRefreshToken.bind(deps.store);
+    const getRefreshToken = vi
+      .spyOn(deps.store, 'getRefreshToken')
+      .mockImplementation(async (hash, nowIso) => {
+        if (hash === firstHash) order.push('first:lookup');
+        if (hash === secondHash) order.push('second:lookup');
+        if (hash === thirdHash) order.push('third:lookup');
+        return baseGet(hash, nowIso);
+      });
+    const baseRemember = deps.store.rememberRefreshToken.bind(deps.store);
+    vi.spyOn(deps.store, 'rememberRefreshToken').mockImplementation(
+      async (hash, parts, expiresAt, presentedHash) => {
+        if (hash === firstNextHash) {
+          order.push('first:remember:start');
+          firstRememberStarted.resolve();
+          await releaseFirstRemember.promise;
+          await baseRemember(hash, parts, expiresAt, presentedHash);
+          order.push('first:remember:end');
+          return;
+        }
+        await baseRemember(hash, parts, expiresAt, presentedHash);
+      }
+    );
+
+    const handle = createRefreshReuseHandler(deps);
+    const runProbe = async (id: string) => {
+      const response = await handle(refreshRequest(`probe-${id}:grant-${id}:secret`), async () =>
+        Response.json({ refresh_token: `probe-${id}:grant-${id}:next` })
+      );
+      expect(response.status).toBe(200);
+    };
+
+    const first = handle(refreshRequest('u:g:first'), async () => {
+      order.push('first:forward:start');
+      firstForwardStarted.resolve();
+      await releaseFirstForward.promise;
+      order.push('first:forward:end');
+      return Response.json({ refresh_token: 'u:g:next-1' });
+    });
+    await firstForwardStarted.promise;
+
+    const secondForward = vi.fn(async () => {
+      order.push('second:forward:start');
+      secondForwardStarted.resolve();
+      await releaseSecondForward.promise;
+      order.push('second:forward:end');
+      return Response.json({ refresh_token: 'u:g:next-2' });
+    });
+    const second = handle(refreshRequest('u:g:second'), secondForward);
+
+    // Phase 1: while `first` is held in `forward`, an unrelated grant completes
+    // a full exchange; `second` must not have looked up its token or forwarded.
+    await runProbe('1');
+    expect(getRefreshToken).not.toHaveBeenCalledWith(secondHash, expect.any(String));
+    expect(secondForward).not.toHaveBeenCalled();
+
+    // Phase 2: hold `first` inside `rememberRefreshToken`; `second` must still
+    // wait until `first`'s durable history write finishes.
+    releaseFirstForward.resolve();
+    await firstRememberStarted.promise;
+    await runProbe('2');
+    expect(getRefreshToken).not.toHaveBeenCalledWith(secondHash, expect.any(String));
+    expect(secondForward).not.toHaveBeenCalled();
+
+    // Phase 3: once `first` finishes and `second` enters `forward`, a third
+    // exchange for the same grant must still serialize behind `second` (proving
+    // `first`'s cleanup only deletes the map entry when it is still the tail).
+    releaseFirstRemember.resolve();
+    await secondForwardStarted.promise;
+    const thirdForward = vi.fn(async () => {
+      order.push('third:forward:start');
+      return Response.json({ refresh_token: 'u:g:next-3' });
+    });
+    const third = handle(refreshRequest('u:g:third'), thirdForward);
+    await runProbe('3');
+    expect(getRefreshToken).not.toHaveBeenCalledWith(thirdHash, expect.any(String));
+    expect(thirdForward).not.toHaveBeenCalled();
+
+    releaseSecondForward.resolve();
+    const responses = await Promise.all([first, second, third]);
+    expect(responses.map(response => response.status)).toEqual([200, 200, 200]);
+    expect(order).toEqual([
+      'first:lookup',
+      'first:forward:start',
+      'first:forward:end',
+      'first:remember:start',
+      'first:remember:end',
+      'second:lookup',
+      'second:forward:start',
+      'second:forward:end',
+      'third:lookup',
+      'third:forward:start',
+    ]);
+  });
+
+  it('detects replay when an older token races a rotation on the same grant', async () => {
+    const deps = makeDeps();
+    await rememberIssuedRefreshToken(Response.json({ refresh_token: 'u:g:first' }), deps);
+    await rememberIssuedRefreshToken(
+      Response.json({ refresh_token: 'u:g:second' }),
+      deps,
+      'u:g:first'
+    );
+
+    const rememberStarted = deferred();
+    const releaseRemember = deferred();
+    const thirdHash = await hashRefreshToken('u:g:third');
+    const baseRemember = deps.store.rememberRefreshToken.bind(deps.store);
+    vi.spyOn(deps.store, 'rememberRefreshToken').mockImplementation(
+      async (hash, parts, expiresAt, presentedHash) => {
+        if (hash === thirdHash) {
+          rememberStarted.resolve();
+          await releaseRemember.promise;
+        }
+        return baseRemember(hash, parts, expiresAt, presentedHash);
+      }
+    );
+
+    const handle = createRefreshReuseHandler(deps);
+    const rotation = handle(refreshRequest('u:g:second'), async () =>
+      Response.json({ refresh_token: 'u:g:third' })
+    );
+    await rememberStarted.promise;
+
+    const replayForward = vi.fn(async () => Response.json({ refresh_token: 'u:g:never' }));
+    const racingReplay = handle(refreshRequest('u:g:first'), replayForward);
+    const probe = await handle(refreshRequest('probe:grant:secret'), async () =>
+      Response.json({ refresh_token: 'probe:grant:next' })
+    );
+    expect(probe.status).toBe(200);
+
+    releaseRemember.resolve();
+    const [rotationResponse, replayResponse] = await Promise.all([rotation, racingReplay]);
+    expect(rotationResponse.status).toBe(200);
+    expect(replayResponse.status).toBe(400);
+    expect(replayForward).not.toHaveBeenCalled();
+    expect(deps.revokeGrant).toHaveBeenCalledExactlyOnceWith('g', 'u');
+  });
+
+  it('a rejected exchange does not poison exchanges already queued for its grant', async () => {
+    const deps = makeDeps();
+    const getRefreshToken = vi.spyOn(deps.store, 'getRefreshToken');
+    const secondHash = await hashRefreshToken('u:g:second');
+    const handle = createRefreshReuseHandler(deps);
+    const firstStarted = deferred();
+    const releaseFirst = deferred();
+    const first = handle(refreshRequest('u:g:first'), async () => {
+      firstStarted.resolve();
+      await releaseFirst.promise;
+      throw new Error('provider unavailable');
+    });
+    await firstStarted.promise;
+
+    const secondForward = vi.fn(async () => Response.json({ refresh_token: 'u:g:next' }));
+    const second = handle(refreshRequest('u:g:second'), secondForward);
+
+    // Let an unrelated grant complete a full exchange while `first` is held in
+    // flight so `second` has already passed body reading and queued on `u:g`.
+    const probe = await handle(refreshRequest('other:grant:secret'), async () =>
+      Response.json({ refresh_token: 'other:grant:next' })
+    );
+    expect(probe.status).toBe(200);
+    expect(getRefreshToken).not.toHaveBeenCalledWith(secondHash, expect.any(String));
+    expect(secondForward).not.toHaveBeenCalled();
+
+    releaseFirst.resolve();
+    await expect(first).rejects.toThrow('provider unavailable');
+    expect((await second).status).toBe(200);
+    expect(secondForward).toHaveBeenCalledOnce();
+    expect(getRefreshToken).toHaveBeenCalledWith(secondHash, expect.any(String));
   });
 
   it('does not release an issued response before its history is durable', async () => {

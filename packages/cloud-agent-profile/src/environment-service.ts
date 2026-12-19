@@ -8,7 +8,13 @@ import {
 } from '@kilocode/db/schema';
 import { and, asc, count, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
-import { encryptWithPublicKey } from '@kilocode/encryption';
+import {
+  anyEncryptedEnvelopeSchema,
+  bindEnvelopeAad,
+  buildAgentEnvVarAad,
+  buildAgentNetworkSecretAad,
+  encryptWithPublicKey,
+} from '@kilocode/encryption';
 import {
   egressDomainSchema,
   egressPolicySchema,
@@ -29,7 +35,6 @@ import {
   type NetworkSecretWrites,
 } from './network-secret-storage';
 import {
-  encryptedEnvelopeSchema,
   assertValidEnvironmentKey,
   validateEnvironmentCommands,
   validateEnvironmentName,
@@ -1231,8 +1236,12 @@ export async function listEnvironmentsForOwner(
   return summarizeEnvironments(db, environments);
 }
 
-/** Split variable rows into plaintext values and parsed secret envelopes. */
+/**
+ * Split variable rows into plaintext values and parsed secret envelopes. A KMS envelope carries
+ * its row AAD, derived from the environment id and key, so the Worker can open it later.
+ */
 function splitVariables(
+  environmentId: string,
   vars: ReadonlyArray<{
     key: string;
     value: string;
@@ -1251,9 +1260,14 @@ function splitVariables(
   const networkSecrets: NetworkSecrets = {};
   for (const variable of vars) {
     if (variable.delivery === 'network') {
-      networkSecrets[variable.key] = storedNetworkSecret(variable);
+      networkSecrets[variable.key] = storedNetworkSecret(variable, () =>
+        buildAgentNetworkSecretAad(environmentId, variable.key)
+      );
     } else if (variable.isSecret) {
-      encryptedSecrets[variable.key] = encryptedEnvelopeSchema.parse(JSON.parse(variable.value));
+      encryptedSecrets[variable.key] = bindEnvelopeAad(
+        anyEncryptedEnvelopeSchema.parse(JSON.parse(variable.value)),
+        () => buildAgentEnvVarAad(environmentId, variable.key)
+      );
     } else {
       plainVars[variable.key] = variable.value;
     }
@@ -1300,7 +1314,7 @@ function sessionEnvironmentOf(
   environment: CloudAgentEnvironment,
   vars: readonly StoredEnvironmentVariableRow[]
 ): EnvironmentForSession {
-  const { plainVars, encryptedSecrets, networkSecrets } = splitVariables(vars);
+  const { plainVars, encryptedSecrets, networkSecrets } = splitVariables(environment.id, vars);
   const repositories = readRepositories(environment);
   return {
     layer: {
@@ -1518,7 +1532,7 @@ export async function loadEnvironmentBuildInput(
     .limit(1);
   if (!row) return null;
   const environment = row.environment;
-  const { plainVars, encryptedSecrets, networkSecrets } = splitVariables(row.vars);
+  const { plainVars, encryptedSecrets, networkSecrets } = splitVariables(environment.id, row.vars);
   const reference = referenceOf(environment);
   const common = {
     reference,

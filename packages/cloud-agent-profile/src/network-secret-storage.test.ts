@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { networkSecretAllocationStore, networkSecretWrites } from './network-secret-storage';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  networkSecretAllocationStore,
+  networkSecretWrites,
+  parseStoredNetworkValue,
+  storedNetworkSecret,
+} from './network-secret-storage';
 
 const installation = '0b7d1c9e-2f4a-4c8b-9e1d-3a5f7c9b1d2e';
 const ref = (suffix: string, version = 1) => ({
@@ -10,6 +15,61 @@ const ref = (suffix: string, version = 1) => ({
 const envelope = {
   network: { encryptedData: 'a', encryptedDEK: 'b', algorithm: 'rsa-aes-256-gcm', version: 1 },
 } as const;
+
+const kmsEnvelope = {
+  scheme: 'gcp-kms-aes-256-gcm',
+  version: 1,
+  kmsKeyVersionName:
+    'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/cloud-agent-env/cryptoKeyVersions/1',
+  wrappedDek: Buffer.alloc(48, 1).toString('base64'),
+  iv: Buffer.alloc(12, 2).toString('base64'),
+  tag: Buffer.alloc(16, 3).toString('base64'),
+  ciphertext: Buffer.from('sealed').toString('base64'),
+} as const;
+const policy = { allowedHosts: ['api.example.com'], locations: ['header'] };
+
+describe('storedNetworkSecret', () => {
+  it('binds the row AAD to a KMS envelope', () => {
+    const aad = vi.fn(() => 'agent-network-secret:v1:env-1:NPM_TOKEN');
+    expect(
+      storedNetworkSecret({ value: JSON.stringify({ network: kmsEnvelope }), ...policy }, aad)
+    ).toEqual({
+      ...policy,
+      envelope: { ...kmsEnvelope, aad: 'agent-network-secret:v1:env-1:NPM_TOKEN' },
+    });
+  });
+
+  it('keeps a legacy RSA envelope unchanged and never derives its AAD', () => {
+    const aad = vi.fn(() => 'unused');
+    expect(storedNetworkSecret({ value: JSON.stringify(envelope), ...policy }, aad)).toEqual({
+      ...policy,
+      envelope: envelope.network,
+    });
+    expect(aad).not.toHaveBeenCalled();
+  });
+
+  it('keeps an SSM reference a reference', () => {
+    const aws = ref('e1a');
+    const aad = vi.fn(() => 'unused');
+    expect(storedNetworkSecret({ value: JSON.stringify({ aws }), ...policy }, aad)).toEqual({
+      ...policy,
+      aws,
+    });
+    expect(aad).not.toHaveBeenCalled();
+  });
+
+  it('rejects a tampered KMS row instead of reading it as another shape', () => {
+    expect(() =>
+      parseStoredNetworkValue(JSON.stringify({ network: { ...kmsEnvelope, iv: 'AAAA' } }))
+    ).toThrow();
+    expect(() =>
+      storedNetworkSecret(
+        { value: JSON.stringify({ network: { ...kmsEnvelope, tag: '' } }), ...policy },
+        () => 'aad'
+      )
+    ).toThrow();
+  });
+});
 
 describe('networkSecretAllocationStore', () => {
   it.each([

@@ -1,7 +1,13 @@
 import type { WorkerDb } from '@kilocode/db';
 import { agent_environment_profiles } from '@kilocode/db/schema';
 import { and, eq, or } from 'drizzle-orm';
-import type { EncryptedEnvelope } from '@kilocode/encryption';
+import {
+  anyEncryptedEnvelopeSchema,
+  bindEnvelopeAad,
+  buildAgentProfileNetworkSecretAad,
+  buildAgentProfileVarAad,
+  type AadBoundEnvelope,
+} from '@kilocode/encryption';
 import type { AgentConfig } from '@kilocode/db/schema-types';
 import { getEffectiveDefaultProfileId, getDefaultProfileId } from './profile-service';
 import { getBindingForRepo } from './repo-binding-service';
@@ -10,7 +16,7 @@ import { getCommandsForSession } from './profile-commands-service';
 import {
   getMcpServersForSession,
   type McpServerForSession,
-  type StoredMcpSecretValue,
+  type SessionMcpSecretValue,
 } from './profile-mcp-service';
 import { getSkillsForSession, type SkillForSession } from './profile-skills-service';
 import {
@@ -28,7 +34,7 @@ import {
 } from './profile-instructions-service';
 import { appliesRepoBindings, resolveProfileLayers } from './profile-resolution';
 import { buildOwnershipCondition } from './profile-utils';
-import { encryptedEnvelopeSchema, type EnvironmentSessionLayer } from './environment-contracts';
+import type { EnvironmentSessionLayer } from './environment-contracts';
 import type { ProfileOwner } from './types';
 import type { NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
 import { storedNetworkSecret } from './network-secret-storage';
@@ -90,7 +96,7 @@ export type MergeProfileConfigurationArgs = {
    */
   envVars?: Record<string, string>;
   setupCommands?: string[];
-  encryptedSecrets?: Record<string, EncryptedEnvelope>;
+  encryptedSecrets?: Record<string, AadBoundEnvelope>;
   mcpServers?: Record<string, ClientMcpServerValue>;
   runtimeSkills?: InlineSkillInput[];
   runtimeAgents?: InlineAgentInput[];
@@ -118,7 +124,8 @@ export type MergeProfileConfigurationResult = {
    * They run only in an environment build; the rest are session setup commands.
    */
   environmentSetupCommandCount?: number;
-  encryptedSecrets?: Record<string, EncryptedEnvelope>;
+  /** Legacy RSA envelopes, or KMS envelopes bound to their row AAD. */
+  encryptedSecrets?: Record<string, AadBoundEnvelope>;
   mcpServers?: McpServerForSession[];
   skills?: MergedSkillForSession[];
   agents?: MergedAgentForSession[];
@@ -167,7 +174,7 @@ async function verifyProfileIdAccessible(
  */
 type Layer = {
   envVars: Record<string, string>;
-  secrets: Record<string, EncryptedEnvelope>;
+  secrets: Record<string, AadBoundEnvelope>;
   networkSecrets: NetworkSecrets;
   commands: string[];
   mcpServers: McpServerForSession[];
@@ -178,6 +185,7 @@ type Layer = {
 };
 
 type ProfileLayerData = {
+  profileId: string;
   vars: Awaited<ReturnType<typeof getVarsForSession>>;
   commands: string[];
   mcpServers: McpServerForSession[];
@@ -189,17 +197,23 @@ type ProfileLayerData = {
 
 function profileToLayer(data: ProfileLayerData): Layer {
   const envVars: Record<string, string> = {};
-  const secrets: Record<string, EncryptedEnvelope> = {};
+  const secrets: Record<string, AadBoundEnvelope> = {};
   const networkSecrets: NetworkSecrets = {};
   for (const variable of data.vars) {
     if (variable.delivery === 'network') {
-      networkSecrets[variable.key] = storedNetworkSecret({
-        ...variable,
-        allowedHosts: variable.allowedHosts ?? null,
-        locations: variable.locations ?? null,
-      });
+      networkSecrets[variable.key] = storedNetworkSecret(
+        {
+          ...variable,
+          allowedHosts: variable.allowedHosts ?? null,
+          locations: variable.locations ?? null,
+        },
+        () => buildAgentProfileNetworkSecretAad(data.profileId, variable.key)
+      );
     } else if (variable.isSecret) {
-      secrets[variable.key] = encryptedEnvelopeSchema.parse(JSON.parse(variable.value));
+      secrets[variable.key] = bindEnvelopeAad(
+        anyEncryptedEnvelopeSchema.parse(JSON.parse(variable.value)),
+        () => buildAgentProfileVarAad(data.profileId, variable.key)
+      );
     } else {
       envVars[variable.key] = variable.value;
     }
@@ -316,7 +330,7 @@ function environmentToLayer(environment: EnvironmentSessionLayer | undefined): L
  */
 function mergeLayers(layers: Layer[]): MergeProfileConfigurationResult {
   const envVars: Record<string, string> = {};
-  const secrets: Record<string, EncryptedEnvelope> = {};
+  const secrets: Record<string, AadBoundEnvelope> = {};
   const networkSecrets: NetworkSecrets = {};
   const commands: string[] = [];
   const mcpByName = new Map<string, McpServerForSession>();
@@ -544,14 +558,14 @@ export type ClientMcpServerValue =
   | {
       type: 'local';
       command: string[];
-      environment?: Record<string, StoredMcpSecretValue>;
+      environment?: Record<string, SessionMcpSecretValue>;
       enabled?: boolean;
       timeout?: number;
     }
   | {
       type: 'remote';
       url: string;
-      headers?: Record<string, StoredMcpSecretValue>;
+      headers?: Record<string, SessionMcpSecretValue>;
       enabled?: boolean;
       timeout?: number;
     };

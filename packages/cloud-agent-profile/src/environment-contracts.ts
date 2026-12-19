@@ -1,7 +1,7 @@
 import { SETUP_SCRIPT_LIMITS } from './setup-script';
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
-import type { EncryptedEnvelope } from '@kilocode/encryption';
+import type { AadBoundEnvelope } from '@kilocode/encryption';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import type {
   NetworkSecretInput,
@@ -57,13 +57,6 @@ export const ENVIRONMENT_LIMITS = {
 } as const;
 
 export const ENVIRONMENT_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-export const encryptedEnvelopeSchema = z.object({
-  encryptedData: z.string(),
-  encryptedDEK: z.string(),
-  algorithm: z.literal('rsa-aes-256-gcm'),
-  version: z.literal(1),
-});
 
 /**
  * Keys the sandbox runtime owns. Mirrors `RESERVED_ENV_VARS` and
@@ -202,7 +195,8 @@ export type EnvironmentUpdateInput = {
 /** The primitives a repository environment contributes to a session. */
 export type EnvironmentSessionLayer = {
   envVars?: Record<string, string>;
-  encryptedSecrets?: Record<string, EncryptedEnvelope>;
+  /** Legacy RSA envelopes, or KMS envelopes bound to their row AAD. */
+  encryptedSecrets?: Record<string, AadBoundEnvelope>;
   networkSecrets?: NetworkSecrets;
   setupCommands?: string[];
   /**
@@ -256,7 +250,8 @@ type EnvironmentBuildInputBase = {
   reference: EnvironmentReference;
   commands: string[];
   plainVars: Record<string, string>;
-  encryptedSecrets: Record<string, EncryptedEnvelope>;
+  /** Legacy RSA envelopes, or KMS envelopes bound to their row AAD. */
+  encryptedSecrets: Record<string, AadBoundEnvelope>;
   networkSecrets?: NetworkSecrets;
   /**
    * The environment's saved allocation key, unvalidated. Build admission

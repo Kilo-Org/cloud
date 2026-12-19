@@ -3,7 +3,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { STS_KILOCLAW_PLATFORM_GMAIL_OIDC_READ } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import type { HonoContext } from '../types';
-import { validateOidcToken } from '../auth/oidc';
+import { verifyOidcToken } from '../auth/oidc';
 import {
   PlatformCredentialError,
   kiloclawPlatformCredential,
@@ -62,35 +62,49 @@ pushRoute.post('/user/:userId', async c => {
     }
     throw error;
   }
-  const emailRes = await c.env.KILOCLAW.fetch(
+  const emailPromise = c.env.KILOCLAW.fetch(
     new Request(
       `https://kiloclaw/api/platform/gmail-oidc-email?userId=${encodeURIComponent(userId)}`,
       { headers: { [credential.header]: credential.value } }
     )
   );
+  const emailLookup = emailPromise.then(async emailRes => {
+    if (!emailRes.ok) {
+      console.error(`[gmail-push] OIDC email lookup failed for user ${userId}: ${emailRes.status}`);
+      return null;
+    }
 
-  if (!emailRes.ok) {
-    console.error(`[gmail-push] OIDC email lookup failed for user ${userId}: ${emailRes.status}`);
-    return c.json({ ok: true }, 200);
-  }
-
-  const { gmailPushOidcEmail }: { gmailPushOidcEmail: string | null } = await emailRes.json();
-  if (!gmailPushOidcEmail) {
-    // User has disconnected Gmail — acknowledge so Pub/Sub stops retrying.
-    // The watch will expire on its own; no point building a retry backlog.
-    console.warn(`[gmail-push] No OIDC email configured for user ${userId}, acking stale delivery`);
-    return c.json({ ok: true }, 200);
-  }
-
-  // Validate Google OIDC token: issuer, per-user audience, and SA email.
+    const { gmailPushOidcEmail }: { gmailPushOidcEmail: string | null } = await emailRes.json();
+    if (!gmailPushOidcEmail) {
+      // User has disconnected Gmail — acknowledge so Pub/Sub stops retrying.
+      // The watch will expire on its own; no point building a retry backlog.
+      console.warn(
+        `[gmail-push] No OIDC email configured for user ${userId}, acking stale delivery`
+      );
+    }
+    return gmailPushOidcEmail;
+  });
+  // Validate Google OIDC token (issuer, per-user audience) concurrently with the
+  // independent platform lookup of the expected service-account email.
   const perUserAudience = `${c.env.OIDC_AUDIENCE_BASE}/push/user/${encodeURIComponent(userId)}`;
-  const oidcResult = await validateOidcToken(
-    c.req.header('authorization'),
-    perUserAudience,
-    gmailPushOidcEmail
-  );
+  const [gmailPushOidcEmail, oidcResult] = await Promise.all([
+    emailLookup,
+    verifyOidcToken(c.req.header('authorization'), perUserAudience),
+  ]);
+
+  if (!gmailPushOidcEmail) {
+    return c.json({ ok: true }, 200);
+  }
+
   if (!oidcResult.valid) {
     console.warn(`[gmail-push] OIDC validation failed for user ${userId}: ${oidcResult.error}`);
+    return c.json({ ok: true }, 200);
+  }
+
+  // Prevent cross-project forgery: the verified JWT email must match the
+  // victim's stored service-account email.
+  if (oidcResult.email !== gmailPushOidcEmail) {
+    console.warn(`[gmail-push] OIDC validation failed for user ${userId}: Unexpected email`);
     return c.json({ ok: true }, 200);
   }
 

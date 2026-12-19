@@ -183,6 +183,39 @@ async function resolveManualAnalysisRepository(
   return lookup.success ? { token: lookup.token, githubRepo: finding.repo_full_name } : null;
 }
 
+/**
+ * Repository, owner config, and secrets are independent lookups against separate backends, so
+ * they run concurrently once admission and actor checks complete. `allSettled` keeps a failure
+ * in one lookup from becoming an unhandled rejection while the caller applies its precedence.
+ */
+async function loadManualAnalysisPrerequisites(params: {
+  env: CloudflareEnv;
+  db: WorkerDb;
+  finding: SecurityFindingRecord;
+  actorUserId: string;
+  owner: QueueOwner;
+  ctx?: ExecutionContext;
+}) {
+  const readCallbackToken =
+    params.env.ENVIRONMENT === 'development'
+      ? readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx)
+      : undefined;
+  const [repository, config, nextAuthSecret, callbackTokenSecret] = await Promise.allSettled([
+    resolveManualAnalysisRepository(
+      params.env,
+      params.db,
+      params.finding,
+      params.actorUserId,
+      params.owner,
+      params.ctx
+    ),
+    getSecurityAgentConfigForOwner(params.db, params.owner),
+    readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
+    readCallbackToken,
+  ]);
+  return { repository, config, nextAuthSecret, callbackTokenSecret } as const;
+}
+
 export async function processManualAnalysisStart(params: {
   db: WorkerDb;
   env: CloudflareEnv;
@@ -321,23 +354,19 @@ export async function processManualAnalysisStart(params: {
   let repository: ManualAnalysisRepository | null;
   let config: Awaited<ReturnType<typeof getSecurityAgentConfigForOwner>>;
   let nextAuthSecret: string;
-  const readCallbackToken = () =>
-    params.env.ENVIRONMENT === 'development'
-      ? readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx)
-      : undefined;
   let callbackTokenSecret: string | undefined;
 
   if (isActiveRestart) {
-    try {
-      repository = await resolveManualAnalysisRepository(
-        params.env,
-        params.db,
-        finding,
-        actor.id,
-        owner,
-        params.ctx
-      );
-    } catch (error) {
+    const prerequisites = await loadManualAnalysisPrerequisites({
+      env: params.env,
+      db: params.db,
+      finding,
+      actorUserId: actor.id,
+      owner,
+      ctx: params.ctx,
+    });
+    if (prerequisites.repository.status === 'rejected') {
+      const error: unknown = prerequisites.repository.reason;
       if (!(error instanceof RetryableManualAnalysisStartError) || !params.isFinalAttempt) {
         throw error;
       }
@@ -355,6 +384,7 @@ export async function processManualAnalysisStart(params: {
       await releaseOrphanedStartReservation(params.db, finding.id);
       return { status: 'failed', resultCode: 'TEMP_TOKEN_FAILURE' };
     }
+    repository = prerequisites.repository.value;
     if (!repository) {
       await settlePreparedActiveRestartClaim(params.db, {
         findingId: finding.id,
@@ -365,12 +395,16 @@ export async function processManualAnalysisStart(params: {
       await releaseOrphanedStartReservation(params.db, finding.id);
       return { status: 'token-missing' };
     }
-
-    [config, nextAuthSecret, callbackTokenSecret] = await Promise.all([
-      getSecurityAgentConfigForOwner(params.db, owner),
-      readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-      readCallbackToken(),
-    ]);
+    if (prerequisites.config.status === 'rejected') throw prerequisites.config.reason;
+    if (prerequisites.nextAuthSecret.status === 'rejected') {
+      throw prerequisites.nextAuthSecret.reason;
+    }
+    if (prerequisites.callbackTokenSecret.status === 'rejected') {
+      throw prerequisites.callbackTokenSecret.reason;
+    }
+    config = prerequisites.config.value;
+    nextAuthSecret = prerequisites.nextAuthSecret.value;
+    callbackTokenSecret = prerequisites.callbackTokenSecret.value;
 
     const authToken = await generateControlToken(
       actor,
@@ -405,16 +439,16 @@ export async function processManualAnalysisStart(params: {
       return { status: 'duplicate' };
     }
 
-    try {
-      repository = await resolveManualAnalysisRepository(
-        params.env,
-        params.db,
-        finding,
-        actor.id,
-        owner,
-        params.ctx
-      );
-    } catch (error) {
+    const prerequisites = await loadManualAnalysisPrerequisites({
+      env: params.env,
+      db: params.db,
+      finding,
+      actorUserId: actor.id,
+      owner,
+      ctx: params.ctx,
+    });
+    if (prerequisites.repository.status === 'rejected') {
+      const error: unknown = prerequisites.repository.reason;
       if (!(error instanceof RetryableManualAnalysisStartError) || !params.isFinalAttempt) {
         throw error;
       }
@@ -431,6 +465,7 @@ export async function processManualAnalysisStart(params: {
       await releaseOrphanedStartReservation(params.db, finding.id);
       return { status: 'failed', resultCode: 'TEMP_TOKEN_FAILURE' };
     }
+    repository = prerequisites.repository.value;
     if (!repository) {
       await transitionManualAnalysisQueueFromStart(params.db, {
         findingId: finding.id,
@@ -442,12 +477,16 @@ export async function processManualAnalysisStart(params: {
       await releaseOrphanedStartReservation(params.db, finding.id);
       return { status: 'token-missing' };
     }
-
-    config = await getSecurityAgentConfigForOwner(params.db, owner);
-    [nextAuthSecret, callbackTokenSecret] = await Promise.all([
-      readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-      readCallbackToken(),
-    ]);
+    if (prerequisites.config.status === 'rejected') throw prerequisites.config.reason;
+    if (prerequisites.nextAuthSecret.status === 'rejected') {
+      throw prerequisites.nextAuthSecret.reason;
+    }
+    if (prerequisites.callbackTokenSecret.status === 'rejected') {
+      throw prerequisites.callbackTokenSecret.reason;
+    }
+    config = prerequisites.config.value;
+    nextAuthSecret = prerequisites.nextAuthSecret.value;
+    callbackTokenSecret = prerequisites.callbackTokenSecret.value;
   }
 
   const resolvedModels = resolveSecurityAgentModels(config);

@@ -1194,6 +1194,52 @@ describe('receipt reconciliation', () => {
     expect(seen).toHaveLength(0);
   });
 
+  it('flushes validated receipt writes in one bounded D1 batch instead of one per row', async () => {
+    const projectId = benchmarkProjectId({ scope: 'user', slug: 'pool-one', routerId: ROUTER_ID });
+    const rows = [
+      ['batch-r1', 'a1111111-1111-4111-8111-111111111111', 'b1111111-1111-4111-8111-111111111111'],
+      ['batch-r2', 'a2222222-2222-4222-8222-222222222222', 'b2222222-2222-4222-8222-222222222222'],
+      ['batch-r3', 'a3333333-3333-4333-8333-333333333333', 'b3333333-3333-4333-8333-333333333333'],
+    ] as const;
+    for (const [index, [id, usageId, assignmentId]] of rows.entries())
+      seedAdmitted({
+        id,
+        usageId,
+        assignmentId,
+        model: 'vendor/alpha',
+        projectId,
+        updatedAt: `2026-01-01T00:00:0${index}.000Z`,
+      });
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url.includes(RECEIPT_PATH)) {
+        const body = BenchmarkUsageReceiptRequestSchema.parse(await request.json());
+        return new Response(
+          JSON.stringify({ receipts: body.usageIds.map(id => receipt(id, 'vendor/alpha')) }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('{}', { status: 200 });
+    };
+    let batches = 0;
+    const counting = new Proxy(db, {
+      get(target, property) {
+        if (property === 'batch')
+          return async (statements: D1PreparedStatement[]) => {
+            batches += 1;
+            return target.batch(statements);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    const summary = await reconcilePaidUsageReceipts(paidBindings(counting), { fetchImpl });
+    expect(summary).toEqual({ recorded: 3, pending: 0, mismatched: 0 });
+    // All three independent receipt statement groups are flushed in a single D1 batch.
+    expect(batches).toBe(1);
+  });
+
   it('books a platform-covered receipt through the reconciler and credits no owner', async () => {
     // A covered call has no paying pool request; the reconciler must still book it (its
     // native read reports the run's benchmark organization) and must not add to any owner's
@@ -3423,6 +3469,147 @@ describe('paid request staging liveness', () => {
     expect(liveRequestCount()).toBe(1);
     expect(passes).toBeGreaterThan(20);
   }, 120_000);
+
+  it('decodes each plan pair bitset at most once per staging pass', async () => {
+    const [requestId] = seedPreparingRequests(1);
+    const request = sqlite
+      .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
+      .get(requestId) as never;
+    const originalAtob = globalThis.atob;
+    const atobSpy = vi.fn((text: string) => originalAtob(text));
+    vi.stubGlobal('atob', atobSpy);
+    try {
+      const staged = await stagePaidBenchmarkRequest(
+        paidBindings(db) as never,
+        request,
+        singlePairPlan(),
+        { budgetSlots: Number.MAX_SAFE_INTEGER }
+      );
+      expect(staged.status).toBe('staged');
+      // One pair has two bitsets (`missing`, `covered`); base staging re-decoded them on every
+      // slot classification, so this is bounded by pair count rather than slot count.
+      expect(atobSpy.mock.calls.length).toBe(2);
+    } finally {
+      vi.stubGlobal('atob', originalAtob);
+    }
+  });
+
+  it('batches active liveness/run-status reads and reconciles active requests concurrently', async () => {
+    const at = new Date().toISOString();
+    for (let index = 0; index < 3; index += 1) {
+      const requestId = crypto.randomUUID();
+      const runId = paidRunIdForRequest('efficient', requestId);
+      sqlite
+        .prepare(
+          `INSERT INTO paid_benchmark_requests
+            (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+              engine_identity, status, quote_id, estimate_microdollars, maximum_microdollars,
+              charged_microdollars, plan_cases, staged_cases, pause_reason, actor_user_id,
+              context, created_at, updated_at, activated_at)
+          VALUES (?, 'user', ?, NULL, 'efficient', ?, 'pool-v1', ?, 'active', ?, 0, 0, 0,
+            1, 1, NULL, ?, '{}', ?, ?, ?)`
+        )
+        .run(
+          requestId,
+          `user-${index}`,
+          crypto.randomUUID(),
+          ENGINE,
+          `quote-${index}`,
+          `user-${index}`,
+          at,
+          at,
+          at
+        );
+      sqlite
+        .prepare(
+          `INSERT INTO paid_benchmark_request_cases
+            (request_id, engine_identity, model, variant, rep, case_id, status,
+              covered_by_kilo, charged_microdollars, reason, updated_at)
+          VALUES (?, ?, 'vendor/alpha', 'high', 0, 'case-a', 'running', 0, 0, NULL, ?)`
+        )
+        .run(requestId, ENGINE, at);
+      sqlite
+        .prepare(
+          `INSERT INTO benchmark_runs
+            (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
+              max_concurrency, repetitions, engine_identity, benchmark_user_id,
+              benchmark_org_id, admission_marker)
+          VALUES (?, 'efficient', 'decider', 'platform', 'running', ?, 0.7, 1, 0, 3, ?,
+            'bot-internal-1', 'bench-org', ?)`
+        )
+        .run(runId, at, ENGINE, crypto.randomUUID());
+    }
+
+    const captured: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let release: (() => void) | null = null;
+    const twoInFlight = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const instrumented = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sqlText: string) => {
+            captured.push(sqlText);
+            const statement = target.prepare(sqlText);
+            if (!sqlText.includes('SELECT * FROM paid_benchmark_requests WHERE id = ?'))
+              return statement;
+            return {
+              bind: (...values: never[]) => {
+                const bound = statement.bind(...values);
+                return {
+                  run: () => bound.run(),
+                  all: () => bound.all(),
+                  raw: (options?: never) => bound.raw(options),
+                  first: async (column?: string) => {
+                    inFlight += 1;
+                    maxInFlight = Math.max(maxInFlight, inFlight);
+                    if (inFlight >= 2) release?.();
+                    else {
+                      const fallback = setTimeout(() => release?.(), 0);
+                      await twoInFlight;
+                      clearTimeout(fallback);
+                    }
+                    try {
+                      return await (column === undefined ? bound.first() : bound.first(column));
+                    } finally {
+                      inFlight -= 1;
+                    }
+                  },
+                } as unknown as D1PreparedStatement;
+              },
+            } as unknown as D1PreparedStatement;
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(instrumented));
+    expect(summary.failed).toEqual([]);
+    expect(summary.closed).toEqual([]);
+    // One bounded liveness query for every active request, not one per request.
+    expect(captured.filter(sql => sql.includes('FROM json_each(?) AS ids'))).toHaveLength(1);
+    // One run-status query for the batch, and no per-request status/liveness query.
+    expect(
+      captured.filter(
+        sql => sql.includes('SELECT id, status FROM benchmark_runs') && sql.includes('json_each')
+      )
+    ).toHaveLength(1);
+    const perRequestRunStatus = captured.filter(sql =>
+      sql.includes('SELECT status FROM benchmark_runs WHERE id = ?')
+    );
+    expect(perRequestRunStatus).toEqual([]);
+    expect(
+      captured.some(
+        sql => sql.includes('AS backfill_queued') && !sql.includes('FROM json_each(?) AS ids')
+      )
+    ).toBe(false);
+    // Active requests were reconciled concurrently, bounded by the reconcile concurrency cap.
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+  });
 
   /** One single-pair efficient plan (the widest shape a pool can hold for one pair). */
   function singlePairPlan(): PaidBenchmarkPlan {

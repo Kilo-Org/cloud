@@ -748,4 +748,103 @@ describe('getModelCapabilities', () => {
     expect(result.get('pool/extra')?.contextLength).toBe(4096);
     expect(result.get('a/chat')?.isActive).toBe(true);
   });
+
+  it('reuses the pre-materialized map and frozen rows on warm-cache hits', async () => {
+    const { kv } = makeKv({
+      model_capabilities_v2:
+        '{"a/chat":{"inputModalities":["image_url"],"contextLength":8192,"isActive":true},' +
+        '"b/chat":{"inputModalities":["text"],"contextLength":16384,"isActive":false},' +
+        '"constructor":{"inputModalities":[],"contextLength":null,"isActive":null,"absent":true}}',
+    });
+    const env = makeEnv(null);
+    env.AUTO_ROUTING_CONFIG = kv;
+
+    const first = await getModelCapabilities(env);
+    const firstRow = first.get('a/chat');
+    const firstModalities = firstRow?.inputModalities;
+    expect(firstRow).toBeDefined();
+    expect(first.has('byok/private-model')).toBe(false);
+    expect(first.has('constructor')).toBe(false);
+    expect(Object.isFrozen(firstRow)).toBe(true);
+    expect(Object.isFrozen(firstModalities)).toBe(true);
+
+    const second = await getModelCapabilities(env, {
+      additionalModelIds: ['a/chat', 'constructor'],
+    });
+    expect(second).toBe(first);
+    expect(second.get('a/chat')).toBe(firstRow);
+    expect(second.get('a/chat')?.inputModalities).toBe(firstModalities);
+    expect(dbWhere).not.toHaveBeenCalled();
+    expect(kv.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('shallow-copies a partial miss without mutating the cached map or row references', async () => {
+    const { kv } = makeKv({
+      model_capabilities_v2: JSON.stringify({
+        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
+        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
+      }),
+    });
+    dbWhere.mockImplementation(() =>
+      Promise.resolve([
+        {
+          openrouterId: 'pool/vision',
+          inputModalities: ['image'],
+          contextLength: 65536,
+          isActive: true,
+        },
+      ])
+    );
+    const env = makeEnv(null);
+    env.AUTO_ROUTING_CONFIG = kv;
+
+    const warm = await getModelCapabilities(env);
+    const warmRow = warm.get('a/chat');
+    const result = await getModelCapabilities(env, { additionalModelIds: ['pool/vision'] });
+    expect(result).not.toBe(warm);
+    expect(result.get('a/chat')).toBe(warmRow);
+    expect(result.get('pool/vision')?.inputModalities.has('image')).toBe(true);
+    expect(Object.isFrozen(result.get('pool/vision'))).toBe(true);
+    expect(warm.size).toBe(2);
+    expect(warm.has('pool/vision')).toBe(false);
+  });
+
+  it('returns the cached map directly when a miss resolves to no rows and still writes the tombstone', async () => {
+    dbWhere.mockImplementation(() => Promise.resolve([]));
+    const { kv, store } = makeKv({
+      model_capabilities_v2: JSON.stringify({
+        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
+        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
+      }),
+    });
+    const env = makeEnv(null);
+    env.AUTO_ROUTING_CONFIG = kv;
+
+    const warm = await getModelCapabilities(env);
+    const result = await getModelCapabilities(env, { additionalModelIds: ['byok/private-model'] });
+    expect(result).toBe(warm);
+    expect(result.has('byok/private-model')).toBe(false);
+    expect(dbWhere).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(store.get('model_capabilities_v2') as string)).toMatchObject({
+      'byok/private-model': { absent: true },
+    });
+  });
+
+  it('rebuilds the materialized map after clearModelCapabilitiesCache', async () => {
+    const { kv } = makeKv({
+      model_capabilities_v2: JSON.stringify({
+        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
+        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
+      }),
+    });
+    const env = makeEnv(null);
+    env.AUTO_ROUTING_CONFIG = kv;
+
+    const first = await getModelCapabilities(env);
+    clearModelCapabilitiesCache();
+    const second = await getModelCapabilities(env);
+    expect(second).not.toBe(first);
+    expect(second.get('a/chat')).not.toBe(first.get('a/chat'));
+    expect(second.get('a/chat')?.contextLength).toBe(8192);
+  });
 });

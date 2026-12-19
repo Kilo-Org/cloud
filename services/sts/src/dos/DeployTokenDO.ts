@@ -71,6 +71,7 @@ import {
 } from '../constants';
 import * as schema from '../db/deploy-token-schema';
 import { sha256Base64Url } from '../crypto/hash';
+import { selectDeployTokenScriptTags } from '../deploy-tokens/script-selection';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
@@ -686,28 +687,12 @@ export class DeployTokenDO extends DurableObject<Env> {
       return UNAVAILABLE;
     }
     const { script } = input;
-    const { scriptTags } = grant;
-    let selectedTags: readonly string[] | undefined;
-    if (script !== undefined) {
-      const tag =
-        scriptTags !== undefined && Object.hasOwn(scriptTags, script) && scriptTags[script];
-      if (!tag) {
-        console.error('sts: deploy token refused: the grant maps no script tag for this Worker', {
-          workload: caller.workload,
-          script,
-        });
-        return { status: 'refused', reason: 'script_not_allowed' };
-      }
-      selectedTags = [tag];
-    } else if (scriptTags !== undefined) {
-      if (grant.allowAllScripts !== true) {
-        console.error('sts: deploy token refused: a scoped grant minted without a script', {
-          workload: caller.workload,
-        });
-        return { status: 'refused', reason: 'script_not_allowed' };
-      }
-      selectedTags = Object.values(scriptTags);
+    const selection = selectDeployTokenScriptTags(grant, script);
+    if (!selection.ok) {
+      console.error('sts: deploy token: script not allowed', { workload: caller.workload, script });
+      return { status: 'refused', reason: selection.reason };
     }
+    const { selectedTags } = selection;
     // Defense in depth past the loader: a reserved tag may only be minted by its dedicated
     // workload under its own script name, and account-wide Scripts Write only by the sole
     // allowlisted exceptions, whatever a (stale or direct) grant maps. This runs before any

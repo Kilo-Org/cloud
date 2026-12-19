@@ -9,7 +9,15 @@ import {
   MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE,
   MAX_ISOLATE_DISTINCT_PER_MINUTE,
   MAX_OVERFLOW_KEYS,
+  OVERFLOW_ACTOR,
+  OVERFLOW_KEY_GLOB,
+  OVERFLOW_KEY_PREFIX,
   TOKEN_DENIED_REASONS,
+  collapsedOverflowDenial,
+  isOverflowKey,
+  overflowBucketPrefix,
+  overflowBucketRange,
+  overflowKey,
   type Denial,
   type DenialCount,
   type DeployTokenDenial,
@@ -87,6 +95,76 @@ function buffer() {
     },
   };
 }
+
+describe('denial overflow key contract', () => {
+  it('keeps exact persisted key shapes and half-open bucket ranges for every bucket', () => {
+    const buckets = allOverflowBuckets();
+    expect(buckets).toHaveLength(MAX_OVERFLOW_KEYS);
+    expect(OVERFLOW_KEY_GLOB).toBe(`${OVERFLOW_KEY_PREFIX}*`);
+    expect(OVERFLOW_ACTOR).toBe('overflow');
+
+    const actor = 'actor:with:colons';
+    const keys = buckets.map(bucket => overflowKey({ ...bucket, actor }));
+    expect(new Set(keys).size).toBe(keys.length);
+
+    for (const [index, bucket] of buckets.entries()) {
+      const denial: Denial = { ...bucket, actor };
+      const key = keys[index];
+      const prefix = overflowBucketPrefix(denial);
+      const range = overflowBucketRange(denial);
+
+      expect(prefix).toBe(key.slice(0, key.length - actor.length));
+      expect(range).toEqual({ start: prefix, end: `${prefix.slice(0, -1)};` });
+      expect(key >= range.start && key < range.end).toBe(true);
+      expect(isOverflowKey(key)).toBe(true);
+      expect(isOverflowKey(`collapsed:${prefix}${actor}`)).toBe(false);
+
+      for (const otherKey of keys) {
+        if (otherKey === key) continue;
+        expect(otherKey < range.start || otherKey >= range.end).toBe(true);
+      }
+
+      const collapsed = collapsedOverflowDenial(denial);
+      expect(collapsed).toMatchObject({
+        channel: denial.channel,
+        actor: OVERFLOW_ACTOR,
+        claims: {},
+      });
+      expect(overflowKey(collapsed)).toBe(`${prefix}${OVERFLOW_ACTOR}`);
+    }
+
+    const bundleBase = {
+      channel: 'http' as const,
+      reason: 'identity_rejected' as const,
+      actor: 'ci',
+      claims: {},
+    };
+    expect(overflowKey(bundleBase)).toBe('overflow:http:identity_rejected:ci');
+    expect(overflowKey({ ...bundleBase, kind: 'bundle' as const })).toBe(
+      'overflow:http:identity_rejected:ci'
+    );
+    expect(overflowKey({ ...bundleBase, kind: 'token' as const })).toBe(
+      'overflow:http:token:identity_rejected:ci'
+    );
+    expect(overflowKey({ ...bundleBase, kind: 'github_app_token' as const })).toBe(
+      'overflow:http:github_app_token:identity_rejected:ci'
+    );
+    expect(
+      overflowKey({
+        ...bundleBase,
+        kind: 'deploy_token' as const,
+        operation: 'revoke' as const,
+      })
+    ).toBe('overflow:http:deploy_token:revoke:identity_rejected:ci');
+    expect(
+      overflowKey({
+        ...bundleBase,
+        kind: 'db_migration_lease' as const,
+        operation: 'create' as const,
+      })
+    ).toBe('overflow:http:db_migration_lease:create:identity_rejected:ci');
+  });
+});
 
 describe('isolate denial buffer', () => {
   it('sends one record per distinct denial per minute and counts the replays', async () => {
@@ -602,7 +680,7 @@ describe('isolate denial buffer', () => {
     ).toEqual([]);
   });
 
-  it('keeps a caller named overflow in a per-actor row until the bucket cap', async () => {
+  it('keeps a caller named overflow separate from the collapsed row until the bucket cap', async () => {
     const subject = buffer();
     const denial = (actor: string): Denial => ({
       channel: 'http',
@@ -615,7 +693,8 @@ describe('isolate denial buffer', () => {
     for (let index = 0; index < perActorCap; index += 1) {
       await subject.add(denial(`actor-${index}`));
     }
-    // The 20 distinct actors, including the one named `overflow`, each keep a per-actor row.
+    // The 20 distinct actors, including the one named `overflow`, each keep a per-actor row;
+    // the buffer keeps a genuine actor named `overflow` apart from the collapsed actor-less row.
     expect(subject.sent.flat().map(entry => entry.denial.actor)).toEqual([
       'overflow',
       ...Array.from({ length: perActorCap }, (_, index) => `actor-${index}`),

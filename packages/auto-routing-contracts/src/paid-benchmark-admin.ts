@@ -15,7 +15,7 @@ import { AutoRouterSchema } from './router';
  * the labels the worker cannot resolve (pool name, owner label) from PostgreSQL.
  */
 
-/** Worker admin paths behind the internal admin secret. */
+/** Worker admin paths governed by scoped STS admin.read/admin.write service tokens. */
 export const PAID_BENCHMARK_ADMIN_PATH = '/admin/paid-requests';
 export const PAID_BENCHMARK_ADMIN_PROGRESS_PATH = '/admin/paid-requests/progress';
 export const PAID_BENCHMARK_ADMIN_PAUSE_PATH = '/admin/paid-requests/pause';

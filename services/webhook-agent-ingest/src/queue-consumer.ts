@@ -701,6 +701,9 @@ async function processWebhookMessage(
 
       case 'retry':
         canRetryInitiate = true;
+        if (initiateAction.retryAfterSeconds !== undefined) {
+          prepareRetryDelaySeconds = initiateAction.retryAfterSeconds;
+        }
         throw new Error(initiateAction.errorMessage);
 
       case 'throw':

@@ -69,11 +69,15 @@ const NotModifiedBundleSchema = z.strictObject({
 });
 
 /** Non-retryable: the caller cannot get a bundle until its identity or policy changes. */
-export const BUNDLE_DENIED_REASONS = [
+export const CALLER_DENIED_REASONS = [
   'identity_rejected',
   'unknown_workload',
   'environment_mismatch',
 ] as const;
+export type CallerDeniedReason = (typeof CALLER_DENIED_REASONS)[number];
+
+/** Non-retryable: the caller cannot get a bundle until its identity or policy changes. */
+export const BUNDLE_DENIED_REASONS = CALLER_DENIED_REASONS;
 
 /** Retryable: the caller should retry after `retryAfterSeconds` and keep serving its last good copy. */
 export const BUNDLE_UNAVAILABLE_REASONS = [

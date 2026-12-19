@@ -65,9 +65,10 @@ export type BenchmarkPayer = z.infer<typeof BenchmarkPayerSchema>;
  * - `usageId` is minted here and becomes `microdollar_usage.id` verbatim, so a replayed HTTP
  *   call cannot double-charge and a receipt is looked up by that one value.
  *
- * The assignment is signed as an HMAC over {@link benchmarkGatewayAssignmentParts} with
- * {@link BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE}; it is the only payer/identity source the
- * gateway accepts for a case request.
+ * In production the Worker's scoped STS workload/service token authenticates this assignment to
+ * the gateway; it is the only payer/identity source the gateway accepts for a case request.
+ * {@link benchmarkGatewayAssignmentParts} HMAC signing with
+ * {@link BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE} is retained only for the legacy sender drain.
  */
 export const BenchmarkGatewayAssignmentSchema = BenchmarkCaseInvocationSchema.extend({
   api: BenchmarkInferenceApiSchema,

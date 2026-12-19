@@ -287,6 +287,12 @@ describe('GET/POST /device identity-store connection reuse', () => {
     const { context, promises } = waitUntilCollector();
     const session = createIdentityStoreSession('unused', context);
     const eventsAtStart: string[] = [];
+    const checks: {
+      step: 'available' | 'start';
+      domain: string | null;
+      clientEnded: boolean | undefined;
+      endedEvent: boolean;
+    }[] = [];
     const deps = deviceDepsFor(session, {
       entrySession: {
         accountId: 'account-1',
@@ -299,13 +305,22 @@ describe('GET/POST /device identity-store connection reuse', () => {
       methods: ssoMethods(
         async domain => {
           eventsAtStart.push(`available:${domain}`);
-          expect(clients[0]?.ended).toBe(true);
-          expect(events).toContain('end:1');
+          checks.push({
+            step: 'available',
+            domain,
+            clientEnded: clients[0]?.ended,
+            endedEvent: events.includes('end:1'),
+          });
           return true;
         },
         async () => {
-          expect(clients[0]?.ended).toBe(true);
           events.push('start');
+          checks.push({
+            step: 'start',
+            domain: null,
+            clientEnded: clients[0]?.ended,
+            endedEvent: events.includes('end:1'),
+          });
           return { outcome: 'started', workosConnectionId: 'conn_1' };
         }
       ),
@@ -324,6 +339,10 @@ describe('GET/POST /device identity-store connection reuse', () => {
     );
     expect(response.status).toBe(200);
     expect(eventsAtStart).toEqual(['available:example.com']);
+    expect(checks).toEqual([
+      { step: 'available', domain: 'example.com', clientEnded: true, endedEvent: true },
+      { step: 'start', domain: null, clientEnded: true, endedEvent: true },
+    ]);
     expect(events.indexOf('end:1')).toBeLessThan(events.indexOf('start'));
     expect(promises).toHaveLength(1);
     await drain(promises);
@@ -333,7 +352,11 @@ describe('GET/POST /device identity-store connection reuse', () => {
   it('releases the connection before the no-passkey SSO availability check on POST', async () => {
     const { context, promises } = waitUntilCollector();
     const session = createIdentityStoreSession('unused', context);
-    const checked: string[] = [];
+    const checked: {
+      domain: string;
+      clientEnded: boolean | undefined;
+      endedEvent: boolean;
+    }[] = [];
     const deps = deviceDepsFor(session, {
       readDeviceCode: async () => ({
         outcome: 'pending_third_party',
@@ -354,8 +377,11 @@ describe('GET/POST /device identity-store connection reuse', () => {
         sessionId: '9f0a1f5e-6f5e-4f5e-8f5e-000000000001',
       }),
       methods: ssoMethods(async domain => {
-        checked.push(domain);
-        expect(clients[0]?.ended).toBe(true);
+        checked.push({
+          domain,
+          clientEnded: clients[0]?.ended,
+          endedEvent: events.includes('end:1'),
+        });
         return false;
       }),
     });
@@ -374,7 +400,7 @@ describe('GET/POST /device identity-store connection reuse', () => {
       deps
     );
     expect(response.status).toBe(200);
-    expect(checked).toEqual(['example.com']);
+    expect(checked).toEqual([{ domain: 'example.com', clientEnded: true, endedEvent: true }]);
     expect(promises).toHaveLength(1);
     await drain(promises);
     expect(clients[0]?.ended).toBe(true);
@@ -384,7 +410,7 @@ describe('GET/POST /device identity-store connection reuse', () => {
     const { context, promises } = waitUntilCollector();
     const session = createIdentityStoreSession('unused', context);
     const cookie = randomCredential();
-    const starts: string[] = [];
+    const starts: { clientEnded: boolean | undefined; endedEvent: boolean }[] = [];
     const deps = deviceDepsFor(session, {
       readDeviceCode: async () => ({
         outcome: 'pending',
@@ -416,8 +442,10 @@ describe('GET/POST /device identity-store connection reuse', () => {
       methods: ssoMethods(
         async () => true,
         async () => {
-          starts.push('start');
-          expect(clients[0]?.ended).toBe(true);
+          starts.push({
+            clientEnded: clients[0]?.ended,
+            endedEvent: events.includes('end:1'),
+          });
           return { outcome: 'started', workosConnectionId: 'conn_1' };
         }
       ),
@@ -441,7 +469,7 @@ describe('GET/POST /device identity-store connection reuse', () => {
       deps
     );
     expect(response.status).toBe(200);
-    expect(starts).toEqual(['start']);
+    expect(starts).toEqual([{ clientEnded: true, endedEvent: true }]);
     expect(promises).toHaveLength(1);
     await drain(promises);
     expect(clients[0]?.ended).toBe(true);

@@ -123,6 +123,8 @@ beforeAll(async () => {
   );
   await owner.query(`VACUUM (ANALYZE) uts.${OLD_PARTITION}`);
   const app = await db.connect('uts_app_a');
+  // Seeding 20k rows must not depend on the app role's 5 s statement timeout under suite load.
+  await app.query('SET statement_timeout = 0');
   await app.query(
     `INSERT INTO uts.audit_events (event_id, event_type, event)
      SELECT ids.id, $1, jsonb_set($2::jsonb, '{id}', to_jsonb(ids.id::text))

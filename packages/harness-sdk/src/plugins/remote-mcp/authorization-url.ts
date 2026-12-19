@@ -1,4 +1,5 @@
 import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
+import { isLoopbackHostname, isNonPublicHostname, parseIpv4 } from './authorization-host.js';
 
 /** An OAuth authorization URL the plugin refuses to hand to a browser. */
 class RemoteMcpAuthorizationUrlError extends Error {
@@ -8,222 +9,205 @@ class RemoteMcpAuthorizationUrlError extends Error {
   }
 }
 
-const parseOctet = (part: string): number => (/^\d{1,3}$/u.test(part) ? Number(part) : Number.NaN);
+interface HttpAuthority {
+  readonly protocol: 'http:' | 'https:';
+  readonly authority: string;
+}
 
-const isOctet = (octet: number): boolean => Number.isInteger(octet) && octet >= 0 && octet <= 255;
+interface HostAuthority {
+  readonly protocol: 'http:' | 'https:';
+  readonly hostname: string;
+  readonly port: string;
+  readonly hasCredentials: boolean;
+}
 
-const parseIpv4 = (hostname: string): readonly number[] | undefined => {
-  const parts = hostname.split('.');
-  if (parts.length !== 4) {
+interface HttpUrlParts {
+  readonly protocol: 'http:' | 'https:';
+  readonly hostname: string;
+  readonly origin: string;
+  readonly hasCredentials: boolean;
+}
+
+const asciiHostname = /^[a-z0-9._-]+$/u;
+const bracketedIpv6 = /^\[[0-9a-f:.]+\]$/u;
+const portDigits = /^\d+$/u;
+const canonicalIpv4 = /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/u;
+const numericLastLabel = /^(?:\d+|0x[0-9a-f]*)$/u;
+const schemePrefix = /^(?<scheme>[a-z][a-z0-9+.-]*):/iu;
+const authorityEndPattern = /[/?#\\]/u;
+
+const parseBracketedHostPort = (
+  hostPort: string
+): { hostname: string; port: string } | undefined => {
+  const close = hostPort.indexOf(']');
+  if (close === -1) {
     return undefined;
   }
-  const octets = parts.map(parseOctet);
-  return octets.every(isOctet) ? octets : undefined;
-};
-
-const isNonPublicIpv4 = ([first = 0, second = 0, third = 0]: readonly number[]): boolean =>
-  first === 0 ||
-  first === 10 ||
-  first === 127 ||
-  (first === 100 && second >= 64 && second <= 127) ||
-  (first === 169 && second === 254) ||
-  (first === 172 && second >= 16 && second <= 31) ||
-  (first === 192 && second === 0 && third === 0) ||
-  (first === 192 && second === 0 && third === 2) ||
-  (first === 192 && second === 88 && third === 99) ||
-  (first === 192 && second === 168) ||
-  (first === 198 && (second === 18 || second === 19)) ||
-  (first === 198 && second === 51 && third === 100) ||
-  (first === 203 && second === 0 && third === 113) ||
-  first >= 224;
-
-const ipv4Tail = /(?<address>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/u;
-
-const embeddedIpv6Groups = (ipv4: readonly number[]): string => {
-  const [first = 0, second = 0, third = 0, fourth = 0] = ipv4;
-  return `${((first << 8) | second).toString(16)}:${((third << 8) | fourth).toString(16)}`;
-};
-
-const expandEmbeddedIpv4 = (hostname: string): string | undefined => {
-  const address = ipv4Tail.exec(hostname)?.groups?.['address'];
-  if (address === undefined) {
-    return hostname;
+  const hostname = hostPort.slice(0, close + 1).toLowerCase();
+  if (!bracketedIpv6.test(hostname)) {
+    return undefined;
   }
-  const ipv4 = parseIpv4(address);
-  return ipv4 === undefined
-    ? undefined
-    : `${hostname.slice(0, -address.length)}${embeddedIpv6Groups(ipv4)}`;
-};
-
-const parseIpv6Groups = (part: string): readonly number[] | undefined => {
-  if (part === '') {
-    return [];
+  const afterBracket = hostPort.slice(close + 1);
+  if (afterBracket === '') {
+    return { hostname, port: '' };
   }
-  const groups = part.split(':');
-  return groups.every(group => /^[0-9a-f]{1,4}$/iu.test(group))
-    ? groups.map(group => Number.parseInt(group, 16))
+  return afterBracket.startsWith(':')
+    ? { hostname, port: afterBracket.slice(1) }
     : undefined;
 };
 
-const joinIpv6Halves = (halves: readonly string[]): readonly number[] | undefined => {
-  const [leftPart = '', rightPart] = halves;
-  const left = parseIpv6Groups(leftPart);
-  const right = rightPart === undefined ? [] : parseIpv6Groups(rightPart);
-  if (left === undefined || right === undefined) {
+const parseUnbracketedHostPort = (
+  hostPort: string
+): { hostname: string; port: string } | undefined => {
+  const colon = hostPort.indexOf(':');
+  if (colon !== -1 && hostPort.includes(':', colon + 1)) {
     return undefined;
   }
-  if (rightPart === undefined) {
-    return left.length === 8 ? left : undefined;
-  }
-  const missing = 8 - left.length - right.length;
-  return missing < 0 ? undefined : [...left, ...Array.from({ length: missing }, () => 0), ...right];
-};
-
-const expandIpv6 = (hostname: string): readonly number[] | undefined => {
-  const withoutZone = hostname.split('%')[0] ?? '';
-  const expanded = expandEmbeddedIpv4(withoutZone);
-  if (expanded === undefined) {
+  const hostname = (colon === -1 ? hostPort : hostPort.slice(0, colon)).toLowerCase();
+  if (!asciiHostname.test(hostname)) {
     return undefined;
   }
-  const halves = expanded.split('::');
-  return halves.length > 2 ? undefined : joinIpv6Halves(halves);
+  return { hostname, port: colon === -1 ? '' : hostPort.slice(colon + 1) };
 };
 
-const isZeroLeadingIpv6 = (groups: readonly number[]): boolean =>
-  groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0;
+const parseHostPort = (
+  hostPort: string
+): { hostname: string; port: string } | undefined =>
+  hostPort.startsWith('[')
+    ? parseBracketedHostPort(hostPort)
+    : parseUnbracketedHostPort(hostPort);
 
-const hex = (digits: string): number => Number.parseInt(digits, 16);
-
-const isReservedIpv6 = ([first = 0, second = 0, third = 0]: readonly number[]): boolean =>
-  (first === hex('0100') && second === 0 && third === 0) ||
-  (first === hex('2001') && (second === 0 || second === hex('0DB8'))) ||
-  (first === hex('2001') && second === hex('0002') && third === 0) ||
-  (first & hex('FFF0')) === hex('3FF0') ||
-  first === hex('3FFE');
-
-const isNonPublicIpv6Scope = ([first = 0]: readonly number[]): boolean =>
-  (first & hex('FE00')) === hex('FC00') ||
-  (first & hex('FFC0')) === hex('FE80') ||
-  (first & hex('FFC0')) === hex('FEC0') ||
-  (first & hex('FF00')) === hex('FF00');
-
-const isNonPublicTranslationIpv6 = ([first = 0, second = 0]: readonly number[]): boolean =>
-  (first === hex('0064') && second === hex('FF9B')) || first === hex('2002');
-
-const isNonPublicIpv6 = (hostname: string): boolean => {
-  const groups = expandIpv6(hostname);
-  return (
-    groups === undefined ||
-    isZeroLeadingIpv6(groups) ||
-    isReservedIpv6(groups) ||
-    isNonPublicIpv6Scope(groups) ||
-    isNonPublicTranslationIpv6(groups)
-  );
+const isNonCanonicalHostname = (hostname: string): boolean => {
+  if (hostname.startsWith('[')) {
+    return false;
+  }
+  const normalized = hostname.replace(/\.+$/u, '');
+  if (parseIpv4(normalized) !== undefined) {
+    return !canonicalIpv4.test(normalized);
+  }
+  const lastLabel = normalized.slice(normalized.lastIndexOf('.') + 1);
+  return numericLastLabel.test(lastLabel);
 };
 
-const NON_PUBLIC_SUFFIXES = [
-  'corp',
-  'home',
-  'home.arpa',
-  'internal',
-  'intranet',
-  'lan',
-  'local',
-  'localdomain',
-  'localhost',
-] as const;
-
-const withoutBrackets = (hostname: string): string =>
-  hostname.endsWith(']') && hostname.startsWith('[') ? hostname.slice(1, -1) : hostname;
-
-const normalizeHostname = (raw: string): string =>
-  withoutBrackets(raw.toLowerCase()).replace(/\.+$/u, '');
-
-const hasNonPublicSuffix = (hostname: string): boolean =>
-  NON_PUBLIC_SUFFIXES.some(suffix => hostname === suffix || hostname.endsWith(`.${suffix}`));
-
-const nonPublicAddress = (hostname: string): boolean | undefined => {
-  const ipv4 = parseIpv4(hostname);
-  if (ipv4 !== undefined) {
-    return isNonPublicIpv4(ipv4);
+const parsePortNumber = (rawPort: string): number | undefined => {
+  if (!portDigits.test(rawPort)) {
+    return undefined;
   }
-  if (/^[0-9.]+$/u.test(hostname)) {
-    return true;
-  }
-  return hostname.includes(':') ? isNonPublicIpv6(hostname) : undefined;
+  const port = Number(rawPort);
+  return Number.isSafeInteger(port) && port <= 65_535 ? port : undefined;
 };
 
-const isNonPublicHostname = (rawHostname: string): boolean => {
-  const hostname = normalizeHostname(rawHostname);
-  if (hostname === '' || hasNonPublicSuffix(hostname)) {
-    return true;
+const isDefaultPort = (protocol: 'http:' | 'https:', port: string): boolean =>
+  (protocol === 'https:' && port === '443') || (protocol === 'http:' && port === '80');
+
+const canonicalPort = (protocol: 'http:' | 'https:', rawPort: string): string | undefined => {
+  if (rawPort === '') {
+    return '';
   }
-  const address = nonPublicAddress(hostname);
-  return address ?? !hostname.includes('.');
+  const port = parsePortNumber(rawPort);
+  if (port === undefined) {
+    return undefined;
+  }
+  const canonical = String(port);
+  return isDefaultPort(protocol, canonical) ? '' : canonical;
 };
 
-const isLoopbackIpv4 = ([
-  first = 0,
-  second = 0,
-  third = 0,
-  fourth = 0,
-]: readonly number[]): boolean => first === 127 && second === 0 && third === 0 && fourth === 1;
-
-const isLoopbackIpv6 = (hostname: string): boolean => {
-  const groups = expandIpv6(hostname);
-  return groups !== undefined && groups.slice(0, 7).every(group => group === 0) && groups[7] === 1;
+const httpProtocolOf = (name: string | undefined): 'http:' | 'https:' | undefined => {
+  if (name === 'https') {
+    return 'https:';
+  }
+  return name === 'http' ? 'http:' : undefined;
 };
 
-const isLoopbackHostname = (rawHostname: string): boolean => {
-  const hostname = normalizeHostname(rawHostname);
-  if (hostname === 'localhost') {
-    return true;
+const authorityOf = (afterSlashes: string): string | undefined => {
+  const end = afterSlashes.search(authorityEndPattern);
+  const authority = end === -1 ? afterSlashes : afterSlashes.slice(0, end);
+  return authority === '' ? undefined : authority;
+};
+
+const splitHttpHref = (href: string): HttpAuthority | undefined => {
+  const match = schemePrefix.exec(href);
+  const protocol = httpProtocolOf(match?.groups?.['scheme']?.toLowerCase());
+  if (protocol === undefined) {
+    return undefined;
   }
-  const ipv4 = parseIpv4(hostname);
-  if (ipv4 !== undefined) {
-    return isLoopbackIpv4(ipv4);
+  const remainder = href.slice(match?.[0].length ?? 0);
+  if (!remainder.startsWith('//')) {
+    return undefined;
   }
-  return hostname.includes(':') && isLoopbackIpv6(hostname);
+  const authority = authorityOf(remainder.slice(2));
+  return authority === undefined ? undefined : { protocol, authority };
+};
+
+const parseAuthority = (split: HttpAuthority): HostAuthority | undefined => {
+  const at = split.authority.lastIndexOf('@');
+  const hostPort = at === -1 ? split.authority : split.authority.slice(at + 1);
+  const parsed = parseHostPort(hostPort);
+  if (parsed === undefined || isNonCanonicalHostname(parsed.hostname)) {
+    return undefined;
+  }
+  const port = canonicalPort(split.protocol, parsed.port);
+  if (port === undefined) {
+    return undefined;
+  }
+  return { protocol: split.protocol, hostname: parsed.hostname, port, hasCredentials: at !== -1 };
+};
+
+const parseHttpUrl = (url: URL): HttpUrlParts | undefined => {
+  const { href } = url;
+  const split = splitHttpHref(href);
+  if (split === undefined) {
+    return undefined;
+  }
+  const parsed = parseAuthority(split);
+  if (parsed === undefined) {
+    return undefined;
+  }
+  const portSuffix = parsed.port === '' ? '' : `:${parsed.port}`;
+  return {
+    protocol: parsed.protocol,
+    hostname: parsed.hostname,
+    origin: `${parsed.protocol}//${parsed.hostname}${portSuffix}`,
+    hasCredentials: parsed.hasCredentials,
+  };
 };
 
 const reject = (reason: string): never => {
   throw new RemoteMcpAuthorizationUrlError(reason);
 };
 
-const rejectCredentialsAndScheme = (authorizationUrl: URL): void => {
-  if (authorizationUrl.username !== '' || authorizationUrl.password !== '') {
+const parseRequiredHttpUrl = (url: URL, message: string): HttpUrlParts =>
+  parseHttpUrl(url) ?? reject(message);
+
+const rejectCredentials = (authorization: HttpUrlParts, raw: URL): void => {
+  if (authorization.hasCredentials || raw.username !== '' || raw.password !== '') {
     reject('Remote MCP OAuth authorization URL must not include credentials.');
-  }
-  if (authorizationUrl.protocol !== 'http:' && authorizationUrl.protocol !== 'https:') {
-    reject(
-      `Remote MCP OAuth authorization URL must use http or https, not ${authorizationUrl.protocol}`
-    );
   }
 };
 
-const allowSameOrigin = (authorizationUrl: URL, serverUrl: URL): boolean => {
-  if (authorizationUrl.origin !== serverUrl.origin) {
+const allowSameOrigin = (authorization: HttpUrlParts, server: HttpUrlParts): boolean => {
+  if (authorization.origin !== server.origin) {
     return false;
   }
   return (
-    authorizationUrl.protocol === 'https:' ||
-    (serverUrl.protocol === 'http:' && isLoopbackHostname(serverUrl.hostname))
+    authorization.protocol === 'https:' ||
+    (server.protocol === 'http:' && isLoopbackHostname(server.hostname))
   );
 };
 
-const isPlaintextDowngrade = (authorizationUrl: URL, serverUrl: URL): boolean =>
-  authorizationUrl.protocol === 'http:' &&
-  serverUrl.protocol === 'https:' &&
-  authorizationUrl.hostname === serverUrl.hostname;
+const isPlaintextDowngrade = (authorization: HttpUrlParts, server: HttpUrlParts): boolean =>
+  authorization.protocol === 'http:' &&
+  server.protocol === 'https:' &&
+  authorization.hostname === server.hostname;
 
-const assertCrossOriginAllowed = (authorizationUrl: URL, serverUrl: URL): void => {
-  if (authorizationUrl.protocol !== 'https:') {
-    if (isPlaintextDowngrade(authorizationUrl, serverUrl)) {
+const assertCrossOriginAllowed = (authorization: HttpUrlParts, server: HttpUrlParts): void => {
+  if (authorization.protocol !== 'https:') {
+    if (isPlaintextDowngrade(authorization, server)) {
       reject('Remote MCP OAuth authorization URL must not downgrade an HTTPS server to HTTP.');
     }
     reject('Remote MCP OAuth authorization URL must use HTTPS across origins.');
   }
-  if (isNonPublicHostname(authorizationUrl.hostname)) {
+  if (isNonPublicHostname(authorization.hostname)) {
     reject('Remote MCP OAuth authorization URL must use a public host.');
   }
 };
@@ -235,14 +219,22 @@ const assertCrossOriginAllowed = (authorizationUrl: URL, serverUrl: URL): void =
  * cross-origin endpoints must be public HTTPS origins.
  */
 const assertAllowedAuthorizationUrl = (authorizationUrl: URL, serverUrl: URL): void => {
-  rejectCredentialsAndScheme(authorizationUrl);
-  if (authorizationUrl.origin === serverUrl.origin) {
-    if (allowSameOrigin(authorizationUrl, serverUrl)) {
-      return;
-    }
+  const authorization = parseRequiredHttpUrl(
+    authorizationUrl,
+    'Remote MCP OAuth authorization URL must be a well-formed http or https URL.'
+  );
+  rejectCredentials(authorization, authorizationUrl);
+  const server = parseRequiredHttpUrl(
+    serverUrl,
+    'Remote MCP server URL must be a well-formed http or https URL.'
+  );
+  if (authorization.origin !== server.origin) {
+    assertCrossOriginAllowed(authorization, server);
+    return;
+  }
+  if (!allowSameOrigin(authorization, server)) {
     reject('Remote MCP OAuth authorization URL must not downgrade an HTTPS server to HTTP.');
   }
-  assertCrossOriginAllowed(authorizationUrl, serverUrl);
 };
 
 const urlFrom = (serverUrl: string | URL): URL =>
@@ -257,23 +249,48 @@ const guardAuthorizationProvider = <P extends OAuthClientProvider>(
   provider: P,
   serverUrl: string | URL
 ): P => {
-  const server = urlFrom(serverUrl);
-  return new Proxy(provider, {
-    get(target, property) {
-      const value: unknown = Reflect.get(target, property, target);
-      if (property === 'redirectToAuthorization' && typeof value === 'function') {
-        return async (authorizationUrl: URL): Promise<void> => {
-          assertAllowedAuthorizationUrl(authorizationUrl, server);
-          await Reflect.apply(value, target, [authorizationUrl]);
-        };
-      }
-      if (typeof value === 'function') {
-        const bound: unknown = value.bind(target);
-        return bound;
-      }
-      return value;
-    },
-  });
+  let server: URL | undefined = typeof serverUrl === 'string' ? undefined : serverUrl;
+  const resolveServer = (): URL => (server ??= urlFrom(serverUrl));
+  // An empty proxy target keeps method binding valid when the provider is frozen.
+  // eslint-disable-next-line typescript/no-unsafe-type-assertion
+  return new Proxy(
+    {},
+    {
+      get(_target, property) {
+        const value: unknown = Reflect.get(provider, property, provider);
+        if (property === 'redirectToAuthorization' && typeof value === 'function') {
+          return async (authorizationUrl: URL): Promise<void> => {
+            assertAllowedAuthorizationUrl(authorizationUrl, resolveServer());
+            await Reflect.apply(value, provider, [authorizationUrl]);
+          };
+        }
+        if (typeof value === 'function') {
+          const bound: unknown = value.bind(provider);
+          return bound;
+        }
+        return value;
+      },
+      set(_target, property, value) {
+        return Reflect.set(provider, property, value, provider);
+      },
+      has(_target, property) {
+        return Reflect.has(provider, property);
+      },
+      deleteProperty(_target, property) {
+        return Reflect.deleteProperty(provider, property);
+      },
+      defineProperty(_target, property, descriptor) {
+        return Reflect.defineProperty(provider, property, descriptor);
+      },
+      ownKeys() {
+        return Reflect.ownKeys(provider);
+      },
+      getOwnPropertyDescriptor(_target, property) {
+        const descriptor = Reflect.getOwnPropertyDescriptor(provider, property);
+        return descriptor === undefined ? undefined : { ...descriptor, configurable: true };
+      },
+    }
+  ) as P;
 };
 
 export {

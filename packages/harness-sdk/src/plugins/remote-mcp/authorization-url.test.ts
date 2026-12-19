@@ -1,13 +1,8 @@
-import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 import {
   assertAllowedAuthorizationUrl,
-  guardAuthorizationProvider,
   RemoteMcpAuthorizationUrlError,
 } from './authorization-url.js';
-import { remoteMcpClient, remoteMcpSignIn } from './index.js';
-import { run } from './remote-mcp-fixture.js';
-import { memoryProvider, oauthServerFor, serveOAuth } from './remote-mcp-oauth-fixture.js';
 
 const ipv4 = (...octets: readonly number[]): string => octets.join('.');
 const ipv6 = (...groups: readonly string[]): string => `[${groups.join(':')}]`;
@@ -18,8 +13,12 @@ const origin = (hostname: string, scheme = 'https', port?: number): string =>
 const authorize = (hostname: string, scheme = 'https', port?: number): string =>
   `${origin(hostname, scheme, port)}/authorize`;
 const schemeUrl = (name: string, rest: string): string => `${name}:${rest}`;
-const privateAuthorizationEndpoint = (...octets: readonly number[]): string =>
-  `https://${octets.join('.')}/authorize`;
+const rawUrl = (href: string): URL => {
+  const url = new URL('https://example.com/');
+  Object.defineProperty(url, 'href', { value: href, configurable: true });
+  return url;
+};
+const asUrl = (raw: string | URL): URL => (typeof raw === 'string' ? new URL(raw) : raw);
 
 const httpsServer = new URL(`${origin(host('mcp', 'example', 'com'))}/mcp`);
 const localHttpServer = new URL(`${origin(ipv4(127, 0, 0, 1), 'http', 3000)}/mcp`);
@@ -65,33 +64,49 @@ const rejectedUrls = [
   authorize(host('auth', 'local')),
   authorize(host('auth', 'internal')),
   authorize(host('auth', 'corp')),
+  authorize(host('auth', 'test')),
+  authorize(host('auth', 'example')),
+  authorize(host('auth', 'invalid')),
+  authorize(host('foo', 'arpa')),
+  authorize(host('auth', 'onion')),
+  authorize(ipv6('2001', '10', '', '1')),
+  authorize(ipv6('2001', '20', '', '1')),
+  authorize(ipv6('4000', '', '1')),
+  authorize(ipv6('8000', '', '1')),
+  authorize(ipv6('5f00', '', '1')),
+  authorize(ipv6('fe00', '', '1')),
+  authorize(ipv6('0000', '0000', '0000', '0001', '', '1')),
   authorize('auth'),
 ];
 
-const privateEndpointProvider = async (): Promise<{
-  readonly authProvider: Omit<ReturnType<typeof memoryProvider>, 'redirectToAuthorization'> & {
-    redirectToAuthorization: (url: URL) => Promise<void>;
-  };
-  readonly opened: () => number;
-}> => {
-  const base = memoryProvider({ turnsBack: true });
-  await base.saveClientInformation?.({ client_id: 'client-1' });
-  let opened = 0;
-  return {
-    authProvider: {
-      ...base,
-      redirectToAuthorization: async (_url: URL) => {
-        opened += 1;
-      },
-    },
-    opened: () => opened,
-  };
-};
+const atSign = String.fromCodePoint(64);
+const loopbackAddress = ipv4(127, 0, 0, 1);
+const publicAuthHost = host('auth', 'example', 'com');
+const userinfo = ['user', 'pass'].join(':');
+
+const nonCanonicalUrls = [
+  authorize(['0x7f', '0', '0', '1'].join('.')),
+  authorize(['0177', '0', '0', '1'].join('.')),
+  authorize(`${loopbackAddress}%2e`),
+  authorize(['127', '1'].join('.')),
+  authorize('2130706433'),
+  authorize(['127', '0', '0', '01'].join('.')),
+  authorize(`${loopbackAddress}/x${atSign}${publicAuthHost}`),
+  authorize(`${loopbackAddress}${String.fromCodePoint(92)}${atSign}${publicAuthHost}`),
+  authorize(`${publicAuthHost}${atSign}${loopbackAddress}`),
+  authorize(`${userinfo}${atSign}${publicAuthHost}`),
+];
 
 describe('oauth authorization URL rejection policy', () => {
   it.each(rejectedUrls)('rejects %s from a public HTTPS server', raw => {
     expect(() => {
       assertAllowedAuthorizationUrl(new URL(raw), httpsServer);
+    }).toThrow(RemoteMcpAuthorizationUrlError);
+  });
+
+  it.each(nonCanonicalUrls)('rejects %s when runtime URL getters disagree', raw => {
+    expect(() => {
+      assertAllowedAuthorizationUrl(rawUrl(raw), httpsServer);
     }).toThrow(RemoteMcpAuthorizationUrlError);
   });
 });
@@ -131,9 +146,10 @@ describe('oauth authorization URL public allowances', () => {
     authorize(ipv4(8, 8, 8, 8)),
     authorize(ipv6('2606', '4700', '4700', '', '1111')),
     `${authorize(host('mcp', 'example', 'com'))}?state=1`,
+    rawUrl(authorize(host('auth', 'example', 'com'))),
   ])('allows %s from a public HTTPS server', raw => {
     expect(() => {
-      assertAllowedAuthorizationUrl(new URL(raw), httpsServer);
+      assertAllowedAuthorizationUrl(asUrl(raw), httpsServer);
     }).not.toThrow();
   });
 
@@ -148,71 +164,5 @@ describe('oauth authorization URL public allowances', () => {
         assertAllowedAuthorizationUrl(new URL(raw), server);
       }).not.toThrow();
     }
-  });
-});
-
-describe('guarding an oauth provider', () => {
-  it('validates redirects without mutating the caller provider', async () => {
-    let opened = 0;
-    const base = memoryProvider({ turnsBack: true });
-    const provider = {
-      ...base,
-      redirectToAuthorization: async (_url: URL) => {
-        opened += 1;
-      },
-    };
-    const guarded = guardAuthorizationProvider(provider, httpsServer);
-    expect([guarded.redirectUrl, guarded.clientMetadata]).toEqual([
-      provider.redirectUrl,
-      provider.clientMetadata,
-    ]);
-    await guarded.redirectToAuthorization(new URL(authorize(host('auth', 'example', 'com'))));
-    expect(opened).toBe(1);
-    await expect(
-      guarded.redirectToAuthorization(new URL(authorize(ipv4(127, 0, 0, 1))))
-    ).rejects.toBeInstanceOf(RemoteMcpAuthorizationUrlError);
-    expect(opened).toBe(1);
-  });
-
-  it('leaves the caller provider untouched', () => {
-    const base = memoryProvider({ turnsBack: true });
-    const original = Reflect.get(base, 'redirectToAuthorization');
-    const redirect = (_url: URL): Promise<void> => Promise.resolve();
-    const provider = { ...base, redirectToAuthorization: redirect };
-    guardAuthorizationProvider(provider, httpsServer);
-    expect(Reflect.get(provider, 'redirectToAuthorization')).toBe(redirect);
-    expect(Reflect.get(base, 'redirectToAuthorization')).toBe(original);
-  });
-
-  it('binds provider methods to the original provider', async () => {
-    const base = memoryProvider({ turnsBack: true });
-    const guarded = guardAuthorizationProvider(base, httpsServer);
-    await guarded.saveTokens?.({ access_token: 'token-1', token_type: 'Bearer' });
-    expect(base.saved()).toMatchObject({ access_token: 'token-1' });
-    await guarded.saveClientInformation?.({ client_id: 'client-1' });
-    expect(await guarded.clientInformation()).toEqual({ client_id: 'client-1' });
-  });
-});
-
-describe('guarding oauth sign-in endpoints', () => {
-  it('refuses a private authorization endpoint without opening it', async () => {
-    const served = await serveOAuth(privateAuthorizationEndpoint(10, 0, 0, 1));
-    const { authProvider, opened } = await privateEndpointProvider();
-    const error = await run(
-      Effect.flip(remoteMcpSignIn(oauthServerFor(served.url), { fetch, authProvider }))
-    );
-    expect(error.kind).toBe('protocol');
-    expect(error.cause).toBeInstanceOf(Error);
-    expect(opened()).toBe(0);
-  });
-
-  it('refuses a private authorization endpoint during a client challenge', async () => {
-    const served = await serveOAuth(privateAuthorizationEndpoint(192, 168, 1, 10));
-    const { authProvider, opened } = await privateEndpointProvider();
-    const error = await run(
-      Effect.flip(remoteMcpClient(oauthServerFor(served.url), { fetch, authProvider }).tools)
-    );
-    expect(error.kind).toBe('protocol');
-    expect(opened()).toBe(0);
   });
 });

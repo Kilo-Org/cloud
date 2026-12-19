@@ -71,7 +71,10 @@ const withServer = <A>(
       const credential = yield* credentialFor(server, deps.token, deadline);
       const oauth = yield* authProviderFor(server, deps.authProvider);
       const connection = yield* Effect.acquireRelease(
-        Effect.sync(() => open({ server, deps, credential, oauth, deadline })),
+        Effect.try({
+          try: () => open({ server, deps, credential, oauth, deadline }),
+          catch: cause => failed(server, cause),
+        }),
         closed => Effect.ignore(Effect.tryPromise(() => closed.client.close()))
       );
       yield* connected(connection, server);

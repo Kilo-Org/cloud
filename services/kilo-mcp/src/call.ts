@@ -23,6 +23,7 @@ import {
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
 import {
   JsonRpcFailure,
+  ProtocolAuthorityFailure,
   type Catalog,
   type CatalogRow,
   type ForwardedAuth,
@@ -68,7 +69,7 @@ function assertScopedCall(
       throw new Error('Cloud Agent authority kind does not match the catalog');
     }
   } catch {
-    throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
+    throw new ProtocolAuthorityFailure(AUTHORITY_REFUSAL);
   }
 }
 
@@ -726,13 +727,13 @@ export async function callCatalogEndpoint(options: {
         !auth.cloudAgentAuthority.environmentSetup ||
         !Object.hasOwn(environmentSetupAgentOperations, operation)
       ) {
-        throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
+        throw new ProtocolAuthorityFailure(AUTHORITY_REFUSAL);
       }
     } else {
       try {
         scopedSchema = scopedSchemaFor(auth.cloudAgentAuthority, path);
       } catch {
-        throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
+        throw new ProtocolAuthorityFailure(AUTHORITY_REFUSAL);
       }
     }
   }

@@ -102,6 +102,7 @@ import { DelegationRefused } from './uts/delegation';
 import {
   InsufficientScopeError,
   JsonRpcFailure,
+  ProtocolAuthorityFailure,
   UnknownToolFailure,
   type Catalog,
   type ForwardedAuth,
@@ -1230,6 +1231,7 @@ async function handleRpcMessage(
           if (
             error instanceof JsonRpcFailure &&
             !(error instanceof UnknownToolFailure) &&
+            !(error instanceof ProtocolAuthorityFailure) &&
             error.code !== UNAUTHORIZED
           ) {
             return jsonRpcResult(id ?? 0, toolErrorResult(error, includeFeedback));

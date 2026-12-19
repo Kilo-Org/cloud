@@ -57,7 +57,7 @@ export async function loadPersonalSessionTree(
   await lockSessionRetirement(tx, kiloUserId, ids);
   if (
     (expectedCloudSessionId === undefined || phase === 'reserve') &&
-    !(await canCreateCliSessionForUser(tx, kiloUserId, 'share'))
+    !(await canCreateCliSessionForUser(tx, kiloUserId))
   )
     return { kind: 'not_found' };
   const rows = await tx

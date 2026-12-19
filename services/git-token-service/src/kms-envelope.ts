@@ -53,7 +53,6 @@ export type GitTokenKmsDecryptResult =
 
 type GitTokenKmsDecryptFailure = Exclude<GitTokenKmsDecryptResult, { status: 'available' }>;
 
-
 /**
  * Opens a `gcp-kms` envelope on `scm-oauth`. Callers reach this only after
  * `classifyEnvelope` returned `gcp-kms`, so no failure here falls back to RSA.

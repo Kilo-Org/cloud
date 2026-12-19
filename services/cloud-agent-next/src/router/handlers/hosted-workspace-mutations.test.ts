@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   mergeProfileConfiguration: vi.fn(),
   loadEnvironmentForSession: vi.fn(),
   getBuiltinAgentSettings: vi.fn(),
+  getCloudAgentUserSettings: vi.fn(),
   getModelContextLimits: vi.fn(),
   getWebSearchPreference: vi.fn(),
   assertRepositoryAccessBeforeSessionCreation: vi.fn(),
@@ -54,6 +55,7 @@ vi.mock('@kilocode/cloud-agent-profile', async importActual => ({
   mergeProfileConfiguration: mocks.mergeProfileConfiguration,
   loadEnvironmentForSession: mocks.loadEnvironmentForSession,
   getBuiltinAgentSettings: mocks.getBuiltinAgentSettings,
+  getCloudAgentUserSettings: mocks.getCloudAgentUserSettings,
   getModelContextLimits: mocks.getModelContextLimits,
   getWebSearchPreference: mocks.getWebSearchPreference,
 }));
@@ -247,6 +249,12 @@ describe('createHostedWorkspace profile preflight', () => {
     });
     mocks.loadEnvironmentForSession.mockResolvedValue({ status: 'none' });
     mocks.getBuiltinAgentSettings.mockResolvedValue({});
+    mocks.getCloudAgentUserSettings.mockResolvedValue({
+      builtinAgents: {},
+      modelContextLimits: {},
+      webSearchPreference: 'default',
+      autoGit: { autoCommit: true, autoBranch: true },
+    });
     mocks.getModelContextLimits.mockResolvedValue({});
     mocks.getWebSearchPreference.mockResolvedValue('default');
     mocks.createSessionWithLedger.mockResolvedValue({
@@ -394,6 +402,12 @@ describe('hosted workspace organization repositories', () => {
     mocks.getPgDb.mockReturnValue(sequenceDb([{ id: 'member' }], [{ worktreeId: workspaceId }]));
     mocks.createSessionWithLedger.mockResolvedValue({ cloudAgentSessionId, kiloSessionId });
     mocks.getBuiltinAgentSettings.mockResolvedValue({});
+    mocks.getCloudAgentUserSettings.mockResolvedValue({
+      builtinAgents: {},
+      modelContextLimits: {},
+      webSearchPreference: 'default',
+      autoGit: { autoCommit: true, autoBranch: true },
+    });
     mocks.getModelContextLimits.mockResolvedValue({});
     mocks.getWebSearchPreference.mockResolvedValue('default');
     resolve.mockResolvedValue({ success: true, primary, additional: [third, second] });

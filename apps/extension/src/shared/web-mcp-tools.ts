@@ -11,19 +11,6 @@ import type {
   WebMcpToolDescriptor,
 } from './tab-debugger';
 
-const webMcpDiscoveryValueSchema = z.object({
-  documentId: z.string(),
-  tools: z.array(
-    z.object({
-      description: z.string(),
-      inputSchema: z.unknown(),
-      name: z.string(),
-      origin: z.string(),
-      title: z.string(),
-    })
-  ),
-});
-
 /**
  * The two WebMCP hooks the page-family handlers take for
  * `browser_webmcp_list`/`browser_webmcp_call`, wired to the same injected
@@ -48,13 +35,7 @@ export const webMcpDispatchHooks = (
       : async (tabId: number): Promise<WebMcpDiscoveryResult | undefined> => {
           const discovery = await discoverWebMcpToolsInTab({ scriptingApi, tabId });
 
-          if (!discovery.ok) {
-            return undefined;
-          }
-
-          const parsed = webMcpDiscoveryValueSchema.safeParse(discovery.value);
-
-          return parsed.success ? parsed.data : undefined;
+          return discovery.ok ? discovery.value : undefined;
         },
   webMcpExecute:
     scriptingApi === undefined

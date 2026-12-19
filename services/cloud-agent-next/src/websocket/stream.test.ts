@@ -132,7 +132,7 @@ describe('stream handler replayEvents', () => {
       });
       const filters = { sessionId: SESSION_ID };
       await expect(
-        handler.replayEvents(ws, filters, undefined, undefined, {
+        handler.replayEvents(ws, filters, undefined, {
           filters,
           connectedAt: Date.now(),
           utsSid: 'abcdefab-0000-4000-8000-000000000001',
@@ -1251,6 +1251,33 @@ describe('stream handler handleStreamRequest', () => {
     expect(state.getPendingMessages().get('rebuild-message')).toEqual({ status: 'queued' });
   });
 
+  it('sends preparation snapshots once after connected with cursor-backed event ids', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const preparationSnapshot: StoredEvent = {
+      ...makeEvent(10, JSON.stringify({ type: 'preparing', properties: {} })),
+      stream_event_type: 'preparing',
+    };
+    const getPreparationSnapshots = vi.fn(async () => [preparationSnapshot]);
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      getPreparationSnapshots,
+      getUpdateCursor: () => 25,
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?replay=false', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    const frames = parseSentMessages(serverWs);
+    expect(getPreparationSnapshots).toHaveBeenCalledTimes(1);
+    expect(frames.map(frame => [frame.eventId, frame.streamEventType])).toEqual([
+      [0, 'connected'],
+      [10, 'preparing'],
+    ]);
+  });
+
   it.each([
     { client: 'fresh', completedPreparation: false },
     { client: 'stale queued A', completedPreparation: false },
@@ -1294,7 +1321,6 @@ describe('stream handler handleStreamRequest', () => {
       const serverWs = makeFakeWebSocket();
       mockWebSocketPair(serverWs);
       const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
-        reconcileMaterializedEvents: true,
         getPreparationSnapshots: async () => (completedPreparation ? [preparationSnapshot] : []),
         deriveCloudStatus: async () => ({ type: 'preparing' }),
         deriveSessionStatus: async () => ({ type: 'idle' }),
@@ -1326,16 +1352,31 @@ describe('stream handler handleStreamRequest', () => {
 
       const frames = serverWs.sentMessages.map(message => JSON.parse(message));
       for (const frame of frames) processSdkFrame(state, frame);
-      expect(frames.at(-2)).toMatchObject({
+      const connected = frames.find(frame => frame.streamEventType === 'connected');
+      expect(connected).toMatchObject({
         eventId: 0,
         streamEventType: 'connected',
-        data: { activeMessageId: null, cloudStatus: { type: 'preparing' } },
+        data: { cloudStatus: { type: 'preparing' } },
       });
+      expect(connected?.data).not.toHaveProperty('activeMessageId');
+      expect(frames.map(frame => frame.streamEventType)).toEqual(
+        completedPreparation
+          ? [
+              'cloud.message.queued',
+              'cloud.message.failed',
+              'connected',
+              'preparing',
+              'cloud.message.queued',
+            ]
+          : ['cloud.message.queued', 'cloud.message.failed', 'connected', 'cloud.message.queued']
+      );
       expect(frames.at(-1)).toMatchObject({
         streamEventType: 'cloud.message.queued',
         data: { messageId: 'B' },
       });
-      expect(state.getCloudStatus()).toEqual({ type: 'preparing' });
+      expect(state.getCloudStatus()).toEqual(
+        completedPreparation ? { type: 'ready' } : { type: 'preparing' }
+      );
       expect(state.getActivity()).toEqual({ type: 'idle' });
       expect(state.getStatus()).toEqual({ type: 'idle' });
       expect(state.getPreparationAttempts().map(attempt => attempt.status)).toEqual(
@@ -1366,7 +1407,11 @@ describe('stream handler handleStreamRequest', () => {
           SESSION_ID
         )
       );
-      expect(state.getCloudStatus()).toEqual({ type: 'error', message: 'B preparation failed' });
+      expect(state.getCloudStatus()).toEqual(
+        completedPreparation
+          ? { type: 'ready' }
+          : { type: 'error', message: 'B preparation failed' }
+      );
       expect(state.getActivity()).toEqual({ type: 'idle' });
       expect(state.getPendingMessages().get('B')).toMatchObject({
         status: 'failed',
@@ -1390,7 +1435,7 @@ describe('stream handler handleStreamRequest', () => {
       permissions: [],
     };
     const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
-      reconcileMaterializedEvents: true,
+      getUpdateCursor: () => 30,
       deriveCloudStatus: async () => ({ type: 'ready' }),
       deriveSessionStatus: async () => ({ type: 'busy' }),
       derivePendingInteractions: async () => pendingInteractions,
@@ -1541,7 +1586,6 @@ describe('stream handler handleStreamRequest', () => {
       const eq = makeFakeEventQueries(history);
       const insertSpy = vi.spyOn(eq, 'insert');
       const handler = createStreamHandler(doState, eq, SESSION_ID, {
-        reconcileMaterializedEvents: true,
         deriveCloudStatus: async () => ({ type: 'ready' }),
         deriveSessionStatus: async () => ({ type: 'busy' }),
         derivePendingInteractions: async () => ({ questions, permissions: [permission] }),
@@ -1554,8 +1598,9 @@ describe('stream handler handleStreamRequest', () => {
       );
 
       const frames = serverWs.sentMessages.map(message => JSON.parse(message));
-      expect(frames[0].streamEventType).toBe('connected');
-      expect(frames.slice(1)).toEqual(
+      const connectedIndex = frames.findIndex(frame => frame.streamEventType === 'connected');
+      expect(connectedIndex).toBe(query === '' ? 2 : 0);
+      expect(frames.slice(connectedIndex + 1)).toEqual(
         [
           ...questions.map(properties => ({
             type: 'question.asked',
@@ -1626,7 +1671,6 @@ describe('stream handler handleStreamRequest', () => {
       const serverWs = makeFakeWebSocket();
       mockWebSocketPair(serverWs);
       const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
-        reconcileMaterializedEvents: true,
         derivePendingInteractions: async () => ({
           questions: [
             {
@@ -1727,7 +1771,6 @@ describe('stream handler handleStreamRequest', () => {
         always: [],
       });
       const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
-        reconcileMaterializedEvents: true,
         deriveSessionStatus: async () => ({ type: 'idle' }),
         derivePendingInteractions: async () => pendingInteractions,
       });
@@ -1740,7 +1783,7 @@ describe('stream handler handleStreamRequest', () => {
 
       const frames = serverWs.sentMessages.map(message => JSON.parse(message));
       const connected = frames.find(frame => frame.streamEventType === 'connected');
-      expect(connected.data.activeMessageId).toBeNull();
+      expect(connected.data).not.toHaveProperty('activeMessageId');
       if (pendingInteractions)
         expect(connected.data.pendingInteractions).toEqual(pendingInteractions);
       else expect(connected.data).not.toHaveProperty('pendingInteractions');
@@ -1748,62 +1791,6 @@ describe('stream handler handleStreamRequest', () => {
       for (const frame of frames) processSdkFrame(state, frame);
       expect(state.getQuestion()).toBeNull();
       expect(state.getPermission()).toBeNull();
-    }
-  );
-
-  it.each(['fromId=20', 'replay=false'])(
-    'reconciles materialized updates and removals without replaying old turn events: %s',
-    async query => {
-      const serverWs = makeFakeWebSocket();
-      mockWebSocketPair(serverWs);
-      const events = [
-        makeKiloEvent(1, 'message.updated', { info: { id: 'assistant', role: 'assistant' } }),
-        makeKiloEvent(2, 'message.part.updated', {
-          part: { id: 'text', messageID: 'assistant', type: 'text', text: 'Complete answer' },
-        }),
-        makeKiloEvent(3, 'message.part.delta', {
-          messageID: 'assistant',
-          partID: 'text',
-          field: 'text',
-          delta: 'already materialized',
-        }),
-        makeKiloEvent(4, 'session.turn.close', { sessionID: 'ses_root', reason: 'completed' }),
-        makeKiloEvent(5, 'message.part.removed', { messageID: 'assistant', partID: 'old-tool' }),
-        makeKiloEvent(6, 'message.removed', { messageID: 'removed-message' }),
-        makeKiloEvent(7, 'autocommit_completed', {
-          messageId: 'user',
-          success: true,
-          commitHash: 'abc123',
-          message: 'Committed',
-        }),
-        makeKiloEvent(8, 'session.status', { sessionID: 'ses_root', status: { type: 'busy' } }),
-      ];
-      const handler = createStreamHandler(
-        makeFakeState(),
-        makeFakeEventQueries(events),
-        SESSION_ID,
-        {
-          reconcileMaterializedEvents: true,
-        }
-      );
-
-      await handler.handleStreamRequest(
-        new Request(`https://example.com/stream?${query}`, {
-          headers: { Upgrade: 'websocket' },
-        })
-      );
-
-      const frames = serverWs.sentMessages.map(message => JSON.parse(message));
-      const snapshots = frames.filter(frame => frame.streamEventType === 'kilocode');
-      expect(snapshots.map(frame => frame.data.type)).toEqual([
-        'message.updated',
-        'message.part.updated',
-        'autocommit_completed',
-        'message.part.removed',
-        'message.removed',
-      ]);
-      expect(snapshots.every(frame => frame.eventId === 0)).toBe(true);
-      expect(snapshots[1].data.properties.part.text).toBe('Complete answer');
     }
   );
 
@@ -1815,7 +1802,6 @@ describe('stream handler handleStreamRequest', () => {
       makeFakeEventQueries([makeKiloEvent(1, 'message.updated', { info: { id: 'assistant' } })]),
       SESSION_ID,
       {
-        reconcileMaterializedEvents: true,
         deriveQueuedMessages: async () => [
           {
             messageId: 'failed',
@@ -2015,7 +2001,7 @@ describe('stream handler handleStreamRequest', () => {
       const serverWs = makeFakeWebSocket();
       mockWebSocketPair(serverWs);
       const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
-        reconcileMaterializedEvents: true,
+        getUpdateCursor: () => 10,
         deriveQueuedMessages: async () => [
           {
             messageId: 'command',

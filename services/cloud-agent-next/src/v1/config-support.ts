@@ -45,12 +45,8 @@ export async function agentPublicKeyForWrite(
   ctx: SecretsExecutionContext | undefined,
   needed: boolean
 ): Promise<string> {
-  try {
-    return await agentPublicKeyBase64(env, ctx);
-  } catch (error) {
-    if (needed) throw error;
-    return '';
-  }
+  if (!needed) return '';
+  return agentPublicKeyBase64(env, ctx);
 }
 
 /**

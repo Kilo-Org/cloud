@@ -29,10 +29,14 @@ const ok = (stdout = '') => ({ stdout, stderr: '', exitCode: 0 });
 const raw = value => ({ ...ok(), stdoutBytes: Buffer.from(value) });
 let calls = [];
 let originUrl = '';
+let scenario = 'new';
 const git = async (args, options) => {
   calls.push(args);
   if (args.includes('remote') && args.includes('get-url')) return ok(originUrl + '\\n');
-  if (args.includes('ls-remote')) return ok(remoteTip + '\\trefs/heads/feature/work\\n');
+  if (args.includes('ls-remote'))
+    return ok(
+      (scenario === 'head' ? localHead : remoteTip) + '\\trefs/heads/feature/work\\n'
+    );
   if (args[0] === 'fetch') return ok();
   if (args[0] === 'update-ref' || args[0] === 'branch') return ok();
   if (args.includes('rev-parse')) {
@@ -40,8 +44,12 @@ const git = async (args, options) => {
     if (ref === 'HEAD^{commit}') return ok(localHead + '\\n');
     if (ref.endsWith('^^{commit}')) return ok(parent + '\\n');
     if (ref === localHead + '^{tree}') return ok(localTree + '\\n');
-    if (ref.endsWith('^{tree}')) return ok(otherTree + '\\n');
-    if (ref.startsWith('refs/remotes/')) return ok(parent + '\\n');
+    if (ref.endsWith('^{tree}'))
+      return ok((scenario === 'tree' ? localTree : otherTree) + '\\n');
+    if (ref.startsWith('refs/remotes/'))
+      return ok(
+        (scenario === 'head' ? localHead : scenario === 'tree' ? '9'.repeat(40) : parent) + '\\n'
+      );
     return { ...ok(), exitCode: 1 };
   }
   if (args.includes('merge-base')) return ok();
@@ -70,9 +78,10 @@ const git = async (args, options) => {
 };
 await mock.module(${JSON.stringify(join(import.meta.dir, 'utils.js'))}, () => ({ ...actual, git }));
 const { publishSignedCommit } = await import(${JSON.stringify(join(import.meta.dir, 'github-signed-commit.js'))});
-const run = async ({ remoteUrl, origin }) => {
+const run = async ({ remoteUrl, origin, scenario: runScenario = 'new' }) => {
   calls = [];
   originUrl = origin;
+  scenario = runScenario;
   const requests = [];
   const outcome = await publishSignedCommit({
     workspacePath: '/workspace',
@@ -93,7 +102,17 @@ const supplied = await run({
   origin: 'https://github.com/acme/other.git',
 });
 const fallback = await run({ origin: 'https://github.com/kilo-org/fallback.git' });
-console.log(JSON.stringify({ supplied, fallback }));
+const headPublished = await run({
+  remoteUrl: 'https://github.com/kilo-org/head-published.git',
+  origin: 'https://github.com/acme/other.git',
+  scenario: 'head',
+});
+const treePublished = await run({
+  remoteUrl: 'https://github.com/kilo-org/tree-published.git',
+  origin: 'https://github.com/acme/other.git',
+  scenario: 'tree',
+});
+console.log(JSON.stringify({ supplied, fallback, headPublished, treePublished }));
 `;
 
 type PublishRun = {
@@ -110,7 +129,12 @@ type PublishRun = {
   }>;
 };
 
-let result: { supplied: PublishRun; fallback: PublishRun };
+let result: {
+  supplied: PublishRun;
+  fallback: PublishRun;
+  headPublished: PublishRun;
+  treePublished: PublishRun;
+};
 let homeDirectory = '';
 
 beforeAll(async () => {
@@ -125,7 +149,7 @@ beforeAll(async () => {
   });
   const stderr = child.stderr.toString();
   expect(child.exitCode, stderr).toBe(0);
-  result = JSON.parse(child.stdout.toString()) as { supplied: PublishRun; fallback: PublishRun };
+  result = JSON.parse(child.stdout.toString()) as typeof result;
 });
 
 afterAll(async () => {
@@ -203,4 +227,29 @@ describe('publishSignedCommit remote URL resolution', () => {
       'kilo-org/fallback'
     );
   });
+
+  for (const scenario of ['headPublished', 'treePublished'] as const) {
+    it(`skips the redundant fetch when syncing an already-published commit (${scenario})`, () => {
+      const published = result[scenario];
+      const remoteUrl = published.calls.find(args => args.includes('ls-remote'))?.[2] ?? '';
+      expect(published.outcome).toMatchObject({ kind: 'committed', localSync: 'synced' });
+      expect(published.calls.filter(args => args[0] === 'fetch')).toEqual([
+        [
+          'fetch',
+          '--no-tags',
+          remoteUrl,
+          '+refs/heads/feature/work:refs/remotes/origin/feature/work',
+        ],
+      ]);
+      expect(
+        published.calls.some(
+          args =>
+            args[0] === 'update-ref' &&
+            args[3] === 'refs/heads/feature/work' &&
+            args[4] === published.outcome.commitOid
+        )
+      ).toBe(true);
+      expect(published.calls).toContainEqual(['branch', '--set-upstream-to=origin/feature/work']);
+    });
+  }
 });

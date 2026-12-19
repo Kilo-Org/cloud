@@ -136,7 +136,6 @@ export type StreamHandlerOptions = {
   derivePendingInteractions?: () => Promise<ConnectedEventData['pendingInteractions']>;
   readPendingInteractions?: () => ConnectedEventData['pendingInteractions'];
   getPreparationSnapshots?: () => Promise<StoredEvent[]>;
-  reconcileMaterializedEvents?: boolean;
   getUpdateCursor?: () => number;
   getAncillaryBootstrap?: () => Promise<{ events: StoredEvent[]; omittedItemCount: number }>;
   /**
@@ -263,26 +262,12 @@ export function createStreamHandler(
           .info('Client stream WebSocket registered');
 
         if (!skipReplay) {
-          const replayed = await this.replayEvents(
-            server,
-            filters,
-            undefined,
-            updateCursor,
-            attachment
-          );
+          const replayed = await this.replayEvents(server, filters, updateCursor, attachment);
           if (server.readyState !== WebSocket.OPEN) {
             return new Response(null, { status: 101, webSocket: client });
           }
           if (!replayed && updateCursor !== undefined) {
             server.close(1011, 'Historical replay failed');
-            return new Response(null, { status: 101, webSocket: client });
-          }
-        }
-
-        if (options?.reconcileMaterializedEvents) {
-          await this.replayEvents(server, filters, 'updates', undefined, attachment);
-          await this.replayEvents(server, filters, 'removals', undefined, attachment);
-          if (server.readyState !== WebSocket.OPEN) {
             return new Response(null, { status: 101, webSocket: client });
           }
         }
@@ -301,7 +286,6 @@ export function createStreamHandler(
             );
           }
         };
-        if (options?.reconcileMaterializedEvents) await sendPreparationSnapshots();
 
         const ancillary = await options?.getAncillaryBootstrap?.();
         if (!socketMaySend(server, attachment)) {
@@ -381,7 +365,7 @@ export function createStreamHandler(
         if (cloudStatus) connectedData.cloudStatus = cloudStatus;
         if (sessionStatus) connectedData.sessionStatus = sessionStatus;
         if (pendingInteractions) connectedData.pendingInteractions = pendingInteractions;
-        if (options?.reconcileMaterializedEvents || updateCursor !== undefined) {
+        if (updateCursor !== undefined) {
           connectedData.activeMessageId =
             queued.find(message => message.delivery === 'sent')?.messageId ?? null;
         }
@@ -437,7 +421,7 @@ export function createStreamHandler(
             );
           }
         }
-        if (!options?.reconcileMaterializedEvents) await sendPreparationSnapshots();
+        await sendPreparationSnapshots();
 
         for (const msg of queued) {
           if (msg.terminalFailure || msg.completedAt !== undefined) continue;
@@ -530,7 +514,6 @@ export function createStreamHandler(
     async replayEvents(
       ws: WebSocket,
       filters: StreamFilters,
-      materialized?: 'updates' | 'removals',
       throughCursor = options?.getUpdateCursor?.(),
       authorization?: StreamAttachment
     ): Promise<boolean> {
@@ -539,7 +522,7 @@ export function createStreamHandler(
       let totalEventsSent = 0;
       let replayRounds = 0;
       try {
-        let cursor: EventId | undefined = materialized ? undefined : filters.fromId;
+        let cursor: EventId | undefined = filters.fromId;
         let afterCursor = throughCursor === undefined ? undefined : filters.afterCursor;
 
         for (;;) {
@@ -562,7 +545,6 @@ export function createStreamHandler(
             eventTypes: filters.eventTypes,
             startTime: filters.startTime,
             endTime: filters.endTime,
-            ...(materialized ? { materialized } : {}),
           })) {
             cursor = event.id;
             if (afterCursor !== undefined) {
@@ -570,12 +552,6 @@ export function createStreamHandler(
                 throw new Error('Historical replay did not advance its mutation cursor');
               afterCursor = event.mutation_cursor;
             }
-            if (
-              !materialized &&
-              options?.reconcileMaterializedEvents &&
-              event.stream_event_type === 'kilocode'
-            )
-              continue;
             const mutationCursor = event.mutation_cursor;
             let serializedData = event.payload;
             // Replay uses the same revisioned preview as history pages, so a
@@ -589,12 +565,7 @@ export function createStreamHandler(
               const projected = projectKilocodeEventForDisplay(parsed, mutationCursor);
               if (projected !== parsed) serializedData = JSON.stringify(projected);
             }
-            const message = serializeStreamEvent(
-              event,
-              sessionId,
-              materialized ? 0 : event.id,
-              serializedData
-            );
+            const message = serializeStreamEvent(event, sessionId, event.id, serializedData);
             if (!socketMaySend(ws, authorization)) return false;
             ws.send(message);
             bytesSent += message.length;

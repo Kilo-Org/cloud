@@ -362,12 +362,12 @@ export const createBrowserTabGroupController = ({
    * but a group id can be missing (the first grouping never reported one) or
    * stale (Chrome recreated the group), and the tabs always know the truth.
    */
-  const liveGroupId = async (session: SessionState): Promise<number | undefined> => {
+  const liveGroupId = async (tabs: readonly number[]): Promise<number | undefined> => {
     const { tabGroupOf } = api;
-    if (session.groupId !== undefined || tabGroupOf === undefined) {
-      return session.groupId;
+    if (tabGroupOf === undefined) {
+      return undefined;
     }
-    for (const tabId of session.tabs) {
+    for (const tabId of tabs) {
       // eslint-disable-next-line no-await-in-loop -- one tab lookup per tab, in order
       const groupId = await attempt(() => tabGroupOf(tabId));
       if (groupId !== undefined && groupId >= 0) {
@@ -415,18 +415,20 @@ export const createBrowserTabGroupController = ({
       color: BROWSER_TAB_GROUP_COLOR,
       title: browserTabGroupEndedTitle(),
     } as const;
-    const groupId = await liveGroupId(session);
+    const groupId = session.groupId ?? (await liveGroupId(session.tabs));
     if (groupId === undefined) {
       return;
     }
     // The group outlives the session; its tab ids stay targetable only after adoption.
-    session.groupId = groupId;
-    persist();
+    if (session.groupId !== groupId) {
+      session.groupId = groupId;
+      persist();
+    }
     if (await updateGroup(groupId, props)) {
       return;
     }
     // A recorded id that no longer updates is stale: retry once with the group the tab is actually in.
-    const recovered = await liveGroupId({ ...session, groupId: undefined });
+    const recovered = await liveGroupId(session.tabs);
     if (recovered !== undefined && recovered !== groupId) {
       session.groupId = recovered;
       persist();

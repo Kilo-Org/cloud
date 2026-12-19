@@ -41,4 +41,10 @@ describe('agentPublicKeyForWrite', () => {
     readSecret.mockRejectedValue(new Error('bundle unavailable'));
     await expect(agentPublicKeyForWrite(env, undefined, false)).resolves.toBe('');
   });
+
+  it('skips reading and deriving the key when no value needs sealing', async () => {
+    readSecret.mockResolvedValue('unused');
+    await expect(agentPublicKeyForWrite(env, undefined, false)).resolves.toBe('');
+    expect(readSecret).not.toHaveBeenCalled();
+  });
 });

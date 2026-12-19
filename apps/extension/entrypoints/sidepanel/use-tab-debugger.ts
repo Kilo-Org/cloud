@@ -1,4 +1,3 @@
-/* eslint-disable max-lines -- snapshot fetching, active-tab stabilization and event listeners share one hook contract */
 import { browser } from '#imports';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
@@ -59,15 +58,6 @@ export interface TabDebuggerSnapshot {
   readonly tabs: InspectableTab[];
 }
 
-interface TabListQueryData extends TabDebuggerSnapshot {
-  readonly snapshotId: number;
-}
-
-// Shared across hook instances because the query cache is shared and outlives
-// A single panel mount. Snapshot ids must stay unique per fetch, even when a
-// New hook instance reads a cache entry populated by a previous mount.
-let nextSnapshotId = 0;
-
 const parseInspectableTabsResponse = (response: TabDebuggerResponse): InspectableTab[] => {
   if (!response.ok) {
     throw new Error(response.error);
@@ -100,16 +90,16 @@ export const useTabDebugger = ({
   readonly enabled?: boolean;
 } = {}) => {
   const queryClient = useQueryClient();
-  // Monotonic counter shared between active-tab lookups and query fetches so
-  // Stale results (out-of-order `getActiveTabId` calls or an in-flight refetch
-  // Started before an activation) cannot overwrite a newer `activeTabId`.
-  const activeTabSeqRef = useRef(0);
-  // Incremented whenever tab tracking detaches so an in-flight snapshot from
-  // Before the detach is refreshed instead of committed as current.
+  // Incremented when tab tracking detaches or a tab event requests a refresh so
+  // An in-flight snapshot is refreshed instead of committed as current.
   const tabsGenerationRef = useRef(0);
-  const mountedRef = useRef(true);
-  const enabledRef = useRef(enabled);
-  enabledRef.current = enabled;
+  // Mirrors the listener effect lifecycle; updated during render so a re-enable
+  // Cannot race a pre-disable fetch settling before the passive effect runs.
+  const trackingRef = useRef(enabled);
+  trackingRef.current = enabled;
+  const wasEnabledRef = useRef(enabled);
+  const staleSnapshotRef = useRef<TabDebuggerSnapshot | null>(null);
+  const awaitingFreshSnapshotRef = useRef(false);
   const {
     data,
     error: tabsError,
@@ -117,152 +107,67 @@ export const useTabDebugger = ({
     isLoading,
   } = useQuery({
     enabled,
-    queryFn: () => {
-      const resolveStableActiveTabId = async (
-        activeTabId: number | undefined,
-        stableSeq: number
-      ): Promise<number | undefined> => {
-        if (activeTabSeqRef.current === stableSeq) {
-          return activeTabId;
-        }
+    queryFn: ({ signal }) => {
+      const isStale = (generation: number): boolean =>
+        !signal.aborted && tabsGenerationRef.current !== generation && trackingRef.current;
 
-        const nextSeq = activeTabSeqRef.current;
-        const nextActiveTabId = await getActiveTabId(browser.tabs);
+      const loadStableSnapshot = async (generation: number): Promise<TabDebuggerSnapshot> => {
+        let snapshot: TabDebuggerSnapshot | null = null;
 
-        return nextSeq === activeTabSeqRef.current
-          ? nextActiveTabId
-          : resolveStableActiveTabId(nextActiveTabId, nextSeq);
-      };
-
-      const loadSnapshot = async (generation: number): Promise<TabDebuggerSnapshot | null> => {
         try {
-          return await fetchTabDebuggerSnapshot();
+          snapshot = await fetchTabDebuggerSnapshot();
         } catch (error) {
-          if (
-            tabsGenerationRef.current !== generation &&
-            mountedRef.current &&
-            enabledRef.current
-          ) {
-            return null;
+          if (!isStale(generation)) {
+            throw error;
           }
-
-          throw error;
         }
+
+        if (snapshot === null || isStale(generation)) {
+          return loadStableSnapshot(tabsGenerationRef.current);
+        }
+
+        return snapshot;
       };
 
-      const fetchStableSnapshot = async (
-        seq: number,
-        generation: number
-      ): Promise<TabListQueryData> => {
-        const snapshot = await loadSnapshot(generation);
-
-        if (snapshot === null) {
-          return fetchStableSnapshot(++activeTabSeqRef.current, tabsGenerationRef.current);
-        }
-
-        if (tabsGenerationRef.current !== generation) {
-          if (mountedRef.current && enabledRef.current) {
-            return fetchStableSnapshot(++activeTabSeqRef.current, tabsGenerationRef.current);
-          }
-
-          return {
-            activeTabId: snapshot.activeTabId,
-            snapshotId: ++nextSnapshotId,
-            tabs: snapshot.tabs,
-          };
-        }
-
-        const activeTabId = await resolveStableActiveTabId(snapshot.activeTabId, seq);
-
-        if (tabsGenerationRef.current !== generation && mountedRef.current && enabledRef.current) {
-          return fetchStableSnapshot(++activeTabSeqRef.current, tabsGenerationRef.current);
-        }
-
-        return { activeTabId, snapshotId: ++nextSnapshotId, tabs: snapshot.tabs };
-      };
-
-      return fetchStableSnapshot(++activeTabSeqRef.current, tabsGenerationRef.current);
+      return loadStableSnapshot(tabsGenerationRef.current);
     },
     queryKey: getTabListQueryKey(),
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
     staleTime: 0,
+    // Each fetch produces a new snapshot object; skipping structural sharing
+    // Ensures unchanged payloads still notify so cached tabs stay hidden until
+    // The fresh fetch settles.
+    structuralSharing: false,
   });
-
-  const wasEnabledRef = useRef(enabled);
-  const staleSnapshotIdRef = useRef<number | undefined>(0);
 
   if (!enabled) {
     wasEnabledRef.current = false;
+    awaitingFreshSnapshotRef.current = false;
   } else if (!wasEnabledRef.current) {
     wasEnabledRef.current = true;
-    staleSnapshotIdRef.current = data?.snapshotId;
+    staleSnapshotRef.current = data ?? null;
+    awaitingFreshSnapshotRef.current = data !== undefined;
+  } else if (awaitingFreshSnapshotRef.current && data !== staleSnapshotRef.current) {
+    awaitingFreshSnapshotRef.current = false;
+    staleSnapshotRef.current = null;
   }
 
-  const isAwaitingFreshTabs =
-    enabled &&
-    data !== undefined &&
-    staleSnapshotIdRef.current !== undefined &&
-    data.snapshotId === staleSnapshotIdRef.current;
-
-  useEffect(() => {
-    mountedRef.current = true;
-
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const isAwaitingFreshTabs = enabled && awaitingFreshSnapshotRef.current;
 
   useEffect(() => {
     if (!enabled) {
       return;
     }
 
+    trackingRef.current = true;
     const tabsApi = browser.tabs;
-    let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    let pendingInvalidate = false;
-    let pendingActivation = false;
-
-    const refreshActiveTabId = async (): Promise<void> => {
-      const seq = ++activeTabSeqRef.current;
-      const activeTabId = await getActiveTabId(tabsApi);
-
-      if (cancelled || seq !== activeTabSeqRef.current) {
-        return;
-      }
-
-      const queryKey = getTabListQueryKey();
-      const state = queryClient.getQueryState<TabListQueryData>(queryKey);
-
-      if (state?.status !== 'success' || state.data === undefined) {
-        // The initial/refetching or errored query owns the cache entry;
-        // Invalidate so the fresh active tab id and tab list are refetched.
-        void queryClient.invalidateQueries({ queryKey });
-        return;
-      }
-
-      if (state.data.activeTabId === activeTabId) {
-        return;
-      }
-
-      queryClient.setQueryData<TabListQueryData>(queryKey, { ...state.data, activeTabId });
-    };
 
     const flushTabs = () => {
       timer = null;
-      const shouldInvalidate = pendingInvalidate;
-      const shouldRefreshActiveTab = pendingActivation;
-      pendingInvalidate = false;
-      pendingActivation = false;
-
-      if (shouldInvalidate) {
-        // A structural invalidation refetches both the tab list and the active
-        // Tab id, so it subsumes a coalesced activation refresh.
-        void queryClient.invalidateQueries({ queryKey: getTabListQueryKey() });
-      } else if (shouldRefreshActiveTab) {
-        void refreshActiveTabId();
-      }
+      tabsGenerationRef.current += 1;
+      void queryClient.invalidateQueries({ queryKey: getTabListQueryKey() });
     };
 
     const scheduleFlush = () => {
@@ -271,11 +176,6 @@ export const useTabDebugger = ({
       }
 
       timer = setTimeout(flushTabs, TAB_EVENTS_DEBOUNCE_MS);
-    };
-
-    const invalidateTabs = () => {
-      pendingInvalidate = true;
-      scheduleFlush();
     };
 
     const handleUpdated = (
@@ -287,39 +187,32 @@ export const useTabDebugger = ({
       }
     ) => {
       if (changeInfo.url !== undefined || changeInfo.title !== undefined) {
-        invalidateTabs();
+        scheduleFlush();
       }
     };
 
-    const handleActivated = (): void => {
-      activeTabSeqRef.current += 1;
-      pendingActivation = true;
-      scheduleFlush();
-    };
-
-    tabsApi?.onCreated?.addListener(invalidateTabs);
-    tabsApi?.onRemoved?.addListener(invalidateTabs);
-    tabsApi?.onActivated?.addListener(handleActivated);
-    tabsApi?.onReplaced?.addListener(invalidateTabs);
-    tabsApi?.onAttached?.addListener(invalidateTabs);
-    tabsApi?.onDetached?.addListener(invalidateTabs);
+    tabsApi?.onCreated?.addListener(scheduleFlush);
+    tabsApi?.onRemoved?.addListener(scheduleFlush);
+    tabsApi?.onActivated?.addListener(scheduleFlush);
+    tabsApi?.onReplaced?.addListener(scheduleFlush);
+    tabsApi?.onAttached?.addListener(scheduleFlush);
+    tabsApi?.onDetached?.addListener(scheduleFlush);
     tabsApi?.onUpdated?.addListener(handleUpdated);
 
     return () => {
-      cancelled = true;
-      activeTabSeqRef.current += 1;
+      trackingRef.current = false;
       tabsGenerationRef.current += 1;
 
       if (timer !== null) {
         clearTimeout(timer);
       }
 
-      tabsApi?.onCreated?.removeListener(invalidateTabs);
-      tabsApi?.onRemoved?.removeListener(invalidateTabs);
-      tabsApi?.onActivated?.removeListener(handleActivated);
-      tabsApi?.onReplaced?.removeListener(invalidateTabs);
-      tabsApi?.onAttached?.removeListener(invalidateTabs);
-      tabsApi?.onDetached?.removeListener(invalidateTabs);
+      tabsApi?.onCreated?.removeListener(scheduleFlush);
+      tabsApi?.onRemoved?.removeListener(scheduleFlush);
+      tabsApi?.onActivated?.removeListener(scheduleFlush);
+      tabsApi?.onReplaced?.removeListener(scheduleFlush);
+      tabsApi?.onAttached?.removeListener(scheduleFlush);
+      tabsApi?.onDetached?.removeListener(scheduleFlush);
       tabsApi?.onUpdated?.removeListener(handleUpdated);
     };
   }, [enabled, queryClient]);

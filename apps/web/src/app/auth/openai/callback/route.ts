@@ -7,10 +7,13 @@ import {
   legacyOAuthAttemptOptions,
   withLegacyBrowserAttempt,
 } from '@/lib/auth/legacy-browser-attempt';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { OPENAI_REDIRECT_PATH } from '@kilocode/web-shared/lib/auth/openai/config';
 import { browserSessionResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { withAfterSignInAttributionProof } from '@/lib/auth/after-sign-in-attribution-proof-response';
+import { handleStandaloneOpenAiConnectCallback } from '@/lib/auth/openai/connect-callback';
+import { isMatchingStandaloneOpenAiConnectCallback } from '@/lib/auth/openai/connect-oauth';
 import { NextRequest, NextResponse } from 'next/server';
 
 /**
@@ -181,6 +184,18 @@ async function redirectCallbackFailureToByok(
 }
 
 async function handler(request: NextRequest, _context: unknown) {
+  const secure = NEXTAUTH_URL.startsWith('https://');
+  if (
+    isMatchingStandaloneOpenAiConnectCallback(
+      request.headers.get('cookie'),
+      request.nextUrl.searchParams.get('state'),
+      secure
+    )
+  ) {
+    return withAfterSignInAttributionProof(request, () =>
+      handleStandaloneOpenAiConnectCallback(request, secure)
+    );
+  }
   if (servesUtsBrowserSignIn()) return scopedCallback(request);
 
   const errorCode = request.nextUrl.searchParams.get('error');

@@ -24449,6 +24449,149 @@
     ],
     "searchBlob": "openAiChatGpt.status Check whether the signed-in user's \"Sign in with ChatGPT\" (OpenAI ChatGPT BYOK) connection is connected, disconnected, or in an error state, including linked account email and connection time. openaichatgpt status organizationid scope organizationId scope"
   },
+  "organizations.aiAttribution.track": {
+    "path": "organizations.aiAttribution.track",
+    "kind": "mutation",
+    "summary": "Record AI-attributed lines added and removed for an organization's project file, with the branch, status, and optional task ID. Use to report which lines an AI coding session produced or rejected.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "project_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "file_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "accepted",
+            "rejected"
+          ]
+        },
+        "task_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 256
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lines_added": {
+          "maxItems": 2048,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "line_number": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "line_hash": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              }
+            },
+            "required": [
+              "line_number",
+              "line_hash"
+            ]
+          }
+        },
+        "lines_removed": {
+          "maxItems": 2048,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "line_number": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "line_hash": {
+                "type": "string",
+                "pattern": "^(?:[0-9a-f]{40})?$"
+              }
+            },
+            "required": [
+              "line_number",
+              "line_hash"
+            ]
+          }
+        }
+      },
+      "required": [
+        "organizationId",
+        "project_id",
+        "branch",
+        "file_path",
+        "status",
+        "task_id",
+        "lines_added",
+        "lines_removed"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "aiattribution",
+      "track",
+      "organizationid",
+      "project_id",
+      "branch",
+      "file_path",
+      "status",
+      "task_id",
+      "lines_added",
+      "lines_removed"
+    ],
+    "searchBlob": "organizations.aiAttribution.track Record AI-attributed lines added and removed for an organization's project file, with the branch, status, and optional task ID. Use to report which lines an AI coding session produced or rejected. organizations aiattribution track organizationid project_id branch file_path status task_id lines_added lines_removed organizationId project_id branch file_path status task_id lines_added lines_removed"
+  },
+  "organizations.aiAttribution.whoami": {
+    "path": "organizations.aiAttribution.whoami",
+    "kind": "query",
+    "summary": "Look up the signed-in user's AI attribution identity and organization role for an organization. Use to confirm which user and organization an attribution tracking call identifies.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "aiattribution",
+      "whoami",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.aiAttribution.whoami Look up the signed-in user's AI attribution identity and organization role for an organization. Use to confirm which user and organization an attribution tracking call identifies. organizations aiattribution whoami organizationid organizationId"
+  },
   "organizations.auditLogs.getActionTypes": {
     "path": "organizations.auditLogs.getActionTypes",
     "kind": "query",

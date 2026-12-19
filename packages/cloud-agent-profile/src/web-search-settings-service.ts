@@ -15,6 +15,14 @@ export const webSearchPreferenceSchema = z.union([
 ]);
 export type WebSearchPreference = z.infer<typeof webSearchPreferenceSchema>;
 
+export function parseWebSearchPreference(
+  row: { enabled?: boolean | null; provider?: string | null } | undefined
+): WebSearchPreference {
+  const stored = row?.enabled === false ? 'off' : (row?.provider ?? 'default');
+  const parsed = webSearchPreferenceSchema.safeParse(stored);
+  return parsed.success ? parsed.data : 'default';
+}
+
 export async function getWebSearchPreference(
   db: ProfileDatabase,
   userId: string
@@ -27,9 +35,7 @@ export async function getWebSearchPreference(
     .from(cloud_agent_user_settings)
     .where(eq(cloud_agent_user_settings.kilo_user_id, userId))
     .limit(1);
-  const stored = row?.enabled === false ? 'off' : (row?.provider ?? 'default');
-  const parsed = webSearchPreferenceSchema.safeParse(stored);
-  return parsed.success ? parsed.data : 'default';
+  return parseWebSearchPreference(row);
 }
 
 export async function setWebSearchPreference(

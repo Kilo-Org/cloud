@@ -42,10 +42,12 @@ type ClaimInfo = {
   claimToken: string;
 };
 
-async function acquire(
+type AcquireOptions = { operation?: string; parentId?: string | null };
+
+async function acquire({
   operation = 'exec',
-  parentId: string | undefined = 'worktree_1'
-): Promise<{ claim: Fresh; info: ClaimInfo }> {
+  parentId = 'worktree_1',
+}: AcquireOptions = {}): Promise<{ claim: Fresh; info: ClaimInfo }> {
   mocks.admit.mockImplementation(
     async (_db: unknown, input: { claimToken: string; initialCanonicalResult: ClaimInfo }) => ({
       admission: 'admitted',
@@ -63,7 +65,7 @@ async function acquire(
     userId: 'user-1',
     orgId: null,
     operation,
-    parentId,
+    parentId: parentId ?? undefined,
     key: 'key-1',
     intent: { action: 'test' },
   });
@@ -191,7 +193,7 @@ describe('v1 idempotency completion', () => {
     }
   });
 
-  it('serializes response.body at most once per completion', async () => {
+  it('serializes response.body at most once before settling', async () => {
     for (const spill of [false, true]) {
       mocks.put.mockReset().mockResolvedValue(undefined);
       mocks.delete.mockReset().mockResolvedValue(undefined);
@@ -208,6 +210,8 @@ describe('v1 idempotency completion', () => {
 
       await claim.complete({ status: 200, body });
 
+      // settleOperation is stubbed here; this asserts only the serialization
+      // idempotency.ts performs before it hands the canonical result off.
       expect(serializations, `spill=${spill}`).toBe(1);
       expect(mocks.put).toHaveBeenCalledTimes(spill ? 1 : 0);
     }
@@ -266,7 +270,7 @@ describe('v1 idempotency completion', () => {
       mocks.delete.mockReset().mockResolvedValue(undefined);
       mocks.queue.mockReset().mockResolvedValue('artifact-key');
       mocks.settle.mockReset().mockResolvedValue({ settled: true });
-      const { claim } = await acquire('unknown.operation', undefined);
+      const { claim } = await acquire({ operation: 'unknown.operation', parentId: null });
       const encoding = spyBodyEncoding(JSON.stringify(body) ?? '');
 
       await expect(claim.complete({ status: 200, body })).rejects.toMatchObject({
@@ -288,9 +292,7 @@ describe('v1 idempotency completion', () => {
     mocks.settle.mockResolvedValue({ settled: false });
     const { claim } = await acquire();
 
-    await expect(
-      claim.complete({ status: 200, body: 'x'.repeat(5000) })
-    ).rejects.toMatchObject({
+    await expect(claim.complete({ status: 200, body: 'x'.repeat(5000) })).rejects.toMatchObject({
       status: 409,
       code: 'idempotency_in_progress',
     });

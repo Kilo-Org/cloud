@@ -213,8 +213,7 @@ const env = {
       return value === undefined
         ? null
         : {
-            text: async () =>
-              typeof value === 'string' ? value : new TextDecoder().decode(value),
+            text: async () => (typeof value === 'string' ? value : new TextDecoder().decode(value)),
           };
     },
     delete: deleteArtifact,

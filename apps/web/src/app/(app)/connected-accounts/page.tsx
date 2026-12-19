@@ -6,6 +6,7 @@ import { PageLayout } from '@/components/PageLayout';
 import { ConnectedAppsCard } from '@/components/profile/ConnectedAppsCard';
 import { LoginMethodsWrapper } from '@/components/profile/LoginMethodsWrapper';
 import { utsConnectedAppsUrl } from '@/lib/auth/uts-apps-url';
+import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
 import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
 import { rootRouter } from '@/routers/root-router';
 
@@ -58,6 +59,7 @@ export default async function AccountsPage() {
             primaryEmail={user.google_user_email}
             sessionRef={sessionRef}
             callbackPath="/connected-accounts"
+            claudeSignInConfigured={Boolean(CLAUDE_SIGN_IN_CLIENT_ID)}
           />
           {connectedAppsUrl !== null ? (
             <div className="grid gap-6 lg:grid-cols-2">

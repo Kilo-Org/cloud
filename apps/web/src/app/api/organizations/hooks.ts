@@ -788,7 +788,18 @@ export function useOrganizationAIAdoptionTimeseries(
 
 export function useOrganizationTrial(organizationId: string) {
   const trpc = useTRPC();
-  return useQuery(trpc.organizations.trialStatus.queryOptions({ organizationId }));
+  return useQuery(
+    trpc.organizations.trialStatus.queryOptions(
+      { organizationId },
+      {
+        trpc: {
+          context: {
+            skipBatch: true,
+          },
+        },
+      }
+    )
+  );
 }
 
 export function useOrganizationTrialStatus(

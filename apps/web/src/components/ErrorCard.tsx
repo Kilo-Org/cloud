@@ -76,7 +76,9 @@ export function ErrorCard({ title, description, error, onRetry }: ErrorCardProps
       errorMessages = [error.message];
     }
   } else if (error instanceof Error) {
-    errorMessages = [error.message];
+    errorMessages = [error.message || 'An unexpected error occurred'];
+  } else if (typeof error === 'string' && error.trim().length > 0) {
+    errorMessages = [error];
   } else {
     errorMessages = ['An unexpected error occurred'];
   }

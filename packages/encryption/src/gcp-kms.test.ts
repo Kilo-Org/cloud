@@ -13,7 +13,7 @@ import {
   isLegacyRsaEnvelope,
   parseGcpKmsEnvelope,
   parseRetryAfterMs,
-  type GcpKmsCommonOptions,
+  type GcpFederatedBinding,
   type GcpKmsDekCacheOptions,
   type GcpKmsEnvelope,
 } from './gcp-kms';
@@ -41,7 +41,8 @@ type KmsCall = {
   operation: 'encrypt' | 'decrypt';
   name: string;
   body: Record<string, string>;
-  authorization: string;
+  authorization: string | null;
+  redirect: RequestRedirect | undefined;
 };
 
 type KmsOverride = (call: KmsCall) => Response | undefined | Promise<Response | undefined>;
@@ -153,7 +154,8 @@ function createKmsMock(): KmsMock {
       operation,
       name,
       body,
-      authorization: new Headers(init?.headers).get('authorization') ?? '',
+      authorization: new Headers(init?.headers).get('authorization'),
+      redirect: init?.redirect,
     };
     calls.push(call);
 
@@ -210,14 +212,24 @@ function tokenSource() {
   return async () => ({ accessToken: ACCESS_TOKEN, expiresAt: Date.now() + 3_600_000 });
 }
 
-function encrypter(mock: KmsMock, overrides: Partial<GcpKmsCommonOptions> = {}) {
+function encrypter(mock: KmsMock) {
   return createGcpKmsEncrypter({
     keyName: KEY_NAME,
     getAccessToken: tokenSource(),
     fetch: mock.fetch,
     baseRetryDelayMs: 0,
-    ...overrides,
   });
+}
+
+/** A `Fetcher` stand-in that, like workerd, refuses a call detached from its binding. */
+function federatedBinding(mock: KmsMock): GcpFederatedBinding {
+  const binding: GcpFederatedBinding = {
+    fetch(input, init) {
+      if (this !== binding) throw new TypeError('Illegal invocation');
+      return mock.fetch(input, init);
+    },
+  };
+  return binding;
 }
 
 function decrypter(mock: KmsMock, options: { dekCache?: GcpKmsDekCacheOptions } = {}) {
@@ -721,6 +733,123 @@ describe('Cloud KMS error handling', () => {
     );
 
     await expect(encrypter(mock).encrypt('value', AAD)).rejects.toBeInstanceOf(GcpKmsFormatError);
+  });
+});
+
+describe('Cloudflare federated binding', () => {
+  function federatedEncrypter(mock: KmsMock, maxAttempts?: number) {
+    return createGcpKmsEncrypter({
+      keyName: KEY_NAME,
+      federatedBinding: federatedBinding(mock),
+      baseRetryDelayMs: 0,
+      maxAttempts,
+    });
+  }
+
+  function throwFederated(mock: KmsMock, message: string) {
+    mock.setOverride(() => {
+      throw new Error(message);
+    });
+  }
+
+  test('round-trips without an Authorization header and with manual redirects', async () => {
+    const mock = createKmsMock();
+    const binding = federatedBinding(mock);
+
+    const raw = await createGcpKmsEncrypter({
+      keyName: KEY_NAME,
+      federatedBinding: binding,
+    }).encrypt('secret-token', AAD);
+    const decrypt = createGcpKmsDecrypter({ keyName: KEY_NAME, federatedBinding: binding });
+
+    await expect(decrypt.decrypt(raw, AAD)).resolves.toBe('secret-token');
+    expect(mock.calls.map(call => call.operation)).toEqual(['encrypt', 'decrypt']);
+    for (const call of mock.calls) {
+      expect(call.authorization).toBeNull();
+      expect(call.redirect).toBe('manual');
+    }
+  });
+
+  test('requires exactly one credential path and no separate fetch', () => {
+    const mock = createKmsMock();
+    const binding = federatedBinding(mock);
+    const both = { keyName: KEY_NAME, getAccessToken: tokenSource(), federatedBinding: binding };
+    const neither = { keyName: KEY_NAME };
+    const bindingWithFetch = { keyName: KEY_NAME, federatedBinding: binding, fetch: mock.fetch };
+
+    // @ts-expect-error getAccessToken and federatedBinding are mutually exclusive
+    expect(() => createGcpKmsEncrypter(both)).toThrow(GcpKmsConfigurationError);
+    // @ts-expect-error one credential path is required
+    expect(() => createGcpKmsDecrypter(neither)).toThrow(GcpKmsConfigurationError);
+    // @ts-expect-error the binding is the transport
+    expect(() => createGcpKmsEncrypter(bindingWithFetch)).toThrow(GcpKmsConfigurationError);
+  });
+
+  test.each([
+    'gcp_token_exchange_denied',
+    'gcp_impersonation_denied',
+    'gcp_identity_provider_invalid',
+  ])('does not retry %s and reports the auth kind', async code => {
+    const mock = createKmsMock();
+    throwFederated(mock, `${code}: Google refused the federated credential`);
+
+    const error = await captureRejection(federatedEncrypter(mock).encrypt('value', AAD));
+
+    expect(error).toBeInstanceOf(GcpKmsAuthError);
+    expect(error).toMatchObject({ retryable: false });
+    expect(mock.calls).toHaveLength(1);
+  });
+
+  test.each(['gcp_host_not_allowed', 'authorization_error'])(
+    'does not retry %s and reports the configuration kind',
+    async code => {
+      const mock = createKmsMock();
+      throwFederated(mock, `${code}: binding is not allowed to reach this host`);
+
+      const error = await captureRejection(federatedEncrypter(mock).encrypt('value', AAD));
+
+      expect(error).toBeInstanceOf(GcpKmsConfigurationError);
+      expect(error).toMatchObject({ retryable: false });
+      expect(mock.calls).toHaveLength(1);
+    }
+  );
+
+  test('retries gcp_unavailable and succeeds once the exchange recovers', async () => {
+    const mock = createKmsMock();
+    mock.setOverride(() => {
+      if (mock.calls.length === 1) throw new Error('gcp_unavailable: token exchange timed out');
+      return undefined;
+    });
+
+    const raw = await federatedEncrypter(mock).encrypt('value', AAD);
+
+    expect(mock.calls).toHaveLength(2);
+    await expect(decrypter(mock).decrypt(raw, AAD)).resolves.toBe('value');
+  });
+
+  test.each(['gcp_unavailable: token exchange timed out', 'Internal error'])(
+    'reports %s as transient after the bound',
+    async message => {
+      const mock = createKmsMock();
+      throwFederated(mock, message);
+
+      const error = await captureRejection(federatedEncrypter(mock, 2).encrypt('value', AAD));
+
+      expect(error).toBeInstanceOf(GcpKmsTransientError);
+      expect(error).toMatchObject({ retryable: true });
+      expect(mock.calls).toHaveLength(2);
+    }
+  );
+
+  test('classifies an HTTP 403 behind the binding like the token path', async () => {
+    const mock = createKmsMock();
+    mock.setOverride(() => new Response('{}', { status: 403 }));
+
+    const error = await captureRejection(federatedEncrypter(mock).encrypt('value', AAD));
+
+    expect(error).toBeInstanceOf(GcpKmsAuthError);
+    expect(error).toMatchObject({ status: 403, retryable: false });
+    expect(mock.calls).toHaveLength(1);
   });
 });
 

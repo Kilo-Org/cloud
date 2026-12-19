@@ -616,9 +616,9 @@ describe('worker targets', () => {
       Imp19KmsBackfillArgsSchema.safeParse({ target: 'all', action: 'verify', table: 'byoc' })
         .success
     ).toBe(false);
-    expect(
-      Imp19KmsBackfillArgsSchema.safeParse({ target: 'all', action: 'verify' }).success
-    ).toBe(true);
+    expect(Imp19KmsBackfillArgsSchema.safeParse({ target: 'all', action: 'verify' }).success).toBe(
+      true
+    );
 
     const { fetch, run } = harness();
     await expect(
@@ -639,11 +639,12 @@ describe('worker targets', () => {
     ];
     let call = 0;
     const { fetch, run } = harness();
-    fetch.mockImplementation(async () =>
-      new Response(JSON.stringify(responses[call++]), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
+    fetch.mockImplementation(
+      async () =>
+        new Response(JSON.stringify(responses[call++]), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
     );
 
     const slackStep = await run(

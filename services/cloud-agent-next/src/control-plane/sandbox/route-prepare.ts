@@ -316,7 +316,8 @@ export function createRoutes(
     failCreationNow: (
       allocationId: string,
       retryable: boolean,
-      reason: ControlPlaneFailureReason
+      reason: ControlPlaneFailureReason,
+      subtype?: ControlPlaneWorkspaceFailureSubtype
     ) =>
       failCreationRoutesNow(
         wire.platform(),
@@ -325,7 +326,8 @@ export function createRoutes(
         wire.owners(),
         allocationId,
         retryable,
-        reason
+        reason,
+        subtype
       ),
     /** Fails the routes of a create attempt and ends the attempt; enqueues itself. */
     failCreation: (

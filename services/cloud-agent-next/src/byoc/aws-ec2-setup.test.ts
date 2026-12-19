@@ -424,6 +424,23 @@ describe('AWS EC2 setup in production', () => {
     await expect(awsEc2ApprovedImages(env)).resolves.toBe(`${oldAmi},${nextAmi}`);
   });
 
+  it('reports setup available with only the KMS_GCP binding and no RSA key', async () => {
+    const { AGENT_ENV_VARS_PRIVATE_KEY: _rsa, ...withoutRsa } = granted;
+    const env = { ...bundleEnv(withoutRsa), KMS_GCP: fakeKmsBinding().binding } as Env;
+    await expect(awsEc2SetupEnrollment(env, owner)).resolves.toEqual({
+      enrolled: true,
+      available: true,
+    });
+  });
+
+  it('reports setup unavailable with neither the KMS_GCP binding nor the RSA key', async () => {
+    const { AGENT_ENV_VARS_PRIVATE_KEY: _rsa, ...withoutRsa } = granted;
+    await expect(awsEc2SetupEnrollment(bundleEnv(withoutRsa), owner)).resolves.toEqual({
+      enrolled: true,
+      available: false,
+    });
+  });
+
   it('reports an enrolled owner with no granted bootstrap principal as unavailable', async () => {
     await expect(awsEc2SetupEnrollment(bundleEnv(withoutBootstrap), owner)).resolves.toEqual({
       enrolled: true,

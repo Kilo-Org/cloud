@@ -522,6 +522,14 @@ export async function createSandbox(
       : registeredProvider === 'cloudflare-containers'
         ? 'kilo-managed'
         : undefined;
+  if (
+    auth.factory &&
+    (input.provider === 'aws-ec2' ||
+      pinnedProvider === 'aws-ec2' ||
+      adopted?.spec.provider === 'aws-ec2')
+  ) {
+    throw forbidden('compute_not_entitled', 'Factory workflows require kilo-managed compute');
+  }
 
   let layers: SandboxLayers | null = null;
   let revision: number;
@@ -534,7 +542,11 @@ export async function createSandbox(
       resolveSandboxLayers(sandboxLayerDeps(env, auth), {
         worktreeId,
         ...(pinnedProvider === undefined ? {} : { requiredProvider: pinnedProvider }),
-        ...(input.provider === undefined ? {} : { provider: input.provider }),
+        ...(auth.factory
+          ? { provider: 'kilo-managed' }
+          : input.provider === undefined
+            ? {}
+            : { provider: input.provider }),
         ...(input.size === undefined ? {} : { size: input.size }),
         ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
         ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
@@ -1083,11 +1095,13 @@ async function rebuiltWake(
 
 function startFailure(error: ControlPlaneRequestError): V1Failure {
   const status =
-    error.code === 'quota_exceeded' || error.code === 'compute_not_entitled'
-      ? 403
-      : error.code === 'compute_admission_unavailable'
-        ? 503
-        : 409;
+    error.code === 'insufficient_credits'
+      ? 402
+      : error.code === 'quota_exceeded' || error.code === 'compute_not_entitled'
+        ? 403
+        : error.code === 'compute_admission_unavailable'
+          ? 503
+          : 409;
   return new V1Failure(status, error.code, error.message, {
     retryable: error.retryable,
     ...(status === 503 ? { retryAfterSeconds: 2 } : {}),

@@ -447,7 +447,7 @@ async function checkWorkspaceLease(
       { reason: 'entitlement_check_unavailable' },
       'warn'
     );
-    return { ok: false, retryable: true } as const;
+    return { ok: false, retryable: true, reason: 'entitlement_check_unavailable' } as const;
   });
   let expiresAt = lease.expiresAt;
   let unavailable = !admission.ok && admission.retryable === true;
@@ -525,7 +525,15 @@ async function checkWorkspaceLease(
       });
       // Before the alarm is rearmed: the alarm time depends on the stop in flight.
       if (readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined) {
-        await beginFactoryWorkspaceStop(platform, db, owners, allocationId);
+        await beginFactoryWorkspaceStop(
+          platform,
+          db,
+          owners,
+          allocationId,
+          denied && !admission.ok && admission.reason === 'workflow_not_authorized'
+            ? true
+            : undefined
+        );
       } else {
         await beginWorkspaceLeaseStop(platform, db, owners, allocationId);
       }

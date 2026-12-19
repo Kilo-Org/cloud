@@ -696,6 +696,31 @@ it('admits only org-bound Factory calls on the selected routes, without interact
   await expect(admit(token, ORG_ID)).rejects.toMatchObject({ status: 503 });
 });
 
+it('logs only allowlisted Factory admission fields', async () => {
+  liveGrant();
+  const token = await workflow();
+  const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  try {
+    await expect(admit(token, ORG_ID)).resolves.toMatchObject({ credential: 'workflow' });
+    const entries = log.mock.calls
+      .flat()
+      .filter(entry => entry?.diagnosticEvent === 'cloud_agent_sandbox_v1_workflow_admitted');
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toEqual({
+      diagnosticEvent: 'cloud_agent_sandbox_v1_workflow_admitted',
+      logTag: 'sandbox_control',
+      route: 'POST__v1_sandboxes',
+      actor: 'factory',
+      message: 'Sandbox control diagnostic',
+      level: 'info',
+      time: expect.any(String),
+      tags: expect.any(Object),
+    });
+  } finally {
+    log.mockRestore();
+  }
+});
+
 it('rejects unapproved repositories and indirect access before reserving a sandbox', async () => {
   liveGrant();
   const token = await workflow();
@@ -715,7 +740,7 @@ it('rejects unapproved repositories and indirect access before reserving a sandb
   expect(mocks.createSandbox).not.toHaveBeenCalled();
 });
 
-it('replays Factory sandbox and chat creation after browser sign-out', async () => {
+it('recovers a lost Factory create response and replays the chat after browser sign-out', async () => {
   const verify = liveGrant();
   await fixture.setRevokedSessions([interactiveSession]);
   const { handle } = installWorkspace();
@@ -780,12 +805,23 @@ it('replays Factory sandbox and chat creation after browser sign-out', async () 
     stub: { getSession: async () => ({ type: 'session', status: 'idle' }) },
   });
   await expect(admit(await interactive(ORG_ID), ORG_ID)).rejects.toMatchObject({ status: 401 });
+  let loseCreateResponse = true;
   const client = createClient({
     url: 'https://example.test',
     token: await workflow(),
     organizationId: ORG_ID,
     scope: SANDBOX_V1_SCOPES.use,
-    fetch: async (url, init) => app.request(url instanceof URL ? url.href : url, init, env, ctx),
+    fetch: async (url, init) => {
+      const target = new URL(url);
+      const response = await app.request(target.href, init, env, ctx);
+      if (loseCreateResponse && target.pathname === '/v1/sandboxes') {
+        loseCreateResponse = false;
+        expect(response.status).toBe(201);
+        await response.body?.cancel();
+        throw new Error('Synthetic lost response');
+      }
+      return response;
+    },
   });
   for (let attempt = 0; attempt < 2; attempt++) {
     const sandbox = await client.sandboxes.create(
@@ -799,6 +835,7 @@ it('replays Factory sandbox and chat creation after browser sign-out', async () 
   }
   verify.mockResolvedValue(new Response(null, { status: 403 }));
   await expect(client.chats.get(chat.id)).rejects.toMatchObject({ status: 403 });
+  expect(loseCreateResponse).toBe(false);
   expect(mocks.claim.mock.calls[0]?.[1]).toMatchObject({ orgId: ORG_ID, parentId: grantId });
   expect(mocks.createSandbox).toHaveBeenCalledOnce();
   expect(mocks.createChat).toHaveBeenCalledOnce();
@@ -810,6 +847,85 @@ it('replays Factory sandbox and chat creation after browser sign-out', async () 
     accessPurpose: 'workflow',
     allowUserAuthorization: false,
   });
+});
+
+it('checks the grant organization balance before dispatching a Factory chat', async () => {
+  liveGrant();
+  installWorkspace();
+  const token = await workflow();
+  mocks.claim.mockResolvedValue({ kind: 'fresh', fail: vi.fn() });
+  mocks.balance.mockResolvedValue({ success: false, status: 402 });
+  const response = await http(token, 'POST', `${SANDBOX}/chats`, TURN, {
+    ...factoryHeaders,
+    'idempotency-key': 'initial-chat',
+  });
+  expect(response.status).toBe(402);
+  expect(await response.json()).toMatchObject({ error: { code: 'insufficient_credits' } });
+  expect(mocks.balance).toHaveBeenCalledExactlyOnceWith(expect.any(String), ORG_ID, env);
+  expect(mocks.createChat).not.toHaveBeenCalled();
+});
+
+it('rejects Factory BYOC chat admission but still accepts its stop request', async () => {
+  liveGrant();
+  const { control, handle } = installWorkspace();
+  const spec = handle.runtime?.workspace?.spec;
+  if (!spec) throw new Error('Missing workspace fixture');
+  spec.factoryGrantId = grantId;
+  spec.providerBinding = {
+    kind: 'aws-ec2',
+    source: { kind: 'byoc', userId: USER, credentialId: crypto.randomUUID() },
+  };
+  const token = await workflow();
+  mocks.claim.mockResolvedValue({ kind: 'fresh', fail: vi.fn() });
+  const chat = await http(token, 'POST', `${SANDBOX}/chats`, TURN, {
+    ...factoryHeaders,
+    'idempotency-key': 'initial-chat',
+  });
+  expect(chat.status).toBe(403);
+  expect(await chat.json()).toMatchObject({ error: { code: 'compute_not_entitled' } });
+  expect(mocks.createChat).not.toHaveBeenCalled();
+  const stop = await http(token, 'POST', `${SANDBOX}/stop`, undefined, {
+    ...factoryHeaders,
+    'idempotency-key': 'cleanup',
+  });
+  expect(stop.status).toBe(200);
+  expect(control.stopFactoryWorkspace).toHaveBeenCalledOnce();
+});
+
+it('does not turn an expired, revoked or unavailable Factory grant into stop evidence', async () => {
+  const verify = liveGrant();
+  const { control } = installWorkspace();
+  control.stopFactoryWorkspace.mockResolvedValueOnce('pending').mockResolvedValueOnce('confirmed');
+  const stop = (bearer: string) =>
+    http(bearer, 'POST', `${SANDBOX}/stop`, undefined, {
+      ...factoryHeaders,
+      'idempotency-key': 'original-stop',
+    });
+  const token = await workflow();
+  const pending = await stop(token);
+  expect(pending.status).toBe(202);
+  expect(pending.headers.get('retry-after')).toBe('2');
+  const { operationId } = await pending.json<{ operationId: string }>();
+  const past = Math.floor(Date.now() / 1000) - 60;
+  const expired = await stop(await workflow({ iat: past - 300, exp: past }));
+  expect(expired.status).toBe(401);
+  const renewed = await stop(await workflow({ exp: Math.floor(Date.now() / 1000) + 240 }));
+  expect(renewed.status).toBe(200);
+  expect(await renewed.json()).toEqual({ operationId, status: 'stopped' });
+  expect(control.stopFactoryWorkspace.mock.calls[0]).toEqual(
+    control.stopFactoryWorkspace.mock.calls[1]
+  );
+
+  verify.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  const revoked = await stop(token);
+  expect(revoked.status).toBe(403);
+  expect(await revoked.json()).toMatchObject({ error: { code: 'organization_not_admitted' } });
+  verify.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  const unavailable = await stop(token);
+  expect(unavailable.status).toBe(503);
+  expect(await unavailable.json()).not.toHaveProperty('status', 'stopped');
+  expect(control.stopFactoryWorkspace).toHaveBeenCalledTimes(2);
+  expect(mocks.createSandbox).not.toHaveBeenCalled();
 });
 
 it('refuses a Factory sandbox create replay after deletion starts, before reading the receipt', async () => {
@@ -1622,6 +1738,17 @@ it('rechecks the live grant before renewing physical compute even without a chat
     } as WorkspaceSpecPayload,
   };
   await expect(admitWorkspaceCompute(options)).resolves.toMatchObject({ ok: true });
+  await expect(
+    admitWorkspaceCompute({
+      ...options,
+      factoryWorkspace: { ...options.factoryWorkspace, provider: 'aws-ec2' },
+      allocation: 'aws-ec2-4g',
+      providerBinding: {
+        kind: 'aws-ec2',
+        source: { kind: 'byoc', userId: USER, credentialId: crypto.randomUUID() },
+      },
+    })
+  ).resolves.toEqual({ ok: false, reason: 'factory_managed_compute_required' });
   mocks.pepper.mockRejectedValueOnce(new Error('Account lookup offline'));
   verify.mockRejectedValueOnce(new Error('Offline'));
   await expect(admitWorkspaceCompute(options)).resolves.toEqual({
@@ -1643,7 +1770,7 @@ it('rechecks the live grant before renewing physical compute even without a chat
   await expect(
     admitWorkspaceCompute({ ...options, env: { ...env, ENVIRONMENT: 'production' } })
   ).resolves.toEqual({ ok: false, reason: 'workflow_not_authorized' });
-  expect(verify).toHaveBeenCalledTimes(4);
+  expect(verify).toHaveBeenCalledTimes(5);
 });
 
 it('checks the Factory grant even when the billing generation cannot be read', async () => {

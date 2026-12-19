@@ -1,6 +1,11 @@
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import {
+  factoryAllocationNeedsStop,
+  factoryProviderCallUnsettled,
+  recordFactoryAllocationStop,
+} from './factory-allocation-evidence.js';
 import type { ControlPlaneFailureReason } from '../../shared/control-plane-protocol.js';
 import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
 import type { AgentSandboxProvider } from '../../types.js';
@@ -148,6 +153,28 @@ export async function applyAllocationEvent(
     isSandboxV1Workspace(workspaceSpec) && workspaceSpec?.spec.factoryGrantId !== undefined;
   const timers = { ...platform.timers(), requireStopConfirmation };
   const factoryStop = requireStopConfirmation ? owners.stop.factory() : undefined;
+  if (
+    requireStopConfirmation &&
+    previous.kind === 'creating' &&
+    previous.allocationId !== null &&
+    ((event.type === 'create-failed' && event.allocationId === previous.allocationId) ||
+      (event.type === 'tick' &&
+        previous.createDeadlineAt !== null &&
+        event.at >= previous.createDeadlineAt)) &&
+    factoryAllocationNeedsStop(storage.kv, previous.allocationId)
+  ) {
+    event = { type: 'provider-failed', at: event.at, reason: 'sandbox_create_failed' };
+  }
+  if (
+    requireStopConfirmation &&
+    event.type === 'stop-result' &&
+    event.confirmed &&
+    !event.providerFenced &&
+    event.allocationId !== null &&
+    factoryProviderCallUnsettled(storage.kv, event.allocationId)
+  ) {
+    event = { ...event, confirmed: false };
+  }
   if (isSandboxV1Workspace(workspaceSpec)) {
     if (factoryStop?.grantDenied && event.type === 'ensure') return previous;
     if (
@@ -253,6 +280,20 @@ export async function applyAllocationEvent(
     });
   }
   await owners.allocation.commit(state, previous);
+  if (
+    requireStopConfirmation &&
+    previous.allocationId !== null &&
+    state.kind === 'stopped' &&
+    state.unconfirmedProviderRef === null &&
+    event.type === 'stop-result' &&
+    event.confirmed &&
+    recordFactoryAllocationStop(storage.kv, previous.allocationId, event.providerFenced)
+  ) {
+    logControlDiagnostic('factory_allocation_stopped', {
+      workspaceId: workspaceSpec.workspaceId,
+      allocationId: previous.allocationId,
+    });
+  }
   if (
     factoryStop?.allocationId === previous.allocationId &&
     factoryStop.forceAt !== null &&
@@ -366,7 +407,7 @@ async function runAllocationEffect(
       return;
     case 'stop':
       platform.waitUntil(
-        runProviderStop(platform, db, owners, state.allocationId, effect.stopAttempt)
+        runProviderStop(platform, storage, db, owners, state.allocationId, effect.stopAttempt)
       );
       return;
     case 'lease':

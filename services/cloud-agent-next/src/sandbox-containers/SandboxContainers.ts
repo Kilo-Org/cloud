@@ -395,6 +395,9 @@ export class SandboxContainers extends DurableObject<Env> {
     egressAudit?: boolean;
   }): Promise<{ ref: string; stored: ContainersRecord }> {
     const ref = input.allocationRef;
+    if ((await this.ctx.storage.get(`fenced_allocation:${ref}`)) === true) {
+      throw new ContainersAllocationConflictError(ref);
+    }
     let stored = await this.readRecord();
     if (stored.allocationRef === ref && stored.state === 'stopping') {
       throw new ContainersAllocationConflictError(ref);
@@ -998,7 +1001,7 @@ export class SandboxContainers extends DurableObject<Env> {
     await billing?.billingForceStop(generation);
   }
 
-  async stop(allocationRef: string): Promise<'terminal' | 'retryable'> {
+  async stop(allocationRef: string, fence = false): Promise<'terminal' | 'retryable'> {
     for (const pending of this.pendingStarts) {
       if (pending.allocationRef === allocationRef) {
         pending.controller.abort(new ContainersLaunchInterruptedError());
@@ -1006,6 +1009,7 @@ export class SandboxContainers extends DurableObject<Env> {
     }
     return this.runExclusive(async () => {
       const ref = allocationRef;
+      if (fence) await this.ctx.storage.put(`fenced_allocation:${ref}`, true);
       const record = await this.readRecord();
       if (record.allocationRef === null) return stopPath('no_allocation', 'terminal');
       if (record.allocationRef !== ref && record.state !== 'stopping') {

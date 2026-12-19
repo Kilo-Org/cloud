@@ -17,6 +17,7 @@ import type { WorkspaceBillingProjection } from '../../shared/workspace-runtime-
 import type { AgentSandboxProvider } from '../../types.js';
 import type { AllocationState, SandboxTimers } from './allocation.js';
 import { writeProviderPin } from './allocation-store.js';
+import { factoryProviderCallUnsettled } from './factory-allocation-evidence.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { defaultPin, readProviderPin } from './provider-pin.js';
@@ -205,6 +206,7 @@ export type ProviderLeaseOwners = {
  */
 export async function runProviderStop(
   platform: Platform,
+  storage: DurableObjectStorage,
   db: ProviderRuntimeDatabase,
   owners: ProviderRuntimeOwners & { launch: { busy(): boolean } },
   allocationId: string | null,
@@ -225,6 +227,7 @@ export async function runProviderStop(
     containment: owners.provider.containment(),
   };
   let confirmed = false;
+  let providerFenced = false;
   let verifiedStopEpoch: number | undefined;
   try {
     const stop = await owners.stop.read();
@@ -238,19 +241,27 @@ export async function runProviderStop(
       verifiedDisk.allocationId === state.allocationId &&
       (factoryStop?.forceAt == null || Date.now() < factoryStop.forceAt);
     if (verified) verifiedStopEpoch = stop.epoch;
-    const workspace = owners.launch.busy() ? readWorkspaceSpec(db) : null;
-    const launching =
+    const workspace = readWorkspaceSpec(db);
+    const factoryWorkspace =
       isSandboxV1Workspace(workspace) && workspace?.spec.factoryGrantId !== undefined;
+    const adapter = owners.provider.adapter();
+    const fenceAndStop = factoryWorkspace ? adapter.fenceAndStop : undefined;
+    providerFenced = fenceAndStop !== undefined;
+    const launching =
+      (factoryWorkspace && owners.launch.busy()) ||
+      (allocationId !== null && factoryProviderCallUnsettled(storage.kv, allocationId));
     const result = await withTimeout(
-      verified
-        ? (retained?.stopVerified?.(verifiedDisk.providerRef) ??
+      fenceAndStop
+        ? fenceAndStop(state.providerRef, intent)
+        : verified
+          ? (retained?.stopVerified?.(verifiedDisk.providerRef) ??
             Promise.resolve('retryable' as const))
-        : owners.provider.adapter().stop(state.providerRef, intent),
+          : adapter.stop(state.providerRef, intent),
       platform.timers().providerStopAttemptMs,
       'Sandbox stop timed out'
     );
     // A launch already in flight can reach the provider after a terminal stop reply.
-    confirmed = result === 'terminal' && !launching;
+    confirmed = result === 'terminal' && (providerFenced || !launching);
   } catch {
     confirmed = false;
   }
@@ -270,6 +281,7 @@ export async function runProviderStop(
       allocationId: state.allocationId,
       stopAttempt,
       confirmed,
+      ...(providerFenced && { providerFenced: true }),
     });
   });
 }

@@ -1,5 +1,6 @@
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import { withTimeout } from '@kilocode/worker-utils';
+import { trackFactoryProviderCall } from './factory-allocation-evidence.js';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { isContainersLaunchInterrupted } from '../../sandbox-containers/launch-interrupted.js';
 import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
@@ -149,6 +150,7 @@ export function snapshotStartFailure(
  * read at each use, as the DO may rebind them while a launch is in flight.
  */
 export type SnapshotLaunchDeps = {
+  storage?: DurableObjectStorage;
   sandboxId: string;
   provider: () => ProviderAdapter;
   providerName: () => AgentSandboxProvider;
@@ -281,26 +283,30 @@ export async function launchWithSnapshotRetry(
           current.kind !== 'creating'
         )
           return null;
+        const launch = () =>
+          deps.provider().launch(
+            input.createdRef,
+            { command: startupCommand, env: input.launchEnv },
+            requestedSnapshot
+              ? {
+                  ...input.launchOptions,
+                  ...(input.launchOptions.deadlineAt === undefined
+                    ? {}
+                    : { deadlineAt: launchDeadline }),
+                  snapshotDiagnostic: {
+                    allocationId: input.allocationId,
+                    source,
+                    attempt,
+                    startedAt: attemptStartedAt,
+                  },
+                }
+              : input.launchOptions
+          );
         return {
           result: withTimeout(
-            deps.provider().launch(
-              input.createdRef,
-              { command: startupCommand, env: input.launchEnv },
-              requestedSnapshot
-                ? {
-                    ...input.launchOptions,
-                    ...(input.launchOptions.deadlineAt === undefined
-                      ? {}
-                      : { deadlineAt: launchDeadline }),
-                    snapshotDiagnostic: {
-                      allocationId: input.allocationId,
-                      source,
-                      attempt,
-                      startedAt: attemptStartedAt,
-                    },
-                  }
-                : input.launchOptions
-            ),
+            deps.storage === undefined
+              ? launch()
+              : trackFactoryProviderCall(deps.storage.kv, input.allocationId, launch),
             remainingMs(launchDeadline),
             'Sandbox launch timed out',
             () => {
@@ -961,9 +967,11 @@ function environmentRequiredBlock(
 export function snapshotLaunchDeps(
   platform: Platform,
   db: SnapshotStartDatabase,
-  owners: SnapshotStartOwners
+  owners: SnapshotStartOwners,
+  storage?: DurableObjectStorage
 ): SnapshotLaunchDeps {
   return {
+    storage,
     sandboxId: platform.sandboxId,
     provider: () => owners.provider.adapter(),
     providerName: () => owners.provider.kind(),

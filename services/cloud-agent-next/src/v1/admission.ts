@@ -529,12 +529,19 @@ export async function assertWorkspaceEntitled(
       retryable: true,
     });
   }
-  const result = await checkWorkspacePlacement(workspace.spec, env, principal);
+  const result = await checkWorkspacePlacement(
+    { ...workspace.spec, factoryWorkspace: workspace.spec },
+    env,
+    principal
+  );
   if (result.ok) return;
   logRefusal('cloud_agent_sandbox_v1_admission_refused', {
     reason: result.reason,
     phase: 'workspace',
   });
+  if (result.reason === 'factory_managed_compute_required') {
+    throw forbidden('compute_not_entitled', 'Factory workflows require kilo-managed compute');
+  }
   if (
     result.reason === 'workspace_binding_invalid' ||
     result.reason === 'workspace_binding_retired'
@@ -637,6 +644,7 @@ async function checkWorkspacePlacement(
     providerBinding: unknown;
     allocation: string | null;
     recordedAdmission?: RecordedWorkspaceBillingAdmission;
+    factoryWorkspace?: WorkspaceSpecRecord['spec'];
   },
   env: Env,
   principal: V1Principal
@@ -644,6 +652,12 @@ async function checkWorkspacePlacement(
   const parsed = SandboxProviderBindingSchema.safeParse(input.providerBinding);
   if (!parsed.success) return { ok: false, reason: 'workspace_binding_invalid' };
   const binding = parsed.data;
+  if (
+    input.factoryWorkspace?.factoryGrantId !== undefined &&
+    binding.kind !== 'cloudflare-containers'
+  ) {
+    return { ok: false, reason: 'factory_managed_compute_required' };
+  }
   if (binding.kind === 'cloudflare-containers') {
     if (input.recordedAdmission?.admitted) return { ok: true };
     const admission = await managedComputeAdmission(

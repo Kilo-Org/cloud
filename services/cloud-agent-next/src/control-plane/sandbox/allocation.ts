@@ -191,6 +191,7 @@ export type AllocationEvent =
       allocationId: string | null;
       stopAttempt: number;
       confirmed: boolean;
+      providerFenced?: true;
     }
   | {
       type: 'tick';

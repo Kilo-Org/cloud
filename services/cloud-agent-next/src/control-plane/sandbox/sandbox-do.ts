@@ -19,6 +19,12 @@ import { admitGitSigningAttempt } from './git-sign-quota.js';
 
 import { DurableObject } from 'cloudflare:workers';
 import { markRetryable } from '../../utils/retryable-registry.js';
+import {
+  FACTORY_EVIDENCE_ENABLED,
+  factoryAllocationNeverDispatched,
+  hasFactoryAllocationStopped,
+  listFactoryAllocationEvidence,
+} from './factory-allocation-evidence.js';
 import { admitScmRequest } from '../../scm-broker/admission.js';
 import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
 import { resolveAwsEc2ByocConfiguration } from '../../byoc/aws-credential-resolver.js';
@@ -407,6 +413,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.prototype.getWorkspaceSnapshotRecovery,
       this.prototype.getWrapperId,
       this.prototype.getFactoryChatClaim,
+      this.prototype.readFactoryAllocationEvidence,
       this.prototype.listWorkspaceArtifacts,
       this.prototype.getWorkspaceArtifact,
       this.prototype.previewTarget,
@@ -786,7 +793,28 @@ export class SandboxControlV2 extends DurableObject<Env> {
         await beginFactoryWorkspaceStop(this.platform, this.db, this.owners, allocationId);
         return 'pending';
       }
-      return state.unconfirmedProviderRef === null ? 'confirmed' : 'pending';
+      return allocationId === null ||
+        hasFactoryAllocationStopped(storage, allocationId) ||
+        factoryAllocationNeverDispatched(storage, allocationId)
+        ? 'confirmed'
+        : 'pending';
+    });
+  }
+
+  async readFactoryAllocationEvidence(after?: string) {
+    await this.initialized;
+    const cursor = z.uuid().optional().parse(after);
+    return this.enqueue(async () => {
+      const workspace = readWorkspaceSpec(this.db);
+      if (!isSandboxV1Workspace(workspace) || workspace?.spec.factoryGrantId === undefined)
+        return null;
+      return {
+        workspaceId: workspace.workspaceId,
+        trackedFromAdoption: this.ctx.storage.kv.get(FACTORY_EVIDENCE_ENABLED) === true,
+        fenced: workspace.desiredState === 'deleted' || this.owners.stop.factoryGrantDenied(),
+        launchPending: this.owners.launch.busy(),
+        allocations: listFactoryAllocationEvidence(this.ctx.storage.kv, cursor),
+      };
     });
   }
 
@@ -2622,12 +2650,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
         throw new Error('The workspace directory does not match its identity');
       }
       try {
+        const trackFromAdoption =
+          parsed.factoryGrantId !== undefined && readWorkspaceSpec(this.db) === null;
         const record = adoptWorkspaceSpec(this.db, {
           workspaceId: input.workspaceId,
           contract: input.contract,
           origin: input.origin,
           spec: parsed,
         });
+        if (trackFromAdoption) this.ctx.storage.kv.put(FACTORY_EVIDENCE_ENABLED, true);
         logControlDiagnostic('sandbox_v1_workspace_adopted', {
           sandboxId: this.sandboxId,
           workspaceId: record.workspaceId,

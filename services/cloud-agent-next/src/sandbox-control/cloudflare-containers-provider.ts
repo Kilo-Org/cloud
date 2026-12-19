@@ -310,6 +310,13 @@ export function createCloudflareContainersProviderAdapter(deps: {
         return 'retryable';
       }
     },
+    async fenceAndStop(ref, intent) {
+      const resolved = encodeIntentProviderRef(intent);
+      if ((ref !== null && ref !== resolved) || decodeOwnedProviderRef(resolved) === null) {
+        return 'retryable';
+      }
+      return deps.getContainer(deps.logicalSandboxId).stop(resolved, true);
+    },
     async ensureLeaseAtLeast(ref, ms) {
       const decoded = decodeCloudflareProviderRef(ref);
       if (decoded === null) {

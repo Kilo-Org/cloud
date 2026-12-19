@@ -825,7 +825,13 @@ export async function finishWrapperHello(
         (current.kind === 'connected' || current.kind === 'disconnected')
       ) {
         if (readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined) {
-          await beginFactoryWorkspaceStop(platform, db, owners, admittedAllocation.allocationId);
+          await beginFactoryWorkspaceStop(
+            platform,
+            db,
+            owners,
+            admittedAllocation.allocationId,
+            computeAdmission.reason === 'workflow_not_authorized' ? true : undefined
+          );
         } else {
           await beginWorkspaceLeaseStop(platform, db, owners, admittedAllocation.allocationId);
         }

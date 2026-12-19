@@ -115,11 +115,11 @@ import {
   logHostedDeletePending,
   recordHostedDeleteBindings,
   tombstoneHostedDeleteRecord,
+  type HostedDeleteBinding,
 } from '../services/hosted-delete-ledger';
 import {
   commitPersonalSessionErase,
   settleManagedPersonalSessionErase,
-  type HostedDeleteBinding,
   type PersonalSessionEraseOutcome,
 } from '../services/personal-session-tree';
 import {

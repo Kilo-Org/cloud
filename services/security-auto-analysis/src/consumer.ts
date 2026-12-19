@@ -10,12 +10,13 @@ import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils
 import {
   claimRowsForOwner,
   clearOwnerActorResolutionFailure,
-  getSecurityFindingById,
+  getSecurityFindingsByIds,
   markOwnerActorResolutionFailure,
   markOwnerCreditFailure,
   resolveAutoAnalysisActor,
   updateQueueFromPending,
   type ClaimedQueueRow,
+  type SecurityFindingRecord,
 } from './db/queries.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
 import { logger, sanitizedExceptionName } from './logger.js';
@@ -304,6 +305,10 @@ async function releasePendingClaims(params: {
   }
 }
 
+function queueOwnerKey(owner: QueueOwner): string {
+  return `${owner.type}:${owner.id}`;
+}
+
 async function processOwnerMessage(params: {
   env: CloudflareEnv;
   owner: QueueOwner;
@@ -348,13 +353,37 @@ async function processOwnerMessage(params: {
   // rejected read here would strand the rows until the 15 minute reconciliation. Release them for
   // this message's retry before rethrowing.
   let servingSecrets: [string, string | undefined];
+  let findingsById: Map<string, SecurityFindingRecord>;
+  let actorsByOwner: Map<string, Awaited<ReturnType<typeof resolveAutoAnalysisActor>>>;
   try {
-    servingSecrets = await Promise.all([
-      readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-      params.env.ENVIRONMENT === 'development'
-        ? readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx)
-        : undefined,
+    const launchOwners = new Map<string, QueueOwner>();
+    for (const row of claim.rows) {
+      const rowOwner = ownerFromQueueRow(row);
+      if (rowOwner) launchOwners.set(queueOwnerKey(rowOwner), rowOwner);
+    }
+
+    const [secrets, findings, actorEntries] = await Promise.all([
+      Promise.all([
+        readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
+        params.env.ENVIRONMENT === 'development'
+          ? readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx)
+          : undefined,
+      ]),
+      getSecurityFindingsByIds(
+        db,
+        claim.rows.map(row => row.finding_id)
+      ),
+      Promise.all(
+        [...launchOwners].map(async ([key, rowOwner]) => {
+          const resolution = await resolveAutoAnalysisActor(db, rowOwner);
+          return [key, resolution] as const;
+        })
+      ),
     ]);
+
+    servingSecrets = secrets;
+    findingsById = findings;
+    actorsByOwner = new Map(actorEntries);
   } catch (error) {
     await releasePendingClaims({
       db,
@@ -366,163 +395,117 @@ async function processOwnerMessage(params: {
   }
 
   const [nextAuthSecret, callbackTokenSecret] = servingSecrets;
+  const clearFailurePromises = new Map<string, Promise<void>>();
+  const actorFailurePromises = new Map<string, Promise<void>>();
+  const creditFailurePromises = new Map<string, Promise<void>>();
+  const creditBlockedOwners = new Set<string>();
 
-  ownerLoop: for (const [rowIndex, row] of claim.rows.entries()) {
-    counters.processed += 1;
+  const ensureClearOwnerActorResolutionFailure = (owner: QueueOwner): Promise<void> => {
+    const key = queueOwnerKey(owner);
+    let pending = clearFailurePromises.get(key);
+    if (!pending) {
+      pending = clearOwnerActorResolutionFailure(db, owner);
+      clearFailurePromises.set(key, pending);
+    }
+    return pending;
+  };
 
-    try {
-      const finding = await getSecurityFindingById(db, row.finding_id);
-      if (!finding) {
-        if (
-          (await markQueuePendingState({
-            db,
-            rowId: row.id,
-            claimToken: row.claim_token,
-            status: 'failed',
-            failureCode: 'STATE_GUARD_REJECTED',
-            errorMessage: 'Finding missing while processing auto-analysis queue',
-            logContext: {
-              jobId,
-              owner: params.owner,
-              findingId: row.finding_id,
-              attemptCount: row.attempt_count,
-            },
-          })) === 'applied'
-        ) {
-          counters.failed += 1;
-        }
-        continue;
-      }
+  const ensureMarkOwnerActorResolutionFailure = (owner: QueueOwner): Promise<void> => {
+    const key = queueOwnerKey(owner);
+    let pending = actorFailurePromises.get(key);
+    if (!pending) {
+      pending = markOwnerActorResolutionFailure(db, owner);
+      actorFailurePromises.set(key, pending);
+    }
+    return pending;
+  };
 
-      const stillEligible = isEligibleForAutoLaunch({
-        findingCreatedAt: finding.created_at,
-        findingStatus: finding.status,
-        findingSeverity: finding.severity,
-        autoAnalysisEnabledAt: claim.autoAnalysisEnabledAt,
-        config: claim.config,
-        isAgentEnabled: claim.isAgentEnabled,
+  const ensureMarkOwnerCreditFailure = (owner: QueueOwner): Promise<void> => {
+    const key = queueOwnerKey(owner);
+    let pending = creditFailurePromises.get(key);
+    if (!pending) {
+      pending = markOwnerCreditFailure(db, owner);
+      creditFailurePromises.set(key, pending);
+    }
+    return pending;
+  };
+
+  const settleClaim = async (
+    row: ClaimedQueueRow,
+    ownerForLog: QueueOwner,
+    options: {
+      status: 'queued' | 'completed' | 'failed';
+      failureCode: AutoAnalysisFailureCode;
+      errorMessage?: string;
+      incrementAttempt?: boolean;
+      nextRetryAt?: Date;
+      attemptCount?: number;
+      actor?: { userId: string; mode: ActorResolutionMode };
+    }
+  ): Promise<void> => {
+    const outcome = await markQueuePendingState({
+      db,
+      rowId: row.id,
+      claimToken: row.claim_token,
+      status: options.status,
+      failureCode: options.failureCode,
+      errorMessage: options.errorMessage,
+      incrementAttempt: options.incrementAttempt,
+      nextRetryAt: options.nextRetryAt,
+      logContext: {
+        jobId,
+        owner: ownerForLog,
+        findingId: row.finding_id,
+        attemptCount: options.attemptCount ?? row.attempt_count,
+        actorUserId: options.actor?.userId,
+        actorResolutionMode: options.actor?.mode,
+      },
+    });
+    if (outcome !== 'applied') return;
+    if (options.status === 'failed') {
+      counters.failed += 1;
+    } else if (options.status === 'completed') {
+      counters.skipped += 1;
+    } else {
+      counters.requeued += 1;
+    }
+  };
+
+  const launchRow = async (
+    row: ClaimedQueueRow,
+    finding: SecurityFindingRecord,
+    providerRepositoryId: string,
+    launchOwner: QueueOwner,
+    actorResolution: NonNullable<Awaited<ReturnType<typeof resolveAutoAnalysisActor>>>
+  ): Promise<void> => {
+    const ownerKey = queueOwnerKey(launchOwner);
+    const actorLog = {
+      userId: actorResolution.user.id,
+      mode: actorResolution.mode,
+    };
+
+    const requeueForCreditGate = () =>
+      settleClaim(row, launchOwner, {
+        status: 'queued',
+        failureCode: 'INSUFFICIENT_CREDITS',
+        nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
+        actor: actorLog,
       });
 
-      if (!stillEligible) {
-        if (
-          (await markQueuePendingState({
-            db,
-            rowId: row.id,
-            claimToken: row.claim_token,
-            status: 'completed',
-            failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
-            logContext: {
-              jobId,
-              owner: params.owner,
-              findingId: row.finding_id,
-              attemptCount: row.attempt_count,
-            },
-          })) === 'applied'
-        ) {
-          counters.skipped += 1;
-        }
-        continue;
+    try {
+      await ensureClearOwnerActorResolutionFailure(launchOwner);
+
+      if (creditBlockedOwners.has(ownerKey)) {
+        await requeueForCreditGate();
+        return;
       }
-
-      // Analysis is bound to the immutable repository ID; a finding without one is refused.
-      if (!finding.provider_repository_id) {
-        if (
-          (await markQueuePendingState({
-            db,
-            rowId: row.id,
-            claimToken: row.claim_token,
-            status: 'completed',
-            failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
-            logContext: {
-              jobId,
-              owner: params.owner,
-              findingId: row.finding_id,
-              attemptCount: row.attempt_count,
-            },
-          })) === 'applied'
-        ) {
-          counters.skipped += 1;
-        }
-        continue;
-      }
-
-      const launchOwner = ownerFromQueueRow(row);
-      if (!launchOwner) {
-        if (
-          (await markQueuePendingState({
-            db,
-            rowId: row.id,
-            claimToken: row.claim_token,
-            status: 'failed',
-            failureCode: 'MISSING_OWNERSHIP',
-            logContext: {
-              jobId,
-              owner: params.owner,
-              findingId: row.finding_id,
-              attemptCount: row.attempt_count,
-            },
-          })) === 'applied'
-        ) {
-          counters.failed += 1;
-        }
-        continue;
-      }
-
-      const actorResolution = await resolveAutoAnalysisActor(db, launchOwner);
-      if (!actorResolution) {
-        await markOwnerActorResolutionFailure(db, launchOwner);
-
-        if (
-          (await markQueuePendingState({
-            db,
-            rowId: row.id,
-            claimToken: row.claim_token,
-            status: 'queued',
-            failureCode: 'ACTOR_RESOLUTION_FAILED',
-            nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
-            logContext: {
-              jobId,
-              owner: launchOwner,
-              findingId: row.finding_id,
-              attemptCount: row.attempt_count,
-            },
-          })) === 'applied'
-        ) {
-          counters.requeued += 1;
-        }
-
-        for (const remainingRow of claim.rows.slice(rowIndex + 1)) {
-          if (
-            (await markQueuePendingState({
-              db,
-              rowId: remainingRow.id,
-              claimToken: remainingRow.claim_token,
-              status: 'queued',
-              failureCode: 'ACTOR_RESOLUTION_FAILED',
-              nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
-              logContext: {
-                jobId,
-                owner: launchOwner,
-                findingId: remainingRow.finding_id,
-                attemptCount: remainingRow.attempt_count,
-              },
-            })) === 'applied'
-          ) {
-            counters.requeued += 1;
-          }
-        }
-
-        break ownerLoop;
-      }
-
-      await clearOwnerActorResolutionFailure(db, launchOwner);
 
       let repository: FindingRepositoryResolution;
       try {
         repository = await resolveFindingRepository({
           env: params.env,
           db,
-          providerRepositoryId: finding.provider_repository_id,
+          providerRepositoryId,
           userId: actorResolution.user.id,
           orgId: launchOwner.type === 'org' ? launchOwner.id : undefined,
           expectedIntegrationId: finding.platform_integration_id,
@@ -532,107 +515,57 @@ async function processOwnerMessage(params: {
         if (error instanceof GitHubEgressRouteError) {
           const nextAttemptCount = row.attempt_count + 1;
           const terminal = nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
-          if (
-            (await markQueuePendingState({
-              db,
-              rowId: row.id,
-              claimToken: row.claim_token,
-              status: terminal ? 'failed' : 'queued',
-              failureCode: 'TEMP_TOKEN_FAILURE',
-              errorMessage: error.message,
-              incrementAttempt: true,
-              nextRetryAt: terminal ? undefined : nextRetryAt(nextAttemptCount),
-              logContext: {
-                jobId,
-                owner: launchOwner,
-                findingId: row.finding_id,
-                attemptCount: nextAttemptCount,
-                actorUserId: actorResolution.user.id,
-                actorResolutionMode: actorResolution.mode,
-              },
-            })) === 'applied'
-          ) {
-            if (terminal) {
-              counters.failed += 1;
-            } else {
-              counters.requeued += 1;
-            }
-          }
-          continue;
-        }
-        if (
-          (await markQueuePendingState({
-            db,
-            rowId: row.id,
-            claimToken: row.claim_token,
-            status: 'queued',
+          await settleClaim(row, launchOwner, {
+            status: terminal ? 'failed' : 'queued',
             failureCode: 'TEMP_TOKEN_FAILURE',
-            errorMessage: error instanceof Error ? error.message : String(error),
-            nextRetryAt: nextRetryAt(row.attempt_count + 1),
-            logContext: {
-              jobId,
-              owner: launchOwner,
-              findingId: row.finding_id,
-              attemptCount: row.attempt_count,
-              actorUserId: actorResolution.user.id,
-              actorResolutionMode: actorResolution.mode,
-            },
-          })) === 'applied'
-        ) {
-          counters.requeued += 1;
+            errorMessage: error.message,
+            incrementAttempt: true,
+            nextRetryAt: terminal ? undefined : nextRetryAt(nextAttemptCount),
+            attemptCount: nextAttemptCount,
+            actor: actorLog,
+          });
+          return;
         }
-        continue;
+        await settleClaim(row, launchOwner, {
+          status: 'queued',
+          failureCode: 'TEMP_TOKEN_FAILURE',
+          errorMessage: error instanceof Error ? error.message : String(error),
+          nextRetryAt: nextRetryAt(row.attempt_count + 1),
+          actor: actorLog,
+        });
+        return;
+      }
+
+      if (creditBlockedOwners.has(ownerKey)) {
+        await requeueForCreditGate();
+        return;
       }
 
       if (repository.status === 'token_unavailable') {
         const nextAttemptCount = row.attempt_count + 1;
         const terminal = nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
-        if (
-          (await markQueuePendingState({
-            db,
-            rowId: row.id,
-            claimToken: row.claim_token,
-            status: terminal ? 'failed' : 'queued',
-            failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
-            incrementAttempt: true,
-            nextRetryAt: terminal ? undefined : nextRetryAt(nextAttemptCount),
-            logContext: {
-              jobId,
-              owner: launchOwner,
-              findingId: row.finding_id,
-              attemptCount: nextAttemptCount,
-              actorUserId: actorResolution.user.id,
-              actorResolutionMode: actorResolution.mode,
-            },
-          })) === 'applied'
-        ) {
-          if (terminal) {
-            counters.failed += 1;
-          } else {
-            counters.requeued += 1;
-          }
-        }
-        continue;
+        await settleClaim(row, launchOwner, {
+          status: terminal ? 'failed' : 'queued',
+          failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+          incrementAttempt: true,
+          nextRetryAt: terminal ? undefined : nextRetryAt(nextAttemptCount),
+          attemptCount: nextAttemptCount,
+          actor: actorLog,
+        });
+        return;
       }
       if (repository.status === 'missing') {
-        if (
-          (await markQueuePendingState({
-            db,
-            rowId: row.id,
-            claimToken: row.claim_token,
-            status: 'completed',
-            failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
-            logContext: {
-              jobId,
-              owner: launchOwner,
-              findingId: row.finding_id,
-              attemptCount: row.attempt_count,
-            },
-          })) === 'applied'
-        ) {
-          counters.skipped += 1;
-        }
-        continue;
+        await settleClaim(row, launchOwner, {
+          status: 'completed',
+          failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+          actor: actorLog,
+        });
+        return;
+      }
+
+      if (creditBlockedOwners.has(ownerKey)) {
+        await requeueForCreditGate();
+        return;
       }
 
       const models = resolveSecurityAgentModels(claim.config);
@@ -677,7 +610,7 @@ async function processOwnerMessage(params: {
         } else {
           counters.launched += 1;
         }
-        continue;
+        return;
       }
 
       if (startResult.registrationUnconfirmed) {
@@ -720,7 +653,7 @@ async function processOwnerMessage(params: {
             exception_name: sanitizedExceptionName(error),
           });
         }
-        continue;
+        return;
       }
 
       const classification = classifyLaunchStartResult(startResult);
@@ -728,26 +661,12 @@ async function processOwnerMessage(params: {
         classification.code === 'SKIPPED_ALREADY_IN_PROGRESS' ||
         classification.code === 'SKIPPED_NO_LONGER_ELIGIBLE'
       ) {
-        if (
-          (await markQueuePendingState({
-            db,
-            rowId: row.id,
-            claimToken: row.claim_token,
-            status: 'completed',
-            failureCode: classification.code,
-            logContext: {
-              jobId,
-              owner: launchOwner,
-              findingId: row.finding_id,
-              attemptCount: row.attempt_count,
-              actorUserId: actorResolution.user.id,
-              actorResolutionMode: actorResolution.mode,
-            },
-          })) === 'applied'
-        ) {
-          counters.skipped += 1;
-        }
-        continue;
+        await settleClaim(row, launchOwner, {
+          status: 'completed',
+          failureCode: classification.code,
+          actor: actorLog,
+        });
+        return;
       }
 
       const nextAttemptCount = row.attempt_count + 1;
@@ -792,58 +711,23 @@ async function processOwnerMessage(params: {
             counters.requeued += 1;
           }
         }
-      } else if (terminal) {
-        if (
-          (await markQueuePendingState({
-            db,
-            rowId: row.id,
-            claimToken: row.claim_token,
-            status: 'failed',
-            failureCode: classification.code,
-            errorMessage: startResult.error,
-            incrementAttempt: true,
-            logContext: {
-              jobId,
-              owner: launchOwner,
-              findingId: row.finding_id,
-              attemptCount: nextAttemptCount,
-              actorUserId: actorResolution.user.id,
-              actorResolutionMode: actorResolution.mode,
-            },
-          })) === 'applied'
-        ) {
-          counters.failed += 1;
-        }
-      } else {
-        if (
-          (await markQueuePendingState({
-            db,
-            rowId: row.id,
-            claimToken: row.claim_token,
-            status: 'queued',
-            failureCode: classification.code,
-            errorMessage: startResult.error,
-            incrementAttempt: true,
-            nextRetryAt: retryAt,
-            logContext: {
-              jobId,
-              owner: launchOwner,
-              findingId: row.finding_id,
-              attemptCount: nextAttemptCount,
-              actorUserId: actorResolution.user.id,
-              actorResolutionMode: actorResolution.mode,
-            },
-          })) === 'applied'
-        ) {
-          counters.requeued += 1;
-        }
+        return;
       }
+
+      await settleClaim(row, launchOwner, {
+        status: terminal ? 'failed' : 'queued',
+        failureCode: classification.code,
+        errorMessage: startResult.error,
+        incrementAttempt: true,
+        nextRetryAt: retryAt ?? undefined,
+        attemptCount: nextAttemptCount,
+        actor: actorLog,
+      });
     } catch (error) {
       const classification = classifyLaunchException(error);
-      const catchOwner = ownerFromQueueRow(row) ?? params.owner;
-
       if (classification.class === 'credit_gated') {
-        await markOwnerCreditFailure(db, catchOwner);
+        creditBlockedOwners.add(ownerKey);
+        await ensureMarkOwnerCreditFailure(launchOwner);
 
         const settlement = await transitionAnalysisStartLifecycle(db, {
           claim: {
@@ -863,7 +747,7 @@ async function processOwnerMessage(params: {
         });
         logQueueTransition({
           jobId,
-          owner: catchOwner,
+          owner: launchOwner,
           findingId: row.finding_id,
           queueId: row.id,
           fromState: settlement.fromState ?? 'pending',
@@ -874,28 +758,7 @@ async function processOwnerMessage(params: {
         });
 
         if (settlement.transitioned) counters.requeued += 1;
-
-        for (const remainingRow of claim.rows.slice(rowIndex + 1)) {
-          if (
-            (await markQueuePendingState({
-              db,
-              rowId: remainingRow.id,
-              claimToken: remainingRow.claim_token,
-              status: 'queued',
-              failureCode: classification.code,
-              nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
-              logContext: {
-                jobId,
-                owner: catchOwner,
-                findingId: remainingRow.finding_id,
-                attemptCount: remainingRow.attempt_count,
-              },
-            })) === 'applied'
-          ) {
-            counters.requeued += 1;
-          }
-        }
-        break;
+        return;
       }
 
       const nextAttemptCount = row.attempt_count + 1;
@@ -903,48 +766,97 @@ async function processOwnerMessage(params: {
         classification.class !== 'retryable' || nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
 
       if (terminal) {
-        if (
-          (await markQueuePendingState({
-            db,
-            rowId: row.id,
-            claimToken: row.claim_token,
-            status: 'failed',
-            failureCode: classification.code,
-            errorMessage: error instanceof Error ? error.message : String(error),
-            incrementAttempt: true,
-            logContext: {
-              jobId,
-              owner: catchOwner,
-              findingId: row.finding_id,
-              attemptCount: nextAttemptCount,
-            },
-          })) === 'applied'
-        ) {
-          counters.failed += 1;
-        }
+        await settleClaim(row, launchOwner, {
+          status: 'failed',
+          failureCode: classification.code,
+          errorMessage: error instanceof Error ? error.message : String(error),
+          incrementAttempt: true,
+          attemptCount: nextAttemptCount,
+        });
       } else {
-        if (
-          (await markQueuePendingState({
-            db,
-            rowId: row.id,
-            claimToken: row.claim_token,
-            status: 'queued',
-            failureCode: classification.code,
-            errorMessage: error instanceof Error ? error.message : String(error),
-            incrementAttempt: true,
-            nextRetryAt: nextRetryAt(nextAttemptCount),
-            logContext: {
-              jobId,
-              owner: catchOwner,
-              findingId: row.finding_id,
-              attemptCount: nextAttemptCount,
-            },
-          })) === 'applied'
-        ) {
-          counters.requeued += 1;
-        }
+        await settleClaim(row, launchOwner, {
+          status: 'queued',
+          failureCode: classification.code,
+          errorMessage: error instanceof Error ? error.message : String(error),
+          incrementAttempt: true,
+          nextRetryAt: nextRetryAt(nextAttemptCount),
+          attemptCount: nextAttemptCount,
+        });
       }
     }
+  };
+
+  counters.processed += claim.rows.length;
+  const tasks: Promise<void>[] = [];
+
+  for (const row of claim.rows) {
+    const finding = findingsById.get(row.finding_id);
+    if (!finding) {
+      tasks.push(
+        settleClaim(row, params.owner, {
+          status: 'failed',
+          failureCode: 'STATE_GUARD_REJECTED',
+          errorMessage: 'Finding missing while processing auto-analysis queue',
+        })
+      );
+      continue;
+    }
+
+    const stillEligible = isEligibleForAutoLaunch({
+      findingCreatedAt: finding.created_at,
+      findingStatus: finding.status,
+      findingSeverity: finding.severity,
+      autoAnalysisEnabledAt: claim.autoAnalysisEnabledAt,
+      config: claim.config,
+      isAgentEnabled: claim.isAgentEnabled,
+    });
+
+    // Analysis is bound to the immutable repository ID; a finding without one is refused.
+    if (!stillEligible || !finding.provider_repository_id) {
+      tasks.push(
+        settleClaim(row, params.owner, {
+          status: 'completed',
+          failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+        })
+      );
+      continue;
+    }
+
+    const launchOwner = ownerFromQueueRow(row);
+    if (!launchOwner) {
+      tasks.push(
+        settleClaim(row, params.owner, {
+          status: 'failed',
+          failureCode: 'MISSING_OWNERSHIP',
+        })
+      );
+      continue;
+    }
+
+    const actorResolution = actorsByOwner.get(queueOwnerKey(launchOwner)) ?? null;
+    if (!actorResolution) {
+      tasks.push(
+        (async () => {
+          await ensureMarkOwnerActorResolutionFailure(launchOwner);
+          await settleClaim(row, launchOwner, {
+            status: 'queued',
+            failureCode: 'ACTOR_RESOLUTION_FAILED',
+            nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
+          });
+        })()
+      );
+      continue;
+    }
+
+    tasks.push(
+      launchRow(row, finding, finding.provider_repository_id, launchOwner, actorResolution)
+    );
+  }
+
+  const results = await Promise.allSettled(tasks);
+  const rejected = results.find(result => result.status === 'rejected');
+  if (rejected?.status === 'rejected') {
+    throw rejected.reason;
   }
 
   logger.info('Processed owner auto-analysis message', {

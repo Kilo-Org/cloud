@@ -764,6 +764,25 @@ export async function getSecurityFindingById(db: WorkerDb, findingId: string) {
 
 export type SecurityFindingRecord = NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
 
+export async function getSecurityFindingsByIds(
+  db: WorkerDb,
+  findingIds: readonly string[]
+): Promise<Map<string, SecurityFindingRecord>> {
+  const uniqueIds = [...new Set(findingIds)];
+  const findings = new Map<string, SecurityFindingRecord>();
+  if (uniqueIds.length === 0) return findings;
+
+  const rows = await db
+    .select(securityFindingSelection)
+    .from(security_findings)
+    .where(inArray(security_findings.id, uniqueIds));
+
+  for (const row of rows) {
+    findings.set(row.id, row);
+  }
+  return findings;
+}
+
 export async function getActiveAnalysisAttemptToken(
   db: WorkerDb,
   findingId: string

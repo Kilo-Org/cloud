@@ -12,7 +12,7 @@ import {
   cli_sessions_v2,
   type AgentEnvironmentProfile,
 } from '@kilocode/db/schema';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, or, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { TRPCError } from '@trpc/server';
 import type {
@@ -481,33 +481,25 @@ export async function getEffectiveDefaultProfileId(
   userId: string,
   organizationId: string
 ): Promise<string | null> {
-  // Try personal default first
-  const [userDefault] = await db
+  // One ownership-filtered read: the partial unique indexes on (owner,
+  // is_default) guarantee at most one default per owner, and the ordering
+  // keeps the personal default ahead of the organization default.
+  const [defaultProfile] = await db
     .select({ id: agent_environment_profiles.id })
     .from(agent_environment_profiles)
     .where(
       and(
-        eq(agent_environment_profiles.owned_by_user_id, userId),
-        eq(agent_environment_profiles.is_default, true)
+        eq(agent_environment_profiles.is_default, true),
+        or(
+          eq(agent_environment_profiles.owned_by_user_id, userId),
+          eq(agent_environment_profiles.owned_by_organization_id, organizationId)
+        )
       )
+    )
+    .orderBy(
+      sql`case when ${agent_environment_profiles.owned_by_user_id} = ${userId} then 0 else 1 end`
     )
     .limit(1);
 
-  if (userDefault) {
-    return userDefault.id;
-  }
-
-  // Fall back to org default
-  const [orgDefault] = await db
-    .select({ id: agent_environment_profiles.id })
-    .from(agent_environment_profiles)
-    .where(
-      and(
-        eq(agent_environment_profiles.owned_by_organization_id, organizationId),
-        eq(agent_environment_profiles.is_default, true)
-      )
-    )
-    .limit(1);
-
-  return orgDefault?.id ?? null;
+  return defaultProfile?.id ?? null;
 }

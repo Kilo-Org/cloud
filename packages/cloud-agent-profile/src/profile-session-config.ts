@@ -419,29 +419,36 @@ async function mergeProfileLayers(
   // not apply. The implicit default still does.
   const binds = appliesRepoBindings(args.environment);
 
-  // Look up the inputs to resolution.
-  const repoBindingProfileId =
+  // Look up the inputs to resolution. The repository binding is independent of
+  // the top-profile lookup, so run them concurrently.
+  const repoBindingLookup =
     implicit && binds && repoFullName && platform
-      ? await getBindingForRepo(db, owner, repoFullName, platform)
-      : null;
+      ? getBindingForRepo(db, owner, repoFullName, platform)
+      : Promise.resolve(null);
 
-  let explicitOverrideProfileId: string | null = null;
-  if (profileId) {
-    await verifyProfileIdAccessible(db, profileId, owner, userId);
-    explicitOverrideProfileId = profileId;
-  }
+  const topProfileLookup = (async () => {
+    if (profileId) {
+      await verifyProfileIdAccessible(db, profileId, owner, userId);
+      return { explicitOverrideProfileId: profileId, effectiveDefaultProfileId: null };
+    }
 
-  // Default fills the top slot when no explicit pick is made — even if a
-  // repo binding is also present, in which case the default layers on top.
-  // The environment version does not affect the default. An explicit-only
-  // resolution never reads one.
-  const effectiveDefaultProfileId = explicitOverrideProfileId
-    ? null
-    : implicit
+    // Default fills the top slot when no explicit pick is made — even if a
+    // repo binding is also present, in which case the default layers on top.
+    // The environment version does not affect the default. An explicit-only
+    // resolution never reads one.
+    const effectiveDefaultProfileId = implicit
       ? owner.type === 'organization' && userId
         ? await getEffectiveDefaultProfileId(db, userId, owner.id)
         : await getDefaultProfileId(db, owner)
       : null;
+    return { explicitOverrideProfileId: null, effectiveDefaultProfileId };
+  })();
+
+  const [repoBindingProfileId, topProfile] = await Promise.all([
+    repoBindingLookup,
+    topProfileLookup,
+  ]);
+  const { explicitOverrideProfileId, effectiveDefaultProfileId } = topProfile;
 
   const { base, top } = resolveProfileLayers({
     repoBindingProfileId,

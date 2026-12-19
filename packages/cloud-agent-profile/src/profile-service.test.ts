@@ -6,6 +6,7 @@ import { PgDialect, type PgTable } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import {
   applyDefaultProfile,
+  getEffectiveDefaultProfileId,
   getProfileOverview,
   listProfileMetadata,
   listProfiles,
@@ -203,6 +204,64 @@ async function applyDefaultInTransaction(
     await applyDefaultProfile(tx, profileId, owner);
   });
 }
+
+describe('getEffectiveDefaultProfileId', () => {
+  function createDefaultLookupTestDb(rows: Array<{ id: string }>) {
+    const queries: Array<{ where?: unknown; orderBy?: unknown }> = [];
+    const db = {
+      select() {
+        const query = {
+          from() {
+            const entry: { where?: unknown; orderBy?: unknown } = {};
+            queries.push(entry);
+            return query;
+          },
+          where(condition: unknown) {
+            Object.assign(queries[queries.length - 1], { where: condition });
+            return query;
+          },
+          orderBy(condition: unknown) {
+            Object.assign(queries[queries.length - 1], { orderBy: condition });
+            return query;
+          },
+          limit: async () => rows,
+        };
+        return query;
+      },
+    } as unknown as WorkerDb;
+    return { db, queries };
+  }
+
+  test('finds the personal and organization defaults in one precedence-ordered query', async () => {
+    const { db, queries } = createDefaultLookupTestDb([{ id: 'profile-personal' }]);
+
+    await expect(getEffectiveDefaultProfileId(db, 'user_test', 'org_test')).resolves.toBe(
+      'profile-personal'
+    );
+
+    expect(queries).toHaveLength(1);
+    const where = new PgDialect().sqlToQuery(queries[0].where as SQL);
+    expect(where.sql.toLowerCase()).toContain('owned_by_user_id');
+    expect(where.sql.toLowerCase()).toContain('owned_by_organization_id');
+    expect(where.sql.toLowerCase()).toContain('is_default');
+    expect(where.sql.toLowerCase()).toContain(' or ');
+    expect(where.params).toEqual(expect.arrayContaining(['user_test', 'org_test']));
+
+    const orderBy = new PgDialect().sqlToQuery(queries[0].orderBy as SQL);
+    expect(orderBy.sql.toLowerCase()).toContain('case when');
+    expect(orderBy.sql.toLowerCase()).toContain('owned_by_user_id');
+    expect(orderBy.sql.toLowerCase()).toContain('then 0');
+  });
+
+  test('falls back to the organization default in the same single query', async () => {
+    const { db, queries } = createDefaultLookupTestDb([{ id: 'profile-org' }]);
+
+    await expect(getEffectiveDefaultProfileId(db, 'user_test', 'org_test')).resolves.toBe(
+      'profile-org'
+    );
+    expect(queries).toHaveLength(1);
+  });
+});
 
 describe('applyDefaultProfile', () => {
   test('moves the default to the profile the owner holds', async () => {

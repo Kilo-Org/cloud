@@ -37,6 +37,8 @@ export const UTS_PASSKEYS_PAGE_PATH = '/signin/passkeys';
  * (design 5.9); the withdrawal is a same-origin form POST to the same path.
  */
 export const UTS_APPS_PAGE_PATH = '/signin/apps';
+/** The page where a signed-in user adds an OAuth sign-in method (Tier A `method_add`). */
+export const UTS_SIGN_IN_METHODS_PAGE_PATH = '/signin/methods';
 /** The one script of the sign-in pages. */
 export const UTS_SIGNIN_SCRIPT_PATH = '/signin/assets/signin.js';
 

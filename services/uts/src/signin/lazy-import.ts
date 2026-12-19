@@ -5,15 +5,20 @@ import {
   UTS_PROVIDER_OBSERVED_AT_HEADER,
   UTS_SIGN_IN_CREATE_PATH,
   UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_LINK_PATH,
+  UTS_SIGN_IN_LINK_SCOPE,
   UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER,
   UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
   UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP,
   UTS_SIGN_IN_RESOLVE_PATH,
   UTS_SIGN_IN_RESOLVE_SCOPE,
   UtsSignInCreateResponseSchema,
+  UtsSignInLinkResponseSchema,
   UtsSignInResolveResponseSchema,
   type UtsSignInCreateRequest,
   type UtsSignInCreateResponse,
+  type UtsSignInLinkRequest,
+  type UtsSignInLinkResponse,
   type UtsSignInResolveRequest,
   type UtsSignInResolveResponse,
 } from '@kilocode/uts-contracts';
@@ -82,6 +87,12 @@ export type SignInResolver = (
 
 /** The Web create's caller: UTS asks Web to make the account a proven identity signs in to. */
 export type SignInCreator = (input: UtsSignInCreateRequest) => Promise<UtsSignInCreateResponse>;
+
+/**
+ * The Web link's caller: UTS asks Web to attach an OAuth identity it just authenticated to the
+ * Web-managed account whose live session holds the consumed Tier A `method_add` pass.
+ */
+export type SignInLinker = (input: UtsSignInLinkRequest) => Promise<UtsSignInLinkResponse>;
 
 /** The step of the resolve call that refused it; ids and outcomes only, never a token or input. */
 type LazyImportStage = 'unavailable' | 'token' | 'request' | 'http' | 'response' | 'outcome';
@@ -294,6 +305,62 @@ export function signUpCreator(
       body = undefined;
     }
     const parsed = UtsSignInCreateResponseSchema.safeParse(body);
+    if (!parsed.success) return failed('response', 'invalid');
+    if (parsed.data.outcome === 'retry') return failed('outcome', 'retry');
+    return parsed.data;
+  };
+}
+
+/**
+ * The Web link a callback calls once it verified the link flow, its live session and the open
+ * Tier A `method_add` pass. A failed step answers `retry`; a Web refusal is parsed and handed back,
+ * so the callback can send the user to the matching `/connected-accounts` error. The call writes
+ * the account and settles the mirror, so it waits as long as the create.
+ */
+export function signInLinker(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: ExecutionContext,
+  brokerProof: WebBrokerProof
+): SignInLinker {
+  return async input => {
+    const startedAt = Date.now();
+    const failed = (stage: LazyImportStage, reason: string) => {
+      console.error(
+        JSON.stringify({
+          event: 'uts.signin.link_failed',
+          stage,
+          reason,
+          elapsedMs: Date.now() - startedAt,
+        })
+      );
+      return { outcome: 'retry' as const };
+    };
+    const posted = await postWeb(binding, config, context, {
+      scope: UTS_SIGN_IN_LINK_SCOPE,
+      path: UTS_SIGN_IN_LINK_PATH,
+      body: input,
+      timeoutMs: 10_000,
+      brokerProof,
+    });
+    if (posted.status === 'unavailable') return failed('unavailable', posted.reason);
+    if (posted.status === 'token_failed') return failed('token', posted.reason);
+    if (posted.status === 'request_failed') return failed('request', posted.reason);
+    const response = posted.response;
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return failed('http', `status_${response.status}`);
+    }
+    const text = await readBoundedStreamText(response.body, WEB_RESPONSE_MAX_BYTES).catch(
+      () => null
+    );
+    let body: unknown;
+    try {
+      body = text === null ? undefined : JSON.parse(text);
+    } catch {
+      body = undefined;
+    }
+    const parsed = UtsSignInLinkResponseSchema.safeParse(body);
     if (!parsed.success) return failed('response', 'invalid');
     if (parsed.data.outcome === 'retry') return failed('outcome', 'retry');
     return parsed.data;

@@ -15,6 +15,7 @@ import {
   utsScopeEntry,
   type UtsAccessTokenClaims,
   type UtsEnvironment,
+  type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
 import { decodeJwt } from 'jose';
 import { z } from 'zod';
@@ -511,6 +512,58 @@ async function mintSessionToken(
     claims,
   };
   return outcome;
+}
+
+/**
+ * `started`: UTS opened the Tier A `method_add` pass of this very session and answered the
+ * issuer link-start URL the browser follows. `invalid_session`: the handle names no live session
+ * (or this auth carried no scoped UTS session). `retryable`: UTS or the key asked for a retry.
+ * `unavailable`: anything else; nothing about the session.
+ */
+export type StartUtsBrowserMethodAddOutcome =
+  | { kind: 'started'; linkStartUrl: string; expiresAt: number }
+  | { kind: 'invalid_session' }
+  | { kind: 'retryable'; retryAfterSeconds: number | null }
+  | { kind: 'unavailable' };
+
+/**
+ * Starts a sign-in method link through UTS for the request's scoped UTS browser session. The
+ * caller has already verified the emailed change code bound to this session: UTS records that
+ * proof on the pass it opens, and binds the answered handoff to that pass, this session, its
+ * account, `provider` and `returnPath`.
+ */
+export async function startUtsBrowserMethodAdd(input: {
+  session: RequestSessionMintSession | undefined;
+  provider: UtsOAuthProvider;
+  returnPath: string;
+  setup?: BrowserSessionSetup | null;
+}): Promise<StartUtsBrowserMethodAddOutcome> {
+  const setup = input.setup === undefined ? existingBrowserSessionSetup() : input.setup;
+  if (setup === null) return { kind: 'unavailable' };
+  const session = input.session;
+  if (session === undefined || session.generation === null || session.reservationLive) {
+    return { kind: 'invalid_session' };
+  }
+  const started = await setup.client.startMethodAdd(session.handle, {
+    provider: input.provider,
+    returnPath: input.returnPath,
+  });
+  if (started.kind === 'ok') {
+    return {
+      kind: 'started',
+      linkStartUrl: started.value.link_start_url,
+      expiresAt: started.value.expires_at,
+    };
+  }
+  if (started.kind === 'invalid_session') {
+    invalidateSessionRead(sessionReadKey(setup, session.handle));
+    return { kind: 'invalid_session' };
+  }
+  if (started.kind === 'retryable') {
+    if (started.reason === 'account_held') forgetHeldSessionRead(setup, session.handle);
+    return { kind: 'retryable', retryAfterSeconds: started.retryAfterSeconds };
+  }
+  return { kind: 'unavailable' };
 }
 
 /** The address `next dev` binds in local development (`scripts/dev.sh`), which its URLs carry. */

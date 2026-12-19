@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Velkommen",
+    "subtitle": "Log ind for at fortsætte til Kilo.",
     "logo": "Kilo-logo",
     "organizationUsesSso": "Din organisation bruger single sign-on.",
     "continueWithSso": "Fortsæt med SSO",
@@ -375,13 +376,6 @@
     },
     "signInMethods": {
       "title": "Loginmetoder",
-      "unlink": "Fjern tilknytning",
-      "unlinkProvider": "Fjern tilknytning af {{provider}}",
-      "unlinkTitle": "Fjern tilknytning af {{provider}}?",
-      "unlinkMessage": "Du kan ikke længere logge ind med {{provider}}. Dine andre metoder forbliver uændrede.",
-      "unlinked": "{{provider}} er ikke længere tilknyttet",
-      "lastMethod": "Du kan ikke fjerne tilknytningen af din eneste loginmetode. Tilknyt en anden metode først.",
-      "notLinked": "{{provider}} er ikke længere tilknyttet din konto.",
       "linkAnother": "Tilknyt en anden udbyder",
       "linkAnotherSubtitle": "Åbner siden med tilknyttede konti på kilo.ai",
       "emptyTitle": "Ingen loginmetoder",

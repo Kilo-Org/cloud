@@ -228,6 +228,7 @@
   },
   "login": {
     "welcome": "Vítejte",
+    "subtitle": "Přihlaste se pro pokračování do Kilo.",
     "logo": "Logo Kilo",
     "organizationUsesSso": "Vaše organizace používá jednotné přihlášení.",
     "continueWithSso": "Pokračovat přes SSO",
@@ -377,13 +378,6 @@
     },
     "signInMethods": {
       "title": "Způsoby přihlášení",
-      "unlink": "Odpojit",
-      "unlinkProvider": "Odpojit {{provider}}",
-      "unlinkTitle": "Odpojit {{provider}}?",
-      "unlinkMessage": "Přes {{provider}} se už nebudete moct přihlásit. Ostatní způsoby přihlášení zůstanou beze změny.",
-      "unlinked": "Odpojeno: {{provider}}",
-      "lastMethod": "Svůj jediný způsob přihlášení nemůžete odpojit. Nejdřív propojte další způsob přihlášení.",
-      "notLinked": "{{provider}} už není propojen s vaším účtem.",
       "linkAnother": "Propojit dalšího poskytovatele",
       "linkAnotherSubtitle": "Otevře stránku propojených účtů na kilo.ai",
       "emptyTitle": "Žádné způsoby přihlášení",

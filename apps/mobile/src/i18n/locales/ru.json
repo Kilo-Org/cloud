@@ -228,6 +228,7 @@
   },
   "login": {
     "welcome": "Добро пожаловать",
+    "subtitle": "Войдите, чтобы продолжить в Kilo.",
     "logo": "Логотип Kilo",
     "organizationUsesSso": "Ваша организация использует единый вход (SSO).",
     "continueWithSso": "Продолжить через SSO",
@@ -377,13 +378,6 @@
     },
     "signInMethods": {
       "title": "Способы входа",
-      "unlink": "Отвязать",
-      "unlinkProvider": "Отвязать {{provider}}",
-      "unlinkTitle": "Отвязать {{provider}}?",
-      "unlinkMessage": "Вы больше не сможете входить через {{provider}}. Остальные способы входа не изменятся.",
-      "unlinked": "Аккаунт {{provider}} отвязан",
-      "lastMethod": "Вы не можете отвязать единственный способ входа. Сначала привяжите другой способ.",
-      "notLinked": "{{provider}} больше не привязан к вашему аккаунту.",
       "linkAnother": "Привязать другого провайдера",
       "linkAnotherSubtitle": "Открывает страницу подключённых аккаунтов на kilo.ai",
       "emptyTitle": "Нет способов входа",

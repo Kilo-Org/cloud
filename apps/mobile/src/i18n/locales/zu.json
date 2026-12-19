@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Wamukelekile",
+    "subtitle": "Ngema ngemvume ukuze uqhubeke ku-Kilo.",
     "logo": "Ilogo ka-Kilo",
     "organizationUsesSso": "Inhlangano yakho isebenzisa ukungena okukodwa.",
     "continueWithSso": "Qhubeka nge-SSO",
@@ -375,13 +376,6 @@
     },
     "signInMethods": {
       "title": "Izindlela zokungena",
-      "unlink": "Nqamula",
-      "unlinkProvider": "Nqamula i-{{provider}}",
-      "unlinkTitle": "Nqamula i-{{provider}}?",
-      "unlinkMessage": "Ngeke usakwazi ukungena nge-{{provider}}. Ezinye izindlela zakho zizohlala zinjalo.",
-      "unlinked": "I-{{provider}} inqamuliwe",
-      "lastMethod": "Awukwazi ukunqamula indlela yakho yokungena kuphela. Xhuma enye indlela kuqala.",
-      "notLinked": "I-{{provider}} ayisaxhunyiwe kwi-akhawunti yakho.",
       "linkAnother": "Xhuma omunye umhlinzeki",
       "linkAnotherSubtitle": "Ivula ikhasi lama-akhawunti axhunyiwe ku-kilo.ai",
       "emptyTitle": "Azikho izindlela zokungena",

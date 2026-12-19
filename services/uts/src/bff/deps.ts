@@ -1,5 +1,6 @@
 import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
+import type { SealKey } from '../oauth/pushed-request';
 import type { FeedPublish } from '../revocation/publish';
 import type { MintClient, ScopeRegistry } from '../scopes/policy';
 import type { SignerAccess } from '../token/mint';
@@ -26,4 +27,9 @@ export type WebClientDeps = {
   windows: HandleWindows;
   /** Milliseconds since the epoch. */
   now: () => number;
+  /**
+   * The server seal key (`SIGNIN_EMAIL_HASH_KEY`) that seals a `method-add` link-start handoff,
+   * read only by that call; undefined where the key is not configured, so method-add is not served.
+   */
+  sealKey?: () => Promise<SealKey | undefined>;
 };

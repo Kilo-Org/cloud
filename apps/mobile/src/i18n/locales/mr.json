@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "स्वागत आहे",
+    "subtitle": "Kilo वर सुरू ठेवण्यासाठी साइन इन करा.",
     "logo": "Kilo चा लोगो",
     "organizationUsesSso": "तुमची संस्था सिंगल साइन-ऑन वापरते.",
     "continueWithSso": "SSO वापरून पुढे जा",
@@ -375,13 +376,6 @@
     },
     "signInMethods": {
       "title": "साइन-इन पद्धती",
-      "unlink": "अनलिंक करा",
-      "unlinkProvider": "{{provider}} अनलिंक करा",
-      "unlinkTitle": "{{provider}} अनलिंक करायचे?",
-      "unlinkMessage": "तुम्हाला यापुढे {{provider}} ने साइन इन करता येणार नाही. तुमच्या इतर पद्धती जशा आहेत तशाच राहतील.",
-      "unlinked": "{{provider}} अनलिंक केले",
-      "lastMethod": "तुम्ही तुमची एकमेव साइन-इन पद्धत अनलिंक करू शकत नाही. आधी आणखी एक पद्धत लिंक करा.",
-      "notLinked": "{{provider}} यापुढे तुमच्या खात्याशी लिंक केलेले नाही.",
       "linkAnother": "आणखी एक प्रदाता लिंक करा",
       "linkAnotherSubtitle": "kilo.ai वर जोडलेल्या खात्यांचे पेज उघडते",
       "emptyTitle": "साइन-इन पद्धती नाहीत",

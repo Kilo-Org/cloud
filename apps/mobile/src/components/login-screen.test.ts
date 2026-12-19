@@ -42,6 +42,9 @@ const authState = vi.hoisted(() => ({
 // Per-test safe-area insets: the header row reserves the top inset, so the
 // mounted test drives it to a non-zero status bar instead of the zero default.
 const safeInsets = vi.hoisted(() => ({ top: 0, bottom: 0, left: 0, right: 0 }));
+// The compact sign-in layout keys off the window height, so the layout tests
+// toggle this object instead of re-mocking react-native per case.
+const windowDims = vi.hoisted(() => ({ width: 400, height: 800, fontScale: 1 }));
 
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push }),
@@ -59,7 +62,7 @@ vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
   Pressable: 'Pressable',
   View: 'View',
-  useWindowDimensions: () => ({ width: 400, height: 800, fontScale: 1 }),
+  useWindowDimensions: () => windowDims,
 }));
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => safeInsets,
@@ -652,6 +655,8 @@ describe('login-screen sign-in layout hierarchy', () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     authState.token = undefined;
     authState.isLoading = false;
+    safeInsets.top = 0;
+    windowDims.height = 800;
     vi.mocked(restoreLoginDrafts).mockResolvedValue({ email: '', ssoRecovery: null });
   });
 
@@ -669,6 +674,59 @@ describe('login-screen sign-in layout hierarchy', () => {
     const scroller = findByType(renderer.root, 'KeyboardAwareScrollView')[0];
     expect(scroller?.props.contentContainerClassName).toContain('flex-grow');
     expect(scroller?.props.contentContainerClassName).not.toMatch(/\bjustify-/);
+
+    renderer.unmount();
+  });
+
+  it('renders the stacked brand lockup with logo, heading, and subtitle', async () => {
+    const renderer = await mountLoginScreen();
+
+    const images = findByType(renderer.root, 'Image');
+    expect(images).toHaveLength(1);
+    const logo = images[0];
+    if (!logo) {
+      throw new Error('brand logo not found');
+    }
+    expect(logo.props.transition).toBe(0);
+    expect(logo.props.accessibilityLabel).toBe('Kilo logo');
+    expect(logo.props.className).toContain('size-14');
+
+    const hero = logo.parent;
+    expect(hero?.props.className).toBe('w-full max-w-sm items-center gap-3 pt-2');
+    expect(hero?.props.className).not.toMatch(/\bflex-row\b/);
+
+    const texts = findByType(renderer.root, 'Text');
+    const heading = texts.find(node => node.props.variant === 'h3');
+    expect(heading?.props.children).toBe('Welcome');
+    const subtitle = texts.find(node => node.props.variant === 'muted');
+    expect(subtitle?.props.className).toBe('text-center');
+    expect(subtitle?.props.children).toBe('Sign in to continue to Kilo.');
+
+    renderer.unmount();
+  });
+
+  it('tightens the brand lockup and form spacing on a compact viewport', async () => {
+    windowDims.height = 640;
+    safeInsets.top = 24;
+    const renderer = await mountLoginScreen();
+
+    const logo = findByType(renderer.root, 'Image')[0];
+    expect(logo?.props.className).toBe('size-12');
+    expect(logo?.parent?.props.className).toBe('w-full max-w-sm items-center gap-2');
+
+    const scroller = findByType(renderer.root, 'KeyboardAwareScrollView')[0];
+    const content = String(scroller?.props.contentContainerClassName);
+    expect(content).toContain('gap-2');
+    expect(content).not.toMatch(/\bgap-6\b/);
+    expect(content).toContain('pt-1');
+    expect(content).toContain('pb-1');
+    expect(content).not.toContain('pb-8');
+
+    const globe = findGlobe(renderer.root);
+    expect(globe.parent?.props.style).toMatchObject({ paddingTop: 24 + 4, paddingEnd: 16 });
+
+    const idle = findByType(renderer.root, 'IdleAuth')[0];
+    expect(idle?.props.compact).toBe(true);
 
     renderer.unmount();
   });

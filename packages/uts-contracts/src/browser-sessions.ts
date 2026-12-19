@@ -241,6 +241,55 @@ export const BrowserSessionEndAllSchema = z.strictObject({
 /** `devices/revoke` (200): the same answer whether or not the `sid` was the caller's own. */
 export const DeviceRevokeSchema = z.strictObject({ status: z.literal('ended') });
 
+/**
+ * `POST <issuer>/account/browser-sessions/method-add`: opens a Tier A `method_add` gate pass for
+ * the live session the handle names and answers a 120-second sealed link-start URL on the issuer
+ * for one OAuth provider. `kilo-web` calls it only after it verified the emailed change code.
+ */
+export const UTS_BROWSER_SESSION_METHOD_ADD_PATH = '/account/browser-sessions/method-add';
+/** The form field naming the provider the link starts for. */
+export const UTS_BROWSER_METHOD_ADD_PROVIDER_PARAM = 'provider';
+/** The form field naming the app page the finished link returns to. */
+export const UTS_BROWSER_METHOD_ADD_RETURN_PATH_PARAM = 'return_path';
+/** Where a finished link returns when the caller names no page. */
+export const UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH = '/connected-accounts';
+/** The lifetime of one sealed link-start handoff. */
+export const UTS_BROWSER_METHOD_ADD_HANDOFF_SECONDS = 120;
+/** The query parameter of the provider start that carries the sealed handoff. */
+export const UTS_LINK_HANDOFF_PARAM = 'handoff';
+
+const APP_RETURN_PATH_MAX_LENGTH = 512;
+/**
+ * One `/`, then unencoded RFC 3986 path characters not starting with `/`, then an optional query
+ * whose every `%` starts a valid escape. A backslash, `//`, a fragment, whitespace and a `%` in
+ * the path are refused rather than decoded.
+ */
+const APP_RETURN_PATH_PATTERN =
+  /^\/(?:[\w\-.~!$&'()*+,;=:@][\w\-.~!$&'()*+,;=:@/]*)?(?:\?(?:[\w\-.~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*)?$/;
+
+/** `candidate` when it is a canonical relative page path on the app origin, else null. */
+export function utsAppReturnPath(candidate: string): string | null {
+  if (candidate.length > APP_RETURN_PATH_MAX_LENGTH || !APP_RETURN_PATH_PATTERN.test(candidate)) {
+    return null;
+  }
+  const queryStart = candidate.indexOf('?');
+  const path = queryStart === -1 ? candidate : candidate.slice(0, queryStart);
+  if (path.split('/').some(segment => segment === '.' || segment === '..')) return null;
+  const lowerPath = path.toLowerCase();
+  if (lowerPath === '/api' || lowerPath.startsWith('/api/')) return null;
+  const base = 'https://return-path.invalid';
+  const url = new URL(candidate, base);
+  return url.origin === base && url.pathname + url.search === candidate ? candidate : null;
+}
+
+/** `method-add` (200): the opened gate pass, the link-start URL and its expiry in Unix seconds. */
+export const BrowserSessionMethodAddSchema = z.strictObject({
+  gate_pass: LowercaseUuid,
+  link_start_url: z.url().max(4096),
+  expires_at: EpochSeconds,
+});
+export type BrowserSessionMethodAdd = z.infer<typeof BrowserSessionMethodAddSchema>;
+
 /** `POST <issuer>/account/devices/list`: the caller's live first-party device sign-ins. */
 export const UTS_DEVICE_LIST_PATH = '/account/devices/list';
 /** The most device sign-ins one list answers; the web client caps the body at 256 KiB. */

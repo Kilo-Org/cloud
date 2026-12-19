@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Byenvini",
+    "subtitle": "Konekte pou kontinye nan Kilo.",
     "logo": "Logo Kilo a",
     "organizationUsesSso": "Òganizasyon ou an itilize otantifikasyon inik.",
     "continueWithSso": "Kontinye ak SSO",
@@ -375,13 +376,6 @@
     },
     "signInMethods": {
       "title": "Metòd koneksyon",
-      "unlink": "Retire lyen",
-      "unlinkProvider": "Retire lyen {{provider}}",
-      "unlinkTitle": "Retire lyen {{provider}}?",
-      "unlinkMessage": "Ou p ap ka konekte ak {{provider}} ankò. Lòt metòd ou yo ap rete jan yo ye a.",
-      "unlinked": "Lyen {{provider}} retire",
-      "lastMethod": "Ou pa ka retire lyen sèl metòd koneksyon ou a. Lye yon lòt metòd anvan.",
-      "notLinked": "{{provider}} pa gen lyen ak kont ou ankò.",
       "linkAnother": "Lye yon lòt founisè",
       "linkAnotherSubtitle": "Ouvri paj kont ki konekte yo sou kilo.ai",
       "emptyTitle": "Pa gen metòd koneksyon",

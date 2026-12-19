@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Karibu",
+    "subtitle": "Ingia ili kuendelea hadi Kilo.",
     "logo": "Nembo ya Kilo",
     "organizationUsesSso": "Shirika lako linatumia mfumo wa kuingia mara moja kwa huduma zote.",
     "continueWithSso": "Endelea na SSO",
@@ -375,13 +376,6 @@
     },
     "signInMethods": {
       "title": "Njia za kuingia",
-      "unlink": "Tenganisha",
-      "unlinkProvider": "Tenganisha {{provider}}",
-      "unlinkTitle": "Ungependa kutenganisha {{provider}}?",
-      "unlinkMessage": "Hutaweza tena kuingia kwa kutumia {{provider}}. Njia zako nyingine zitabaki kama zilivyo.",
-      "unlinked": "{{provider}} imetenganishwa",
-      "lastMethod": "Huwezi kutenganisha njia yako ya kuingia pekee. Unganisha njia nyingine kwanza.",
-      "notLinked": "{{provider}} haijaunganishwa tena na akaunti yako.",
       "linkAnother": "Unganisha mtoa huduma mwingine",
       "linkAnotherSubtitle": "Hufungua ukurasa wa akaunti zilizounganishwa kwenye kilo.ai",
       "emptyTitle": "Hakuna njia za kuingia",

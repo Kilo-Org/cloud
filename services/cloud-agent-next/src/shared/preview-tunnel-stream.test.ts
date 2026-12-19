@@ -5,7 +5,21 @@ import {
   PREVIEW_TUNNEL_DATA_MAX_BYTES,
   PREVIEW_TUNNEL_WINDOW_BYTES,
 } from './preview-tunnel-protocol.js';
-import { CreditGate, InboundBody, pumpBody } from './preview-tunnel-stream.js';
+import {
+  CreditGate,
+  InboundBody,
+  PREVIEW_TUNNEL_CREDIT_THRESHOLD_BYTES,
+  pumpBody,
+} from './preview-tunnel-stream.js';
+
+type InboundBodyInternals = {
+  buffer: Uint8Array | null;
+  single: Uint8Array | null;
+};
+
+function internals(body: InboundBody): InboundBodyInternals {
+  return body as unknown as InboundBodyInternals;
+}
 
 describe('CreditGate', () => {
   it('starts with one window and waits for a grant', async () => {
@@ -41,31 +55,104 @@ describe('CreditGate', () => {
 });
 
 describe('InboundBody', () => {
-  it('grants credit only when the reader takes a chunk', async () => {
+  it('batches consumed credit until half the window is reached', async () => {
     const consumed: number[] = [];
-    let closed = 0;
-    const body = new InboundBody({
-      onConsumed: bytes => consumed.push(bytes),
-      onCancel: () => {},
-      onClosed: () => {
-        closed += 1;
-      },
-    });
-    expect(body.push(new Uint8Array(100))).toBe(true);
-    expect(consumed).toEqual([]);
-    expect(body.buffered).toBe(100);
+    const body = new InboundBody({ onConsumed: bytes => consumed.push(bytes), onCancel: () => {} });
+    const half = PREVIEW_TUNNEL_CREDIT_THRESHOLD_BYTES;
+    expect(half).toBe(PREVIEW_TUNNEL_WINDOW_BYTES / 2);
     const reader = body.stream.getReader();
-    expect((await reader.read()).value?.byteLength).toBe(100);
-    expect(consumed).toEqual([100]);
-    expect(body.push(new Uint8Array(50))).toBe(true);
-    expect(body.buffered).toBe(50);
+    expect(body.push(new Uint8Array(half))).toBe(true);
+    for (let read = 0; read < 2; read += 1) {
+      const next = await reader.read();
+      if (next.done) throw new Error('Expected body data');
+      expect(next.value.byteLength).toBe(PREVIEW_TUNNEL_DATA_MAX_BYTES);
+    }
+    expect(consumed).toEqual([half]);
+    expect(body.push(new Uint8Array(100))).toBe(true);
     body.end();
-    expect((await reader.read()).value?.byteLength).toBe(50);
-    expect(closed).toBe(0);
+    expect((await reader.read()).value?.byteLength).toBe(100);
     expect((await reader.read()).done).toBe(true);
-    expect(consumed).toEqual([100, 50]);
-    expect(closed).toBe(1);
+    expect(consumed).toEqual([half]);
   });
+
+  it('hands a single queued frame straight to the reader without a receive ring', async () => {
+    const body = new InboundBody({ onConsumed: () => {}, onCancel: () => {} });
+    const backing = new Uint8Array(1024 * 1024).fill(7);
+    const input = backing.subarray(100, 164);
+    expect(body.push(input)).toBe(true);
+    input[0] = 1;
+    expect(internals(body).buffer).toBeNull();
+    const single = internals(body).single;
+    expect(single).not.toBeNull();
+    expect(single!.byteLength).toBe(64);
+    expect(single!.buffer.byteLength).toBe(64);
+    const next = await body.stream.getReader().read();
+    expect(next.value).toBe(single);
+    expect(next.value![0]).toBe(7);
+    expect(internals(body).single).toBeNull();
+  });
+
+  it('grows the receive ring geometrically and linearizes wrapped bytes', async () => {
+    const body = new InboundBody({ onConsumed: () => {}, onCancel: () => {} });
+    const first = new Uint8Array(60_000).fill(1);
+    const second = new Uint8Array(PREVIEW_TUNNEL_DATA_MAX_BYTES).fill(2);
+    expect(body.push(first)).toBe(true);
+    expect(body.push(second)).toBe(true);
+    expect(internals(body).buffer?.byteLength).toBe(131_072);
+    const reader = body.stream.getReader();
+    const head = await reader.read();
+    expect(head.value?.byteLength).toBe(PREVIEW_TUNNEL_DATA_MAX_BYTES);
+    const third = new Uint8Array(60_000).fill(3);
+    expect(body.push(third)).toBe(true);
+    expect(body.buffered).toBe(120_000);
+    const fourth = new Uint8Array(20_000).fill(4);
+    expect(body.push(fourth)).toBe(true);
+    expect(body.buffered).toBe(140_000);
+    expect(internals(body).buffer?.byteLength).toBe(PREVIEW_TUNNEL_WINDOW_BYTES);
+    body.end();
+    const actual = new Uint8Array(205_536);
+    let offset = 0;
+    for (const part of [head.value!, ...(await readAll(reader))]) {
+      expect(part.byteLength).toBeLessThanOrEqual(PREVIEW_TUNNEL_DATA_MAX_BYTES);
+      actual.set(part, offset);
+      offset += part.byteLength;
+    }
+    const expected = new Uint8Array(actual.length);
+    expected.set(first, 0);
+    expected.set(second, first.byteLength);
+    expected.set(third, first.byteLength + second.byteLength);
+    expected.set(fourth, first.byteLength + second.byteLength + third.byteLength);
+    expect(offset).toBe(expected.byteLength);
+    expect(actual).toEqual(expected);
+  });
+
+  it.each(['end', 'fail', 'cancel'] as const)(
+    'clears pending credit on %s without a trailing grant',
+    async action => {
+      const consumed: number[] = [];
+      const body = new InboundBody({
+        onConsumed: bytes => consumed.push(bytes),
+        onCancel: () => {},
+      });
+      expect(body.push(new Uint8Array(PREVIEW_TUNNEL_CREDIT_THRESHOLD_BYTES))).toBe(true);
+      const reader = body.stream.getReader();
+      const head = await reader.read();
+      expect(head.value?.byteLength).toBe(PREVIEW_TUNNEL_DATA_MAX_BYTES);
+      expect(consumed).toEqual([]);
+      if (action === 'end') {
+        body.end();
+        const rest = await readAll(reader);
+        expect(rest.reduce((sum, part) => sum + part.byteLength, 0)).toBe(
+          PREVIEW_TUNNEL_CREDIT_THRESHOLD_BYTES - PREVIEW_TUNNEL_DATA_MAX_BYTES
+        );
+      } else if (action === 'fail') {
+        body.fail(new Error('tunnel closed'));
+      } else {
+        await reader.cancel();
+      }
+      expect(consumed).toEqual([]);
+    }
+  );
 
   it('coalesces a window of tiny decoded frames into bounded output chunks', async () => {
     const consumed: number[] = [];
@@ -99,7 +186,7 @@ describe('InboundBody', () => {
     expect(actual).toEqual(expected);
     expect(offset).toBe(expected.length);
     expect(chunks).toBeLessThanOrEqual(PREVIEW_TUNNEL_WINDOW_BYTES / PREVIEW_TUNNEL_DATA_MAX_BYTES);
-    expect(consumed.reduce((sum, bytes) => sum + bytes, 0)).toBe(expected.length);
+    expect(consumed).toEqual([]);
   });
 
   it('preserves unread and consumed bytes when receive storage wraps', async () => {
@@ -174,6 +261,15 @@ describe('InboundBody', () => {
     expect(body.buffered).toBe(0);
   });
 });
+
+async function readAll(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<Uint8Array[]> {
+  const chunks: Uint8Array[] = [];
+  for (;;) {
+    const next = await reader.read();
+    if (next.done) return chunks;
+    chunks.push(next.value);
+  }
+}
 
 describe('pumpBody', () => {
   it('sends data frames of at most 64 KiB within the credit', async () => {

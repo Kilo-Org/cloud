@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context } from 'hono';
 import type * as ProfileModule from '@kilocode/cloud-agent-profile';
+import type * as OperationLedgerModule from '@kilocode/db/operation-ledger';
 import type * as ConfigSupportModule from './config-support.js';
 import type * as IdempotencyModule from './idempotency.js';
 import type { HonoContext } from '../hono-context.js';
@@ -12,6 +13,7 @@ const db = {
   select: vi.fn(),
   transaction: vi.fn(),
 };
+const getPgDb = vi.fn<() => typeof db>();
 
 const profile = {
   getEnvironment: vi.fn(),
@@ -32,6 +34,8 @@ const profile = {
 const access = vi.fn();
 const capabilities = vi.fn();
 const claimIdempotency = vi.fn();
+const admitOperation = vi.fn();
+const settleOperation = vi.fn();
 const publicKey = vi.fn(async () => 'public-key-base64');
 const environmentDeleted = vi.fn();
 
@@ -39,7 +43,12 @@ vi.mock('@kilocode/cloud-agent-profile', async importOriginal => ({
   ...(await importOriginal<typeof ProfileModule>()),
   ...profile,
 }));
-vi.mock('../db/pg.js', () => ({ getPgDb: () => db }));
+vi.mock('@kilocode/db/operation-ledger', async importOriginal => ({
+  ...(await importOriginal<typeof OperationLedgerModule>()),
+  admitOperation: (...args: unknown[]) => admitOperation(...args),
+  settleOperation: (...args: unknown[]) => settleOperation(...args),
+}));
+vi.mock('../db/pg.js', () => ({ getPgDb }));
 vi.mock('../environment-build/access.js', () => ({ environmentActorAccess: access }));
 vi.mock('../sandbox-selection.js', () => ({ getSandboxSelectionCapabilities: capabilities }));
 vi.mock('./config-support.js', async importOriginal => ({
@@ -53,6 +62,8 @@ vi.mock('./idempotency.js', async importOriginal => ({
 
 const { assertAwsNetworkSecretEnrollment, environmentHandlers } = await import('./environments.js');
 const { profileHandlers } = await import('./profiles.js');
+const { claimIdempotency: claimIdempotencyActual } =
+  await vi.importActual<typeof IdempotencyModule>('./idempotency.js');
 
 const personal = { principal: { userId: 'user-1', orgId: null } } as unknown as V1Auth;
 const organization = {
@@ -91,6 +102,31 @@ async function failure(promise: Promise<unknown>): Promise<V1Failure> {
   const error = await promise.catch((caught: unknown) => caught);
   if (!(error instanceof V1Failure)) throw new Error(`Expected a V1Failure, got ${String(error)}`);
   return error;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function notFoundError(): Error {
+  return Object.assign(new Error('Profile not found'), {
+    name: 'TRPCError',
+    code: 'NOT_FOUND',
+  });
+}
+
+function ledgerRow(canonicalResult: Record<string, unknown>) {
+  return {
+    id: '00000000-0000-4000-8000-0000000000d1',
+    expires_at: '2026-12-19T00:00:00.000Z',
+    canonical_result: canonicalResult,
+  };
 }
 
 const environmentResponse = {
@@ -166,13 +202,17 @@ const profileResponse = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  getPgDb.mockReset();
+  getPgDb.mockReturnValue(db);
   db.transaction.mockImplementation(async (write: (tx: unknown) => Promise<unknown>) => write({}));
   access.mockResolvedValue('manage');
   profile.getEnvironment.mockResolvedValue(undefined);
   profile.getProfile.mockResolvedValue(undefined);
+  profile.verifyProfileOwnership.mockResolvedValue(undefined);
   claimIdempotency.mockResolvedValue({
     kind: 'fresh',
     resourceId: '00000000-0000-4000-8000-0000000000e1',
+    isNew: true,
     complete: vi.fn().mockResolvedValue(undefined),
     fail: vi.fn().mockResolvedValue(undefined),
   });
@@ -415,6 +455,8 @@ describe('/v1/profiles', () => {
       'user-1',
       expect.objectContaining({ name: 'default' })
     );
+    expect(profile.verifyProfileOwnership).not.toHaveBeenCalled();
+    expect(profile.getProfile).not.toHaveBeenCalled();
   });
 
   it('needs the encryption key when a profile var carries a network secret', async () => {
@@ -445,7 +487,6 @@ describe('/v1/profiles', () => {
   });
 
   it('masks secret values on read', async () => {
-    profile.verifyProfileOwnership.mockResolvedValue(undefined);
     profile.getProfile.mockResolvedValue(profileResponse);
     const response = await profileHandlers['GET /v1/profiles/:id'](
       context(`https://x.test/v1/profiles/${profileResponse.id}`, { id: profileResponse.id })
@@ -455,19 +496,166 @@ describe('/v1/profiles', () => {
     expect((body.vars as Array<{ value: string }>)[0]?.value).toBe('***');
   });
 
-  it('answers another owner a 404 without reading the profile', async () => {
-    const notFound = Object.assign(new Error('Profile not found'), {
-      name: 'TRPCError',
-      code: 'NOT_FOUND',
-    });
-    profile.verifyProfileOwnership.mockRejectedValue(notFound);
+  it('answers another owner a 404 from the profile read', async () => {
+    profile.getProfile.mockRejectedValue(notFoundError());
     const error = await failure(
       profileHandlers['GET /v1/profiles/:id'](
         context(`https://x.test/v1/profiles/${profileResponse.id}`, { id: profileResponse.id })
       )
     );
     expect(error.status).toBe(404);
-    expect(profile.getProfile).not.toHaveBeenCalled();
+    expect(profile.verifyProfileOwnership).not.toHaveBeenCalled();
+  });
+
+  it('answers a missing organization profile read with 404 without rechecking ownership', async () => {
+    access.mockResolvedValue('read');
+    profile.getProfile.mockRejectedValue(notFoundError());
+    const error = await failure(
+      profileHandlers['GET /v1/profiles/:id'](
+        context(
+          `https://x.test/v1/profiles/${profileResponse.id}`,
+          { id: profileResponse.id },
+          organization
+        )
+      )
+    );
+    expect(error.status).toBe(404);
+    expect(profile.getProfile).toHaveBeenCalledTimes(1);
+    expect(profile.verifyProfileOwnership).not.toHaveBeenCalled();
+  });
+
+  it('runs organization membership concurrently with the profile read', async () => {
+    const accessGate = deferred<'manage'>();
+    const profileGate = deferred<typeof profileResponse>();
+    access.mockReturnValue(accessGate.promise);
+    profile.getProfile.mockReturnValue(profileGate.promise);
+    const pending = profileHandlers['GET /v1/profiles/:id'](
+      context(
+        `https://x.test/v1/profiles/${profileResponse.id}`,
+        { id: profileResponse.id },
+        organization
+      )
+    );
+    expect(access).toHaveBeenCalledTimes(1);
+    expect(profile.getProfile).toHaveBeenCalledTimes(1);
+    expect(profile.verifyProfileOwnership).not.toHaveBeenCalled();
+    accessGate.resolve('manage');
+    profileGate.resolve(profileResponse);
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(profileResponse);
+  });
+
+  it('gives each concurrent organization profile read its own single-connection client', async () => {
+    const accessDb = { select: vi.fn(), transaction: vi.fn() };
+    const profileDb = { select: vi.fn(), transaction: vi.fn() };
+    getPgDb.mockReset();
+    getPgDb.mockReturnValueOnce(accessDb).mockReturnValueOnce(profileDb);
+    profile.getProfile.mockResolvedValue(profileResponse);
+    const response = await profileHandlers['GET /v1/profiles/:id'](
+      context(
+        `https://x.test/v1/profiles/${profileResponse.id}`,
+        { id: profileResponse.id },
+        organization
+      )
+    );
+    expect(response.status).toBe(200);
+    expect(getPgDb).toHaveBeenCalledTimes(2);
+    expect(access).toHaveBeenCalledWith(
+      accessDb,
+      { type: 'organization', id: organization.principal.orgId },
+      'user-1'
+    );
+    expect(profile.getProfile).toHaveBeenCalledWith(profileDb, profileResponse.id, {
+      type: 'organization',
+      id: organization.principal.orgId,
+    });
+  });
+
+  it('hides an organization profile when membership is absent', async () => {
+    access.mockResolvedValue('none');
+    profile.getProfile.mockResolvedValue(profileResponse);
+    const error = await failure(
+      profileHandlers['GET /v1/profiles/:id'](
+        context(
+          `https://x.test/v1/profiles/${profileResponse.id}`,
+          { id: profileResponse.id },
+          organization
+        )
+      )
+    );
+    expect(error.status).toBe(404);
+  });
+
+  it('runs organization membership and ownership bottom checks concurrently', async () => {
+    const accessGate = deferred<'manage'>();
+    const ownershipGate = deferred<undefined>();
+    access.mockReturnValue(accessGate.promise);
+    profile.verifyProfileOwnership.mockReturnValue(ownershipGate.promise);
+    profile.deleteProfile.mockResolvedValue(undefined);
+    const pending = profileHandlers['DELETE /v1/profiles/:id'](
+      context(
+        `https://x.test/v1/profiles/${profileResponse.id}`,
+        { id: profileResponse.id },
+        organization
+      )
+    );
+    expect(access).toHaveBeenCalledTimes(1);
+    expect(profile.verifyProfileOwnership).toHaveBeenCalledTimes(1);
+    accessGate.resolve('manage');
+    ownershipGate.resolve(undefined);
+    const response = await pending;
+    expect(response.status).toBe(200);
+  });
+
+  it('gives each concurrent organization ownership check its own single-connection client', async () => {
+    const accessDb = { select: vi.fn(), transaction: vi.fn() };
+    const ownershipDb = { select: vi.fn(), transaction: vi.fn() };
+    const deleteDb = { select: vi.fn(), transaction: vi.fn() };
+    getPgDb.mockReset();
+    getPgDb
+      .mockReturnValueOnce(accessDb)
+      .mockReturnValueOnce(ownershipDb)
+      .mockReturnValueOnce(deleteDb);
+    profile.deleteProfile.mockResolvedValue(undefined);
+    const response = await profileHandlers['DELETE /v1/profiles/:id'](
+      context(
+        `https://x.test/v1/profiles/${profileResponse.id}`,
+        { id: profileResponse.id },
+        organization
+      )
+    );
+    expect(response.status).toBe(200);
+    expect(getPgDb).toHaveBeenCalledTimes(3);
+    expect(access).toHaveBeenCalledWith(
+      accessDb,
+      { type: 'organization', id: organization.principal.orgId },
+      'user-1'
+    );
+    expect(profile.verifyProfileOwnership).toHaveBeenCalledWith(ownershipDb, profileResponse.id, {
+      type: 'organization',
+      id: organization.principal.orgId,
+    });
+    expect(profile.deleteProfile).toHaveBeenCalledWith(deleteDb, profileResponse.id, {
+      type: 'organization',
+      id: organization.principal.orgId,
+    });
+  });
+
+  it('keeps the role refusal ahead of a missing ownership row', async () => {
+    access.mockResolvedValue('read');
+    profile.verifyProfileOwnership.mockRejectedValue(notFoundError());
+    const error = await failure(
+      profileHandlers['DELETE /v1/profiles/:id'](
+        context(
+          `https://x.test/v1/profiles/${profileResponse.id}`,
+          { id: profileResponse.id },
+          organization
+        )
+      )
+    );
+    expect(error.status).toBe(403);
+    expect(error.code).toBe('insufficient_role');
   });
 
   it('refuses to delete a profile a webhook trigger still uses', async () => {
@@ -538,7 +726,6 @@ describe('idempotent configuration creates', () => {
 
   it('replays a created profile with its Location', async () => {
     access.mockResolvedValue('manage');
-    profile.getProfile.mockResolvedValue(profileResponse);
     claimIdempotency.mockResolvedValue({
       kind: 'replay',
       status: 201,
@@ -560,6 +747,8 @@ describe('idempotent configuration creates', () => {
     expect(response.status).toBe(201);
     expect(response.headers.get('location')).toBe(`/v1/profiles/${profileResponse.id}`);
     expect(profile.createProfileWithContent).not.toHaveBeenCalled();
+    expect(profile.verifyProfileOwnership).toHaveBeenCalledTimes(1);
+    expect(profile.getProfile).not.toHaveBeenCalled();
   });
 
   it('answers a create replay after deletion with 404', async () => {
@@ -595,7 +784,7 @@ describe('idempotent configuration creates', () => {
       body: { id: profileResponse.id },
       resourceId: profileResponse.id,
     });
-    profile.getProfile.mockResolvedValue(undefined);
+    profile.verifyProfileOwnership.mockRejectedValue(notFoundError());
     const error = await failure(
       profileHandlers['POST /v1/profiles'](
         context(
@@ -612,16 +801,18 @@ describe('idempotent configuration creates', () => {
     );
     expect(error.status).toBe(404);
     expect(profile.createProfileWithContent).not.toHaveBeenCalled();
+    expect(profile.verifyProfileOwnership).toHaveBeenCalledTimes(1);
+    expect(profile.getProfile).not.toHaveBeenCalled();
   });
 
   it('recovers a profile whose acknowledgement was lost', async () => {
     claimIdempotency.mockResolvedValue({
       kind: 'fresh',
       resourceId: profileResponse.id,
+      isNew: false,
       complete: vi.fn().mockResolvedValue(undefined),
       fail: vi.fn(),
     });
-    profile.getProfile.mockResolvedValue(profileResponse);
     const response = await profileHandlers['POST /v1/profiles'](
       context(
         'https://x.test/v1/profiles',
@@ -637,6 +828,163 @@ describe('idempotent configuration creates', () => {
     expect(response.status).toBe(201);
     expect(response.headers.get('location')).toBe(`/v1/profiles/${profileResponse.id}`);
     expect(profile.createProfileWithContent).not.toHaveBeenCalled();
+    expect(profile.verifyProfileOwnership).toHaveBeenCalledTimes(1);
+    expect(profile.getProfile).not.toHaveBeenCalled();
+  });
+
+  it('creates the profile when takeover recovery finds no existing row', async () => {
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: profileResponse.id,
+      isNew: false,
+      complete: vi.fn().mockResolvedValue(undefined),
+      fail: vi.fn(),
+    });
+    profile.verifyProfileOwnership.mockRejectedValue(notFoundError());
+    profile.createProfileWithContent.mockResolvedValue(profileResponse);
+    const response = await profileHandlers['POST /v1/profiles'](
+      context(
+        'https://x.test/v1/profiles',
+        {},
+        personal,
+        { name: 'default' },
+        {},
+        {
+          'idempotency-key': 'k1',
+        }
+      )
+    );
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/profiles/${profileResponse.id}`);
+    expect(profile.verifyProfileOwnership).toHaveBeenCalledTimes(1);
+    expect(profile.createProfileWithContent).toHaveBeenCalledTimes(1);
+    expect(profile.getProfile).not.toHaveBeenCalled();
+  });
+
+  it('marks newly admitted claims without a caller resource id as new', async () => {
+    admitOperation.mockImplementation(
+      async (_db: unknown, input: { initialCanonicalResult: Record<string, unknown> }) => ({
+        admission: 'admitted',
+        row: ledgerRow(input.initialCanonicalResult),
+      })
+    );
+    const claim = await claimIdempotencyActual({} as never, {
+      userId: 'user-1',
+      orgId: null,
+      operation: 'profiles.create',
+      key: 'k-new',
+      intent: { name: 'default' },
+    });
+    expect(claim.kind).toBe('fresh');
+    if (claim.kind !== 'fresh') return;
+    expect(claim.isNew).toBe(true);
+    const input = admitOperation.mock.calls[0]?.[1] as {
+      initialCanonicalResult: { resourceId: string };
+    };
+    expect(claim.resourceId).toBe(input.initialCanonicalResult.resourceId);
+  });
+
+  it('marks admitted claims with a caller resource id as not new', async () => {
+    admitOperation.mockImplementation(
+      async (_db: unknown, input: { initialCanonicalResult: Record<string, unknown> }) => ({
+        admission: 'admitted',
+        row: ledgerRow(input.initialCanonicalResult),
+      })
+    );
+    const claim = await claimIdempotencyActual({} as never, {
+      userId: 'user-1',
+      orgId: null,
+      operation: 'profiles.create',
+      key: 'k-explicit',
+      resourceId: profileResponse.id,
+      intent: { name: 'default' },
+    });
+    expect(claim.kind).toBe('fresh');
+    if (claim.kind !== 'fresh') return;
+    expect(claim.isNew).toBe(false);
+    expect(claim.resourceId).toBe(profileResponse.id);
+  });
+
+  it('marks takeover and reconcile-pending claims as not new', async () => {
+    for (const admission of ['takeover', 'duplicate_reconcile_pending'] as const) {
+      const resourceId = '00000000-0000-4000-8000-0000000000e2';
+      admitOperation.mockResolvedValueOnce({
+        admission,
+        row: ledgerRow({ resourceId }),
+      });
+      const claim = await claimIdempotencyActual({} as never, {
+        userId: 'user-1',
+        orgId: null,
+        operation: 'profiles.create',
+        key: `k-${admission}`,
+        intent: { name: 'default' },
+      });
+      expect(claim.kind).toBe('fresh');
+      if (claim.kind !== 'fresh') return;
+      expect(claim.isNew).toBe(false);
+      expect(claim.resourceId).toBe(resourceId);
+    }
+  });
+
+  it('propagates a non-not-found database error during takeover recovery', async () => {
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: profileResponse.id,
+      isNew: false,
+      complete: vi.fn().mockResolvedValue(undefined),
+      fail,
+    });
+    profile.verifyProfileOwnership.mockRejectedValue(new Error('database unavailable'));
+    await expect(
+      profileHandlers['POST /v1/profiles'](
+        context(
+          'https://x.test/v1/profiles',
+          {},
+          personal,
+          { name: 'default' },
+          {},
+          {
+            'idempotency-key': 'k1',
+          }
+        )
+      )
+    ).rejects.toThrow('database unavailable');
+    expect(fail).toHaveBeenCalledTimes(1);
+    expect(profile.createProfileWithContent).not.toHaveBeenCalled();
+  });
+
+  it('skips the existence lookup for a newly admitted profile claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: profileResponse.id,
+      isNew: true,
+      complete,
+      fail: vi.fn(),
+    });
+    profile.createProfileWithContent.mockResolvedValue(profileResponse);
+    const response = await profileHandlers['POST /v1/profiles'](
+      context(
+        'https://x.test/v1/profiles',
+        {},
+        personal,
+        { name: 'default' },
+        {},
+        {
+          'idempotency-key': 'k1',
+        }
+      )
+    );
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/profiles/${profileResponse.id}`);
+    expect(profile.verifyProfileOwnership).not.toHaveBeenCalled();
+    expect(profile.getProfile).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledWith({
+      status: 201,
+      body: profileResponse,
+      resourceId: profileResponse.id,
+    });
   });
 });
 
@@ -674,11 +1022,13 @@ describe('configuration id validation', () => {
   it('refuses a non-UUID profile id before the database', async () => {
     const error = await failure(
       profileHandlers['GET /v1/profiles/:id'](
-        context('https://x.test/v1/profiles/not-a-uuid', { id: 'not-a-uuid' })
+        context('https://x.test/v1/profiles/not-a-uuid', { id: 'not-a-uuid' }, organization)
       )
     );
     expect(error.status).toBe(404);
     expect(profile.verifyProfileOwnership).not.toHaveBeenCalled();
+    expect(profile.getProfile).not.toHaveBeenCalled();
+    expect(access).not.toHaveBeenCalled();
   });
 
   it('maps a duplicate profile rename to 409', async () => {

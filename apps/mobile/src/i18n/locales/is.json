@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Velkomið",
+    "subtitle": "Skráðu þig inn til að halda áfram í Kilo.",
     "logo": "Merki Kilo",
     "organizationUsesSso": "Fyrirtækið þitt notar samræmda innskráningu.",
     "continueWithSso": "Halda áfram með SSO",
@@ -375,13 +376,6 @@
     },
     "signInMethods": {
       "title": "Innskráningarleiðir",
-      "unlink": "Aftengja",
-      "unlinkProvider": "Aftengja {{provider}}",
-      "unlinkTitle": "Aftengja {{provider}}?",
-      "unlinkMessage": "Þú getur ekki lengur skráð þig inn með {{provider}}. Aðrar innskráningarleiðir haldast óbreyttar.",
-      "unlinked": "{{provider}} aftengt",
-      "lastMethod": "Þú getur ekki aftengt eina innskráningarleiðina þína. Tengdu aðra innskráningarleið fyrst.",
-      "notLinked": "{{provider}} er ekki lengur tengt við aðganginn þinn.",
       "linkAnother": "Tengja aðra þjónustuveitu",
       "linkAnotherSubtitle": "Opnar síðu tengdra reikninga á kilo.ai",
       "emptyTitle": "Engar innskráningarleiðir",

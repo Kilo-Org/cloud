@@ -102,7 +102,10 @@ export function signupIdentity(
   return { provider, subject: signupIdentitySubject(provider, subject, deliveredEmail) };
 }
 
-function hostedDomainOf(provider: UtsOAuthProvider, hostedDomain: string | undefined): string {
+export function hostedDomainOf(
+  provider: UtsOAuthProvider,
+  hostedDomain: string | undefined
+): string {
   if (provider === 'google')
     return hostedDomain ?? hosted_domain_specials.non_workspace_google_account;
   return PROVIDER_HOSTED_DOMAIN[provider];
@@ -113,7 +116,7 @@ function mirrorIdentity(
   provider: UtsOAuthProvider,
   providerSubject: string,
   storedSubject: string,
-  email: string
+  email: string | null
 ): ImportedIdentity {
   return {
     provider,
@@ -122,6 +125,179 @@ function mirrorIdentity(
     verified_email: email,
     workos_connection_id: null,
     linked_at: new Date().toISOString(),
+  };
+}
+
+export type LinkImportPlan =
+  | {
+      importable: true;
+      proof: UtsAuthMethodProof | null;
+      hostedDomain: string;
+      providerAccountId: string;
+      bareSubject: string;
+      verifiedEmail: string | null;
+      continuityRegistrations?: SignupImportPlanContinuityRegistrations;
+    }
+  | { importable: false; reason: string; retry?: true };
+
+/**
+ * Decides whether an OAuth method UTS authenticated for explicit account linking can be written to
+ * `user_auth_provider` and mirrored back to UTS without violating mailbox-proof invariants or
+ * turning the account's mirror snapshot into `unsupported_snapshot`.
+ *
+ * Mirrors `planSignupImport`'s proof, continuity, and identity-contract checks before any DB write:
+ * - Refuses unverified/missing email on `anaconda` (proofless Anaconda rows are treated as
+ *   mailbox-verified by `verifiedProviderEmail`).
+ * - Refuses any non-Anaconda method whose `uts_import_proof` cannot be parsed (never silently
+ *   falls back to `proof: null`).
+ * - Enforces continuity qualification and Anaconda/GitLab UTS clientId attestation.
+ */
+export async function planLinkImport(
+  input: {
+    provider: UtsOAuthProvider;
+    subject: string;
+    email: string | null;
+    emailVerified: boolean;
+    clientId: string;
+    hostedDomain?: string;
+    observedAt: string;
+    environment: UtsEnvironment;
+  },
+  options?: { readContinuity?: ReturnType<typeof createUtsImportContinuityReader> }
+): Promise<LinkImportPlan> {
+  const { provider } = input;
+  const webProvider: Exclude<ContinuityProvider | UtsOAuthProvider, 'workos'> =
+    webProviderIdForUtsProvider(provider);
+
+  const rawVerifiedEmail = input.emailVerified && input.email !== null ? input.email : null;
+  const verifiedEmail =
+    provider === 'google' &&
+    rawVerifiedEmail !== null &&
+    !googleEmailIsAuthoritative(
+      rawVerifiedEmail,
+      input.hostedDomain !== undefined &&
+        input.hostedDomain !== hosted_domain_specials.non_workspace_google_account
+    )
+      ? null
+      : rawVerifiedEmail;
+  if (webProvider === 'anaconda' && verifiedEmail === null) {
+    return { importable: false, reason: 'email_unverified' };
+  }
+
+  const [bare, qualified] = providerSubjectKeys(provider, input.subject, CLAUDE_OIDC_ISSUER);
+  const providerAccountId = qualified ?? bare;
+  const continuity = continuityContextFromEnv(process.env, {
+    openai: OPENAI_ISSUER,
+    claude: CLAUDE_OIDC_ISSUER,
+  });
+  const registration = isContinuityProvider(webProvider)
+    ? continuity.registrations[webProvider]
+    : undefined;
+  const appleTeamId =
+    webProvider === 'apple' ? (registration?.teamId ?? APPLE_TEAM_ID ?? undefined) : undefined;
+  const proof = utsAuthMethodProofSchema.safeParse({
+    provider: webProvider,
+    providerAccountId,
+    subject: bare,
+    issuer: registration?.issuer ?? PROVIDER_ISSUER[provider],
+    clientId: input.clientId,
+    verifiedEmail,
+    ...(webProvider === 'google' ? { googleHostedDomain: input.hostedDomain ?? null } : {}),
+    ...(appleTeamId === undefined ? {} : { appleTeamId }),
+    observedAt: input.observedAt,
+    sourceEnvironment: input.environment,
+  });
+  if (!proof.success) return { importable: false, reason: 'proof_unavailable' };
+  const hostedDomain = hostedDomainOf(provider, input.hostedDomain);
+
+  if (
+    isContinuityProvider(webProvider) &&
+    (webProvider !== 'gitlab' || continuity.approvedProviders.has('gitlab'))
+  ) {
+    const storedProof = webProvider === 'anaconda' ? null : proof.data;
+    const continuityProof: ContinuityProof | null =
+      storedProof === null
+        ? null
+        : {
+            provider: webProvider,
+            providerAccountId: storedProof.providerAccountId,
+            subject: storedProof.subject,
+            issuer: storedProof.issuer,
+            clientId:
+              webProvider === 'gitlab'
+                ? (registration?.clientId ?? storedProof.clientId)
+                : storedProof.clientId,
+            appleTeamId: storedProof.appleTeamId ?? null,
+            verifiedEmail: storedProof.verifiedEmail,
+            workosConnectionId: null,
+            workosOrganizationId: null,
+            sourceEnvironment:
+              storedProof.sourceEnvironment === 'staging'
+                ? undefined
+                : storedProof.sourceEnvironment,
+            observedAt: storedProof.observedAt,
+          };
+    const row = {
+      provider: webProvider,
+      providerAccountId,
+      email: verifiedEmail ?? '',
+      createdAt: new Date().toISOString(),
+      observed: continuityProof !== null,
+    };
+    let context: ContinuityContext = continuity;
+    let registrations: SignupImportPlanContinuityRegistrations | undefined;
+    let decision = resolveContinuityIdentity(row, continuityProof, context);
+    if (decision.status === 'needs_registration') {
+      let read;
+      try {
+        read = await (options?.readContinuity ?? createUtsImportContinuityReader())();
+      } catch {
+        return { importable: false, reason: 'uts_registration_unavailable', retry: true };
+      }
+      if (read.status === 'budget_exhausted')
+        return { importable: false, reason: 'uts_registration_budget', retry: true };
+      if (read.status === 'unavailable')
+        return { importable: false, reason: 'uts_registration_unavailable', retry: true };
+      if (read.status === 'invalid')
+        return { importable: false, reason: 'uts_registration_evidence_invalid' };
+      registrations = read.registrations;
+      context = { ...continuity, uts: registrations };
+      decision = resolveContinuityIdentity(row, continuityProof, context);
+    }
+    if (decision.status === 'refused')
+      return decision.reason === 'uts_registration_unavailable'
+        ? { importable: false, reason: decision.reason, retry: true }
+        : { importable: false, reason: decision.reason };
+    if (decision.status !== 'importable')
+      return { importable: false, reason: 'continuity_unqualified' };
+    if (
+      (webProvider === 'anaconda' || webProvider === 'gitlab') &&
+      decision.identity.continuity?.uts.clientId !== input.clientId
+    )
+      return { importable: false, reason: 'client_id_mismatch' };
+    if (validIdentity(decision.identity) === null)
+      return { importable: false, reason: 'identity_contract_invalid' };
+    return {
+      importable: true,
+      proof: storedProof,
+      hostedDomain,
+      providerAccountId,
+      bareSubject: bare,
+      verifiedEmail,
+      ...(registrations === undefined ? {} : { continuityRegistrations: registrations }),
+    };
+  }
+
+  if (validIdentity(mirrorIdentity(provider, bare, providerAccountId, verifiedEmail)) === null) {
+    return { importable: false, reason: 'identity_contract_invalid' };
+  }
+  return {
+    importable: true,
+    proof: proof.data,
+    hostedDomain,
+    providerAccountId,
+    bareSubject: bare,
+    verifiedEmail,
   };
 }
 

@@ -269,6 +269,7 @@ describe('STS scope registry', () => {
           'web:bot-link.validate',
           'web:uts-sign-in.resolve',
           'web:uts-sign-in.create',
+          'web:uts-sign-in.link',
           'web:uts-sso.resolve',
           'web:uts-orgs.list',
           'web:code-review.agent-callback',

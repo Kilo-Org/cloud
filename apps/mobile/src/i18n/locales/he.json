@@ -227,6 +227,7 @@
   },
   "login": {
     "welcome": "ברוך הבא",
+    "subtitle": "התחבר כדי להמשיך אל Kilo.",
     "logo": "לוגו Kilo",
     "organizationUsesSso": "הארגון שלך משתמש בכניסה יחידה (SSO).",
     "continueWithSso": "המשך באמצעות SSO",
@@ -376,13 +377,6 @@
     },
     "signInMethods": {
       "title": "שיטות התחברות",
-      "unlink": "הסרת קישור",
-      "unlinkProvider": "ביטול הקישור ל-{{provider}}",
-      "unlinkTitle": "לבטל את הקישור ל-{{provider}}?",
-      "unlinkMessage": "לא תהיה לך עוד אפשרות להתחבר באמצעות {{provider}}. שאר השיטות שלך יישארו ללא שינוי.",
-      "unlinked": "הקישור ל-{{provider}} בוטל",
-      "lastMethod": "אין באפשרותך לבטל את הקישור לשיטת ההתחברות היחידה שלך. יש לקשר שיטה נוספת תחילה.",
-      "notLinked": "{{provider}} אינו מקושר עוד לחשבונך.",
       "linkAnother": "קישור ספק נוסף",
       "linkAnotherSubtitle": "פותח את דף החשבונות המקושרים ב-kilo.ai",
       "emptyTitle": "אין שיטות התחברות",

@@ -5,6 +5,7 @@ import worker, {
   canUseProtectedActions,
   canUseSendFeedback,
   createMcpHandler,
+  resolveUtsStepUpScope,
 } from './index';
 import { ANONYMOUS_DISTINCT_ID, createMcpAnalytics, type McpAnalytics } from './analytics';
 import { ORGANIZATION_ID_HEADER } from './auth';
@@ -3385,6 +3386,47 @@ describe('MCP 2025-11-25 conformance, metadata, scope step-up, and trace propaga
     );
     expect(unknownRes.status).toBe(200);
     expect(toolErrorOf((await unknownRes.json()) as Record<string, unknown>).code).toBe(-32602);
+
+    // Real resolver: narrow org-pending scope wins over broad catalog.invoke when enabled,
+    // decodes stringified JSON inputs identically to enforcement, and refuses guarded/cross-org/unknown paths.
+    const orgId = '26ef646a-13d5-4ca7-95e8-4a52a4d47e50';
+    const otherOrgId = '9d732542-d82f-4fa7-9c11-fd89239fd677';
+    const orgReadAuth: ForwardedAuth = { ...utsAuth, organizationId: orgId };
+    expect(
+      resolveUtsStepUpScope(
+        'organizations.cloudAgentNext.getPendingInteractions',
+        { organizationId: orgId, cloudAgentSessionId: 'ses-1' },
+        orgReadAuth,
+        true
+      )
+    ).toBe('kilo-mcp:cloud-agent.pending-interactions.read');
+    expect(
+      resolveUtsStepUpScope(
+        'organizations.cloudAgentNext.getPendingInteractions',
+        JSON.stringify({ organizationId: orgId, cloudAgentSessionId: 'ses-1' }),
+        orgReadAuth,
+        true
+      )
+    ).toBe('kilo-mcp:cloud-agent.pending-interactions.read');
+    expect(
+      resolveUtsStepUpScope(
+        'organizations.cloudAgentNext.getPendingInteractions',
+        { organizationId: otherOrgId, cloudAgentSessionId: 'ses-1' },
+        orgReadAuth,
+        true
+      )
+    ).toBeNull();
+    // Personal read caller passing stringified JSON naming an org gets null (matches enforcement).
+    expect(
+      resolveUtsStepUpScope(
+        'organizations.cloudAgentNext.getPendingInteractions',
+        JSON.stringify({ organizationId: orgId, cloudAgentSessionId: 'ses-1' }),
+        utsAuth,
+        false
+      )
+    ).toBeNull();
+    expect(resolveUtsStepUpScope('admin.users.list', undefined, orgReadAuth, true)).toBeNull();
+    expect(resolveUtsStepUpScope('does.not.exist', undefined, orgReadAuth, true)).toBeNull();
   });
 
   it('forwards valid SEP-414 traceparent/tracestate from params._meta upstream and ignores invalid ones', async () => {

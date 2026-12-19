@@ -231,7 +231,10 @@ function extractSchemaLocations(
  * decoded value still goes through `assertInputMatchesSchema`, so an invalid
  * object is refused with its own violations instead of a bare `type` mismatch.
  */
-function decodeStringifiedInput(inputSchema: Record<string, unknown>, input: unknown): unknown {
+export function decodeStringifiedInput(
+  inputSchema: Record<string, unknown>,
+  input: unknown
+): unknown {
   if (typeof input !== 'string') return input;
   if (validatorFor(inputSchema).validate(input).valid) return input;
   let parsed: unknown;

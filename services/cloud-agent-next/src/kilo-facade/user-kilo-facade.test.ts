@@ -3091,6 +3091,33 @@ describe('hosted native routes', () => {
     expect(sandboxGet).not.toHaveBeenCalled();
   });
 
+  it('serializes and encodes a hosted session status response once', async () => {
+    const nativeLiveRead = vi.fn(async () => ({
+      ok: true as const,
+      result: { [kiloSessionId]: { type: 'busy', directory: '/workspace/private' } },
+    }));
+    const expectedBody = new TextEncoder().encode(
+      JSON.stringify({ [kiloSessionId]: { type: 'busy' } })
+    );
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      const response = await handleKiloFacadeRequest({
+        request: new Request(
+          `http://worker.test/kilo/session/status?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`
+        ),
+        env: envStub(),
+        userId: 'usr_1',
+        deps: hostedDeps({ nativeLiveRead }),
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('application/json');
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(expectedBody);
+      expect(stringify).toHaveBeenCalledTimes(1);
+    } finally {
+      stringify.mockRestore();
+    }
+  });
+
   it('answers a hosted session status with only the requested session', async () => {
     const nativeLiveRead = vi.fn(async () => ({
       ok: true as const,

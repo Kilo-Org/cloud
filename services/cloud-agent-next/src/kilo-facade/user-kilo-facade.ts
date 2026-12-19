@@ -1456,7 +1456,9 @@ function nativeReadErrorResponse(outcome: NativeReadOutcome): Response {
           : 500;
     return facadeError(status, outcome.code, outcome.message);
   }
-  return Response.json(outcome.body);
+  return new Response(outcome.encodedBody, {
+    headers: { 'content-type': 'application/json' },
+  });
 }
 
 /**

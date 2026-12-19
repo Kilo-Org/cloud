@@ -34,6 +34,29 @@ function sourceFiles(...roots: readonly string[]): string[] {
 
 const SOURCE = sourceFiles('src', 'entrypoints').filter(path => !/\.test\.(?:ts|tsx)$/u.test(path));
 
+interface TokenMint {
+  readonly argument: string;
+  readonly path: string;
+}
+
+function mintFailures(mints: readonly TokenMint[]): string[] {
+  const granted = new Set<string>(EXTENSION_UTS_SCOPE_LIST);
+  const scopeEntries = Object.entries(EXTENSION_UTS_SCOPES);
+  const failures: string[] = [];
+  for (const { argument, path } of mints) {
+    if (/^['"]/u.test(argument)) {
+      failures.push(`${path} mints literal ${argument}`);
+    } else if (argument.startsWith('EXTENSION_UTS_SCOPES.')) {
+      const match = /^EXTENSION_UTS_SCOPES\.([A-Za-z0-9_]+)/u.exec(argument);
+      const entry = scopeEntries.find(([name]) => name === match?.[1]);
+      if (entry === undefined || !granted.has(entry[1])) {
+        failures.push(`${path} mints ${argument}`);
+      }
+    }
+  }
+  return failures;
+}
+
 /** Every tRPC procedure the extension calls, with the organization variant where it has one. */
 const CALLED_PROCEDURES = [
   'activeSessions.createWebTicket',
@@ -91,8 +114,7 @@ describe('every product call runs on a UTS token', () => {
   });
 
   it('asks the credential for a registered extension scope at every token mint', () => {
-    const granted = new Set<string>(EXTENSION_UTS_SCOPE_LIST);
-    const mints = SOURCE.flatMap(path => {
+    const mints: TokenMint[] = SOURCE.flatMap(path => {
       const text = readFileSync(path, 'utf8');
       return [...text.matchAll(/tokenFor\(\s*([^)]*)/gu)].map(([, argument]) => ({
         argument: z.string().parse(argument).trim(),
@@ -100,23 +122,11 @@ describe('every product call runs on a UTS token', () => {
       }));
     });
     expect(mints.length).toBeGreaterThan(0);
-    for (const { argument, path } of mints) {
-      const match = /^EXTENSION_UTS_SCOPES\.([A-Za-z0-9_]+)/u.exec(argument);
-      if (match === null) {
-        // Dynamic scopes (for example `trpcScopeFor(path)`) are resolved and checked above.
-        expect(argument, `${path} mints ${argument}`).not.toMatch(/^['"]/u);
-        continue;
-      }
-      const key = z.string().parse(match[1]);
-      expect(Object.hasOwn(EXTENSION_UTS_SCOPES, key), `${path} mints ${argument}`).toBe(true);
-      expect(granted.has(EXTENSION_UTS_SCOPES[key as keyof typeof EXTENSION_UTS_SCOPES])).toBe(
-        true
-      );
-    }
+    expect(mintFailures(mints)).toStrictEqual([]);
   });
 
   it('matches the canonical scopes admitted for the extension', () => {
-    expect(EXTENSION_UTS_SCOPES).toEqual({
+    expect(EXTENSION_UTS_SCOPES).toStrictEqual({
       cloudAgentHistoryHydrate: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
       cloudAgentRead: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
       cloudAgentWrite: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,

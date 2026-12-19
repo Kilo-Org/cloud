@@ -20,7 +20,7 @@ export function cachedChangeChannel<Key>(
   return channel;
 }
 
-export function requestResult<Result>(request: IDBRequest<Result>): Promise<Result> {
+function requestResult<Result>(request: IDBRequest<Result>): Promise<Result> {
   const { promise, resolve, reject } = Promise.withResolvers<Result>();
   request.addEventListener(
     'success',
@@ -39,15 +39,18 @@ export function requestResult<Result>(request: IDBRequest<Result>): Promise<Resu
   return promise;
 }
 
-export async function readStoreRecord(
+export function readStoreRecord(
   database: IDBDatabase,
   objectStore: string,
   key: IDBValidKey
+  // oxlint-disable-next-line anti-slop/no-unknown-returns -- IndexedDB hands back whatever an earlier write left; every caller parses it with its record schema.
 ): Promise<unknown> {
-  return requestResult(database.transaction(objectStore).objectStore(objectStore).get(key));
+  return requestResult<unknown>(
+    database.transaction(objectStore).objectStore(objectStore).get(key)
+  );
 }
 
-export async function readAllStoreRecords(
+export function readAllStoreRecords(
   database: IDBDatabase,
   objectStore: string
 ): Promise<{ keys: IDBValidKey[]; values: unknown[] }> {
@@ -76,6 +79,7 @@ export async function readAllStoreRecords(
   return promise;
 }
 
+// eslint-disable-next-line max-params -- database, store, operation and abort signal are separate boundary inputs
 export async function withReadWriteStore<Result>(
   database: IDBDatabase,
   objectStore: string,
@@ -97,7 +101,7 @@ export async function withReadWriteStore<Result>(
     () => {
       reject(
         transaction.error ??
-          (signal?.aborted ? signal.reason : undefined) ??
+          (signal?.aborted === true ? signal.reason : undefined) ??
           new DOMException('Transaction aborted', 'AbortError')
       );
     },
@@ -123,6 +127,7 @@ export async function withReadWriteStore<Result>(
   }
 }
 
+// eslint-disable-next-line max-params -- database, store, key, record and abort signal are separate boundary inputs
 export async function writeStoreRecord(
   database: IDBDatabase,
   objectStore: string,

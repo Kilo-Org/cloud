@@ -829,6 +829,21 @@ describe('wildcard tool keys', () => {
     expect(resolveWithToolGlobs(allowSession, composed, 'bash', 'git status')).toBe('ask');
     expect(resolveWithToolGlobs(allowSession, composed, 'bash', 'rm -rf /')).toBe('deny');
   });
+
+  it('orders an exact-key pattern map broadest first when an unrelated session glob key exists', () => {
+    const session: PermissionMap = { 'mcp_*': 'deny', bash: 'allow' };
+    const agent = { bash: { 'git log *': 'deny' as const, '*': 'allow' as const } };
+    const narrowed = narrowProfilePermission(session, agent) as PermissionMap;
+    expect(Object.keys(narrowed['bash'] as Record<string, string>)).toEqual(['*', 'git log *']);
+    expect(resolveWithToolGlobs(session, narrowed, 'bash', 'git log --oneline')).toBe('deny');
+    expect(resolveWithToolGlobs(session, narrowed, 'bash', 'git status')).toBe('allow');
+
+    const emptyOverlap: PermissionMap = { 'mcp_*': 'deny' };
+    const composed = narrowProfilePermission(emptyOverlap, agent) as PermissionMap;
+    expect(Object.keys(composed['bash'] as Record<string, string>)).toEqual(['*', 'git log *']);
+    expect(resolveWithToolGlobs(emptyOverlap, composed, 'bash', 'git log --oneline')).toBe('deny');
+    expect(resolveWithToolGlobs(emptyOverlap, composed, 'bash', 'git status')).toBe('allow');
+  });
 });
 
 describe('narrowProfileAgents', () => {

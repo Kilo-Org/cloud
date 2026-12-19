@@ -710,7 +710,11 @@ function narrowPermissionWithContext(
     }
     const entries = overlappingSessionEntries();
     if (entries.length === 0 || entries.every(([, sessionValue]) => sessionValue === 'allow')) {
-      narrowed[tool] = agentRules;
+      // The profile's own rules still resolve broadest first, so its most
+      // specific pattern is the one the runtime applies last.
+      narrowed[tool] = Object.fromEntries(
+        agentEntriesBroadestFirst(context, Object.entries(agentRules))
+      );
       continue;
     }
     if (!hasGlobChars(tool) && entries.length === 1) {

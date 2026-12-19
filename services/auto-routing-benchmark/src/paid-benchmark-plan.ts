@@ -606,9 +606,7 @@ export async function readPairsStoredDraws(
         CROSS JOIN case_results AS source
           ON source.model = wanted.value ->> 0 AND source.variant = wanted.value ->> 1
         CROSS JOIN benchmark_runs AS run
-        WHERE run.id = source.run_id${paidSlotEligibilityWithPairSql(
-          BATCHED_PAIR_ELIGIBILITY
-        )}
+        WHERE run.id = source.run_id${paidSlotEligibilityWithPairSql(BATCHED_PAIR_ELIGIBILITY)}
           AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
       )
       SELECT model, variant, case_id, rep, cost_usd FROM ranked WHERE reuse_rank = 1`
@@ -674,16 +672,30 @@ export async function readPairsPendingOutputs(
   return byPair;
 }
 
+/** Distinct active payer count for the case run's current generation. */
+function openCaseRunPayersSql(includePayers?: boolean): string {
+  return includePayers === false
+    ? `0 AS payers`
+    : `(SELECT COUNT(DISTINCT payer.owner_type || ':' || payer.owner_id)
+          FROM benchmark_case_payers AS payer
+          WHERE payer.engine_identity = run.engine_identity AND payer.model = run.model
+            AND payer.variant = run.variant AND payer.rep = run.rep
+            AND payer.case_id = run.case_id AND payer.generation = run.generation
+            AND payer.status IN ('eligible', 'accepted')) AS payers`;
+}
+
 /**
  * Live open case runs for every requested pair in one set-based query, with distinct
- * eligible/accepted payer counts. Terminal rows are excluded so historical case runs do not
- * run correlated payer subqueries.
+ * eligible/accepted payer counts for each run's current generation. Terminal rows are
+ * excluded so historical case runs do not run correlated payer subqueries.
  */
 export async function readPairsOpenCaseRuns(
   db: D1Database,
   input: {
     engineIdentity: string;
     pairs: readonly BenchmarkPair[];
+    /** When set, restrict open runs to the plan's measured repetitions (`rep < repetitions`). */
+    repetitions?: number;
     includePayers?: boolean;
   }
 ): Promise<Map<string, OpenCaseRun[]>> {
@@ -692,15 +704,8 @@ export async function readPairsOpenCaseRuns(
   if (tuples.length === 0) return byPair;
   for (const [model, variant] of tuples)
     byPair.set(exactPairKey(model, variantFromStorage(variant)), []);
-  const payersColumn =
-    input.includePayers === false
-      ? `0 AS payers`
-      : `(SELECT COUNT(DISTINCT payer.owner_type || ':' || payer.owner_id)
-          FROM benchmark_case_payers AS payer
-          WHERE payer.engine_identity = run.engine_identity AND payer.model = run.model
-            AND payer.variant = run.variant AND payer.rep = run.rep
-            AND payer.case_id = run.case_id
-            AND payer.status IN ('eligible', 'accepted')) AS payers`;
+  const repFilter = input.repetitions === undefined ? '' : ' AND run.rep < ?';
+  const payersColumn = openCaseRunPayersSql(input.includePayers);
   const rows = await db
     .prepare(
       `SELECT run.model, run.variant, run.case_id, run.rep, run.status,
@@ -708,10 +713,14 @@ export async function readPairsOpenCaseRuns(
       FROM json_each(?) AS wanted
       CROSS JOIN benchmark_case_runs AS run
         ON run.engine_identity = ? AND run.model = wanted.value ->> 0
-          AND run.variant = wanted.value ->> 1
+          AND run.variant = wanted.value ->> 1${repFilter}
       WHERE run.status IN ('queued', 'running')`
     )
-    .bind(JSON.stringify(tuples), input.engineIdentity)
+    .bind(
+      JSON.stringify(tuples),
+      input.engineIdentity,
+      ...(input.repetitions === undefined ? [] : [input.repetitions])
+    )
     .all<OpenCaseRun & { model: string; variant: string }>();
   for (const row of rows.results) {
     const key = exactPairKey(row.model, variantFromStorage(row.variant));
@@ -760,15 +769,7 @@ export async function readOpenCaseRuns(
   const caseFilter =
     caseIds.length > 0 ? ` AND run.case_id IN (SELECT value FROM json_each(?))` : '';
   const repFilter = reps.length > 0 ? ` AND run.rep IN (SELECT value FROM json_each(?))` : '';
-  const payersColumn =
-    input.includePayers === false
-      ? `0 AS payers`
-      : `(SELECT COUNT(DISTINCT payer.owner_type || ':' || payer.owner_id)
-          FROM benchmark_case_payers AS payer
-          WHERE payer.engine_identity = run.engine_identity AND payer.model = run.model
-            AND payer.variant = run.variant AND payer.rep = run.rep
-            AND payer.case_id = run.case_id
-            AND payer.status IN ('eligible', 'accepted')) AS payers`;
+  const payersColumn = openCaseRunPayersSql(input.includePayers);
   const rows = await db
     .prepare(
       `SELECT run.case_id, run.rep, run.status, run.platform_covered, run.result_usable,
@@ -1014,6 +1015,7 @@ export async function buildPaidBenchmarkPlan(
       readPairsOpenCaseRuns(db, {
         engineIdentity: input.engineIdentity,
         pairs: unreadyPairs,
+        repetitions,
       }),
       readPairsPendingOutputs(db, {
         router,
@@ -1068,20 +1070,22 @@ export async function buildPaidBenchmarkPlan(
     const reused = new Set<number>();
     for (const draw of draws) {
       const caseIndex = caseIndexById.get(draw.case_id);
-      if (caseIndex !== undefined) reused.add(planSlotBit(caseIndex, repetitions, draw.rep));
+      if (caseIndex !== undefined && draw.rep >= 0 && draw.rep < repetitions)
+        reused.add(planSlotBit(caseIndex, repetitions, draw.rep));
     }
     // A slot whose only live evidence is a recoverable pending output is reused too: the run
     // adopts and grades it without a provider call, so quoting it as paid would be false.
     for (const pending of pendings) {
       const caseIndex = caseIndexById.get(pending.case_id);
-      if (caseIndex !== undefined) reused.add(planSlotBit(caseIndex, repetitions, pending.rep));
+      if (caseIndex !== undefined && pending.rep >= 0 && pending.rep < repetitions)
+        reused.add(planSlotBit(caseIndex, repetitions, pending.rep));
     }
     const openBySlot = new Map(
       runs
         .filter(run => run.status === 'queued' || run.status === 'running')
         .flatMap(run => {
           const caseIndex = caseIndexById.get(run.case_id);
-          return caseIndex === undefined
+          return caseIndex === undefined || run.rep < 0 || run.rep >= repetitions
             ? []
             : [[planSlotBit(caseIndex, repetitions, run.rep), run] as const];
         })

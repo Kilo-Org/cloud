@@ -4,6 +4,8 @@ import {
   SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
   STS_SECRET_CRUD_APPROVE,
   STS_UTS_RECOVERY_CLEAR,
+  UTS_SCOPE_PATTERN,
+  UTS_SERVICE_NAME_PATTERN,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UtsAuthorizationDetailsSchema } from './authorization-details';
@@ -41,8 +43,7 @@ export const FirstPartyRefreshTokenSchema = z
     )
   );
 
-export const UTS_SERVICE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
-export const UTS_SCOPE_PATTERN = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
+export { UTS_SCOPE_PATTERN, UTS_SERVICE_NAME_PATTERN };
 
 /** A service that accepts tokens, such as `gateway`: the one value of a token's `aud`. */
 export const UtsAudienceSchema = z.string().regex(UTS_SERVICE_NAME_PATTERN);

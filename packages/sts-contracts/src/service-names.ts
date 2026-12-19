@@ -1,8 +1,30 @@
+import { z } from 'zod';
+
 /**
  * Canonical audience/scope spellings shared by the STS and UTS contract packages. Leaf: imports
- * nothing, so uts-contracts consumes it via the `service-names` subpath. Registration, grants and
+ * only zod, so uts-contracts consumes it via the `service-names` subpath. Registration, grants and
  * receiver checks stay with their owners.
  */
+export const UTS_SERVICE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
+export const UTS_SCOPE_PATTERN = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
+
+/**
+ * The org bot key lookup (design 5.3, 7): a `kilo_bot_` credential belongs to an organization
+ * instead of a person, so its record carries the organization and no subject. The verifier parses
+ * the format offline, asks UTS by the SHA-256 of the whole value, then applies the revocation feed
+ * and the same audience/scope/organization rules as a PAT.
+ */
+export const BotKeyRecordSchema = z.strictObject({
+  botKeyId: z.string().min(1),
+  org: z.string().min(1),
+  botUserId: z.string().min(1).nullable().optional(),
+  audience: z.string().regex(UTS_SERVICE_NAME_PATTERN),
+  scope: z.string().regex(UTS_SCOPE_PATTERN),
+  /** Unix seconds: the earlier of the key's expiry and a flagged key's cutoff. */
+  validUntil: z.number().int().nonnegative(),
+});
+export type BotKeyRecord = z.infer<typeof BotKeyRecordSchema>;
+
 export function stsScope<A extends string, S extends string>(
   audience: A,
   name: S

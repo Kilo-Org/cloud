@@ -1,3 +1,4 @@
+import { BotKeyRecordSchema } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
 
@@ -285,14 +286,7 @@ export const UTS_BOT_KEY_LOOKUP_PATH = '/internal/bot-keys/lookup';
 export const BotKeyLookupRequestSchema = HashLookupRequestSchema;
 
 /** What UTS holds for a live org bot key: one audience and one scope; `validUntil` in seconds. */
-export const UtsBotKeyRecordSchema = z.strictObject({
-  botKeyId: z.string().min(1),
-  org: z.string().min(1),
-  botUserId: z.string().min(1).nullable().optional(),
-  audience: UtsAudienceSchema,
-  scope: UtsScopeSchema,
-  validUntil: z.number().int().nonnegative(),
-});
+export const UtsBotKeyRecordSchema = BotKeyRecordSchema;
 
 export const UtsBotKeyLookupResultSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('found'), record: UtsBotKeyRecordSchema }),

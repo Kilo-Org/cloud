@@ -15,6 +15,7 @@ import {
   STS_BUNDLE_HTTP_PATH,
   bundleResultHttpStatus,
 } from './bundle';
+import { BotKeyRecordSchema, type BotKeyRecord } from './index';
 
 function auditEvent(filler: string): AuditEvent {
   return {
@@ -170,6 +171,39 @@ describe('bundle results', () => {
 
   it('keeps the HTTP path the route table serves', () => {
     expect(STS_BUNDLE_HTTP_PATH).toBe('/v1/bundle');
+  });
+});
+
+describe('org bot-key lookup record', () => {
+  const record: BotKeyRecord = {
+    botKeyId: '22222222-2222-4222-8222-222222222222',
+    org: '11111111-1111-4111-8111-111111111111',
+    audience: 'kilo-gateway',
+    scope: 'kilo-gateway:inference',
+    validUntil: 1_800_000_000,
+  };
+
+  it('accepts a valid record with optional botUserId', () => {
+    expect(BotKeyRecordSchema.parse(record)).toEqual(record);
+    expect(BotKeyRecordSchema.parse({ ...record, botUserId: null }).botUserId).toBeNull();
+    expect(BotKeyRecordSchema.parse({ ...record, botUserId: 'user-1' }).botUserId).toBe('user-1');
+  });
+
+  it('rejects malformed audience, scope and validity', () => {
+    for (const bad of [
+      { ...record, audience: '' },
+      { ...record, audience: 'Bad Audience' },
+      { ...record, scope: 'kilo-gateway' },
+      { ...record, scope: 'kilo-gateway:bad scope' },
+      { ...record, validUntil: -1 },
+      { ...record, validUntil: 1.5 },
+    ]) {
+      expect(BotKeyRecordSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+
+  it('rejects unknown properties', () => {
+    expect(BotKeyRecordSchema.safeParse({ ...record, extra: true }).success).toBe(false);
   });
 });
 

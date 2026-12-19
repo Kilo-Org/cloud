@@ -7,7 +7,13 @@ import type { Harness } from './harness.js';
 import { createKiloHarness } from './kilo-harness.js';
 import type { KiloRuntime, KiloRuntimes } from './kilo-runtime.js';
 import { createControlPlaneTerminals } from './terminals.js';
-import { forgetAttachedRoot, rootForSession } from '../control/session-directories.js';
+import {
+  directoryForSession,
+  forgetAttachedRoot,
+  rememberAttachedRoot,
+  resetSessionDirectoryState,
+  rootForSession,
+} from '../control/session-directories.js';
 
 const session = {
   sessionId: 'workspace_terminal',
@@ -239,6 +245,39 @@ describe('control-plane terminal adapter (B10)', () => {
     );
     expect(rootForSession(session.kiloSessionId)).toBeUndefined();
     terminals.shutdown();
+  });
+
+  it('forgets an attached root only for the matching directory', () => {
+    try {
+      rememberAttachedRoot('ses_root', '/workspace/a');
+      expect(rootForSession('ses_root', '/workspace/b')).toBeUndefined();
+      expect(rootForSession(undefined, '/workspace/a')).toBe('ses_root');
+      expect(directoryForSession('ses_root')).toBe('/workspace/a');
+      forgetAttachedRoot('ses_root', '/workspace/b');
+      expect(rootForSession('ses_root', '/workspace/a')).toBe('ses_root');
+      forgetAttachedRoot('ses_root', '/workspace/a');
+      expect(rootForSession('ses_root')).toBeUndefined();
+      expect(directoryForSession('ses_root')).toBeUndefined();
+      expect(rootForSession(undefined, '/workspace/a')).toBeUndefined();
+
+      rememberAttachedRoot('ses_root', '/workspace/a');
+      forgetAttachedRoot('ses_root');
+      expect(rootForSession('ses_root')).toBeUndefined();
+    } finally {
+      resetSessionDirectoryState();
+    }
+  });
+
+  it('rejects an ambiguous directory-only lookup', () => {
+    try {
+      rememberAttachedRoot('ses_one', '/workspace/shared');
+      rememberAttachedRoot('ses_two', '/workspace/shared');
+      expect(rootForSession(undefined, '/workspace/shared')).toBeUndefined();
+      forgetAttachedRoot('ses_two', '/workspace/shared');
+      expect(rootForSession(undefined, '/workspace/shared')).toBe('ses_one');
+    } finally {
+      resetSessionDirectoryState();
+    }
   });
 
   it('preserves an existing root when re-attachment fails', () => {

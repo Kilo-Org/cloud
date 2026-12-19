@@ -132,7 +132,7 @@ jest.mock('@/lib/auth/uts-account-import', () => ({
   recordAcceptedUtsAccountImport: jest.fn(async () => undefined),
 }));
 
-const mockAssertOrgAuthorized = jest.fn<Promise<void>, unknown[]>(async () => undefined);
+const mockAssertOrgAuthorized = jest.fn<Promise<boolean>, unknown[]>(async () => true);
 jest.mock('./chatgpt-connection', () => ({
   ...jest.requireActual('./chatgpt-connection'),
   assertOpenAiOrganizationConnectAuthorized: (...args: unknown[]) =>
@@ -270,11 +270,13 @@ beforeEach(() => {
   findUserById.mockResolvedValue(USER);
   isLinkAllowed.mockResolvedValue(true);
   ensureMember.mockResolvedValue('owner');
-  mockAssertOrgAuthorized.mockResolvedValue(undefined);
+  mockAssertOrgAuthorized.mockResolvedValue(true);
   eligibility.mockResolvedValue(true);
   accounts.linkAccountToExistingUser.mockImplementation(async (_userId, _info, hooks) => {
     if (hooks?.beforeTx) await hooks.beforeTx();
-    if (hooks?.assertAuthorized) await hooks.assertAuthorized({} as never);
+    if (hooks?.assertAuthorized && !(await hooks.assertAuthorized({} as never))) {
+      return { success: false, error: 'LINKING-FAILED' };
+    }
     if (hooks?.afterLinkInTx) await hooks.afterLinkInTx({} as never);
     return { success: true, user: USER };
   });
@@ -714,8 +716,6 @@ describe('standalone OpenAI BYOK connect flow', () => {
   });
 
   it('aborts org connect before persistence when in-transaction org role authorization fails', async () => {
-    const { OpenAiChatGptAuthorizationError } =
-      await import('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store');
     const orgId = '11111111-1111-4111-8111-111111111111';
     await authorizeConnect({ organizationId: orgId });
     const startRes = await startRoute(
@@ -728,8 +728,8 @@ describe('standalone OpenAI BYOK connect flow', () => {
     const state = new URL(url).searchParams.get('state')!;
     const binderCookie = extractBinderCookie(startRes);
 
-    // Pre-tx check passes as 'owner'; inside the transaction the authorization check refuses.
-    mockAssertOrgAuthorized.mockRejectedValueOnce(new OpenAiChatGptAuthorizationError());
+    // Pre-tx check passes as 'owner'; inside the transaction the boolean role check returns false.
+    mockAssertOrgAuthorized.mockResolvedValueOnce(false);
 
     const callbackRes = await callbackRoute(
       new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=auth-code&state=${state}`, {

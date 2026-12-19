@@ -32,6 +32,7 @@ const ADMIN_AUTH: ForwardedAuth = {
   clientId: 'client_1',
   sessionId: 'sess_1',
   adminEnabled: true,
+  adminEligible: true,
 };
 
 const NON_ADMIN_AUTH: ForwardedAuth = {
@@ -47,14 +48,11 @@ function stubProtectedStore(): ProtectedRequestsApi {
     async createProtectedRequest() {
       return { id: 'req_elic_123', expiresAt: '2026-12-19T13:00:00.000Z' };
     },
-    async claimProtectedRequest() {
-      return { ok: false, reason: 'not_found' };
+    async peekProtectedRequest() {
+      return { status: 'pending' };
     },
-    async countRecentProtectedRequests() {
-      return 0;
-    },
-    async recordOtpFailure() {
-      return { locked: false, attemptsRemaining: 4 };
+    async verifyOtpAndClaim() {
+      return { ok: false, reason: 'gone' };
     },
   };
 }

@@ -1409,7 +1409,7 @@ async function handleRpcMessage(
               typeof otpPayload.request_id === 'string' &&
               typeof otpPayload.expires_at === 'string'
             ) {
-              const targetPath = path ?? String(args['path'] ?? '');
+              const targetPath = path ?? (typeof args['path'] === 'string' ? args['path'] : '');
               if (isModern) {
                 return jsonRpcResult(
                   id ?? 0,

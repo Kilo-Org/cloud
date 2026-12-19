@@ -13,12 +13,7 @@ const CREDITS_PAGE_PREFETCH_TIMEOUT_MS = 1500;
 function reportPrefetchError(error: unknown) {
   // Auth refusals are expected for signed-out requests and the layout prefetch
   // already reports them; the client handles its own sign-in redirect.
-  if (
-    error instanceof TRPCError &&
-    (error.code === 'UNAUTHORIZED' ||
-      error.code === 'FORBIDDEN' ||
-      error.code === 'SERVICE_UNAVAILABLE')
-  ) {
+  if (error instanceof TRPCError && (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')) {
     return;
   }
   Sentry.captureException(error);

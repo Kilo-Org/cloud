@@ -119,7 +119,7 @@ describe('CreditsPage prefetch', () => {
     expect(hydratedQueryData(page, ['creditBlocks'])).toBeUndefined();
   });
 
-  it.each(['UNAUTHORIZED', 'FORBIDDEN', 'SERVICE_UNAVAILABLE'] as const)(
+  it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
     'does not report expected %s refusals from the prefetch context to Sentry',
     async code => {
       mockCreateTRPCContext.mockRejectedValue(new TRPCError({ code }));
@@ -133,6 +133,19 @@ describe('CreditsPage prefetch', () => {
       expect(hydratedQueryData(page, ['creditBlocks'])).toBeUndefined();
     }
   );
+
+  it('reports SERVICE_UNAVAILABLE from the prefetch context so backend outages stay visible', async () => {
+    const outage = new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
+    mockCreateTRPCContext.mockRejectedValue(outage);
+    const CreditsPage = await loadPage();
+    const page = await CreditsPage();
+
+    expect(mockCaptureException).toHaveBeenCalledWith(outage);
+    expect(collectElements(page).some(element => element.type === mockCreditsPageClient)).toBe(
+      true
+    );
+    expect(hydratedQueryData(page, ['creditBlocks'])).toBeUndefined();
+  });
 
   it('skips prefetch when the timeout elapses before the context resolves', async () => {
     jest.useFakeTimers();

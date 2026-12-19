@@ -6,6 +6,7 @@ import {
   type CustomRouterBenchmarkContext,
 } from '@kilocode/auto-routing-contracts';
 import { openPaidDatabase } from '../test/paid-benchmark-d1';
+import { sqliteD1 } from '../test/sqlite-d1';
 import type { MeasuredCase } from './measurement-revision';
 import {
   buildPaidBenchmarkPlan,
@@ -15,6 +16,7 @@ import {
   planSlotIsMissing,
   readServingPairsStillReady,
   stableStringify,
+  terminalPairReason,
 } from './paid-benchmark-plan';
 
 const CATALOG = {
@@ -89,11 +91,74 @@ function context(entries: CustomRouterBenchmarkContext['entries']): CustomRouter
 }
 
 function fetchCatalog(): typeof fetch {
+  return fetchCatalogData(CATALOG);
+}
+
+function fetchCatalogData(data: unknown): typeof fetch {
   return (async () =>
-    new Response(JSON.stringify(CATALOG), {
+    new Response(JSON.stringify(data), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     })) as unknown as typeof fetch;
+}
+
+/**
+ * A D1 binding that records every executed statement (with its bound values) and the peak
+ * number of queries in flight at once. A serial per-pair waterfall shows up as a low peak and
+ * many statements; batched/parallel reads show up as a single wave.
+ */
+function instrumentedPlanDb(sqlite: DatabaseSync) {
+  const base = sqliteD1(sqlite);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const queries: { sql: string; params: unknown[] }[] = [];
+  type AsyncMethod = (...args: unknown[]) => Promise<unknown>;
+  const execute = <T>(work: () => Promise<T>): Promise<T> => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    return Promise.resolve()
+      .then(work)
+      .finally(() => {
+        inFlight -= 1;
+      });
+  };
+  const wrapStatement = (
+    statement: D1PreparedStatement,
+    sql: string,
+    params: unknown[]
+  ): D1PreparedStatement =>
+    new Proxy(statement, {
+      get(target, property) {
+        if (property === 'bind')
+          return (...values: unknown[]) =>
+            wrapStatement(target.bind(...(values as never[])), sql, values);
+        if (
+          property === 'all' ||
+          property === 'first' ||
+          property === 'raw' ||
+          property === 'run'
+        ) {
+          const method = target[property] as unknown as AsyncMethod;
+          return (...args: unknown[]) => {
+            queries.push({ sql, params });
+            return execute(() => method.apply(target, args));
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1PreparedStatement;
+  const db = {
+    prepare(sql: string) {
+      return wrapStatement(base.prepare(sql), sql, []);
+    },
+    exec: base.exec.bind(base),
+    batch(statements: D1PreparedStatement[]) {
+      queries.push({ sql: 'batch', params: [] });
+      return execute(() => base.batch(statements));
+    },
+  } as unknown as D1Database;
+  return { db, queries, maxInFlight: () => maxInFlight };
 }
 
 async function plan(
@@ -909,6 +974,185 @@ describe('platform ownership', () => {
     if (outcome.status !== 'ready') return;
     expect(outcome.plan.counts.exclusive).toBe(9);
     expect(outcome.plan.maximumMicrodollars).toBeGreaterThan(0);
+  });
+});
+
+describe('D1 batching and parallel reads', () => {
+  const PRICED_MODELS = [
+    'vendor/a',
+    'vendor/b',
+    'vendor/c',
+    'vendor/one',
+    'vendor/three',
+    'vendor/two',
+    'vendor/serving',
+  ];
+  const PRICED_CATALOG = {
+    data: PRICED_MODELS.map(id => ({
+      id,
+      pricing: { prompt: 1e-6, completion: 2e-6 },
+    })),
+  };
+  function insertProfile(
+    sqlite: DatabaseSync,
+    input: {
+      model: string;
+      status: string;
+      runId?: string | null;
+      failureReason?: string | null;
+      platformRequested?: number;
+    }
+  ): void {
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, failure_reason,
+            requested_at, updated_at, platform_requested, user_requested)
+          VALUES ('efficient', ?, '', ?, 3, ?, ?, ?, '2026-01-01T00:00:00.000Z',
+            '2026-01-01T00:00:00.000Z', ?, 1)`
+      )
+      .run(
+        input.model,
+        ENGINE,
+        input.status,
+        input.runId ?? null,
+        input.failureReason ?? null,
+        input.platformRequested ?? 0
+      );
+  }
+
+  it('batches platform ownership for non-ready pairs and reads pair evidence in one wave', async () => {
+    const { sqlite } = openPaidDatabase();
+    insertProfile(sqlite, { model: 'vendor/serving', status: 'ready', runId: 'run-ready' });
+    insertProfile(sqlite, { model: 'vendor/two', status: 'pending', platformRequested: 1 });
+    const { db, queries, maxInFlight } = instrumentedPlanDb(sqlite);
+    const outcome = await buildPaidBenchmarkPlan(
+      {
+        db,
+        env: { KILO_WEB_API_BASE_URL: 'https://web.test' },
+        fetchImpl: fetchCatalogData(PRICED_CATALOG),
+      },
+      {
+        context: context([
+          { kind: 'gateway', model: 'vendor/serving' },
+          { kind: 'gateway', model: 'vendor/one' },
+          { kind: 'gateway', model: 'vendor/two' },
+          { kind: 'gateway', model: 'vendor/three' },
+        ]),
+        engineIdentity: ENGINE,
+        projectId: PROJECT_ID,
+        config: CONFIG,
+        cases: CASES,
+      }
+    );
+    expect(outcome.status).toBe('ready');
+    if (outcome.status !== 'ready') return;
+    expect(outcome.plan.counts).toEqual({ reused: 9, covered: 9, shared: 0, exclusive: 18 });
+
+    // One batched platform-ownership query for the three unready pairs, never one per pair and
+    // never including the pair that already serves.
+    const platformQueries = queries.filter(query => /platform_requested = 1/i.test(query.sql));
+    expect(platformQueries).toHaveLength(1);
+    expect(platformQueries[0]?.params).toHaveLength(4);
+    expect(JSON.stringify(platformQueries[0]?.params)).not.toContain('vendor/serving');
+
+    // The three unready pairs' evidence reads all start together with the ownership read:
+    // 1 platform query + 3 pairs * 3 evidence queries = 10 in flight, not 3 serial waves.
+    expect(maxInFlight()).toBeGreaterThanOrEqual(10);
+    // Ready read + terminal read + platform read + nine evidence reads.
+    expect(queries.length).toBeLessThanOrEqual(12);
+    expect(queries.every(query => query.params.length <= 100)).toBe(true);
+  });
+
+  it('skips platform-ownership and pair-evidence reads when every resolved pair already serves', async () => {
+    const { sqlite } = openPaidDatabase();
+    insertProfile(sqlite, { model: 'vendor/serving', status: 'ready', runId: 'run-ready' });
+    const { db, queries } = instrumentedPlanDb(sqlite);
+    const outcome = await buildPaidBenchmarkPlan(
+      {
+        db,
+        env: { KILO_WEB_API_BASE_URL: 'https://web.test' },
+        fetchImpl: fetchCatalogData({
+          data: [
+            ...PRICED_CATALOG.data,
+            { id: '~vendor/latest', alias_target: 'vendor/serving', pricing: null },
+          ],
+        }),
+      },
+      {
+        context: context([
+          {
+            kind: 'gateway',
+            model: '~vendor/latest',
+            servingPin: { model: 'vendor/old-target', pinnedAt: '2026-01-01T00:00:00.000Z' },
+          },
+        ]),
+        engineIdentity: ENGINE,
+        projectId: PROJECT_ID,
+        config: CONFIG,
+        cases: CASES,
+      }
+    );
+    expect(outcome.status).toBe('ready');
+    if (outcome.status !== 'ready') return;
+    expect(outcome.plan.pairs.every(pair => pair.serving)).toBe(true);
+    expect(queries.filter(query => /platform_requested = 1/i.test(query.sql))).toHaveLength(0);
+    expect(
+      queries.filter(query =>
+        /case_results|benchmark_case_runs|pending_decider_outputs/i.test(query.sql)
+      )
+    ).toHaveLength(0);
+    expect(queries).toHaveLength(2);
+  });
+
+  it('checks terminal unavailable status in one query and blocks with the first pair reason', async () => {
+    const { sqlite } = openPaidDatabase();
+    insertProfile(sqlite, {
+      model: 'vendor/b',
+      status: 'unavailable',
+      failureReason: 'B_FAILED',
+    });
+    insertProfile(sqlite, { model: 'vendor/c', status: 'unavailable' });
+    const { db, queries } = instrumentedPlanDb(sqlite);
+    const outcome = await buildPaidBenchmarkPlan(
+      {
+        db,
+        env: { KILO_WEB_API_BASE_URL: 'https://web.test' },
+        fetchImpl: fetchCatalogData(PRICED_CATALOG),
+      },
+      {
+        context: context([
+          { kind: 'gateway', model: 'vendor/a' },
+          { kind: 'gateway', model: 'vendor/b' },
+          { kind: 'gateway', model: 'vendor/c' },
+        ]),
+        engineIdentity: ENGINE,
+        projectId: PROJECT_ID,
+        config: CONFIG,
+        cases: CASES,
+      }
+    );
+    expect(outcome).toEqual({ status: 'blocked', reason: 'B_FAILED', retryable: false });
+    expect(queries.filter(query => /status = 'unavailable'/i.test(query.sql))).toHaveLength(1);
+    expect(queries.every(query => query.params.length <= 100)).toBe(true);
+
+    // The single-pair helper keeps its exported behavior, including the default reason.
+    expect(
+      await terminalPairReason(db, {
+        router: 'efficient',
+        engineIdentity: ENGINE,
+        pair: { model: 'vendor/c', variant: null },
+      })
+    ).toBe(
+      'This model is permanently failed in the benchmark registry; an operator must re-admit it.'
+    );
+    expect(
+      await terminalPairReason(db, {
+        router: 'efficient',
+        engineIdentity: ENGINE,
+        pair: { model: 'vendor/a', variant: null },
+      })
+    ).toBeNull();
   });
 });
 
